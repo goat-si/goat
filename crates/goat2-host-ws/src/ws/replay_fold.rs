@@ -6,13 +6,16 @@
 //! answer) and leaves out the work in between: reasoning, command and tool calls with their output,
 //! searches, screen cells and the commentary messages between them. Every reply the engine marked
 //! final and every substantive reply without a phase (an answer written before a steer or a
-//! wakeup, from an engine that sends no phase) stays too. Each folded turn gets a
+//! wakeup, from an engine that sends no phase) stays too, and so does the message a question
+//! still open or answered was about (#6048, #6296). Each folded turn gets a
 //! [FoldedTurnDigest] naming the seq range those lines lie in, so a client expands it with
 //! `read_page`. Nothing in the store changes.
 
+use std::collections::{HashMap, HashSet};
+
 use goat2_contracts::{
-    AssistantMessagePhase, FoldedTurnDigest, LogEvent, LogLine, RunId, TurnItemBody,
-    is_substantive_assistant_reply_text,
+    AssistantMessagePhase, DeliveredAs, DeliveryOutcome, FoldedTurnDigest, LogEvent, LogLine,
+    RequestOutcome, RunId, TurnItemBody, is_substantive_assistant_reply_text,
 };
 
 /// A turn's answer shorter than this many characters, with no heading, code, table or list, is
@@ -38,11 +41,12 @@ pub fn fold_settled_turns(
     if starts.len() < 2 {
         return (lines, Vec::new());
     }
+    let questions = QuestionRequests::read(&lines);
     let mut omit = vec![false; lines.len()];
     let mut digests = Vec::new();
     for (turn, window) in starts.windows(2).enumerate() {
         let ((start, run), (end, _)) = (&window[0], &window[1]);
-        if let Some(digest) = fold_turn(&lines, *start, *end, run, turn, &mut omit) {
+        if let Some(digest) = fold_turn(&lines, *start, *end, run, turn, &questions, &mut omit) {
             digests.push(digest);
         }
     }
@@ -57,6 +61,111 @@ pub fn fold_settled_turns(
     (kept, digests)
 }
 
+/// Where each request of the replay stands, for the question items that point at one: the clients
+/// keep the message before a question that is still open or that a person answered, and fold it
+/// once the question closed without an answer (cancel, expired, withdrawn) or when the replay has
+/// no line about its request (web `turnFolds.ts` questionKeepsContext, mobile
+/// answeredQuestionContextIds). The fold keeps that message here so the clients have it.
+#[derive(Default)]
+struct QuestionRequests {
+    /// The request a `request.opened` names for an item, keyed by the request's run (empty for a
+    /// thread-level request) and the item id, as the web's `runId/itemId` key (a host request id
+    /// can differ from the engine item's own request id, and item ids can repeat across runs).
+    request_by_item: HashMap<(String, String), String>,
+    open: HashSet<String>,
+    answered: HashSet<String>,
+}
+
+impl QuestionRequests {
+    fn read(lines: &[(LogLine, usize)]) -> Self {
+        let mut requests = Self::default();
+        for (line, _) in lines {
+            match &line.event {
+                LogEvent::RequestOpened(opened) => {
+                    let id = opened.request_id.as_str().to_owned();
+                    if let Some(item) = &opened.item_id {
+                        let run = opened.run_id.as_ref().map_or("", |run| run.as_str());
+                        requests
+                            .request_by_item
+                            .insert((run.to_owned(), item.as_str().to_owned()), id.clone());
+                    }
+                    requests.open.insert(id);
+                }
+                LogEvent::RequestResolved(resolved) => {
+                    let id = resolved.request_id.as_str().to_owned();
+                    requests.open.remove(&id);
+                    if resolved.outcome == RequestOutcome::Answered {
+                        requests.answered.insert(id);
+                    }
+                }
+                _ => {}
+            }
+        }
+        requests
+    }
+
+    /// The question item keeps the message before it: its request is open or answered.
+    fn keeps_context(&self, run: &RunId, item_id: &str, request_id: &str) -> bool {
+        let by_item = self
+            .request_by_item
+            .get(&(run.as_str().to_owned(), item_id.to_owned()));
+        [Some(request_id), by_item.map(String::as_str)]
+            .into_iter()
+            .flatten()
+            .any(|id| self.answered.contains(id) || self.open.contains(id))
+    }
+}
+
+/// The message a question that keeps its context was about: the nearest assistant message of the
+/// turn's own run before each such question. The walk stops at an earlier question, a user message
+/// and a steer the engine accepted into the run, as the clients' walk does (a declined or refused
+/// steer shows no message in the timeline, so it splits nothing).
+fn question_context(
+    lines: &[(LogLine, usize)],
+    start: usize,
+    end: usize,
+    run: &RunId,
+    questions: &QuestionRequests,
+) -> Vec<usize> {
+    let mut kept = Vec::new();
+    for index in start..end {
+        let LogEvent::ItemCompleted(completed) = &lines[index].0.event else {
+            continue;
+        };
+        let TurnItemBody::UserInputRequest { request_id, .. } = &completed.item.body else {
+            continue;
+        };
+        if &completed.run_id != run
+            || !questions.keeps_context(run, completed.item.id.as_str(), request_id.as_str())
+        {
+            continue;
+        }
+        for previous in (start..index).rev() {
+            match &lines[previous].0.event {
+                LogEvent::ItemCompleted(item) if &item.run_id == run => match &item.item.body {
+                    TurnItemBody::UserInputRequest { .. } | TurnItemBody::UserMessage { .. } => {
+                        break;
+                    }
+                    TurnItemBody::AssistantMessage { .. } => {
+                        kept.push(previous);
+                        break;
+                    }
+                    _ => {}
+                },
+                LogEvent::InputDelivered(delivered)
+                    if &delivered.run_id == run
+                        && delivered.delivered_as == DeliveredAs::Steer
+                        && delivered.outcome == DeliveryOutcome::Accepted =>
+                {
+                    break;
+                }
+                _ => {}
+            }
+        }
+    }
+    kept
+}
+
 /// Marks the foldable lines of one turn (`lines[start..end]`) and describes them, or `None` when
 /// the turn is not settled or has nothing to fold.
 fn fold_turn(
@@ -65,6 +174,7 @@ fn fold_turn(
     end: usize,
     run: &RunId,
     turn: usize,
+    questions: &QuestionRequests,
     omit: &mut [bool],
 ) -> Option<FoldedTurnDigest> {
     let span = &lines[start..end];
@@ -128,6 +238,7 @@ fn fold_turn(
             }
         }
     }
+    keep.extend(question_context(lines, start, end, run, questions));
     let mut digest = FoldedTurnDigest {
         turn_index: u32::try_from(turn).unwrap_or(u32::MAX),
         run_id: run.clone(),

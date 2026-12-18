@@ -55,6 +55,12 @@ export function reuseUnchangedThreadShells(
     if (retained !== thread) changed = true;
     return retained;
   });
+  const unchanged = threads.length === previous.threads.length &&
+    threads.every((thread, index) => thread === previous.threads[index]);
+  if (unchanged) {
+    const retained = { ...next, threads: previous.threads };
+    return sameData(previous, retained) ? previous : retained;
+  }
   return changed ? { ...next, threads } : next;
 }
 

@@ -186,7 +186,7 @@ impl Membership {
         if self.joining_out() {
             return None;
         }
-        let inv = self.book().lookup(invite, self.core.now_ms())?;
+        let mut inv = self.book().lookup(invite, self.core.now_ms())?;
         if inv
             .subject
             .as_ref()
@@ -195,7 +195,7 @@ impl Membership {
             return None;
         }
         let noise = b64::decode_key(&self.core.keys().noise_pub)?;
-        let secret = inv.secret?;
+        let secret = Zeroizing::new(inv.secret.take()?);
         Some(join_psk(
             self.core.channel(),
             &secret,

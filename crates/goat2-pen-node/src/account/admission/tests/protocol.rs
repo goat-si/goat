@@ -168,7 +168,7 @@ async fn a_locked_mesh_queues_the_request_with_a_qr_challenge() {
     assert_ne!(out.qr_request_id, joined.qr_request_id);
     let p = fx.acct.admission.pending.all(fx.now()).remove(0);
     assert_eq!(
-        (p.qr_challenge, p.request_id),
+        (p.qr_challenge.clone(), p.request_id.clone()),
         (out.qr_challenge, out.qr_request_id)
     );
 

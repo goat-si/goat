@@ -412,6 +412,8 @@ interface TerminalLaunchLocation {
   readonly runtimeEnv?: Record<string, string>;
 }
 
+const EMPTY_AVAILABLE_EDITORS: ReadonlyArray<import("@goat2/contracts").EditorId> = [];
+
 export function TerminalViewport(props: TerminalViewportProps) {
   const sessionKey = JSON.stringify([
     props.threadRef.environmentId,
@@ -465,10 +467,11 @@ function TerminalSessionViewport({
   const setHoveredLink = useEffectEvent((link: { text: string; fallback?: string } | null) =>
     linkValidation.setHoveredLink(link),
   );
-  const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
+  const availableEditors =
+    useAtomValue(serverEnvironment.availableEditorsAtom(environmentId)) ?? EMPTY_AVAILABLE_EDITORS;
   const openInPreferredEditor = useOpenInPreferredEditor(
     environmentId,
-    serverConfig?.availableEditors ?? [],
+    availableEditors,
     worktreePath ?? cwd,
   );
   const openTerminalPath = useEffectEvent((target: string) => openInPreferredEditor(target));

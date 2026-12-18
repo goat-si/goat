@@ -1,5 +1,30 @@
 import { describe, expect, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
+import * as Schema from "effect/Schema";
+import {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2TurnItem,
+} from "@goat2/contracts";
 import type { LogLine, TurnItem } from "@goat2/contracts-rs";
+
+const schemaSpy = vi.hoisted(() => ({
+  syncCompileCount: 0,
+  optionCompileCount: 0,
+}));
+vi.mock("effect/Schema", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("effect/Schema")>();
+  return {
+    ...actual,
+    decodeUnknownSync: ((...args: Parameters<typeof actual.decodeUnknownSync>) => {
+      schemaSpy.syncCompileCount += 1;
+      return actual.decodeUnknownSync(...args);
+    }) as typeof actual.decodeUnknownSync,
+    decodeUnknownOption: ((...args: Parameters<typeof actual.decodeUnknownOption>) => {
+      schemaSpy.optionCompileCount += 1;
+      return actual.decodeUnknownOption(...args);
+    }) as typeof actual.decodeUnknownOption,
+  };
+});
 import {
   applyItemStarted,
   applyTextAppend,
@@ -318,5 +343,125 @@ describe("IncrementalThreadStreamCache parity with projectGoat2Thread", () => {
     cache.sync(state, projectGoat2Thread(state));
     const r2AnsReplay = cache.projectItemCompleted(state, "run-2", r2AnsDone);
     expect(r2AnsReplay?.message?.id).toBe("goat2-run:run-2:ans-1");
+  });
+
+  it("never calls unhoisted Schema.decodeUnknownOption or Schema.decodeUnknownSync on hot streaming paths", () => {
+    const cache = createIncrementalThreadStreamCache(TID);
+    let state = applyThreadEvents(emptyThreadState(TID), TID, [
+      makeLine(1, {
+        type: "thread.created",
+        kind: "human",
+        title: "Hoist Test",
+        projectId: "proj-1",
+        botId: null,
+        parent: null,
+        engine: {
+          providerInstanceId: "codex",
+          modelSelection: { instanceId: "codex", model: "gpt-5" },
+          runtimeMode: "auto",
+          cwd: "/repo/hoist",
+        },
+        followUpMode: "steer",
+        v: 1,
+        seq: 1,
+        at: AT,
+      }),
+      makeLine(2, {
+        type: "run.started",
+        runId: "run-1",
+        generation: 1,
+        engineRef: null,
+        inputIds: [],
+        v: 1,
+        seq: 2,
+        at: AT,
+      }),
+    ]);
+    state = applyThreadCaughtUp(state, {
+      type: "thread_caught_up",
+      subId: "s",
+      threadId: TID,
+      cursor: { epoch: "ep-1", seq: 2 },
+    });
+    cache.sync(state, projectGoat2Thread(state));
+
+    const syncBefore = schemaSpy.syncCompileCount;
+    const optionBefore = schemaSpy.optionCompileCount;
+
+    // Pure streaming text_append before item_started
+    state = applyTextAppend(state, {
+      type: "text_append",
+      subId: "s",
+      threadId: TID,
+      itemId: "pure-ans",
+      offset: 0,
+      streamKind: "assistant_text",
+      text: "Hello",
+    }).state;
+    const pureEntries = cache.flushDirty(state, new Set(["pure-ans"]));
+    expect(pureEntries).toHaveLength(1);
+
+    // item_started for assistant_message
+    const ansStart: TurnItem = {
+      ...baseItem("ans-started", 2, "run-1", "running"),
+      type: "assistant_message",
+      messageId: "msg-started",
+      text: "Hi",
+      streaming: true,
+    } as TurnItem;
+    state = applyItemStarted(state, { type: "item_started", subId: "s", threadId: TID, item: ansStart });
+    const startedEntry = cache.projectItemStarted(state, ansStart);
+    expect(startedEntry?.message?.id).toBe("msg-started");
+
+    // item.completed for assistant_message
+    const ansDone: TurnItem = {
+      ...baseItem("ans-started", 2, "run-1", "completed"),
+      type: "assistant_message",
+      messageId: "msg-started",
+      text: "Hi there!",
+      streaming: false,
+    } as TurnItem;
+    state = applyThreadEvent(state, {
+      type: "thread_event",
+      subId: "s",
+      threadId: TID,
+      line: makeLine(3, {
+        type: "item.completed",
+        runId: "run-1",
+        item: ansDone,
+        engineLocator: null,
+        v: 1,
+        seq: 3,
+        at: AT2,
+      }),
+    });
+    const completedEntry = cache.projectItemCompleted(state, "run-1", ansDone);
+    expect(completedEntry?.message?.text).toBe("Hi there!");
+
+    expect(schemaSpy.optionCompileCount - optionBefore).toBe(0);
+    expect(schemaSpy.syncCompileCount - syncBefore).toBe(0);
+
+    // Verify schema round-trip validity of every structurally built item and message
+    for (const entry of [pureEntries[0]!, startedEntry!, completedEntry!]) {
+      const encodedItem = Schema.encodeSync(OrchestrationV2TurnItem)(entry.item);
+      expect(Schema.decodeUnknownSync(OrchestrationV2TurnItem)(encodedItem)).toEqual(entry.item);
+      if (entry.message !== undefined) {
+        const encodedMsg = Schema.encodeSync(OrchestrationV2ConversationMessage)(entry.message);
+        expect(Schema.decodeUnknownSync(OrchestrationV2ConversationMessage)(encodedMsg)).toEqual(
+          entry.message,
+        );
+      }
+    }
+
+    // Malformed non-string streaming payloads must be dropped cleanly (parity with Schema decoder)
+    const malformedState: Goat2ThreadState = {
+      ...state,
+      streaming: { ...state.streaming, "bad-null": null as unknown as string },
+      toolOutput: {
+        ...state.toolOutput,
+        "bad-num": { kind: "command_output", text: 42 as unknown as string },
+      },
+    };
+    expect(cache.flushDirty(malformedState, new Set(["bad-null", "bad-num"]))).toEqual([]);
   });
 });

@@ -86,7 +86,13 @@ export interface AccountRoomKeyFetchResult {
  * racer: a machine socket opened beside one it may replace (the foreground resume race). With the machine socket cap
  * enforced it may take one slot past MAX_ACTIVE_SOCKETS, never more; the slot frees when either socket closes.
  */
-export interface SocketOptions extends NodeOptions { path: string; purpose?: SocketPurpose; racer?: boolean }
+export interface SocketOptions extends NodeOptions {
+  path: string;
+  purpose?: SocketPurpose;
+  racer?: boolean;
+  /** The environment this socket serves; the Rust adapter scopes the native frame batcher by it (penActiveScope.ts). */
+  environmentId?: string;
+}
 export type HttpFetchMethod = "GET" | "HEAD";
 export type HttpUploadMethod = "POST" | "PUT" | "PATCH";
 /**

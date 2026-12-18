@@ -3,6 +3,8 @@ const DISPLAY_LIMIT_BYTES = 64 * 1024;
 const ESCAPE_LOOKBACK = 4096;
 const ESC = 0x1b;
 const STRING_SEQUENCE_INTRODUCERS = "]PX_^";
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
 
 /**
  * Keep the tail, as command output follows the most recent lines. The tail starts at a whole UTF-8 character and
@@ -10,7 +12,10 @@ const STRING_SEQUENCE_INTRODUCERS = "]PX_^";
  * output measured 0.1-1.8 ms, faster than counting bytes in JavaScript, so the total is still encoded per update.
  */
 export function capToolOutput(input: string): { text: string; totalBytes: number; truncated: boolean } {
-  const bytes = new TextEncoder().encode(input);
+  if (input.length === 0) {
+    return { text: input, totalBytes: 0, truncated: false };
+  }
+  const bytes = textEncoder.encode(input);
   if (bytes.length <= DISPLAY_LIMIT_BYTES) {
     return { text: input, totalBytes: bytes.length, truncated: false };
   }
@@ -20,7 +25,7 @@ export function capToolOutput(input: string): { text: string; totalBytes: number
     start++;
   }
   // Decoding from a character boundary yields as many UTF-16 units as the kept part of the input.
-  const kept = new TextDecoder().decode(bytes.subarray(start)).length;
+  const kept = textDecoder.decode(bytes.subarray(start)).length;
   const cut = afterSplitEscape(input, input.length - kept);
   return { text: input.slice(cut), totalBytes: bytes.length, truncated: true };
 }

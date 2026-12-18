@@ -21,11 +21,25 @@ pub enum StoreError {
     Mesh(#[from] goat2_pen_proto::mesh::MeshError),
 }
 
+/// Strips arbitrary input member names from nested `strictjson` diagnostics so malformed JSON whose keys contain
+/// sensitive data cannot echo those keys into `StoreError` or `Refusal`.
+pub(crate) fn sanitize_json_msg(msg: &str) -> String {
+    if msg.contains("duplicate member ") {
+        "duplicate member".to_owned()
+    } else if msg.contains("unknown member ") {
+        "unknown member".to_owned()
+    } else if msg.contains("only by case") {
+        "member name case collision".to_owned()
+    } else {
+        msg.to_owned()
+    }
+}
+
 impl StoreError {
     pub(crate) fn json(file: &str, e: impl std::fmt::Display) -> Self {
         StoreError::Json {
             file: file.to_owned(),
-            msg: e.to_string(),
+            msg: sanitize_json_msg(&e.to_string()),
         }
     }
 }

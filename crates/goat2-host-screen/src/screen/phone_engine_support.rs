@@ -219,7 +219,8 @@ fn policy_code(code: &str) -> &str {
         | "driver_busy"
         | "input_busy"
         | "window_offscreen_transition"
-        | "uiautomation_connect_failed" => code,
+        | "uiautomation_connect_failed"
+        | "deadline_exceeded" => code,
         _ => "policy_denied",
     }
 }

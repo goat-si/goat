@@ -15,7 +15,19 @@ function readMinuteTickToEpochMs(): ((minute: string) => number) | undefined {
   }
 }
 
+function readFallbackUseNowMinuteMs(): ((visible: boolean) => number) | undefined {
+  try {
+    return typeof MobileClock.useNowMinuteMs === "function"
+      ? MobileClock.useNowMinuteMs
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 const MINUTE_TICK_TO_EPOCH_MS = readMinuteTickToEpochMs();
+const FALLBACK_USE_NOW_MINUTE_MS = readFallbackUseNowMinuteMs();
+const DEFAULT_MINUTE_TICK_TO_EPOCH_MS = (minute: string) => Date.parse(`${minute}:00.000Z`);
 
 /**
  * Subscribes to the shared minute clock ONLY while `visible` is true, its pane is shown and the app
@@ -80,7 +92,7 @@ function makeVisibleNowMinuteMsHook(
 export const useVisibleNowMinuteMs: (visible: boolean) => number =
   MINUTE_TICK_TO_EPOCH_MS !== undefined
     ? makeVisibleNowMinuteMsHook(MINUTE_TICK_TO_EPOCH_MS)
-    : MobileClock.useNowMinuteMs;
+    : (FALLBACK_USE_NOW_MINUTE_MS ?? makeVisibleNowMinuteMsHook(DEFAULT_MINUTE_TICK_TO_EPOCH_MS));
 
 export function useVisibleNowIsoMinute(visible: boolean): string {
   const tick = useVisibleMinuteTick(visible);

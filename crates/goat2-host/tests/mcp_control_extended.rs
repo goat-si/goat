@@ -514,10 +514,30 @@ async fn goat_call_with_bot_write_approval(
     path: &str,
     args: Value,
 ) -> (String, Value) {
+    // In full-access, bot.create and bot.update run directly with no approval card.
+    if env
+        .host
+        .store()
+        .card(tid)
+        .is_some_and(|card| card.engine.runtime_mode == RuntimeMode::FullAccess)
+    {
+        let approvals_before = opened_approval_requests(&env.host, tid).len();
+        let first = goat_call(&env.mcp_url, token, path, args).await;
+        assert_ne!(
+            first["status"], "needs_human",
+            "{path} must not ask for bot.write approval in full-access: {first}"
+        );
+        assert_eq!(
+            opened_approval_requests(&env.host, tid).len(),
+            approvals_before,
+            "{path} must not open an approval card in full-access"
+        );
+        return (String::new(), first);
+    }
     let first = goat_call(&env.mcp_url, token, path, args.clone()).await;
     assert_eq!(
         first["status"], "needs_human",
-        "{path} must always require explicit bot.write approval: {first}"
+        "{path} must require explicit bot.write approval outside full-access: {first}"
     );
     assert_eq!(first["handoff"]["kind"], "approval");
     assert_eq!(first["handoff"]["targetPath"], path);
@@ -1104,7 +1124,9 @@ async fn secret_list_security_canary_returns_metadata_only() {
 #[tokio::test]
 async fn bot_crud_and_main_bot_invariants() {
     let env = TestEnv::start().await;
-    let (tid, token) = env.start_thread("bots", RuntimeMode::FullAccess).await;
+    // Auto: outside full-access every bot.write call goes through the person's approval card
+    // (full-access runs them directly; see extended_write_paths_require_settings_write_approval_outside_full_access).
+    let (tid, token) = env.start_thread("bots", RuntimeMode::Auto).await;
 
     // Disable `grok` so we can verify disabled-provider rejection.
     env.host
@@ -1157,7 +1179,7 @@ async fn bot_crud_and_main_bot_invariants() {
     assert_eq!(missing_bot["error"]["code"], "not_found");
     assert_eq!(missing_bot["error"]["reason"], "bot_not_found");
 
-    // 3. Even in FullAccess, bot.create requires explicit Accept/Decline bot.write approval, then
+    // 3. Outside FullAccess, bot.create requires explicit Accept/Decline bot.write approval, then
     //    creates a member bot cleanly and persists it (using DEFAULT_FACE squircle/zinc).
     let create_payload = json!({
         "name": "Ops Helper",
@@ -1204,8 +1226,8 @@ async fn bot_crud_and_main_bot_invariants() {
     assert_eq!(members["value"]["total"], 1);
     assert_eq!(members["value"]["bots"][0]["botId"], member_id);
 
-    // 4. bot.create pre-auth validation & invariant rejections fail immediately in FullAccess
-    //    and open ZERO approval cards.
+    // 4. bot.create pre-auth validation & invariant rejections fail immediately and open ZERO
+    //    approval cards.
     let approvals_before_create_checks = opened_approval_requests(&env.host, &tid).len();
 
     let blank_name = goat_call(
@@ -1352,7 +1374,7 @@ async fn bot_crud_and_main_bot_invariants() {
             .is_none()
     );
 
-    // 5b. Even in FullAccess and immediately after approving a member bot update in the same run,
+    // 5b. Outside FullAccess and immediately after approving a member bot update in the same run,
     //     attempting to overwrite Main Bot's instructions MUST return needs_human with
     //     Accept/Decline-only options naming Main Bot's botId, and MUST NOT modify Main Bot.
     let main_instructions_gated = goat_call(
@@ -1368,7 +1390,7 @@ async fn bot_crud_and_main_bot_invariants() {
     .await;
     assert_eq!(
         main_instructions_gated["status"], "needs_human",
-        "FullAccess bot.update on Main Bot instructions must return needs_human: {main_instructions_gated}"
+        "Auto bot.update on Main Bot instructions must return needs_human: {main_instructions_gated}"
     );
     assert_eq!(main_instructions_gated["handoff"]["kind"], "approval");
     assert_eq!(
@@ -1406,8 +1428,8 @@ async fn bot_crud_and_main_bot_invariants() {
         "Main Bot instructions must remain untouched before explicit approval"
     );
 
-    // 6. bot.update pre-auth validation rejects invalid payloads immediately in FullAccess and
-    //    opens ZERO approval cards.
+    // 6. bot.update pre-auth validation rejects invalid payloads immediately and opens ZERO
+    //    approval cards.
     let approvals_before_update_checks = opened_approval_requests(&env.host, &tid).len();
 
     let empty_patch = goat_call(
@@ -1869,8 +1891,8 @@ async fn channel_list_and_status_reflect_live_host_channels() {
 async fn extended_write_paths_require_settings_write_approval_outside_full_access() {
     let env = TestEnv::start().await;
 
-    // Seed a member bot first using a full-access thread (which STILL requires explicit
-    // bot.write approval) so we can test bot.update gating too.
+    // Seed a member bot first using a full-access thread (which runs bot.write directly) so we
+    // can test bot.update gating too.
     let (full_tid, full_token) = env.start_thread("gate-full", RuntimeMode::FullAccess).await;
     let (_, created) = goat_call_with_bot_write_approval(
         &env,
@@ -2178,8 +2200,7 @@ async fn extended_write_paths_require_settings_write_approval_outside_full_acces
             .contains(&main_bot_id)
     );
 
-    // Inside full-access: skill.set_enabled succeeds directly without approval, while bot.update
-    // STILL requires explicit single-call approval.
+    // Inside full-access: skill.set_enabled and bot.update both succeed directly without approval.
     let skill_toggle_ok = goat_call(
         &env.mcp_url,
         &full_token,

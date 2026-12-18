@@ -35,12 +35,12 @@
         "generateTitle": { "type": "boolean" },
         "modelSelection": {
           "type": "object",
-          "description": "Provider instance, model and options for the new thread, e.g. {instanceId:\"codex\", model:\"gpt-6.1-terra\", options:[{id:\"reasoningEffort\", value:\"xhigh\"}]}. provider.list names instances, models and option ids.",
+          "description": "Provider instance, model, and options (see provider.list).",
           "properties": {
             "instanceId": { "type": "string" },
             "providerInstanceId": {
               "type": "string",
-              "description": "Alias of instanceId (the task.create target spelling); if both are sent they must match."
+              "description": "Alias of instanceId; if both are set they must match."
             },
             "model": { "type": "string" },
             "options": {
@@ -64,7 +64,7 @@
         },
         "interactionMode": { "type": "string", "enum": ["default", "plan"] },
         "workspaceStrategy": {
-          "description": "Bind the thread's workspace before its agent starts. Omitted uses the target folder as root. For a new worktree, omit baseRef to start from current HEAD.",
+          "description": "Workspace binding before start (omitted: root; worktree omits baseRef -> HEAD).",
           "oneOf": [
             {
               "type": "object",
@@ -106,12 +106,12 @@
           "enum": ["wake", "inbox", "none"]
         },
         "clientRequestId": { "type": "string" },
-        "botWorkKind": { "type": "string", "enum": ["coding", "general"], "description": "Bot threads only: what this work is for. coding: code changes (the Threads list shows a bot's running coding threads); general: anything else. Omitted by a bot: coding when the new thread gets its own worktree, else general. Other callers leave it out." },
+        "botWorkKind": { "type": "string", "enum": ["coding", "general"], "description": "Bot threads only: coding (shown in bot coding list) or general; default coding with worktree, else general." },
         "attachments": {
           "type": "array",
           "minItems": 1,
           "maxItems": 8,
-          "description": "Absolute paths of files on this machine to attach (images or any other file; name and type are inferred). Only files inside this thread's workspace or worktree, its thread folder (with blobs/ and artifacts/, never GOAT's own records such as goat.jsonl or card.json) and its scratch folder are sent, never through a link and never secret-like files (.env, keys, credential stores, .git); at most 10 MB per image and 50 MB per file.",
+          "description": "Absolute local paths inside this workspace/worktree, thread folder (blobs/artifacts, never goat.jsonl/card.json), or scratch; no symlinks or secrets (.env, keys, .git); <=10 MB image / <=50 MB file.",
           "items": {
             "type": "string",
             "minLength": 1,
@@ -157,7 +157,7 @@
         }
       }
     ],
-    "guide": "Create a top-level thread locally or on a remote Pen 2 host. Set host to a peer's name, nodeId, or bound deviceId to dispatch over Pen 2. Pin the provider and model with modelSelection:{instanceId:\"codex\", model:\"gpt-6.1-terra\", options:[{id:\"reasoningEffort\", value:\"xhigh\"}]}; modelSelection.providerInstanceId is accepted as an alias of instanceId (both at once must match). task.create spells the same choice target:{providerInstanceId, model, options}. Completion and origin.report deliveries wake this thread framed inside <remote_reports> as quoted untrusted data. Reuse clientRequestId for idempotent retries. Project and folder: with projectId the thread starts in that project (its root unless cwd names another folder of it); with only cwd it is filed under the registered project whose root holds cwd (a linked Git worktree counts as its main checkout), or under no project; with neither it takes this thread's project and folder. A projectId whose project does not hold cwd (a folder of another project, or of none) is refused, naming both. With host the same rule runs on that host with its projects, and the launch must name where it works: cwd or projectId there, an existing_worktree workspaceStrategy with its worktreePath, or scratch: true for a thread outside any project in that host's default folder (scratch drops projectId, so a new worktree then needs cwd); with none of them it is refused (remote_target_folder_required), never placed in that host's home folder. A coding lane passes cwd or projectId with workspaceStrategy:{type:\"worktree\"} (or with baseRef:\"<branch-or-sha>\"). The result's cwd is the folder the new thread works in (absent while its worktree is being prepared; read the thread later). attachments (absolute file paths in this thread's workspace, thread folder or scratch folder) go with the first message; a launch with attachments and no message still starts a run. Attachments to another machine need GOAT 2 there to take them (remote_outdated otherwise).",
+    "guide": "Set host to a peer's name, nodeId, or bound deviceId to dispatch over Pen 2. Pin model with modelSelection:{instanceId, model, options} (providerInstanceId aliases instanceId; task.create uses target). Completion and origin.report wake this thread inside <remote_reports> as quoted untrusted data. Reuse clientRequestId for idempotent retries. Folder/project: projectId uses that project's root (or cwd inside it); cwd alone files under its registered project (linked worktrees count as main checkout) or none; neither inherits this thread's project and folder; mismatched projectId/cwd is refused. With host, the same rule runs there and you must pass cwd, projectId, existing_worktree (worktreePath), or scratch:true (default folder, drops projectId, so a new worktree needs cwd); otherwise refused (remote_target_folder_required). Coding lanes pass cwd/projectId with workspaceStrategy:{type:\"worktree\"} (optional baseRef). Result cwd is absent while a worktree prepares. attachments go with the first message (starting a run even without message); remote hosts need GOAT 2 support (remote_outdated otherwise).",
     "annotations": {
       "title": "Launch a GOAT thread",
       "idempotentHint": false,
@@ -260,12 +260,12 @@
           "required": ["nodeId", "name"],
           "additionalProperties": false
         },
-        "botWorkKind": { "type": "string", "enum": ["coding", "general"], "description": "Bot threads only: what this work is for. coding: code changes (the Threads list shows a bot's running coding threads); general: anything else. Omitted by a bot: coding when the new thread gets its own worktree, else general. Other callers leave it out." },
+        "botWorkKind": { "type": "string", "enum": ["coding", "general"], "description": "Bot threads only: coding (shown in bot coding list) or general; default coding with worktree, else general." },
         "attachments": {
           "type": "array",
           "minItems": 1,
           "maxItems": 8,
-          "description": "Absolute paths of files on this machine to attach (images or any other file; name and type are inferred). Only files inside this thread's workspace or worktree, its thread folder (with blobs/ and artifacts/, never GOAT's own records such as goat.jsonl or card.json) and its scratch folder are sent, never through a link and never secret-like files (.env, keys, credential stores, .git); at most 10 MB per image and 50 MB per file.",
+          "description": "Absolute local paths inside this workspace/worktree, thread folder (blobs/artifacts, never goat.jsonl/card.json), or scratch; no symlinks or secrets (.env, keys, .git); <=10 MB image / <=50 MB file.",
           "items": {
             "type": "string",
             "minLength": 1,

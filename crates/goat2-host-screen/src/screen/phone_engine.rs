@@ -338,70 +338,106 @@ impl Goat2PhoneEngine {
                 self.require_mutation(&ctx.thread, &binding.device_id)
                     .await?;
                 self.require_collab(&binding.device_id)?;
-                self.handle_tap(binding, &args).await
+                self.require_input_budget(&ctx, &binding.device_id)?;
+                self.with_input_budget(&ctx, &binding.device_id, self.handle_tap(binding, &args))
+                    .await
             }
             PhoneMethod::PhoneType => {
                 let binding = self.require_binding(&ctx)?;
                 self.require_mutation(&ctx.thread, &binding.device_id)
                     .await?;
                 self.require_collab(&binding.device_id)?;
-                self.handle_type(binding, &args).await
+                self.require_input_budget(&ctx, &binding.device_id)?;
+                self.with_input_budget(&ctx, &binding.device_id, self.handle_type(binding, &args))
+                    .await
             }
             PhoneMethod::PhoneSwipe => {
                 let binding = self.require_binding(&ctx)?;
                 self.require_mutation(&ctx.thread, &binding.device_id)
                     .await?;
                 self.require_collab(&binding.device_id)?;
-                self.handle_swipe(binding, &args).await
+                self.require_input_budget(&ctx, &binding.device_id)?;
+                self.with_input_budget(&ctx, &binding.device_id, self.handle_swipe(binding, &args))
+                    .await
             }
             PhoneMethod::PhoneScrollUntilVisible => {
                 let binding = self.require_binding(&ctx)?;
                 self.require_mutation(&ctx.thread, &binding.device_id)
                     .await?;
                 self.require_collab(&binding.device_id)?;
-                self.handle_scroll_until_visible(binding, &args).await
+                self.require_input_budget(&ctx, &binding.device_id)?;
+                self.with_input_budget(
+                    &ctx,
+                    &binding.device_id,
+                    self.handle_scroll_until_visible(binding, &args),
+                )
+                .await
             }
             PhoneMethod::PhonePinch => {
                 let binding = self.require_binding(&ctx)?;
                 self.require_mutation(&ctx.thread, &binding.device_id)
                     .await?;
                 self.require_collab(&binding.device_id)?;
-                self.handle_pinch(binding, &args).await
+                self.require_input_budget(&ctx, &binding.device_id)?;
+                self.with_input_budget(&ctx, &binding.device_id, self.handle_pinch(binding, &args))
+                    .await
             }
             PhoneMethod::PhoneRotate => {
                 let binding = self.require_binding(&ctx)?;
                 self.require_mutation(&ctx.thread, &binding.device_id)
                     .await?;
                 self.require_collab(&binding.device_id)?;
-                self.handle_rotate(binding, &args).await
+                self.require_input_budget(&ctx, &binding.device_id)?;
+                self.with_input_budget(&ctx, &binding.device_id, self.handle_rotate(binding, &args))
+                    .await
             }
             PhoneMethod::PhonePress => {
                 let binding = self.require_binding(&ctx)?;
                 self.require_mutation(&ctx.thread, &binding.device_id)
                     .await?;
                 self.require_collab(&binding.device_id)?;
-                self.handle_press(binding, &args).await
+                self.require_input_budget(&ctx, &binding.device_id)?;
+                self.with_input_budget(&ctx, &binding.device_id, self.handle_press(binding, &args))
+                    .await
             }
             PhoneMethod::PhoneOpenApp => {
                 let binding = self.require_binding(&ctx)?;
                 self.require_mutation(&ctx.thread, &binding.device_id)
                     .await?;
                 self.require_collab(&binding.device_id)?;
-                self.handle_open_app(binding, &args).await
+                self.require_input_budget(&ctx, &binding.device_id)?;
+                self.with_input_budget(
+                    &ctx,
+                    &binding.device_id,
+                    self.handle_open_app(binding, &args),
+                )
+                .await
             }
             PhoneMethod::PhoneFillSecret => {
                 let binding = self.require_binding(&ctx)?;
                 self.require_mutation(&ctx.thread, &binding.device_id)
                     .await?;
                 self.require_collab(&binding.device_id)?;
-                self.handle_fill_secret(&ctx, binding, &args).await
+                self.require_input_budget(&ctx, &binding.device_id)?;
+                self.with_input_budget(
+                    &ctx,
+                    &binding.device_id,
+                    self.handle_fill_secret(&ctx, binding, &args),
+                )
+                .await
             }
             PhoneMethod::PhoneFillLogin => {
                 let binding = self.require_binding(&ctx)?;
                 self.require_mutation(&ctx.thread, &binding.device_id)
                     .await?;
                 self.require_collab(&binding.device_id)?;
-                self.handle_fill_login(&ctx, binding, &args).await
+                self.require_input_budget(&ctx, &binding.device_id)?;
+                self.with_input_budget(
+                    &ctx,
+                    &binding.device_id,
+                    self.handle_fill_login(&ctx, binding, &args),
+                )
+                .await
             }
             PhoneMethod::PhoneClaimControl => {
                 let binding = self.require_binding(&ctx)?;
@@ -418,7 +454,13 @@ impl Goat2PhoneEngine {
                 self.require_mutation(&ctx.thread, &binding.device_id)
                     .await?;
                 self.require_collab(&binding.device_id)?;
-                self.handle_press_key(binding, &args).await
+                self.require_input_budget(&ctx, &binding.device_id)?;
+                self.with_input_budget(
+                    &ctx,
+                    &binding.device_id,
+                    self.handle_press_key(binding, &args),
+                )
+                .await
             }
             PhoneMethod::PhoneWaitFor | PhoneMethod::PhoneWaitGone => {
                 self.require_readiness(&ctx.thread).await?;

@@ -5,6 +5,7 @@ import android.content.ComponentCallbacks2
 import android.content.res.Configuration
 import java.util.concurrent.RejectedExecutionException
 import expo.modules.goatpenrs.core.ConversationCacheException
+import expo.modules.goatpenrs.core.GoatConversationCacheHost
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import java.io.File

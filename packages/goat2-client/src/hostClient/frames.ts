@@ -15,6 +15,7 @@ import { INITIAL_COMPUTER_USE_STATE } from "../computerUseState.ts";
 import { HostClientConnection } from "./connection.ts";
 import { threadKey, threadKeyParts } from "../threadIdentity.ts";
 import { VcsBusyError } from "../vcsReadGate.ts";
+import { applyCardCursorCaughtUp } from "../cardSync.ts";
 
 export abstract class HostClientFrames extends HostClientConnection {
   protected onFrame(frame: HostFrame) {
@@ -35,7 +36,15 @@ export abstract class HostClientFrames extends HostClientConnection {
     if (frame.type === "error" && frame.subId && frame.code === "owner_stream_lagged") {
       for (const [id, view] of Object.entries(this.snapshot.state.threads)) if (view.subId === frame.subId) this.clearBrowserOwners(id);
     }
-    if (this.hostStatusFeed.onFrame(frame)) return;
+    if (this.hostStatusFeed.onFrame(frame)) {
+      if (frame.type === "host_status") this.applyCardsCapabilities();
+      return;
+    }
+    if (frame.type === "cards_changed") {
+      for (const card of frame.cards) this.onFrame({ type: "card_changed", subId: frame.subId, card });
+      return;
+    }
+    if (this.refuseLaunchPages(frame)) return;
     if (frame.type === "error" && frame.reqId === undefined && frame.subId === undefined && this.onAnonymousRejection(frame.code, frame.message)) return;
     // Another machine's cleanup feed (its own subIds) first: the local branches below take every cleanup frame.
     if (this.remoteStorage.handleFrame(frame)) return;
@@ -523,11 +532,17 @@ export abstract class HostClientFrames extends HostClientConnection {
         if (!this.pageAnswers.length) this.projectPages.reset();
       }
       for (const reply of this.pageAnswers.splice(0)) this.projectPages.replace(reply.pages, reply.nodeId);
+      if (this.projectPages.supported) {
+        this.projectPages.setFleetListSupport(this.hostFlags.fleetThreadPages);
+      }
     }
     if (this.applyFullSync(frame)) return;
     if (frame.type === "thread_caught_up" && this.retryUnderNewReplayRule(frame)) return;
     this.flushStreamDrafts();
     const toolOutput = isToolOutputFrame(this.snapshot.state, frame);
+    if (frame.type === "cards_caught_up" && frame.delta === true) {
+      frame = { ...frame, cursor: applyCardCursorCaughtUp(this.snapshot.state.cardCursor, frame.cursor, true) };
+    }
     const { state, outgoing } = apply(this.snapshot.state, frame);
     if (state !== this.snapshot.state) {
       if (toolOutput) this.setToolOutput(state);

@@ -12,13 +12,27 @@ impl Host {
     }
 
     pub fn fence_lock(&self, id: &ThreadId) -> Arc<tokio::sync::Mutex<()>> {
+        let mut fences = self.inner.fences.lock().expect("fences");
+        if let Some(fence) = fences.get(id) {
+            return fence.clone();
+        }
+        // A new entry: once the map has doubled since its last sweep, drop the fences nobody
+        // holds or waits for (handles are only made under this lock, so a count of 1 cannot
+        // grow meanwhile). Amortized O(1); a deleted thread's fence goes in [Host::forget_thread].
+        if fences.len() >= FENCE_SWEEP_MIN && fences.len().is_power_of_two() {
+            fences.retain(|_, fence| Arc::strong_count(fence) > 1);
+        }
+        fences.entry(id.clone()).or_default().clone()
+    }
+
+    /// Threads with a fence entry now (tests).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fence_entries(&self) -> usize {
         self.inner
             .fences
             .lock()
-            .expect("fences")
-            .entry(id.clone())
-            .or_default()
-            .clone()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
     }
 
     /// Ask an existing thread actor to stop its warm idle engine session before restoring or
@@ -173,13 +187,29 @@ impl Host {
     /// How many tasks were tracked so far (tests: mark before a step that spawns some).
     #[cfg(any(test, feature = "test-support"))]
     pub fn tracked_tasks(&self) -> usize {
-        self.inner.tasks.lock().expect("tasks").len()
+        self.inner.tasks.lock().expect("tasks").tracked()
+    }
+
+    /// Handles of tracked tasks the host still keeps (finished ones are dropped as it goes).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn kept_task_handles(&self) -> usize {
+        self.inner
+            .tasks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .kept()
     }
 
     /// Aborts every task tracked after the first `from` (tests: a task stopped before it ran).
     #[cfg(all(any(test, feature = "test-support"), unix))]
     pub fn abort_tracked_since(&self, from: usize) {
-        for task in &self.inner.tasks.lock().unwrap_or_else(|e| e.into_inner())[from..] {
+        for task in self
+            .inner
+            .tasks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .since(from)
+        {
             task.abort();
         }
     }
@@ -187,8 +217,11 @@ impl Host {
     /// Whether every task tracked after the first `from` has finished.
     #[cfg(test)]
     pub(crate) fn tracked_finished_since(&self, from: usize) -> bool {
-        self.inner.tasks.lock().expect("tasks")[from..]
-            .iter()
+        self.inner
+            .tasks
+            .lock()
+            .expect("tasks")
+            .since(from)
             .all(|task| task.is_finished())
     }
 
@@ -451,6 +484,15 @@ impl Host {
     /// spawns nothing.
     pub(crate) fn forget_thread(&self, id: &ThreadId) {
         self.stream_clear(id);
+        {
+            let mut fences = self.inner.fences.lock().unwrap_or_else(|e| e.into_inner());
+            if fences
+                .get(id)
+                .is_some_and(|fence| Arc::strong_count(fence) == 1)
+            {
+                fences.remove(id);
+            }
+        }
         self.inner.runtime.lock().expect("runtime").remove(id);
         self.inner.sessions.lock().expect("sessions").remove(id);
         self.inner.live.lock().expect("live").remove(id);
@@ -517,3 +559,57 @@ impl Host {
         }
     }
 }
+
+/// A fence map this size or more is swept when it doubles ([Host::fence_lock]).
+const FENCE_SWEEP_MIN: usize = 64;
+
+/// The host's tracked task handles ([Host::track]), aborted on shutdown. A finished task's handle
+/// is dropped once the kept list has doubled since the last sweep, so a long-running host keeps
+/// about as many handles as it has live tasks. Every task keeps its tracking number (its index
+/// among all tasks ever tracked), which the test helpers address.
+#[derive(Default)]
+pub(crate) struct TrackedTasks {
+    /// (tracking number, handle), oldest first.
+    kept: Vec<(usize, tokio::task::AbortHandle)>,
+    tracked: usize,
+}
+
+impl TrackedTasks {
+    const SWEEP_MIN: usize = 64;
+
+    pub(crate) fn push(&mut self, task: tokio::task::AbortHandle) {
+        if self.kept.len() >= Self::SWEEP_MIN && self.kept.len().is_power_of_two() {
+            self.kept.retain(|(_, task)| !task.is_finished());
+        }
+        self.kept.push((self.tracked, task));
+        self.tracked += 1;
+    }
+
+    /// Every handle still kept, for shutdown; tracking numbers go on from where they were.
+    pub(crate) fn drain(&mut self) -> Vec<tokio::task::AbortHandle> {
+        self.kept.drain(..).map(|(_, task)| task).collect()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn tracked(&self) -> usize {
+        self.tracked
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn kept(&self) -> usize {
+        self.kept.len()
+    }
+
+    /// Kept handles of the tasks tracked from number `from` on (a dropped one had finished).
+    #[cfg(any(test, feature = "test-support"))]
+    fn since(&self, from: usize) -> impl Iterator<Item = &tokio::task::AbortHandle> {
+        self.kept
+            .iter()
+            .filter(move |(n, _)| *n >= from)
+            .map(|(_, task)| task)
+    }
+}
+
+#[cfg(test)]
+#[path = "host_threads_tests.rs"]
+mod tests;

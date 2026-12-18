@@ -14,7 +14,15 @@ android {
     targetSdkVersion rootProject.ext.targetSdkVersion
     consumerProguardFiles 'consumer-rules.pro'
   }
-  sourceSets { main { java.srcDirs += ['bindings'] } }
+  sourceSets {
+    main {
+      java.srcDirs += [
+        'bindings',
+        '../../../../../native/android/libs/goat-pen-core/src/main/java',
+        '../../../../../native/android/libs/goat-pen-core/src/main/ffi-java',
+      ]
+    }
+  }
 }
 dependencies {
   implementation project(':expo-modules-core')

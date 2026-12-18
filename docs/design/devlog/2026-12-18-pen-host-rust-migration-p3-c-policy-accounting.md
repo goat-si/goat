@@ -145,6 +145,36 @@ review, Codex `gpt-6.3-astra` (high, default tier), of the exact head `b905acaa`
 behaviour and parity tests, Go 1.26.11 included). Its P2 and P3 items fix forward (Open Gaps 4). Only this entry changed
 after that review.
 
+## Fix forward
+
+Branch `feat/p3-c-fix-forward` over the PR head `2609b184` (#6385) takes the final review's P2 and P3 items:
+
+- `ws_ticket.rs` reads `Content-Type` as bytes (`mime.ParseMediaType` keeps values as bytes): two different non-UTF-8 quoted
+  values of one parameter now conflict (415), the same one repeated does not, and a non-UTF-8 media type fails. Byte
+  fixtures in `media_types_parse_as_go`; with the old lossy read put back, the conflicting pair passes and the test fails.
+- `revocation.rs` keeps keys and reasons as shared `Arc<str>`; a snapshot holds the store's lock only to prune, filter by
+  event id and copy handles (`matching_since`), and sorts and merges after the store and subscriber locks are released
+  (`merge`). The stream builds a resync snapshot on a blocking thread. Behaviour unchanged (parity 195/195).
+- `meter.rs` keeps each account's rooms on the account (Go's `rooms` and `roomSet`, under the book's lock), so
+  `sibling_rooms(&acct, exclude: Option<RoomId>)` reaches the rooms of the account the caller captured, and account rooms
+  pass no room (`accountroom.go:396,404`). Test `siblings_follow_the_captured_account`.
+- `traffic.rs`'s lock test asserts from inside each collector that it runs with the summary lock held, instead of a fixed
+  sleep (`summaries_collect_under_the_summary_lock`); with collection moved before the lock, it fails.
+
+Review, Codex `gpt-6.3-astra` (high, default tier), one round on `f6873775`: APPROVE, 0 P0 and 0 P1. Its two items are
+fixed here, each with a test that fails on the code before it:
+
+- P2: the stream's resync waited for its snapshot job without watching Close or the client; with the blocking pool
+  busy a closed stream kept its subscription. The wait now races `revStop` and the client (Go's select,
+  `revocation.go:1204-1221`), a job not started is dropped, and the job reads the clock when it runs. Test
+  `p3c_close_ends_a_stream_waiting_for_a_resync_snapshot` (one blocking thread, held busy).
+- P3: a media-type token took DEL (0x7f); Go's `isTokenChar` stops below it (`mime/grammar.go`). Fixtures in
+  `media_types_parse_as_go`.
+
+Proofs on the fix-forward head: `cargo test --locked -p goat2-pen-relay` -> lib 56, `p3c_admission` 7, `p3c_go_parity` 1 (195
+cases equal to Go), 0 failed; clippy `--all-targets -D warnings`, `cargo fmt --all --check`, `check-layers.py --manifests` and
+`git diff --check` clean. The two items above were changed after that review and checked by these tests only.
+
 ## Open Gaps
 
 1. Wiring (P3-A): the core implements `SocketKicks`, builds `Policy`, `MeterBook`, `QuotaBook`, `Traffic` and
@@ -157,9 +187,4 @@ after that review.
    header bytes that are not UTF-8 are read as Go reads them where the result can differ
    (tokens, tickets, bearer schemes), and through `String::from_utf8_lossy` where it cannot (proxy headers, cursors).
 3. `p3c_go_parity` needs `go` on the test machine (as the other Pen oracle tests do) and fails, never skips, without it.
-4. Fix forward from the final review (P2 and P3, not blocking): keep `Content-Type` parameter values as bytes, so two
-   different non-UTF-8 quoted values of one parameter stay different (Go answers 415; `ws_ticket.rs`, Go
-   `mime/mediatype.go:185-187`); build stream snapshots without copying every string and sorting every key under both
-   locks, and off the tokio workers (`revocation.rs` `snapshot_since`, `revstream.rs`); let `MeterBook::sibling_rooms` take an
-   optional room and match the account handle the core captured (`meter.go:253-267`, `accountroom.go:396,404`); replace the
-   fixed sleep in `close_waits_for_a_summary_holding_taken_bytes` with an explicit check that the collector holds the lock.
+4. The final review's P2 and P3 items are taken in "Fix forward" above (`feat/p3-c-fix-forward`).

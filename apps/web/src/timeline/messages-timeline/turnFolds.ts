@@ -150,40 +150,39 @@ export function retainedAssistantReplyEntryIds(
   return replyEntryIds;
 }
 
-const EMPTY_OPEN_REQUEST_IDS: ReadonlySet<string> = new Set();
+const EMPTY_REQUEST_IDS: ReadonlySet<string> = new Set();
 
-// A stored answer is never pending. Otherwise the request is pending only while its id is still open:
-// dismissed, cancelled, expired, message-mode, and unloaded questions leave questionAnswer unset too.
-function pendingQuestionIsOpen(entry: TimelineEntry, openRequestIds: ReadonlySet<string>): boolean {
-  if (
-    entry.kind !== "work" ||
-    entry.entry.itemType !== "user_input_request" ||
-    entry.entry.questionAnswer !== undefined
-  ) {
-    return false;
-  }
+// A question keeps the message before it readable while it is open (#6048) and once a person answered it (#6296): the
+// answer card stays in the timeline, and the person acts on that message next. An answer is a stored questionAnswer or
+// an `answered` request.resolved line. Dismissed, cancelled, expired, message-mode and unloaded questions have neither.
+function questionKeepsContext(
+  entry: TimelineEntry,
+  openRequestIds: ReadonlySet<string>,
+  answeredRequestIds: ReadonlySet<string>,
+): boolean {
+  if (entry.kind !== "work" || entry.entry.itemType !== "user_input_request") return false;
+  if (entry.entry.questionAnswer !== undefined) return true;
+  const named = (id: string) => openRequestIds.has(id) || answeredRequestIds.has(id);
   const payload = entry.entry.structuredPayload;
   if (payload !== undefined && payload.type === "user_input_request") {
-    return (
-      openRequestIds.has(payload.requestId) ||
-      openRequestIds.has(`${payload.runId ?? ""}/${payload.id}`)
-    );
+    return named(payload.requestId) || named(`${payload.runId ?? ""}/${payload.id}`);
   }
-  return openRequestIds.has(`${entry.entry.runId ?? ""}/${entry.id}`);
+  return named(`${entry.entry.runId ?? ""}/${entry.id}`);
 }
 
-// While a user-input request is still open, the assistant message just before it stays readable,
+// While a user-input request is open or answered, the assistant message just before it stays readable,
 // including a table or live-html fence in that message. A tool between them stays folded. The walk
 // stops at an earlier question, a user message, another attempt, and the steer before this segment.
-function pendingQuestionContextEntryIds(
+function questionContextEntryIds(
   entries: readonly TimelineEntry[],
   steerSegments: readonly { readonly startIndex: number }[],
   openRequestIds: ReadonlySet<string>,
+  answeredRequestIds: ReadonlySet<string>,
 ): ReadonlySet<string> {
   const kept = new Set<string>();
   for (let index = 0; index < entries.length; index += 1) {
     const entry = entries[index];
-    if (entry === undefined || !pendingQuestionIsOpen(entry, openRequestIds)) continue;
+    if (entry === undefined || !questionKeepsContext(entry, openRequestIds, answeredRequestIds)) continue;
     const attemptId = entry.attempt?.id ?? null;
     const segmentStart =
       steerSegments.findLast((segment) => segment.startIndex <= index)?.startIndex ?? 0;
@@ -349,6 +348,8 @@ export function deriveTurnFolds(input: {
   hostFoldedTurns?: ReadonlyMap<RunId, HostFoldedTurn> | undefined;
   /** Request ids still open in the log, plus `runId/itemId` for each. Omitted means no question context is kept. */
   openRequestIds?: ReadonlySet<string> | undefined;
+  /** Request ids a person answered in the log, keyed like `openRequestIds` (#6296). */
+  answeredRequestIds?: ReadonlySet<string> | undefined;
 }): ReadonlyMap<string, TurnFold> {
   const interruptedRunIds = new Set<RunId>();
   const promptIndexByRunId = new Map<RunId, number>();
@@ -464,10 +465,11 @@ export function deriveTurnFolds(input: {
       continue;
     }
     const hiddenEntryIds = new Set<string>();
-    const questionContextEntryIds = pendingQuestionContextEntryIds(
+    const keptQuestionContextIds = questionContextEntryIds(
       group.entries,
       group.steerSegments,
-      input.openRequestIds ?? EMPTY_OPEN_REQUEST_IDS,
+      input.openRequestIds ?? EMPTY_REQUEST_IDS,
+      input.answeredRequestIds ?? EMPTY_REQUEST_IDS,
     );
     const terminalEntryIndex = group.terminalEntry
       ? group.entries.findIndex((entry) => entry.id === group.terminalEntry?.id)
@@ -522,7 +524,7 @@ export function deriveTurnFolds(input: {
         input.liveSubagentEntryIds.has(entry.id) ||
         input.retainedAssistantReplyEntryIds.has(entry.id) ||
         trailingReplyEntryIds.has(entry.id) ||
-        questionContextEntryIds.has(entry.id)
+        keptQuestionContextIds.has(entry.id)
       ) {
         continue;
       }

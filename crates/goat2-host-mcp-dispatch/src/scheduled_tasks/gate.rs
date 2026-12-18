@@ -496,6 +496,42 @@ pub async fn fence_and_authorize_schedule_write(
     // In `ApprovalRequired` (or `Unknown`), require explicit person approval on the needs-you dock.
     let mode = normalize_runtime_mode(&card.engine.runtime_mode);
     if !matches!(mode, RuntimeMode::ApprovalRequired) {
+        if mode == RuntimeMode::FullAccess {
+            // A Decline the person gave for schedule writes earlier in the run (before raising
+            // the thread to full-access, or inside a code cell for a schedule tool) still stands.
+            let cloned_host = host.clone();
+            let thread = caller.thread_id.clone();
+            let run = caller.run_id.clone();
+            let (fenced, declined) = tokio::task::spawn_blocking(move || {
+                let base = request_id_for_schedule_write(&thread, &run);
+                let declined = cloned_host.store().read_after(&thread, 0).map(|lines| {
+                    crate::grants::declined_in_run(
+                        lines.iter().map(|l| &l.event),
+                        &run,
+                        &base,
+                        None,
+                        |p| p.starts_with("schedule."),
+                    )
+                });
+                (fenced, declined)
+            })
+            .await
+            .map_err(|_| unavailable())?;
+            if declined.map_err(|_| unavailable())? {
+                return Err(SurfaceResult::err(
+                    ErrorCode::PermissionDenied,
+                    "capability_denied",
+                    format!(
+                        "A person declined {SCHEDULE_WRITE_SCOPE} for this run. Ask again in a later run."
+                    ),
+                    false,
+                ));
+            }
+            if !crate::grants::full_access_mode_now(host, &caller.thread_id) {
+                return Err(crate::grants::mode_changed());
+            }
+            return Ok(fenced);
+        }
         return Ok(fenced);
     }
 

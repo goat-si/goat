@@ -16,7 +16,6 @@ import {
   LIVE_VISUAL_PATCH_THROTTLE_MS,
   LIVE_VISUAL_READY_MIN_HEIGHT_PX,
   WIDGET_STREAM_MAX_BYTES,
-  goatVizPatchMessage,
   goatVizThemeMessage,
   readGoatVizError,
   readGoatVizFollowUp,
@@ -28,38 +27,24 @@ import {
   type WidgetDisplayMode,
 } from "@goat2/client/html-render";
 import {
-  buildLiveVisualShellHtml,
-  buildLiveVisualShellUrl,
-  canLoadLiveVisualShellRoute,
   goatVizVisibilityMessage,
   stepLiveVisualHeight,
 } from "./liveVisualShell";
-
-const FAST_CHART_SIGNAL_HINT_RE = /\bchart\b|chart(?:\.umd)?(?:\.min)?\.js|chart\.js|goatviz/i;
-const EXTERNAL_CHART_SCRIPT_STRIP_RE =
-  /<script\b[^>]*\bsrc\s*=\s*(?:"[^"]*(?:cdn\.jsdelivr\.net\/npm\/chart\.js|cdnjs\.cloudflare\.com\/ajax\/libs\/Chart\.js|unpkg\.com\/chart\.js|chart(?:\.umd)?(?:\.min)?\.js)[^"]*"|'[^']*(?:cdn\.jsdelivr\.net\/npm\/chart\.js|cdnjs\.cloudflare\.com\/ajax\/libs\/Chart\.js|unpkg\.com\/chart\.js|chart(?:\.umd)?(?:\.min)?\.js)[^']*')[^>]*>\s*<\/script>/gi;
-
-let vizChartRuntimeModulePromise: Promise<typeof import("./vizChartRuntimeLazy")> | null = null;
-function loadVizChartRuntimeModule(): Promise<typeof import("./vizChartRuntimeLazy")> {
-  if (vizChartRuntimeModulePromise === null) {
-    vizChartRuntimeModulePromise = import("./vizChartRuntimeLazy").catch((err: unknown) => {
-      vizChartRuntimeModulePromise = null;
-      throw err;
-    });
-  }
-  return vizChartRuntimeModulePromise;
-}
 import {
-  MaximizeIcon as Maximize2Icon,
-  TriangleAlertIcon,
-  WrenchIcon,
-  XIcon,
-} from "~/components/solar";
+  confirmLiveVisualExternalLink,
+  currentHostOrigin,
+  reportLiveVisualOpenLinkFailure,
+  resolveSafeLiveVisualLink,
+} from "./liveVisualLinkGuard";
+import {
+  createLiveVisualShellState,
+  dispatchLiveVisualPatch,
+  releaseLiveVisualTimersAndPort,
+  stripExternalChartScripts,
+  type LiveVisualShellState,
+} from "./liveVisualPatch";
 import { memo, useEffect, useEffectEvent, useRef, useState } from "react";
-import {
-  isEnvironmentUrlUnreachableError,
-  openEnvironmentUrlExternally,
-} from "~/browser/openEnvironmentUrl";
+import { openEnvironmentUrlExternally } from "~/browser/openEnvironmentUrl";
 import { useOpenLink } from "~/browser/useOpenLink";
 import { useLiveVisualFollowUp } from "./liveVisualFollowUp";
 import { useHtmlRenderTheme } from "~/hooks/useHtmlRenderTheme";
@@ -67,13 +52,16 @@ import { useOpenChangeRequestLink } from "~/lib/openPullRequestLink";
 import { cn } from "~/lib/utils";
 import { readLocalApi } from "~/localApi";
 import { getSharedWidgetViewportLru } from "../../timeline/widgetViewportLru";
-import { Button } from "~/components/ui/button";
-import { toastManager } from "~/components/ui/toast";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { deferredOverlay } from "../../deferredDialog.ts";
 import { SaveAsArtifactButton } from "./SaveAsArtifactButton";
 import { SavedArtifactChip } from "./TurnArtifactCards";
 import { buildLiveVisualArtifactHtml } from "./liveVisualArtifact";
+import {
+  LiveVisualDehydratedCard,
+  LiveVisualErrorBanner,
+  LiveVisualExpandButton,
+  LiveVisualSkeleton,
+} from "./LiveVisualChrome";
 
 const LiveVisualFullscreenDialog = deferredOverlay(
   () => import("./LiveVisualFullscreenDialog").then((m) => m.LiveVisualFullscreenDialog),
@@ -126,21 +114,10 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
   // Uses `/live-visual-shell.html` over HTTP/custom-scheme so Chromium/Electron gives the sandboxed
   // iframe its own zero-egress CSP instead of inheriting the parent's `script-src 'self'`.
   const [initialTheme] = useState(theme);
-  const useShellRoute = canLoadLiveVisualShellRoute();
   const shellKey = compact ? "1" : "0";
-  const [shell, setShell] = useState<{ key: string; url: string | null; html: string | null } | null>(null);
+  const [shell, setShell] = useState<LiveVisualShellState | null>(null);
   if (shell === null || shell.key !== shellKey) {
-    setShell(useShellRoute
-      ? {
-          key: shellKey,
-          url: buildLiveVisualShellUrl(initialTheme, { compact }),
-          html: null,
-        }
-      : {
-          key: shellKey,
-          url: null,
-          html: buildLiveVisualShellHtml(initialTheme, { compact }),
-        });
+    setShell(createLiveVisualShellState(initialTheme, compact));
   }
   const shellUrl = shell?.url ?? null;
   const shellHtml = shell?.html ?? null;
@@ -155,7 +132,9 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
   const inViewportRef = useRef(true);
   const pendingPatchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const heightDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const latestPropsRef = useLatestRef({ html: props.html, isFinal: props.isFinal });
+  const confirmingLinkRef = useRef(false);
+  const mountedRef = useRef(true);
+  const latestPropsRef = useLatestRef({ id: props.id, html: props.html, isFinal: props.isFinal });
 
   const lru = getSharedWidgetViewportLru();
   const cachedHeight = lru.getCachedHeight(props.id);
@@ -178,7 +157,7 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
   }
 
   const bounded = truncateWidgetHtmlToBudget(
-    props.html.replace(EXTERNAL_CHART_SCRIPT_STRIP_RE, ""),
+    stripExternalChartScripts(props.html),
     WIDGET_STREAM_MAX_BYTES,
   );
 
@@ -259,37 +238,41 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
   const openLink = useOpenLink(props.threadRef);
   const openExternal = useEffectEvent(
     (href: string, modifiers: { metaKey: boolean; ctrlKey: boolean }) => {
-      const reportFailure = (cause: unknown) => {
-        if (isEnvironmentUrlUnreachableError(cause)) {
-          toastManager.add({
-            type: "error",
-            title: t("chat.visualOpenFailed"),
-            description: cause.message,
-          });
-        } else {
-          console.error(cause);
-        }
-      };
-      if (modifiers.metaKey || modifiers.ctrlKey) {
-        void (
-          props.threadRef
-            ? openEnvironmentUrlExternally(props.threadRef.environmentId, href)
-            : readLocalApi()?.shell.openExternal(href)
-        )?.catch(reportFailure);
-        return;
-      }
-      if (
-        props.threadRef !== undefined &&
-        openChangeRequestLink(
-          { ...modifiers, preventDefault: () => undefined, stopPropagation: () => undefined },
-          href,
-          undefined,
-          props.threadRef.environmentId,
-        )
-      ) {
-        return;
-      }
-      void openLink(href, { event: modifiers }).catch(reportFailure);
+      const safeHref = resolveSafeLiveVisualLink(href);
+      if (safeHref === undefined || confirmingLinkRef.current) return;
+      const requestVisualId = latestPropsRef.current.id;
+      confirmingLinkRef.current = true;
+      void confirmLiveVisualExternalLink(safeHref, t("browser.permissions.openExternal"))
+        .then((confirmed) => {
+          if (!confirmed || !mountedRef.current || latestPropsRef.current.id !== requestVisualId) {
+            return;
+          }
+          const reportFailure = (cause: unknown) =>
+            reportLiveVisualOpenLinkFailure(cause, t("chat.visualOpenFailed"));
+          if (modifiers.metaKey || modifiers.ctrlKey) {
+            void (
+              props.threadRef
+                ? openEnvironmentUrlExternally(props.threadRef.environmentId, safeHref)
+                : readLocalApi()?.shell.openExternal(safeHref)
+            )?.catch(reportFailure);
+            return;
+          }
+          if (
+            props.threadRef !== undefined &&
+            openChangeRequestLink(
+              { ...modifiers, preventDefault: () => undefined, stopPropagation: () => undefined },
+              safeHref,
+              undefined,
+              props.threadRef.environmentId,
+            )
+          ) {
+            return;
+          }
+          void openLink(safeHref, { event: modifiers }).catch(reportFailure);
+        })
+        .finally(() => {
+          confirmingLinkRef.current = false;
+        });
     },
   );
 
@@ -323,7 +306,9 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
       navigator.userActivation?.isActive !== false;
     if (!userActive) return;
 
-    const linkMsg = readGoatVizOpenLink(event.data);
+    const linkMsg = readGoatVizOpenLink(event.data, {
+      currentOrigin: currentHostOrigin() ?? null,
+    });
     if (linkMsg !== undefined) {
       openExternal(linkMsg.href, linkMsg);
       return;
@@ -337,54 +322,26 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
   const flushPatch = useEffectEvent(() => {
     const port = portRef.current;
     if (port === null) return;
-    const latest = latestPropsRef.current;
-    const stripped = latest.html.replace(EXTERNAL_CHART_SCRIPT_STRIP_RE, "");
-    const clipped = truncateWidgetHtmlToBudget(stripped, WIDGET_STREAM_MAX_BYTES);
-    const maybeNeedsChartRuntime =
-      latest.isFinal &&
-      !chartRuntimeSentRef.current &&
-      FAST_CHART_SIGNAL_HINT_RE.test(latest.html);
-    if (maybeNeedsChartRuntime) {
-      if (chartRuntimeLoadingPortRef.current === port) return;
-      chartRuntimeLoadingPortRef.current = port;
-      void loadVizChartRuntimeModule().then(
-        (mod) => {
-          if (portRef.current !== port) return;
-          chartRuntimeLoadingPortRef.current = null;
-          const current = latestPropsRef.current;
-          const rewritten = mod.rewriteExternalChartScripts(current.html);
-          const currentClipped = truncateWidgetHtmlToBudget(rewritten, WIDGET_STREAM_MAX_BYTES);
-          const runtimeJs =
-            current.isFinal && mod.needsChartRuntime(current.html)
-              ? mod.loadVizChartRuntime()
-              : undefined;
-          if (runtimeJs !== undefined) {
-            chartRuntimeSentRef.current = true;
-          }
-          patchSeqRef.current += 1;
-          lastPatchAtRef.current = Date.now();
-          port.postMessage(
-            goatVizPatchMessage(currentClipped.html, current.isFinal, patchSeqRef.current, runtimeJs),
-          );
-        },
-        () => {
-          if (portRef.current !== port) return;
-          chartRuntimeLoadingPortRef.current = null;
-          const current = latestPropsRef.current;
-          const currentStripped = current.html.replace(EXTERNAL_CHART_SCRIPT_STRIP_RE, "");
-          const currentClipped = truncateWidgetHtmlToBudget(currentStripped, WIDGET_STREAM_MAX_BYTES);
-          patchSeqRef.current += 1;
-          lastPatchAtRef.current = Date.now();
-          port.postMessage(
-            goatVizPatchMessage(currentClipped.html, current.isFinal, patchSeqRef.current),
-          );
-        },
-      );
-      return;
-    }
-    patchSeqRef.current += 1;
-    lastPatchAtRef.current = Date.now();
-    port.postMessage(goatVizPatchMessage(clipped.html, latest.isFinal, patchSeqRef.current));
+    dispatchLiveVisualPatch({
+      port,
+      isCurrentPort: (candidate) => portRef.current === candidate,
+      getLatest: () => latestPropsRef.current,
+      getChartRuntimeSent: () => chartRuntimeSentRef.current,
+      setChartRuntimeSent: (sent) => {
+        chartRuntimeSentRef.current = sent;
+      },
+      getChartRuntimeLoadingPort: () => chartRuntimeLoadingPortRef.current,
+      setChartRuntimeLoadingPort: (loadingPort) => {
+        chartRuntimeLoadingPortRef.current = loadingPort;
+      },
+      nextSeq: () => {
+        patchSeqRef.current += 1;
+        return patchSeqRef.current;
+      },
+      markPatchedNow: () => {
+        lastPatchAtRef.current = Date.now();
+      },
+    });
   });
 
   // Throttled 120ms goat/patch delivery during streaming; immediate flush on isFinal.
@@ -427,18 +384,7 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
   // oxlint-disable-next-line goat/react-effect-budget -- Releases MessagePort and debounce timers on dehydration/unmount.
   useEffect(() => {
     if (isActive) return;
-    if (pendingPatchTimerRef.current !== null) {
-      clearTimeout(pendingPatchTimerRef.current);
-      pendingPatchTimerRef.current = null;
-    }
-    if (heightDebounceTimerRef.current !== null) {
-      clearTimeout(heightDebounceTimerRef.current);
-      heightDebounceTimerRef.current = null;
-    }
-    if (portRef.current !== null) {
-      portRef.current.close();
-      portRef.current = null;
-    }
+    releaseLiveVisualTimersAndPort({ pendingPatchTimerRef, heightDebounceTimerRef, portRef });
     chartRuntimeSentRef.current = false;
     chartRuntimeLoadingPortRef.current = null;
     loadCountRef.current = 0;
@@ -446,11 +392,10 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
 
   // oxlint-disable-next-line goat/react-effect-budget -- Releases MessagePort and timers when LiveVisualFrame unmounts.
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
-      if (pendingPatchTimerRef.current !== null) clearTimeout(pendingPatchTimerRef.current);
-      if (heightDebounceTimerRef.current !== null) clearTimeout(heightDebounceTimerRef.current);
-      portRef.current?.close();
-      portRef.current = null;
+      mountedRef.current = false;
+      releaseLiveVisualTimersAndPort({ pendingPatchTimerRef, heightDebounceTimerRef, portRef });
     };
   }, []);
 
@@ -505,16 +450,7 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
     chartRuntimeSentRef.current = false;
     chartRuntimeLoadingPortRef.current = null;
     return () => {
-      if (pendingPatchTimerRef.current !== null) {
-        clearTimeout(pendingPatchTimerRef.current);
-        pendingPatchTimerRef.current = null;
-      }
-      if (heightDebounceTimerRef.current !== null) {
-        clearTimeout(heightDebounceTimerRef.current);
-        heightDebounceTimerRef.current = null;
-      }
-      portRef.current?.close();
-      portRef.current = null;
+      releaseLiveVisualTimersAndPort({ pendingPatchTimerRef, heightDebounceTimerRef, portRef });
       chartRuntimeLoadingPortRef.current = null;
     };
   }, [props.id, compact]);
@@ -577,37 +513,14 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
                   load={() => buildLiveVisualArtifactHtml(props.html, displayTitle, theme)}
                 />
               ) : null}
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      type="button"
-                      aria-label={t("chat.visualFullScreen")}
-                      size="icon-xs"
-                      variant="ghost"
-                      className="text-muted-foreground hover:text-foreground"
-                      onClick={() => setExpanded(true)}
-                    />
-                  }
-                >
-                  <Maximize2Icon className="size-3.5" />
-                </TooltipTrigger>
-                <TooltipPopup side="left">{t("chat.visualFullScreen")}</TooltipPopup>
-              </Tooltip>
+              <LiveVisualExpandButton onExpand={() => setExpanded(true)} />
             </div>
           </header>
           <div
             className="relative w-full overflow-hidden rounded-[var(--radius)]"
             style={{ height }}
           >
-            {!ready ? (
-              <div
-                data-visual-skeleton="true"
-                className="absolute inset-0 flex items-center justify-center rounded-[10px] border-[length:var(--hairline-width,1px)] border-(--border-subtle,var(--border)) bg-(--surface-code-well,var(--muted)) text-xs text-muted-foreground"
-              >
-                {t("chat.visualRenderingTitle", { title: displayTitle })}
-              </div>
-            ) : null}
+            {!ready ? <LiveVisualSkeleton displayTitle={displayTitle} /> : null}
             <iframe
               key={`${props.id}:${compact ? "compact" : "default"}`}
               ref={frameRef}
@@ -631,16 +544,11 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
           </div>
         </>
       ) : (
-        <button
-          type="button"
-          data-visual-dehydrated="true"
-          onClick={() => lru.touch(props.id)}
-          className="flex w-full flex-col items-center justify-center gap-1 rounded-[10px] border-[length:var(--hairline-width,1px)] border-(--border-subtle,var(--border)) bg-(--surface-code-well,var(--muted)) px-4 text-center text-xs text-muted-foreground hover:bg-(--surface-row-hover,var(--muted))"
-          style={{ height }}
-        >
-          <span className="font-medium text-foreground">{displayTitle}</span>
-          <span>{t("chat.visualRestore")}</span>
-        </button>
+        <LiveVisualDehydratedCard
+          displayTitle={displayTitle}
+          height={height}
+          onRestore={() => lru.touch(props.id)}
+        />
       )}
 
       {bounded.truncated ? (
@@ -650,33 +558,11 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
       ) : null}
 
       {runtimeError !== null && !errorDismissed ? (
-        <div
-          role="status"
-          data-visual-error-banner="true"
-          className="mt-1.5 flex items-center justify-between gap-2 rounded-[10px] border-[length:var(--hairline-width,1px)] border-(--border-subtle,var(--border)) bg-(--surface-code-well,var(--card)) px-2.5 py-1.5 text-xs text-foreground"
-        >
-          <div className="flex min-w-0 items-center gap-1.5">
-            <TriangleAlertIcon className="size-3.5 shrink-0 text-destructive" />
-            <span className="truncate text-muted-foreground">
-              {t("chat.visualError", { error: runtimeError.message })}
-            </span>
-          </div>
-          <div className="flex shrink-0 items-center gap-1">
-            <Button type="button" size="xs" variant="outline" onClick={triggerFixVisual}>
-              <WrenchIcon className="size-3" />
-              <span>{t("chat.visualFix")}</span>
-            </Button>
-            <Button
-              type="button"
-              size="icon-xs"
-              variant="ghost"
-              aria-label={t("chat.visualDismiss")}
-              onClick={() => setErrorDismissed(true)}
-            >
-              <XIcon className="size-3" />
-            </Button>
-          </div>
-        </div>
+        <LiveVisualErrorBanner
+          message={runtimeError.message}
+          onFixVisual={triggerFixVisual}
+          onDismiss={() => setErrorDismissed(true)}
+        />
       ) : null}
 
       {expanded ? (

@@ -591,39 +591,10 @@ pub struct PeerHostUsage {
 /// The peer router's persistent multiplexed request/response path (Pen 2 authenticated members only; never on UI listener).
 pub const PEER_MUX_PATH: &str = "/mesh/mux";
 
-/// One multiplexed request sent over a persistent [PEER_MUX_PATH] stream.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PeerMuxRequest {
-    pub req_id: String,
-    pub op: PeerMuxOp,
-}
-
-/// Operation requested over a persistent [PEER_MUX_PATH] stream.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PeerMuxOp {
-    HostStatus,
-    Ping,
-    /// This host's whole live heads digest ([MESH_CAP_LIVE_HEADS] peers only; an older peer answers an
-    /// unreadable request with `ok: false`).
-    LiveHeads,
-}
-
-/// Multiplexed response returned over a persistent [PEER_MUX_PATH] stream.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PeerMuxResponse {
-    pub req_id: String,
-    pub ok: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status: Option<PeerHostStatus>,
-    /// The answer to [PeerMuxOp::LiveHeads].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub live_heads: Option<goat2_mesh::live_heads::LiveHeadDigest>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-}
+/// The mux wire types and the status hash, kept in [crate::peer_mux].
+pub use crate::peer_mux::{
+    LiveHeadsSince, PeerMuxOp, PeerMuxRequest, PeerMuxResponse, peer_status_hash,
+};
 
 #[path = "peer_status.rs"]
 mod status;

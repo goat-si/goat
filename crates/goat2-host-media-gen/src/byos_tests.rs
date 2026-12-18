@@ -89,7 +89,9 @@ impl ByosCliRunner for MockCliRunner {
     async fn run(&self, spec: CliCommandSpec) -> Result<CliCommandOutput, MediaGenError> {
         let mut st = self.state.lock().await;
         st.specs.push(spec.clone());
-        if spec.program == "codex" && spec.args.first().map(String::as_str) == Some("login") {
+        if spec.program == "/usr/local/bin/codex"
+            && spec.args.first().map(String::as_str) == Some("login")
+        {
             self.probe_calls.fetch_add(1, Ordering::SeqCst);
             return Ok(if st.codex_logged_in {
                 CliCommandOutput {
@@ -140,7 +142,7 @@ impl ByosCliRunner for MockCliRunner {
             });
         }
         self.exec_calls.fetch_add(1, Ordering::SeqCst);
-        if spec.program == "codex" {
+        if spec.program == "/usr/local/bin/codex" {
             if let Some((path, bytes)) = st.codex_write_file.clone() {
                 if let Some(parent) = path.parent() {
                     std::fs::create_dir_all(parent).unwrap();
@@ -319,11 +321,18 @@ async fn codex_cli_runs_read_only_sandbox_verifies_alpha_and_rejects_unsafe_path
 
     // Verify sandbox flags and `--` separator before user prompt.
     let specs = runner.state.lock().await;
+    let login = specs
+        .specs
+        .iter()
+        .find(|s| s.args == ["login", "status"])
+        .expect("login probe");
+    assert_eq!(login.program, "/usr/local/bin/codex");
     let exec_spec = specs
         .specs
         .iter()
         .find(|s| s.args.first().map(String::as_str) == Some("exec"))
         .expect("exec spec recorded");
+    assert_eq!(exec_spec.program, login.program);
     assert!(exec_spec.args.windows(2).any(|w| w == ["-s", "read-only"]));
     assert!(exec_spec.args.contains(&"--ephemeral".to_owned()));
     assert!(exec_spec.args.contains(&"--".to_owned()));

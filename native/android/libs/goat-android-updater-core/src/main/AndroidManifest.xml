@@ -1,0 +1,3 @@
+<!-- Intentionally empty: REQUEST_INSTALL_PACKAGES and GoatApkUpdateFileProvider are injected ONLY
+     in sideload builds (never in Play AAB builds). -->
+<manifest />

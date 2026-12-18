@@ -123,6 +123,7 @@ type DiffThemeType = "light" | "dark";
 const AUTOMATIC_BASE_REF = "__automatic_base_ref__";
 const DIFF_FILE_TREE_STORAGE_KEY = "goat.diffFileTreeOpen";
 const EMPTY_COLLAPSED_DIFF_FILE_KEYS: ReadonlySet<string> = new Set();
+const EMPTY_AVAILABLE_EDITORS: ReadonlyArray<import("@goat2/contracts").EditorId> = [];
 
 interface DiffPanelProps {
   checkpointControls?: ReactNode;
@@ -201,13 +202,13 @@ export default function DiffPanel({
   const activeCwd = cwd ?? undefined;
   // GOAT 2: the host lists repository-relative paths and this folder stands for the repository (v1 diffRepositoryRoot).
   const activeRepositoryRoot = activeCwd;
-  const serverConfig = useAtomValue(
-    serverEnvironment.configValueAtom(activeThread?.environmentId ?? null),
-  );
+  const availableEditors =
+    useAtomValue(serverEnvironment.availableEditorsAtom(activeThread?.environmentId ?? null)) ??
+    EMPTY_AVAILABLE_EDITORS;
   const onFileContextMenu = useFileContextMenuHandler(activeThread?.environmentId ?? null);
   const openInPreferredEditor = useOpenInPreferredEditor(
     activeThread?.environmentId ?? null,
-    serverConfig?.availableEditors ?? [],
+    availableEditors,
     activeCwd,
     activeThreadId,
   );

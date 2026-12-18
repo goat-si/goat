@@ -536,14 +536,16 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn p3d_manager_run_backs_off_without_a_certificate() {
-        // No certificate and a CA that refuses connections: the loop logs each failure and waits 1, 2, 4... minutes.
+        // No certificate and a directory URL that fails synchronously inside AcmeHttpClient (no OS TCP connect, so
+        // Windows loopback SYN retry cannot race paused-time auto-advance past REQUEST_TIMEOUT): the loop logs each
+        // failure and waits 1, 2, 4... minutes.
         let tmp = tempfile::tempdir().unwrap();
         let lines = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let sink_lines = lines.clone();
         let log: LogSink = Arc::new(move |l: &str| sink_lines.lock().unwrap().push(l.to_owned()));
         let options = AutocertOptions {
             clock: Arc::new(Fixed(utc(2026, 10, 1))),
-            directory_url: "https://127.0.0.1:9/directory".into(),
+            directory_url: "http://127.0.0.1:9/directory".into(),
             ..AutocertOptions::default()
         };
         let m = AutocertManager::with_options(HOST, tmp.path(), Some(log), options).unwrap();
@@ -562,6 +564,11 @@ mod tests {
         }
         run.abort();
         // The clock is fixed, so "retrying after" shows the backoff itself: now + 1, 2 and 4 minutes.
+        assert!(
+            waits.len() >= 3,
+            "expected at least 3 backoff retries, got {waits:?} (logs: {:?})",
+            lines.lock().unwrap()
+        );
         assert_eq!(
             waits[..3],
             [

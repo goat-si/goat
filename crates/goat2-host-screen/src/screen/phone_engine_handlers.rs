@@ -642,6 +642,12 @@ impl Goat2PhoneEngine {
                                 crate::secrets::LoginDelivery::None,
                             );
                         };
+                        if let Err(err) = self.require_input_budget(ctx, &binding.device_id) {
+                            *reply_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Err(err));
+                            return Ok::<_, std::convert::Infallible>(
+                                crate::secrets::LoginDelivery::None,
+                            );
+                        }
                         let provider = Arc::new(HostSecretRefProvider {
                             secret_ref: secret_ref.clone(),
                             value: std::sync::Mutex::new(Some(value)),
@@ -773,6 +779,10 @@ impl Goat2PhoneEngine {
                             return Ok(crate::secrets::LoginDelivery::None);
                         };
                         drop(login_secret);
+                        if let Err(err) = self.require_input_budget(ctx, &binding.device_id) {
+                            *reply_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Err(err));
+                            return Ok(crate::secrets::LoginDelivery::None);
+                        }
 
                         let user_provider = Arc::new(HostSecretRefProvider {
                             secret_ref: secret_ref.clone(),

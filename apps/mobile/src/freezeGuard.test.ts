@@ -59,6 +59,8 @@ const PEN_TRANSPORT_CALLS = {
   penForgetDirectAddrs: "Advances a node epoch and drops its in-memory hints without waiting for a refresh.",
   penClearDirectAddrs: "Advances the global epoch and clears the 32-node cache and bounded refresh bookkeeping.",
   penTransportStats: "Copies fixed-size counters and runtime state without initializing the manager.",
+  penSetActiveScope: "Takes the frame pipeline's in-memory lock (held only for batching, never for I/O), stores the scope and emits the queued batches it brings into view. No transport is created.",
+  penClearActiveScope: "Takes the frame pipeline's in-memory lock, caps each queue's deadline and emits the batches already due. No transport is created.",
 };
 
 function reviewedPenTransport(platform: "android" | "ios"): Record<string, string> {

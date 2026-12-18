@@ -4,7 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 // The Android terminal's render wiring, which plain JVM tests cannot reach (TerminalRenderSchedulerTest,
 // TerminalFrameTest, TerminalMemoryTrimTest and TerminalOutputBufferTest cover the logic).
-const KOTLIN = "./android/src/main/java/expo/modules/goatterminal/";
+const KOTLIN = "../../../../native/android/libs/goat-terminal-core/src/main/java/si/goat/mobile/terminal/";
 
 function read(name: string): string {
   return readFileSync(fileURLToPath(new URL(KOTLIN + name, import.meta.url)), "utf8");
@@ -24,7 +24,7 @@ function block(source: string, opener: string): string {
 }
 
 describe("Android terminal rendering", () => {
-  const view = read("GoatTerminalView.kt");
+  const view = read("GoatTerminalCoreView.kt");
   const canvas = read("TerminalCanvasView.kt");
 
   it("feeds each output chunk at once but renders it in the next frame", () => {
@@ -111,7 +111,7 @@ describe("Android terminal rendering", () => {
 describe("Android terminal native memory", () => {
   it("caps native scrollback at 2 MiB per terminal", () => {
     const jni = readFileSync(
-      fileURLToPath(new URL("./android/src/main/cpp/goat_terminal_jni.cpp", import.meta.url)),
+      fileURLToPath(new URL("../../../../native/android/libs/goat-terminal-core/src/main/cpp/goat_terminal_jni.cpp", import.meta.url)),
       "utf8",
     );
     expect(jni).toContain("constexpr size_t kMaxScrollbackBytes = 2 * 1024 * 1024;");

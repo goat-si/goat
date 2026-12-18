@@ -26,6 +26,10 @@ pub use goat2_host_assets::assets::IMMUTABLE_CACHE_CONTROL;
 
 /// Bodies smaller than this are sent as they are: the frame overhead outweighs the saving.
 pub const MIN_COMPRESS_BYTES: usize = 512;
+/// Bodies from this size on are hashed and compressed on Tokio's blocking pool, so a large
+/// snapshot (up to [MAX_BUFFER_BYTES]) never holds an async worker thread for the SHA-256 and
+/// zstd passes.
+pub const OFFLOAD_BYTES: usize = 64 * 1024;
 const ZSTD_LEVEL: i32 = 5;
 /// A snapshot larger than this is passed through unbuffered rather than held twice in memory.
 const MAX_BUFFER_BYTES: u64 = 64 * 1024 * 1024;
@@ -66,13 +70,26 @@ pub async fn snapshot(request: Request, next: Next) -> Response {
     {
         return response;
     }
-    let (mut parts, body) = response.into_parts();
+    let (parts, body) = response.into_parts();
     let Ok(bytes) = to_bytes(body, usize::MAX).await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
+    finish_snapshot(parts, bytes, &validators, wants_zstd).await
+}
+
+/// The `ETag`, the `304` answer and the zstd encoding of a buffered `200` body; from
+/// [OFFLOAD_BYTES] on, the hash and the encoding run on the blocking pool.
+async fn finish_snapshot(
+    mut parts: axum::http::response::Parts,
+    bytes: axum::body::Bytes,
+    validators: &[HeaderValue],
+    wants_zstd: bool,
+) -> Response {
     if !parts.headers.contains_key(header::ETAG) {
-        let digest = Sha256::digest(&bytes);
-        if let Ok(tag) = HeaderValue::from_str(&format!("W/\"{digest:x}\"")) {
+        let body = bytes.clone();
+        if let Some(digest) = off_worker(bytes.len(), move || Sha256::digest(&body)).await
+            && let Ok(tag) = HeaderValue::from_str(&format!("W/\"{digest:x}\""))
+        {
             parts.headers.insert(header::ETAG, tag);
         }
     }
@@ -99,7 +116,13 @@ pub async fn snapshot(request: Request, next: Next) -> Response {
         .is_none_or(compressible_type);
     if wants_zstd && compressible && bytes.len() >= MIN_COMPRESS_BYTES {
         // An encoder error leaves the identity body: compression is an optimisation only.
-        if let Ok(compressed) = zstd::encode_all(bytes.as_ref(), ZSTD_LEVEL)
+        let body = bytes.clone();
+        let encoded = off_worker(bytes.len(), move || {
+            zstd::encode_all(body.as_ref(), ZSTD_LEVEL).ok()
+        })
+        .await
+        .flatten();
+        if let Some(compressed) = encoded
             && compressed.len() < bytes.len()
         {
             parts
@@ -112,6 +135,27 @@ pub async fn snapshot(request: Request, next: Next) -> Response {
         }
     }
     Response::from_parts(parts, Body::from(bytes))
+}
+
+/// Runs `work` in place for a body under [OFFLOAD_BYTES], else on the blocking pool. None when
+/// the blocking task did not finish (cancelled at runtime shutdown, or it panicked, which is
+/// logged): the caller then leaves that optional step out (no `ETag`, or the identity body), as
+/// it does for an encoder error.
+async fn off_worker<T: Send + 'static>(
+    len: usize,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    if len < OFFLOAD_BYTES {
+        return Some(work());
+    }
+    match tokio::task::spawn_blocking(work).await {
+        Ok(done) => Some(done),
+        Err(err) if err.is_panic() => {
+            tracing::error!(target: "goat2_host_ws::http_wire", %err, len, "snapshot hash or encode panicked");
+            None
+        }
+        Err(_) => None,
+    }
 }
 
 /// Whether a response must leave exactly as the handler built it (see the module docs).
@@ -488,5 +532,54 @@ mod tests {
         assert_eq!(res.headers().get("content-encoding").unwrap(), "zstd");
         assert!(res.bytes().await.unwrap().is_empty());
         task.abort();
+    }
+
+    /// A snapshot body from 64 KiB on is hashed and compressed on the blocking pool: the async
+    /// worker that serves it stays free meanwhile (another task on a single-thread runtime runs
+    /// before the answer is ready).
+    #[tokio::test(flavor = "current_thread")]
+    async fn large_snapshot_bodies_hash_and_compress_off_the_async_worker() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let body =
+            serde_json::json!({ "rows": "row of a large snapshot body\n".repeat(16 * 1024) })
+                .to_string();
+        assert!(body.len() >= 256 * 1024);
+        let (mut parts, ()) = Response::new(()).into_parts();
+        parts.headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        let answered = Arc::new(AtomicBool::new(false));
+        let seen_before_answer = Arc::new(AtomicBool::new(false));
+        // Runs at the first point the snapshot gives the thread back.
+        let observer = {
+            let (answered, seen) = (answered.clone(), seen_before_answer.clone());
+            tokio::spawn(async move {
+                seen.store(!answered.load(Ordering::SeqCst), Ordering::SeqCst);
+            })
+        };
+        let response = finish_snapshot(parts, body.clone().into(), &[], true).await;
+        answered.store(true, Ordering::SeqCst);
+        observer.await.unwrap();
+        assert!(
+            seen_before_answer.load(Ordering::SeqCst),
+            "a 256 KiB body was hashed and compressed on the async worker"
+        );
+        assert_eq!(response.headers()[header::CONTENT_ENCODING], "zstd");
+        assert!(response.headers().contains_key(header::ETAG));
+        let packed = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(zstd::decode_all(packed.as_ref()).unwrap(), body.as_bytes());
+
+        // A small body is answered in place, with no hop.
+        let (mut parts, ()) = Response::new(()).into_parts();
+        parts.headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        let small = "s".repeat(4096);
+        let response = finish_snapshot(parts, small.into(), &[], true).await;
+        assert_eq!(response.headers()[header::CONTENT_ENCODING], "zstd");
     }
 }

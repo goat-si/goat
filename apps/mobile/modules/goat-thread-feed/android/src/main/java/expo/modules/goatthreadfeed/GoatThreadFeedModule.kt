@@ -5,6 +5,7 @@ import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.kotlin.types.Either
+import si.goat.mobile.threadfeed.FeedReducerRegistry
 
 private val THREAD_FEED_EVENTS = arrayOf(
   "onHistoryEdge",

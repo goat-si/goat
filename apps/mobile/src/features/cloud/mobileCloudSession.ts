@@ -913,6 +913,7 @@ export function createMobileCloudSessionController(deps?: {
       }),
       store.deleteItemAsync(MOBILE_CLOUD_ROOM_KEY),
       store.deleteItemAsync(MOBILE_CLOUD_ENTITLEMENT_KEY),
+      ...(store === defaultSecureStore ? [import("../../persistence/namespaced-secure-store").then((m) => m.invalidateSecureStoreReadCache()).catch(() => undefined)] : []),
     ]);
     const wipeErr = wiped.some((result) => result.status === "rejected")
       ? "Some account data could not be erased from this phone. Sign in and sign out again to retry."

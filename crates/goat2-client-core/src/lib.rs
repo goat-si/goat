@@ -22,17 +22,35 @@
 //! [projection] turns both, plus the caller's structural row list, into revisioned row batches for the native thread
 //! feed (`apps/mobile/modules/goat-thread-feed`): [RowProjector], one per scope.
 
+pub mod activity;
 pub mod batcher;
 pub mod changes;
+pub mod cloud_auth;
+pub mod composer;
+pub mod contracts;
 pub mod cursor;
+pub mod diagnostics;
+pub mod domains;
 pub mod fleet_projector;
 pub mod indexes;
+pub mod links;
+pub mod notifications;
+pub mod outbox_delivery;
+pub mod preferences;
 pub mod projection;
+pub mod rpc;
 pub mod scope;
 pub mod stream;
+pub mod supervisor;
+pub mod workspace;
 
 pub use batcher::{BatcherStats, CoalescedBatch, CoalescedFrameBatcher};
 pub use changes::{CHANGE_OVERHEAD_BYTES, Change, ChangeBatch};
+pub use contracts::{
+    AppLifecyclePhase, ClientSurface, CoreContractError, DEFAULT_DRAIN_BATCH_BYTES,
+    DpopPublicKeyJwk, DpopSigner, DpopSignerError, ES256_COMPACT_SIGNATURE_LEN, RpcErrorPayload,
+    RpcRequestSpec, RpcResponseEnvelope, SecretStore, SecretStoreError,
+};
 pub use cursor::{ThreadCursor, Utf16Text, utf16_len};
 pub use fleet_projector::{FleetChange, FleetCounts, FleetDeltaProjector, FleetMachineEntry};
 pub use indexes::{

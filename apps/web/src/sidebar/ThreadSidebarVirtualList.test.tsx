@@ -24,6 +24,8 @@ import { clearThreadSidebarSearch, ThreadSidebarHeader } from "./ThreadSidebarHe
 import { SIDEBAR_VIRTUALIZE_THRESHOLD, ThreadSidebarList, type ThreadSidebarListProps } from "./ThreadSidebarList.tsx";
 import { buildSidebarVirtualItems } from "./ThreadSidebarVirtualList.tsx";
 import { cardShell, type Goat2SidebarCard } from "./cardShell.ts";
+import { resetLaunchGroupSession } from "../components/sidebar/useLaunchGroups.ts";
+import { resetLaunchGroupShowMore } from "./launchGroupShowMore.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -947,6 +949,47 @@ it("continues a short title query without growing the project window", async () 
     expect(load).toHaveBeenLastCalledWith({ kind: "search", query: "xy", before: "xy20" });
     expect(view.container.textContent).not.toContain("Show 1 more");
     expect(pager.getSnapshot()[0]?.before).toBe("ten");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("counts the launched threads the host holds back and pages them with a children read", async () => {
+  resetLaunchGroupSession();
+  resetLaunchGroupShowMore();
+  const client = new HostClient(new OfflineTransport(), { outbox: memoryStorage(), cache: null, demo: null });
+  const cards: Record<string, Goat2SidebarCard> = { launcher: makeCard("launcher", "Launcher", 0) };
+  const launchedBy = { kind: "launch", threadId: "launcher", environmentId: null, environmentLabel: null, threadTitle: "Launcher", via: "thread_launch" };
+  for (let i = 0; i < 10; i++) cards["launched-" + i] = makeCard("launched-" + i, "Launched " + i, i + 1, { launchedBy } as Partial<Goat2SidebarCard>);
+  const requests: ProjectCardRequest[] = [];
+  const pager = new ProjectCardPager(async (request) => (requests.push(request), { cards: [], pages: [{ projectId: null, parentThreadId: "launcher", before: "c2", remaining: 1309, totalCount: 1344 }] }), () => {});
+  Object.defineProperty(client, "projectPages", { value: pager });
+  pager.replace([{ projectId: null, parentThreadId: "launcher", before: "c1", remaining: 1334, totalCount: 1344 }]);
+  const { container } = renderList({ cards, sidebarView: "activity" }, { client });
+  const toggle = container.querySelector<HTMLButtonElement>("[data-launch-group] > button")!;
+  expect(toggle.textContent).toContain("1344");
+  // Earlier cases may leave this launcher open in the persisted sidebar state.
+  if (toggle.getAttribute("aria-expanded") !== "true") act(() => toggle.click());
+  const more = container.querySelector<HTMLButtonElement>('[data-launch-more="goat2-local:launcher"]')!;
+  expect(more.textContent).toContain("50");
+  await act(async () => more.click());
+  expect(requests).toEqual([{ kind: "children", parentThreadId: "launcher", before: "c1" }]);
+  expect(pager.launchPage("launcher")?.remaining).toBe(1309);
+});
+
+it("reads titles from the host when only launched threads are held back", async () => {
+  vi.useFakeTimers();
+  try {
+    const client = new HostClient(new OfflineTransport(), { outbox: memoryStorage(), cache: null, demo: null });
+    const load = vi.fn<ConstructorParameters<typeof ProjectCardPager>[0]>().mockResolvedValue({ cards: [], pages: [] });
+    const pager = new ProjectCardPager(load, () => {});
+    Object.defineProperty(client, "projectPages", { value: pager });
+    pager.replace([{ projectId: null, parentThreadId: "launcher", before: "c1", remaining: 1334, totalCount: 1344 }]);
+    const view = renderList({ cards: { xy: makeCard("xy", "xy", 1, { projectId: "alpha" }) }, sidebarView: "projects" }, { client, includeHeader: true });
+    const input = view.container.querySelector<HTMLInputElement>('input[aria-label="Search threads"]')!;
+    await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "xy"); input.dispatchEvent(new Event("input", { bubbles: true })); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(DEFAULT_REMOTE_SEARCH_DEBOUNCE_MS); });
+    expect(load).toHaveBeenCalledWith({ kind: "search", query: "xy" });
   } finally {
     vi.useRealTimers();
   }

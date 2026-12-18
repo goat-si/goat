@@ -20,7 +20,12 @@
 mod cache;
 mod connection;
 mod error;
+pub mod fts;
+pub mod kv;
+pub mod legacy_import;
 mod model;
+pub mod shell_cards;
+pub mod sibling_store;
 mod stats;
 mod store;
 mod writer;
@@ -35,6 +40,10 @@ pub use error::CacheError;
 pub use model::{
     CacheWrite, ConsistencyViolation, Delta, MAX_DELTAS_PER_APPEND, MAX_OPS_PER_BATCH,
     MAX_PAYLOAD_BYTES_PER_WRITE, ReadClass, ScopeSnapshot, Stamped, WriteClass, WriteReceipt,
+};
+pub use sibling_store::{
+    CONVERSATION_SCHEMA_VERSION, MAX_SIBLING_SCHEMA_VERSION, SHELL_STORE_FILENAME, SchemaHook,
+    SiblingStoreLayout, configure_sibling_wal_connection, ensure_sibling_schema,
 };
 
 #[derive(Clone, Debug)]

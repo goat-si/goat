@@ -130,6 +130,7 @@ export function deriveMessagesTimelineRows(input: MessagesTimelineRowsInput): Me
           retainedAssistantReplyEntryIds: retainedAssistantReplyIds,
           hostFoldedTurns: input.hostFoldedTurns,
           openRequestIds: input.openRequestIds,
+          answeredRequestIds: input.answeredRequestIds,
         });
   const timelineEntryById = new Map(timelineEntries.map((entry) => [entry.id, entry]));
   const collapsedEntryIds = new Set<string>();

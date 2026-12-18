@@ -52,11 +52,18 @@ class FakeMessageEvent {
   readonly data: unknown;
   readonly ports: ReadonlyArray<FakeMessagePort>;
   readonly source: unknown;
+  readonly isTrusted: boolean;
 
-  constructor(data: unknown, ports: ReadonlyArray<FakeMessagePort>, source: unknown) {
+  constructor(
+    data: unknown,
+    ports: ReadonlyArray<FakeMessagePort>,
+    source: unknown,
+    isTrusted = true,
+  ) {
     this.data = data;
     this.ports = ports;
     this.source = source;
+    this.isTrusted = isTrusted;
   }
 }
 
@@ -98,8 +105,13 @@ function bootLiveShellVm() {
   };
   windowObj.window = windowObj;
 
+  const scrolledIds: string[] = [];
+  const sectionEl = { scrollIntoView: () => scrolledIds.push("section-1") };
+  const hashEl = { scrollIntoView: () => scrolledIds.push("hash") };
+
   const documentObj: Record<string, unknown> = {
-    baseURI: "https://sandbox.invalid/",
+    baseURI: "https://app.goat.test/live-visual-shell.html",
+    referrer: "",
     visibilityState: "visible",
     documentElement: {
       scrollHeight: 200,
@@ -115,7 +127,8 @@ function bootLiveShellVm() {
       removeAttribute: (name: string) => attrs.delete(name),
     },
     body: { scrollHeight: 200 },
-    getElementById: (id: string) => (id === "goat-theme" ? styleEl : null),
+    getElementById: (id: string) =>
+      id === "goat-theme" ? styleEl : id === "section-1" ? sectionEl : id === "hash" ? hashEl : null,
     addEventListener: (type: string, fn: (event: unknown) => void) => {
       const list = docListeners.get(type) ?? [];
       list.push(fn);
@@ -129,27 +142,65 @@ function bootLiveShellVm() {
   NodeVM.runInNewContext(script!, {
     window: windowObj,
     document: documentObj,
-    location: { hash: "", pathname: "/", search: "" },
+    location: {
+      href: "https://app.goat.test/live-visual-shell.html",
+      origin: "https://app.goat.test",
+      hash: "",
+      pathname: "/live-visual-shell.html",
+      search: "",
+    },
     history: { state: null, replaceState: () => {} },
     MessagePort: FakeMessagePort,
     MessageEvent: FakeMessageEvent,
     CustomEvent: FakeCustomEvent,
+    URL,
+    TextEncoder,
     setTimeout: () => 0,
   });
 
   const dispatch = (type: string, event: unknown) => {
     for (const fn of listeners.get(type) ?? []) fn(event);
   };
+  const dispatchDoc = (type: string, event: unknown) => {
+    for (const fn of docListeners.get(type) ?? []) fn(event);
+  };
 
   return {
     windowObj,
     styleEl,
     attrs,
+    scrolledIds,
     intervalRawCalls,
-    handshake: () => {
+    handshake: (origin = "https://app.goat.test") => {
       const port = new FakeMessagePort();
-      dispatch("message", new FakeMessageEvent({ type: GOAT_VIZ_HANDSHAKE_TYPE }, [port], parent));
+      const ev = new FakeMessageEvent({ type: GOAT_VIZ_HANDSHAKE_TYPE }, [port], parent) as FakeMessageEvent & { origin?: string };
+      ev.origin = origin;
+      dispatch("message", ev);
       return port;
+    },
+    clickLink: (href: string, options: { isTrusted?: boolean; button?: number; eventType?: "click" | "auxclick" } = {}) => {
+      const linkAttrs = new Map<string, string>([["href", href]]);
+      const link = {
+        matches: (selector: string) => selector.includes("a[href]"),
+        getAttribute: (name: string) => linkAttrs.get(name) ?? null,
+        getAttributeNS: () => null,
+        setAttribute: (name: string, value: string) => linkAttrs.set(name, value),
+      };
+      const event = {
+        type: options.eventType ?? "click",
+        isTrusted: options.isTrusted ?? true,
+        metaKey: false,
+        ctrlKey: false,
+        button: options.button ?? (options.eventType === "auxclick" ? 1 : 0),
+        defaultPrevented: false,
+        target: link,
+        composedPath: () => [link],
+        preventDefault() {
+          this.defaultPrevented = true;
+        },
+      };
+      dispatchDoc(options.eventType ?? "click", event);
+      return { defaultPrevented: event.defaultPrevented, linkAttrs };
     },
   };
 }
@@ -428,5 +479,62 @@ describe("liveVisualShell (dedicated live-only shell)", () => {
     expect(() => xhr.open("GET", "https://evil.example/exfil")).toThrow(/blocked/i);
     xhr.open("GET", "blob:null/1");
     expect(xhrCalls).toEqual(["blob:null/1"]);
+  });
+
+  it("enforces strict ASCII-only link guards against /live-visual-shell.html same-origin, credential, C0/DEL, >32 KiB, and Unicode bypasses", () => {
+    const vm = bootLiveShellVm();
+    const port = vm.handshake("https://app.goat.test");
+    const openLinks = () =>
+      port.sent.filter(
+        (m): m is Record<string, unknown> =>
+          typeof m === "object" && m !== null && (m as Record<string, unknown>).type === "goat/open-link",
+      );
+
+    // Legitimate external https:// link succeeds
+    expect(vm.clickLink("https://example.com/report").defaultPrevented).toBe(true);
+    expect(openLinks()).toEqual([
+      { type: "goat/open-link", href: "https://example.com/report", metaKey: false, ctrlKey: false },
+    ]);
+
+    // Legitimate #fragment and ASCII-space-padded " #hash" scroll locally without sending open-link
+    expect(vm.clickLink("#section-1").defaultPrevented).toBe(true);
+    expect(vm.clickLink(" #hash").defaultPrevented).toBe(true);
+    expect(vm.scrolledIds).toEqual(["section-1", "hash"]);
+    expect(openLinks()).toHaveLength(1);
+
+    // Every bypass vector must be blocked on both click and auxclick
+    const blocked = [
+      "/settings",
+      "https:/path",
+      "https:///path",
+      "https://app.goat.test/settings",
+      "https://APP.GOAT.TEST:443/live-visual-shell.html",
+      "https://user:pass@example.com",
+      "https://:@example.com",
+      "\tjavascript:alert(1)",
+      "java\tscript:alert(1)",
+      "https://example.com/a\u0000b",
+      "https://example.com/a\u007fb",
+      `https://example.com/${"x".repeat(32 * 1024)}`,
+      "\u00a0#hash",
+      "\u2003https://example.com",
+      "\ufeffhttps://example.com",
+    ];
+    for (const href of blocked) {
+      expect(vm.clickLink(href).defaultPrevented, `click blocked: ${JSON.stringify(href)}`).toBe(true);
+      expect(vm.clickLink(href, { eventType: "auxclick", button: 1 }).defaultPrevented, `auxclick blocked: ${JSON.stringify(href)}`).toBe(true);
+    }
+    expect(openLinks()).toHaveLength(1);
+    expect(vm.scrolledIds).toEqual(["section-1", "hash"]);
+
+    // Standalone mode (window.parent === window): trusted valid external link sets target/rel/href without preventDefault
+    vm.windowObj.parent = vm.windowObj;
+    const standaloneOk = vm.clickLink(" https://example.com/standalone ");
+    expect(standaloneOk.defaultPrevented).toBe(false);
+    expect(standaloneOk.linkAttrs.get("href")).toBe("https://example.com/standalone");
+    expect(standaloneOk.linkAttrs.get("target")).toBe("_blank");
+    expect(standaloneOk.linkAttrs.get("rel")).toBe("noopener noreferrer");
+    // Same-origin link in standalone mode is still prevented
+    expect(vm.clickLink("https://app.goat.test/settings").defaultPrevented).toBe(true);
   });
 });

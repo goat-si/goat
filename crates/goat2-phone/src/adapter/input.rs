@@ -413,6 +413,9 @@ impl Goat2PhoneAdapter {
             if let Some(refusal) = self.check_cached_swipe_security(&target.device_id, &request) {
                 return refusal;
             }
+            if !crate::input_budget::has_input_budget() {
+                return crate::input_budget::deadline_exceeded_receipt("phone.swipe");
+            }
 
             let start_instant = tokio::time::Instant::now();
             let mut cancel_guard = TouchCancelGuard {
@@ -927,6 +930,14 @@ impl Goat2PhoneAdapter {
                 }
                 (fresh.bundle, fresh.expected_peer)
             };
+            let is_continuation = lifts_touch || matches!(event, LiveInputEvent::TouchMove { .. });
+            if !is_continuation && !crate::input_budget::has_input_budget() {
+                return Err(PhoneError::PolicyDenied {
+                    code: "deadline_exceeded".to_owned(),
+                    reason: "too little cell time left before live input; nothing was sent"
+                        .to_owned(),
+                });
+            }
             return self
                 .sidecar
                 .live_input_with_foreground_bound(
@@ -937,6 +948,18 @@ impl Goat2PhoneAdapter {
                     expected_peer,
                 )
                 .await;
+        }
+        let is_continuation = matches!(
+            event,
+            LiveInputEvent::TouchMove { .. }
+                | LiveInputEvent::TouchEnd { .. }
+                | LiveInputEvent::TouchCancel { .. }
+        );
+        if !is_continuation && !crate::input_budget::has_input_budget() {
+            return Err(PhoneError::PolicyDenied {
+                code: "deadline_exceeded".to_owned(),
+                reason: "too little cell time left before live input; nothing was sent".to_owned(),
+            });
         }
         self.engine
             .dispatch_live_input(device_id, control_epoch, event)

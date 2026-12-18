@@ -245,14 +245,13 @@ mod tests {
         let hook: EndHook = Arc::new(move |e| h.lock().unwrap().push(e));
         book.transact(&|| now, &mut |t| {
             let mut next = t.offers.clone();
-            next.by_id.push(Invite {
-                id: "i1".into(),
-                subject: Some(sub.clone()),
-                mint_id: "m1".into(),
-                secret: Some(vec![7; 32]),
-                expires_at: now + 60_000,
-                ..Invite::default()
-            });
+            let mut inv = Invite::default();
+            inv.id = "i1".into();
+            inv.subject = Some(sub.clone());
+            inv.mint_id = "m1".into();
+            inv.secret = Some(vec![7; 32]);
+            inv.expires_at = now + 60_000;
+            next.by_id.push(inv);
             Ok(Change::Commit {
                 next,
                 attach: Some(("i1".into(), Arc::clone(&hook))),

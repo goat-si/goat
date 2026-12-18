@@ -8,6 +8,7 @@ import { useWebT } from "../../i18n/index.ts";
 import { useSyncExternalStore, type ReactNode } from "react";
 import { secondTick } from "../../lib/clock.ts";
 import { useAtomValue } from "@effect/atom-react";
+import { Atom } from "effect/reactivity";
 import * as DateTime from "effect/DateTime";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import {
@@ -366,6 +367,95 @@ function SubagentAvatar({
   );
 }
 
+interface SubagentAvatarBranding {
+  readonly displayName: string | undefined;
+  readonly iconUrl: string | undefined;
+  readonly accentColor: string | undefined;
+  readonly showBadge: boolean;
+  readonly anyInstanceBadge: boolean;
+}
+
+const subagentAvatarBrandingAtom = Atom.family((key: string) => {
+  const [environmentId, providerInstanceId] = JSON.parse(key) as [
+    EnvironmentId,
+    ProviderInstanceId,
+  ];
+  return Atom.make((get): SubagentAvatarBranding => {
+    const providers = get(serverEnvironment.providersIgnoringCheckedAtAtom(environmentId));
+    const settings = get(serverEnvironment.settingsValueAtom(environmentId));
+    const derived = deriveProviderInstanceEntries(providers ?? []);
+    const entries = settings ? brandProviderInstanceEntries(derived, settings) : derived;
+    const entry = entries.find((candidate) => candidate.instanceId === providerInstanceId);
+    const showBadge = entry !== undefined && shouldShowInstanceBadge(entry, entries);
+    const anyInstanceBadge = hasInstanceBadge(entries);
+    const iconUrl =
+      entry?.acpRegistryIconUrl ??
+      providers?.find((provider) => provider.instanceId === providerInstanceId)?.iconUrl;
+    return {
+      displayName: entry?.displayName,
+      iconUrl,
+      accentColor: entry?.accentColor,
+      showBadge,
+      anyInstanceBadge,
+    };
+  }).pipe(
+    Atom.withEquality(
+      (a: SubagentAvatarBranding, b: SubagentAvatarBranding) =>
+        a.displayName === b.displayName &&
+        a.iconUrl === b.iconUrl &&
+        a.accentColor === b.accentColor &&
+        a.showBadge === b.showBadge &&
+        a.anyInstanceBadge === b.anyInstanceBadge,
+    ),
+    Atom.withLabel(`v2-lifecycle:subagent-avatar:${environmentId}:${providerInstanceId}`),
+  );
+});
+
+const providerSwitchDisplayNameAtom = Atom.family((key: string) => {
+  const [environmentId, toInstanceId] = JSON.parse(key) as [EnvironmentId, ProviderInstanceId];
+  return Atom.make((get): string => {
+    const providers =
+      get(serverEnvironment.providersIgnoringCheckedAtAtom(environmentId)) ??
+      EMPTY_SERVER_PROVIDERS;
+    const settings = get(serverEnvironment.settingsValueAtom(environmentId));
+    const derived = deriveProviderInstanceEntries(providers);
+    const entries = settings ? applyProviderInstanceSettings(derived, settings, null) : derived;
+    return entries.find((entry) => entry.instanceId === toInstanceId)?.displayName ?? toInstanceId;
+  }).pipe(Atom.withLabel(`v2-lifecycle:provider-switch-name:${environmentId}:${toInstanceId}`));
+});
+
+const modelSwitchProvidersAtom = Atom.family((key: string) => {
+  const [environmentId, fromInstanceId, toInstanceId] = JSON.parse(key) as [
+    EnvironmentId,
+    ProviderInstanceId,
+    ProviderInstanceId,
+  ];
+  return Atom.make((get): ReadonlyArray<ServerProvider> => {
+    const providers =
+      get(serverEnvironment.providersIgnoringCheckedAtAtom(environmentId)) ??
+      EMPTY_SERVER_PROVIDERS;
+    const fromProvider = providers.find((candidate) => candidate.instanceId === fromInstanceId);
+    const toProvider =
+      toInstanceId === fromInstanceId
+        ? fromProvider
+        : providers.find((candidate) => candidate.instanceId === toInstanceId);
+    if (fromProvider === undefined) {
+      return toProvider === undefined ? EMPTY_SERVER_PROVIDERS : [toProvider];
+    }
+    if (toProvider === undefined || fromProvider === toProvider) return [fromProvider];
+    return [fromProvider, toProvider];
+  }).pipe(
+    Atom.withEquality(
+      (a: ReadonlyArray<ServerProvider>, b: ReadonlyArray<ServerProvider>) =>
+        a === b ||
+        (a.length === b.length && a.every((provider, index) => provider === b[index])),
+    ),
+    Atom.withLabel(
+      `v2-lifecycle:model-switch-providers:${environmentId}:${fromInstanceId}:${toInstanceId}`,
+    ),
+  );
+});
+
 export function EnvironmentSubagentAvatar({
   environmentId,
   providerInstanceId,
@@ -376,24 +466,17 @@ export function EnvironmentSubagentAvatar({
   readonly driver?: ProviderDriverKind | undefined;
   readonly status?: OrchestrationV2TurnItem["status"] | undefined;
 }) {
-  const providers = useAtomValue(serverEnvironment.providersValueAtom(environmentId));
-  const settings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
-  const derived = deriveProviderInstanceEntries(providers ?? []);
-  const entries = settings ? brandProviderInstanceEntries(derived, settings) : derived;
-  const entry = entries.find((candidate) => candidate.instanceId === providerInstanceId);
-  const showBadge = entry !== undefined && shouldShowInstanceBadge(entry, entries);
-  const anyInstanceBadge = hasInstanceBadge(entries);
-  const iconUrl =
-    entry?.acpRegistryIconUrl ??
-    providers?.find((provider) => provider.instanceId === providerInstanceId)?.iconUrl;
+  const branding = useAtomValue(
+    subagentAvatarBrandingAtom(JSON.stringify([environmentId, providerInstanceId])),
+  );
   return (
     <SubagentAvatar
       {...props}
-      displayName={entry?.displayName}
-      iconUrl={iconUrl}
-      accentColor={entry?.accentColor}
-      showBadge={showBadge}
-      anyInstanceBadge={anyInstanceBadge}
+      displayName={branding.displayName}
+      iconUrl={branding.iconUrl}
+      accentColor={branding.accentColor}
+      showBadge={branding.showBadge}
+      anyInstanceBadge={branding.anyInstanceBadge}
     />
   );
 }
@@ -577,12 +660,9 @@ function ProviderSwitchRow(props: {
   readonly failed: boolean;
 }) {
   const t = useWebT();
-  const providers =
-    useAtomValue(serverEnvironment.providersValueAtom(props.environmentId)) ?? EMPTY_SERVER_PROVIDERS;
-  const settings = useAtomValue(serverEnvironment.settingsValueAtom(props.environmentId));
-  const derived = deriveProviderInstanceEntries(providers);
-  const entries = settings ? applyProviderInstanceSettings(derived, settings, null) : derived;
-  const name = entries.find((entry) => entry.instanceId === props.toInstanceId)?.displayName ?? props.toInstanceId;
+  const name = useAtomValue(
+    providerSwitchDisplayNameAtom(JSON.stringify([props.environmentId, props.toInstanceId])),
+  );
 
   return (
     <TimelineSystemDivider
@@ -599,9 +679,10 @@ export function ModelSwitchRow(props: {
   readonly environmentId: EnvironmentId;
   readonly modelSwitch: OrchestrationV2ModelSwitch;
 }) {
-  const providers =
-    useAtomValue(serverEnvironment.providersValueAtom(props.environmentId)) ??
-    EMPTY_SERVER_PROVIDERS;
+  const { from, to } = props.modelSwitch;
+  const providers = useAtomValue(
+    modelSwitchProvidersAtom(JSON.stringify([props.environmentId, from.instanceId, to.instanceId])),
+  );
   const change = resolveModelSwitchChange(props.modelSwitch, providers);
   if (change === null) return null;
   const describe = (selection: ModelSelection, effort: string | undefined) => {
@@ -610,7 +691,6 @@ export function ModelSwitchRow(props: {
     const modelName = model ? getTriggerDisplayModelName(model, provider?.driver) : selection.model;
     return [change.modelChanged ? modelName : null, effort].filter(Boolean).join(" ");
   };
-  const { from, to } = props.modelSwitch;
   return (
     <div data-v2-item-type="model_switch">
       <TimelineSystemDivider

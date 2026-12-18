@@ -21,7 +21,7 @@ use super::admission::CloseRefusal;
 use super::core::Policy;
 use super::entitlement::{DEFAULT_ENTITLEMENT_SKEW, Entitlement, EntitlementError};
 use super::gojson::{self, Raw, b64url_encode};
-use super::gostr::{equal_fold, lossy, trim, trim_space};
+use super::gostr::{equal_fold, lossy, trim, trim_left_space, trim_space};
 use super::gotime::{GoTime, duration_nanos, duration_seconds};
 use super::http::{Reply, header, query_pairs, read_capped};
 use super::proxy::client_source_key;
@@ -220,31 +220,36 @@ pub struct ClientAuth {
     pub offered_pen_v2: bool,
 }
 
-/// `application/json` as `mime.ParseMediaType` reads a `Content-Type` (a parameter that does not parse, or a
-/// repeated one with another value, fails).
-fn is_json_media_type(v: &str) -> bool {
-    let base = v.split(';').next().unwrap_or("");
+/// `application/json` as `mime.ParseMediaType` reads a `Content-Type` header's raw bytes: the media type lowercased and
+/// trimmed, then every parameter must parse, and a repeated parameter must repeat its value byte for byte (Go keeps
+/// values as bytes, so two different non-UTF-8 values stay different and fail; `mime/mediatype.go:185-187`).
+fn is_json_media_type(v: &[u8]) -> bool {
+    let base_len = v.iter().position(|&c| c == b';').unwrap_or(v.len());
+    // strings.ToLower turns invalid UTF-8 into U+FFFD, which is no token byte, so such a media type fails.
+    let Ok(base) = std::str::from_utf8(&v[..base_len]) else {
+        return false;
+    };
     let media = go_lower(base);
     let media = trim(&media);
-    if !media_type_ok(media) || !equal_fold(media.as_bytes(), "application/json") {
+    if !media_type_ok(media.as_bytes()) || !equal_fold(media.as_bytes(), "application/json") {
         return false;
     }
-    let mut rest = &v[base.len()..];
-    let mut params: HashMap<String, String> = HashMap::new();
-    let mut cont: HashMap<String, HashMap<String, String>> = HashMap::new();
+    let mut rest = &v[base_len..];
+    let mut params: HashMap<Vec<u8>, Vec<u8>> = HashMap::new();
+    let mut cont: HashMap<Vec<u8>, HashMap<Vec<u8>, Vec<u8>>> = HashMap::new();
     loop {
-        rest = rest.trim_start();
+        rest = trim_left_space(rest);
         if rest.is_empty() {
             return true;
         }
         let Some((key, value, next)) = consume_media_param(rest) else {
-            return rest.trim() == ";";
+            return trim_space(rest) == b";";
         };
-        let map = match key.split_once('*') {
-            Some((b, _)) => cont.entry(b.to_owned()).or_default(),
+        let map = match key.iter().position(|&c| c == b'*') {
+            Some(star) => cont.entry(key[..star].to_vec()).or_default(),
             None => &mut params,
         };
-        if map.get(&key).is_some_and(|v| *v != value) {
+        if map.get(&key).is_some_and(|old| *old != value) {
             return false;
         }
         map.insert(key, value);
@@ -252,22 +257,24 @@ fn is_json_media_type(v: &str) -> bool {
     }
 }
 
-fn is_tspecial(c: char) -> bool {
-    "()<>@,;:\\\"/[]?=".contains(c)
+fn is_tspecial(c: u8) -> bool {
+    b"()<>@,;:\\\"/[]?=".contains(&c)
 }
 
-fn is_token_char(c: char) -> bool {
-    (c as u32) > 0x20 && (c as u32) < 0x80 && !is_tspecial(c)
+/// A token byte: printable ASCII above the space and below DEL, not a tspecial (Go's `isTokenChar`,
+/// `mime/grammar.go`). A byte of a multi-byte rune is never one, as in Go's rune check.
+fn is_token_byte(c: u8) -> bool {
+    c > 0x20 && c < 0x7f && !is_tspecial(c)
 }
 
-fn consume_token(v: &str) -> (&str, &str) {
-    match v.find(|c| !is_token_char(c)) {
-        None => (v, ""),
+fn consume_token(v: &[u8]) -> (&[u8], &[u8]) {
+    match v.iter().position(|&c| !is_token_byte(c)) {
+        None => (v, &[]),
         Some(i) => (&v[..i], &v[i..]),
     }
 }
 
-fn media_type_ok(s: &str) -> bool {
+fn media_type_ok(s: &[u8]) -> bool {
     let (typ, rest) = consume_token(s);
     if typ.is_empty() {
         return false;
@@ -275,49 +282,49 @@ fn media_type_ok(s: &str) -> bool {
     if rest.is_empty() {
         return true;
     }
-    let Some(rest) = rest.strip_prefix('/') else {
+    let Some(rest) = rest.strip_prefix(b"/") else {
         return false;
     };
     let (sub, rest) = consume_token(rest);
     !sub.is_empty() && rest.is_empty()
 }
 
-fn consume_value(v: &str) -> (String, &str) {
-    if !v.starts_with('"') {
+/// `consumeValue`: a token, or a quoted string with Go's backslash rule; the value as bytes.
+fn consume_value(v: &[u8]) -> (Vec<u8>, &[u8]) {
+    if v.first() != Some(&b'"') {
         let (t, r) = consume_token(v);
-        return (t.to_owned(), r);
+        return (t.to_vec(), r);
     }
-    let b = v.as_bytes();
     let mut out = Vec::new();
     let mut i = 1;
-    while i < b.len() {
-        let c = b[i];
+    while i < v.len() {
+        let c = v[i];
         if c == b'"' {
-            return (String::from_utf8_lossy(&out).into_owned(), &v[i + 1..]);
+            return (out, &v[i + 1..]);
         }
-        if c == b'\\' && i + 1 < b.len() && is_tspecial(char::from(b[i + 1])) {
-            out.push(b[i + 1]);
+        if c == b'\\' && i + 1 < v.len() && is_tspecial(v[i + 1]) {
+            out.push(v[i + 1]);
             i += 2;
             continue;
         }
         if c == b'\r' || c == b'\n' {
-            return (String::new(), v);
+            return (Vec::new(), v);
         }
         out.push(c);
         i += 1;
     }
-    (String::new(), v)
+    (Vec::new(), v)
 }
 
-/// `consumeMediaParam`: `None` where Go returns an empty key.
-fn consume_media_param(v: &str) -> Option<(String, String, &str)> {
-    let rest = v.trim_start().strip_prefix(';')?;
-    let (param, rest) = consume_token(rest.trim_start());
-    let param = go_lower(param);
+/// `consumeMediaParam`: `None` where Go returns an empty key. Names are tokens, so ASCII lowercase is Go's `ToLower`.
+fn consume_media_param(v: &[u8]) -> Option<(Vec<u8>, Vec<u8>, &[u8])> {
+    let rest = trim_left_space(v).strip_prefix(b";")?;
+    let (param, rest) = consume_token(trim_left_space(rest));
+    let param = param.to_ascii_lowercase();
     if param.is_empty() {
         return None;
     }
-    let rest = rest.trim_start().strip_prefix('=')?.trim_start();
+    let rest = trim_left_space(trim_left_space(rest).strip_prefix(b"=")?);
     let (value, rest2) = consume_value(rest);
     if value.is_empty() && rest2.len() == rest.len() {
         return None;
@@ -578,7 +585,7 @@ impl Policy {
         if self.config.require_browser_workspace_claim && !ent.browser_workspace {
             return reply.error(403, "browser workspace entitlement required");
         }
-        if !is_json_media_type(&lossy(header(h, "content-type"))) {
+        if !is_json_media_type(header(h, "content-type")) {
             return reply.error(415, "application/json content-type required");
         }
         let Ok(body) = read_capped(body, MAX_BODY_BYTES).await else {
@@ -671,7 +678,7 @@ mod tests {
             "application/json; a=1; a=1",
             "application/json; q=\"x\\\"y\"",
         ] {
-            assert!(is_json_media_type(ok), "{ok}");
+            assert!(is_json_media_type(ok.as_bytes()), "{ok}");
         }
         for bad in [
             "",
@@ -681,8 +688,21 @@ mod tests {
             "application/json x",
             "application/json; q=\"open",
         ] {
-            assert!(!is_json_media_type(bad), "{bad}");
+            assert!(!is_json_media_type(bad.as_bytes()), "{bad}");
         }
+        // Go keeps parameter values as bytes: two different non-UTF-8 values of one parameter conflict (415), the
+        // same one repeated does not; a non-UTF-8 media type is no token.
+        assert!(!is_json_media_type(
+            b"application/json; a=\"\xff\"; a=\"\xfe\""
+        ));
+        assert!(is_json_media_type(
+            b"application/json; a=\"\xff\"; a=\"\xff\""
+        ));
+        assert!(is_json_media_type(b"application/json; a=\"\xff\""));
+        assert!(!is_json_media_type(b"application/json\xff"));
+        // DEL is no token byte (mime/grammar.go isTokenChar).
+        assert!(!is_json_media_type(b"application/json; a=x\x7f"));
+        assert!(!is_json_media_type(b"application/json\x7f"));
     }
 
     #[test]

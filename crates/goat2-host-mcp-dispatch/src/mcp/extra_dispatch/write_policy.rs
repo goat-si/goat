@@ -397,6 +397,7 @@ pub(super) async fn enforce_extra_write_policy(
     mut policy: ExtraWritePolicy,
 ) -> Result<(), SurfaceResult> {
     let active_code_cell = crate::mcp::code_run::current_active_code_cell();
+    let base_scope = policy.scope.clone();
     if let Some(ref ctx) = active_code_cell {
         policy.scope = format!(
             "{}:codecell:{}:{}:{}",
@@ -412,6 +413,51 @@ pub(super) async fn enforce_extra_write_policy(
         other => other,
     };
     if !matches!(mode, RuntimeMode::ApprovalRequired) {
+        if mode == RuntimeMode::FullAccess {
+            // A Decline the person gave for this write earlier in the run (before raising the
+            // thread to full-access, or inside a code cell for this tool) still stands.
+            let cloned_host = host.clone();
+            let thread = caller.thread_id.clone();
+            let run = caller.run_id.clone();
+            let tool = path.to_owned();
+            let scope_for_check = base_scope.clone();
+            let summary = policy.summary.clone();
+            let declined = tokio::task::spawn_blocking(move || {
+                let _fenced = fenced;
+                let base =
+                    crate::control::gate::request_id_for_scope(&thread, &run, &scope_for_check);
+                cloned_host.store().read_after(&thread, 0).map(|lines| {
+                    crate::grants::declined_in_run(
+                        lines.iter().map(|l| &l.event),
+                        &run,
+                        &base,
+                        Some(&summary),
+                        |p| p == tool,
+                    )
+                })
+            })
+            .await;
+            return match declined {
+                Ok(Ok(false)) if crate::grants::full_access_mode_now(host, &caller.thread_id) => {
+                    Ok(())
+                }
+                Ok(Ok(false)) => Err(crate::grants::mode_changed()),
+                Ok(Ok(true)) => Err(SurfaceResult::err(
+                    ErrorCode::PermissionDenied,
+                    "capability_denied",
+                    format!(
+                        "A person declined {base_scope} for this run. Ask again in a later run."
+                    ),
+                    false,
+                )),
+                _ => Err(SurfaceResult::err(
+                    ErrorCode::Unavailable,
+                    "unavailable",
+                    "The write approval could not be checked; nothing ran. Try again.",
+                    true,
+                )),
+            };
+        }
         drop(fenced);
         return Ok(());
     }
