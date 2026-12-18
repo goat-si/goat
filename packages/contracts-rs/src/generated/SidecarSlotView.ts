@@ -15,4 +15,9 @@ summary?: SidecarSlotSummary,
 /**
  * Inbound events received but not yet admitted (replayed on the next start).
  */
-pendingInbound: number, lastReceipt?: SidecarDeliveryReceipt, };
+pendingInbound: number, lastReceipt?: SidecarDeliveryReceipt,
+/**
+ * What the owner should act on since the slot last started, for example a refused bearer
+ * token. Host text; credentials are redacted before it is written.
+ */
+ownerAlert?: string, };

@@ -143,6 +143,11 @@ pub struct SidecarSlotView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub last_receipt: Option<SidecarDeliveryReceipt>,
+    /// What the owner should act on since the slot last started, for example a refused bearer
+    /// token. Host text; credentials are redacted before it is written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub owner_alert: Option<String>,
 }
 
 /// Create-or-update input for one sidecar slot. Omitted optional fields keep their saved value

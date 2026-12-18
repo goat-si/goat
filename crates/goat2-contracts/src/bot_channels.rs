@@ -671,6 +671,7 @@ mod tests {
             summary: None,
             pending_inbound: 0,
             last_receipt: None,
+            owner_alert: Some("The sidecar refused the bearer token (HTTP 401).".into()),
         };
         let results = [
             (
@@ -686,6 +687,10 @@ mod tests {
             assert_eq!(encoded["kind"], json!(wire_name));
             if matches!(result, BotChannelResult::SidecarSlots { .. }) {
                 assert_eq!(encoded["slots"][0]["settings"]["slotId"], json!("relay-1"));
+                assert_eq!(
+                    encoded["slots"][0]["ownerAlert"],
+                    json!("The sidecar refused the bearer token (HTTP 401).")
+                );
             } else {
                 assert_eq!(encoded["slot"]["settings"]["slotId"], json!("relay-1"));
             }

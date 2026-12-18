@@ -14,9 +14,13 @@ use rusqlite::{Connection, OptionalExtension, params};
 /// Terminal inbound rows older than this are pruned on open. Dedup holds for this window.
 pub const INBOUND_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 
+/// Bound of the `-wal` file kept after a checkpoint (bytes), as the client cache uses.
+pub const JOURNAL_SIZE_LIMIT_BYTES: i64 = 4 * 1024 * 1024;
+
+/// `PRAGMA auto_vacuum` value of INCREMENTAL.
+const AUTO_VACUUM_INCREMENTAL: i64 = 2;
+
 const SCHEMA: &str = "
-PRAGMA journal_mode = WAL;
-PRAGMA synchronous = FULL;
 CREATE TABLE IF NOT EXISTS sidecar_inbound_ledger (
     slot_id TEXT NOT NULL,
     dedup_key TEXT NOT NULL,
@@ -171,6 +175,19 @@ fn err(e: impl std::fmt::Display) -> String {
     format!("sidecar state: {e}")
 }
 
+/// Connection settings, before any table is created: a new file gets incremental auto-vacuum,
+/// and a file created without it is rebuilt once with `VACUUM` (the setting applies only then).
+/// The `-wal` file is bounded by [JOURNAL_SIZE_LIMIT_BYTES] after each checkpoint.
+fn configure(conn: &Connection) -> rusqlite::Result<()> {
+    conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+    let auto_vacuum: i64 = conn.pragma_query_value(None, "auto_vacuum", |row| row.get(0))?;
+    if auto_vacuum != AUTO_VACUUM_INCREMENTAL {
+        conn.execute_batch("VACUUM;")?;
+    }
+    conn.pragma_update(None, "journal_size_limit", JOURNAL_SIZE_LIMIT_BYTES)?;
+    conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;")
+}
+
 fn receipt_state_str(s: SidecarDeliveryReceiptState) -> &'static str {
     match s {
         SidecarDeliveryReceiptState::PendingSend => "PendingSend",
@@ -255,12 +272,20 @@ impl SidecarStateDb {
             super::manifest::create_owner_only_dir(parent).map_err(err)?;
         }
         let conn = Connection::open(path).map_err(err)?;
+        configure(&conn).map_err(err)?;
         conn.execute_batch(SCHEMA).map_err(err)?;
         conn.execute(
             "DELETE FROM sidecar_inbound_ledger WHERE state != 'Pending' AND updated_at_ms < ?1",
             params![now_ms.saturating_sub(INBOUND_RETENTION_MS)],
         )
         .map_err(err)?;
+        // Gives the pages the prune freed back to the file system: each step of the pragma
+        // frees one page, so it runs to the end.
+        {
+            let mut vacuum = conn.prepare("PRAGMA incremental_vacuum").map_err(err)?;
+            let mut steps = vacuum.query([]).map_err(err)?;
+            while steps.next().map_err(err)?.is_some() {}
+        }
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -268,6 +293,19 @@ impl SidecarStateDb {
 
     fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// A pragma's value on this store's connection.
+    #[cfg(test)]
+    pub(super) fn pragma(&self, name: &str) -> String {
+        self.conn()
+            .pragma_query_value(None, name, |row| row.get::<_, rusqlite::types::Value>(0))
+            .map(|v| match v {
+                rusqlite::types::Value::Integer(i) => i.to_string(),
+                rusqlite::types::Value::Text(t) => t,
+                other => format!("{other:?}"),
+            })
+            .unwrap()
     }
 
     /// Writes a `Pending` row for a new dedup key (`INSERT OR IGNORE`), or reports what an

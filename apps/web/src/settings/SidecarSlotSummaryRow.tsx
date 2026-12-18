@@ -97,6 +97,7 @@ export function SidecarSlotSummaryRow({ slot }: { readonly slot: SidecarSlotView
         ? t("settings.channels.sidecars.openDmOn")
         : t("settings.channels.sidecars.allowedSendersNone");
   const lastError = slot.summary?.lastError ? redactBotChannelSecrets(slot.summary.lastError) : undefined;
+  const ownerAlert = slot.ownerAlert ? redactBotChannelSecrets(slot.ownerAlert) : undefined;
   return (
     <div data-sidecar-summary-row={settings.slotId} style={{ display: "flex", flexDirection: "column", gap: 8, minWidth: 0 }}>
       <style>{ROW_CSS}</style>
@@ -118,6 +119,9 @@ export function SidecarSlotSummaryRow({ slot }: { readonly slot: SidecarSlotView
           <span data-sidecar-security="credentials-rejected" style={{ ...text(12, "var(--signal-danger)", 600), flexShrink: 0, whiteSpace: "nowrap" }}>{t("settings.channels.sidecars.failedCredentials")}</span>
         ) : null}
       </div>
+      {ownerAlert ? (
+        <p data-sidecar-owner-alert="" role="alert" style={{ ...text(12, "var(--signal-danger)", 600), margin: 0, overflowWrap: "anywhere" }}>{ownerAlert}</p>
+      ) : null}
       <details data-sidecar-details>
         <summary style={{ alignItems: "center", display: "inline-flex", gap: 6, ...text(12, "var(--fg-secondary)", 600) }}>
           <Chevron />

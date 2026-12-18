@@ -108,6 +108,7 @@ Other event types reach an injectable app event sink, which B-05 can wire from a
 | 5 | `7919de0271` | FAIL (0 P0, 1 P1) | `5d956b8092` |
 | 6 | `5d956b8092` | FAIL (0 P0, 1 P1, 3 P2) | `2038b296e5` |
 | 7 | `93e683094c` | PASS (0 P0, 0 P1, 0 P2) | |
+| 8 | `fe13885bbd` (v2 follow-up) | PASS (0 P0, 0 P1, 3 P2) | first P2 fixed in the v2 commit |
 
 Decisions taken in response (each has a regression test in
 `crates/goat2-host-channels/src/sidecar_bridge/tests.rs`):
@@ -172,6 +173,35 @@ Decisions taken in response (each has a regression test in
   reads.
 - **Outside this slice.** On `origin/goat2`, `ConfigureByob` messenger credentials take the same
   Pen 2 relay path. Reported to the hub; not changed here.
+
+## Pre-verification follow-up (PR #6433, v2)
+
+The hub's verifier ran `32850d2bc4` against the newer `origin/goat2` checks and raised three
+items, fixed in one fast-forward commit.
+
+- **SQLite WAL pragmas.** The upstream `sqlite-wal-missing-pragmas` guard requires both
+  pragmas wherever WAL is enabled. `sidecar_state.sqlite` now sets `auto_vacuum = INCREMENTAL`
+  before any table exists. A file created without it is rebuilt once with `VACUUM`, which works
+  in WAL mode and keeps the data. The store also sets `journal_size_limit` to 4 MiB, as the
+  client cache does, and runs `PRAGMA incremental_vacuum` to the end after the retention prune.
+  Each step frees one page, so a single `execute_batch` call freed only one (round 8, P2). The
+  upstream analyzer reports 2 findings on the old file and 0 on the new one. Tests read the
+  pragma values back from the store's connection and check that no free pages remain after a
+  prune.
+- **Owner alerts in production.** The default sink only logged alerts, and the proactive
+  channels (attention feed, push) are owned by host-core. The bridge now keeps each slot's
+  latest alert until the slot starts again. It returns it as `ownerAlert` on the slot view, an
+  optional, additive contract field. Settings and the Connectors Hub show it under the summary
+  line. The app event sink still receives it, so B-05 can add a proactive notification. No
+  host-core production lines changed.
+- **File size.** `sidecar/slot.rs` had grown to 1018 lines. The health watchdog loop moved
+  into a child module, `sidecar/slot/watchdog.rs`, so `slot.rs` is now 877 lines.
+
+
+Round 8 left two P2s for follow-up. First, a reply POST that was already in flight when its slot
+restarted can record its alert on the new generation. Second, a slot view already open in
+Settings shows a later alert only after its next refresh.
+
 
 ## Active Branches/SHAs
 

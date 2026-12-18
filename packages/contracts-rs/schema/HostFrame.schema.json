@@ -30726,6 +30726,13 @@
             }
           ]
         },
+        "ownerAlert": {
+          "description": "What the owner should act on since the slot last started, for example a refused bearer\ntoken. Host text; credentials are redacted before it is written.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "pendingInbound": {
           "default": 0,
           "description": "Inbound events received but not yet admitted (replayed on the next start).",

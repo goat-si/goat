@@ -1146,6 +1146,16 @@ async fn unauthorized_send_fails_the_receipt_without_a_retry_loop_and_alerts_the
         "held, not retried in a loop"
     );
     assert_eq!(app.alerts.lock().unwrap().len(), 1);
+    // The owner sees it on the slot (Settings, Connectors Hub) whatever sink is installed.
+    let BotChannelResult::SidecarSlots { slots } = bridge.list_slots() else {
+        panic!()
+    };
+    let alert = slots[0].owner_alert.clone().unwrap_or_default();
+    assert!(
+        alert.contains("refused the bearer token (HTTP 401)"),
+        "{alert}"
+    );
+    assert!(!alert.contains(TOKEN));
     wait_until("slot halted", || {
         bridge.registry.get("relay").unwrap().summary().state == SidecarSlotState::Failed
     })
@@ -2690,4 +2700,61 @@ async fn a_token_is_used_only_with_the_settings_revision_it_was_saved_with() {
     assert_eq!(kept.credential_revision.as_deref(), Some(revision.as_str()));
     assert!(bridge.load_token(&kept).unwrap().is_some());
     bridge.shutdown().await;
+}
+
+#[test]
+fn the_state_database_bounds_its_wal_and_vacuums_incrementally() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sidecar_state.sqlite");
+    let db = SidecarStateDb::open(&path, 0).unwrap();
+    assert_eq!(db.pragma("journal_mode"), "wal");
+    assert_eq!(db.pragma("auto_vacuum"), "2", "INCREMENTAL");
+    assert_eq!(
+        db.pragma("journal_size_limit"),
+        super::ledger::JOURNAL_SIZE_LIMIT_BYTES.to_string()
+    );
+    assert_eq!(db.pragma("synchronous"), "2", "FULL");
+    drop(db);
+    // A file created without auto-vacuum (and already holding tables) is converted on open.
+    let older = dir.path().join("older.sqlite");
+    {
+        let conn = rusqlite::Connection::open(&older).unwrap();
+        conn.execute_batch("PRAGMA journal_mode = WAL; CREATE TABLE kept (x INTEGER); INSERT INTO kept VALUES (7);")
+            .unwrap();
+        let mode: i64 = conn
+            .pragma_query_value(None, "auto_vacuum", |row| row.get(0))
+            .unwrap();
+        assert_eq!(mode, 0);
+    }
+    let db = SidecarStateDb::open(&older, 0).unwrap();
+    assert_eq!(db.pragma("auto_vacuum"), "2");
+    assert_eq!(db.pragma("journal_mode"), "wal");
+    drop(db);
+    let conn = rusqlite::Connection::open(&older).unwrap();
+    let kept: i64 = conn
+        .query_row("SELECT x FROM kept", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(kept, 7, "the rebuild keeps the data");
+}
+
+#[test]
+fn pages_freed_by_the_retention_prune_return_to_the_file_system() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sidecar_state.sqlite");
+    drop(SidecarStateDb::open(&path, 0).unwrap());
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let payload = "x".repeat(4096);
+        for i in 0..200 {
+            conn.execute(
+                "INSERT INTO sidecar_inbound_ledger
+                 (slot_id, dedup_key, event_type, payload, state, created_at_ms, updated_at_ms)
+                 VALUES ('relay', ?1, 'message.inbound', ?2, 'Delivered', 0, 0)",
+                rusqlite::params![format!("evt:{i}"), payload],
+            )
+            .unwrap();
+        }
+    }
+    let db = SidecarStateDb::open(&path, super::ledger::INBOUND_RETENTION_MS + 1).unwrap();
+    assert_eq!(db.pragma("freelist_count"), "0");
 }

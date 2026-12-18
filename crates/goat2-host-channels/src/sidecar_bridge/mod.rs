@@ -71,13 +71,15 @@ pub struct SidecarOwnerAlert {
 pub trait SidecarAppEventSink: Send + Sync {
     /// Admits one event. An error leaves the event pending; it is retried.
     async fn on_sidecar_event(&self, event: SidecarAppEvent) -> Result<(), String>;
-    /// Tells the owner about a slot problem. The default logs it.
+    /// Tells the owner about a slot problem. The default logs it; whatever the sink, the slot's
+    /// view also carries the alert (`ownerAlert`) until the slot starts again.
     fn on_sidecar_alert(&self, alert: SidecarOwnerAlert) {
         tracing::warn!(slot_id = %alert.slot_id, message = %alert.message, "sidecar slot needs attention");
     }
 }
 
-/// The default app event sink: accepts (and drops) every app event, logs alerts.
+/// The default app event sink: accepts (and drops) every app event, logs alerts (the slot's view
+/// shows them to the owner in Settings and the Connectors Hub).
 pub struct NoopSidecarAppEventSink;
 
 #[async_trait]
@@ -167,8 +169,9 @@ pub struct SidecarBridge {
     /// Sidecar threads whose replies could not be read or persisted: collected again on the
     /// retry tick, independent of new card updates.
     dirty_threads: Mutex<HashSet<String>>,
-    /// Slots whose owner was already alerted since they last started.
-    alerted: Mutex<HashSet<String>>,
+    /// Slots whose owner was already alerted since they last started, with that alert (the
+    /// slot's view carries it, so Settings and the Connectors Hub show it).
+    alerted: Mutex<HashMap<String, String>>,
     /// Why a slot's latest launch could not register its stream (shown until the next start).
     launch_errors: Mutex<HashMap<String, String>>,
     shutdown_tx: watch::Sender<bool>,
@@ -221,7 +224,7 @@ impl SidecarBridge {
             next_generation: AtomicU64::new(1),
             replay_locks: Mutex::new(HashMap::new()),
             dirty_threads: Mutex::new(HashSet::new()),
-            alerted: Mutex::new(HashSet::new()),
+            alerted: Mutex::new(HashMap::new()),
             launch_errors: Mutex::new(HashMap::new()),
             shutdown_tx,
             slot_tuning,
@@ -294,13 +297,21 @@ impl SidecarBridge {
         Ok(guard)
     }
 
-    /// Alerts the owner once per slot start (rejected credentials, a halted slot).
+    /// Alerts the owner once per slot start (rejected credentials, a halted slot): the slot's
+    /// view shows the alert until the next start, and the app event sink gets it too.
     pub(super) fn alert_once(&self, slot_id: &str, message: String) {
-        let first = self
+        let first = match self
             .alerted
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .insert(slot_id.to_owned());
+            .entry(slot_id.to_owned())
+        {
+            std::collections::hash_map::Entry::Occupied(_) => false,
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(message.clone());
+                true
+            }
+        };
         if first {
             self.app_sink().on_sidecar_alert(SidecarOwnerAlert {
                 slot_id: slot_id.to_owned(),
@@ -662,6 +673,12 @@ impl SidecarBridge {
             summary,
             pending_inbound: self.db.pending_inbound_count(&m.slot_id),
             last_receipt: self.db.last_receipt(&m.slot_id),
+            owner_alert: self
+                .alerted
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(&m.slot_id)
+                .cloned(),
         }
     }
 

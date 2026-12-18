@@ -900,6 +900,24 @@ describe("ChannelsSettingsMain", () => {
     expect(line?.querySelector('[data-sidecar-security="open-dm"]')).toBeNull();
   });
 
+  it("shows the host's owner alert for a slot under its summary line", async () => {
+    setWebLocaleForTest("en");
+    const slot: SidecarSlotView = { ...failedSlot(), ownerAlert: "The sidecar refused the bearer token (HTTP 401). Replies are held until the token is updated." };
+    const botChannelPort = botChannelPortMock({ kind: "ready", connections: [] }, { serve: true, slots: [slot] });
+    const host = await mount(createElement(ChannelsSettingsMain, { slackPort: slackPortMock({ kind: "unavailable" }), botChannelPort }));
+    const alert = host.querySelector('[data-sidecar-owner-alert][role="alert"]');
+    expect(alert?.textContent).toContain("refused the bearer token (HTTP 401)");
+    expect(host.querySelector("[data-sidecar-summary-line] [data-sidecar-owner-alert]")).toBeNull();
+  });
+
+  it("renders no owner alert line when the host reports none", async () => {
+    setWebLocaleForTest("en");
+    const botChannelPort = botChannelPortMock({ kind: "ready", connections: [] }, { serve: true, slots: [failedSlot()] });
+    const host = await mount(createElement(ChannelsSettingsMain, { slackPort: slackPortMock({ kind: "unavailable" }), botChannelPort }));
+    expect(host.querySelector("[data-sidecar-summary-line]")?.textContent).toContain("Local bot");
+    expect(host.querySelector("[data-sidecar-owner-alert]")).toBeNull();
+  });
+
   it("sends the bearer token on upsert, shows the open-DM warning, and never renders the token back", async () => {
     setWebLocaleForTest("en");
     const token = "sidecar-secret-token";
