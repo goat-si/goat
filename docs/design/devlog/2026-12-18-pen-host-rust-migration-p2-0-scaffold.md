@@ -171,3 +171,7 @@ crate doc now states the Phase 2 ownership split; the largest changed file is `v
    regenerates the lock in its own PR (as after P1-0).
 3. `pen/internal/logintest/` does not select `goat2-pen-node`. When P2-G adds node tests that run the Go
    `logintest` service, that lane maps the path in `scripts/ci-select-rust-crates.py`.
+4. C-2's native Windows job (#6297, `.github/workflows/ci.yml`, landed after this branch's base) names the five Phase 1
+   crates and not `goat2-pen-node`. The node still compiles there as a dependency of `goat2-pen-cli`, but its own
+   tests (none yet) do not run on Windows. Adding it is a workflow change, outside P2-0's files: the coordinator
+   adds `goat2-pen-node` to that list before the first P2 lane lands node tests.
