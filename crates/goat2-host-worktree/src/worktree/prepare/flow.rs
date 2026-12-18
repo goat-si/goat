@@ -294,6 +294,7 @@ pub(super) async fn prepare_with_approval_inner(
             let mut start_ref = base_ref.clone();
             let mut base_ref_name = base_ref.clone();
             let mut started_from_origin = false;
+            let mut remote_branch_missing = false;
             if start_from_origin {
                 let remote = resolve_worktree_base_remote(git, &req.project_root, &base_ref)
                     .await
@@ -322,10 +323,37 @@ pub(super) async fn prepare_with_approval_inner(
                             start_ref = fetched.commit_sha;
                             base_ref_name = format!("refs/remotes/{}", fetched.remote_ref_name);
                         }
-                        Ok(None) => log.note(&format!(
-                            "{}/{} is not on the remote; starting from the local {base_ref}.",
-                            remote.remote_name, remote.branch_name
-                        )),
+                        Ok(None) => {
+                            remote_branch_missing = true;
+                            // Preserve the authoritative remote-missing answer: allow a local
+                            // branch fallback (`refs/heads/<name>`), but never silently reuse a
+                            // stale remote-tracking ref (`refs/remotes/<remote>/<branch>`).
+                            let local_branch =
+                                base_ref.strip_prefix("refs/heads/").unwrap_or(&base_ref);
+                            let has_local_branch = !base_ref.starts_with("refs/remotes/")
+                                && has_local_commit(
+                                    git,
+                                    &req.project_root,
+                                    &format!("refs/heads/{local_branch}"),
+                                )
+                                .await
+                                .unwrap_or(false);
+                            if !has_local_branch {
+                                return Err(fail(
+                                    &log,
+                                    PreparationFailureReason::Fetch,
+                                    true,
+                                    format!(
+                                        "Remote branch {}/{} was not found on the remote and no local branch \"{base_ref}\" exists.",
+                                        remote.remote_name, remote.branch_name
+                                    ),
+                                ));
+                            }
+                            log.note(&format!(
+                                "{}/{} is not on the remote; starting from the local {base_ref}.",
+                                remote.remote_name, remote.branch_name
+                            ));
+                        }
                         Err(e) => {
                             return Err(fail(
                                 &log,
@@ -337,7 +365,8 @@ pub(super) async fn prepare_with_approval_inner(
                     }
                 }
             }
-            if start_ref != "-"
+            if !remote_branch_missing
+                && start_ref != "-"
                 && !start_ref.starts_with(':')
                 && start_ref != "HEAD"
                 && !has_local_commit(git, &req.project_root, &start_ref)

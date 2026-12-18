@@ -283,7 +283,6 @@ function resolveGoatMcpToolPresentation(
   data?: unknown,
   toolName?: string | null,
   output?: unknown,
-  entryDetail?: string,
 ) {
   if (!definition) return null;
   const [action, running, completed, detail] = definition.labels;
@@ -316,7 +315,7 @@ function resolveGoatMcpToolPresentation(
     resolveGoatMcpShippedToolId(toolName) === "goat_thread_launch"
   ) {
     return {
-      displayName: formatThreadLaunchFailureLabel(input, output, entryDetail),
+      displayName: formatThreadLaunchFailureLabel(input, output),
       icon: definition.icon,
     };
   }
@@ -344,8 +343,7 @@ export function resolveWorkEntryToolPresentation(
   entry: Pick<
     WorkLogPresentationEntry,
     "label" | "toolTitle" | "toolData" | "toolLifecycleStatus" | "structuredPayload"
-  > &
-    Partial<Pick<WorkLogPresentationEntry, "detail">>,
+  >,
   fallbackStatus?: "inProgress" | "completed",
 ) {
   const call = workEntryCall(entry);
@@ -358,7 +356,6 @@ export function resolveWorkEntryToolPresentation(
     { input: call.input },
     call.toolName,
     output,
-    entry.detail,
   );
 }
 

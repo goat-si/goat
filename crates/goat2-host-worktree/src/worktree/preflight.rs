@@ -18,7 +18,8 @@
 use std::path::Path;
 
 use super::create::{
-    inspect_existing_branch, primary_remote, resolve_worktree_base_remote, unique_commits_problem,
+    classify_fetch_target, inspect_existing_branch, resolve_worktree_base_remote,
+    unique_commits_problem,
 };
 use super::folder_access::{
     FolderAccessError, classify_git_failure, git_system_error, probe_folder,
@@ -270,19 +271,18 @@ pub async fn check_worktree_base(
     ) {
         return Ok(());
     }
-    // Commit SHAs, tags, or refs pushed to a configured remote are fetched during preparation.
-    if !base.starts_with('-') && base != "HEAD" {
-        let remotes: Vec<String> = git
-            .lenient("worktree.preflight", cwd, &["remote"])
-            .await
-            .unwrap_or_default()
-            .lines()
-            .map(str::to_string)
-            .filter(|r| !r.is_empty())
-            .collect();
-        if primary_remote(&remotes).is_some() {
-            return Ok(());
-        }
+    // Validated commit OIDs and safe remote branch refs are fetched during preparation;
+    // refspec syntax (`:`, `+`, `*`) is rejected right here.
+    let remotes: Vec<String> = git
+        .lenient("worktree.preflight", cwd, &["remote"])
+        .await
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .filter(|r| !r.is_empty())
+        .collect();
+    if classify_fetch_target(base, &remotes).is_some() {
+        return Ok(());
     }
     // `git worktree add` accepts remote-tracking branches; let git decide when any such ref exists.
     if has_ref_named(git, cwd, base).await {

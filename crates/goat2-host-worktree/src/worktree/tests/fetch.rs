@@ -303,3 +303,122 @@ async fn prepare_auto_fetches_unfetched_remote_branch_and_commit_sha_base_refs()
         failure.error
     );
 }
+
+#[tokio::test]
+async fn prepare_rejects_refspec_injection_without_touching_local_branches() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = repo(dir.path(), "source");
+    sh(
+        dir.path(),
+        &["clone", "-q", "--bare", "source", "origin.git"],
+    );
+    sh(dir.path(), &["clone", "-q", "origin.git", "local"]);
+    let root = dir.path().join("local");
+    let original_main = sh(&root, &["rev-parse", "refs/heads/main"]);
+
+    // Advance source so origin has a distinct commit that a forced refspec would overwrite onto victim.
+    sh(&source, &["commit", "--allow-empty", "-qm", "upstream tip"]);
+    sh(&source, &["push", "-q", "../origin.git", "main"]);
+    let git = Git::default();
+
+    for malicious in [
+        "+refs/heads/main:refs/heads/victim",
+        "HEAD:refs/heads/victim",
+        "+HEAD:refs/heads/main",
+        "refs/heads/*:refs/heads/*",
+    ] {
+        let req = prepare_request_for(
+            &root,
+            dir.path(),
+            serde_json::json!({
+                "type": "worktree",
+                "baseRef": malicious,
+                "branch": "wt/injected",
+                "startFromOrigin": false
+            }),
+        );
+        let failure = prepare(&git, &req).await.unwrap_err();
+        assert_eq!(
+            failure.reason,
+            goat2_contracts::PreparationFailureReason::Fetch,
+            "{malicious}: {failure:?}"
+        );
+    }
+    assert!(
+        sh(&root, &["branch", "--list", "victim"]).is_empty(),
+        "malicious baseRef must never create or overwrite refs/heads/victim"
+    );
+    assert_eq!(
+        sh(&root, &["rev-parse", "refs/heads/main"]),
+        original_main,
+        "malicious baseRef must never overwrite refs/heads/main"
+    );
+    assert_eq!(
+        fetch_count(&root),
+        0,
+        "refspec inputs must not invoke git fetch"
+    );
+}
+
+#[tokio::test]
+async fn prepare_refuses_stale_tracking_ref_when_remote_branch_was_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = repo(dir.path(), "source");
+    sh(
+        dir.path(),
+        &["clone", "-q", "--bare", "source", "origin.git"],
+    );
+    // Create and push `topic`, fetch it into local (without creating local refs/heads/topic),
+    // then delete `topic` on the remote so only stale refs/remotes/origin/topic remains.
+    sh(&source, &["checkout", "-qb", "topic"]);
+    sh(&source, &["commit", "--allow-empty", "-qm", "stale tip"]);
+    sh(&source, &["push", "-q", "../origin.git", "topic"]);
+    sh(dir.path(), &["clone", "-q", "origin.git", "local"]);
+    let root = dir.path().join("local");
+    sh(
+        &root,
+        &[
+            "fetch",
+            "-q",
+            "origin",
+            "+refs/heads/topic:refs/remotes/origin/topic",
+        ],
+    );
+    assert!(sh(&root, &["branch", "--list", "topic"]).is_empty());
+    assert!(
+        !sh(
+            &root,
+            &["rev-parse", "--verify", "refs/remotes/origin/topic"]
+        )
+        .is_empty()
+    );
+
+    sh(&source, &["checkout", "-q", "main"]);
+    sh(
+        &source,
+        &["push", "-q", "../origin.git", "--delete", "topic"],
+    );
+
+    let git = Git::default();
+    let req = prepare_request_for(
+        &root,
+        dir.path(),
+        serde_json::json!({
+            "type": "worktree",
+            "baseRef": "topic",
+            "branch": "wt/from-deleted-remote",
+            "startFromOrigin": true
+        }),
+    );
+    let failure = prepare(&git, &req).await.unwrap_err();
+    assert_eq!(
+        failure.reason,
+        goat2_contracts::PreparationFailureReason::Fetch
+    );
+    assert!(
+        failure.error.contains("origin/topic") && failure.error.contains("not found"),
+        "{}",
+        failure.error
+    );
+    assert!(sh(&root, &["branch", "--list", "wt/from-deleted-remote"]).is_empty());
+}
