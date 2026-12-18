@@ -79,6 +79,9 @@ public final class WorkspaceViewModel {
             let next = try await client.loadWorkspaceSnapshot()
             loadState = .loaded(next)
         } catch is CancellationError {
+            if case .loading = loadState {
+                loadState = .idle
+            }
             return
         } catch {
             loadState = .failed(error.localizedDescription)
@@ -86,9 +89,13 @@ public final class WorkspaceViewModel {
     }
 
     public func selectMachine(id: String) async {
+        let previousMachineID = snapshot?.activeMachine?.id
         do {
             let next = try await client.selectMachine(id: id)
             loadState = .loaded(next)
+            if previousMachineID != next.activeMachine?.id {
+                selectedThreadID = nil
+            }
             isMachinePickerPresented = false
         } catch {
             loadState = .failed(error.localizedDescription)

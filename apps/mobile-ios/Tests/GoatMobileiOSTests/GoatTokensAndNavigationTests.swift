@@ -204,5 +204,20 @@ final class GoatTokensAndNavigationTests: XCTestCase {
         await vm1.sendDraft()
         XCTAssertEqual(vm1.draftText, "Retry me")
         XCTAssertEqual(vm1.sendErrorMessage, "Temporary disconnect")
+
+        // Verify machine switch clears stale selectedThreadID and cancelled refresh resets .loading -> .idle
+        client.forcedError = nil
+        workspaceVM.openThread(id: "thr-ios-scaffold")
+        XCTAssertEqual(workspaceVM.selectedThreadID, "thr-ios-scaffold")
+        await workspaceVM.selectMachine(id: "cc-linux-01")
+        XCTAssertNil(workspaceVM.selectedThreadID)
+
+        let lockedProvider = FakeProtectedDataProvider(available: false)
+        let lockedGate = ProtectedDataGate(provider: lockedProvider)
+        let cancellableVM = WorkspaceViewModel(client: client, identity: .preview, protectedDataGate: lockedGate)
+        let cancelledTask = Task { await cancellableVM.refresh() }
+        cancelledTask.cancel()
+        await cancelledTask.value
+        XCTAssertEqual(cancellableVM.loadState, .idle)
     }
 }

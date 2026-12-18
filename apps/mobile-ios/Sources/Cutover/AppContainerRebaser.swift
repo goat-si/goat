@@ -48,6 +48,9 @@ public enum AppContainerRebaser {
             return nil
         }
         let baseRawPath = stripTrailingSlashes(components.percentEncodedPath)
+        if (components.host ?? "").lowercased() == "localhost" {
+            components.host = ""
+        }
         components.percentEncodedPath = "\(baseRawPath)/\(composerAttachmentDirectory)/\(encodedName)"
         components.query = nil
         components.fragment = nil

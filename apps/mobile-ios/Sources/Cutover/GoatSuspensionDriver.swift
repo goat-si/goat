@@ -65,6 +65,7 @@ public final class GoatSuspensionDriver: @unchecked Sendable {
 
     private let lock = NSLock()
     private var observedState: SuspensionLifecycleState = .active
+    private var graceGeneration: UInt64 = 0
     private var graceTaskID: Int?
     private var graceTimer: (any SuspensionCancellable)?
     private var isBackgrounded = false
@@ -132,22 +133,25 @@ public final class GoatSuspensionDriver: @unchecked Sendable {
 
         target.willResignActive()
 
-        let shouldBegin = lock.withLock { graceTaskID == nil }
-        guard shouldBegin else { return }
+        let generation: UInt64? = lock.withLock {
+            guard graceTaskID == nil else { return nil }
+            graceGeneration &+= 1
+            return graceGeneration
+        }
+        guard let generation else { return }
 
         guard let taskID = taskRunner.begin(name: "GOAT connection grace", expiration: { [weak self] in
-            self?.target.backgroundTimeExpiring()
-            self?.endGraceTask()
+            self?.handleGraceExpiration(expectedGeneration: generation)
         }) else {
             return
         }
 
         let timer = graceScheduler.schedule(after: policy.resignActiveGraceSeconds) { [weak self] in
-            self?.endGraceTask()
+            self?.endGraceTask(expectedGeneration: generation)
         }
 
         let raced = lock.withLock { () -> Bool in
-            guard graceTaskID == nil && observedState != .active else {
+            guard graceTaskID == nil && observedState != .active && graceGeneration == generation else {
                 return true
             }
             graceTaskID = taskID
@@ -271,10 +275,32 @@ public final class GoatSuspensionDriver: @unchecked Sendable {
         endGraceTask()
     }
 
-    private func endGraceTask() {
+    private func handleGraceExpiration(expectedGeneration: UInt64) {
         let (taskID, timer) = lock.withLock { () -> (Int?, (any SuspensionCancellable)?) in
+            guard graceGeneration == expectedGeneration, let currentTask = graceTaskID else {
+                return (nil, nil)
+            }
+            let currentTimer = graceTimer
+            graceGeneration &+= 1
+            graceTaskID = nil
+            graceTimer = nil
+            return (currentTask, currentTimer)
+        }
+        // Stale expiration callback from an earlier grace generation: reject BOTH side effects.
+        guard let taskID else { return }
+        timer?.cancel()
+        target.backgroundTimeExpiring()
+        taskRunner.end(taskID)
+    }
+
+    private func endGraceTask(expectedGeneration: UInt64? = nil) {
+        let (taskID, timer) = lock.withLock { () -> (Int?, (any SuspensionCancellable)?) in
+            if let expectedGeneration, graceGeneration != expectedGeneration {
+                return (nil, nil)
+            }
             let currentTask = graceTaskID
             let currentTimer = graceTimer
+            graceGeneration &+= 1
             graceTaskID = nil
             graceTimer = nil
             return (currentTask, currentTimer)

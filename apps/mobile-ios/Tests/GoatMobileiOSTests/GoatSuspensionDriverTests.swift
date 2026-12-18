@@ -354,6 +354,66 @@ final class GoatSuspensionDriverTests: XCTestCase {
         XCTAssertEqual(taskRunner.activeTaskCount, 0)
     }
 
+    func testStaleGraceExpirationFromBackgroundANeverInterruptsOrEndsBackgroundB() {
+        let lifecycleQueue = DispatchQueue(label: "si.goat.tests.grace-epoch.lifecycle")
+        let endQueue = DispatchQueue(label: "si.goat.tests.grace-epoch.end")
+        let coordinator = SerialSuspensionCoordinator(queue: lifecycleQueue, endQueue: endQueue)
+        let taskRunner = FakeBackgroundTaskRunner()
+        let graceScheduler = FakeTimerScheduler()
+        let participant = MockSQLiteParticipant(initialOpenHandles: 2)
+        participant.holdOpenUntilExpiration = true
+        coordinator.register(participant)
+
+        let driver = GoatSuspensionDriver(
+            target: coordinator,
+            taskRunner: taskRunner,
+            graceScheduler: graceScheduler,
+            marksScheduler: FakeTimerScheduler()
+        )
+        driver.handleDidFinishLaunching(inBackground: false)
+
+        // Background A: task #1 (grace) + task #2 (cache quiesce, epoch 1)
+        driver.handleWillResignActive()
+        driver.handleDidEnterBackground()
+        drainQueues(lifecycleQueue, endQueue)
+        XCTAssertTrue(taskRunner.isActive(1))
+        XCTAssertTrue(taskRunner.isActive(2))
+
+        // Return to foreground active: ends #1 and #2 cleanly
+        driver.handleWillEnterForeground()
+        driver.handleDidBecomeActive()
+        drainQueues(lifecycleQueue, endQueue)
+        XCTAssertFalse(taskRunner.isActive(1))
+        XCTAssertFalse(taskRunner.isActive(2))
+
+        // Background B: task #3 (grace) + task #4 (cache quiesce, epoch 3)
+        driver.handleWillResignActive()
+        driver.handleDidEnterBackground()
+        drainQueues(lifecycleQueue, endQueue)
+        XCTAssertTrue(taskRunner.isActive(3))
+        XCTAssertTrue(taskRunner.isActive(4))
+
+        // Stale grace expiration from Background A (#1) fires late -> MUST reject BOTH side effects!
+        taskRunner.expireTask(id: 1)
+        drainQueues(lifecycleQueue, endQueue)
+
+        XCTAssertTrue(taskRunner.isActive(3), "Stale grace expiration #1 must not end Background B grace task #3")
+        XCTAssertTrue(taskRunner.isActive(4), "Stale grace expiration #1 must not end Background B cache task #4")
+        XCTAssertTrue(participant.interruptedGenerations.isEmpty, "Stale grace expiration #1 must not interrupt generation 3")
+
+        // Stale 5s grace timer from Background A must also be ignored
+        graceScheduler.timers.first?.fireIfActive()
+        XCTAssertTrue(taskRunner.isActive(3))
+
+        // Real expiration of Background B's grace task #3 closes cleanly
+        taskRunner.expireTask(id: 3)
+        drainQueues(lifecycleQueue, endQueue)
+        XCTAssertEqual(participant.interruptedGenerations, [3])
+        XCTAssertEqual(participant.openConnectionCount, 0)
+        XCTAssertEqual(taskRunner.activeTaskCount, 0)
+        driver.stopObservingLifecycle()
+    }
+
     func testBackgroundLaunchKeepsLateRegisteredParticipantClosedImmediately() {
         let lifecycleQueue = DispatchQueue(label: "si.goat.tests.bglaunch.lifecycle")
         let endQueue = DispatchQueue(label: "si.goat.tests.bglaunch.end")
