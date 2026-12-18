@@ -137,12 +137,11 @@ pub(crate) struct Part {
 }
 
 impl Part {
-    pub(crate) fn new(core: &Arc<Core>, _opts: &Options) -> Result<Self, String> {
-        let id = core
-            .home()
-            .load_identity()
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| "account: no identity in this home".to_owned())?;
+    pub(crate) fn new(
+        _core: &Arc<Core>,
+        _opts: &Options,
+        id: &PenIdentity,
+    ) -> Result<Self, String> {
         let identity = PenIdentity::from_seeds(*id.sign_seed(), *id.noise_priv())
             .map_err(|e| e.to_string())?;
         Ok(Part {

@@ -11,13 +11,13 @@ use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use goat2_pen_proto::control::answers::MeshVouchStatus;
 use goat2_pen_proto::control::gojson::{self, Value as GoValue};
 use goat2_pen_proto::identity::node_id;
 use goat2_pen_proto::mesh::b64::decode_key;
 use goat2_pen_proto::mesh::view::View;
 use goat2_pen_proto::strictjson::Value;
 use goat2_pen_store::forgets::PendingForget;
-use goat2_pen_proto::control::answers::MeshVouchStatus;
 use sha2::{Digest, Sha256};
 
 use super::seams::LoginErr;

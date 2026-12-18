@@ -157,13 +157,15 @@ impl std::fmt::Debug for Part {
 }
 
 impl Part {
-    pub(crate) fn new(core: &Arc<Core>, opts: &Options) -> Result<Self, String> {
+    pub(crate) fn new(
+        core: &Arc<Core>,
+        opts: &Options,
+        id: &goat2_pen_proto::identity::PenIdentity,
+    ) -> Result<Self, String> {
         let log = |m: &str| core.log(m);
-        let identity = core
-            .home()
-            .load_identity()
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| "account: no identity in this home".to_owned())?;
+        let identity =
+            goat2_pen_proto::identity::PenIdentity::from_seeds(*id.sign_seed(), *id.noise_priv())
+                .map_err(|e| e.to_string())?;
         Ok(Part {
             identity: Arc::new(identity),
             seams: seams::chosen(opts.seams.as_ref()),
