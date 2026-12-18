@@ -54,3 +54,14 @@ silent at their default state. Running and queued work reads in neutral ink, nee
   not committed. They are attached to the PR.
 - NOT RUN: the full `@goat2/web` unit and browser suites (CI `ci:web` runs them), Playwright e2e.
 
+## Review
+
+Independent C-Gate review of `07707f7389` (Codex `gpt-6.1-terra`, high): `VERDICT: PASS`, 0 P0, 0 P1.
+
+- P3 (fix forward): `statusHueSilence.test.tsx` checks class names and source text, so it cannot catch a class that
+  Tailwind does not generate or a contrast drop. A computed-style browser test needs Tailwind in the Vitest browser
+  project, which does not process CSS today (`apps/web/vitest.config.ts`). Left open.
+- GOAT 1 gap that predates this change: GOAT 1 (`916b5ccc1b2`) gives each automation row a tooltip with the full title,
+  schedule and last-run label (`apps/web/src/components/chat/ThreadAutomationsPanel.tsx:194-210` there). GOAT 2 has none.
+  Left open.
+
