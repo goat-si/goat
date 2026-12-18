@@ -38,6 +38,10 @@ pub struct OutboxEntry {
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
     pub attempt_count: u32,
+    /// Total dispatch attempts across the lifetime of this `client_request_id` (never reset by manual retry).
+    pub lifetime_attempts: u32,
+    /// True while the composer holds an edit reservation on this queued entry (blocks dispatch).
+    pub is_editing: bool,
     pub next_retry_at_ms: Option<u64>,
     pub in_flight_socket_generation: Option<u64>,
     pub last_error: Option<String>,
@@ -50,7 +54,7 @@ pub struct OutboxEntry {
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum OutboxEnqueueOutcome {
     Enqueued {
-        entry: OutboxEntry,
+        entry: Box<OutboxEntry>,
     },
     DuplicateIgnored {
         entry_id: String,
@@ -64,7 +68,7 @@ pub enum OutboxEnqueueOutcome {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum OutboxChange {
     EntryUpdated {
-        entry: OutboxEntry,
+        entry: Box<OutboxEntry>,
         rev: u64,
     },
     EntryDelivered {

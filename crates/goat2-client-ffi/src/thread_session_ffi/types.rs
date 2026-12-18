@@ -252,7 +252,7 @@ impl From<FfiActivityItemInput> for ActivityItemInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiSnoozeRecord {
-    pub snoozed_at_ms: u64,
+    pub snoozed_at_ms: Option<u64>,
     pub snoozed_until_ms: u64,
     pub previous_bucket: FfiActivityBucket,
     pub previous_last_read_at_ms: Option<u64>,

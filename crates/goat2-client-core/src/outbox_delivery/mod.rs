@@ -6,8 +6,11 @@
 mod backoff;
 mod dispatch;
 mod engine;
+mod mutations;
 mod types;
 
+#[cfg(test)]
+mod regression_tests;
 #[cfg(test)]
 mod tests;
 

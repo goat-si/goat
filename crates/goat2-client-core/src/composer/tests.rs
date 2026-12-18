@@ -123,6 +123,27 @@ fn attachment_security_rejects_traversal_bad_digest_and_rebases_ios_container_uu
         rebase_ios_container_attachment_path(foreign_uri, new_docs),
         Err(ComposerError::InvalidAttachmentPath { .. })
     ));
+
+    // Pre-normalization URI dot-segment traversal, encoded traversal, opaque schemes, and UNC paths MUST be rejected.
+    for rejected in [
+        "file:///doc/t3-composer-attachments/../other",
+        "file:///doc/t3-composer-attachments/%2e%2e/other",
+        "file:///doc/t3-composer-attachments/%2E%2E/other",
+        "file:///doc/t3-composer-attachments/./other",
+        "file:///doc/t3-composer-attachments/a%2f..%2fb",
+        "file://evil-host/t3-composer-attachments/a.png",
+        "data:text/plain,Hi",
+        "content:item",
+        "//host/share/photo.png",
+    ] {
+        assert!(
+            matches!(
+                crate::composer::validate_attachment_path(rejected),
+                Err(ComposerError::InvalidAttachmentPath { .. })
+            ),
+            "expected rejection for {rejected:?}"
+        );
+    }
 }
 
 #[test]

@@ -211,6 +211,8 @@ pub struct FfiOutboxEntry {
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
     pub attempt_count: u32,
+    pub lifetime_attempts: u32,
+    pub is_editing: bool,
     pub next_retry_at_ms: Option<u64>,
     pub in_flight_socket_generation: Option<u64>,
     pub last_error: Option<String>,
@@ -232,6 +234,8 @@ impl From<OutboxEntry> for FfiOutboxEntry {
             created_at_ms: v.created_at_ms,
             updated_at_ms: v.updated_at_ms,
             attempt_count: v.attempt_count,
+            lifetime_attempts: v.lifetime_attempts,
+            is_editing: v.is_editing,
             next_retry_at_ms: v.next_retry_at_ms,
             in_flight_socket_generation: v.in_flight_socket_generation,
             last_error: v.last_error,
@@ -241,6 +245,7 @@ impl From<OutboxEntry> for FfiOutboxEntry {
     }
 }
 
+#[allow(clippy::large_enum_variant)] // reason: UniFFI enum variants cannot hold Box<T> across FFI
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiOutboxEnqueueOutcome {
     Enqueued {
@@ -257,7 +262,7 @@ impl From<OutboxEnqueueOutcome> for FfiOutboxEnqueueOutcome {
     fn from(v: OutboxEnqueueOutcome) -> Self {
         match v {
             OutboxEnqueueOutcome::Enqueued { entry } => Self::Enqueued {
-                entry: entry.into(),
+                entry: (*entry).into(),
             },
             OutboxEnqueueOutcome::DuplicateIgnored {
                 entry_id,
@@ -304,7 +309,7 @@ impl From<OutboxChange> for FfiOutboxChange {
     fn from(v: OutboxChange) -> Self {
         match v {
             OutboxChange::EntryUpdated { entry, rev } => Self::EntryUpdated {
-                entry: entry.into(),
+                entry: (*entry).into(),
                 rev,
             },
             OutboxChange::EntryDelivered {

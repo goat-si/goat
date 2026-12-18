@@ -284,16 +284,18 @@ impl ComposerStore {
         now_ms: u64,
     ) -> Result<ComposerDraftState, ComposerError> {
         validate_draft_key(&key)?;
-        if selection.provider_instance_id.trim().is_empty() {
+        if selection.provider_instance_id.trim().is_empty()
+            || selection.provider_instance_id.contains('\0')
+        {
             return Err(ComposerError::InvalidDraft {
                 field: "provider_instance_id".into(),
-                reason: "provider_instance_id must not be empty".into(),
+                reason: "provider_instance_id must be non-empty without NUL bytes".into(),
             });
         }
-        if selection.model_id.trim().is_empty() {
+        if selection.model_id.trim().is_empty() || selection.model_id.contains('\0') {
             return Err(ComposerError::InvalidDraft {
                 field: "model_id".into(),
-                reason: "model_id must not be empty".into(),
+                reason: "model_id must be non-empty without NUL bytes".into(),
             });
         }
         self.ensure_capacity(&key)?;
@@ -395,14 +397,20 @@ impl ComposerStore {
     }
 
     /// Clear text, attachments, and reply/edit context after successful send while preserving
-    /// the thread's chosen `model_selection` if `preserve_model_selection` is true.
+    /// the thread's chosen `model_selection` if `preserve_model_selection` is true and a selection
+    /// actually exists (avoiding retaining empty shells that consume draft capacity).
     pub fn clear_draft(
         &mut self,
         key: &ComposerDraftKey,
         preserve_model_selection: bool,
         now_ms: u64,
     ) -> bool {
-        if preserve_model_selection {
+        if preserve_model_selection
+            && self
+                .drafts
+                .get(key)
+                .is_some_and(|state| state.model_selection.is_some())
+        {
             if let Some(state) = self.drafts.get_mut(key) {
                 state.draft = ComposerDraft {
                     text: String::new(),

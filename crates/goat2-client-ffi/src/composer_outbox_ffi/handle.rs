@@ -1,18 +1,15 @@
 //! Lock-safe, panic-contained synchronous UniFFI handle for Composer drafts & Outbox delivery.
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 
-use goat2_client_core::composer::{ComposerDraftKey, ComposerStore};
-use goat2_client_core::outbox_delivery::{
-    OutboxDeliveryEngine, OutboxEnqueueOutcome, OutboxEnqueueRequest, RetryPolicy,
-};
+use goat2_client_core::composer::ComposerDraftKey;
+use goat2_client_core::outbox_delivery::RetryPolicy;
 
 use crate::composer_outbox_ffi::outbox_types::{
-    FfiComposerOutboxHandleStats, FfiComposerOutboxWakeSignal, FfiOutboxChangeBatch,
-    FfiOutboxEnqueueOutcome, FfiOutboxEnqueueRequest, FfiOutboxEntry, FfiOutboxEntryKind,
-    FfiOutboxError, FfiOutboxRetryPolicy, FfiSubmitDraftOutcome,
+    FfiComposerOutboxHandleStats, FfiOutboxChangeBatch, FfiOutboxEnqueueOutcome,
+    FfiOutboxEnqueueRequest, FfiOutboxEntry, FfiOutboxEntryKind, FfiOutboxError,
+    FfiOutboxRetryPolicy, FfiSubmitDraftOutcome,
 };
 use crate::composer_outbox_ffi::state::{ComposerOutboxState, clamp_drain_budget};
 use crate::composer_outbox_ffi::types::{
@@ -20,83 +17,18 @@ use crate::composer_outbox_ffi::types::{
     FfiComposerDraftState, FfiComposerError, FfiComposerModelSelection, FfiValidatedSendPayload,
 };
 
-/// Unified synchronous UniFFI handle owning both [`ComposerStore`] and [`OutboxDeliveryEngine`].
+/// Unified synchronous UniFFI handle owning both [`goat2_client_core::composer::ComposerStore`]
+/// and [`goat2_client_core::outbox_delivery::OutboxDeliveryEngine`].
 ///
-/// Holding both pure stores under one lock guarantees atomic `submit_draft_to_outbox` without
-/// lock-order inversion, while listener callbacks always execute outside every lock inside
-/// `catch_unwind`.
+/// Holding both pure stores under one lock guarantees atomic draft-to-outbox transitions and edit
+/// reservations without lock-order inversion, while listener callbacks and foreign listener drops
+/// always execute strictly outside every lock.
 #[derive(uniffi::Object)]
 pub struct ComposerOutboxHandle {
-    state: Mutex<ComposerOutboxState>,
-    listener: Mutex<Option<(u64, Arc<dyn ComposerOutboxWakeListener>)>>,
-    next_listener_id: AtomicU64,
-    listener_failures: AtomicU64,
-}
-
-impl ComposerOutboxHandle {
-    fn lock_state_composer(&self) -> Result<MutexGuard<'_, ComposerOutboxState>, FfiComposerError> {
-        self.state.lock().map_err(|_| FfiComposerError::Poisoned)
-    }
-
-    fn lock_state_outbox(&self) -> Result<MutexGuard<'_, ComposerOutboxState>, FfiOutboxError> {
-        self.state.lock().map_err(|_| FfiOutboxError::Poisoned)
-    }
-
-    fn lock_listener(&self) -> MutexGuard<'_, Option<(u64, Arc<dyn ComposerOutboxWakeListener>)>> {
-        self.listener.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn mutate_composer<R>(
-        &self,
-        op: impl FnOnce(&mut ComposerStore) -> Result<R, FfiComposerError>,
-    ) -> Result<R, FfiComposerError> {
-        let (result, wake) = {
-            let mut guard = self.lock_state_composer()?;
-            let result = op(&mut guard.composer)?;
-            let wake = guard.take_wake();
-            (result, wake)
-        };
-        if let Some(signal) = wake {
-            self.notify_wake(signal);
-        }
-        Ok(result)
-    }
-
-    fn mutate_outbox<R>(
-        &self,
-        op: impl FnOnce(&mut OutboxDeliveryEngine) -> Result<R, FfiOutboxError>,
-    ) -> Result<R, FfiOutboxError> {
-        let (result, wake) = {
-            let mut guard = self.lock_state_outbox()?;
-            let result = op(&mut guard.outbox)?;
-            let wake = guard.take_wake();
-            (result, wake)
-        };
-        if let Some(signal) = wake {
-            self.notify_wake(signal);
-        }
-        Ok(result)
-    }
-
-    fn notify_wake(&self, signal: FfiComposerOutboxWakeSignal) {
-        let listener = self.lock_listener().as_ref().map(|(_, l)| Arc::clone(l));
-        let Some(listener) = listener else {
-            if let Ok(mut guard) = self.state.lock() {
-                guard.wake_armed = true;
-            }
-            return;
-        };
-
-        let outcome = catch_unwind(AssertUnwindSafe(|| {
-            listener.on_composer_outbox_wake(signal)
-        }));
-        if !matches!(outcome, Ok(Ok(()))) {
-            self.listener_failures.fetch_add(1, Ordering::Relaxed);
-            if let Ok(mut guard) = self.state.lock() {
-                guard.wake_armed = true;
-            }
-        }
-    }
+    pub(crate) state: Mutex<ComposerOutboxState>,
+    pub(crate) listener: Mutex<Option<(u64, Arc<dyn ComposerOutboxWakeListener>)>>,
+    pub(crate) next_listener_id: AtomicU64,
+    pub(crate) listener_failures: AtomicU64,
 }
 
 #[uniffi::export]
@@ -128,29 +60,35 @@ impl ComposerOutboxHandle {
         listener: Arc<dyn ComposerOutboxWakeListener>,
     ) -> Result<u64, FfiOutboxError> {
         let id = self.next_listener_id.fetch_add(1, Ordering::Relaxed);
-        {
+        let previous = {
             let mut slot = self.lock_listener();
-            *slot = Some((id, listener));
-        }
+            slot.replace((id, listener))
+        };
+        drop(previous);
         let wake = {
             let mut guard = self.lock_state_outbox()?;
-            guard.wake_armed = true;
+            guard.composer_wake_armed = true;
+            guard.outbox_wake_armed = true;
             guard.take_wake()
         };
-        if let Some(signal) = wake {
-            self.notify_wake(signal);
+        if let Some(pending) = wake {
+            self.notify_wake(pending);
         }
         Ok(id)
     }
 
     pub fn unsubscribe_wake(&self, subscription_id: u64) -> bool {
-        let mut slot = self.lock_listener();
-        if slot.as_ref().is_some_and(|(id, _)| *id == subscription_id) {
-            *slot = None;
-            true
-        } else {
-            false
-        }
+        let removed = {
+            let mut slot = self.lock_listener();
+            if slot.as_ref().is_some_and(|(id, _)| *id == subscription_id) {
+                slot.take()
+            } else {
+                None
+            }
+        };
+        let was_removed = removed.is_some();
+        drop(removed);
+        was_removed
     }
 
     pub fn get_draft(
@@ -243,17 +181,63 @@ impl ComposerOutboxHandle {
         editing_outbox_entry_id: Option<String>,
         now_ms: u64,
     ) -> Result<FfiComposerDraftState, FfiComposerError> {
-        self.mutate_composer(|store| {
-            store
-                .set_draft_context(
-                    key.into(),
-                    reply_to_message_id,
-                    editing_outbox_entry_id,
-                    now_ms,
-                )
-                .map(Into::into)
-                .map_err(Into::into)
-        })
+        let (result, wake) = {
+            let mut guard = self.lock_state_composer()?;
+            let result = guard.set_draft_context_atomic(
+                key.into(),
+                reply_to_message_id,
+                editing_outbox_entry_id,
+                now_ms,
+            )?;
+            let wake = guard.take_wake();
+            (result, wake)
+        };
+        if let Some(pending) = wake {
+            self.notify_wake(pending);
+        }
+        Ok(result.into())
+    }
+
+    pub fn begin_editing_outbox_entry(
+        &self,
+        key: FfiComposerDraftKey,
+        entry_id: String,
+        initial_text: String,
+        now_ms: u64,
+    ) -> Result<FfiComposerDraftState, FfiOutboxError> {
+        let (result, wake) = {
+            let mut guard = self.lock_state_outbox()?;
+            let result = guard.begin_editing_outbox_entry_atomic(
+                key.into(),
+                &entry_id,
+                initial_text,
+                now_ms,
+            )?;
+            let wake = guard.take_wake();
+            (result, wake)
+        };
+        if let Some(pending) = wake {
+            self.notify_wake(pending);
+        }
+        Ok(result.into())
+    }
+
+    pub fn cancel_editing_outbox_entry(
+        &self,
+        key: FfiComposerDraftKey,
+        now_ms: u64,
+    ) -> Result<Option<FfiOutboxEntry>, FfiOutboxError> {
+        let core_key: ComposerDraftKey = key.into();
+        let (result, wake) = {
+            let mut guard = self.lock_state_outbox()?;
+            let result = guard.cancel_editing_outbox_entry_atomic(&core_key, now_ms)?;
+            let wake = guard.take_wake();
+            (result, wake)
+        };
+        if let Some(pending) = wake {
+            self.notify_wake(pending);
+        }
+        Ok(result.map(Into::into))
     }
 
     pub fn validate_draft_for_send(
@@ -276,13 +260,27 @@ impl ComposerOutboxHandle {
         now_ms: u64,
     ) -> Result<bool, FfiComposerError> {
         let core_key: ComposerDraftKey = key.into();
-        self.mutate_composer(|store| {
-            Ok(store.clear_draft(&core_key, preserve_model_selection, now_ms))
-        })
+        let (cleared, wake) = {
+            let mut guard = self.lock_state_composer()?;
+            let prev_edit = guard
+                .composer
+                .get_draft(&core_key)
+                .and_then(|s| s.editing_outbox_entry_id.clone());
+            let cleared = guard
+                .composer
+                .clear_draft(&core_key, preserve_model_selection, now_ms);
+            if let Some(edit_id) = prev_edit {
+                let _ = guard.outbox.cancel_editing_entry(&edit_id, now_ms);
+            }
+            let wake = guard.take_wake();
+            (cleared, wake)
+        };
+        if let Some(pending) = wake {
+            self.notify_wake(pending);
+        }
+        Ok(cleared)
     }
 
-    /// Atomically validate the draft for `key`, enqueue it idempotently into the outbox under
-    /// `client_request_id`, and clear the draft only if newly enqueued.
     pub fn submit_draft_to_outbox(
         &self,
         key: FfiComposerDraftKey,
@@ -292,49 +290,21 @@ impl ComposerOutboxHandle {
         preserve_model_selection: bool,
         now_ms: u64,
     ) -> Result<FfiSubmitDraftOutcome, FfiOutboxError> {
-        let core_key: ComposerDraftKey = key.into();
         let (outcome, wake) = {
             let mut guard = self.lock_state_outbox()?;
-            let validated = guard.composer.validate_for_send(&core_key, now_ms)?;
-            let payload_json =
-                serde_json::to_string(&validated).map_err(|err| FfiOutboxError::Internal {
-                    reason: format!("failed to serialize validated draft payload: {err}"),
-                })?;
-            let attachment_paths: Vec<String> = validated
-                .attachments
-                .iter()
-                .map(|a| a.file_path.clone())
-                .collect();
-            let request = OutboxEnqueueRequest {
+            let outcome = guard.submit_draft_atomic(
+                key.into(),
                 entry_id,
                 client_request_id,
-                environment_id: core_key.environment_id.clone(),
-                scope_id: core_key.scope_id.clone(),
-                kind: kind.into(),
-                payload_json,
-                attachment_paths,
-                tombstone_epoch: None,
-            };
-            let enqueue_outcome = guard.outbox.enqueue(request, now_ms)?;
-            let draft_cleared = match enqueue_outcome {
-                OutboxEnqueueOutcome::Enqueued { .. } => {
-                    guard
-                        .composer
-                        .clear_draft(&core_key, preserve_model_selection, now_ms)
-                }
-                OutboxEnqueueOutcome::DuplicateIgnored { .. } => false,
-            };
+                kind,
+                preserve_model_selection,
+                now_ms,
+            )?;
             let wake = guard.take_wake();
-            (
-                FfiSubmitDraftOutcome {
-                    enqueue_outcome: enqueue_outcome.into(),
-                    draft_cleared,
-                },
-                wake,
-            )
+            (outcome, wake)
         };
-        if let Some(signal) = wake {
-            self.notify_wake(signal);
+        if let Some(pending) = wake {
+            self.notify_wake(pending);
         }
         Ok(outcome)
     }
@@ -540,8 +510,8 @@ impl ComposerOutboxHandle {
         let clamped = clamp_drain_budget(byte_budget);
         let mut guard = self.lock_state_composer()?;
         let batch = guard.composer.drain_changes(clamped);
-        if !batch.has_more && guard.outbox.pending_changes() == 0 {
-            guard.wake_armed = true;
+        if !batch.has_more {
+            guard.composer_wake_armed = true;
         }
         Ok(batch.into())
     }
@@ -553,8 +523,8 @@ impl ComposerOutboxHandle {
         let clamped = clamp_drain_budget(byte_budget);
         let mut guard = self.lock_state_outbox()?;
         let batch = guard.outbox.drain_changes(clamped);
-        if !batch.has_more && guard.composer.pending_changes() == 0 {
-            guard.wake_armed = true;
+        if !batch.has_more {
+            guard.outbox_wake_armed = true;
         }
         Ok(batch.into())
     }

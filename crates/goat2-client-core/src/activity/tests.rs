@@ -295,3 +295,44 @@ fn session_coalescer_applies_opt7_windows_and_memory_eviction() {
         Err(ActivityError::SessionNotOpen { .. })
     ));
 }
+
+#[test]
+fn imported_snooze_without_start_timestamp_keeps_questions_and_runtime_errors_visible() {
+    let mut store = ActivityInboxStore::new();
+
+    // Missing snoozed_at_ms MUST NOT invent ingestion time (250) and hide question from t=200.
+    let mut question = base_item("env-1", "t-imported-q", ActivityTab::Threads);
+    question.has_pending_user_input = true;
+    question.pending_user_input_at_ms = Some(200);
+    question.snoozed_at_ms = None;
+    question.snoozed_until_ms = Some(400);
+    let projected = store.upsert_item(question, 250).unwrap();
+    assert_eq!(projected.bucket, ActivityBucket::NeedsYou);
+    assert_eq!(
+        projected.woke_early_reason,
+        Some(NeedsYouReason::PendingUserInput)
+    );
+
+    // Fresh runtime error (without is_failed) wakes an active snooze early.
+    let mut runtime_err = base_item("env-1", "t-runtime-err", ActivityTab::Threads);
+    runtime_err.has_runtime_error = true;
+    runtime_err.is_failed = false;
+    runtime_err.failed_at_ms = Some(300);
+    runtime_err.snoozed_at_ms = Some(200);
+    runtime_err.snoozed_until_ms = Some(500);
+    let woken_err = store.upsert_item(runtime_err, 350).unwrap();
+    assert_eq!(woken_err.bucket, ActivityBucket::NeedsYou);
+    assert_eq!(
+        woken_err.woke_early_reason,
+        Some(NeedsYouReason::RuntimeError)
+    );
+
+    // Marking read while snoozed is preserved when unsnoozed (does not revert to unread).
+    let key = ActivityItemKey::new("env-1", "t-read-while-snoozed");
+    let item = base_item("env-1", "t-read-while-snoozed", ActivityTab::Threads);
+    store.upsert_item(item, 1_000).unwrap();
+    store.snooze_item(&key, 1_000, 9_000).unwrap();
+    store.mark_read(&key, 2_000, 2_000).unwrap();
+    let after_unsnooze = store.unsnooze_item(&key, 3_000).unwrap();
+    assert_eq!(after_unsnooze.bucket, ActivityBucket::Settled);
+}

@@ -11,6 +11,9 @@ use crate::outbox_delivery::{OutboxDeliveryError, OutboxEntryStatus};
 impl OutboxDeliveryEngine {
     /// Select ready head-of-line entries for `environment_id` under strict per-thread FIFO
     /// ordering and transition them to `InFlight` stamped with `socket_generation`.
+    ///
+    /// Skips entries reserved for editing (`is_editing`) and fails any offline approvals that
+    /// violate the environment's tombstone floor as defense-in-depth.
     pub fn take_ready_for_dispatch(
         &mut self,
         environment_id: &str,
@@ -63,11 +66,25 @@ impl OutboxDeliveryEngine {
 
         let mut seen_scopes: BTreeSet<String> = BTreeSet::new();
         let mut selected_ids: Vec<String> = Vec::new();
+        let mut tombstoned_ids: Vec<String> = Vec::new();
         for (entry_id, _, scope_id) in ordered {
             if !seen_scopes.insert(scope_id) {
                 continue;
             }
             if let Some(entry) = self.entries.get(&entry_id) {
+                if self.is_tombstone_rejected(
+                    &entry.environment_id,
+                    entry.kind,
+                    entry.tombstone_epoch,
+                ) {
+                    if entry.status != OutboxEntryStatus::FailedPermanent {
+                        tombstoned_ids.push(entry_id);
+                    }
+                    continue;
+                }
+                if entry.is_editing {
+                    continue;
+                }
                 let is_ready = match entry.status {
                     OutboxEntryStatus::Queued => true,
                     OutboxEntryStatus::RetryScheduled => {
@@ -86,11 +103,26 @@ impl OutboxDeliveryEngine {
             }
         }
 
+        for entry_id in tombstoned_ids {
+            if let Some(entry) = self.entries.get_mut(&entry_id) {
+                entry.status = OutboxEntryStatus::FailedPermanent;
+                entry.is_editing = false;
+                entry.in_flight_socket_generation = None;
+                entry.next_retry_at_ms = None;
+                entry.updated_at_ms = now_ms;
+                entry.last_error =
+                    Some("offline approval rejected by tombstone floor at dispatch".into());
+                let snapshot = entry.clone();
+                self.push_updated(snapshot);
+            }
+        }
+
         let mut dispatched = Vec::with_capacity(selected_ids.len());
         for entry_id in selected_ids {
             if let Some(entry) = self.entries.get_mut(&entry_id) {
                 entry.status = OutboxEntryStatus::InFlight;
                 entry.attempt_count = entry.attempt_count.saturating_add(1);
+                entry.lifetime_attempts = entry.lifetime_attempts.saturating_add(1);
                 entry.in_flight_socket_generation = Some(socket_generation);
                 entry.next_retry_at_ms = None;
                 entry.updated_at_ms = now_ms;
@@ -174,7 +206,9 @@ impl OutboxDeliveryEngine {
         Ok(reconciled)
     }
 
-    /// Acknowledge confirmed delivery for `client_request_id` (idempotent even on late/duplicate ACKs).
+    /// Acknowledge confirmed delivery for `client_request_id` (idempotent on duplicate ACKs and
+    /// safely absorbs late ACKs for retired attempted requests, while rejecting ACKs for active
+    /// entries that have never been dispatched).
     pub fn ack_delivered(
         &mut self,
         client_request_id: &str,
@@ -183,16 +217,40 @@ impl OutboxDeliveryEngine {
         if self.acked_request_ids.contains_key(client_request_id) {
             return Ok(None);
         }
-        let Some(entry_id) = self.request_id_to_entry_id.remove(client_request_id) else {
+        if self
+            .retired_attempted_request_ids
+            .contains(client_request_id)
+        {
+            self.record_acked_id(client_request_id.to_owned(), "retired".into());
+            return Ok(None);
+        }
+        let Some(entry_id) = self.request_id_to_entry_id.get(client_request_id).cloned() else {
             return Err(OutboxDeliveryError::EntryNotFound {
                 entry_id: client_request_id.to_owned(),
             });
         };
+        let lifetime_attempts = self
+            .entries
+            .get(&entry_id)
+            .ok_or_else(|| OutboxDeliveryError::EntryNotFound {
+                entry_id: entry_id.clone(),
+            })?
+            .lifetime_attempts;
+        if lifetime_attempts == 0 {
+            return Err(OutboxDeliveryError::Contract(CoreContractError::Conflict {
+                reason: format!(
+                    "cannot acknowledge outbox entry `{entry_id}` before it has ever been dispatched"
+                ),
+            }));
+        }
+
+        self.request_id_to_entry_id.remove(client_request_id);
         let Some(mut entry) = self.entries.remove(&entry_id) else {
             return Err(OutboxDeliveryError::EntryNotFound { entry_id });
         };
 
         entry.status = OutboxEntryStatus::Delivered;
+        entry.is_editing = false;
         entry.in_flight_socket_generation = None;
         entry.next_retry_at_ms = None;
         entry.last_error = None;
@@ -226,6 +284,10 @@ impl OutboxDeliveryEngine {
                 entry_id: client_request_id.to_owned(),
             })?;
         let policy = self.policy;
+        let active_gen = self
+            .entries
+            .get(&entry_id)
+            .and_then(|e| self.socket_generations.get(&e.environment_id).copied());
         let entry =
             self.entries
                 .get_mut(&entry_id)
@@ -235,6 +297,7 @@ impl OutboxDeliveryEngine {
 
         if entry.status != OutboxEntryStatus::InFlight
             || entry.in_flight_socket_generation != Some(socket_generation)
+            || active_gen.is_some_and(|current| socket_generation < current)
         {
             return Ok(entry.clone());
         }
@@ -273,6 +336,10 @@ impl OutboxDeliveryEngine {
             .ok_or_else(|| OutboxDeliveryError::EntryNotFound {
                 entry_id: client_request_id.to_owned(),
             })?;
+        let active_gen = self
+            .entries
+            .get(&entry_id)
+            .and_then(|e| self.socket_generations.get(&e.environment_id).copied());
         let entry =
             self.entries
                 .get_mut(&entry_id)
@@ -282,6 +349,7 @@ impl OutboxDeliveryEngine {
 
         if entry.status != OutboxEntryStatus::InFlight
             || entry.in_flight_socket_generation != Some(socket_generation)
+            || active_gen.is_some_and(|current| socket_generation < current)
         {
             return Ok(entry.clone());
         }

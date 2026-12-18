@@ -110,7 +110,8 @@ pub struct ActivityItemInput {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SnoozeRecord {
-    pub snoozed_at_ms: u64,
+    /// Known snooze start timestamp; `None` when an imported snooze omits `snoozedAt`.
+    pub snoozed_at_ms: Option<u64>,
     pub snoozed_until_ms: u64,
     /// Bucket the item occupied immediately before snoozing, restored on manual unsnooze.
     pub previous_bucket: ActivityBucket,

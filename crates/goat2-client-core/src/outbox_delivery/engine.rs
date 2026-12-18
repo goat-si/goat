@@ -1,16 +1,16 @@
 //! Deterministic idempotent outbox delivery engine core (`M1-E`).
 //!
-//! Handles enqueueing, idempotency deduplication, migration/tombstone guards, cancel,
-//! edit-before-send, manual retry/replace, and byte-budgeted change draining. Dispatch & socket
+//! Handles enqueueing, idempotency deduplication, migration/tombstone guards, and byte-budgeted
+//! change draining. Edit/cancel/retry mutations live in `mutations.rs`; dispatch & socket
 //! lifecycle methods live in `dispatch.rs`.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::contracts::{CoreContractError, DEFAULT_DRAIN_BATCH_BYTES};
 use crate::outbox_delivery::backoff::RetryPolicy;
 use crate::outbox_delivery::types::{
     OutboxChange, OutboxChangeBatch, OutboxEnqueueOutcome, OutboxEnqueueRequest, OutboxEntry,
-    estimate_change_bytes, validate_enqueue_request, validate_payload_and_attachments,
+    estimate_change_bytes, validate_enqueue_request,
 };
 use crate::outbox_delivery::{
     MAX_ACKED_REQUEST_LEDGER, MAX_OUTBOX_ENTRIES, OutboxDeliveryError, OutboxEntryKind,
@@ -28,6 +28,8 @@ pub struct OutboxDeliveryEngine {
     pub(crate) request_id_to_entry_id: BTreeMap<String, String>,
     pub(crate) acked_order: VecDeque<(String, String)>,
     pub(crate) acked_request_ids: BTreeMap<String, String>,
+    pub(crate) retired_order: VecDeque<String>,
+    pub(crate) retired_attempted_request_ids: BTreeSet<String>,
     next_sequence: u64,
     revision: u64,
     pub(crate) changes: VecDeque<OutboxChange>,
@@ -50,6 +52,8 @@ impl OutboxDeliveryEngine {
             request_id_to_entry_id: BTreeMap::new(),
             acked_order: VecDeque::new(),
             acked_request_ids: BTreeMap::new(),
+            retired_order: VecDeque::new(),
+            retired_attempted_request_ids: BTreeSet::new(),
             next_sequence: 0,
             revision: 0,
             changes: VecDeque::new(),
@@ -113,6 +117,7 @@ impl OutboxDeliveryEngine {
         for entry_id in rejected_ids {
             if let Some(entry) = self.entries.get_mut(&entry_id) {
                 entry.status = OutboxEntryStatus::FailedPermanent;
+                entry.is_editing = false;
                 entry.in_flight_socket_generation = None;
                 entry.next_retry_at_ms = None;
                 entry.updated_at_ms = now_ms;
@@ -151,6 +156,19 @@ impl OutboxDeliveryEngine {
         self.entries.get(entry_id)
     }
 
+    /// Look up whether `client_request_id` is already known (active or delivered) for idempotency.
+    pub fn lookup_idempotent_status(
+        &self,
+        client_request_id: &str,
+    ) -> Option<(String, OutboxEntryStatus)> {
+        if let Some(entry_id) = self.acked_request_ids.get(client_request_id) {
+            return Some((entry_id.clone(), OutboxEntryStatus::Delivered));
+        }
+        let existing_id = self.request_id_to_entry_id.get(client_request_id)?;
+        let existing = self.entries.get(existing_id)?;
+        Some((existing.entry_id.clone(), existing.status))
+    }
+
     /// List active entries in deterministic FIFO `sequence_order`.
     pub fn list_entries(
         &self,
@@ -181,31 +199,35 @@ impl OutboxDeliveryEngine {
         }
         validate_enqueue_request(&request)?;
 
-        if request.kind == OutboxEntryKind::OfflineApproval
-            && let Some(&floor) = self.tombstone_floors.get(&request.environment_id)
-            && request.tombstone_epoch.unwrap_or(0) <= floor
-        {
+        if self.is_tombstone_rejected(
+            &request.environment_id,
+            request.kind,
+            request.tombstone_epoch,
+        ) {
             return Err(OutboxDeliveryError::TombstoneRejected {
                 environment_id: request.environment_id,
             });
         }
 
-        if let Some(entry_id) = self.acked_request_ids.get(&request.client_request_id) {
+        if let Some((entry_id, status)) = self.lookup_idempotent_status(&request.client_request_id)
+        {
             return Ok(OutboxEnqueueOutcome::DuplicateIgnored {
-                entry_id: entry_id.clone(),
+                entry_id,
                 client_request_id: request.client_request_id,
-                status: OutboxEntryStatus::Delivered,
+                status,
             });
         }
 
-        if let Some(existing_id) = self.request_id_to_entry_id.get(&request.client_request_id)
-            && let Some(existing) = self.entries.get(existing_id)
+        if self
+            .retired_attempted_request_ids
+            .contains(&request.client_request_id)
         {
-            return Ok(OutboxEnqueueOutcome::DuplicateIgnored {
-                entry_id: existing.entry_id.clone(),
-                client_request_id: existing.client_request_id.clone(),
-                status: existing.status,
-            });
+            return Err(OutboxDeliveryError::Contract(CoreContractError::Conflict {
+                reason: format!(
+                    "client_request_id `{}` was already attempted and retired; allocate a fresh id",
+                    request.client_request_id
+                ),
+            }));
         }
 
         if self.entries.contains_key(&request.entry_id) {
@@ -239,6 +261,8 @@ impl OutboxDeliveryEngine {
             created_at_ms: now_ms,
             updated_at_ms: now_ms,
             attempt_count: 0,
+            lifetime_attempts: 0,
+            is_editing: false,
             next_retry_at_ms: None,
             in_flight_socket_generation: None,
             last_error: None,
@@ -251,166 +275,9 @@ impl OutboxDeliveryEngine {
         self.entries.insert(entry.entry_id.clone(), entry.clone());
         self.push_updated(entry.clone());
 
-        Ok(OutboxEnqueueOutcome::Enqueued { entry })
-    }
-
-    /// Cancel an entry that is not currently `InFlight`.
-    pub fn cancel_entry(
-        &mut self,
-        entry_id: &str,
-        _now_ms: u64,
-    ) -> Result<OutboxEntry, OutboxDeliveryError> {
-        let Some(current) = self.entries.get(entry_id) else {
-            return Err(OutboxDeliveryError::EntryNotFound {
-                entry_id: entry_id.to_owned(),
-            });
-        };
-        if current.status == OutboxEntryStatus::InFlight {
-            return Err(OutboxDeliveryError::Contract(CoreContractError::Conflict {
-                reason: format!("cannot cancel in-flight outbox entry `{entry_id}`"),
-            }));
-        }
-        let removed =
-            self.entries
-                .remove(entry_id)
-                .ok_or_else(|| OutboxDeliveryError::EntryNotFound {
-                    entry_id: entry_id.to_owned(),
-                })?;
-        self.request_id_to_entry_id
-            .remove(&removed.client_request_id);
-
-        let rev = self.next_rev();
-        self.changes.push_back(OutboxChange::EntryCancelled {
-            entry_id: removed.entry_id.clone(),
-            client_request_id: removed.client_request_id.clone(),
-            environment_id: removed.environment_id.clone(),
-            scope_id: removed.scope_id.clone(),
-            rev,
-        });
-        Ok(removed)
-    }
-
-    /// Edit an outbox entry strictly before its first send attempt (`Queued` with `attempt_count == 0`).
-    pub fn edit_before_send(
-        &mut self,
-        entry_id: &str,
-        new_payload_json: String,
-        new_attachment_paths: Vec<String>,
-        now_ms: u64,
-    ) -> Result<OutboxEntry, OutboxDeliveryError> {
-        validate_payload_and_attachments(&new_payload_json, &new_attachment_paths)?;
-        let entry =
-            self.entries
-                .get_mut(entry_id)
-                .ok_or_else(|| OutboxDeliveryError::EntryNotFound {
-                    entry_id: entry_id.to_owned(),
-                })?;
-        if entry.status != OutboxEntryStatus::Queued || entry.attempt_count > 0 {
-            return Err(OutboxDeliveryError::Contract(CoreContractError::Conflict {
-                reason: format!(
-                    "outbox entry `{entry_id}` can only be edited while Queued before first send attempt"
-                ),
-            }));
-        }
-        entry.payload_json = new_payload_json;
-        entry.attachment_paths = new_attachment_paths;
-        entry.updated_at_ms = now_ms;
-        let snapshot = entry.clone();
-        self.push_updated(snapshot.clone());
-        Ok(snapshot)
-    }
-
-    /// Manually retry a `FailedPermanent` entry using the same `client_request_id`.
-    pub fn retry_failed_entry(
-        &mut self,
-        entry_id: &str,
-        now_ms: u64,
-    ) -> Result<OutboxEntry, OutboxDeliveryError> {
-        let entry =
-            self.entries
-                .get_mut(entry_id)
-                .ok_or_else(|| OutboxDeliveryError::EntryNotFound {
-                    entry_id: entry_id.to_owned(),
-                })?;
-        if entry.status != OutboxEntryStatus::FailedPermanent {
-            return Err(OutboxDeliveryError::Contract(CoreContractError::Conflict {
-                reason: format!("outbox entry `{entry_id}` is not in FailedPermanent state"),
-            }));
-        }
-        entry.status = OutboxEntryStatus::Queued;
-        entry.attempt_count = 0;
-        entry.next_retry_at_ms = None;
-        entry.last_error = None;
-        entry.updated_at_ms = now_ms;
-        let snapshot = entry.clone();
-        self.push_updated(snapshot.clone());
-        Ok(snapshot)
-    }
-
-    /// Replace a `FailedPermanent` entry's payload with a fresh unused `new_client_request_id`.
-    pub fn replace_failed_entry(
-        &mut self,
-        entry_id: &str,
-        new_client_request_id: String,
-        new_payload_json: String,
-        new_attachment_paths: Vec<String>,
-        now_ms: u64,
-    ) -> Result<OutboxEntry, OutboxDeliveryError> {
-        if new_client_request_id.trim().is_empty() {
-            return Err(OutboxDeliveryError::Contract(
-                CoreContractError::InvalidInput {
-                    field: "new_client_request_id".into(),
-                    reason: "new_client_request_id must not be empty".into(),
-                },
-            ));
-        }
-        validate_payload_and_attachments(&new_payload_json, &new_attachment_paths)?;
-        if self.acked_request_ids.contains_key(&new_client_request_id)
-            || self
-                .request_id_to_entry_id
-                .contains_key(&new_client_request_id)
-        {
-            return Err(OutboxDeliveryError::Contract(CoreContractError::Conflict {
-                reason: format!("client_request_id `{new_client_request_id}` is already in use"),
-            }));
-        }
-
-        let old_req_id = {
-            let entry =
-                self.entries
-                    .get(entry_id)
-                    .ok_or_else(|| OutboxDeliveryError::EntryNotFound {
-                        entry_id: entry_id.to_owned(),
-                    })?;
-            if entry.status != OutboxEntryStatus::FailedPermanent {
-                return Err(OutboxDeliveryError::Contract(CoreContractError::Conflict {
-                    reason: format!("outbox entry `{entry_id}` must be FailedPermanent to replace"),
-                }));
-            }
-            entry.client_request_id.clone()
-        };
-
-        self.request_id_to_entry_id.remove(&old_req_id);
-        self.request_id_to_entry_id
-            .insert(new_client_request_id.clone(), entry_id.to_owned());
-
-        let entry =
-            self.entries
-                .get_mut(entry_id)
-                .ok_or_else(|| OutboxDeliveryError::EntryNotFound {
-                    entry_id: entry_id.to_owned(),
-                })?;
-        entry.client_request_id = new_client_request_id;
-        entry.payload_json = new_payload_json;
-        entry.attachment_paths = new_attachment_paths;
-        entry.status = OutboxEntryStatus::Queued;
-        entry.attempt_count = 0;
-        entry.next_retry_at_ms = None;
-        entry.last_error = None;
-        entry.updated_at_ms = now_ms;
-        let snapshot = entry.clone();
-        self.push_updated(snapshot.clone());
-        Ok(snapshot)
+        Ok(OutboxEnqueueOutcome::Enqueued {
+            entry: Box::new(entry),
+        })
     }
 
     /// Drain queued outbox changes within `byte_budget` (`0` uses [`DEFAULT_DRAIN_BATCH_BYTES`]).
@@ -442,6 +309,19 @@ impl OutboxDeliveryEngine {
         }
     }
 
+    pub(crate) fn is_tombstone_rejected(
+        &self,
+        environment_id: &str,
+        kind: OutboxEntryKind,
+        tombstone_epoch: Option<u64>,
+    ) -> bool {
+        kind == OutboxEntryKind::OfflineApproval
+            && self
+                .tombstone_floors
+                .get(environment_id)
+                .is_some_and(|&floor| tombstone_epoch.unwrap_or(0) <= floor)
+    }
+
     pub(crate) fn record_acked_id(&mut self, client_request_id: String, entry_id: String) {
         if self.acked_request_ids.contains_key(&client_request_id) {
             return;
@@ -456,6 +336,21 @@ impl OutboxDeliveryEngine {
         self.acked_request_ids.insert(client_request_id, entry_id);
     }
 
+    pub(crate) fn record_retired_attempted_id(&mut self, client_request_id: String) {
+        if !self
+            .retired_attempted_request_ids
+            .insert(client_request_id.clone())
+        {
+            return;
+        }
+        while self.retired_order.len() >= MAX_ACKED_REQUEST_LEDGER {
+            if let Some(evicted) = self.retired_order.pop_front() {
+                self.retired_attempted_request_ids.remove(&evicted);
+            }
+        }
+        self.retired_order.push_back(client_request_id);
+    }
+
     pub(crate) fn next_rev(&mut self) -> u64 {
         self.revision = self.revision.saturating_add(1);
         self.revision
@@ -463,7 +358,9 @@ impl OutboxDeliveryEngine {
 
     pub(crate) fn push_updated(&mut self, entry: OutboxEntry) {
         let rev = self.next_rev();
-        self.changes
-            .push_back(OutboxChange::EntryUpdated { entry, rev });
+        self.changes.push_back(OutboxChange::EntryUpdated {
+            entry: Box::new(entry),
+            rev,
+        });
     }
 }

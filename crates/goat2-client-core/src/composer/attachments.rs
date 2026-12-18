@@ -33,8 +33,16 @@ pub struct ComposerAttachmentManifest {
     pub staged_at_ms: u64,
 }
 
-/// Validate a local attachment path or `file://` URI, rejecting traversal, backslashes, NUL bytes,
-/// remote hosts, query strings, and fragments.
+/// Validate a local attachment path or `file:///` URI BEFORE any URL normalization.
+///
+/// Explicit local-path policy:
+/// - Accepts either a local `file:///...` URI (empty host, no query/fragment) or a plain local
+///   POSIX path (`/path/...` or relative `t3-composer-attachments/...`).
+/// - Rejects all non-`file` schemes (including opaque `data:`, `content:`, `javascript:`, `http:`),
+///   UNC/scheme-relative paths (`//host/share`), backslashes, control characters (`\0`, `\r`, `\n`),
+///   and literal or percent-encoded `.` / `..` / `/` / `\` traversal segments prior to URL parsing.
+///
+/// Note: callers opening the file on disk must still enforce filesystem-level symlink containment.
 pub fn validate_attachment_path(raw: &str) -> Result<String, ComposerError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -42,13 +50,32 @@ pub fn validate_attachment_path(raw: &str) -> Result<String, ComposerError> {
             reason: "attachment path must not be empty".into(),
         });
     }
-    if trimmed.contains('\0') || trimmed.contains('\\') {
+    if trimmed.contains('\0')
+        || trimmed.contains('\\')
+        || trimmed.contains('\r')
+        || trimmed.contains('\n')
+    {
         return Err(ComposerError::InvalidAttachmentPath {
             reason: "attachment path contains forbidden control or backslash characters".into(),
         });
     }
 
-    let normalized_path = if trimmed.starts_with("file:") {
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("file:") {
+        if !lower.starts_with("file:///") {
+            return Err(ComposerError::InvalidAttachmentPath {
+                reason: "file URI must use local `file:///` form with empty host".into(),
+            });
+        }
+        if trimmed.contains('?') || trimmed.contains('#') {
+            return Err(ComposerError::InvalidAttachmentPath {
+                reason: "file URI must not include query or fragment".into(),
+            });
+        }
+        // Inspect RAW path segments BEFORE Url::parse normalizes `/../` or `/%2e%2e/`.
+        let raw_path = &trimmed["file://".len()..];
+        validate_raw_and_decoded_uri_segments(raw_path)?;
+
         let parsed = Url::parse(trimmed).map_err(|err| ComposerError::InvalidAttachmentPath {
             reason: format!("malformed file URI: {err}"),
         })?;
@@ -61,39 +88,69 @@ pub fn validate_attachment_path(raw: &str) -> Result<String, ComposerError> {
                 reason: "file URI must not include host, query, or fragment".into(),
             });
         }
-        decode_percent_strict(parsed.path())?
-    } else if trimmed.contains("://") {
+        // Also inspect post-parse decoded path as defense-in-depth.
+        validate_raw_and_decoded_uri_segments(parsed.path())?;
+    } else if trimmed.starts_with("//") {
         return Err(ComposerError::InvalidAttachmentPath {
-            reason: "attachment path must be a local file path or file:// URI".into(),
+            reason: "scheme-relative or UNC paths (`//host/...`) are rejected".into(),
+        });
+    } else if trimmed.contains(':') {
+        return Err(ComposerError::InvalidAttachmentPath {
+            reason: "non-file URI schemes are rejected; provide a local path or `file:///` URI"
+                .into(),
         });
     } else {
-        trimmed.to_owned()
-    };
+        if trimmed
+            .split('/')
+            .any(|segment| segment == ".." || segment == ".")
+        {
+            return Err(ComposerError::InvalidAttachmentPath {
+                reason: "attachment path must not contain `.` or `..` traversal segments".into(),
+            });
+        }
+    }
 
-    if normalized_path.contains('\0') || normalized_path.contains('\\') {
-        return Err(ComposerError::InvalidAttachmentPath {
-            reason: "decoded attachment path contains forbidden characters".into(),
-        });
-    }
-    if normalized_path
-        .split('/')
-        .any(|segment| segment == ".." || segment == ".")
-    {
-        return Err(ComposerError::InvalidAttachmentPath {
-            reason: "attachment path must not contain `.` or `..` traversal segments".into(),
-        });
-    }
     Ok(trimmed.to_owned())
+}
+
+fn validate_raw_and_decoded_uri_segments(raw_path: &str) -> Result<(), ComposerError> {
+    for raw_seg in raw_path.split('/') {
+        if raw_seg == "." || raw_seg == ".." {
+            return Err(ComposerError::InvalidAttachmentPath {
+                reason: "attachment URI must not contain `.` or `..` traversal segments".into(),
+            });
+        }
+        let decoded = decode_percent_strict(raw_seg)?;
+        if decoded.contains('\0')
+            || decoded.contains('\\')
+            || decoded.contains('/')
+            || decoded.contains('\r')
+            || decoded.contains('\n')
+        {
+            return Err(ComposerError::InvalidAttachmentPath {
+                reason:
+                    "decoded attachment URI segment contains forbidden separator or control char"
+                        .into(),
+            });
+        }
+        if decoded == "." || decoded == ".." {
+            return Err(ComposerError::InvalidAttachmentPath {
+                reason: "attachment URI must not contain percent-encoded `.` or `..` traversal"
+                    .into(),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Validate a complete [`ComposerAttachmentManifest`].
 pub fn validate_attachment_manifest(
     manifest: &ComposerAttachmentManifest,
 ) -> Result<(), ComposerError> {
-    if manifest.attachment_id.trim().is_empty() {
+    if manifest.attachment_id.trim().is_empty() || manifest.attachment_id.contains('\0') {
         return Err(ComposerError::InvalidDraft {
             field: "attachment_id".into(),
-            reason: "attachment_id must not be empty".into(),
+            reason: "attachment_id must be non-empty without NUL bytes".into(),
         });
     }
     validate_attachment_path(&manifest.file_path)?;
@@ -109,7 +166,10 @@ pub fn validate_attachment_manifest(
             reason: "file_name must be a safe basename".into(),
         });
     }
-    if manifest.mime_type.trim().is_empty() || !manifest.mime_type.contains('/') {
+    if manifest.mime_type.trim().is_empty()
+        || manifest.mime_type.contains('\0')
+        || !manifest.mime_type.contains('/')
+    {
         return Err(ComposerError::InvalidDraft {
             field: "mime_type".into(),
             reason: "mime_type must be a valid media type (e.g. image/png)".into(),
@@ -138,7 +198,8 @@ pub fn validate_attachment_manifest(
 /// Mirrors `resolveOwnedComposerAttachmentFileUri` in `apps/mobile/src/lib/composerAttachmentFiles.ts`:
 /// - Only paths directly inside `<Documents>/t3-composer-attachments/<filename>` are accepted.
 /// - Rebase across differing iOS container UUIDs is permitted ONLY when both paths share the same
-///   `.../Containers/Data/Application/` prefix and `<filename>` begins with a generated UUID prefix.
+///   `.../Containers/Data/Application/` prefix (case-insensitive) and `<filename>` begins with a
+///   generated UUID prefix.
 pub fn rebase_ios_container_attachment_path(
     attachment_uri: &str,
     current_documents_uri: &str,
@@ -168,7 +229,10 @@ pub fn rebase_ios_container_attachment_path(
         }
     }
 
-    if current_documents_uri.starts_with("file:") {
+    if current_documents_uri
+        .to_ascii_lowercase()
+        .starts_with("file:")
+    {
         let mut resolved = Url::parse(current_documents_uri).map_err(|err| {
             ComposerError::InvalidAttachmentPath {
                 reason: format!("invalid documents URI: {err}"),
@@ -189,7 +253,7 @@ pub fn rebase_ios_container_attachment_path(
 }
 
 fn extract_file_path(raw: &str) -> Result<String, ComposerError> {
-    let path = if raw.starts_with("file:") {
+    let path = if raw.to_ascii_lowercase().starts_with("file:") {
         let parsed = Url::parse(raw).map_err(|err| ComposerError::InvalidAttachmentPath {
             reason: format!("malformed file URI: {err}"),
         })?;
@@ -212,21 +276,21 @@ fn split_owned_attachment(path: &str) -> Option<(String, &str)> {
     Some((path[..idx].to_owned(), name))
 }
 
-fn ios_container_prefix(doc_path: &str) -> Option<&str> {
-    const MARKER: &str = "/Containers/Data/Application/";
-    const SUFFIX: &str = "/Documents";
-    let marker_idx = doc_path.find(MARKER)?;
-    let rest = &doc_path[marker_idx + MARKER.len()..];
+fn ios_container_prefix(doc_path: &str) -> Option<String> {
+    const MARKER: &str = "/containers/data/application/";
+    const SUFFIX: &str = "/documents";
+    let lower = doc_path.to_ascii_lowercase();
+    let marker_idx = lower.find(MARKER)?;
+    let rest = &lower[marker_idx + MARKER.len()..];
     let uuid = rest.strip_suffix(SUFFIX)?;
     if is_uuid_segment(uuid) {
-        Some(&doc_path[..marker_idx + MARKER.len()])
+        Some(lower[..marker_idx + MARKER.len()].to_owned())
     } else {
         None
     }
 }
 
 fn has_generated_uuid_prefix(file_name: &str) -> bool {
-    // 36-char UUID followed by '-' and at least one character.
     file_name.len() > 37
         && file_name.as_bytes().get(36) == Some(&b'-')
         && is_uuid_segment(&file_name[..36])

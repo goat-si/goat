@@ -78,9 +78,11 @@ fn collect_needs_you_reasons(input: &ActivityItemInput) -> Vec<NeedsYouReason> {
 }
 
 /// Mirrors `threadRaisedHandWhileSnoozed` in `packages/client-runtime/src/state/threadSettled.ts`.
+/// When `snoozed_at_ms` is unknown (`None`), existing questions and failures remain visible rather
+/// than being hidden behind an invented snooze start timestamp.
 fn raised_hand_while_snoozed(
     input: &ActivityItemInput,
-    snoozed_at_ms: u64,
+    snoozed_at_ms: Option<u64>,
 ) -> Option<NeedsYouReason> {
     if input.has_pending_approvals {
         return Some(NeedsYouReason::PendingApproval);
@@ -92,21 +94,29 @@ fn raised_hand_while_snoozed(
         return Some(NeedsYouReason::PendingGuestMessage);
     }
     if input.has_pending_user_input {
-        let is_new_question = match input.pending_user_input_at_ms {
-            Some(asked_at) => asked_at > snoozed_at_ms,
-            None => true,
+        let is_new_or_unknown = match (snoozed_at_ms, input.pending_user_input_at_ms) {
+            (Some(snoozed_at), Some(asked_at)) => asked_at > snoozed_at,
+            _ => true,
         };
-        if is_new_question {
+        if is_new_or_unknown {
             return Some(NeedsYouReason::PendingUserInput);
         }
     }
-    if input.is_failed {
-        let is_fresh_failure = match input.failed_at_ms {
-            Some(failed_at) => failed_at > snoozed_at_ms,
-            None => false,
+    let failure_reason = if input.is_failed {
+        Some(NeedsYouReason::RunFailed)
+    } else if input.has_runtime_error {
+        Some(NeedsYouReason::RuntimeError)
+    } else {
+        None
+    };
+    if let Some(reason) = failure_reason {
+        let is_fresh_failure = match (snoozed_at_ms, input.failed_at_ms) {
+            (None, _) => true,
+            (Some(snoozed_at), Some(failed_at)) => failed_at > snoozed_at,
+            (Some(_), None) => false,
         };
         if is_fresh_failure {
-            return Some(NeedsYouReason::RunFailed);
+            return Some(reason);
         }
     }
     None
@@ -149,8 +159,7 @@ pub(crate) fn project_stored(stored: &StoredActivityItem, now_ms: u64) -> Activi
             }
         }
         (Some(until_ms), None) if until_ms > now_ms => {
-            let snoozed_at = input.snoozed_at_ms.unwrap_or(0);
-            if let Some(reason) = raised_hand_while_snoozed(input, snoozed_at) {
+            if let Some(reason) = raised_hand_while_snoozed(input, input.snoozed_at_ms) {
                 woke_early_reason = Some(reason);
                 false
             } else {

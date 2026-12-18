@@ -187,3 +187,46 @@ fn thread_session_handle_snooze_reverse_and_opt7_coalescing() {
     assert_eq!(evicted.evicted_thread_ids, vec!["bg".to_owned()]);
     assert_eq!(evicted.retained_session_count, 1);
 }
+
+struct ReentrantDropListener {
+    handle: Arc<ThreadSessionHandle>,
+    dropped: Arc<AtomicU64>,
+}
+
+impl ActivityWakeListener for ReentrantDropListener {
+    fn on_activity_wake(&self, _signal: FfiActivityWakeSignal) -> Result<(), ListenerError> {
+        Ok(())
+    }
+}
+
+impl Drop for ReentrantDropListener {
+    fn drop(&mut self) {
+        // Simulates UniFFI foreign destructor re-entering the handle during release.
+        let _ = self.handle.unsubscribe_wake(999);
+        self.dropped.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn thread_session_handle_releases_replaced_and_unsubscribed_listeners_outside_mutex() {
+    let handle = ThreadSessionHandle::new();
+    let dropped = Arc::new(AtomicU64::new(0));
+
+    let sub1 = handle
+        .subscribe_wake(Arc::new(ReentrantDropListener {
+            handle: Arc::clone(&handle),
+            dropped: Arc::clone(&dropped),
+        }))
+        .unwrap();
+    let sub2 = handle
+        .subscribe_wake(Arc::new(ReentrantDropListener {
+            handle: Arc::clone(&handle),
+            dropped: Arc::clone(&dropped),
+        }))
+        .unwrap();
+    assert_ne!(sub1, sub2);
+    assert_eq!(dropped.load(Ordering::Relaxed), 1);
+
+    assert!(handle.unsubscribe_wake(sub2));
+    assert_eq!(dropped.load(Ordering::Relaxed), 2);
+}

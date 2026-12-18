@@ -191,3 +191,169 @@ fn standalone_trigger_and_ios_rebase_exports_work() {
     .unwrap();
     assert!(rebased.contains("99999999-9999-4999-8999-999999999999"));
 }
+
+#[test]
+fn independent_queue_wake_arming_never_starves_across_interleaved_drains() {
+    let handle = ComposerOutboxHandle::new();
+    let listener = Arc::new(RecordingListener::default());
+    handle
+        .subscribe_wake(Arc::clone(&listener) as Arc<dyn ComposerOutboxWakeListener>)
+        .unwrap();
+
+    let key = FfiComposerDraftKey {
+        environment_id: "env-1".into(),
+        scope_id: "thr-1".into(),
+    };
+    handle
+        .set_draft_text(key.clone(), "first".into(), 1_000)
+        .unwrap();
+    // Drain composer first, then submit -> both queues get changes and wake fires.
+    handle.drain_composer_changes(0).unwrap();
+    let wakes_before_submit = listener.wakes.load(Ordering::Relaxed);
+
+    handle
+        .submit_draft_to_outbox(
+            key.clone(),
+            "e-1".into(),
+            "req-1".into(),
+            FfiOutboxEntryKind::ThreadMessage,
+            false,
+            1_100,
+        )
+        .unwrap();
+    assert_eq!(
+        listener.wakes.load(Ordering::Relaxed),
+        wakes_before_submit + 1
+    );
+
+    // Interleaved drain: drain composer only (outbox still pending).
+    assert!(!handle.drain_composer_changes(0).unwrap().has_more);
+
+    // New composer mutation BEFORE outbox drain MUST fire a fresh wake immediately.
+    handle
+        .set_draft_text(key.clone(), "between drains".into(), 1_200)
+        .unwrap();
+    assert_eq!(
+        listener.wakes.load(Ordering::Relaxed),
+        wakes_before_submit + 2
+    );
+
+    // Draining outbox now re-arms outbox without touching composer's state.
+    assert!(!handle.drain_outbox_changes(0).unwrap().has_more);
+    assert!(!handle.drain_composer_changes(0).unwrap().has_more);
+
+    // Repeating identical submit returns DuplicateIgnored cleanly even after draft cleared.
+    let dup = handle
+        .submit_draft_to_outbox(
+            key,
+            "e-1-dup".into(),
+            "req-1".into(),
+            FfiOutboxEntryKind::ThreadMessage,
+            false,
+            1_300,
+        )
+        .unwrap();
+    assert!(!dup.draft_cleared);
+    assert!(matches!(
+        dup.enqueue_outcome,
+        FfiOutboxEnqueueOutcome::DuplicateIgnored { .. }
+    ));
+}
+
+#[test]
+fn editing_queued_entry_blocks_dispatch_until_atomic_commit_or_cancel() {
+    let handle = ComposerOutboxHandle::new();
+    let key = FfiComposerDraftKey {
+        environment_id: "env-1".into(),
+        scope_id: "thr-1".into(),
+    };
+    handle
+        .set_draft_text(key.clone(), "original".into(), 1_000)
+        .unwrap();
+    handle
+        .submit_draft_to_outbox(
+            key.clone(),
+            "e-edit".into(),
+            "req-edit".into(),
+            FfiOutboxEntryKind::ThreadMessage,
+            false,
+            1_050,
+        )
+        .unwrap();
+
+    // Begin editing reserves the queued outbox entry -> dispatch MUST skip it.
+    handle
+        .begin_editing_outbox_entry(key.clone(), "e-edit".into(), "updated text".into(), 1_100)
+        .unwrap();
+    assert!(
+        handle
+            .take_ready_for_dispatch("env-1".into(), 1, 1_150, 4)
+            .unwrap()
+            .is_empty()
+    );
+
+    // Atomic submit commits edited payload, clears reservation & draft, and unlocks dispatch.
+    let committed = handle
+        .submit_draft_to_outbox(
+            key,
+            "ignored".into(),
+            "ignored".into(),
+            FfiOutboxEntryKind::ThreadMessage,
+            false,
+            1_200,
+        )
+        .unwrap();
+    assert!(committed.draft_cleared);
+
+    let dispatched = handle
+        .take_ready_for_dispatch("env-1".into(), 1, 1_250, 4)
+        .unwrap();
+    assert_eq!(dispatched.len(), 1);
+    assert_eq!(dispatched[0].entry_id, "e-edit");
+    assert!(dispatched[0].payload_json.contains("updated text"));
+}
+
+struct ReentrantDropComposerListener {
+    handle: Arc<ComposerOutboxHandle>,
+    dropped: Arc<AtomicU64>,
+}
+
+impl ComposerOutboxWakeListener for ReentrantDropComposerListener {
+    fn on_composer_outbox_wake(
+        &self,
+        _signal: FfiComposerOutboxWakeSignal,
+    ) -> Result<(), ListenerError> {
+        Ok(())
+    }
+}
+
+impl Drop for ReentrantDropComposerListener {
+    fn drop(&mut self) {
+        let _ = self.handle.unsubscribe_wake(999);
+        self.dropped.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn composer_outbox_handle_releases_foreign_listeners_outside_mutex() {
+    let handle = ComposerOutboxHandle::new();
+    let dropped = Arc::new(AtomicU64::new(0));
+
+    let sub1 = handle
+        .subscribe_wake(Arc::new(ReentrantDropComposerListener {
+            handle: Arc::clone(&handle),
+            dropped: Arc::clone(&dropped),
+        }))
+        .unwrap();
+    let sub2 = handle
+        .subscribe_wake(Arc::new(ReentrantDropComposerListener {
+            handle: Arc::clone(&handle),
+            dropped: Arc::clone(&dropped),
+        }))
+        .unwrap();
+    assert_ne!(sub1, sub2);
+    assert_eq!(dropped.load(Ordering::Relaxed), 1);
+
+    assert!(handle.unsubscribe_wake(sub2));
+    assert_eq!(dropped.load(Ordering::Relaxed), 2);
+}

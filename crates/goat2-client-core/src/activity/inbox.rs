@@ -81,17 +81,19 @@ impl ActivityInboxStore {
             input.snoozed_until_ms,
             existing.as_ref().and_then(|e| e.snooze.clone()),
         ) {
-            (Some(until_ms), Some(prev_snooze)) if prev_snooze.snoozed_until_ms == until_ms => {
+            (Some(until_ms), Some(mut prev_snooze)) if prev_snooze.snoozed_until_ms == until_ms => {
+                if input.snoozed_at_ms.is_some() {
+                    prev_snooze.snoozed_at_ms = input.snoozed_at_ms;
+                }
                 Some(prev_snooze)
             }
             (Some(until_ms), _) => {
-                let snoozed_at_ms = input.snoozed_at_ms.unwrap_or(now_ms);
                 let prev_bucket = existing
                     .as_ref()
                     .map(|prev| project_item_without_snooze(&prev.input).0)
                     .unwrap_or_else(|| project_item_without_snooze(&input).0);
                 Some(SnoozeRecord {
-                    snoozed_at_ms,
+                    snoozed_at_ms: input.snoozed_at_ms,
                     snoozed_until_ms: until_ms,
                     previous_bucket: prev_bucket,
                     previous_last_read_at_ms: existing
@@ -155,7 +157,7 @@ impl ActivityInboxStore {
         }
         let (previous_bucket, _) = project_item_without_snooze(&stored.input);
         let record = SnoozeRecord {
-            snoozed_at_ms: now_ms,
+            snoozed_at_ms: Some(now_ms),
             snoozed_until_ms: until_ms,
             previous_bucket,
             previous_last_read_at_ms: stored.input.last_read_at_ms,
@@ -242,6 +244,9 @@ impl ActivityInboxStore {
             .map_or(read_at_ms, |prev| prev.max(read_at_ms))
             .max(stored.input.last_activity_at_ms);
         stored.input.last_read_at_ms = Some(effective_read);
+        if let Some(snooze) = &mut stored.snooze {
+            snooze.previous_last_read_at_ms = Some(effective_read);
+        }
         let projected = project_stored(stored, now_ms);
         self.push_item_upserted(projected.clone(), now_ms);
         Ok(projected)
@@ -256,6 +261,10 @@ impl ActivityInboxStore {
         let stored = self.get_stored_mut(key)?;
         stored.input.last_read_at_ms = None;
         stored.input.is_settled = false;
+        if let Some(snooze) = &mut stored.snooze {
+            snooze.previous_last_read_at_ms = None;
+            snooze.previous_is_settled = false;
+        }
         let projected = project_stored(stored, now_ms);
         self.push_item_upserted(projected.clone(), now_ms);
         Ok(projected)

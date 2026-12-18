@@ -122,10 +122,11 @@ impl ThreadSessionHandle {
         listener: Arc<dyn ActivityWakeListener>,
     ) -> Result<u64, FfiActivityError> {
         let id = self.next_listener_id.fetch_add(1, Ordering::Relaxed);
-        {
+        let previous = {
             let mut slot = self.lock_listener();
-            *slot = Some((id, listener));
-        }
+            slot.replace((id, listener))
+        };
+        drop(previous);
         let wake = {
             let mut guard = self.lock_state()?;
             guard.wake_armed = true;
@@ -139,13 +140,17 @@ impl ThreadSessionHandle {
 
     /// Unregister the active wake listener if its subscription id matches.
     pub fn unsubscribe_wake(&self, subscription_id: u64) -> bool {
-        let mut slot = self.lock_listener();
-        if slot.as_ref().is_some_and(|(id, _)| *id == subscription_id) {
-            *slot = None;
-            true
-        } else {
-            false
-        }
+        let removed = {
+            let mut slot = self.lock_listener();
+            if slot.as_ref().is_some_and(|(id, _)| *id == subscription_id) {
+                slot.take()
+            } else {
+                None
+            }
+        };
+        let was_removed = removed.is_some();
+        drop(removed);
+        was_removed
     }
 
     pub fn upsert_activity_item(
