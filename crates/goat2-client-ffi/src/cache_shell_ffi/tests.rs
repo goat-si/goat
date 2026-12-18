@@ -341,8 +341,10 @@ fn cache_shell_handle_contains_panics_and_validates_config() {
         CacheShellHandle::new(String::new(), default_cache_shell_config()),
         Err(CacheShellError::InvalidInput { .. })
     ));
-    let mut bad = CacheShellConfig::default();
-    bad.max_readers = 0;
+    let bad = CacheShellConfig {
+        max_readers: 0,
+        ..Default::default()
+    };
     assert!(matches!(
         CacheShellHandle::new("/tmp/shell-store.sqlite".into(), bad),
         Err(CacheShellError::InvalidConfig { .. })
