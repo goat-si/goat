@@ -15,13 +15,13 @@ import type {
 import { PhoneLiveMirrorCursor } from "~/preview-sessions/BrowserLiveMirrorCursor.tsx";
 import type { DeviceScreenSize, DeviceStreamClient, DeviceStreamStatus } from "~/device/stream.ts";
 import { renewDeviceHubAccess, type useDeviceHubAccess } from "~/state/device";
-import { DeviceAndroidFoldControls } from "./DeviceAndroidFoldControls";
-import { DeviceDuoControls } from "./DeviceDuoControls";
-import { DeviceDuoViewport } from "./DeviceDuoViewport";
-import { DevicePhoneViewport } from "./DevicePhoneViewport";
-import type { DeviceAxElement } from "./deviceHubApi";
-import { deviceScreenKey, type DeviceStreamSession } from "./deviceStreamSession";
-import type { DeviceViewControls } from "./DeviceStreamView";
+import { DeviceAndroidFoldControls } from "~/components/device/DeviceAndroidFoldControls";
+import { DeviceDuoControls } from "~/components/device/DeviceDuoControls";
+import { DeviceDuoViewport } from "~/components/device/DeviceDuoViewport";
+import { DevicePhoneViewport } from "~/components/device/DevicePhoneViewport";
+import type { DeviceAxElement } from "~/components/device/deviceHubApi";
+import { deviceScreenKey, type DeviceStreamSession } from "~/components/device/deviceStreamSession";
+import type { DeviceViewControls } from "~/components/device/DeviceStreamView";
 
 export function DeviceStreamControlsAdapter(props: {
   readonly renderControls: (view: DeviceViewControls) => ReactNode;

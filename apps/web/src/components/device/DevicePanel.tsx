@@ -37,8 +37,8 @@ import { DeviceOwnership } from "./DeviceOwnership";
 import { DeviceSetup } from "./DeviceSetup";
 import { DeviceWorkspace } from "./DeviceWorkspace";
 import { PreviewPanelShell, type PreviewPanelMode } from "../preview/PreviewPanelShell";
-import { DeviceAgentAccessBar, DeviceRuntimeAuthBanner } from "./DevicePanelBanners";
-import { deviceKey, useDevicePanelController } from "./useDevicePanelController";
+import { DeviceAgentAccessBar, DeviceRuntimeAuthBanner } from "~/device/DevicePanelBanners";
+import { deviceKey, useDevicePanelController } from "~/device/useDevicePanelController";
 
 const platformLabelKey = (platform: DevicePlatform, devices: readonly DeviceSummary[]) =>
   platform === "ios"

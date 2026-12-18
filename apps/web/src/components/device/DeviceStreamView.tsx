@@ -18,7 +18,7 @@ import {
   resolvePhoneUnavailableReason,
   screenAspect,
   screenRotation,
-} from "./deviceStreamLayout";
+} from "~/device/deviceStreamLayout";
 import {
   cancelWheelGesture,
   dispatchScreenPointerDown,
@@ -39,12 +39,12 @@ import {
   type KeyedScreenRect,
   type MjpegNaturalSize,
   type WheelGestureState,
-} from "./deviceStreamInput";
+} from "~/device/deviceStreamInput";
 import {
   DeviceStreamControlsAdapter,
   DeviceStreamFlatSurface,
   DeviceStreamPhoneStage,
-} from "./DeviceStreamStage";
+} from "~/device/DeviceStreamStage";
 import { preloadPhoneViewer } from "./DevicePhoneViewport";
 import { useDocumentVisible } from "./useDocumentVisible";
 import { useElementVisible } from "~/components/device/useElementVisible";

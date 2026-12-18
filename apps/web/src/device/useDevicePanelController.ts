@@ -26,7 +26,7 @@ import {
 import { formatEnvironmentQueryError } from "~/state/query";
 import { useEnvironmentScope } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
-import { deviceHubReadiness, incompleteListings } from "./DeviceSetup";
+import { deviceHubReadiness, incompleteListings } from "~/components/device/DeviceSetup";
 
 export const deviceKey = (device: Pick<DeviceSummary, "hostId" | "id">) =>
   `${device.hostId}\u0000${device.id}`;

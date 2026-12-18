@@ -6,7 +6,7 @@ import { Switch } from "~/components/ui/switch";
 import { useWebT } from "~/device/webI18n";
 import { formatEnvironmentQueryError } from "~/state/query";
 import type { AtomCommandResult } from "~/lib/atomCommands.ts";
-import { DeviceRuntimeAuthCard } from "../../device/DeviceAuthModal";
+import { DeviceRuntimeAuthCard } from "./DeviceAuthModal";
 
 /** Holds one wait-for-authorization request's dismissal; its parent keys it by the request so a new request starts undismissed. */
 function DismissibleAuthPrompt(props: {
