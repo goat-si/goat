@@ -46,6 +46,14 @@ struct Node {
 
 /// A daemon core on a scratch home with the links installed and the uplinks started (no control socket, no tasks).
 fn node(relays: &[String], fallback: Option<Vec<String>>) -> Node {
+    node_with(relays, fallback, |_| {})
+}
+
+fn node_with(
+    relays: &[String],
+    fallback: Option<Vec<String>>,
+    f: impl FnOnce(&mut LinkOptions),
+) -> Node {
     let dir = tempfile::Builder::new()
         .prefix("p2c-unit-")
         .tempdir_in("/tmp")
@@ -74,6 +82,7 @@ fn node(relays: &[String], fallback: Option<Vec<String>>) -> Node {
     let mut d = Daemon::new(o).unwrap();
     let mut lo = LinkOptions::new(ChannelTag::Release, false);
     lo.fallback_relays = fallback;
+    f(&mut lo);
     let lane = LinksLane::new(lo);
     d.install(&lane).unwrap();
     let core = Arc::clone(d.core());
@@ -198,4 +207,41 @@ async fn a_held_state_lock_never_keeps_the_fail_closed_transition_waiting() {
     drop(held);
     assert!(n.home.load_config().unwrap().relay_list().is_empty());
     assert!(n.core.config().relay_list().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_uplink_in_backoff_never_dials_again_once_the_node_is_marked_failed_closed() {
+    use goat2_pen_net::clock::{ManualClock, fixed_jitter};
+    use goat2_pen_net::socket::NetEnv;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    // a relay address that takes each connection and drops it: every dial fails before the upgrade
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let connects = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&connects);
+    let acceptor = tokio::spawn(async move {
+        while let Ok((c, _)) = listener.accept().await {
+            seen.fetch_add(1, Ordering::SeqCst);
+            drop(c);
+        }
+    });
+    let clock = ManualClock::new();
+    let mut net = NetEnv::system().with_clock(Arc::clone(&clock) as _);
+    net.jitter = fixed_jitter(1000);
+    let n = node_with(std::slice::from_ref(&url), None, |o| o.net = net);
+    until("first connect", || connects.load(Ordering::SeqCst) == 1).await;
+    // the failed dial waits out its first backoff step (500 ms, top of the jitter window) on the injected clock
+    tokio::time::timeout(WAIT, clock.wait_for_next_sleep(Duration::from_millis(500)))
+        .await
+        .expect("the uplink waits out its backoff");
+    // P2-A's first step of the transition; the driver is not stopped yet
+    assert!(n.core.close_admission("test").is_some());
+    clock.advance(Duration::from_secs(1));
+    until("the uplink task ended", || n.links.running_tasks() == 0).await;
+    assert_eq!(
+        connects.load(Ordering::SeqCst),
+        1,
+        "no dial after the D7a mark"
+    );
+    acceptor.abort();
 }

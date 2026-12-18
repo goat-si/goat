@@ -182,6 +182,16 @@ Code review round 1, same reviewer, on `a2ffa69117`: CHANGES REQUESTED, 0 P0, 5 
 Not taken as a separate test: a deterministic interleaving of a renewal's settlement with a callback (no hook exists in
 `goat2-pen-net`'s uplink to pause one); the serialization is structural (one lock) and both renewal paths run live.
 
+Code review round 2, same reviewer, on `6bfd4542c1`: CHANGES REQUESTED, 0 P0, 1 P1; it confirmed the tracker, the
+callback/settlement lock, the staged save and the non-blocking `state.lock` retry, and found no new lock cycle or std
+guard held across an `.await`. The P1: an uplink already in backoff dials again by itself inside its task, so between
+P2-A's D7a mark and the driver's stop a second dial could start (task counts stayed the same). Every uplink task now
+checks the D7a mark before each poll of the uplink and, once marked, drops the uplink instead of polling it (no lock
+held). Test `an_uplink_in_backoff_never_dials_again_once_the_node_is_marked_failed_closed`: a listener that drops
+every connection counts TCP connects; the uplink's backoff runs on a manual clock with fixed jitter; after
+`close_admission` and a clock step past the backoff the task ends with one connect. It failed on `6bfd4542c1` (the
+task kept dialing; timeout) and passes with the fix.
+
 ## Open Gaps
 
 (filled in at Done)

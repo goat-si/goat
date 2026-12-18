@@ -498,10 +498,21 @@ impl Links {
             }
         });
         let up = Arc::clone(&sl.up);
-        // With a 4409 backoff set, run outlives a 4409 and returns only once the slot is cancelled.
+        // With a 4409 backoff set, run outlives a 4409 and returns only once the slot is cancelled. The uplink dials
+        // again by itself after each backoff, inside this task: every poll first checks the D7a mark, so once P2-A
+        // marked the node failed closed (before it stops the driver) the future is dropped instead of polled, and no
+        // new dial starts. A healthy uplink ends there too, as the fail-closed stop would end it.
         let task_cancel = cancel.clone();
+        let watched = self.core.get().cloned().unwrap_or_default();
         if !self.spawn(async move {
-            up.run(&task_cancel).await;
+            let mut run = std::pin::pin!(up.run(&task_cancel));
+            std::future::poll_fn(|cx| {
+                if watched.upgrade().is_none_or(|c| c.fail_closed().is_some()) {
+                    return std::task::Poll::Ready(());
+                }
+                run.as_mut().poll(cx).map(|_| ())
+            })
+            .await;
         }) {
             cancel.cancel();
             return None;
