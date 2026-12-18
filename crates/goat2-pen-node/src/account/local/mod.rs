@@ -181,4 +181,5 @@ pub(crate) fn install(acct: &Arc<Account>, at: &mut Install<'_>) -> Result<(), S
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+#[path = "tests/view.rs"]
 mod tests_view;

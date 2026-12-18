@@ -22,14 +22,19 @@ mod race;
 pub(crate) mod seams;
 mod status;
 #[cfg(test)]
+#[path = "tests/testkit.rs"]
 mod testkit;
 #[cfg(test)]
+#[path = "tests/tests_delete.rs"]
 mod tests_delete;
 #[cfg(test)]
+#[path = "tests/tests_flights.rs"]
 mod tests_flights;
 #[cfg(test)]
+#[path = "tests/tests_join.rs"]
 mod tests_join;
 #[cfg(test)]
+#[path = "tests/tests_vouch.rs"]
 mod tests_vouch;
 mod vouch;
 mod workers;

@@ -24,6 +24,7 @@ mod bound;
 #[cfg(test)]
 mod go_tests;
 #[cfg(test)]
+#[path = "tests/harness.rs"]
 mod harness;
 mod joiner;
 mod joins;
@@ -42,6 +43,7 @@ pub(crate) use seams::replace_mesh;
 mod serve;
 mod status;
 #[cfg(test)]
+#[path = "tests/testport.rs"]
 mod testport;
 mod validate;
 
