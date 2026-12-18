@@ -148,7 +148,6 @@ export interface HotShellStore {
   ) => Promise<HotShellWriteResult>;
   readonly clearHotShellSnapshotSync: () => void;
   readonly invalidateSnapshotCache?: () => void;
-  readonly seedInMemorySnapshot?: (encoded: string) => void;
 }
 
 const CARD_PRIORITY: Readonly<Record<HotShellCardSummary["status"], number>> = {
@@ -211,27 +210,18 @@ export function isLegacyHotShellOwnedBySingleton(): boolean {
   return legacyExpoDbHandle !== null && legacyExpoDbOwnedBySingleton;
 }
 
-/**
- * Closes any opened legacy `goat-hot-shell.db` handle so zero `expo-sqlite` file locks survive.
- * Retains the handle on close failure so subsequent retries/suspension hooks can try again.
- */
+/** Closes any opened legacy `goat-hot-shell.db` handle; retains on error for retry. */
 export function closeLegacyHotShellSqliteHandle(options?: { readonly force?: boolean }): boolean {
   const db = legacyExpoDbHandle;
   if (db === null) return true;
   if (legacyExpoDbOwnedBySingleton && options?.force !== true) return false;
   try {
-    if (typeof db.closeSync === "function") {
-      db.closeSync();
-    } else if (typeof db.closeAsync === "function") {
-      void db.closeAsync().catch(() => undefined);
-    }
+    if (typeof db.closeSync === "function") db.closeSync();
+    else if (typeof db.closeAsync === "function") void db.closeAsync().catch(() => undefined);
     legacyExpoDbHandle = null;
     legacyExpoDbOwnedBySingleton = false;
     return true;
-  } catch {
-    // Retain `legacyExpoDbHandle` so the next close attempt / suspension hook retries cleanly.
-    return false;
-  }
+  } catch { return false; }
 }
 
 function tryOpenExpoSqliteSyncBackend(): HotShellKvStore | null {
@@ -240,8 +230,6 @@ function tryOpenExpoSqliteSyncBackend(): HotShellKvStore | null {
   try {
     const db = legacyExpoDbHandle ?? sqliteModule.openDatabaseSync(HOT_SHELL_DATABASE_NAME);
     legacyExpoDbHandle = db;
-    // Check if an earlier launch already migrated this database to Rust `goat2-client-cache`.
-    // If migrated, close immediately so Launch #2 never reads stale Launch #0 crash-latches or catalog!
     try {
       const table = db.getFirstSync<{ readonly name?: string }>(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'hot_shell_kv'",
@@ -256,9 +244,7 @@ function tryOpenExpoSqliteSyncBackend(): HotShellKvStore | null {
           return null;
         }
       }
-    } catch {
-      // Proceed to normal backend creation if probe fails.
-    }
+    } catch { /* proceed */ }
     const backend = createSqliteSyncKvBackend(db);
     legacyExpoDbOwnedBySingleton = true;
     return backend;
@@ -479,9 +465,6 @@ export function createHotShellStore(kv?: HotShellKvStore): HotShellStore {
     invalidateSnapshotCache: () => {
       cachedSnapshot = undefined;
     },
-    seedInMemorySnapshot: (encoded) => {
-      cachedSnapshot = decodeHotShellSnapshot(encoded);
-    },
   };
 }
 
@@ -496,12 +479,20 @@ export interface HotShellMigrationOverlay {
   clearedAll: boolean;
   sentinelCommitted: boolean;
   readonly writes: Map<string, string | null>;
+  /** Per-key composer draft deltas captured while migration/hydration is in flight (merged on top of hydrated Rust snapshot). */
+  readonly draftUpdates: Map<string, string>;
 }
 
 let activeMigrationOverlay: HotShellMigrationOverlay | null = null;
+let suppressHotShellOverlayWrite = false;
 
 function recordOverlayWrite(key: string, value: string | null): void {
   if (activeMigrationOverlay === null) return;
+  if (key === HOT_SHELL_SNAPSHOT_KEY) {
+    if (suppressHotShellOverlayWrite) return;
+    // An explicit full-snapshot write or clear supersedes earlier draft-only deltas.
+    activeMigrationOverlay.draftUpdates.clear();
+  }
   activeMigrationOverlay.writes.set(key, value);
 }
 
@@ -509,6 +500,7 @@ function recordOverlayClear(): void {
   if (activeMigrationOverlay === null) return;
   activeMigrationOverlay.clearedAll = true;
   activeMigrationOverlay.writes.clear();
+  activeMigrationOverlay.draftUpdates.clear();
 }
 
 function wrapWithMigrationOverlay(backend: HotShellKvStore): HotShellKvStore {
@@ -787,17 +779,32 @@ function takeUpdatedHotShellDraftSnapshot(draftKey?: string, text?: string): Hot
   cancelPendingComposerDraftTimer();
   const updates = [...pendingComposerDraftWrites];
   pendingComposerDraftWrites.clear();
+  if (activeMigrationOverlay !== null) {
+    for (const [key, value] of updates) activeMigrationOverlay.draftUpdates.set(key, value);
+  }
   return buildUpdatedHotShellDraftSnapshot(updates);
 }
 
 /** Synchronously updates a single composer draft entry inside the L1 hot-shell snapshot. */
 export function updateHotShellComposerDraftSync(draftKey: string, text: string): HotShellWriteResult {
-  return writeHotShellSnapshotSync(takeUpdatedHotShellDraftSnapshot(draftKey, text));
+  const snap = takeUpdatedHotShellDraftSnapshot(draftKey, text);
+  suppressHotShellOverlayWrite = true;
+  try {
+    return writeHotShellSnapshotSync(snap);
+  } finally {
+    suppressHotShellOverlayWrite = false;
+  }
 }
 
 /** Updates a single composer draft entry in memory immediately and writes asynchronously. */
 export function updateHotShellComposerDraftAsync(draftKey: string, text: string): Promise<HotShellWriteResult> {
-  return writeHotShellSnapshotAsync(takeUpdatedHotShellDraftSnapshot(draftKey, text));
+  const snap = takeUpdatedHotShellDraftSnapshot(draftKey, text);
+  suppressHotShellOverlayWrite = true;
+  try {
+    return writeHotShellSnapshotAsync(snap);
+  } finally {
+    suppressHotShellOverlayWrite = false;
+  }
 }
 
 /** Records a composer draft and writes once typing pauses for HOT_SHELL_DRAFT_WRITE_DELAY_MS. */
@@ -813,7 +820,13 @@ export function flushHotShellComposerDraftWrites(): Promise<HotShellWriteResult 
     cancelPendingComposerDraftTimer();
     return Promise.resolve(null);
   }
-  return writeHotShellSnapshotAsync(takeUpdatedHotShellDraftSnapshot());
+  const snap = takeUpdatedHotShellDraftSnapshot();
+  suppressHotShellOverlayWrite = true;
+  try {
+    return writeHotShellSnapshotAsync(snap);
+  } finally {
+    suppressHotShellOverlayWrite = false;
+  }
 }
 
 export const CATALOG_METADATA_KEY = "goat.catalog.metadata.v2";
@@ -847,10 +860,18 @@ export function invalidateHotShellSnapshotCache(): void {
  * Folds any debounced `scheduleHotShellComposerDraftWrite` updates into `hot-shell:v1` synchronously
  * so an active migration overlay captures them before committing the migration sentinel.
  */
-/** Flushes any pending scheduled composer drafts directly into the active singleton store. */
-export function flushScheduledHotShellDraftsToActiveStore(): void {
-  if (pendingComposerDraftWrites.size === 0) return;
-  writeHotShellSnapshotSync(takeUpdatedHotShellDraftSnapshot());
+/** Flushes any pending scheduled/captured composer draft deltas directly onto the active store. */
+export function flushScheduledHotShellDraftsToActiveStore(
+  extraDrafts: ReadonlyArray<readonly [string, string]> = [],
+): void {
+  const merged = new Map<string, string>(extraDrafts);
+  if (pendingComposerDraftWrites.size > 0) {
+    cancelPendingComposerDraftTimer();
+    for (const [k, v] of pendingComposerDraftWrites) merged.set(k, v);
+    pendingComposerDraftWrites.clear();
+  }
+  if (merged.size === 0) return;
+  writeHotShellSnapshotSync(buildUpdatedHotShellDraftSnapshot([...merged.entries()]));
 }
 
 const hotShellStoreResetHooks = new Set<() => void>();
@@ -899,6 +920,7 @@ export function beginRustHotShellMigrationOverlay(): HotShellMigrationOverlay {
     clearedAll: false,
     sentinelCommitted: false,
     writes: new Map(),
+    draftUpdates: new Map(),
   };
   activeMigrationOverlay = overlay;
   return overlay;
@@ -908,23 +930,33 @@ export interface HotShellMigrationOverlaySnapshot {
   readonly clearedAll: boolean;
   readonly entries: ReadonlyArray<readonly [string, string | null]>;
   readonly rawWrites: ReadonlyArray<readonly [string, string | null]>;
+  readonly draftUpdatesSnapshot: ReadonlyArray<readonly [string, string]>;
   readonly draftSnapshot: ReadonlyArray<readonly [string, string]>;
 }
 
-/** Non-destructively peeks overlay writes + pending scheduled drafts before sentinel commit. */
+/** Non-destructively peeks overlay writes + draft deltas + scheduled drafts before sentinel commit. */
 export function peekRustHotShellMigrationOverlay(
   overlay: HotShellMigrationOverlay,
 ): HotShellMigrationOverlaySnapshot {
   const rawWrites = [...overlay.writes.entries()];
   const merged = new Map<string, string | null>(rawWrites);
+  const draftUpdatesSnapshot = [...overlay.draftUpdates.entries()];
   const draftSnapshot = [...pendingComposerDraftWrites.entries()];
-  if (draftSnapshot.length > 0) {
+  if (draftUpdatesSnapshot.length > 0 || draftSnapshot.length > 0) {
+    const combinedDrafts = new Map<string, string>(draftUpdatesSnapshot);
+    for (const [k, v] of draftSnapshot) combinedDrafts.set(k, v);
     merged.set(
       HOT_SHELL_SNAPSHOT_KEY,
-      compactHotShellSnapshot(buildUpdatedHotShellDraftSnapshot(draftSnapshot)).encoded,
+      compactHotShellSnapshot(buildUpdatedHotShellDraftSnapshot([...combinedDrafts.entries()])).encoded,
     );
   }
-  return { clearedAll: overlay.clearedAll, entries: [...merged.entries()], rawWrites, draftSnapshot };
+  return {
+    clearedAll: overlay.clearedAll,
+    entries: [...merged.entries()],
+    rawWrites,
+    draftUpdatesSnapshot,
+    draftSnapshot,
+  };
 }
 
 export function commitRustHotShellMigrationOverlay(
@@ -936,35 +968,15 @@ export function commitRustHotShellMigrationOverlay(
   for (const [key, value] of committed.rawWrites) {
     if (overlay.writes.get(key) === value) overlay.writes.delete(key);
   }
+  for (const [draftKey, draftText] of committed.draftUpdatesSnapshot) {
+    if (overlay.draftUpdates.get(draftKey) === draftText) overlay.draftUpdates.delete(draftKey);
+  }
   for (const [draftKey, draftText] of committed.draftSnapshot) {
     if (pendingComposerDraftWrites.get(draftKey) === draftText) {
       pendingComposerDraftWrites.delete(draftKey);
     }
   }
-  if (committed.draftSnapshot.length > 0) {
-    // Seed the committed snapshot (with Draft A) into the pre-swap singleton's in-memory cache so
-    // any debounce flush of Draft B during hydration merges on top of Draft A without touching legacy SQLite!
-    const committedSnap = committed.entries.find(([k]) => k === HOT_SHELL_SNAPSHOT_KEY)?.[1];
-    if (typeof committedSnap === "string") singletonStore?.seedInMemorySnapshot?.(committedSnap);
-  }
   if (pendingComposerDraftWrites.size === 0) cancelPendingComposerDraftTimer();
-}
-
-export function drainRustHotShellMigrationOverlay(overlay: HotShellMigrationOverlay): {
-  readonly clearedAll: boolean;
-  readonly entries: ReadonlyArray<readonly [string, string | null]>;
-} {
-  if (pendingComposerDraftWrites.size > 0) {
-    recordOverlayWrite(
-      HOT_SHELL_SNAPSHOT_KEY,
-      compactHotShellSnapshot(takeUpdatedHotShellDraftSnapshot()).encoded,
-    );
-  }
-  const clearedAll = overlay.clearedAll;
-  const entries = [...overlay.writes.entries()];
-  overlay.clearedAll = false;
-  overlay.writes.clear();
-  return { clearedAll, entries };
 }
 
 /** Cancels an active migration overlay unless the sentinel already committed (post-sentinel writes stay preserved). */
@@ -987,11 +999,14 @@ export function completeRustHotShellBackendInstall(
   readonly store: HotShellStore;
   readonly lateClearedAll: boolean;
   readonly lateEntries: ReadonlyArray<readonly [string, string | null]>;
+  readonly lateDraftUpdates: ReadonlyArray<readonly [string, string]>;
 } {
   const lateClearedAll = overlay.clearedAll;
   const lateRawWrites = [...overlay.writes.entries()];
+  const lateDraftUpdates = [...overlay.draftUpdates.entries()];
   overlay.clearedAll = false;
   overlay.writes.clear();
+  overlay.draftUpdates.clear();
   if (activeMigrationOverlay === overlay) activeMigrationOverlay = null;
   singletonDurable = options?.syncDurable ?? false;
   rustHotShellActive = true;
@@ -1003,14 +1018,10 @@ export function completeRustHotShellBackendInstall(
       if (value === null) kv.deleteKeySync(key);
       else kv.setStringSync(key, value);
     }
-    if (pendingComposerDraftWrites.size > 0) {
-      // Reads hydrated + committed snapshot from the NEW Rust-backed `singletonStore` so Draft B
-      // merges cleanly on top of Draft A instead of overwriting from the stale pre-swap singleton!
-      writeHotShellSnapshotSync(takeUpdatedHotShellDraftSnapshot());
-    }
+    flushScheduledHotShellDraftsToActiveStore(lateDraftUpdates);
     notifyHotShellBackendInstalled();
   }
-  return { store: singletonStore, lateClearedAll, lateEntries: lateRawWrites };
+  return { store: singletonStore, lateClearedAll, lateEntries: lateRawWrites, lateDraftUpdates };
 }
 
 /** Installs a Rust-backed KV adapter as the default hot-shell store (`durable` defaults to false). */

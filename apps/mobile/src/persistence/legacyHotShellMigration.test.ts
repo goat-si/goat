@@ -1041,5 +1041,82 @@ describe("legacyHotShellMigration & unified Rust KV steady state", () => {
       "env-flush:a": "A",
       "env-flush:b": "B",
     });
+
+    // 3. P1 #1 (Launch #2 flushes Draft B during hydration without wiping persisted Draft A) +
+    //    P1 #2 (Draft A in sentinel, Draft B flushed during sentinel, Draft C flushed during hydration -> A+B+C!).
+    resetHotShellStoreForTests();
+    const fakeL2 = createFakeUnifiedNative();
+    const sL1 = createActiveRustShellStore(fakeL2.native);
+    setActiveRustShellStore(sL1);
+    scheduleHotShellComposerDraftWrite("env-abc:a", "A");
+    let releaseSentinelAbc!: () => void;
+    fakeL2.setDelayNextSyncDelta(new Promise<void>((r) => { releaseSentinelAbc = r; }));
+    let flushedC = false;
+    const abcNative: RustShellStoreNative = {
+      ...fakeL2.native,
+      getKvBatch: async (keys, now) => {
+        if (!flushedC && fakeL2.kv.has(LEGACY_HOT_SHELL_MIGRATION_SENTINEL_KEY)) {
+          flushedC = true;
+          scheduleHotShellComposerDraftWrite("env-abc:c", "C");
+          await flushHotShellComposerDraftWrites();
+        }
+        return fakeL2.native.getKvBatch(keys, now);
+      },
+    };
+    const sAbc = createActiveRustShellStore(abcNative);
+    setActiveRustShellStore(sAbc);
+    const migAbc = migrateLegacyHotShellToRust({
+      native: abcNative,
+      kvAdapter: sAbc.kvAdapter,
+      openLegacyDb: () => null,
+    });
+    await Promise.resolve();
+    scheduleHotShellComposerDraftWrite("env-abc:b", "B");
+    await flushHotShellComposerDraftWrites();
+    releaseSentinelAbc();
+    expect((await migAbc).status).toBe("migrated");
+    expect(readHotShellSnapshotSync()?.composerDrafts).toEqual({
+      "env-abc:a": "A",
+      "env-abc:b": "B",
+      "env-abc:c": "C",
+    });
+
+    // Simulate Launch #2 on the same persisted Rust store, flushing Draft D during Launch #2 hydration:
+    resetHotShellStoreForTests();
+    let flushedD = false;
+    const launch2Native: RustShellStoreNative = {
+      ...fakeL2.native,
+      getKvBatch: async (keys, now) => {
+        if (!flushedD) {
+          flushedD = true;
+          scheduleHotShellComposerDraftWrite("env-abc:d", "D");
+          await flushHotShellComposerDraftWrites();
+        }
+        return fakeL2.native.getKvBatch(keys, now);
+      },
+    };
+    const sL2 = createActiveRustShellStore(launch2Native);
+    setActiveRustShellStore(sL2);
+    const l2Res = await migrateLegacyHotShellToRust({
+      native: launch2Native,
+      kvAdapter: sL2.kvAdapter,
+      openLegacyDb: () => null,
+    });
+    expect(l2Res.status).toBe("already-migrated");
+    expect(readHotShellSnapshotSync()?.composerDrafts).toEqual({
+      "env-abc:a": "A",
+      "env-abc:b": "B",
+      "env-abc:c": "C",
+      "env-abc:d": "D",
+    });
+    const l2Persisted = JSON.parse(fakeL2.kv.get(HOT_SHELL_SNAPSHOT_KEY)!.value) as {
+      readonly composerDrafts: Record<string, string>;
+    };
+    expect(l2Persisted.composerDrafts).toEqual({
+      "env-abc:a": "A",
+      "env-abc:b": "B",
+      "env-abc:c": "C",
+      "env-abc:d": "D",
+    });
   });
 });

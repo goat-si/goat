@@ -154,27 +154,35 @@ type PendingChange =
 async function clearUnifiedRustCachesPreservingDurableKv(
   native: ConversationCacheNative & RustShellStoreNative,
 ): Promise<void> {
-  await native.start();
-  const stored = await native.listScopes();
-  if (stored.length > 0) await native.removeScopes(stored);
-  const cardsOutcome = await native.clearAllShellCards(true);
-  if (cardsOutcome.status !== "saved") {
-    throw new RustShellDeferredError(cardsOutcome.reason);
-  }
-  for (const prefix of DISPOSABLE_CACHE_KV_PREFIXES) {
-    const outcome = await native.clearKvPrefix(prefix, true);
-    if (outcome.status !== "saved") {
-      throw new RustShellDeferredError(outcome.reason);
+  const active = getActiveRustShellStore();
+  // Hold the global-clear barrier across card deletion AND prefix/manifest deletion so no concurrent
+  // live card upsert can sneak between `clearAllShellCards` and `clearKvPrefix` and become orphaned.
+  await active?.cardSync.beginGlobalClear?.();
+  try {
+    await native.start();
+    const stored = await native.listScopes();
+    if (stored.length > 0) await native.removeScopes(stored);
+    const cardsOutcome = await native.clearAllShellCards(true);
+    if (cardsOutcome.status !== "saved") {
+      throw new RustShellDeferredError(cardsOutcome.reason);
     }
-  }
-  for (const key of DISPOSABLE_CACHE_KV_KEYS) {
-    const outcome = await native.deleteKv(key, true);
-    if (outcome.status !== "saved") {
-      throw new RustShellDeferredError(outcome.reason);
+    for (const prefix of DISPOSABLE_CACHE_KV_PREFIXES) {
+      const outcome = await native.clearKvPrefix(prefix, true);
+      if (outcome.status !== "saved") {
+        throw new RustShellDeferredError(outcome.reason);
+      }
     }
+    for (const key of DISPOSABLE_CACHE_KV_KEYS) {
+      const outcome = await native.deleteKv(key, true);
+      if (outcome.status !== "saved") {
+        throw new RustShellDeferredError(outcome.reason);
+      }
+    }
+    await native.trimMemory().catch(() => undefined);
+  } finally {
+    active?.cardSync.endGlobalClear?.();
+    active?.bumpRevision();
   }
-  await native.trimMemory().catch(() => undefined);
-  getActiveRustShellStore()?.bumpRevision();
 }
 
 export function createConversationCacheThreadPersistence<B extends { readonly cursor: { readonly seq: number } }>(

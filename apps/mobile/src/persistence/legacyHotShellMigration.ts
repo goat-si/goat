@@ -364,9 +364,11 @@ export async function migrateLegacyHotShellToRust(
       return null;
     }
     markLegacyDbMigratedBestEffort(legacyDbForMarker, migratedNow);
-    const { lateClearedAll, lateEntries } = completeRustHotShellBackendInstall(kvAdapter.kv, overlay, {
-      syncDurable: false,
-    });
+    const { lateClearedAll, lateEntries, lateDraftUpdates } = completeRustHotShellBackendInstall(
+      kvAdapter.kv,
+      overlay,
+      { syncDurable: false },
+    );
     if (customLegacyDb !== null) {
       closeDatabaseBestEffort(customLegacyDb);
       customLegacyDb = null;
@@ -377,7 +379,7 @@ export async function migrateLegacyHotShellToRust(
         if (value === null) kvAdapter.kv.deleteKeySync(key);
         else kvAdapter.kv.setStringSync(key, value);
       }
-      flushScheduledHotShellDraftsToActiveStore();
+      flushScheduledHotShellDraftsToActiveStore(lateDraftUpdates);
       notifyHotShellBackendInstalled();
       if (clearOutcome.status !== "saved") return clearOutcome.reason;
     }
@@ -686,7 +688,13 @@ export async function migrateLegacyHotShellToRust(
     const peekedOverlay =
       overlay !== null
         ? peekRustHotShellMigrationOverlay(overlay)
-        : { clearedAll: false, entries: [], rawWrites: [], draftSnapshot: [] };
+        : {
+            clearedAll: false,
+            entries: [],
+            rawWrites: [],
+            draftUpdatesSnapshot: [],
+            draftSnapshot: [],
+          };
     if (peekedOverlay.clearedAll) {
       const clearOutcome = await kvAdapter.clearAllAsync();
       if (clearOutcome.status !== "saved") {

@@ -667,5 +667,71 @@ describe("rustShellQueries & threadListV2 Rust CardIndexes integration", () => {
     });
     expect(bp2.pageThreads.length).toBe(0);
     expect(bp1.pageThreads.length + bp2.pageThreads.length).toBe(61);
+
+    // 7. P1 #3: Global clear barrier blocks concurrent remote live sync between `clearAllShellCards` and `clearKvPrefix` (zero orphaned remote cards!).
+    let releaseClearPrefix!: () => void;
+    let markClearCardsDone!: () => void;
+    const clearCardsDone = new Promise<void>((r) => { markClearCardsDone = r; });
+    const { store: gStore, cardMap: gCards } = createFakeQueryStore([]);
+    const origClearPrefix = gStore.native.clearKvPrefix;
+    const gNative: RustShellStoreNative = {
+      ...gStore.native,
+      clearKvPrefix: async (prefix, ess) => {
+        markClearCardsDone();
+        await new Promise<void>((r) => { releaseClearPrefix = r; });
+        return origClearPrefix(prefix, ess);
+      },
+    };
+    const gActive = createActiveRustShellStore(gNative);
+    setActiveRustShellStore(gActive);
+    const remoteShell = shells.find((s) => String(s.environmentId) === "env-hub")!;
+    const clearAllP = gActive.cardSync.clearAll(true);
+    await clearCardsDone;
+    const midClearSync = syncLiveShellThreadsToRustIndex(gActive, [remoteShell]);
+    releaseClearPrefix();
+    await Promise.all([clearAllP, midClearSync]);
+    expect(gCards.size).toBe(0);
+
+    // 8. P2 #3: Clearing env-A preserves live tracking for env-B so submitting `[]` removes env-B's card!
+    const { store: isoStore, cardMap: isoCards } = createFakeQueryStore([]);
+    setActiveRustShellStore(isoStore);
+    await syncLiveShellThreadsToRustIndex(isoStore, [env1Shell, env2Shell]);
+    expect(isoCards.size).toBe(2);
+    await clearActiveRustShellEnvironment("env-000");
+    expect(isoCards.size).toBe(1);
+    expect(await syncLiveShellThreadsToRustIndex(isoStore, [])).toBe(true);
+    expect(isoCards.size).toBe(0);
+
+    // 9. P2 #1: Browse pagination with > 512 priority rows returns all 513 unique priority rows (0 dropped!).
+    const priority513: Array<EnvironmentThreadShell> = Array.from({ length: 513 }, (_, idx) => ({
+      ...shells[0]!,
+      environmentId: "env-000" as EnvironmentId,
+      id: `thr-pri-${String(idx).padStart(4, "0")}` as ThreadId,
+      projectId: "proj-00" as ProjectId,
+      title: `Priority #${idx}`,
+      updatedAt: new Date(1_700_000_000_000 + idx * 1_000).toISOString(),
+      latestUserMessageAt: new Date(1_700_000_000_000 + idx * 1_000).toISOString(),
+      createdAt: new Date(1_700_000_000_000 + idx * 1_000).toISOString(),
+      hasPendingApprovals: true,
+    }));
+    const priByKey = buildThreadByKeyMap(priority513);
+    const { store: priStore } = createFakeQueryStore([]);
+    setActiveRustShellStore(priStore);
+    await syncLiveShellThreadsToRustIndex(priStore, priority513);
+    const seenPri = new Set<string>();
+    let cur: RustCardQueryCursor | null = null;
+    for (let guard = 0; guard < 15; guard += 1) {
+      const pg = await queryRustShellThreadPage(priStore, {
+        environmentId: "env-000" as EnvironmentId,
+        searchQuery: "",
+        cursor: cur,
+        limit: 60,
+        threadByKey: priByKey,
+      });
+      for (const t of pg.pageThreads) seenPri.add(String(t.id));
+      if (!pg.hasMore || pg.nextCursor === null) break;
+      cur = pg.nextCursor;
+    }
+    expect(seenPri.size).toBe(513);
   });
 });

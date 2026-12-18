@@ -341,7 +341,10 @@ const liveIndexSyncByStore = new WeakMap<object, LiveIndexSyncState>();
  * `store.getClearRevision()` advances after an explicit environment or global clear.
  */
 export function syncLiveShellThreadsToRustIndex(
-  store: Pick<ActiveRustShellStore, "native" | "bumpRevision" | "getClearRevision"> & {
+  store: Pick<
+    ActiveRustShellStore,
+    "native" | "bumpRevision" | "getClearRevision" | "getClearedEnvironmentsSince"
+  > & {
     readonly cardSync?: ActiveRustShellStore["cardSync"];
   },
   threads: ReadonlyArray<EnvironmentThreadShell>,
@@ -360,20 +363,32 @@ export function syncLiveShellThreadsToRustIndex(
   // Capture clearRevision SYNCHRONOUSLY at submission time so any clear triggered before this
   // queued sync starts (or while it runs) aborts stale inserts before they touch SQLite.
   const submittedClearRev = store.getClearRevision?.() ?? 0;
+  const evictClearedTracking = (targetRev: number) => {
+    const scope = store.getClearedEnvironmentsSince?.(st.lastClearRevision) ?? "all";
+    if (scope === "all") {
+      st.tracked.clear();
+      st.keys.clear();
+    } else if (scope.size > 0) {
+      for (const [k, cardKey] of [...st.keys.entries()]) {
+        const owner = parseRustShellScopedMachineId(cardKey.machineId)?.environmentId ?? cardKey.machineId;
+        if (scope.has(owner)) {
+          st.tracked.delete(k);
+          st.keys.delete(k);
+        }
+      }
+    }
+    st.lastClearRevision = targetRev;
+  };
   const run = async (): Promise<boolean> => {
     const isStaleClear = (): boolean => {
       const current = store.getClearRevision?.() ?? 0;
       if (current === submittedClearRev) return false;
-      st.tracked.clear();
-      st.keys.clear();
-      st.lastClearRevision = current;
+      evictClearedTracking(current);
       return true;
     };
     if (isStaleClear()) return false;
     if (submittedClearRev !== st.lastClearRevision) {
-      st.tracked.clear();
-      st.keys.clear();
-      st.lastClearRevision = submittedClearRev;
+      evictClearedTracking(submittedClearRev);
     }
     const upserts: Array<RustShellCardRecord> = [];
     const seen = new Set<string>();
@@ -707,7 +722,8 @@ export async function queryRustShellThreadPage(
   }
 
   // On cursor continuation browse pages (`cursor != null`), exclude `needsYou`/`running` rows
-  // already surfaced via the page-1 partial-index supplement so multi-page browse stays duplicate-free.
+  // ONLY when O(machines) `shellSummary()` confirms all active rows fit within page 1's 512 cap
+  // (deduplicates normal browse pages while never dropping priority rows #513+).
   if (
     !scopeDisjoint &&
     trimmedSearch.length === 0 &&
@@ -715,7 +731,14 @@ export async function queryRustShellThreadPage(
     input.needsYou == null &&
     input.running == null
   ) {
-    cards = cards.filter((card) => !card.needsYou && !card.running);
+    const summary = await store.query.shellSummary();
+    const excludeNeedsYou = summary.totalNeedsYou <= 512;
+    const excludeRunning = summary.totalRunning <= 512;
+    if (excludeNeedsYou || excludeRunning) {
+      cards = cards.filter(
+        (card) => !(excludeNeedsYou && card.needsYou) && !(excludeRunning && card.running),
+      );
+    }
   }
 
   const pageThreads: Array<EnvironmentThreadShell> = [];
