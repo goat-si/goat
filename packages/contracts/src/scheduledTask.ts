@@ -302,6 +302,17 @@ export const ScheduledTaskMcpEventSchedule = Schema.Struct({
   description: "Run when this host's MCP server publishes a matching event.",
 });
 
+/** Create/update form: `filter: null` clears the stored filter on update; omitted keeps it. */
+const ScheduledTaskUpsertMcpEventSchedule = Schema.Struct({
+  type: Schema.Literal("mcp_event"),
+  server: McpEventServerName,
+  eventKind: ScheduledTaskMcpEventKind,
+  filter: Schema.optional(Schema.NullOr(ScheduledTaskMcpEventFilter)),
+}).annotate({
+  description:
+    "Run when this host's MCP server publishes a matching event. On update, filter null clears it and omitted keeps it.",
+});
+
 /** Accept legacy sub-minute schedules so users can still manage them. */
 export const ScheduledTaskSchedule = Schema.Union([
   ScheduledTaskIntervalSchedule,
@@ -309,6 +320,18 @@ export const ScheduledTaskSchedule = Schema.Union([
   ScheduledTaskWebhookSchedule,
 ]);
 export type ScheduledTaskSchedule = typeof ScheduledTaskSchedule.Type;
+
+/**
+ * The schedule an agent reads in MCP `schedule.*` results: every kind, including `mcp_event`,
+ * which the app task list ({@link ScheduledTaskSchedule}) leaves out for now.
+ */
+export const ScheduledTaskAgentSchedule = Schema.Union([
+  ScheduledTaskIntervalSchedule,
+  ScheduledTaskFixedTimeSchedule,
+  ScheduledTaskWebhookSchedule,
+  ScheduledTaskMcpEventSchedule,
+]);
+export type ScheduledTaskAgentSchedule = typeof ScheduledTaskAgentSchedule.Type;
 
 export const ScheduledTaskUpsertSchedule = Schema.Union([
   Schema.Struct({
@@ -321,7 +344,7 @@ export const ScheduledTaskUpsertSchedule = Schema.Union([
   }),
   ScheduledTaskFixedTimeSchedule,
   ScheduledTaskUpsertWebhookSchedule,
-  ScheduledTaskMcpEventSchedule,
+  ScheduledTaskUpsertMcpEventSchedule,
 ]);
 export type ScheduledTaskUpsertSchedule = typeof ScheduledTaskUpsertSchedule.Type;
 

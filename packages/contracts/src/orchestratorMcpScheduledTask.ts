@@ -6,7 +6,11 @@ import {
   ScheduledTaskId,
   ThreadId,
 } from "./baseSchemas.ts";
-import { ScheduledTask, ScheduledTaskRunStatus, ScheduledTaskSchedule } from "./scheduledTask.ts";
+import {
+  ScheduledTask,
+  ScheduledTaskAgentSchedule,
+  ScheduledTaskRunStatus,
+} from "./scheduledTask.ts";
 import { OrchestratorMcpReconcileFields } from "./orchestratorMcpReconcile.ts";
 
 export const OrchestratorMcpLastRunError = Schema.optional(Schema.String).annotate({
@@ -24,7 +28,8 @@ export const OrchestratorMcpScheduledTask = Schema.Struct({
   boundThreadId: Schema.NullOr(ThreadId),
   // Optional so a newer reader still decodes an older server's tasks, which lack it.
   freshSession: Schema.optional(Schema.Boolean),
-  schedule: ScheduledTaskSchedule,
+  // Agents see every kind, including mcp_event (left out of the app task list for now).
+  schedule: ScheduledTaskAgentSchedule,
   notificationPolicy: Schema.optional(Schema.String),
   nextRunAt: Schema.NullOr(IsoDateTime),
   lastRunStatus: ScheduledTaskRunStatus,

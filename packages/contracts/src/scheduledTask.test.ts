@@ -428,6 +428,15 @@ describe("mcp_event schedules", () => {
     });
   });
 
+  it("accepts filter null on upsert to clear the stored filter", () => {
+    expect(decodeUpsertSchedule({ type: "mcp_event", server: "github", eventKind: "notification", filter: null })).toEqual({
+      type: "mcp_event",
+      server: "github",
+      eventKind: "notification",
+      filter: null,
+    });
+  });
+
   it("stays out of the app task schedule until the routine screens can show it", () => {
     expect(() => decodeSchedule(accepted)).toThrow();
   });
