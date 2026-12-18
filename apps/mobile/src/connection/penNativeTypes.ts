@@ -133,6 +133,11 @@ export interface UploadResult {
   contentType: string;
   body: string;
 }
+export interface UploadProgressEvent {
+  requestId: string;
+  bytesSent: number;
+  totalBytes: number;
+}
 export interface MediaProxyRouteOptions extends NodeOptions, PenOwnerTag {
   path: string;
 }

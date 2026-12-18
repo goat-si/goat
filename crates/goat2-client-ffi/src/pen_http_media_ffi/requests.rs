@@ -21,8 +21,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use zeroize::{Zeroize, Zeroizing};
 
-/// A request text above this is refused unread (a 128 MiB upload body in base64 plus the options).
-pub const MAX_HTTP_MEDIA_REQUEST_JSON_BYTES: u64 = 176 * 1024 * 1024;
+/// A request JSON above this is refused unread; large upload bodies must use `sourcePath` or `upload_bytes`.
+pub const MAX_HTTP_MEDIA_REQUEST_JSON_BYTES: u64 = 256 * 1024;
 const MAX_REQUEST_ID_LEN: usize = 128;
 const MAX_RELAYS: usize = 32;
 /// Direct hint lines a request may carry (LAN discovery's and the QR's); the dial keeps Go's `NodeFromHints` rules: at

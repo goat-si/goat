@@ -371,6 +371,19 @@ impl HttpPool {
         u: &Upload,
         cancel: &Cancel,
     ) -> Result<UploadResult, PoolError> {
+        self.upload_with_progress(target, owner, u, None, cancel)
+            .await
+    }
+
+    /// Like [Self::upload], reporting throttled `(bytes_sent, total_bytes)` progress while the body streams.
+    pub async fn upload_with_progress(
+        &self,
+        target: &PoolTarget,
+        owner: Option<OwnerTag>,
+        u: &Upload,
+        on_progress: Option<UploadProgressCallback>,
+        cancel: &Cancel,
+    ) -> Result<UploadResult, PoolError> {
         if u.method != Method::POST && u.method != Method::PUT && u.method != Method::PATCH {
             return Err(PoolError::Invalid(
                 "upload method must be POST, PUT, or PATCH".into(),
@@ -421,7 +434,9 @@ impl HttpPool {
         };
         let op = cancel.child();
         let work = async {
-            let mut resp = self.request(target, owner, &req, &op).await?;
+            let mut resp = self
+                .request_with_progress(target, owner, &req, on_progress, &op)
+                .await?;
             let mut data = Vec::new();
             while let Some(chunk) = resp.body.chunk().await {
                 let chunk =

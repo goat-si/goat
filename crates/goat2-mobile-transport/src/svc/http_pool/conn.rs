@@ -179,16 +179,98 @@ pub(crate) fn keep_after<B>(method: &Method, resp: &Response<B>) -> bool {
         && (h.contains_key(header::CONTENT_LENGTH) || chunked)
 }
 
+/// Minimum interval between intermediate upload progress callbacks (<= 10 Hz).
+pub const UPLOAD_PROGRESS_MIN_INTERVAL: Duration = Duration::from_millis(100);
+/// Lower bound on the byte delta before emitting an intermediate progress callback.
+pub const UPLOAD_PROGRESS_MIN_DELTA_BYTES: u64 = 4 * 1024;
+/// Upper bound on the byte delta before emitting an intermediate progress callback.
+pub const UPLOAD_PROGRESS_MAX_DELTA_BYTES: u64 = 64 * 1024;
+/// Chunk size used when streaming file or binary upload bodies.
+const UPLOAD_CHUNK_BYTES: usize = 64 * 1024;
+
+/// Callback receiving `(bytes_sent, total_bytes)` as an upload body streams.
+pub type UploadProgressCallback = Arc<dyn Fn(u64, u64) + Send + Sync>;
+
+/// Throttles upload progress callbacks to at most 10 Hz with meaningful byte deltas while
+/// guaranteeing a single terminal `(total, total)` callback once the entire body has streamed.
+pub struct UploadProgressTracker {
+    total: u64,
+    sent: u64,
+    last_reported: u64,
+    last_emitted_at: Option<std::time::Instant>,
+    terminal_emitted: bool,
+    min_delta: u64,
+    callback: UploadProgressCallback,
+}
+
+impl UploadProgressTracker {
+    pub fn new(total: u64, callback: UploadProgressCallback) -> Self {
+        let min_delta = (total / 100)
+            .clamp(
+                UPLOAD_PROGRESS_MIN_DELTA_BYTES,
+                UPLOAD_PROGRESS_MAX_DELTA_BYTES,
+            )
+            .min(total.max(1));
+        Self {
+            total,
+            sent: 0,
+            last_reported: 0,
+            last_emitted_at: None,
+            terminal_emitted: false,
+            min_delta,
+            callback,
+        }
+    }
+
+    pub fn record(&mut self, delta: u64) {
+        self.record_at(delta, std::time::Instant::now());
+    }
+
+    pub fn record_at(&mut self, delta: u64, now: std::time::Instant) {
+        if delta == 0 || self.total == 0 {
+            return;
+        }
+        self.sent = self.sent.saturating_add(delta).min(self.total);
+        if self.sent >= self.total {
+            if !self.terminal_emitted {
+                self.terminal_emitted = true;
+                self.last_reported = self.total;
+                self.last_emitted_at = Some(now);
+                (self.callback)(self.total, self.total);
+            }
+            return;
+        }
+        let interval_ok = self
+            .last_emitted_at
+            .is_none_or(|prev| now.saturating_duration_since(prev) >= UPLOAD_PROGRESS_MIN_INTERVAL);
+        let delta_ok = self.sent.saturating_sub(self.last_reported) >= self.min_delta;
+        if interval_ok && delta_ok {
+            self.last_reported = self.sent;
+            self.last_emitted_at = Some(now);
+            (self.callback)(self.sent, self.total);
+        }
+    }
+}
+
 pub(crate) async fn build_request(
     target: &PoolTarget,
     req: &PoolRequest,
+    on_progress: Option<UploadProgressCallback>,
 ) -> Result<Request<ReqBody>, PoolError> {
     validate_http_path(&req.path)?;
     let body: ReqBody = match &req.body {
         RequestBody::Empty => Empty::<Bytes>::new()
             .map_err(|never| match never {})
             .boxed(),
-        RequestBody::Bytes(b) => Full::new(b.clone()).map_err(|never| match never {}).boxed(),
+        RequestBody::Bytes(b) => match on_progress {
+            Some(cb) if !b.is_empty() => ChunkedBytesBody {
+                progress: UploadProgressTracker::new(b.len() as u64, cb),
+                bytes: b.clone(),
+                offset: 0,
+            }
+            .boxed(),
+            _ => Full::new(b.clone()).map_err(|never| match never {}).boxed(),
+        },
         RequestBody::File { path, len } => {
             let file = tokio::fs::File::open(path)
                 .await
@@ -196,7 +278,8 @@ pub(crate) async fn build_request(
             ReaderBody {
                 file,
                 remaining: *len,
-                buf: vec![0u8; 64 * 1024],
+                buf: vec![0u8; UPLOAD_CHUNK_BYTES],
+                progress: on_progress.map(|cb| UploadProgressTracker::new(*len, cb)),
             }
             .boxed()
         }
@@ -228,6 +311,7 @@ pub(crate) struct ReaderBody {
     pub(crate) file: tokio::fs::File,
     pub(crate) remaining: u64,
     pub(crate) buf: Vec<u8>,
+    pub(crate) progress: Option<UploadProgressTracker>,
 }
 
 impl Body for ReaderBody {
@@ -256,6 +340,9 @@ impl Body for ReaderBody {
                     ))));
                 }
                 this.remaining -= n as u64;
+                if let Some(progress) = this.progress.as_mut() {
+                    progress.record(n as u64);
+                }
                 Poll::Ready(Some(Ok(Frame::data(Bytes::copy_from_slice(
                     &this.buf[..n],
                 )))))
@@ -269,6 +356,42 @@ impl Body for ReaderBody {
 
     fn size_hint(&self) -> SizeHint {
         SizeHint::with_exact(self.remaining)
+    }
+}
+
+/// Streams an in-memory `Bytes` buffer in zero-copy 64 KiB slices while reporting throttled progress.
+pub(crate) struct ChunkedBytesBody {
+    pub(crate) bytes: Bytes,
+    pub(crate) offset: usize,
+    pub(crate) progress: UploadProgressTracker,
+}
+
+impl Body for ChunkedBytesBody {
+    type Data = Bytes;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, std::io::Error>>> {
+        let this = &mut *self;
+        if this.offset >= this.bytes.len() {
+            return Poll::Ready(None);
+        }
+        let end = (this.offset + UPLOAD_CHUNK_BYTES).min(this.bytes.len());
+        let chunk = this.bytes.slice(this.offset..end);
+        let n = chunk.len() as u64;
+        this.offset = end;
+        this.progress.record(n);
+        Poll::Ready(Some(Ok(Frame::data(chunk))))
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.offset >= self.bytes.len()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        SizeHint::with_exact((self.bytes.len() - self.offset) as u64)
     }
 }
 
@@ -523,5 +646,132 @@ impl Drop for Lease {
         if let Some(s) = self.session.take() {
             self.pool.release(&self.key, s, false);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upload_progress_tracker_throttles_to_10hz_and_emits_terminal_once() {
+        let events = Arc::new(Mutex::new(Vec::<(u64, u64)>::new()));
+        let seen = Arc::clone(&events);
+        let total = 10 * 1024 * 1024; // 10 MiB
+        let mut tracker = UploadProgressTracker::new(
+            total,
+            Arc::new(move |sent, tot| {
+                lock(&seen).push((sent, tot));
+            }),
+        );
+
+        let t0 = std::time::Instant::now();
+        // 160 rapid 64 KiB chunks within 16ms: must NOT flood!
+        for i in 0..160u64 {
+            tracker.record_at(64 * 1024, t0 + Duration::from_micros(i * 100));
+        }
+        // Extra record after terminal is ignored.
+        tracker.record_at(64 * 1024, t0 + Duration::from_secs(1));
+
+        let recorded = lock(&events).clone();
+        // Only the initial chunk and the terminal 100% callback should fire inside one 100ms window.
+        assert_eq!(
+            recorded.len(),
+            2,
+            "expected throttled events, got {recorded:?}"
+        );
+        assert_eq!(recorded[0], (64 * 1024, total));
+        assert_eq!(recorded[1], (total, total));
+    }
+
+    #[test]
+    fn upload_progress_tracker_enforces_interval_and_meaningful_delta_over_time() {
+        let events = Arc::new(Mutex::new(Vec::<(u64, u64)>::new()));
+        let seen = Arc::clone(&events);
+        let total = 1024 * 1024; // 1 MiB -> min_delta = 10485 (~10 KiB)
+        let mut tracker = UploadProgressTracker::new(
+            total,
+            Arc::new(move |sent, tot| {
+                lock(&seen).push((sent, tot));
+            }),
+        );
+
+        let t0 = std::time::Instant::now();
+        // Tiny 1 KiB chunks spaced 150ms apart must coalesce until meaningful delta is reached.
+        for i in 0..11u64 {
+            tracker.record_at(1024, t0 + Duration::from_millis(i * 150));
+        }
+        assert_eq!(lock(&events).len(), 1);
+        assert_eq!(lock(&events)[0], (11 * 1024, total));
+
+        // 50ms later with 64 KiB chunk: suppressed because < 100ms since last emission.
+        tracker.record_at(64 * 1024, t0 + Duration::from_millis(10 * 150 + 50));
+        assert_eq!(lock(&events).len(), 1);
+
+        // 100ms after last emission with another 64 KiB chunk: emitted.
+        tracker.record_at(64 * 1024, t0 + Duration::from_millis(10 * 150 + 100));
+        assert_eq!(lock(&events).len(), 2);
+        assert_eq!(lock(&events)[1], ((11 + 128) * 1024, total));
+
+        // Terminal remaining bytes emit 100% immediately even < 100ms later.
+        tracker.record_at(
+            total - (11 + 128) * 1024,
+            t0 + Duration::from_millis(10 * 150 + 110),
+        );
+        let recorded = lock(&events).clone();
+        assert_eq!(recorded.len(), 3);
+        assert_eq!(recorded[2], (total, total));
+        assert!(recorded.windows(2).all(|w| w[0].0 < w[1].0));
+    }
+
+    #[tokio::test]
+    async fn reader_body_and_chunked_bytes_report_terminal_progress() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("payload.bin");
+        let payload: Vec<u8> = (0..(200 * 1024)).map(|i| (i % 251) as u8).collect();
+        tokio::fs::write(&path, &payload).await.expect("write");
+
+        let file_events = Arc::new(Mutex::new(Vec::<(u64, u64)>::new()));
+        let seen_file = Arc::clone(&file_events);
+        let mut reader = ReaderBody {
+            file: tokio::fs::File::open(&path).await.expect("open"),
+            remaining: payload.len() as u64,
+            buf: vec![0u8; UPLOAD_CHUNK_BYTES],
+            progress: Some(UploadProgressTracker::new(
+                payload.len() as u64,
+                Arc::new(move |s, t| lock(&seen_file).push((s, t))),
+            )),
+        };
+        let mut out = Vec::new();
+        while let Some(frame) = reader.frame().await {
+            out.extend_from_slice(&frame.expect("frame").into_data().expect("data"));
+        }
+        assert_eq!(out, payload);
+        let file_recorded = lock(&file_events).clone();
+        assert_eq!(
+            file_recorded.last().copied(),
+            Some((payload.len() as u64, payload.len() as u64))
+        );
+
+        let bytes_events = Arc::new(Mutex::new(Vec::<(u64, u64)>::new()));
+        let seen_bytes = Arc::clone(&bytes_events);
+        let mut chunked = ChunkedBytesBody {
+            bytes: Bytes::from(payload.clone()),
+            offset: 0,
+            progress: UploadProgressTracker::new(
+                payload.len() as u64,
+                Arc::new(move |s, t| lock(&seen_bytes).push((s, t))),
+            ),
+        };
+        let mut out2 = Vec::new();
+        while let Some(frame) = chunked.frame().await {
+            out2.extend_from_slice(&frame.expect("frame").into_data().expect("data"));
+        }
+        assert_eq!(out2, payload);
+        let bytes_recorded = lock(&bytes_events).clone();
+        assert_eq!(
+            bytes_recorded.last().copied(),
+            Some((payload.len() as u64, payload.len() as u64))
+        );
     }
 }
