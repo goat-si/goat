@@ -12,6 +12,9 @@ public enum GoatDeepLink: Equatable, Sendable {
     /// Thread, PullRequest and GoatBot links become the workspace page (`workspaceDetailLinkAction`,
     /// `workspace-detail-selection.ts:264-272`).
     case detail(GoatRoute)
+    /// `new/draft[/<screen>]`: a Thread draft becomes the workspace page and the linked draft screen opens
+    /// above it (`restoreDraftLinkState`, `appLinking.ts:120-141`).
+    case draft(GoatThreadDraft, then: GoatRoute?)
     /// Any other linked route opens on top with its presentation (React Navigation's navigate action).
     case route(GoatRoute)
 
@@ -22,9 +25,10 @@ public enum GoatDeepLink: Equatable, Sendable {
     public static func parse(_ url: URL) -> GoatDeepLink? {
         guard let scheme = url.scheme?.lowercased(), schemes.contains(scheme) else { return nil }
         let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
-        let rawPath = ([components?.host ?? ""] + (components?.path ?? "").split(separator: "/").map(String.init))
-            .filter { !$0.isEmpty }
-            .joined(separator: "/")
+        // Keep empty segments: `threads//thr-1/files` is an incomplete thread link (`appLinking.ts:72-83`).
+        let host = components?.host ?? ""
+        let path = components?.path ?? ""
+        let rawPath = host.isEmpty ? path : host + path
         let query = Dictionary(
             (components?.queryItems ?? []).compactMap { item in item.value.map { (item.name, $0) } },
             uniquingKeysWith: { first, _ in first }
@@ -48,6 +52,9 @@ public enum GoatDeepLink: Equatable, Sendable {
            segments.count == 2 || segments[1].isEmpty || segments[2].isEmpty {
             return .tab(.threads)
         }
+        if segments.count >= 2, segments[0] == "new", segments[1] == "draft" {
+            return draftLink(segments: segments, query: query)
+        }
         guard let match = GoatLinkMatcher.match(segments) else { return nil }
         guard let route = GoatLinkMatcher.route(for: match, query: query) else { return nil }
         switch route.name {
@@ -69,6 +76,27 @@ public enum GoatDeepLink: Equatable, Sendable {
         return lower == "oauth/callback" || lower == "oauth/connector-callback"
             || lower == "settings/auth" || lower == "settings/waitlist"
     }
+
+    /// RN keeps the link's params as the draft, minus the checkout (`branch`, `worktreePath`) that the draft
+    /// screen takes from the draft itself.
+    private static func draftLink(segments: [String], query: [String: String]) -> GoatDeepLink? {
+        var extras = query
+        for key in ["branch", "worktreePath", "environmentId", "projectId", "requestId", "defaultMachine"] {
+            extras[key] = nil
+        }
+        let draft = GoatThreadDraft(
+            requestId: query["requestId"] ?? UUID().uuidString,
+            environmentId: query["environmentId"],
+            projectId: query["projectId"],
+            defaultMachine: query["defaultMachine"] == "1",
+            extras: extras
+        )
+        guard segments.count > 2 else { return .draft(draft, then: nil) }
+        guard let match = GoatLinkMatcher.match(segments),
+              match.name != .thread,
+              let screen = GoatLinkMatcher.route(for: match, query: query) else { return nil }
+        return .draft(draft, then: screen)
+    }
 }
 
 extension GoatNavigator {
@@ -78,15 +106,21 @@ extension GoatNavigator {
         switch link {
         case .tab(let tab):
             presentations = []
-            return showTab(tab, force: true)
+            // RN resets to Home with that tab and no page, even with columns (`appLinking.ts:99-122`).
+            showTab(tab, force: true)
+            path = []
+            return true
         case .settingsTab:
             presentations = []
             return showSettingsTab(force: true)
         case .settingsPage(let page):
             return openSettings(page)
         case .detail(let route):
-            presentations = []
             return selectDetail(route)
+        case .draft(let draft, let screen):
+            guard selectDetail(.thread(.draft(draft))) else { return false }
+            if let screen { return navigate(screen) }
+            return true
         case .route(let route):
             return navigate(route)
         }

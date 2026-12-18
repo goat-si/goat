@@ -142,11 +142,6 @@ public struct WorkspaceShellView: View {
             KeychainCutoverMigrationBanner(state: viewModel.cutoverState) {
                 Task { await viewModel.retryCutoverMigration() }
             }
-            if case .idle = viewModel.cutoverState {
-                GoatPrimaryButton("Check Keychain cutover") {
-                    Task { await viewModel.refresh() }
-                }
-            }
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

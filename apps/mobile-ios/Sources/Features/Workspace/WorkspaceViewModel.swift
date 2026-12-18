@@ -122,15 +122,11 @@ public final class WorkspaceViewModel {
         registerWorkspaceRoutes()
     }
 
-    /// True whenever a startup Keychain cutover gate is configured and has not yet succeeded.
+    /// True only when a configured startup Keychain cutover gate cannot finish (U1-16).
+    /// While it runs, the shell shows and the gated client holds every call until it completes.
     public var isBlockedByCutover: Bool {
         guard cutoverGate != nil else { return false }
-        switch cutoverState {
-        case .completed:
-            return false
-        case .idle, .waitingForDeviceUnlock, .migrating, .postponed, .failed:
-            return true
-        }
+        return cutoverState.blocksShell
     }
 
     public var snapshot: WorkspaceSnapshot? {
@@ -404,14 +400,10 @@ public final class WorkspaceViewModel {
                 ?? snapshot?.activeMachine?.id
             machine = inferred.map(canonicalMachineID(for:))
         }
-        // The thread becomes the workspace page above the current tab (phone push, iPad detail column).
-        // Tab lanes porting RN `selectWorkspaceDetail` call sites use `navigator.selectDetail` instead.
+        // RN's Bots, Threads and Inbox rows open a thread with `selectWorkspaceDetail`: it becomes the workspace
+        // page (phone push, iPad detail column) and Threads is selected underneath (`AdaptiveWorkspaceLayout.tsx:478-499`).
         let route = GoatRoute.thread(.existing(GoatThreadRef(environmentId: machine ?? "", threadId: id)))
-        if navigator.registry.canDraw(route) {
-            navigator.path = [route]
-        } else {
-            navigator.onUnregisteredRoute(route)
-        }
+        navigator.selectDetail(route)
     }
 
     /// Removes the selected thread (and anything pushed above it) from the workspace stack.

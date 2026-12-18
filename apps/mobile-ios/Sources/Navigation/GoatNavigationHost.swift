@@ -113,7 +113,7 @@ extension View {
                 self.modifier(GoatFitToContentsSheet())
                     .presentationDragIndicator(grabberVisible ? .visible : .hidden)
             } else {
-                self.presentationDetents(Set(detents.map(\.swiftUIDetent)))
+                self.modifier(GoatDetentSheet(detents: detents))
                     .presentationDragIndicator(grabberVisible ? .visible : .hidden)
             }
         } else {
@@ -128,6 +128,22 @@ extension GoatSheetDetent {
         case .fraction(let value): return .fraction(value)
         case .large, .fitToContents: return .large
         }
+    }
+}
+
+/// RN opens a sheet at `sheetAllowedDetents[0]` (the smaller fraction from `formSheetDetents`); SwiftUI would
+/// open a multi-detent sheet at its largest detent, so the first detent is selected explicitly.
+struct GoatDetentSheet: ViewModifier {
+    let detents: [GoatSheetDetent]
+    @State private var selection: PresentationDetent
+
+    init(detents: [GoatSheetDetent]) {
+        self.detents = detents
+        _selection = State(initialValue: (detents.first ?? .large).swiftUIDetent)
+    }
+
+    func body(content: Content) -> some View {
+        content.presentationDetents(Set(detents.map(\.swiftUIDetent)), selection: $selection)
     }
 }
 

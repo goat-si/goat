@@ -431,7 +431,7 @@ public struct ThreadComposerBarView: View {
         .padding(.horizontal, ComposerCapsuleStyle.horizontalScreenInset)
         .padding(.top, 8)
         .padding(.bottom, 10)
-        .background(palette.screen.color)
+        .background(ThreadRNFeedStyle.threadCanvas(for: palette).color)
         .onChange(of: viewModel.draftText) { _, newDraft in
             updateWrapLatch(draftLength: newDraft.count, editorHeight: measuredEditorHeight)
         }

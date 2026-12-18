@@ -38,6 +38,8 @@ final class Wave10BRNExactFeedTests: XCTestCase {
     func testExactRNPaletteHexTokensAndWCAG22AAContrastInLightAndDark() {
         XCTAssertEqual(ThreadRNFeedStyle.userBubble(for: .light).hexString, "#EFF1F5")
         XCTAssertEqual(ThreadRNFeedStyle.userBubble(for: .dark).hexString, "#24262C")
+        XCTAssertEqual(ThreadRNFeedStyle.threadCanvas(for: .light).hexString, "#FBFCFD")
+        XCTAssertEqual(ThreadRNFeedStyle.threadCanvas(for: .dark).hexString, "#16171A")
 
         XCTAssertEqual(ThreadRNFeedStyle.mdCodeBg(for: .light).hexString, "#F5F6F8")
         XCTAssertEqual(ThreadRNFeedStyle.mdCodeBg(for: .dark).hexString, "#101114")
@@ -68,6 +70,14 @@ final class Wave10BRNExactFeedTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(palette.foregroundMuted.contrastRatio(against: blockquoteBg), 4.5)
             XCTAssertGreaterThanOrEqual(footerInk.contrastRatio(against: palette.screen), 4.5)
             XCTAssertGreaterThanOrEqual(footerIcon.contrastRatio(against: palette.screen), 4.5)
+
+            // The user bubble must stay visible on the feed canvas it is drawn on (RN 1.10:1 Light, 1.18:1 Dark).
+            // On the #F1F2F4 porcelain floor the #EFF1F5 bubble measured 1.01:1, which is invisible.
+            let threadCanvas = ThreadRNFeedStyle.threadCanvas(for: palette)
+            XCTAssertGreaterThanOrEqual(userBubble.contrastRatio(against: threadCanvas), 1.08)
+            XCTAssertGreaterThanOrEqual(palette.foreground.contrastRatio(against: threadCanvas), 4.5)
+            XCTAssertGreaterThanOrEqual(footerInk.contrastRatio(against: threadCanvas), 4.5)
+            XCTAssertGreaterThanOrEqual(footerIcon.contrastRatio(against: threadCanvas), 4.5)
 
             // Preserve Wave 7D opaque 5.9:1 / 5.4:1 disabled button contrast tokens
             let disabledPrimary = ThreadMessageCardView.primaryActionColors(palette: palette, isDisabled: true)
@@ -141,7 +151,7 @@ final class Wave10BRNExactFeedTests: XCTestCase {
             "Long user message must render via ImageRenderer"
         )
 
-        // Scan the top bubble band (avoiding the footer) for non-white bubble pixels (#EFF1F5 on #FFFFFF)
+        // Scan the top bubble band (avoiding the footer) for bubble pixels (#EFF1F5 on the #FBFCFD thread canvas)
         let shortSpan = try XCTUnwrap(horizontalBubblePixelSpan(in: shortImage, rowY: 36))
         let longSpan = try XCTUnwrap(horizontalBubblePixelSpan(in: longImage, rowY: 36))
 
@@ -283,7 +293,7 @@ final class Wave10BRNExactFeedTests: XCTestCase {
             onAnswerAsk: { _, _ in }
         )
         .frame(width: width, alignment: .leading)
-        .background(palette.screen.color)
+        .background(ThreadRNFeedStyle.threadCanvas(for: palette).color)
         .environment(\.goatPalette, palette)
         .environment(\.colorScheme, ThreadRNFeedStyle.isDark(palette) ? .dark : .light)
 
@@ -312,7 +322,7 @@ final class Wave10BRNExactFeedTests: XCTestCase {
             let r = Int(bytes[offset])
             let g = Int(bytes[offset + 1])
             let b = Int(bytes[offset + 2])
-            // Any pixel noticeably darker than pure white canvas (#FFFFFF) belongs to the bubble
+            // Any pixel noticeably darker than the #FBFCFD thread canvas belongs to the bubble
             if r < 248 || g < 248 || b < 248 {
                 if minX == nil { minX = x }
                 maxX = x

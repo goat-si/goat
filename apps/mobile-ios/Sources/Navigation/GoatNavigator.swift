@@ -129,6 +129,9 @@ public final class GoatNavigator {
     public func selectDetail(_ route: GoatRoute) -> Bool {
         guard ensureDrawable(route) else { return false }
         let tab = Self.workspaceTab(of: route.name)
+        // RN `workspaceDetailState` rebuilds the root stack as Home + the page, so open sheets close
+        // (`workspace-detail-selection.ts:220-236`).
+        presentations = []
         isSettingsOpen = false
         selectedTab = tab
         mount(.tab(tab))
@@ -190,7 +193,8 @@ public final class GoatNavigator {
         effects.dismissKeyboard()
         isSettingsOpen = true
         mount(.settings)
-        if usesColumns, let page = rememberedSettingsPage ?? defaultSettingsPageIfDrawable {
+        let remembered = rememberedSettingsPage.flatMap { registry.canDraw($0) ? $0 : nil }
+        if usesColumns, let page = remembered ?? defaultSettingsPageIfDrawable {
             path = [page]
         } else {
             path = []
@@ -263,7 +267,9 @@ public final class GoatNavigator {
     private func rememberDetail() {
         guard let first = path.first else { return }
         if isSettingsOpen {
-            if first.name.isSettingsPage { rememberedSettingsPage = first }
+            // Project overview is not remembered: its project scope resets when Settings closes
+            // (`workspace-tab-navigation.ts:21-30`).
+            if first.name.isSettingsPage && first.name != .settingsProjectOverview { rememberedSettingsPage = first }
         } else if first.name == .thread {
             rememberedThreadsDetail = first
         }
