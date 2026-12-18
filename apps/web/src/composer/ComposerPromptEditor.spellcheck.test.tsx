@@ -30,11 +30,20 @@ describe("ComposerPromptEditor spellcheck", () => {
     expect(editable?.getAttribute("spellcheck")).toBe("false");
   });
 
-  it("keeps spellcheck off after the editor is disabled and enabled again", () => {
+  it("keeps spellcheck off while disabled and after it is enabled again", () => {
     act(() => root.render(createElement(ComposerPromptEditor, { ...props, disabled: true })));
+    expect(host.querySelector('[data-testid="composer-editor"]')?.getAttribute("spellcheck")).toBe("false");
     act(() => root.render(createElement(ComposerPromptEditor, { ...props, disabled: false })));
     const editable = host.querySelector('[data-testid="composer-editor"]');
     expect(editable?.getAttribute("contenteditable")).toBe("true");
+    expect(editable?.getAttribute("spellcheck")).toBe("false");
+  });
+
+  it("keeps spellcheck off when a rich-text toggle recreates the editor", () => {
+    act(() => root.render(createElement(ComposerPromptEditor, { ...props, richTextEnabled: true })));
+    act(() => root.render(createElement(ComposerPromptEditor, { ...props, richTextEnabled: false })));
+    const editable = host.querySelector('[data-testid="composer-editor"]');
+    expect(editable?.getAttribute("data-composer-rich-text")).toBe("false");
     expect(editable?.getAttribute("spellcheck")).toBe("false");
   });
 });
