@@ -183,7 +183,9 @@ impl Relay {
             if TcpListener::bind(("127.0.0.1", self.port)).is_ok() {
                 break;
             }
+            // discipline-allow: test-wall-clock bound of a poll after the child proved it started
             assert!(Instant::now() < deadline, "port {} stayed busy", self.port);
+            // discipline-allow: test-fixed-sleep bounded poll of a condition after the child proved it started, never a sleep then read
             std::thread::sleep(Duration::from_millis(100));
         }
         self.spawn();
@@ -442,6 +444,7 @@ impl Node {
                 self.name,
                 self.imp.label()
             );
+            // discipline-allow: test-fixed-sleep bounded poll of a condition after the child proved it started, never a sleep then read
             std::thread::sleep(Duration::from_millis(100));
         }
     }
@@ -480,6 +483,7 @@ impl Node {
                 self.name,
                 self.imp.label()
             );
+            // discipline-allow: test-fixed-sleep bounded poll of a condition after the child proved it started, never a sleep then read
             std::thread::sleep(Duration::from_millis(100));
         }
     }

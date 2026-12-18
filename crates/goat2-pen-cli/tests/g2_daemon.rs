@@ -189,6 +189,7 @@ fn expired_invite_is_refused() {
     // Wait for expiry, which is the condition under test, after the invite was issued.
     let expires = std::time::Instant::now() + std::time::Duration::from_millis(1100);
     while std::time::Instant::now() < expires {
+        // discipline-allow: test-fixed-sleep the invite's 1 s TTL is the condition under test: the wall clock must pass it before the join
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     let result = b.join(token);

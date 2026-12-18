@@ -278,7 +278,9 @@ impl Pipe {
             if let Some(s) = self.child.try_wait().unwrap() {
                 break s.code();
             }
+            // discipline-allow: test-wall-clock bound of a poll after the child proved it started
             assert!(Instant::now() < deadline, "the pipe did not end in time");
+            // discipline-allow: test-fixed-sleep bounded poll of a condition after the child proved it started, never a sleep then read
             std::thread::sleep(Duration::from_millis(50));
         };
         let mut rest = String::new();
@@ -295,7 +297,9 @@ impl Pipe {
             if let Some(s) = self.child.try_wait().unwrap() {
                 break s.code();
             }
+            // discipline-allow: test-wall-clock bound of a poll after the child proved it started
             assert!(Instant::now() < deadline, "the pipe did not end in time");
+            // discipline-allow: test-fixed-sleep bounded poll of a condition after the child proved it started, never a sleep then read
             std::thread::sleep(Duration::from_millis(50));
         };
         let mut rest = String::new();
@@ -379,7 +383,9 @@ impl Forward {
             if let Some(s) = self.child.try_wait().unwrap() {
                 break s.code();
             }
+            // discipline-allow: test-wall-clock bound of a poll after the child proved it started
             assert!(Instant::now() < deadline, "the forward did not end in time");
+            // discipline-allow: test-fixed-sleep bounded poll of a condition after the child proved it started, never a sleep then read
             std::thread::sleep(Duration::from_millis(50));
         };
         let mut rest = String::new();

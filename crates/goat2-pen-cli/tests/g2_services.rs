@@ -358,6 +358,7 @@ fn service_dial_ends_after_both_fins_with_a_full_socket() {
                     std::time::Instant::now() < deadline,
                     "the program never got the member's FIN"
                 );
+                // discipline-allow: test-fixed-sleep bounded poll of a condition after the child proved it started, never a sleep then read
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
             if how == "stop" {
