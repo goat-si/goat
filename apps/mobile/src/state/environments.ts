@@ -1,4 +1,3 @@
-import { useAtomValue } from "@effect/atom-react";
 import {
   connectionCatalogDisplayUrl,
   hasRelayRoute,
@@ -10,6 +9,7 @@ import { useMemo } from "react";
 import { environmentCatalog } from "../connection/catalog";
 import { environmentPresentations } from "./presentation";
 import { useEnvironmentQuery } from "./query";
+import { useAtomValueHeldWhileHidden } from "./use-visible-atom-value";
 
 export interface EnvironmentPresentation extends BaseEnvironmentPresentation {
   readonly environmentId: EnvironmentId;
@@ -32,9 +32,10 @@ export function projectEnvironmentPresentation(
 }
 
 export function useEnvironments() {
-  const catalog = useAtomValue(environmentCatalog.catalogValueAtom);
-  const networkStatus = useAtomValue(environmentCatalog.networkStatusValueAtom);
-  const presentationById = useAtomValue(environmentPresentations.presentationsAtom);
+  // Connection churn across many computers renders nothing in a hidden workspace tab.
+  const catalog = useAtomValueHeldWhileHidden(environmentCatalog.catalogValueAtom);
+  const networkStatus = useAtomValueHeldWhileHidden(environmentCatalog.networkStatusValueAtom);
+  const presentationById = useAtomValueHeldWhileHidden(environmentPresentations.presentationsAtom);
 
   const environments = useMemo(
     () =>

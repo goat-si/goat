@@ -1,7 +1,6 @@
 import { TransitionRows } from "../../components/ui/TransitionRows";
 import { useWorkspaceTabs } from "./workspace-tabs-context";
 import { threadMachineKey } from "../fleet/threadMachine";
-import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@goat2/client-runtime/environment";
 import {
   type DecisionItem,
@@ -28,6 +27,7 @@ import { cn } from "../../lib/cn";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import { useProject, useThreadShell } from "../../state/entities";
 import { decisionInbox, pendingDecisionFeedAtom } from "../../state/threads";
+import { useAtomValueHeldWhileHidden } from "../../state/use-visible-atom-value";
 import {
   useSavedRemoteConnection,
   useSavedRemoteConnections,
@@ -338,7 +338,7 @@ export function InboxTabScreen(props: { readonly onOpenAccountMenu: () => void }
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const session = useDecisionInboxSessionState();
-  const summary = useAtomValue(decisionInbox.summaryAtom);
+  const summary = useAtomValueHeldWhileHidden(decisionInbox.summaryAtom);
   const demo = useMobilePreviewDemoState();
 
   const floatingDockClearance = useWorkspaceFloatingDockClearance();
@@ -698,7 +698,7 @@ function FocusedInboxContent(props: {
 
   const userInput = current?.kind === "user_input" ? current.request : null;
   // A transport change precedes the first decision feed. Keep unresolved coverage distinct from zero.
-  const pendingFeed = useAtomValue(pendingDecisionFeedAtom);
+  const pendingFeed = useAtomValueHeldWhileHidden(pendingDecisionFeedAtom);
   const reading = pendingFeed || state.loadingRefs.length > 0 || workspace.state?.isLoadingConnections ||
     workspace.environments.some((env) => env.isEnabled && (
       env.connectionState === "connecting" || env.connectionState === "reconnecting"

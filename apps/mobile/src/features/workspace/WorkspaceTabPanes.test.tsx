@@ -8,6 +8,7 @@ vi.mock("react-native", () => ({
 }));
 
 import { WorkspaceTabPanes } from "./WorkspaceTabPanes";
+import { usePaneVisible } from "../../lib/paneVisibility";
 
 const TABS = ["bots", "threads", "inbox", "library"] as const;
 type Tab = (typeof TABS)[number];
@@ -152,5 +153,46 @@ describe("WorkspaceTabPanes", () => {
 
     act(() => root.unmount());
     vi.unstubAllGlobals();
+  });
+
+  it("tells each pane whether it is shown, so hidden tabs keep state but stop their clocks", async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    let nextInstanceId = 1;
+    function TabBody(props: { readonly tab: Tab }) {
+      const [instanceId] = useState(() => nextInstanceId++);
+      const visible = usePaneVisible();
+      return createElement("div", {
+        "data-tab": props.tab,
+        "data-instance": String(instanceId),
+        "data-visible": String(visible),
+      });
+    }
+    const renderPanes = async (selected: Tab) => {
+      await act(async () => {
+        root.render(
+          createElement(WorkspaceTabPanes<Tab>, {
+            tabs: TABS,
+            selected,
+            renderTab: (tab) => createElement(TabBody, { tab }),
+          }),
+        );
+      });
+    };
+    const pane = (tab: Tab) => container.querySelector(`[data-tab="${tab}"]`);
+
+    await renderPanes("bots");
+    await renderPanes("library");
+    const botsInstance = pane("bots")?.getAttribute("data-instance");
+    // The hidden Bots pane re-renders at idle priority inside Activity; flush it before reading.
+    await act(async () => undefined);
+    expect(pane("library")?.getAttribute("data-visible")).toBe("true");
+    expect(pane("bots")?.getAttribute("data-visible")).toBe("false");
+
+    await renderPanes("bots");
+    expect(pane("bots")?.getAttribute("data-visible")).toBe("true");
+    expect(pane("bots")?.getAttribute("data-instance")).toBe(botsInstance);
+    act(() => root.unmount());
   });
 });

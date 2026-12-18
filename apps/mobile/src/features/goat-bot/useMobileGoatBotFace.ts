@@ -23,6 +23,7 @@ import * as DateTime from "effect/DateTime";
 import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { useReduceMotionEnabled } from "../../lib/appState";
+import { usePaneVisible } from "../../lib/paneVisibility";
 import { useResumeSafeAnimationActive } from "../../state/use-resume-safe-animation";
 import { useDeadlinePassed, useNowAfter } from "../../lib/clock";
 import { useThreadShell } from "../../state/entities";
@@ -127,10 +128,12 @@ export function useMobileGoatBotFaceMotion(
   const active = useResumeSafeAnimationActive();
   const reducedMotion = useReduceMotionEnabled();
   const focused = useIsFocused();
+  // Each iOS workspace tab renders the same routes, so a face in a hidden tab still reads focused.
+  const paneVisible = usePaneVisible();
   const [label] = useState(nextFaceLabel);
   const eligible = faceMotionEligible({
     state,
-    visible: onScreen && focused,
+    visible: onScreen && focused && paneVisible,
     active,
     reducedMotion,
   });
