@@ -205,7 +205,8 @@ public struct WorkspaceSearchField: View {
         )
         .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
         .padding(.bottom, 8)
-        .onAppear {
+        // `.task` runs after the field is in the hierarchy, so the first focus request is not dropped.
+        .task {
             if autoFocus { isFocused = true }
         }
     }

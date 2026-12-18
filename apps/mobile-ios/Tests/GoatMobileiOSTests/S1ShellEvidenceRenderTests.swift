@@ -12,8 +12,8 @@ import AppKit
 /// Opt-in headless PR evidence for the workspace shell (`GOAT_SNAPSHOT_DIR=<dir>`, `TEST_RUNNER_GOAT_SNAPSHOT_DIR` on
 /// an iOS Simulator run). Without the variable every case skips and nothing is written.
 ///
-/// Account menu rows appear only for registered screens; these renders register stand-ins for every row's route
-/// so the full RN card shows. The stand-ins themselves are never on screen.
+/// Account menu rows and the dock's composer pill appear only for registered screens; these renders register
+/// stand-ins for every route the shell opens so every RN entry point shows. The stand-ins are never on screen.
 @MainActor
 final class S1ShellEvidenceRenderTests: XCTestCase {
     private func outputDirectory() throws -> URL {
@@ -31,6 +31,9 @@ final class S1ShellEvidenceRenderTests: XCTestCase {
         await workspace.refresh()
         for item in AccountMenuItem.allCases {
             navigator.registry.register(item.routeName) { _ in EmptyView() }
+        }
+        for name: GoatRouteName in [.goatBot, .newTaskProject] {
+            navigator.registry.register(name) { _ in EmptyView() }
         }
         return workspace
     }

@@ -204,8 +204,10 @@ final class Wave10ARNExactCloneTests: XCTestCase {
         workspace.selectedTab = .bots
         XCTAssertFalse(workspace.navigator.isSettingsOpen)
 
-        // Media Studio: the active machine opens Media (badge: its name, since there are several machines).
+        // Media Studio: a machine chosen in Machines opens Media (badge: its name, since there are several machines).
         let active = try XCTUnwrap(workspace.snapshot?.activeMachine)
+        XCTAssertNil(workspace.accountMenuBadge(for: .mediaStudio), "No machine chosen yet")
+        await workspace.selectMachine(id: active.id)
         XCTAssertEqual(workspace.accountMenuBadge(for: .mediaStudio), active.name)
         workspace.presentAccountMenu()
         workspace.selectAccountMenuItem(.mediaStudio)

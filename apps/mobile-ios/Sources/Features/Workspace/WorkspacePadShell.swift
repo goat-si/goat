@@ -53,7 +53,7 @@ struct WorkspacePadShell: View {
         } else {
             WorkspaceEmptyDetail(
                 slot: viewModel.navigator.activeSlot,
-                onStartNewTask: { viewModel.startNewTask() }
+                onStartNewTask: viewModel.canStartNewTask ? { viewModel.startNewTask() } : nil
             )
         }
     }
@@ -78,23 +78,44 @@ struct WorkspacePadShell: View {
             .background(palette.screen.color.ignoresSafeArea())
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 WorkspaceGlassGroup {
-                    WorkspaceTabStrip(
-                        slots: WorkspaceTab.allCases.map { .tab($0) } + [.settings],
-                        selected: navigator.activeSlot,
-                        needsYouCount: viewModel.needsYouCount,
-                        onSelect: { slot in
-                            switch slot {
-                            case .tab(let tab): navigator.selectTab(tab)
-                            case .settings: navigator.selectSettingsTab()
+                    HStack(spacing: 8) {
+                        WorkspaceTabStrip(
+                            slots: WorkspaceTab.allCases.map { .tab($0) } + [.settings],
+                            selected: navigator.activeSlot,
+                            needsYouCount: viewModel.needsYouCount,
+                            onSelect: { slot in
+                                switch slot {
+                                case .tab(let tab): navigator.selectTab(tab)
+                                case .settings: navigator.selectSettingsTab()
+                                }
                             }
+                        )
+                        .padding(7)
+                        .workspaceFloatingGlass(palette, in: RoundedRectangle(cornerRadius: 30, style: .continuous))
+                        if showsCompose {
+                            Button {
+                                viewModel.startNewTask()
+                            } label: {
+                                Image(systemName: "square.and.pencil")
+                                    .font(.system(size: 19, weight: .medium))
+                                    .foregroundStyle(palette.icon.color)
+                                    .frame(width: 56, height: 56)
+                                    .workspaceFloatingGlass(palette, in: Circle(), interactive: true)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("New thread")
                         }
-                    )
-                    .padding(7)
-                    .workspaceFloatingGlass(palette, in: RoundedRectangle(cornerRadius: 30, style: .continuous))
+                    }
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
             }
+    }
+
+    /// RN gives the collapsed iPad tab bar a New thread button while Threads is showing
+    /// (`WorkspaceNativeTabs.ios.tsx:401-404`, `WorkspaceSidebarTabs.ios.tsx:60-62`).
+    private var showsCompose: Bool {
+        collapsed && !viewModel.navigator.isSettingsOpen && viewModel.selectedTab == .threads && viewModel.canStartNewTask
     }
 }
 
@@ -103,7 +124,8 @@ struct WorkspacePadShell: View {
 struct WorkspaceEmptyDetail: View {
     @Environment(\.goatPalette) private var palette
     let slot: WorkspaceSlot
-    let onStartNewTask: () -> Void
+    /// `nil` while New thread has no screen to open; the button then stays hidden.
+    let onStartNewTask: (() -> Void)?
 
     var body: some View {
         switch slot {
@@ -135,7 +157,7 @@ struct WorkspaceEmptyDetail: View {
                 .font(.body)
                 .foregroundStyle(palette.foregroundMuted.color)
                 .multilineTextAlignment(.center)
-            if showsNewThread {
+            if showsNewThread, let onStartNewTask {
                 Button(action: onStartNewTask) {
                     Text("New thread")
                         .font(.body.weight(.semibold))

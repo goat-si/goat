@@ -95,6 +95,7 @@ final class S1WorkspaceShellTests: XCTestCase {
 
     func testTerminalsFilterSwapsThePillToNewTerminalOnlyWithALauncher() async {
         let (workspace, _) = await loadedWorkspace()
+        workspace.navigator.registry.register(.newTaskProject) { _ in Text("Choose project") }
         workspace.selectedTab = .threads
         workspace.threadsComposer = .terminal
         XCTAssertEqual(workspace.dockComposerPlaceholder, "New thread", "RN needs onNewTerminal for the swap")
@@ -111,6 +112,38 @@ final class S1WorkspaceShellTests: XCTestCase {
         workspace.navigator.registry.register(.settings) { _ in Text("Settings") }
         workspace.navigator.selectSettingsTab()
         XCTAssertNil(workspace.dockComposerPlaceholder)
+    }
+
+    func testComposerPillAndNewThreadShowOnlyOnceTheirScreensExist() async {
+        let (workspace, _) = await loadedWorkspace()
+        XCTAssertNil(workspace.dockComposerPlaceholder, "No GoatBot screen: no Message GOAT pill")
+        workspace.selectedTab = .threads
+        XCTAssertNil(workspace.dockComposerPlaceholder, "No new-task screen: no New thread pill")
+        XCTAssertFalse(workspace.canStartNewTask)
+        workspace.dockComposerTapped()
+        workspace.startNewTask()
+        XCTAssertEqual(workspace.navigator.path, [], "Nothing opens and nothing is refused")
+        workspace.navigator.registry.register(.goatBot) { _ in Text("GOAT Bot") }
+        workspace.selectedTab = .bots
+        XCTAssertEqual(workspace.dockComposerPlaceholder, "Message GOAT")
+    }
+
+    func testMediaStudioUsesTheMachineChosenInMachinesNotTheActiveHost() async {
+        let (workspace, _) = await loadedWorkspace()
+        workspace.navigator.registry.register(.mediaStudio) { _ in Text("Media") }
+        XCTAssertNotNil(workspace.snapshot?.activeMachine, "The core always reports an active host")
+        XCTAssertNil(workspace.selectedMediaMachine, "RN's fleet selection starts empty")
+        workspace.presentAccountMenu()
+        workspace.selectAccountMenuItem(.mediaStudio)
+        XCTAssertTrue(workspace.isPickingMediaMachine, "Two machines and no choice: the card lists machines")
+        workspace.dismissAccountMenu()
+
+        await workspace.selectMachine(id: "cc-linux-01")
+        XCTAssertEqual(workspace.selectedMediaMachine?.id, "cc-linux-01")
+        XCTAssertEqual(workspace.accountMenuBadge(for: .mediaStudio), "cc-linux-01")
+        workspace.presentAccountMenu()
+        workspace.selectAccountMenuItem(.mediaStudio)
+        XCTAssertEqual(workspace.navigator.path, [.mediaStudio(environmentId: "cc-linux-01")])
     }
 
     // MARK: - Account popover (U1-01 to U1-08)

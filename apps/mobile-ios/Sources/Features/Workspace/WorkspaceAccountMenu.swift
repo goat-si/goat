@@ -91,11 +91,15 @@ extension WorkspaceViewModel {
         return "\(online) of \(machines.count) \(noun) online"
     }
 
-    /// RN `selectedMediaEnvironment`: the selected machine, or the only one.
+    /// RN `selectedMediaEnvironment` (`AccountMenuPopover.tsx:155-162`): the machine chosen in the Machines sheet
+    /// if it still exists, else the only machine, else none.
     public var selectedMediaMachine: MachineSummary? {
         let machines = snapshot?.machines ?? []
+        if let chosen = fleetSelectedMachineID, let machine = machines.first(where: { $0.id == chosen }) {
+            return machine
+        }
         if machines.count == 1 { return machines[0] }
-        return snapshot?.activeMachine
+        return nil
     }
 
     public func accountMenuBadge(for item: AccountMenuItem) -> String? {
@@ -170,13 +174,23 @@ extension WorkspaceViewModel {
     // MARK: - Dock and new work
 
     /// The dock's composer pill label, or `nil` when the tab has none (`WorkspaceMuseDock.tsx:146-152`).
+    /// Like the account-menu rows, the pill shows only once the screen it opens is registered, so the dock never
+    /// offers a control that cannot open (Message GOAT needs `GoatBot`; New thread needs a draft resolver or
+    /// `NewTaskProject`).
     public var dockComposerPlaceholder: String? {
         guard !navigator.isSettingsOpen else { return nil }
         switch selectedTab {
-        case .bots: return "Message GOAT"
-        case .threads: return usesTerminalComposer ? "New terminal" : "New thread"
+        case .bots: return navigator.canOpen(.goatBot) ? "Message GOAT" : nil
+        case .threads:
+            if usesTerminalComposer { return "New terminal" }
+            return canStartNewTask ? "New thread" : nil
         case .inbox, .library: return nil
         }
+    }
+
+    /// Whether New thread can open its screen (RN `handleStartNewTask`).
+    public var canStartNewTask: Bool {
+        newTaskDestination != nil ? navigator.canOpen(.thread) : navigator.canOpen(.newTaskProject)
     }
 
     /// RN `terminalComposer`: the Terminals filter is on and a terminal launcher exists.
@@ -200,6 +214,7 @@ extension WorkspaceViewModel {
 
     /// RN `handleStartNewTask`: a Thread draft becomes the workspace page; Choose project is pushed.
     public func startNewTask() {
+        guard canStartNewTask else { return }
         let route = newTaskDestination?() ?? .newTaskProject(defaultMachine: true)
         if route.name == .thread {
             navigator.selectDetail(route)
