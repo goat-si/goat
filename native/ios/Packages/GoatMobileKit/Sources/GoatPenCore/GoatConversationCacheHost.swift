@@ -158,9 +158,11 @@ public final class GoatConversationCacheHost: SuspensionParticipant, @unchecked 
     try cache.listScopes(generation: cache.generation(), kind: .required)
   }
 
-  /// Removes every stored scope.
+  /// Removes every stored scope, KV entry, and shell card.
   public func clear() throws {
     try removeScopes(try scopes())
+    _ = try cache.clearAllKv(generation: cache.generation(), kind: .essential)
+    _ = try cache.clearAllShellCards(generation: cache.generation(), kind: .essential)
   }
 
   public func status() -> [String: Any] {
@@ -185,6 +187,251 @@ public final class GoatConversationCacheHost: SuspensionParticipant, @unchecked 
   @discardableResult
   public func trimMemory() -> CacheTrimReport {
     cache.trimMemory()
+  }
+
+  // MARK: Unified Shell Store (kv_entries + indexed shell_cards + O(machines) shell_summary)
+
+  public func getKv(key: String, nowMs: Int64?) throws -> [String: Any]? {
+    guard let entry = try cache.getKv(generation: cache.generation(), kind: .required, key: key, nowMs: nowMs) else {
+      return nil
+    }
+    return Self.encodeKv(entry)
+  }
+
+  public func getKvBatch(keys: [String], nowMs: Int64?) throws -> [[String: Any]] {
+    let entries = try cache.getKvBatch(generation: cache.generation(), kind: .required, keys: keys, nowMs: nowMs)
+    return entries.map(Self.encodeKv)
+  }
+
+  public func listKvPrefix(prefix: String, afterKey: String?, nowMs: Int64?, limit: UInt32) throws -> [[String: Any]] {
+    let entries = try cache.listKvPrefix(
+      generation: cache.generation(),
+      kind: .required,
+      prefix: prefix,
+      afterKey: afterKey,
+      nowMs: nowMs,
+      limit: limit
+    )
+    return entries.map(Self.encodeKv)
+  }
+
+  public func clearKvPrefix(prefix: String, essential: Bool) throws -> SaveOutcome {
+    do {
+      _ = try cache.clearKvPrefix(
+        generation: cache.generation(), kind: essential ? .essential : .optional, prefix: prefix
+      )
+      return .saved
+    } catch let error as ConversationCacheError {
+      guard let reason = Self.deferral(error) else { throw error }
+      return .deferred(reason: reason)
+    }
+  }
+
+  public func clearAllKv(essential: Bool) throws -> SaveOutcome {
+    do {
+      _ = try cache.clearAllKv(generation: cache.generation(), kind: essential ? .essential : .optional)
+      return .saved
+    } catch let error as ConversationCacheError {
+      guard let reason = Self.deferral(error) else { throw error }
+      return .deferred(reason: reason)
+    }
+  }
+
+  public func putKv(
+    key: String, value: String, version: UInt64, updatedAtMs: Int64, expiresAtMs: Int64?, essential: Bool
+  ) throws -> SaveOutcome {
+    let entry = FfiCacheKvEntry(
+      key: key,
+      value: Data(value.utf8),
+      version: version,
+      updatedAtMs: updatedAtMs,
+      expiresAtMs: expiresAtMs
+    )
+    do {
+      _ = try cache.putKv(generation: cache.generation(), kind: essential ? .essential : .optional, entry: entry)
+      return .saved
+    } catch let error as ConversationCacheError {
+      guard let reason = Self.deferral(error) else { throw error }
+      return .deferred(reason: reason)
+    }
+  }
+
+  public func deleteKv(key: String, essential: Bool) throws -> SaveOutcome {
+    do {
+      _ = try cache.deleteKv(generation: cache.generation(), kind: essential ? .essential : .optional, key: key)
+      return .saved
+    } catch let error as ConversationCacheError {
+      guard let reason = Self.deferral(error) else { throw error }
+      return .deferred(reason: reason)
+    }
+  }
+
+  public func pruneExpiredKv(nowMs: Int64, essential: Bool) throws -> SaveOutcome {
+    do {
+      _ = try cache.pruneExpiredKv(generation: cache.generation(), kind: essential ? .essential : .optional, nowMs: nowMs)
+      return .saved
+    } catch let error as ConversationCacheError {
+      guard let reason = Self.deferral(error) else { throw error }
+      return .deferred(reason: reason)
+    }
+  }
+
+  public func upsertShellCards(_ cards: [FfiShellCardRecord], essential: Bool) throws -> SaveOutcome {
+    do {
+      var start = 0
+      while start < cards.count {
+        let end = min(start + 512, cards.count)
+        _ = try cache.upsertShellCards(
+          generation: cache.generation(),
+          kind: essential ? .essential : .optional,
+          cards: Array(cards[start..<end])
+        )
+        start = end
+      }
+      return .saved
+    } catch let error as ConversationCacheError {
+      guard let reason = Self.deferral(error) else { throw error }
+      return .deferred(reason: reason)
+    }
+  }
+
+  public func deleteShellCards(_ keys: [FfiCacheShellCardKey], essential: Bool) throws -> SaveOutcome {
+    do {
+      var start = 0
+      while start < keys.count {
+        let end = min(start + 512, keys.count)
+        _ = try cache.deleteShellCards(
+          generation: cache.generation(),
+          kind: essential ? .essential : .optional,
+          keys: Array(keys[start..<end])
+        )
+        start = end
+      }
+      return .saved
+    } catch let error as ConversationCacheError {
+      guard let reason = Self.deferral(error) else { throw error }
+      return .deferred(reason: reason)
+    }
+  }
+
+  public func syncShellDelta(
+    upserts: [FfiShellCardRecord],
+    deletes: [FfiCacheShellCardKey],
+    kvPuts: [FfiCacheKvEntry],
+    kvDeletes: [String],
+    essential: Bool
+  ) throws -> SaveOutcome {
+    do {
+      _ = try cache.syncShellDelta(
+        generation: cache.generation(),
+        kind: essential ? .essential : .optional,
+        upserts: upserts,
+        deletes: deletes,
+        kvPuts: kvPuts,
+        kvDeletes: kvDeletes
+      )
+      return .saved
+    } catch let error as ConversationCacheError {
+      guard let reason = Self.deferral(error) else { throw error }
+      return .deferred(reason: reason)
+    }
+  }
+
+  public func clearShellMachine(machineId: String, essential: Bool) throws -> SaveOutcome {
+    do {
+      _ = try cache.clearShellMachine(
+        generation: cache.generation(), kind: essential ? .essential : .optional, machineId: machineId
+      )
+      return .saved
+    } catch let error as ConversationCacheError {
+      guard let reason = Self.deferral(error) else { throw error }
+      return .deferred(reason: reason)
+    }
+  }
+
+  public func clearAllShellCards(essential: Bool) throws -> SaveOutcome {
+    do {
+      _ = try cache.clearAllShellCards(generation: cache.generation(), kind: essential ? .essential : .optional)
+      return .saved
+    } catch let error as ConversationCacheError {
+      guard let reason = Self.deferral(error) else { throw error }
+      return .deferred(reason: reason)
+    }
+  }
+
+  public func queryShellCards(
+    filter: FfiCardQueryFilter, cursor: FfiCardQueryCursor?, limit: UInt32
+  ) throws -> [String: Any] {
+    let page = try cache.queryCards(
+      generation: cache.generation(), kind: .required, filter: filter, cursor: cursor, limit: limit
+    )
+    var out: [String: Any] = [
+      "cards": page.cards.map(Self.encodeCard),
+      "hasMore": page.hasMore,
+    ]
+    if let next = page.nextCursor {
+      out["nextCursor"] = [
+        "updatedAtMs": Double(next.updatedAtMs),
+        "threadId": next.threadId,
+        "machineId": next.machineId,
+      ]
+    }
+    return out
+  }
+
+  public func shellSummary() throws -> [String: Any] {
+    let summary = try cache.shellSummary(generation: cache.generation(), kind: .required)
+    return [
+      "totalCards": Double(summary.totalCards),
+      "archivedCards": Double(summary.archivedCards),
+      "totalRunning": Double(summary.totalRunning),
+      "totalNeedsYou": Double(summary.totalNeedsYou),
+      "machines": summary.machines.map { m in
+        [
+          "machineId": m.machineId,
+          "totalCards": Double(m.totalCards),
+          "archivedCards": Double(m.archivedCards),
+          "runningCards": Double(m.runningCards),
+          "needsYouCards": Double(m.needsYouCards),
+          "latestUpdatedAtMs": Double(m.latestUpdatedAtMs),
+        ] as [String: Any]
+      },
+    ]
+  }
+
+  private static func encodeKv(_ entry: FfiCacheKvEntry) -> [String: Any] {
+    var out: [String: Any] = [
+      "key": entry.key,
+      "value": String(decoding: entry.value, as: UTF8.self),
+      "version": Double(entry.version),
+      "updatedAtMs": Double(entry.updatedAtMs),
+    ]
+    if let expires = entry.expiresAtMs {
+      out["expiresAtMs"] = Double(expires)
+    }
+    return out
+  }
+
+  private static func encodeCard(_ card: FfiShellCardRecord) -> [String: Any] {
+    var out: [String: Any] = [
+      "machineId": card.machineId,
+      "threadId": card.threadId,
+      "projectId": card.projectId,
+      "title": card.title,
+      "status": card.status,
+      "running": card.running,
+      "needsYou": card.needsYou,
+      "archived": card.archived,
+      "updatedAtMs": Double(card.updatedAtMs),
+      "cardSeq": Double(card.cardSeq),
+    ]
+    if let parent = card.parentThreadId {
+      out["parentThreadId"] = parent
+    }
+    if !card.payload.isEmpty {
+      out["payload"] = String(decoding: card.payload, as: UTF8.self)
+    }
+    return out
   }
 }
 #endif

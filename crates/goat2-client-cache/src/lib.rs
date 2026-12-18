@@ -18,13 +18,16 @@
 //! See README.md for the native hook contract.
 
 mod cache;
+mod cache_shell;
 mod connection;
 mod error;
 pub mod fts;
 pub mod kv;
+mod kv_store;
 pub mod legacy_import;
 mod model;
 pub mod shell_cards;
+mod shell_store;
 pub mod sibling_store;
 mod stats;
 mod store;
@@ -38,8 +41,11 @@ use std::time::Duration;
 pub use cache::ClientCache;
 pub use error::CacheError;
 pub use model::{
-    CacheWrite, ConsistencyViolation, Delta, MAX_DELTAS_PER_APPEND, MAX_OPS_PER_BATCH,
-    MAX_PAYLOAD_BYTES_PER_WRITE, ReadClass, ScopeSnapshot, Stamped, WriteClass, WriteReceipt,
+    CacheWrite, CardQueryCursor, CardQueryFilter, ConsistencyViolation, Delta, KvEntry,
+    MAX_DELTAS_PER_APPEND, MAX_KV_KEY_BYTES, MAX_KV_LIST_LIMIT, MAX_KV_VALUE_BYTES,
+    MAX_OPS_PER_BATCH, MAX_PAYLOAD_BYTES_PER_WRITE, MAX_SHELL_CARDS_PAGE,
+    MAX_SHELL_CARDS_PER_WRITE, MachineCardSummary, ReadClass, ScopeSnapshot, ShellCardKey,
+    ShellCardRecord, ShellCardsPage, ShellSummary, Stamped, WriteClass, WriteReceipt,
 };
 pub use sibling_store::{
     CONVERSATION_SCHEMA_VERSION, MAX_SIBLING_SCHEMA_VERSION, SHELL_STORE_FILENAME, SchemaHook,

@@ -139,6 +139,16 @@ fn swift_and_kotlin_bindings_generate_deterministically() {
         "func closeSocket(socketId: String, code: UInt16, reason: String) throws  -> Bool",
         "public func penNewIdentity(",
         "-> PenIdentityKeys",
+        // Unified Rust shell store & indexed CardIndexes paged query/summary.
+        "public struct FfiCacheKvEntry",
+        "public struct FfiShellCardRecord",
+        "public struct FfiCardQueryFilter",
+        "public struct FfiCardQueryCursor",
+        "public struct FfiShellCardsPage",
+        "public struct FfiShellSummary",
+        "func queryCards(filter: FfiCardQueryFilter, cursor: FfiCardQueryCursor?, limit: UInt32) throws  -> FfiShellCardsPage",
+        "func shellSummary() throws  -> FfiShellSummary",
+        "func syncShellDelta(",
     ] {
         assert!(swift.contains(symbol), "Swift bindings lack {symbol:?}");
     }
@@ -190,6 +200,16 @@ fn swift_and_kotlin_bindings_generate_deterministically() {
         "fun `offerSchemaBinary`(`socketId`: kotlin.String, `reqId`: kotlin.String)",
         "fun `sendSchemaBinary`(`socketId`: kotlin.String, `text`: kotlin.String)",
         "fun `closeSocket`(`socketId`: kotlin.String, `code`: kotlin.UShort, `reason`: kotlin.String): kotlin.Boolean",
+        // Unified Rust shell store & indexed CardIndexes paged query/summary.
+        "data class FfiCacheKvEntry",
+        "data class FfiShellCardRecord",
+        "data class FfiCardQueryFilter",
+        "data class FfiCardQueryCursor",
+        "data class FfiShellCardsPage",
+        "data class FfiShellSummary",
+        "fun `queryCards`(`filter`: FfiCardQueryFilter, `cursor`: FfiCardQueryCursor?, `limit`: kotlin.UInt): FfiShellCardsPage",
+        "fun `shellSummary`(): FfiShellSummary",
+        "fun `syncShellDelta`(",
     ] {
         assert!(kotlin.contains(symbol), "Kotlin bindings lack {symbol:?}");
     }

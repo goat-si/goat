@@ -1,0 +1,522 @@
+//! Unified Rust shell store (`kv_entries` + indexed `shell_cards` + `shell_machine_counts` + FTS5):
+//! v1->v2 migration, atomic delta upserts with zero-WAL no-ops, 10,000-card indexed paging & search across
+//! 100 machines, O(1) `shell_summary`, and `trim_memory` preservation.
+
+mod support;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use goat2_client_cache::{
+    CacheConfig, CacheWrite, CardQueryCursor, CardQueryFilter, ClientCache, QuiesceOutcome,
+    ReadClass, ShellCardKey, ShellCardRecord, WriteClass,
+};
+
+const SMALL_WAL_LIMIT: i64 = 64 * 1024;
+
+fn wal_path(db: &Path) -> PathBuf {
+    let mut wal = db.as_os_str().to_owned();
+    wal.push("-wal");
+    PathBuf::from(wal)
+}
+
+fn wal_bytes(db: &Path) -> u64 {
+    std::fs::metadata(wal_path(db)).map_or(0, |meta| meta.len())
+}
+
+fn wait_for_wal_at_most(db: &Path, limit: u64, after: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while wal_bytes(db) > limit {
+        assert!(
+            Instant::now() < deadline,
+            "the -wal is still {} bytes after {after} (limit {limit})",
+            wal_bytes(db)
+        );
+        std::thread::yield_now();
+    }
+}
+
+fn sample_card(machine_idx: usize, card_idx: usize) -> ShellCardRecord {
+    let machine_id = format!("machine-{machine_idx:03}");
+    let thread_id = format!("thr-{card_idx:05}");
+    let project_id = format!("proj-{:02}", card_idx % 10);
+    let archived = (card_idx / 100) % 20 == 19; // 5 archived cards per machine across all 100 machines (500 of 10,000)
+    let needs_you = (card_idx / 100).is_multiple_of(20); // 5 active needs_you cards per machine across all 100 machines (500 total)
+    let running = !archived && card_idx.is_multiple_of(7);
+    let title = if card_idx.is_multiple_of(50) {
+        format!("Urgent deploy pipeline #{card_idx} 배포")
+    } else if card_idx.is_multiple_of(17) {
+        format!("Review auth token rotation #{card_idx}")
+    } else {
+        format!("Build task #{card_idx} on {machine_id}")
+    };
+    ShellCardRecord {
+        machine_id,
+        thread_id,
+        project_id,
+        parent_thread_id: card_idx
+            .is_multiple_of(11)
+            .then(|| format!("parent-{:03}", card_idx % 25)),
+        title,
+        status: if running {
+            "running".into()
+        } else if needs_you {
+            "waiting".into()
+        } else {
+            "idle".into()
+        },
+        running,
+        needs_you,
+        archived,
+        updated_at_ms: 1_700_000_000_000 + (card_idx as i64) * 1_000,
+        card_seq: card_idx as u64 + 1,
+        payload: format!(r#"{{"seq":{card_idx}}}"#).into_bytes(),
+    }
+}
+
+#[test]
+fn delta_upsert_modifies_only_changed_rows_with_bounded_wal() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("cache.sqlite");
+    let config = CacheConfig {
+        journal_size_limit_bytes: SMALL_WAL_LIMIT,
+        ..CacheConfig::default()
+    };
+    let cache = ClientCache::open(&db, 1, config).expect("open");
+
+    let cards: Vec<ShellCardRecord> = (0..2_000).map(|i| sample_card(i % 20, i)).collect();
+    for chunk in cards.chunks(250) {
+        cache
+            .write(
+                1,
+                WriteClass::Essential,
+                CacheWrite::UpsertShellCards {
+                    cards: chunk.to_vec(),
+                },
+            )
+            .expect("seed chunk");
+    }
+    wait_for_wal_at_most(&db, SMALL_WAL_LIMIT as u64, "2000 card seed");
+
+    // Re-upserting 500 unchanged rows must write 0 WAL bytes (zero full-table rewrite).
+    let wal_before = wal_bytes(&db);
+    cache
+        .write(
+            1,
+            WriteClass::Optional,
+            CacheWrite::UpsertShellCards {
+                cards: cards[..500].to_vec(),
+            },
+        )
+        .expect("unchanged delta");
+    assert_eq!(
+        wal_bytes(&db),
+        wal_before,
+        "unchanged shell card delta must add 0 WAL bytes"
+    );
+
+    // Modify 3 cards and verify only those 3 change.
+    let mut modified = cards[0..3].to_vec();
+    for card in &mut modified {
+        card.title = format!("{} [updated]", card.title);
+        card.needs_you = true;
+        card.archived = false;
+        card.updated_at_ms += 500_000;
+    }
+    cache
+        .write(
+            1,
+            WriteClass::Essential,
+            CacheWrite::UpsertShellCards {
+                cards: modified.clone(),
+            },
+        )
+        .expect("delta 3 cards");
+    let page = cache
+        .query_cards(
+            1,
+            ReadClass::Required,
+            &CardQueryFilter {
+                search_query: Some("[updated]".into()),
+                ..CardQueryFilter::default()
+            },
+            None,
+            10,
+        )
+        .expect("query updated")
+        .value;
+    assert_eq!(page.cards.len(), 3);
+    assert!(!page.has_more);
+
+    // Delete 2 cards and verify summary & consistency stay exact.
+    cache
+        .write(
+            1,
+            WriteClass::Essential,
+            CacheWrite::DeleteShellCards {
+                keys: vec![
+                    ShellCardKey {
+                        machine_id: modified[0].machine_id.clone(),
+                        thread_id: modified[0].thread_id.clone(),
+                    },
+                    ShellCardKey {
+                        machine_id: modified[1].machine_id.clone(),
+                        thread_id: modified[1].thread_id.clone(),
+                    },
+                ],
+            },
+        )
+        .expect("delete 2");
+    let summary = cache
+        .shell_summary(1, ReadClass::Required)
+        .expect("summary")
+        .value;
+    assert_eq!(summary.total_cards + summary.archived_cards, 1_998);
+    assert!(cache.verify_consistency(1).expect("verify").is_empty());
+}
+
+#[test]
+fn ten_thousand_cards_indexed_query_and_needs_you_across_100_machines() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("cache.sqlite");
+    let cache = ClientCache::open(&db, 1, CacheConfig::default()).expect("open");
+
+    let mut expected_needs_you: Vec<ShellCardRecord> = Vec::new();
+    let mut expected_active_total = 0u64;
+    let mut expected_archived_total = 0u64;
+    let mut expected_running_total = 0u64;
+    let mut expected_by_machine: BTreeMap<String, (u64, u64, u64, u64)> = BTreeMap::new();
+
+    let mut all_cards = Vec::with_capacity(10_000);
+    for i in 0..10_000 {
+        let card = sample_card(i % 100, i);
+        let entry = expected_by_machine
+            .entry(card.machine_id.clone())
+            .or_insert((0, 0, 0, 0));
+        if card.archived {
+            expected_archived_total += 1;
+            entry.1 += 1;
+        } else {
+            expected_active_total += 1;
+            entry.0 += 1;
+            if card.running {
+                expected_running_total += 1;
+                entry.2 += 1;
+            }
+            if card.needs_you {
+                entry.3 += 1;
+                expected_needs_you.push(card.clone());
+            }
+        }
+        all_cards.push(card);
+    }
+    expected_needs_you.sort_by(|a, b| {
+        b.updated_at_ms
+            .cmp(&a.updated_at_ms)
+            .then_with(|| a.thread_id.cmp(&b.thread_id))
+            .then_with(|| a.machine_id.cmp(&b.machine_id))
+    });
+
+    for chunk in all_cards.chunks(500) {
+        cache
+            .write(
+                1,
+                WriteClass::Essential,
+                CacheWrite::UpsertShellCards {
+                    cards: chunk.to_vec(),
+                },
+            )
+            .expect("seed 500");
+    }
+
+    // 1. Verify indexed query plans (zero full-table SCAN on shell_cards).
+    let plan_checks: [(&str, CardQueryFilter); 5] = [
+        (
+            "active all",
+            CardQueryFilter {
+                archived: Some(false),
+                ..CardQueryFilter::default()
+            },
+        ),
+        (
+            "needs_you",
+            CardQueryFilter {
+                archived: Some(false),
+                needs_you: Some(true),
+                ..CardQueryFilter::default()
+            },
+        ),
+        (
+            "running",
+            CardQueryFilter {
+                archived: Some(false),
+                running: Some(true),
+                ..CardQueryFilter::default()
+            },
+        ),
+        (
+            "machine + project",
+            CardQueryFilter {
+                machine_id: Some("machine-042".into()),
+                project_id: Some("proj-02".into()),
+                archived: Some(false),
+                ..CardQueryFilter::default()
+            },
+        ),
+        (
+            "fts5 search",
+            CardQueryFilter {
+                archived: Some(false),
+                search_query: Some("deploy".into()),
+                ..CardQueryFilter::default()
+            },
+        ),
+    ];
+    for (label, filter) in &plan_checks {
+        let plan = cache
+            .explain_query_plan(1, ReadClass::Required, filter, None, 50)
+            .expect("explain")
+            .value;
+        let joined = plan.join(" | ");
+        assert!(
+            !plan.iter().any(|line| {
+                (line.starts_with("SCAN c") || line.starts_with("SCAN shell_cards "))
+                    && !line.contains("USING INDEX")
+            }),
+            "{label} fell back to full-table scan: {joined}"
+        );
+        if *label == "fts5 search" {
+            assert!(
+                plan.iter()
+                    .any(|line| line.contains("shell_cards_fts VIRTUAL TABLE INDEX")),
+                "fts5 search must use FTS5 virtual table index: {joined}"
+            );
+            assert!(
+                plan.iter()
+                    .any(|line| line.contains("SEARCH c USING INTEGER PRIMARY KEY")),
+                "fts5 search must lookup shell_cards by INTEGER PRIMARY KEY: {joined}"
+            );
+        }
+    }
+
+    // 2. Page through ALL needs_you active items in pages of 50 -> 100% recall across all 100 machines.
+    let mut collected = Vec::new();
+    let mut cursor: Option<CardQueryCursor> = None;
+    let mut pages = 0usize;
+    loop {
+        let page = cache
+            .query_cards(
+                1,
+                ReadClass::Required,
+                &CardQueryFilter {
+                    archived: Some(false),
+                    needs_you: Some(true),
+                    ..CardQueryFilter::default()
+                },
+                cursor.as_ref(),
+                50,
+            )
+            .expect("page needs_you")
+            .value;
+        assert!(page.cards.len() <= 50);
+        pages += 1;
+        collected.extend(page.cards);
+        cursor = page.next_cursor;
+        if !page.has_more {
+            assert!(cursor.is_none());
+            break;
+        }
+        assert!(cursor.is_some());
+    }
+    assert!(pages > 1, "must actually paginate");
+    assert_eq!(collected.len(), expected_needs_you.len());
+    assert_eq!(collected, expected_needs_you);
+    let covered_machines: BTreeSet<&str> =
+        collected.iter().map(|c| c.machine_id.as_str()).collect();
+    assert_eq!(
+        covered_machines.len(),
+        100,
+        "needs_you must cover all 100 machines"
+    );
+
+    // 3. FTS5 search with Unicode + special FTS5 operators (must never error or inject).
+    let deploy_page = cache
+        .query_cards(
+            1,
+            ReadClass::Required,
+            &CardQueryFilter {
+                archived: Some(false),
+                search_query: Some("urgent deploy 배포".into()),
+                ..CardQueryFilter::default()
+            },
+            None,
+            50,
+        )
+        .expect("search deploy")
+        .value;
+    assert_eq!(deploy_page.cards.len(), 50);
+    assert!(deploy_page.has_more);
+    assert!(deploy_page.cards.iter().all(|c| c.title.contains("배포")));
+
+    // Hostile FTS5 syntax characters and embedded NUL bytes are safely sanitized.
+    let hostile = cache
+        .query_cards(
+            1,
+            ReadClass::Required,
+            &CardQueryFilter {
+                archived: Some(false),
+                search_query: Some("\"deploy\0\" OR NOT * (invalid:syntax)".into()),
+                ..CardQueryFilter::default()
+            },
+            None,
+            50,
+        )
+        .expect("hostile fts5 query must not fail")
+        .value;
+    assert!(hostile.cards.is_empty());
+
+    // Negative timestamps preserve exact materialized latest_updated_at_ms consistency.
+    let mut negative = sample_card(101, 10_001);
+    negative.machine_id = "machine-neg".into();
+    negative.updated_at_ms = -5_000;
+    cache
+        .write(
+            1,
+            WriteClass::Essential,
+            CacheWrite::UpsertShellCards {
+                cards: vec![negative],
+            },
+        )
+        .expect("negative ts");
+    assert!(cache.verify_consistency(1).expect("verify neg").is_empty());
+    cache
+        .write(
+            1,
+            WriteClass::Essential,
+            CacheWrite::ClearShellMachine {
+                machine_id: "machine-neg".into(),
+            },
+        )
+        .expect("clear neg");
+
+    // 4. O(1) materialized shell_summary matches ground truth across all 100 machines.
+    let summary = cache
+        .shell_summary(1, ReadClass::Required)
+        .expect("summary")
+        .value;
+    assert_eq!(summary.total_cards, expected_active_total);
+    assert_eq!(summary.archived_cards, expected_archived_total);
+    assert_eq!(summary.total_running, expected_running_total);
+    assert_eq!(summary.total_needs_you, expected_needs_you.len() as u64);
+    assert_eq!(summary.machines.len(), 100);
+    for m in &summary.machines {
+        let (act, arch, run, ny) = expected_by_machine[&m.machine_id];
+        assert_eq!(
+            (
+                m.total_cards,
+                m.archived_cards,
+                m.running_cards,
+                m.needs_you_cards
+            ),
+            (act, arch, run, ny),
+            "machine {}",
+            m.machine_id
+        );
+    }
+    assert!(cache.verify_consistency(1).expect("verify").is_empty());
+}
+
+#[test]
+fn trim_memory_shrinks_wal_and_preserves_kv_and_shell_cards() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = dir.path().join("cache.sqlite");
+    let cache = ClientCache::open(&db, 1, CacheConfig::default()).expect("open");
+
+    let cards: Vec<ShellCardRecord> = (0..600).map(|i| sample_card(i % 10, i)).collect();
+    for chunk in cards.chunks(200) {
+        cache
+            .write(
+                1,
+                WriteClass::Essential,
+                CacheWrite::UpsertShellCards {
+                    cards: chunk.to_vec(),
+                },
+            )
+            .expect("seed");
+    }
+    cache
+        .write(
+            1,
+            WriteClass::Essential,
+            CacheWrite::PutKv {
+                key: "boot:active-machine".into(),
+                value: b"machine-003".to_vec(),
+                version: 2,
+                updated_at_ms: 42_000,
+                expires_at_ms: None,
+            },
+        )
+        .expect("put kv");
+
+    // Delete 300 cards to create free pages for incremental_vacuum.
+    let del_keys: Vec<ShellCardKey> = cards[300..]
+        .iter()
+        .map(|c| ShellCardKey {
+            machine_id: c.machine_id.clone(),
+            thread_id: c.thread_id.clone(),
+        })
+        .collect();
+    cache
+        .write(
+            1,
+            WriteClass::Essential,
+            CacheWrite::DeleteShellCards { keys: del_keys },
+        )
+        .expect("delete half");
+
+    // Open a reader connection.
+    let before_summary = cache
+        .shell_summary(1, ReadClass::Required)
+        .expect("summary")
+        .value;
+    assert_eq!(
+        before_summary.total_cards + before_summary.archived_cards,
+        300
+    );
+    assert!(wal_bytes(&db) > 0);
+
+    let trim = cache.trim_memory();
+    assert!(trim.ran);
+    assert!(trim.closed_readers >= 1);
+    assert_eq!(trim.wal_bytes_after, 0);
+    assert_eq!(wal_bytes(&db), 0);
+
+    // All committed kv_entries and shell_cards survive trim_memory and quiesce/resume!
+    let kv = cache
+        .get_kv(1, ReadClass::Required, "boot:active-machine", None)
+        .expect("kv after trim")
+        .value
+        .expect("kv preserved");
+    assert_eq!(kv.value, b"machine-003");
+    assert_eq!(
+        cache
+            .shell_summary(1, ReadClass::Required)
+            .expect("summary after trim")
+            .value,
+        before_summary
+    );
+
+    let quiesce = cache.quiesce_and_close(1, 5_000);
+    assert_eq!(quiesce.outcome, QuiesceOutcome::Closed);
+    assert_eq!(quiesce.open_connections_after, 0);
+    cache.resume_writes(2);
+    assert_eq!(
+        cache
+            .shell_summary(2, ReadClass::Required)
+            .expect("summary after resume")
+            .value,
+        before_summary
+    );
+    assert!(cache.verify_consistency(2).expect("verify").is_empty());
+}
