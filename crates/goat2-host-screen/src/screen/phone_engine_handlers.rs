@@ -643,7 +643,7 @@ impl Goat2PhoneEngine {
                             );
                         };
                         if let Err(err) = self.require_input_budget(ctx, &binding.device_id) {
-                            *reply_slot.lock().unwrap() = Some(Err(err));
+                            *reply_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Err(err));
                             return Ok::<_, std::convert::Infallible>(
                                 crate::secrets::LoginDelivery::None,
                             );
@@ -780,7 +780,7 @@ impl Goat2PhoneEngine {
                         };
                         drop(login_secret);
                         if let Err(err) = self.require_input_budget(ctx, &binding.device_id) {
-                            *reply_slot.lock().unwrap() = Some(Err(err));
+                            *reply_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Err(err));
                             return Ok(crate::secrets::LoginDelivery::None);
                         }
 

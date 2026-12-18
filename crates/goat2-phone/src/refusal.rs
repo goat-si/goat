@@ -66,6 +66,7 @@ pub(crate) fn policy_denied_code(code: &str) -> &'static str {
         "coord_space_uncalibrated" => "coord_space_uncalibrated",
         "window_offscreen_transition" => "window_offscreen_transition",
         "uiautomation_connect_failed" => "uiautomation_connect_failed",
+        "deadline_exceeded" => "deadline_exceeded",
         other => secure_fill_refusal_code(other)
             .or_else(|| sensitive_surface_refusal_code(other))
             .or_else(|| transient_busy_code(other))

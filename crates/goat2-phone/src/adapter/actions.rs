@@ -947,6 +947,17 @@ impl Goat2PhoneAdapter {
                 }],
             };
         }
+        if has_mutating && !crate::input_budget::has_input_budget() {
+            return BatchActionReceipt {
+                completed_steps: 0,
+                total_steps: request.steps.len(),
+                halted: true,
+                final_verdict: CommandVerdict::Refused,
+                receipts: vec![crate::input_budget::deadline_exceeded_receipt(
+                    "phone.batch",
+                )],
+            };
+        }
         let mut batch = self.engine.execute_batch(target, request).await;
         redact_batch_receipts(&mut batch);
         batch
