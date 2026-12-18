@@ -104,16 +104,11 @@ impl ForgeHost {
         self.discovery_invalidated.receiver_count()
     }
 
-    /// Read local branch identity without contacting a forge. The answer read under an unchanged
-    /// fingerprint of the repository's refs (revision_probe.rs) is reused without running git.
+    /// Read local branch identity without contacting a forge. An answer git gave while the
+    /// repository's fingerprint (revision_probe.rs) was the same before and after is reused without
+    /// running git while that fingerprint stays the same.
     pub async fn discovery_revision(&self, cwd: &Path) -> Option<(String, Option<String>)> {
-        // Taken before git runs: a ref that moves while git reads is seen by the next fingerprint.
-        let folder = cwd.to_path_buf();
-        let fingerprint =
-            goat2_engine_api::fs_gate::probe(cwd, move || revision_probe::fingerprint(&folder))
-                .await
-                .ok()
-                .flatten();
+        let fingerprint = Self::revision_fingerprint(cwd).await;
         if let Some(fingerprint) = &fingerprint
             && let Some(revision) = self
                 .revision_cache
@@ -142,19 +137,37 @@ impl ForgeHost {
             .await
         {
             Ok(value) => Ok(Some(value.trim().to_owned())),
-            // git answered that there is no upstream: an answer worth keeping.
-            Err(error) if error.reason == GitFailureReason::NonZeroExit => Ok(None),
-            // A timeout or a failed start says nothing about the upstream: never kept.
+            // git's fatal exit: no upstream configured, or one not stored as a ref. The same files
+            // give the same answer, so it is kept like any other.
+            Err(error)
+                if error.reason == GitFailureReason::NonZeroExit
+                    && error.exit_code == Some(128) =>
+            {
+                Ok(None)
+            }
+            // A timeout, a failed start or any other exit says nothing about the upstream: never kept.
             Err(_) => Err(()),
         };
         let revision = (head.trim().to_owned(), upstream.clone().unwrap_or(None));
-        if let (Some(fingerprint), Ok(_)) = (fingerprint, upstream) {
+        // Kept only when nothing moved while git read: the fingerprint is taken again and must match.
+        if let (Some(fingerprint), Ok(_)) = (fingerprint, upstream)
+            && Self::revision_fingerprint(cwd).await == Some(fingerprint)
+        {
             self.revision_cache
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .put(cwd, fingerprint, revision.clone());
         }
         Some(revision)
+    }
+
+    /// [revision_probe::fingerprint] off the async workers, bounded like every folder probe.
+    async fn revision_fingerprint(cwd: &Path) -> Option<revision_probe::Fingerprint> {
+        let folder = cwd.to_path_buf();
+        goat2_engine_api::fs_gate::probe(cwd, move || revision_probe::fingerprint(&folder))
+            .await
+            .ok()
+            .flatten()
     }
 
     /// Bounded TTL-cached, single-flight wrapper around `self.pr_driver.find_open_prs(cwd, branch)`.

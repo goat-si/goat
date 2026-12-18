@@ -7,37 +7,45 @@
 //! measured spawning them in pairs every two minutes with nothing in the repository changing.
 //!
 //! Before git runs, this hashes the contents of every file both answers are read from: the worktree's
-//! `.git` (a folder, or a `gitdir:` file and the linked worktree's `commondir`), `HEAD`, the
-//! repository's `config` and `config.worktree`, `packed-refs`, and every loose ref under `refs/heads`
-//! and `refs/remotes`. Contents, never timestamps: a loose ref keeps its length when it moves, and a
-//! coarse file system clock (FAT, HFS+) could hide two updates in one tick. When the hash matches the
-//! one taken before the last answer, that answer still holds and no process starts.
+//! `.git` (a folder, or a `gitdir:` file and the linked worktree's `commondir`), `HEAD`, `packed-refs`,
+//! every loose ref under the repository's `refs` (and a linked worktree's own `refs`), and every config
+//! file git reads (revision_config.rs). Contents, never timestamps: a loose ref keeps its length when it
+//! moves, and a coarse file system clock (FAT, HFS+) could hide two updates in one tick. The caller
+//! takes the fingerprint again after git answered and keeps the answer only when both are equal; it
+//! is then reused while the fingerprint stays the same, for at most [MAX_AGE].
 //!
 //! Anything the hash does not follow makes it give up, and git runs as before: a reftable repository,
-//! an `include` in the repository's config, environment variables that move the repository, its
-//! config or its refs, a `.git` that is not a repository, or more refs or bytes than the caps.
-//! Config outside the repository (global or system) is not read: an upstream is set per branch in the
-//! repository's own config.
+//! environment variables that move the repository, its config or its refs, a `.git` that is not a
+//! complete repository, HEAD naming something outside `refs/`, a link or a special file where a file or
+//! folder is read, an include it cannot resolve, or more entries or bytes than the caps.
 
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
-/// More loose refs than this and the probe runs git.
+#[path = "revision_config.rs"]
+mod config;
+
+/// More directory entries than this under the hashed `refs` folders and the probe runs git.
 pub(super) const MAX_REFS: usize = 4096;
 /// More bytes read than this (all files together) and the probe runs git.
 pub(super) const MAX_BYTES: u64 = 8 * 1024 * 1024;
 /// Repositories remembered at once; the least recently used one is forgotten first.
 pub(super) const REVISION_CACHE_CAPACITY: usize = 256;
+/// A kept answer is read again from git after this long whatever the fingerprint says, so a config
+/// source git reads that is not hashed (a system config compiled into an unusual place) cannot keep
+/// an old answer for longer.
+pub(super) const MAX_AGE: Duration = Duration::from_secs(10 * 60);
 
-/// Variables that make git read another repository, other refs or other config than the files hashed.
+/// Variables that make git read another repository, other refs or config the hash does not follow.
 const ENV_THAT_MOVES_REFS: &[&str] = &[
     "GIT_DIR",
     "GIT_COMMON_DIR",
     "GIT_WORK_TREE",
+    "GIT_OBJECT_DIRECTORY",
     "GIT_NAMESPACE",
     "GIT_CEILING_DIRECTORIES",
     "GIT_DISCOVERY_ACROSS_FILESYSTEM",
@@ -53,9 +61,126 @@ pub(super) type Fingerprint = [u8; 32];
 /// The revision answer `discovery_revision` gives: HEAD and, when one is set, its upstream.
 pub(super) type Revision = (String, Option<String>);
 
-struct Budget {
-    refs: usize,
+/// The running hash and what it may still read.
+struct Reader {
+    hash: Sha256,
+    entries: usize,
     bytes: u64,
+}
+
+impl Reader {
+    fn label(&mut self, label: &[u8], path: &Path) {
+        let text = path.as_os_str().to_string_lossy();
+        self.hash.update(label);
+        self.hash.update((text.len() as u64).to_le_bytes());
+        self.hash.update(text.as_bytes());
+    }
+
+    /// Hashes the regular file at `path` under `label`: Some(Some(contents)) when read, Some(None) when
+    /// it does not exist (hashed too), None when it is a link or not a regular file, cannot be read, or
+    /// the byte cap is passed.
+    fn file(&mut self, label: &[u8], path: &Path) -> Option<Option<Vec<u8>>> {
+        self.read(label, path, false)
+    }
+
+    /// [Self::file] for a config file, which may be a link to a regular file (dotfile managers link
+    /// `~/.gitconfig`).
+    fn config_file(&mut self, label: &[u8], path: &Path) -> Option<Option<Vec<u8>>> {
+        self.read(label, path, true)
+    }
+
+    fn read(&mut self, label: &[u8], path: &Path, follow_links: bool) -> Option<Option<Vec<u8>>> {
+        self.label(label, path);
+        let meta = if follow_links {
+            std::fs::metadata(path)
+        } else {
+            std::fs::symlink_metadata(path)
+        };
+        let file_type = match meta {
+            Ok(meta) => meta.file_type(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                self.hash.update(u64::MAX.to_le_bytes());
+                return Some(None);
+            }
+            Err(_) => return None,
+        };
+        if !file_type.is_file() {
+            return None;
+        }
+        let left = MAX_BYTES.checked_sub(self.bytes)?;
+        let mut contents = Vec::new();
+        std::fs::File::open(path)
+            .ok()?
+            .take(left + 1)
+            .read_to_end(&mut contents)
+            .ok()?;
+        self.bytes += contents.len() as u64;
+        if self.bytes > MAX_BYTES {
+            return None;
+        }
+        self.hash.update((contents.len() as u64).to_le_bytes());
+        self.hash.update(&contents);
+        Some(Some(contents))
+    }
+
+    /// Hashes every loose ref under `root` (names and contents, in name order). A missing `root` is
+    /// hashed as missing; a link, a special file or more than [MAX_REFS] entries is None.
+    fn ref_tree(&mut self, root: &Path) -> Option<()> {
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            let entries = match std::fs::read_dir(&dir) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound && dir == root => {
+                    self.label(b"no-ref-dir", &dir);
+                    continue;
+                }
+                Err(_) => return None,
+            };
+            let mut files = Vec::new();
+            let mut dirs = Vec::new();
+            for entry in entries {
+                self.entries += 1;
+                if self.entries > MAX_REFS {
+                    return None;
+                }
+                let entry = entry.ok()?;
+                // DirEntry::file_type does not follow links (junctions included on Windows).
+                let kind = entry.file_type().ok()?;
+                if kind.is_dir() {
+                    dirs.push(entry.path());
+                } else if kind.is_file() {
+                    files.push(entry.path());
+                } else {
+                    return None;
+                }
+            }
+            files.sort();
+            for path in files {
+                self.file(b"ref", &path)?;
+            }
+            dirs.sort();
+            // Reversed so the stack visits sub-folders in name order.
+            stack.extend(dirs.into_iter().rev());
+        }
+        Some(())
+    }
+}
+
+/// Whether `path` is a real folder (not a link).
+fn is_real_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_dir())
+}
+
+/// What HEAD may hold for the hash to follow it: a symbolic ref into `refs/`, or an object id.
+fn head_is_followed(head: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(head) else {
+        return false;
+    };
+    let text = text.trim_end();
+    match text.strip_prefix("ref:") {
+        Some(target) => target.trim().starts_with("refs/"),
+        None => matches!(text.len(), 40 | 64) && text.bytes().all(|b| b.is_ascii_hexdigit()),
+    }
 }
 
 /// The fingerprint of the repository `cwd` is in, or None when the probe must run git.
@@ -66,165 +191,96 @@ pub(super) fn fingerprint(cwd: &Path) -> Option<Fingerprint> {
     {
         return None;
     }
-    let mut hash = Sha256::new();
-    let mut budget = Budget { refs: 0, bytes: 0 };
-    let dot_git = cwd
-        .ancestors()
-        .map(|dir| dir.join(".git"))
-        .find(|candidate| std::fs::symlink_metadata(candidate).is_ok())?;
-    hash_path(&mut hash, b"dot-git", &dot_git);
-    let git_dir = if std::fs::metadata(&dot_git).ok()?.is_dir() {
+    // git walks up from the physical folder, so links in `cwd` are resolved first.
+    let cwd = std::fs::canonicalize(cwd).ok()?;
+    let mut reader = Reader {
+        hash: Sha256::new(),
+        entries: 0,
+        bytes: 0,
+    };
+    let mut found = None;
+    for dir in cwd.ancestors() {
+        let candidate = dir.join(".git");
+        match std::fs::symlink_metadata(&candidate) {
+            Ok(meta) => {
+                found = Some((candidate, meta.file_type()));
+                break;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return None,
+        }
+    }
+    let (dot_git, kind) = found?;
+    let git_dir = if kind.is_dir() {
+        reader.label(b"dot-git", &dot_git);
         dot_git.clone()
-    } else {
-        let text = read_small(&mut hash, &mut budget, b"gitdir-file", &dot_git)?.ok()?;
+    } else if kind.is_file() {
+        let text = reader.file(b"gitdir-file", &dot_git)??;
         let text = String::from_utf8(text).ok()?;
         let target = text.lines().next()?.strip_prefix("gitdir:")?.trim();
         dot_git.parent()?.join(target)
+    } else {
+        return None;
     };
-    // git walks on past a `.git` that is not a repository; then the answer is not read from here.
-    if !git_dir.join("HEAD").is_file() {
+    // A `.git` git would not take for a repository (it walks on past it): not followed here.
+    let head = reader.file(b"head", &git_dir.join("HEAD"))??;
+    if !head_is_followed(&head) {
         return None;
     }
-    let common_dir = match read_small(
-        &mut hash,
-        &mut budget,
-        b"commondir",
-        &git_dir.join("commondir"),
-    )? {
-        Ok(text) => git_dir.join(String::from_utf8(text).ok()?.trim()),
-        Err(()) => git_dir.clone(),
+    let common_dir = match reader.file(b"commondir", &git_dir.join("commondir"))? {
+        Some(text) => git_dir.join(String::from_utf8(text).ok()?.trim()),
+        None => git_dir.clone(),
     };
-    hash_path(&mut hash, b"git-dir", &git_dir);
-    hash_path(&mut hash, b"common-dir", &common_dir);
+    reader.label(b"git-dir", &git_dir);
+    reader.label(b"common-dir", &common_dir);
+    if !is_real_dir(&common_dir.join("objects")) || !is_real_dir(&common_dir.join("refs")) {
+        return None;
+    }
     if std::fs::symlink_metadata(common_dir.join("reftable")).is_ok() {
         return None;
     }
-    for (label, path) in [
-        (&b"config"[..], common_dir.join("config")),
-        (&b"config-worktree"[..], git_dir.join("config.worktree")),
-    ] {
-        if let Ok(text) = read_small(&mut hash, &mut budget, label, &path)? {
-            let lower = String::from_utf8_lossy(&text).to_ascii_lowercase();
-            if lower.contains("[include") || lower.contains("refstorage") {
-                return None;
-            }
-        }
+    config::hash_sources(&mut reader, &common_dir, &git_dir)?;
+    reader.file(b"packed-refs", &common_dir.join("packed-refs"))?;
+    reader.ref_tree(&common_dir.join("refs"))?;
+    if git_dir != common_dir {
+        // A linked worktree's own refs (refs/worktree, refs/bisect, refs/rewritten).
+        reader.ref_tree(&git_dir.join("refs"))?;
     }
-    read_small(&mut hash, &mut budget, b"head", &git_dir.join("HEAD"))?.ok()?;
-    // A repository without packed-refs is fine: its absence is hashed.
-    let _packed = read_small(
-        &mut hash,
-        &mut budget,
-        b"packed-refs",
-        &common_dir.join("packed-refs"),
-    )?;
-    for namespace in ["heads", "remotes"] {
-        hash_ref_tree(
-            &mut hash,
-            &mut budget,
-            &common_dir.join("refs").join(namespace),
-        )?;
-    }
-    Some(hash.finalize().into())
-}
-
-fn hash_path(hash: &mut Sha256, label: &[u8], path: &Path) {
-    let text = path.as_os_str().to_string_lossy();
-    hash.update(label);
-    hash.update((text.len() as u64).to_le_bytes());
-    hash.update(text.as_bytes());
-}
-
-/// Hashes `path`'s contents under `label`. Some(Ok(contents)) when it was read, Some(Err(())) when it
-/// does not exist (that is hashed too), None when it cannot be read or the byte cap is passed.
-fn read_small(
-    hash: &mut Sha256,
-    budget: &mut Budget,
-    label: &[u8],
-    path: &Path,
-) -> Option<Result<Vec<u8>, ()>> {
-    hash.update(label);
-    let file = match std::fs::File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            hash.update(u64::MAX.to_le_bytes());
-            return Some(Err(()));
-        }
-        Err(_) => return None,
-    };
-    let left = MAX_BYTES.checked_sub(budget.bytes)?;
-    let mut contents = Vec::new();
-    file.take(left + 1).read_to_end(&mut contents).ok()?;
-    budget.bytes += contents.len() as u64;
-    if budget.bytes > MAX_BYTES {
-        return None;
-    }
-    hash.update((contents.len() as u64).to_le_bytes());
-    hash.update(&contents);
-    Some(Ok(contents))
-}
-
-/// Hashes every loose ref under `root` (names and contents, in name order). A missing `root` is hashed
-/// as missing.
-fn hash_ref_tree(hash: &mut Sha256, budget: &mut Budget, root: &Path) -> Option<()> {
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let entries = match std::fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                hash_path(hash, b"no-ref-dir", &dir);
-                continue;
-            }
-            Err(_) => return None,
-        };
-        let mut paths: Vec<PathBuf> = entries
-            .map(|entry| entry.map(|entry| entry.path()))
-            .collect::<Result<_, _>>()
-            .ok()?;
-        paths.sort();
-        let mut dirs = Vec::new();
-        for path in paths {
-            if std::fs::metadata(&path).ok()?.is_dir() {
-                dirs.push(path);
-                continue;
-            }
-            budget.refs += 1;
-            if budget.refs > MAX_REFS {
-                return None;
-            }
-            hash_path(hash, b"ref", &path);
-            read_small(hash, budget, b"ref-contents", &path)?.ok()?;
-        }
-        // Reversed so the stack visits sub-folders in name order.
-        stack.extend(dirs.into_iter().rev());
-    }
-    Some(())
+    Some(reader.hash.finalize().into())
 }
 
 struct CachedRevision {
     fingerprint: Fingerprint,
     revision: Revision,
-    used: Instant,
+    stored: Instant,
+    used: u64,
 }
 
-/// The last revision answer per working folder, with the fingerprint taken before it was read.
+/// The last revision answer per working folder, with the fingerprint taken around it.
 #[derive(Default)]
 pub(super) struct RevisionCache {
     entries: HashMap<PathBuf, CachedRevision>,
+    uses: u64,
 }
 
 impl RevisionCache {
-    /// The answer kept for `cwd` when it was read under this same fingerprint.
+    fn next_use(&mut self) -> u64 {
+        self.uses += 1;
+        self.uses
+    }
+
+    /// The answer kept for `cwd` when it was read under this same fingerprint less than [MAX_AGE] ago.
     pub(super) fn get(&mut self, cwd: &Path, fingerprint: &Fingerprint) -> Option<Revision> {
+        let used = self.next_use();
         let entry = self.entries.get_mut(cwd)?;
-        if entry.fingerprint != *fingerprint {
+        if entry.fingerprint != *fingerprint || entry.stored.elapsed() >= MAX_AGE {
             return None;
         }
-        entry.used = Instant::now();
+        entry.used = used;
         Some(entry.revision.clone())
     }
 
-    /// Keeps `revision`, read after `fingerprint` was taken, for `cwd`.
+    /// Keeps `revision` for `cwd`: git read it while the repository had `fingerprint` before and after.
     pub(super) fn put(&mut self, cwd: &Path, fingerprint: Fingerprint, revision: Revision) {
         if self.entries.len() >= REVISION_CACHE_CAPACITY
             && !self.entries.contains_key(cwd)
@@ -236,12 +292,14 @@ impl RevisionCache {
         {
             self.entries.remove(&oldest);
         }
+        let used = self.next_use();
         self.entries.insert(
             cwd.to_path_buf(),
             CachedRevision {
                 fingerprint,
                 revision,
-                used: Instant::now(),
+                stored: Instant::now(),
+                used,
             },
         );
     }
@@ -250,4 +308,18 @@ impl RevisionCache {
     pub(super) fn len(&self) -> usize {
         self.entries.len()
     }
+
+    /// Makes every kept answer `by` older (tests).
+    #[cfg(test)]
+    pub(super) fn age(&mut self, by: Duration) {
+        for entry in self.entries.values_mut() {
+            entry.stored = entry
+                .stored
+                .checked_sub(by)
+                .expect("an instant that far back");
+        }
+    }
 }
+
+#[cfg(test)]
+pub(super) use config::include_paths;

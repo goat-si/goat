@@ -79,6 +79,14 @@ async fn an_unchanged_repository_is_answered_without_starting_git() {
         2,
         "no git started while nothing the answer is read from changed"
     );
+
+    // After MAX_AGE git answers again whatever the fingerprint says.
+    host.revision_cache
+        .lock()
+        .unwrap()
+        .age(revision_probe::MAX_AGE);
+    assert_eq!(host.discovery_revision(repo.path()).await, first);
+    assert_eq!(probes(repo.path()), 4, "an old answer is read again");
 }
 
 #[tokio::test]
@@ -151,6 +159,77 @@ async fn every_change_to_head_or_upstream_starts_git_again() {
 }
 
 #[tokio::test]
+async fn an_upstream_outside_refs_remotes_is_followed() {
+    // A fetch refspec that stores the remote's branches under refs/mirror.
+    let repo = repo_with_upstream();
+    let path = repo.path();
+    git_in(
+        path,
+        &[
+            "config",
+            "remote.origin.fetch",
+            "+refs/heads/*:refs/mirror/origin/*",
+        ],
+    );
+    git_in(path, &["update-ref", "refs/mirror/origin/main", "HEAD"]);
+    git_in(path, &["update-ref", "-d", "refs/remotes/origin/main"]);
+    let data = tempfile::tempdir().unwrap();
+    let host = forge(&data);
+    let one = git_in(path, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        host.discovery_revision(path).await,
+        Some((one.clone(), Some(one.clone())))
+    );
+    let seen = probes(path);
+
+    git_in(path, &["commit", "-q", "--allow-empty", "-m", "two"]);
+    git_in(path, &["update-ref", "refs/mirror/origin/main", "HEAD"]);
+    git_in(path, &["reset", "-q", "--hard", &one]);
+    let two = git_in(path, &["rev-parse", "refs/mirror/origin/main"]);
+    assert_eq!(
+        host.discovery_revision(path).await,
+        Some((one, Some(two))),
+        "the upstream under refs/mirror moved"
+    );
+    assert!(probes(path) > seen);
+}
+
+#[tokio::test]
+async fn an_upstream_set_in_an_included_config_is_followed() {
+    let repo = repo_with_upstream();
+    let path = repo.path();
+    git_in(path, &["branch", "--unset-upstream"]);
+    let included = path.join(".git").join("tracking.config");
+    std::fs::write(
+        &included,
+        "[branch \"main\"]\n\tremote = origin\n\tmerge = refs/heads/main\n",
+    )
+    .unwrap();
+    git_in(path, &["config", "include.path", "tracking.config"]);
+    let data = tempfile::tempdir().unwrap();
+    let host = forge(&data);
+    let head = git_in(path, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        host.discovery_revision(path).await,
+        Some((head.clone(), Some(head.clone())))
+    );
+    let seen = probes(path);
+    assert_eq!(
+        host.discovery_revision(path).await,
+        Some((head.clone(), Some(head.clone())))
+    );
+    assert_eq!(probes(path), seen);
+
+    std::fs::write(&included, "# no tracking\n").unwrap();
+    assert_eq!(
+        host.discovery_revision(path).await,
+        Some((head, None)),
+        "the included file changed"
+    );
+    assert!(probes(path) > seen);
+}
+
+#[tokio::test]
 async fn a_linked_worktree_is_fingerprinted_through_its_common_dir() {
     let repo = repo_with_upstream();
     let worktree = repo.path().join("linked");
@@ -193,24 +272,49 @@ fn the_fingerprint_gives_up_where_it_cannot_follow_git() {
 
     let repo = repo_with_upstream();
     let path = repo.path();
+    let nested = path.join("nested").join("folder");
+    std::fs::create_dir_all(&nested).unwrap();
     assert!(revision_probe::fingerprint(path).is_some());
     assert_eq!(
         revision_probe::fingerprint(path),
-        revision_probe::fingerprint(&path.join("nested").join("folder")),
+        revision_probe::fingerprint(&nested),
         "a folder inside the checkout reads the same repository"
     );
 
+    // A .git git would walk past (no objects or refs): not followed.
+    let incomplete = path.join("nested").join(".git");
+    std::fs::create_dir(&incomplete).unwrap();
+    std::fs::write(incomplete.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    assert_eq!(
+        revision_probe::fingerprint(&nested),
+        None,
+        "incomplete nested .git"
+    );
+    std::fs::remove_dir_all(&incomplete).unwrap();
+
     let config = path.join(".git").join("config");
     let original = std::fs::read(&config).unwrap();
-    let mut included = original.clone();
-    included.extend_from_slice(b"[include]\n\tpath = elsewhere\n");
-    std::fs::write(&config, &included).unwrap();
-    assert_eq!(revision_probe::fingerprint(path), None, "config include");
+    for (include, followed) in [
+        ("[include]\n\tpath = missing.config\n", true),
+        (
+            "[includeIf \"gitdir:/x/\"]\n\tpath = \"other.config\" # note\n",
+            true,
+        ),
+        ("[include]\n\tpath = %(prefix)/etc/x\n", false),
+        ("[include]\n\tpath = ~someone/x\n", false),
+        ("[include] path = inline\n", false),
+    ] {
+        let mut with = original.clone();
+        with.extend_from_slice(include.as_bytes());
+        std::fs::write(&config, &with).unwrap();
+        assert_eq!(
+            revision_probe::fingerprint(path).is_some(),
+            followed,
+            "{include}"
+        );
+    }
     std::fs::write(&config, &original).unwrap();
     assert!(revision_probe::fingerprint(path).is_some());
-
-    std::fs::create_dir(path.join(".git").join("reftable")).unwrap();
-    assert_eq!(revision_probe::fingerprint(path), None, "reftable refs");
 
     let broken = tempfile::tempdir().unwrap();
     std::fs::write(broken.path().join(".git"), "gitdir: missing\n").unwrap();
@@ -218,6 +322,60 @@ fn the_fingerprint_gives_up_where_it_cannot_follow_git() {
         revision_probe::fingerprint(broken.path()),
         None,
         "a .git that is not a repository"
+    );
+
+    std::fs::create_dir(path.join(".git").join("reftable")).unwrap();
+    assert_eq!(revision_probe::fingerprint(path), None, "reftable refs");
+}
+
+#[test]
+fn a_link_inside_refs_is_not_followed() {
+    let repo = repo_with_upstream();
+    let path = repo.path();
+    let outside = tempfile::tempdir().unwrap();
+    let link = path
+        .join(".git")
+        .join("refs")
+        .join("heads")
+        .join("elsewhere");
+    #[cfg(windows)]
+    {
+        // A junction needs no privilege on Windows.
+        let out = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(outside.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "mklink /J failed");
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(outside.path(), &link).unwrap();
+    assert_eq!(revision_probe::fingerprint(path), None);
+}
+
+#[test]
+fn include_paths_reads_git_config_syntax() {
+    let text = b"[core]\n\tpath = not-an-include\n[include]\n\tpath = a.config\n\tPath = \"b c.config\" ; note\n[includeIf \"onbranch:main\"]\n\tpath = C:\\\\x\\\\d.config\n[user]\n\tpath = no\n";
+    assert_eq!(
+        revision_probe::include_paths(text),
+        Some(vec![
+            "a.config".to_owned(),
+            "b c.config".to_owned(),
+            "C:\\x\\d.config".to_owned(),
+        ])
+    );
+    assert_eq!(
+        revision_probe::include_paths(b"[include]\n\tpath = a\\\n"),
+        None
+    );
+    assert_eq!(
+        revision_probe::include_paths(b"[include]\n\tpath = \"open\n"),
+        None
+    );
+    assert_eq!(
+        revision_probe::include_paths(b"[include]\n\tpath = bad\\q\n"),
+        None
     );
 }
 
@@ -240,4 +398,11 @@ fn the_cache_forgets_the_least_recently_used_folder_first() {
     assert_eq!(cache.get(Path::new("/r/0"), &[0; 32]), Some(answer()));
     assert_eq!(cache.get(Path::new("/r/1"), &[1; 32]), None, "evicted");
     assert_eq!(cache.get(Path::new("/r/new"), &[7; 32]), Some(answer()));
+
+    cache.age(revision_probe::MAX_AGE);
+    assert_eq!(
+        cache.get(Path::new("/r/new"), &[7; 32]),
+        None,
+        "older than MAX_AGE"
+    );
 }
