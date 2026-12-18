@@ -59,6 +59,108 @@ pub(crate) struct PendingDialog {
     pub(crate) seq: u64,
     pub(crate) kind: String,
     pub(crate) message: String,
+    /// Normalized `http`/`https` origin of the frame that opened the dialog (omitted if unparseable).
+    pub(crate) origin: Option<String>,
+    /// Sanitized `http`/`https` frame URL with credentials, query, and fragment stripped.
+    pub(crate) url: Option<String>,
+}
+
+/// Parses a JS dialog frame URL, allowing only `http`/`https` URLs with a non-opaque origin,
+/// stripping credentials, query string, and fragment. Unparseable or non-HTTP(S) inputs return
+/// `(None, None)` so raw unparsed strings and query secrets are never exposed.
+pub(crate) fn sanitize_dialog_location(raw: Option<&str>) -> (Option<String>, Option<String>) {
+    let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return (None, None);
+    };
+    let Ok(mut parsed) = url::Url::parse(raw) else {
+        return (None, None);
+    };
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host().is_none() {
+        return (None, None);
+    }
+    let origin = parsed.origin().ascii_serialization();
+    if origin.is_empty() || origin == "null" {
+        return (None, None);
+    }
+    let _ = parsed.set_username("");
+    let _ = parsed.set_password(None);
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    (Some(origin), Some(parsed.into()))
+}
+
+/// Redacts a sanitized dialog location value against known dynamic/cookie secrets and static
+/// secret patterns, then clamps to `max_chars`.
+pub(crate) fn redact_dialog_location_field(
+    raw: &str,
+    secrets: &[String],
+    max_chars: usize,
+) -> String {
+    let mut s = crate::secrets::redact::redact_text(raw);
+    for secret in secrets {
+        if secret.is_empty() {
+            continue;
+        }
+        let encoded: String = url::form_urlencoded::byte_serialize(secret.as_bytes()).collect();
+        let needles = [secret.as_str(), encoded.as_str()];
+        let pct_space = encoded.replace('+', "%20");
+        for needle in needles
+            .into_iter()
+            .chain(std::iter::once(pct_space.as_str()))
+        {
+            if needle.is_empty() {
+                continue;
+            }
+            if needle.len() >= 4 {
+                s = s.replace(needle, crate::secrets::redact::replacement());
+            } else {
+                let mut result = String::new();
+                let mut end = 0;
+                for (start, _) in s.match_indices(needle) {
+                    let next = start + needle.len();
+                    if super::dynamic_secrets::word_boundaries(&s, start, next) {
+                        result.push_str(&s[end..start]);
+                        result.push_str(crate::secrets::redact::replacement());
+                        end = next;
+                    }
+                }
+                result.push_str(&s[end..]);
+                s = result;
+            }
+        }
+    }
+    let mut chars = s.chars();
+    let out: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() && max_chars > 0 {
+        format!("{out}…[truncated]")
+    } else {
+        out
+    }
+}
+
+/// Additively attaches sanitized, redacted `origin` and `url` fields onto `observation["dialog"]`.
+pub(crate) fn attach_dialog_location(
+    map: &mut serde_json::Map<String, Value>,
+    dialog: &PendingDialog,
+    secrets: &[String],
+    include_url: bool,
+    max_url_chars: usize,
+) {
+    let Some(Value::Object(dlg)) = map.get_mut("dialog") else {
+        return;
+    };
+    if let Some(origin) = dialog.origin.as_deref() {
+        let masked = redact_dialog_location_field(origin, secrets, max_url_chars);
+        if !masked.is_empty() {
+            dlg.insert("origin".into(), json!(masked));
+        }
+    }
+    if include_url && let Some(url) = dialog.url.as_deref() {
+        let masked = redact_dialog_location_field(url, secrets, max_url_chars);
+        if !masked.is_empty() {
+            dlg.insert("url".into(), json!(masked));
+        }
+    }
 }
 
 /// An intercepted `Page.fileChooserOpened` event awaiting file delivery.

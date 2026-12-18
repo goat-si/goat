@@ -1,8 +1,8 @@
 //! Extra tab operations.
 
 use super::outcome::{dispatched_ok, lost_channel, refused};
-use super::redact::redact_url;
-use super::tab::TabHandle;
+use super::redact::{lower_limits, redact_url};
+use super::tab::{PendingDialog, TabHandle, redact_dialog_location_field};
 use serde_json::{Map, Value, json};
 use tokio::time::Instant;
 
@@ -107,6 +107,33 @@ async fn clear_storage(handle: &TabHandle, request: &Map<String, Value>) -> Valu
     )
 }
 
+fn dialog_response_value(
+    pending: &PendingDialog,
+    cookies: Option<Vec<String>>,
+    seen: Option<Vec<String>>,
+) -> Option<Value> {
+    let max_url_chars = lower_limits(None).max_url_chars;
+    let include_url = cookies.is_some() && seen.is_some();
+    let mut secrets = cookies.unwrap_or_default();
+    if let Some(seen_values) = seen {
+        secrets.extend(seen_values);
+    }
+    let mut val = Map::new();
+    if let Some(origin) = pending.origin.as_deref() {
+        let masked = redact_dialog_location_field(origin, &secrets, max_url_chars);
+        if !masked.is_empty() {
+            val.insert("origin".into(), json!(masked));
+        }
+    }
+    if include_url && let Some(url) = pending.url.as_deref() {
+        let masked = redact_dialog_location_field(url, &secrets, max_url_chars);
+        if !masked.is_empty() {
+            val.insert("url".into(), json!(masked));
+        }
+    }
+    (!val.is_empty()).then_some(Value::Object(val))
+}
+
 async fn dialog(handle: &TabHandle, request: &Map<String, Value>) -> Value {
     let Some(accept) = request.get("accept").and_then(Value::as_bool) else {
         return refused("params_not_allowed");
@@ -114,12 +141,18 @@ async fn dialog(handle: &TabHandle, request: &Map<String, Value>) -> Value {
     if request.get("promptText").is_some_and(|v| !v.is_string()) {
         return refused("params_not_allowed");
     }
-    if !handle.with_tab(|tab| tab.dialog.is_some()).unwrap_or(false) {
+    let Some(pending) = handle.with_tab(|tab| tab.dialog.clone()).flatten() else {
         return refused("unavailable");
-    }
+    };
     if Instant::now() >= handle.deadline {
         return refused("expired");
     }
+    let cookies = if pending.origin.is_some() || pending.url.is_some() {
+        super::ops::cookie_values(handle).await
+    } else {
+        None
+    };
+    let seen = super::ops::seen_secrets(handle);
     handle.with_tab(|tab| tab.dialog = None);
     let mut params = json!({"accept": accept});
     if accept && let Some(text) = request.get("promptText") {
@@ -132,7 +165,8 @@ async fn dialog(handle: &TabHandle, request: &Map<String, Value>) -> Value {
     {
         return lost_channel();
     }
-    dispatched_ok(&handle.request_id, None)
+    let value = dialog_response_value(&pending, cookies, seen);
+    dispatched_ok(&handle.request_id, value)
 }
 
 pub(crate) async fn run(handle: &TabHandle, op: &str, request: &Map<String, Value>) -> Value {

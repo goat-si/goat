@@ -1,0 +1,169 @@
+//! External transport event loop (Chrome MV3 Native Messaging) split from `events.rs`.
+
+use super::super::browser::Browser;
+use super::super::transport::{CdpEvent, TransportDetachReason, TransportEvent};
+use super::COOP_REATTACH_WINDOW;
+use std::sync::{Arc, Weak};
+use tokio::sync::mpsc;
+use tokio::time::Instant;
+
+/// Event loop for external transports (`TransportEvent`) such as Chrome MV3 Native Messaging.
+#[allow(dead_code)] // reason: wired by ChromeExtensionEngine in PR E4
+pub(crate) async fn run_transport_events(
+    browser: Weak<Browser>,
+    mut events: mpsc::UnboundedReceiver<TransportEvent>,
+) {
+    while let Some(event) = events.recv().await {
+        let Some(browser) = browser.upgrade() else {
+            return;
+        };
+        handle_transport_event(&browser, event);
+    }
+    if let Some(browser) = browser.upgrade() {
+        let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+        let ids: Vec<String> = state.tabs.keys().cloned().collect();
+        for id in ids {
+            state.drop_tab(&id);
+        }
+        drop(state);
+        browser.attached.notify_waiters();
+    }
+}
+
+#[allow(dead_code)] // reason: wired by ChromeExtensionEngine in PR E4
+pub(crate) fn handle_transport_event(browser: &Arc<Browser>, event: TransportEvent) {
+    match event {
+        TransportEvent::Cdp {
+            target,
+            method,
+            params,
+        } => {
+            let resolved_session = match (&target.external_tab_id, &target.session_id) {
+                (Some(ext_id), None) => {
+                    let state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+                    state
+                        .tabs
+                        .values()
+                        .find(|t| t.external_tab_id == Some(*ext_id))
+                        .map(|t| t.session_id.clone())
+                }
+                (_, Some(sid)) => Some(sid.clone()),
+                (None, None) => None,
+            };
+            super::handle_with_target(
+                browser,
+                CdpEvent {
+                    session_id: resolved_session,
+                    method,
+                    params,
+                },
+                Some(&target),
+            );
+        }
+        TransportEvent::Detached {
+            external_tab_id,
+            session_id,
+            reason,
+        } => {
+            let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+            let matched_tab_id = state
+                .tabs
+                .values()
+                .find(|t| {
+                    (external_tab_id.is_some() && t.external_tab_id == external_tab_id)
+                        || session_id.as_deref().is_some_and(|sid| t.session_id == sid)
+                })
+                .map(|t| t.tab_id.clone());
+            if let Some(tab_id) = matched_tab_id {
+                match reason {
+                    TransportDetachReason::CanceledByUser => {
+                        if let Some(tab) = state.tabs.get_mut(&tab_id) {
+                            tab.mark_user_in_control("canceled_by_user");
+                        }
+                    }
+                    TransportDetachReason::ReplacedWithDevtools => {
+                        if let Some(tab) = state.tabs.get_mut(&tab_id) {
+                            tab.mark_devtools_open();
+                        }
+                    }
+                    TransportDetachReason::TargetClosed => {
+                        // Distinguish internal COOP/renderer swap detach from permanent TabRemoved.
+                        if let Some(tab) = state.tabs.get_mut(&tab_id) {
+                            tab.enter_reattaching(Instant::now() + COOP_REATTACH_WINDOW);
+                        }
+                    }
+                    TransportDetachReason::TransportLost => {
+                        state.drop_tab(&tab_id);
+                    }
+                }
+            }
+        }
+        TransportEvent::HumanYield {
+            external_tab_id,
+            reason,
+        } => {
+            let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(tab) = state
+                .tabs
+                .values_mut()
+                .find(|t| t.external_tab_id == Some(external_tab_id))
+            {
+                tab.mark_user_in_control(reason);
+            }
+        }
+        TransportEvent::HumanResume { external_tab_id } => {
+            let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(tab) = state
+                .tabs
+                .values_mut()
+                .find(|t| t.external_tab_id == Some(external_tab_id))
+            {
+                tab.mark_human_resumed();
+            }
+        }
+        TransportEvent::TabUpdated {
+            external_tab_id,
+            url,
+            title,
+            status,
+            ..
+        } => {
+            let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(tab) = state
+                .tabs
+                .values_mut()
+                .find(|t| t.external_tab_id == Some(external_tab_id))
+            {
+                if let Some(url) = url {
+                    tab.url = url;
+                }
+                if let Some(title) = title {
+                    tab.title = title;
+                }
+                if let Some(status) = status {
+                    tab.nav_phase = if status == "loading" {
+                        "loading"
+                    } else {
+                        "loaded"
+                    };
+                    if status == "complete" {
+                        tab.load_fired = true;
+                    }
+                }
+                tab.changed.notify_waiters();
+            }
+        }
+        TransportEvent::TabRemoved { external_tab_id } => {
+            let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+            let tab_id = state
+                .tabs
+                .values()
+                .find(|t| t.external_tab_id == Some(external_tab_id))
+                .map(|t| t.tab_id.clone());
+            if let Some(tab_id) = tab_id {
+                state.drop_tab(&tab_id);
+            }
+        }
+        TransportEvent::DownloadObserved { .. } => {}
+    }
+}
