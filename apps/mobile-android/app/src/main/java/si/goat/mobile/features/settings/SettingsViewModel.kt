@@ -25,6 +25,7 @@ class SettingsViewModel(
     private fun tryAcquireMutating(clearPendingSignOut: Boolean = false): Boolean {
         var acquired = false
         _uiState.update { state ->
+            acquired = false
             if (state.isMutating) {
                 state
             } else if (clearPendingSignOut && state.pendingConfirmation !is PendingSettingsConfirmation.SignOut) {

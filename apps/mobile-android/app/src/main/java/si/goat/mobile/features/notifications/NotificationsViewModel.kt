@@ -21,6 +21,7 @@ class NotificationsViewModel(
     private fun tryAcquireBusy(targetId: String): Boolean {
         var acquired = false
         _uiState.update { state ->
+            acquired = false
             if (state.busyNotificationId != null) {
                 state
             } else {

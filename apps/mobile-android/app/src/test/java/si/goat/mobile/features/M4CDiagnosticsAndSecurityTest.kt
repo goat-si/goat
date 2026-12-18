@@ -33,6 +33,7 @@ class M4CDiagnosticsAndSecurityTest {
             {"access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJqdW4ifQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c", "api_key": "sk-live-secret-9876543210abcdef", "pairing_code": "PAIR-998877"}
             url=https://alice:superpass@relay.goat.si/ws?token=query_secret_xyz&accessToken=camel_tok_88&route=pen_relay
             pairingUrl=https%3A%2F%2Fhost.goat.si%3Ftoken%3Dnested_secret_777&other=ok
+            redirect=https%3A%2F%2Fapp.goat.si%2Fcb%3Ftoken%3Dredirect_secret_123%26api_key%3Dredirect_key_456
             encoded=auth=Bearer%20eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.abcdef123456
             token%3Dghp_PercentPrefixedSecret12345
             -----begin rsa private key-----
@@ -61,6 +62,8 @@ class M4CDiagnosticsAndSecurityTest {
             "query_secret_xyz",
             "camel_tok_88",
             "nested_secret_777",
+            "redirect_secret_123",
+            "redirect_key_456",
             "eyJhbGciOiJIUzI1NiJ9",
             "ghp_PercentPrefixedSecret12345",
             "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCtruncatedsecret",

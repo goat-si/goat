@@ -39,7 +39,7 @@ public enum DiagnosticsRedactor {
         ),
         // 3. Wrapped pairingUrl at any percent-encoding depth (mirrors v1 fatal-error-log.ts)
         RedactionRule(
-            pattern: #"(\bpairing[_-]?url(?:=|%(?:25)*3D))[^\s&"'`]+"#,
+            pattern: #"((?:\b|%(?:25)*(?:3F|26|23|3B|20))pairing[_-]?url(?:=|%(?:25)*3D))[^\s&"'`]+"#,
             replacement: "$1[REDACTED]",
             options: [.caseInsensitive]
         ),
@@ -73,9 +73,9 @@ public enum DiagnosticsRedactor {
             replacement: "$1$2[REDACTED]$2",
             options: [.caseInsensitive]
         ),
-        // 8. Unquoted key-value & URL query params including multi-depth %3D / %26 / %23
+        // 8. Unquoted key-value & URL query params including multi-depth %3F/%26/%23/%3B/%20 & %3D
         RedactionRule(
-            pattern: #"(\b(?:\#(secretKeyAlternation)|key|code|sig|signature)(?:\s*[:=]\s*|%(?:25)*3D))(?:(?!%(?:25)*(?:26|23))[^\s&;,#"'\r\n])+"#,
+            pattern: #"((?:\b|%(?:25)*(?:3F|26|23|3B|20))(?:\#(secretKeyAlternation)|key|code|sig|signature)(?:\s*[:=]\s*|%(?:25)*3D))(?:(?!%(?:25)*(?:26|23))[^\s&;,#"'\r\n])+"#,
             replacement: "$1[REDACTED]",
             options: [.caseInsensitive]
         ),

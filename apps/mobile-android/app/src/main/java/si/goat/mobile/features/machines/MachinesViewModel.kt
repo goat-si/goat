@@ -21,6 +21,7 @@ class MachinesViewModel(
     private fun tryAcquireBusy(hostId: String): Boolean {
         var acquired = false
         _uiState.update { state ->
+            acquired = false
             if (state.busyHostId != null) {
                 state
             } else {
@@ -165,6 +166,7 @@ class MachinesViewModel(
     fun confirmForgetMachine() {
         var confirmed: PendingMachineConfirmation.ForgetHost? = null
         _uiState.update { state ->
+            confirmed = null
             val pending = state.pendingConfirmation as? PendingMachineConfirmation.ForgetHost
             if (pending == null || state.busyHostId != null) {
                 state

@@ -21,6 +21,7 @@ class FleetControlViewModel(
     private fun tryAcquireBusy(itemId: String): Boolean {
         var acquired = false
         _uiState.update { state ->
+            acquired = false
             if (state.busyItemId != null) {
                 state
             } else {

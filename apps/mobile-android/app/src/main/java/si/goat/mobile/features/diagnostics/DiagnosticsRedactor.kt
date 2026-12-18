@@ -47,7 +47,7 @@ object DiagnosticsRedactor {
         // 3. Wrapped pairingUrl at any percent-encoding depth (mirrors v1 fatal-error-log.ts)
         RedactionRule(
             regex = Regex(
-                """(\bpairing[_-]?url(?:=|%(?:25)*3D))[^\s&"'`]+""",
+                """((?:\b|%(?:25)*(?:3F|26|23|3B|20))pairing[_-]?url(?:=|%(?:25)*3D))[^\s&"'`]+""",
                 setOf(RegexOption.IGNORE_CASE),
             ),
             replacement = "$1[REDACTED]",
@@ -92,10 +92,10 @@ object DiagnosticsRedactor {
             ),
             replacement = "$1$2[REDACTED]$2",
         ),
-        // 8. Unquoted key-value & URL query params including multi-depth %3D / %26 / %23
+        // 8. Unquoted key-value & URL query params including multi-depth %3F/%26/%23/%3B/%20 & %3D
         RedactionRule(
             regex = Regex(
-                """(\b(?:$SECRET_KEY_ALTERNATION|key|code|sig|signature)(?:\s*[:=]\s*|%(?:25)*3D))(?:(?!%(?:25)*(?:26|23))[^\s&;,#"'\r\n])+""",
+                """((?:\b|%(?:25)*(?:3F|26|23|3B|20))(?:$SECRET_KEY_ALTERNATION|key|code|sig|signature)(?:\s*[:=]\s*|%(?:25)*3D))(?:(?!%(?:25)*(?:26|23))[^\s&;,#"'\r\n])+""",
                 setOf(RegexOption.IGNORE_CASE),
             ),
             replacement = "$1[REDACTED]",

@@ -57,15 +57,37 @@ data class DiagnosticsStorageBreakdown(
 }
 
 /**
- * Always-redacted diagnostics log entry; callers cannot instantiate an unredacted entry.
+ * Always-redacted diagnostics log entry; callers cannot instantiate or copy an unredacted entry.
  */
-data class DiagnosticsLogEntry private constructor(
+class DiagnosticsLogEntry private constructor(
     val id: String,
     val timestampLabel: String,
     val subsystem: String,
     val level: DiagnosticsHealthLevel,
     val message: String,
 ) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is DiagnosticsLogEntry) return false
+        return id == other.id &&
+            timestampLabel == other.timestampLabel &&
+            subsystem == other.subsystem &&
+            level == other.level &&
+            message == other.message
+    }
+
+    override fun hashCode(): Int {
+        var result = id.hashCode()
+        result = 31 * result + timestampLabel.hashCode()
+        result = 31 * result + subsystem.hashCode()
+        result = 31 * result + level.hashCode()
+        result = 31 * result + message.hashCode()
+        return result
+    }
+
+    override fun toString(): String =
+        "DiagnosticsLogEntry(id=$id, timestampLabel=$timestampLabel, subsystem=$subsystem, level=$level, message=$message)"
+
     companion object {
         fun redacted(
             id: String,

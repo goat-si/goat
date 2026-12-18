@@ -22,6 +22,7 @@ class DiagnosticsViewModel(
     private fun tryAcquireActionLock(clearPendingConfirmation: Boolean = false): Boolean {
         var acquired = false
         _uiState.update { state ->
+            acquired = false
             if (state.isPerformingAction) {
                 state
             } else if (clearPendingConfirmation && state.pendingConfirmation == null) {
