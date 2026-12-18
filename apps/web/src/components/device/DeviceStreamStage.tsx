@@ -19,7 +19,6 @@ import { DeviceAndroidFoldControls } from "./DeviceAndroidFoldControls";
 import { DeviceDuoControls } from "./DeviceDuoControls";
 import { DeviceDuoViewport } from "./DeviceDuoViewport";
 import { DevicePhoneViewport } from "./DevicePhoneViewport";
-import { deviceModel } from "./deviceModels";
 import type { DeviceAxElement } from "./deviceHubApi";
 import { deviceScreenKey, type DeviceStreamSession } from "./deviceStreamSession";
 import type { DeviceViewControls } from "./DeviceStreamView";
@@ -119,7 +118,35 @@ export function DeviceAxOverlay(props: { readonly elements: ReadonlyArray<Device
   );
 }
 
-export function DeviceStreamFlatSurface(props: {
+export function DeviceStreamFlatSurface({
+  showFlatBezel,
+  profileId,
+  flatBezelPadding,
+  flatScreenRadius,
+  showPhone,
+  secureScreen,
+  frame,
+  mediaStyle,
+  mountCanvas,
+  activeVisible,
+  hasAccess,
+  mjpegUrl,
+  mjpegGeneration,
+  attachMjpegImage,
+  onMjpegNaturalSize,
+  axElements,
+  showAgentCursorOverlay,
+  threadId,
+  deviceId,
+  humanInput,
+  mjpegFrame,
+  onPointerDown,
+  onWheel,
+  onPointerMove,
+  onPointerUp,
+  onPointerCancel,
+  onLostPointerCapture,
+}: {
   readonly showFlatBezel: boolean;
   readonly profileId: string;
   readonly flatBezelPadding: number;
@@ -148,10 +175,9 @@ export function DeviceStreamFlatSurface(props: {
   readonly onPointerCancel: (event: ReactPointerEvent<HTMLDivElement>) => void;
   readonly onLostPointerCapture: (event: ReactPointerEvent<HTMLDivElement>) => void;
 }) {
-  const { mjpegUrl, showFlatBezel, flatScreenRadius, flatBezelPadding, frame } = props;
   return (
     <div
-      data-device-bezel={showFlatBezel ? props.profileId : undefined}
+      data-device-bezel={showFlatBezel ? profileId : undefined}
       className={cn(
         showFlatBezel &&
           "bg-zinc-900 shadow-2xl ring-1 ring-white/15 dark:bg-zinc-800 dark:ring-white/20",
@@ -167,55 +193,55 @@ export function DeviceStreamFlatSurface(props: {
     >
       <div
         data-device-screen=""
-        data-device-secure={props.secureScreen ? "" : undefined}
+        data-device-secure={secureScreen ? "" : undefined}
         className={cn(
           "relative select-none",
           showFlatBezel && "overflow-hidden bg-black",
-          props.showPhone && "invisible pointer-events-none",
+          showPhone && "invisible pointer-events-none",
         )}
         style={{
           width: frame.width,
           height: frame.height,
           ...(showFlatBezel ? { borderRadius: flatScreenRadius } : {}),
         }}
-        onPointerDown={props.onPointerDown}
-        onWheel={props.onWheel}
-        onPointerMove={props.onPointerMove}
-        onPointerUp={props.onPointerUp}
-        onPointerCancel={props.onPointerCancel}
-        onLostPointerCapture={props.onLostPointerCapture}
+        onPointerDown={onPointerDown}
+        onWheel={onWheel}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={onPointerCancel}
+        onLostPointerCapture={onLostPointerCapture}
       >
         <div
-          ref={props.mountCanvas}
+          ref={mountCanvas}
           data-device-media=""
           className={cn("absolute top-0 left-0", mjpegUrl && "hidden")}
-          style={props.mediaStyle}
+          style={mediaStyle}
         />
-        {props.activeVisible && props.hasAccess && mjpegUrl ? (
+        {activeVisible && hasAccess && mjpegUrl ? (
           <img
-            key={props.mjpegGeneration}
-            ref={props.attachMjpegImage}
+            key={mjpegGeneration}
+            ref={attachMjpegImage}
             alt=""
             draggable={false}
             onLoad={(event) => {
               const img = event.currentTarget;
               if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-                props.onMjpegNaturalSize(mjpegUrl, img.naturalWidth, img.naturalHeight);
+                onMjpegNaturalSize(mjpegUrl, img.naturalWidth, img.naturalHeight);
               }
             }}
             className="absolute top-0 left-0 object-contain"
-            style={props.mediaStyle}
+            style={mediaStyle}
           />
         ) : null}
-        <DeviceAxOverlay elements={props.axElements} />
-        {props.showAgentCursorOverlay && !props.showPhone && props.threadId ? (
+        <DeviceAxOverlay elements={axElements} />
+        {showAgentCursorOverlay && !showPhone && threadId ? (
           <PhoneLiveMirrorCursor
-            threadId={props.threadId}
-            deviceId={props.deviceId}
-            humanInput={Boolean(props.humanInput)}
-            fit={props.mjpegFrame ? "contain" : "fill"}
-            frameWidth={props.mjpegFrame?.width ?? 0}
-            frameHeight={props.mjpegFrame?.height ?? 0}
+            threadId={threadId}
+            deviceId={deviceId}
+            humanInput={Boolean(humanInput)}
+            fit={mjpegFrame ? "contain" : "fill"}
+            frameWidth={mjpegFrame?.width ?? 0}
+            frameHeight={mjpegFrame?.height ?? 0}
           />
         ) : null}
       </div>
@@ -229,8 +255,6 @@ export function DeviceStreamPhoneStage(props: {
   readonly hasCustomControls: boolean;
   readonly isDuo: boolean;
   readonly model: DeviceModelSource | null;
-  readonly platform: DevicePlatform;
-  readonly deviceName: string;
   readonly deviceId: string;
   readonly profile: DeviceShapeProfile;
   readonly accessory: DeviceAccessorySource | null;
@@ -271,7 +295,7 @@ export function DeviceStreamPhoneStage(props: {
       ) : session && showPhone ? (
         <DevicePhoneViewport
           profile={props.profile}
-          model={deviceModel(props.platform, props.deviceName)}
+          model={model}
           accessory={props.accessory}
           source={session.canvas}
           onFrameListener={session.setFrameListener}

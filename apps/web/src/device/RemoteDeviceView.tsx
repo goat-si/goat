@@ -364,7 +364,7 @@ function RemoteDeviceState(props: {
                     draggable={false}
                     className="block max-h-[420px] w-auto select-none object-contain"
                   />
-                  {!currentFrame?.secureScreen ? (
+                  {visible && !currentFrame?.secureScreen ? (
                     <PhoneLiveMirrorCursor
                       threadId={cursorThreadId}
                       deviceId={activeTarget.deviceId}

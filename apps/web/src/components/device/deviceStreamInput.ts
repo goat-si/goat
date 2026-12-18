@@ -37,6 +37,37 @@ export function sameProjectedRect(
   );
 }
 
+export interface MjpegNaturalSize {
+  readonly url: string;
+  readonly width: number;
+  readonly height: number;
+}
+
+export function nextMjpegNaturalSize(
+  current: MjpegNaturalSize | null,
+  url: string,
+  width: number,
+  height: number,
+): MjpegNaturalSize {
+  if (current?.url === url && current.width === width && current.height === height) return current;
+  return { url, width, height };
+}
+
+export interface KeyedScreenRect {
+  readonly key: string;
+  readonly rect: ProjectedScreenRect | null;
+}
+
+export function nextPhoneScreenRectState(
+  current: KeyedScreenRect | null,
+  deviceKey: string,
+  rect: ProjectedScreenRect | null,
+): KeyedScreenRect | null {
+  if (rect === null) return current?.key === deviceKey ? null : current;
+  if (current?.key === deviceKey && sameProjectedRect(current.rect, rect)) return current;
+  return { key: deviceKey, rect };
+}
+
 export function cancelWheelGesture(
   wheelGestureRef: RefObject<WheelGestureState | null>,
   client: DeviceStreamClient | null,

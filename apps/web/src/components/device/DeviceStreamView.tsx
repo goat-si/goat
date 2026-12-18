@@ -10,7 +10,7 @@ import { cn } from "~/lib/utils";
 import { Button } from "~/components/ui/button";
 import { devicePhysicalStopAllStreams, useDeviceHubAccess } from "~/state/device";
 import { useWebT } from "~/device/webI18n";
-import { resolveDeviceShape, type ProjectedScreenRect } from "~/features/phone";
+import { resolveDeviceShape } from "~/features/phone";
 import { deviceKeyboard, deviceModel } from "./deviceModels";
 import { fitDeviceFrame } from "./deviceFrameLayout";
 import {
@@ -33,8 +33,11 @@ import {
   handleImePaste,
   isBareEscape,
   isImeKeyEvent,
-  sameProjectedRect,
+  nextMjpegNaturalSize,
+  nextPhoneScreenRectState,
   type ActivePointerState,
+  type KeyedScreenRect,
+  type MjpegNaturalSize,
   type WheelGestureState,
 } from "./deviceStreamInput";
 import {
@@ -113,15 +116,8 @@ export function DeviceStreamView(props: DeviceStreamViewProps) {
   const t = useWebT();
   const [resettingStream, setResettingStream] = useState(false);
   const [resetFailed, setResetFailed] = useState(false);
-  const [mjpegNatural, setMjpegNatural] = useState<{
-    readonly url: string;
-    readonly width: number;
-    readonly height: number;
-  } | null>(null);
-  const [phoneScreenRectState, setPhoneScreenRectState] = useState<{
-    readonly key: string;
-    readonly rect: ProjectedScreenRect | null;
-  } | null>(null);
+  const [mjpegNatural, setMjpegNatural] = useState<MjpegNaturalSize | null>(null);
+  const [phoneScreenRectState, setPhoneScreenRectState] = useState<KeyedScreenRect | null>(null);
   const mountedRef = useRef(true);
   const currentDeviceKey = `${props.hostId}:${props.deviceId}`;
   const activeDeviceKeyRef = useRef(currentDeviceKey);
@@ -449,7 +445,9 @@ export function DeviceStreamView(props: DeviceStreamViewProps) {
           mjpegUrl={mjpegUrl}
           mjpegGeneration={mjpegGeneration}
           attachMjpegImage={attachMjpegImage}
-          onMjpegNaturalSize={(url, width, height) => setMjpegNatural({ url, width, height })}
+          onMjpegNaturalSize={(url, width, height) =>
+            setMjpegNatural((current) => nextMjpegNaturalSize(current, url, width, height))
+          }
           axElements={axElements}
           showAgentCursorOverlay={showAgentCursorOverlay}
           threadId={props.threadId}
@@ -473,8 +471,6 @@ export function DeviceStreamView(props: DeviceStreamViewProps) {
           hasCustomControls={Boolean(props.renderControls)}
           isDuo={isDuo}
           model={model}
-          platform={props.platform}
-          deviceName={props.deviceName ?? ""}
           deviceId={props.deviceId}
           profile={profile}
           accessory={keyboardAttached ? keyboardSource : null}
@@ -484,11 +480,7 @@ export function DeviceStreamView(props: DeviceStreamViewProps) {
           onInputCancel={onInputCancel}
           onResetReady={onResetReady}
           onScreenRect={(rect) =>
-            setPhoneScreenRectState((current) => {
-              if (rect === null) return current?.key === currentDeviceKey ? null : current;
-              if (current?.key === currentDeviceKey && sameProjectedRect(current.rect, rect)) return current;
-              return { key: currentDeviceKey, rect };
-            })
+            setPhoneScreenRectState((current) => nextPhoneScreenRectState(current, currentDeviceKey, rect))
           }
           showAgentCursorOverlay={showAgentCursorOverlay}
           threadId={props.threadId}
@@ -497,7 +489,7 @@ export function DeviceStreamView(props: DeviceStreamViewProps) {
           phoneCursorRadius={phoneCursorRadius}
         />
         {props.allowPhoneView && !props.renderControls && status === "streaming" ? (
-          <div className="absolute top-3 left-3 flex gap-1 rounded-lg border border-border/50 bg-background/90 p-1 shadow-sm">
+          <div className="absolute top-3 left-3 z-40 flex gap-1 rounded-lg border border-border/50 bg-background/90 p-1 shadow-sm">
             <Button
               variant={showPhone ? "secondary" : "ghost"}
               size="xs"
@@ -519,14 +511,14 @@ export function DeviceStreamView(props: DeviceStreamViewProps) {
           </div>
         ) : null}
         {status === "streaming" && !inputState.connected ? (
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 flex justify-center p-2">
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-40 flex justify-center p-2">
             <span className="rounded-md bg-background/85 px-2 py-1 text-xs text-muted-foreground">
               Input disconnected{inputState.detail ? ` (${inputState.detail})` : ""}, reconnecting…
             </span>
           </div>
         ) : null}
         {inputState.detail === "control_disabled" ? (
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 flex justify-center p-2">
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-40 flex justify-center p-2">
             <span className="rounded-md bg-background/85 px-2 py-1 text-xs text-muted-foreground [html:lang(ko)_&]:break-keep">{t("deviceUi.controlDisabled")}</span>
           </div>
         ) : null}
@@ -534,7 +526,7 @@ export function DeviceStreamView(props: DeviceStreamViewProps) {
           <div
             data-device-secure-banner=""
             role="status"
-            className="pointer-events-none absolute right-0 top-0 p-2"
+            className="pointer-events-none absolute right-0 top-0 z-40 p-2"
           >
             <span className="rounded-md bg-background/85 px-2 py-1 text-xs text-muted-foreground">
               {t("deviceUi.secureScreenStatus")}
@@ -543,14 +535,14 @@ export function DeviceStreamView(props: DeviceStreamViewProps) {
         ) : null}
         {retainingCanvasFrame ? (
           // Shown only once the device has been silent for two seconds.
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 flex justify-center p-2 transition-opacity delay-2000 duration-0 starting:opacity-0">
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-40 flex justify-center p-2 transition-opacity delay-2000 duration-0 starting:opacity-0">
             <span className="rounded-md bg-background/85 px-2 py-1 text-xs text-muted-foreground">
               Waiting for device video…
             </span>
           </div>
         ) : null}
         {status !== "streaming" && !retainingCanvasFrame ? (
-          <div className="absolute inset-0">
+          <div className="absolute inset-0 z-40">
             <DeviceLoadingView
               name={props.deviceName ?? "Device"}
               description={props.deviceDescription ?? ""}

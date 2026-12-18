@@ -542,6 +542,12 @@ describe("Device panel live mirror cursor (DevicePanel -> DeviceStreamView & Rem
         request: expect.objectContaining({ kind: "phoneInput", deviceId: "remote-ios-1", input: { type: "tap", x: 5000, y: 5000 } }),
       }),
     );
+
+    // Hiding the remote Device tab unmounts the cursor immediately with zero transient.
+    act(() => {
+      root.render(createElement(RemoteDeviceView, { machine: studio, threadId: "thr_remote", visible: false }));
+    });
+    expect(container.querySelector("[data-phone-live-mirror-cursor]")).toBeNull();
   });
 
   it("mounts a single projected cursor overlay in 3D phone mode and hands off cleanly to flat mode", async () => {
