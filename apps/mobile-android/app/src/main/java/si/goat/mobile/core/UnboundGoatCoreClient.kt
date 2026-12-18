@@ -201,6 +201,91 @@ class UnboundGoatCoreClient(
         return CoreActionResult.Accepted
     }
 
+    override suspend fun loadDiffSnapshot(threadId: String?, scope: DiffScope): CoreValueResult<DiffSnapshot> =
+        CoreValueResult.Failure(unboundReason, isUnavailable = true)
+
+    override suspend fun loadDiffFile(
+        threadId: String?,
+        scope: DiffScope,
+        path: String,
+    ): CoreValueResult<DiffFileDetail> = CoreValueResult.Failure(unboundReason, isUnavailable = true)
+
+    override suspend fun toggleDiffFileReviewed(
+        threadId: String?,
+        scope: DiffScope,
+        path: String,
+    ): CoreValueResult<Boolean> = CoreValueResult.Failure(unboundReason, isUnavailable = true)
+
+    override suspend fun loadDiffReviewComments(
+        threadId: String?,
+        path: String,
+    ): CoreValueResult<List<PrReviewCommentItem>> = CoreValueResult.Failure(unboundReason, isUnavailable = true)
+
+    override suspend fun loadFilesSnapshot(threadId: String?, dirPath: String): CoreValueResult<FilesSnapshot> =
+        CoreValueResult.Failure(unboundReason, isUnavailable = true)
+
+    override suspend fun setDirectoryExpanded(
+        threadId: String?,
+        dirPath: String,
+        expanded: Boolean,
+    ): CoreValueResult<FilesSnapshot> = CoreValueResult.Failure(unboundReason, isUnavailable = true)
+
+    override suspend fun loadFilePreview(
+        threadId: String?,
+        path: String,
+        startLine: Int,
+        endLine: Int,
+    ): CoreValueResult<FilePreviewResult> = CoreValueResult.Failure(unboundReason, isUnavailable = true)
+
+    override suspend fun searchFiles(
+        threadId: String?,
+        query: String,
+        limit: Int,
+    ): CoreValueResult<List<FileSearchMatchItem>> = CoreValueResult.Failure(unboundReason, isUnavailable = true)
+
+    override suspend fun invalidateFilePath(threadId: String?, path: String): CoreValueResult<FilesSnapshot> =
+        CoreValueResult.Failure(unboundReason, isUnavailable = true)
+
+    override suspend fun loadTerminalSnapshot(threadId: String?): CoreValueResult<TerminalSnapshot> =
+        CoreValueResult.Failure(unboundReason, isUnavailable = true)
+
+    override suspend fun selectTerminalSession(sessionId: String): CoreValueResult<TerminalSnapshot> =
+        CoreValueResult.Failure(unboundReason, isUnavailable = true)
+
+    override suspend fun createTerminalSession(
+        threadId: String?,
+        cwd: String?,
+        title: String?,
+    ): CoreValueResult<TerminalSessionItem> = CoreValueResult.Failure(unboundReason, isUnavailable = true)
+
+    override suspend fun sendTerminalInput(
+        sessionId: String,
+        input: String,
+    ): CoreValueResult<TerminalSessionItem> = CoreValueResult.Failure(unboundReason, isUnavailable = true)
+
+    override suspend fun clearTerminalScrollback(sessionId: String): CoreValueResult<TerminalSessionItem> =
+        CoreValueResult.Failure(unboundReason, isUnavailable = true)
+
+    override suspend fun reconnectTerminalSession(sessionId: String): CoreValueResult<TerminalSessionItem> =
+        CoreValueResult.Failure(unboundReason, isUnavailable = true)
+
+    override suspend fun closeTerminalSession(sessionId: String): CoreValueResult<TerminalSnapshot> =
+        CoreValueResult.Failure(unboundReason, isUnavailable = true)
+
+    override suspend fun loadPullRequests(filter: PrFilter): CoreValueResult<PrSnapshot> =
+        CoreValueResult.Failure(unboundReason, isUnavailable = true)
+
+    override suspend fun loadPullRequestDetail(prId: String): CoreValueResult<PrDetailItem> =
+        CoreValueResult.Failure(unboundReason, isUnavailable = true)
+
+    override suspend fun setPullRequestWatched(prId: String, watched: Boolean): CoreValueResult<PrSummaryItem> =
+        CoreValueResult.Failure(unboundReason, isUnavailable = true)
+
+    override suspend fun performPullRequestAction(
+        prId: String,
+        action: PrActionKind,
+    ): CoreValueResult<PrDetailItem> = CoreValueResult.Failure(unboundReason, isUnavailable = true)
+
     companion object {
         const val DEFAULT_UNBOUND_REASON =
             "Rust client core (M1-INT) is not linked into this scaffold build yet."

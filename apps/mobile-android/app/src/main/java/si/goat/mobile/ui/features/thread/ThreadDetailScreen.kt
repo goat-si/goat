@@ -1,7 +1,9 @@
 package si.goat.mobile.ui.features.thread
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,10 +22,15 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.CallMerge
+import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -39,9 +46,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -53,10 +63,22 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import si.goat.mobile.R
+import si.goat.mobile.core.DiffScope
 import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.features.diffviewer.DiffViewerScreen
+import si.goat.mobile.features.filesbrowser.FilesBrowserScreen
+import si.goat.mobile.features.pullrequests.PullRequestsScreen
+import si.goat.mobile.features.terminal.TerminalScreen
 import si.goat.mobile.ui.components.GoatFeedbackBanner
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
+
+enum class ThreadDevSurfaceSheet {
+    DIFF,
+    FILES,
+    TERMINAL,
+    PULL_REQUESTS,
+}
 
 /**
  * 120Hz-ready thread detail surface:
@@ -93,6 +115,56 @@ fun ThreadDetailScreen(
     }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val framePacedStreamState = rememberFramePacedStreamingText(viewModel.streamingDelta)
+    var activeDevSheet by rememberSaveable(threadId) { mutableStateOf<ThreadDevSurfaceSheet?>(null) }
+    var pendingDiffScope by rememberSaveable(threadId) { mutableStateOf(DiffScope.WORKING_TREE) }
+
+    BackHandler(enabled = activeDevSheet != null) {
+        activeDevSheet = null
+    }
+
+    when (activeDevSheet) {
+        ThreadDevSurfaceSheet.DIFF -> {
+            DiffViewerScreen(
+                threadId = threadId,
+                coreClient = coreClient,
+                initialScope = pendingDiffScope,
+                onNavigateBack = { activeDevSheet = null },
+                modifier = modifier,
+            )
+            return
+        }
+        ThreadDevSurfaceSheet.FILES -> {
+            FilesBrowserScreen(
+                threadId = threadId,
+                coreClient = coreClient,
+                onNavigateBack = { activeDevSheet = null },
+                modifier = modifier,
+            )
+            return
+        }
+        ThreadDevSurfaceSheet.TERMINAL -> {
+            TerminalScreen(
+                threadId = threadId,
+                coreClient = coreClient,
+                onNavigateBack = { activeDevSheet = null },
+                modifier = modifier,
+            )
+            return
+        }
+        ThreadDevSurfaceSheet.PULL_REQUESTS -> {
+            PullRequestsScreen(
+                coreClient = coreClient,
+                onNavigateBack = { activeDevSheet = null },
+                onJumpToDiff = {
+                    pendingDiffScope = DiffScope.BRANCH_BASE
+                    activeDevSheet = ThreadDevSurfaceSheet.DIFF
+                },
+                modifier = modifier,
+            )
+            return
+        }
+        null -> Unit
+    }
 
     // Keyed strictly per (coreClient, threadId) so scroll position never bleeds across threads.
     val listState = remember(coreClient, threadId) { LazyListState() }
@@ -134,6 +206,18 @@ fun ThreadDetailScreen(
             },
             isStreaming = state.isStreaming,
             onNavigateBack = onNavigateBack,
+        )
+
+        HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
+
+        ThreadDevSurfaceToolbarStrip(
+            onOpenDiff = {
+                pendingDiffScope = DiffScope.WORKING_TREE
+                activeDevSheet = ThreadDevSurfaceSheet.DIFF
+            },
+            onOpenFiles = { activeDevSheet = ThreadDevSurfaceSheet.FILES },
+            onOpenTerminal = { activeDevSheet = ThreadDevSurfaceSheet.TERMINAL },
+            onOpenPullRequests = { activeDevSheet = ThreadDevSurfaceSheet.PULL_REQUESTS },
         )
 
         HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
@@ -302,6 +386,53 @@ private fun ThreadDetailHeader(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+        }
+    }
+}
+
+@Composable
+private fun ThreadDevSurfaceToolbarStrip(
+    onOpenDiff: () -> Unit,
+    onOpenFiles: () -> Unit,
+    onOpenTerminal: () -> Unit,
+    onOpenPullRequests: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        DevToolPillButton("Diff", Icons.Rounded.Code, onOpenDiff)
+        DevToolPillButton("Files", Icons.Rounded.Folder, onOpenFiles)
+        DevToolPillButton("Terminal", Icons.Rounded.Terminal, onOpenTerminal)
+        DevToolPillButton("PRs", Icons.Rounded.CallMerge, onOpenPullRequests)
+    }
+}
+
+@Composable
+private fun DevToolPillButton(
+    label: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+) {
+    val colors = GoatTheme.colors
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(20.dp),
+        color = colors.groupedCard,
+        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+        modifier = Modifier.height(GoatTokens.MinTouchTarget),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(icon, contentDescription = "Open $label", tint = colors.foreground, modifier = Modifier.size(16.dp))
+            Text(label, style = MaterialTheme.typography.labelLarge, color = colors.foreground)
         }
     }
 }

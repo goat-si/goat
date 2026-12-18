@@ -105,4 +105,62 @@ interface GoatCoreClient {
     suspend fun setNotificationPrivacy(mode: NotificationPrivacyMode): CoreActionResult
 
     suspend fun clearVolatileCache(): CoreActionResult
+
+    // M4-A Developer Surfaces (1:1 mirror of iOS GoatCoreClientProtocol & Rust M1-H1)
+    suspend fun loadDiffSnapshot(threadId: String?, scope: DiffScope): CoreValueResult<DiffSnapshot>
+
+    suspend fun loadDiffFile(threadId: String?, scope: DiffScope, path: String): CoreValueResult<DiffFileDetail>
+
+    suspend fun toggleDiffFileReviewed(threadId: String?, scope: DiffScope, path: String): CoreValueResult<Boolean>
+
+    suspend fun loadDiffReviewComments(threadId: String?, path: String): CoreValueResult<List<PrReviewCommentItem>>
+
+    suspend fun loadFilesSnapshot(threadId: String?, dirPath: String): CoreValueResult<FilesSnapshot>
+
+    suspend fun setDirectoryExpanded(
+        threadId: String?,
+        dirPath: String,
+        expanded: Boolean,
+    ): CoreValueResult<FilesSnapshot>
+
+    suspend fun loadFilePreview(
+        threadId: String?,
+        path: String,
+        startLine: Int,
+        endLine: Int,
+    ): CoreValueResult<FilePreviewResult>
+
+    suspend fun searchFiles(
+        threadId: String?,
+        query: String,
+        limit: Int,
+    ): CoreValueResult<List<FileSearchMatchItem>>
+
+    suspend fun invalidateFilePath(threadId: String?, path: String): CoreValueResult<FilesSnapshot>
+
+    suspend fun loadTerminalSnapshot(threadId: String?): CoreValueResult<TerminalSnapshot>
+
+    suspend fun selectTerminalSession(sessionId: String): CoreValueResult<TerminalSnapshot>
+
+    suspend fun createTerminalSession(
+        threadId: String?,
+        cwd: String?,
+        title: String?,
+    ): CoreValueResult<TerminalSessionItem>
+
+    suspend fun sendTerminalInput(sessionId: String, input: String): CoreValueResult<TerminalSessionItem>
+
+    suspend fun clearTerminalScrollback(sessionId: String): CoreValueResult<TerminalSessionItem>
+
+    suspend fun reconnectTerminalSession(sessionId: String): CoreValueResult<TerminalSessionItem>
+
+    suspend fun closeTerminalSession(sessionId: String): CoreValueResult<TerminalSnapshot>
+
+    suspend fun loadPullRequests(filter: PrFilter): CoreValueResult<PrSnapshot>
+
+    suspend fun loadPullRequestDetail(prId: String): CoreValueResult<PrDetailItem>
+
+    suspend fun setPullRequestWatched(prId: String, watched: Boolean): CoreValueResult<PrSummaryItem>
+
+    suspend fun performPullRequestAction(prId: String, action: PrActionKind): CoreValueResult<PrDetailItem>
 }

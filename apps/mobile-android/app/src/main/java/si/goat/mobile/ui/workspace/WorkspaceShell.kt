@@ -34,9 +34,12 @@ import kotlinx.coroutines.launch
 import si.goat.mobile.CutoverMigrationState
 import si.goat.mobile.R
 import si.goat.mobile.core.CoreActionResult
+import si.goat.mobile.core.DiffScope
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.LibrarySectionId
 import si.goat.mobile.core.WorkspaceSnapshot
+import si.goat.mobile.features.diffviewer.DiffViewerScreen
+import si.goat.mobile.features.pullrequests.PullRequestsScreen
 import si.goat.mobile.ui.components.GoatFeedbackBanner
 import si.goat.mobile.ui.features.bots.BotsScreen
 import si.goat.mobile.ui.features.inbox.InboxScreen
@@ -52,6 +55,8 @@ private enum class ActiveOverlay {
     NONE,
     PAIRING,
     THREAD,
+    PULL_REQUESTS,
+    DIFF,
 }
 
 @Composable
@@ -101,6 +106,8 @@ fun GoatWorkspaceApp(
 
         val effectiveOverlay = when {
             activeOverlay == ActiveOverlay.PAIRING -> ActiveOverlay.PAIRING
+            activeOverlay == ActiveOverlay.PULL_REQUESTS -> ActiveOverlay.PULL_REQUESTS
+            activeOverlay == ActiveOverlay.DIFF -> ActiveOverlay.DIFF
             activeOverlay == ActiveOverlay.THREAD &&
                 !windowLayout.showsSplitDetailPane &&
                 !selectedThreadId.isNullOrBlank() -> ActiveOverlay.THREAD
@@ -161,6 +168,25 @@ fun GoatWorkspaceApp(
             return@BoxWithConstraints
         }
 
+        if (effectiveOverlay == ActiveOverlay.PULL_REQUESTS) {
+            PullRequestsScreen(
+                coreClient = coreClient,
+                onNavigateBack = { activeOverlay = ActiveOverlay.NONE },
+                onJumpToDiff = { activeOverlay = ActiveOverlay.DIFF },
+            )
+            return@BoxWithConstraints
+        }
+
+        if (effectiveOverlay == ActiveOverlay.DIFF) {
+            DiffViewerScreen(
+                threadId = selectedThreadId,
+                coreClient = coreClient,
+                initialScope = DiffScope.BRANCH_BASE,
+                onNavigateBack = { activeOverlay = ActiveOverlay.NONE },
+            )
+            return@BoxWithConstraints
+        }
+
         val showTopCutoverAlert = cutoverState is CutoverMigrationState.Incomplete ||
             cutoverState is CutoverMigrationState.Failed
 
@@ -188,7 +214,13 @@ fun GoatWorkspaceApp(
                 onOpenPairing = { activeOverlay = ActiveOverlay.PAIRING },
                 onOpenThread = openThread,
                 onCreateNewThread = createNewThread,
-                onSelectLibrarySection = { activeLibrarySection = it },
+                onSelectLibrarySection = { section ->
+                    if (section == LibrarySectionId.PULL_REQUESTS) {
+                        activeOverlay = ActiveOverlay.PULL_REQUESTS
+                    } else {
+                        activeLibrarySection = section
+                    }
+                },
             )
         } else {
             CompactBottomBarWorkspace(
@@ -211,7 +243,13 @@ fun GoatWorkspaceApp(
                 onOpenPairing = { activeOverlay = ActiveOverlay.PAIRING },
                 onOpenThread = openThread,
                 onCreateNewThread = createNewThread,
-                onSelectLibrarySection = { activeLibrarySection = it },
+                onSelectLibrarySection = { section ->
+                    if (section == LibrarySectionId.PULL_REQUESTS) {
+                        activeOverlay = ActiveOverlay.PULL_REQUESTS
+                    } else {
+                        activeLibrarySection = section
+                    }
+                },
             )
         }
     }

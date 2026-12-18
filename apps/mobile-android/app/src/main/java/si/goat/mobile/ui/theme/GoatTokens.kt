@@ -70,6 +70,16 @@ data class GoatColorTokens(
     val prMergedSurface: Color,
     val prDraft: Color,
     val prDraftSurface: Color,
+    // Diff & Terminal semantic tokens (1:1 mirror of iOS SSOT GoatTokens.swift)
+    val diffAddForeground: Color,
+    val diffAddSurface: Color,
+    val diffRemoveForeground: Color,
+    val diffRemoveSurface: Color,
+    val diffHunkForeground: Color,
+    val diffHunkSurface: Color,
+    val terminalCanvas: Color,
+    val terminalForeground: Color,
+    val terminalMuted: Color,
 ) {
     fun toMaterialColorScheme(): ColorScheme =
         if (isDark) {
@@ -204,6 +214,15 @@ object GoatTokens {
         prMergedSurface = Color(0x1A7C3AED),
         prDraft = LightPrDraft,
         prDraftSurface = Color(0x1A6B7280),
+        diffAddForeground = Color(0xFF047857),
+        diffAddSurface = Color(0xFFECFDF5),
+        diffRemoveForeground = Color(0xFFB91C1C),
+        diffRemoveSurface = Color(0xFFFEF2F2),
+        diffHunkForeground = Color(0xFF0169CC),
+        diffHunkSurface = Color(0xFFEFF6FF),
+        terminalCanvas = Color(0xFF181818),
+        terminalForeground = Color(0xFFECECEC),
+        terminalMuted = Color(0xFFA3A3A3),
     )
 
     val DarkColors = GoatColorTokens(
@@ -246,6 +265,15 @@ object GoatTokens {
         prMergedSurface = Color(0x24A78BFA),
         prDraft = DarkPrDraft,
         prDraftSurface = Color(0x24A8A8A8),
+        diffAddForeground = Color(0xFF34D399),
+        diffAddSurface = Color(0xFF132A22),
+        diffRemoveForeground = Color(0xFFF87171),
+        diffRemoveSurface = Color(0xFF30181A),
+        diffHunkForeground = Color(0xFF60A5FA),
+        diffHunkSurface = Color(0xFF192433),
+        terminalCanvas = Color(0xFF141414),
+        terminalForeground = Color(0xFFECECEC),
+        terminalMuted = Color(0xFFA3A3A3),
     )
 
     /**
@@ -367,6 +395,14 @@ object GoatTokens {
         fontWeight = FontWeight.Medium,
         fontSize = 12.sp,
         lineHeight = 16.sp,
+        fontFeatureSettings = TabularFontFeature,
+    )
+
+    val MonoStyle = TextStyle(
+        fontFamily = FontFamily.Monospace,
+        fontWeight = FontWeight.Normal,
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
         fontFeatureSettings = TabularFontFeature,
     )
 }
