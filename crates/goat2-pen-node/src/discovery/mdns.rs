@@ -172,12 +172,14 @@ impl Direct {
                     Ok(t) => {
                         let t = Arc::new(t);
                         tokio::select! {
-                            r = Discovery::start(Arc::clone(&t), rec, opts) => {
-                                r.map(|d| Run::Multicast(d, Arc::clone(&t))).map_err(|e| e.to_string())
-                            }
+                            // the run's end wins over a start that is ready in the same poll
+                            biased;
                             () = run.cancelled() => {
                                 t.close();
                                 return;
+                            }
+                            r = Discovery::start(Arc::clone(&t), rec, opts) => {
+                                r.map(|d| Run::Multicast(d, Arc::clone(&t))).map_err(|e| e.to_string())
                             }
                         }
                     }
@@ -193,12 +195,14 @@ impl Direct {
                     Arc::new(bus.join(&self.keys().node_id))
                 };
                 tokio::select! {
-                    r = Discovery::start(Arc::clone(&t), rec, opts) => {
-                        r.map(|d| Run::Memory(d, Arc::clone(&t))).map_err(|e| e.to_string())
-                    }
+                    // the run's end wins over a start that is ready in the same poll
+                    biased;
                     () = run.cancelled() => {
                         t.close();
                         return;
+                    }
+                    r = Discovery::start(Arc::clone(&t), rec, opts) => {
+                        r.map(|d| Run::Memory(d, Arc::clone(&t))).map_err(|e| e.to_string())
                     }
                 }
             }

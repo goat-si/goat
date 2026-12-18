@@ -37,6 +37,8 @@ fn opts() -> DiscoveryOptions {
 enum AfterAdd {
     Hang,
     Fail,
+    /// The first read after the add fails, the next (the call's compensation) hangs.
+    FailThenHang,
 }
 
 /// A fake Tailscale CLI over one serve config.
@@ -63,17 +65,25 @@ impl Fake {
         let a: Vec<&str> = args.iter().map(String::as_str).collect();
         match a.as_slice() {
             ["serve", "status", "--json"] => {
-                if self.added.load(Ordering::SeqCst)
-                    && self.post_add_reads.fetch_add(1, Ordering::SeqCst) == 0
-                {
-                    self.entered.notify_one();
-                    match self.after {
-                        // dropped when the run ends; never answers
-                        AfterAdd::Hang => std::future::pending::<()>().await,
-                        AfterAdd::Fail => {
-                            return Err("exit status: 1: tailscaled is restarting".into());
-                        }
+                let n = if self.added.load(Ordering::SeqCst) {
+                    self.post_add_reads.fetch_add(1, Ordering::SeqCst) + 1
+                } else {
+                    0
+                };
+                match (self.after, n) {
+                    // dropped when the run ends; never answers
+                    (AfterAdd::Hang, 1) | (AfterAdd::FailThenHang, 2) => {
+                        self.entered.notify_one();
+                        std::future::pending::<()>().await;
                     }
+                    (AfterAdd::Fail, 1) => {
+                        self.entered.notify_one();
+                        return Err("exit status: 1: tailscaled is restarting".into());
+                    }
+                    (AfterAdd::FailThenHang, 1) => {
+                        return Err("exit status: 1: tailscaled is restarting".into());
+                    }
+                    _ => {}
                 }
                 Ok(serde_json::to_vec(&*self.config.lock().unwrap()).unwrap())
             }
@@ -150,6 +160,36 @@ async fn a_route_added_while_the_node_fails_closed_is_removed_by_the_stop() {
         "{answer}"
     );
     assert_eq!(r.core.direct().get().state, "off");
+    r.core.stop(StopReason::Signal);
+    tokio::time::timeout(WAIT, r.task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(fake.routes_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_compensation_that_hangs_when_the_node_fails_closed_is_finished_by_the_stop() {
+    let fake = Fake::new(AfterAdd::FailThenHang);
+    let (o, _port) = windows_tailnet(&fake);
+    let s = scratch(&[]);
+    let lane = DiscoveryLane::new(o);
+    let r = start(&s, s.options(), &[&lane]).await;
+    let sock = s.sock();
+    let pending = tokio::spawn(async move {
+        call_verified(&sock, b"{\"op\":\"direct.set\",\"mode\":\"tailnet\"}\n").await
+    });
+    // the read after the add failed; the call's own removal is waiting on Tailscale
+    tokio::time::timeout(WAIT, fake.entered.notified())
+        .await
+        .unwrap();
+    assert!(!fake.routes_empty());
+    r.core
+        .enter_fail_closed("test: fail closed during the compensation");
+    // the call still owned the addition, so the stop finishes it: the route and its record go
+    until(|| fake.routes_empty() && !s.path(SERVE_OWNER_FILE).exists()).await;
+    tokio::time::timeout(WAIT, pending).await.unwrap().unwrap();
     r.core.stop(StopReason::Signal);
     tokio::time::timeout(WAIT, r.task)
         .await

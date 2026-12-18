@@ -306,18 +306,23 @@ async fn run_tailscale(args: Vec<String>) -> Result<Vec<u8>, String> {
 impl Direct {
     /// One CLI call, bounded; it ends early when `stop` (the run) ends. Removals pass none: they run after the stop.
     async fn tailscale(&self, args: &[&str], stop: Option<&Cancel>) -> Result<Vec<u8>, String> {
+        let never = Cancel::new();
+        let stop = stop.unwrap_or(&never);
+        // No call starts once the run ended, and the end wins over a call that is ready in the same poll.
+        if stop.is_cancelled() {
+            return Err("the run ended".into());
+        }
         let args: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
         let call = match &self.opts.tailscale {
             Some(f) => f(args),
             None => Box::pin(run_tailscale(args)),
         };
-        let never = Cancel::new();
-        let stop = stop.unwrap_or(&never);
         tokio::select! {
+            biased;
+            () = stop.cancelled() => Err("the run ended".into()),
             r = tokio::time::timeout(SERVE_COMMAND_TIMEOUT, call) => {
                 r.unwrap_or_else(|_| Err("signal: killed (timed out)".into()))
             }
-            () = stop.cancelled() => Err("the run ended".into()),
         }
     }
 
@@ -388,8 +393,8 @@ impl Direct {
     }
 
     /// `settleServeOwned`: `o` stays named only while Tailscale holds exactly that route (or cannot be read).
-    async fn settle_serve_owned(&self, core: &Core, o: &ServeOwner) {
-        if let Ok(cfg) = self.serve_status(None).await
+    async fn settle_serve_owned(&self, core: &Core, o: &ServeOwner, stop: Option<&Cancel>) {
+        if let Ok(cfg) = self.serve_status(stop).await
             && port_state(&cfg, o.port, &o.target) != PortState::Goat
         {
             Self::forget_serve_owned(core, o);
@@ -495,9 +500,10 @@ impl Direct {
             .tailscale(&["serve", "--bg", &flag, &to], Some(run))
             .await
         {
-            if self.give_up_adding(&this) {
-                self.settle_serve_owned(core, &this).await;
-            }
+            // Still reserved while it settles: a stop meanwhile ends this read and finishes the addition itself,
+            // after this call is over, so one owner cleans up at a time.
+            self.settle_serve_owned(core, &this, Some(run)).await;
+            self.give_up_adding(&this);
             return Err(err_serve_unavailable(&e));
         }
         let cfg = match self.serve_status(Some(run)).await {
@@ -505,9 +511,9 @@ impl Direct {
             Err(e) => {
                 // The route may be in place: it goes again when it is exactly GOAT's (the stop does it when it took
                 // the transaction over); one Tailscale cannot be asked about stays named for the next start.
-                if self.give_up_adding(&this) {
-                    self.drop_serve_owned(core, &this, None).await;
-                }
+                // Still reserved while it compensates (see above).
+                self.drop_serve_owned(core, &this, Some(run)).await;
+                self.give_up_adding(&this);
                 return Err(err_serve_unavailable(&e));
             }
         };
@@ -660,8 +666,15 @@ impl Direct {
             }
         };
         if let Some(taken) = late {
+            // Removed here only while this call still owns the addition; a stop that took it over removes it.
             if let Some(r) = taken {
-                self.release_route(core, r).await;
+                let o = ServeOwner {
+                    port: r.port,
+                    target: r.target.clone(),
+                };
+                if self.give_up_adding(&o) {
+                    self.release_route(core, r).await;
+                }
             }
             return true;
         }

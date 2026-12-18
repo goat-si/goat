@@ -311,7 +311,7 @@ impl Direct {
     /// `directCandidates`: what a paired phone may dial: the addrs record's addresses (sorted), then the LAN
     /// addresses a listener serves that passed the self-probe; canonical, at most 16; none without a listener.
     pub async fn direct_candidates(&self, core: &Core) -> Vec<String> {
-        let (listeners, identity) = (self.reachable(), self.listener_identity());
+        let (listeners, serving) = self.serving_now();
         if listeners.is_empty() {
             return Vec::new();
         }
@@ -331,7 +331,7 @@ impl Direct {
         let (lan, _) = self
             .verified_lan(core, &run, &listeners, MAX_LAN_PROBES)
             .await;
-        if run.is_cancelled() || self.listener_identity() != identity {
+        if run.is_cancelled() || !self.still_serving(&serving) {
             // The listeners changed (or the run ended) while probing: the verdicts are about sockets that are gone.
             return Vec::new();
         }

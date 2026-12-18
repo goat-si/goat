@@ -69,6 +69,13 @@ impl Bound {
     }
 }
 
+/// A snapshot of what serves direct sessions ([`Direct::serving_now`]).
+pub(crate) struct Serving {
+    listeners: Vec<Arc<Bound>>,
+    serve: Option<ServeRoute>,
+    front: Vec<IpAddr>,
+}
+
 /// lan mode's diagnosis while its wildcard listener runs (`lanIssue`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct LanIssue {
@@ -307,16 +314,29 @@ impl Direct {
         self.lock().reachable()
     }
 
-    /// Which listeners and route run now, by identity: a listener closed and opened again on the same address is a
-    /// different one (the self-probe's verdicts were about the old socket).
-    pub(crate) fn listener_identity(&self) -> (Vec<usize>, Option<ServeRoute>, Vec<IpAddr>) {
+    /// What a direct session reaches now and which listeners and route serve it, read in one step. The listeners are
+    /// held (not their addresses), so one closed and opened again on the same port compares as different.
+    pub(crate) fn serving_now(&self) -> (Vec<SocketAddr>, Serving) {
         let st = self.lock();
-        let ids = st
-            .listeners
-            .iter()
-            .map(|l| Arc::as_ptr(l) as usize)
-            .collect();
-        (ids, st.serve.clone(), st.front.clone())
+        let serving = Serving {
+            listeners: st.listeners.clone(),
+            serve: st.serve.clone(),
+            front: st.front.clone(),
+        };
+        (st.reachable(), serving)
+    }
+
+    /// Whether the listeners and route that serve now are still those of `then`.
+    pub(crate) fn still_serving(&self, then: &Serving) -> bool {
+        let st = self.lock();
+        st.listeners.len() == then.listeners.len()
+            && st
+                .listeners
+                .iter()
+                .zip(&then.listeners)
+                .all(|(a, b)| Arc::ptr_eq(a, b))
+            && st.serve == then.serve
+            && st.front == then.front
     }
 
     pub(crate) fn settled_tailnet(&self) -> Vec<IpAddr> {
