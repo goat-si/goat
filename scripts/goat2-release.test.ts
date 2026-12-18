@@ -810,13 +810,17 @@ NodeTest.test("ci.yml runs every required job but Repo Hygiene only on a lane=fu
 // goat2-releases list passed 2.39 MiB and every release cut died with ENOBUFS. These outputs are about 3 MiB.
 const LARGE_OUTPUT_BYTES = 3 * 1024 * 1024;
 
-/** Runs `run` with a fresh temp folder first on PATH (for gh/git shims), then restores PATH and removes the folder. */
+/**
+ * Runs `run` with a fresh temp folder first on PATH (for gh/git shims), then restores PATH and removes the folder.
+ * The live ports spawn with that folder as cwd, so shims read their fixtures by relative name.
+ */
 function withShimDirOnPath<T>(run: (dir: string) => Promise<T>): Promise<T> {
   const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "goat2-release-test-"));
   const previousPath = process.env.PATH;
-  process.env.PATH = `${dir}${NodePath.delimiter}${previousPath ?? ""}`;
+  process.env.PATH = previousPath === undefined ? dir : `${dir}${NodePath.delimiter}${previousPath}`;
   return run(dir).finally(() => {
-    process.env.PATH = previousPath;
+    if (previousPath === undefined) delete process.env.PATH;
+    else process.env.PATH = previousPath;
     NodeFS.rmSync(dir, { recursive: true, force: true });
   });
 }
@@ -834,9 +838,8 @@ NodeTest.test("live listPublishedReleases reads a slurped gh api release list la
   const json = JSON.stringify([page]);
   NodeAssert.ok(json.length > LARGE_OUTPUT_BYTES);
   await withShimDirOnPath(async (dir) => {
-    const jsonPath = NodePath.join(dir, "releases.json");
-    NodeFS.writeFileSync(jsonPath, json);
-    NodeFS.writeFileSync(NodePath.join(dir, "gh"), `#!/bin/sh\ncat '${jsonPath}'\n`, { mode: 0o755 });
+    NodeFS.writeFileSync(NodePath.join(dir, "releases.json"), json);
+    NodeFS.writeFileSync(NodePath.join(dir, "gh"), "#!/bin/sh\nexec /bin/cat releases.json\n", { mode: 0o755 });
     const ports = createLiveReleaseGatePorts({ repo: DEFAULT_SOURCE_REPO, releasesRepo: DEFAULT_RELEASES_REPO, cwd: dir });
     const releases = await ports.listPublishedReleases();
     NodeAssert.equal(releases.length, count);
@@ -849,9 +852,8 @@ NodeTest.test("live listExistingTags reads git output larger than 1 MiB", { skip
   const tags = Array.from({ length: count }, (_, i) => `goat2-v0.1.0-nightly.20261101.${i + 1}`).join("\n");
   NodeAssert.ok(tags.length > 1024 * 1024);
   await withShimDirOnPath(async (dir) => {
-    const tagsPath = NodePath.join(dir, "tags.txt");
-    NodeFS.writeFileSync(tagsPath, tags);
-    NodeFS.writeFileSync(NodePath.join(dir, "git"), `#!/bin/sh\nif [ "$1" = tag ]; then cat '${tagsPath}'; fi\n`, { mode: 0o755 });
+    NodeFS.writeFileSync(NodePath.join(dir, "tags.txt"), tags);
+    NodeFS.writeFileSync(NodePath.join(dir, "git"), '#!/bin/sh\nif [ "$1" = tag ]; then exec /bin/cat tags.txt; fi\n', { mode: 0o755 });
     const ports = createLiveReleaseGatePorts({ repo: DEFAULT_SOURCE_REPO, releasesRepo: DEFAULT_RELEASES_REPO, cwd: dir });
     const existing = await ports.listExistingTags();
     NodeAssert.equal(existing.length, count);
