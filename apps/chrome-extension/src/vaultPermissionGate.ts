@@ -50,6 +50,45 @@ function normalizeHttpOrigin(rawOrigin: string): string | null {
   }
 }
 
+function hasSensitiveHeaderInContainer(headers: unknown): boolean {
+  if (Array.isArray(headers)) {
+    for (const entry of headers) {
+      if (isRecord(entry) && typeof entry["name"] === "string") {
+        if (SENSITIVE_AUTH_HEADER_NAMES.has(entry["name"].trim().toLowerCase())) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+  if (isRecord(headers)) {
+    for (const name of Object.keys(headers)) {
+      if (SENSITIVE_AUTH_HEADER_NAMES.has(name.trim().toLowerCase())) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function containsVaultMarkerKey(value: unknown, depth: number): boolean {
+  if (depth > 6 || value === null || value === undefined) return false;
+  if (Array.isArray(value)) {
+    return value.some((item) => containsVaultMarkerKey(item, depth + 1));
+  }
+  if (isRecord(value)) {
+    for (const [key, nested] of Object.entries(value)) {
+      if (key === "vaultCredential" || key === "vaultSecretRef") {
+        return true;
+      }
+      if (containsVaultMarkerKey(nested, depth + 1)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /**
  * Return true when a CDP command attempts to inject/forward credentials or auth headers.
  */
@@ -57,23 +96,22 @@ export function isCredentialForwardingCdpCommand(
   method: string,
   params?: Record<string, unknown>,
 ): boolean {
-  if (method === "Fetch.continueWithAuth") {
+  if (method === "Fetch.continueWithAuth" || method === "Network.continueInterceptedRequest") {
     const resp = params?.["authChallengeResponse"];
     if (isRecord(resp) && resp["response"] === "ProvideCredentials") {
       return true;
     }
   }
-  if (method === "Network.setExtraHTTPHeaders") {
-    const headers = params?.["headers"];
-    if (isRecord(headers)) {
-      for (const name of Object.keys(headers)) {
-        if (SENSITIVE_AUTH_HEADER_NAMES.has(name.trim().toLowerCase())) {
-          return true;
-        }
-      }
+  if (
+    method === "Network.setExtraHTTPHeaders" ||
+    method === "Fetch.continueRequest" ||
+    method === "Network.continueInterceptedRequest"
+  ) {
+    if (hasSensitiveHeaderInContainer(params?.["headers"])) {
+      return true;
     }
   }
-  if (params !== undefined && (params["vaultCredential"] !== undefined || params["vaultSecretRef"] !== undefined)) {
+  if (params !== undefined && containsVaultMarkerKey(params, 0)) {
     return true;
   }
   return false;
@@ -135,10 +173,15 @@ export class VaultPermissionGate {
       }
     }
 
-    const boundedTtl = Math.max(
-      1_000,
-      Math.min(MAX_VAULT_GRANT_TTL_MS, Math.floor(input.ttlMs ?? DEFAULT_VAULT_GRANT_TTL_MS)),
-    );
+    const rawTtl = input.ttlMs === undefined ? DEFAULT_VAULT_GRANT_TTL_MS : input.ttlMs;
+    if (typeof rawTtl !== "number" || !Number.isFinite(rawTtl) || rawTtl <= 0) {
+      throw new BridgeOperationError({
+        code: "vault_permission_denied",
+        message: "Refused vault credential grant: ttlMs must be a positive finite number.",
+        nothingSent: true,
+      });
+    }
+    const boundedTtl = Math.max(1_000, Math.min(MAX_VAULT_GRANT_TTL_MS, Math.floor(rawTtl)));
     const expiresAtMs = this.clock.monoNow() + boundedTtl;
     const grant: ActiveVaultGrant = {
       sessionId,
@@ -166,7 +209,7 @@ export class VaultPermissionGate {
       const grant = this.grantsBySession.get(input.sessionId.trim());
       if (
         !grant ||
-        grant.expiresAtMs < now ||
+        !(grant.expiresAtMs >= now) ||
         grant.tabId !== input.tabId ||
         grant.origin !== normalizedOrigin
       ) {
@@ -242,7 +285,7 @@ export class VaultPermissionGate {
   private pruneExpired(): void {
     const now = this.clock.monoNow();
     for (const [key, grant] of this.grantsBySession.entries()) {
-      if (grant.expiresAtMs < now) {
+      if (!(grant.expiresAtMs >= now)) {
         this.grantsBySession.delete(key);
       }
     }

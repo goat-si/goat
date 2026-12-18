@@ -35,8 +35,10 @@ export interface SessionHelperContext {
   readonly getTabState: (tabId: number) => TabDebuggerState;
   readonly isUserCanceled: (tabId: number) => boolean;
   readonly recordUserCancel: (tabId: number) => void;
-  readonly markTabWithheld: (tabId: number) => void;
-  readonly enterWithheldFromEvent?: (tabId: number) => void;
+  readonly markTabWithheld: (tabId: number, withheldUrl?: string) => void;
+  readonly enterWithheldFromEvent?: (tabId: number, withheldUrl?: string) => void;
+  readonly revokeVaultForTab?: (tabId: number) => void;
+  readonly revokeVaultForTabExceptUrl?: (tabId: number, url: string | undefined) => void;
   readonly tabEpoch: (tabId: number) => number;
   readonly bumpTabEpoch: (tabId: number) => number;
   readonly bumpSurfaceGeneration: (tabId: number, options?: { readonly markMustLookAgain?: boolean }) => void;
@@ -293,6 +295,7 @@ export async function handleDebuggerDetachHelper(
   }
 
   if (reason === "replaced_with_devtools") {
+    ctx.revokeVaultForTab?.(tabId);
     ctx.setTabState(tabId, "devtools_open");
     ctx.callbacks.emitCdpDetach({ v: PROTOCOL_VERSION, t: "cdp.detach", tabId, reason });
     return;
@@ -300,6 +303,7 @@ export async function handleDebuggerDetachHelper(
 
   const aliveTab = await ctx.api.getTab(tabId).catch(() => null);
   if (!aliveTab) {
+    ctx.revokeVaultForTab?.(tabId);
     ctx.setTabState(tabId, "closed");
     ctx.callbacks.emitCdpDetach({ v: PROTOCOL_VERSION, t: "cdp.detach", tabId, reason: "target_closed" });
     ctx.callbacks.emitTabRemoved({ v: PROTOCOL_VERSION, t: "tab.removed", tabId });
@@ -308,9 +312,14 @@ export async function handleDebuggerDetachHelper(
 
   // If a driven tab navigated onto an embedded PDF viewer or browser internal page,
   // retain ownership fail-closed in `withheld` state without attempting reattach.
-  const aliveUrl = aliveTab.url ?? aliveTab.pendingUrl;
-  if (ctx.api.isDrivenTab?.(tabId) === true && classifyWithheldTabUrl(aliveUrl).withheld) {
-    ctx.markTabWithheld(tabId);
+  const aliveUrl = aliveTab.pendingUrl ?? aliveTab.url;
+  if (
+    ctx.api.isDrivenTab?.(tabId) === true &&
+    (classifyWithheldTabUrl(aliveTab.pendingUrl).withheld ||
+      classifyWithheldTabUrl(aliveTab.url).withheld)
+  ) {
+    ctx.markTabWithheld(tabId, aliveUrl);
+    ctx.revokeVaultForTab?.(tabId);
     ctx.callbacks.emitCdpDetach({ v: PROTOCOL_VERSION, t: "cdp.detach", tabId, reason: "target_closed" });
     return;
   }
@@ -350,26 +359,46 @@ export async function handleDebuggerDetachHelper(
       }
       try {
         await ctx.attachAndRearmDomains(tabId);
+        if (ctx.isUserCanceled(tabId) || ctx.humanYield.isPaused(tabId)) {
+          ctx.setTabState(tabId, "user_in_control");
+          return;
+        }
         ctx.bumpSurfaceGeneration(tabId);
         reattached = true;
         return;
       } catch (err) {
+        if (
+          (err instanceof BridgeOperationError && err.code === "user_in_control") ||
+          ctx.isUserCanceled(tabId) ||
+          ctx.humanYield.isPaused(tabId)
+        ) {
+          ctx.setTabState(tabId, "user_in_control");
+          return;
+        }
         if (isFatalAttachRefusal(err)) {
           break;
         }
       }
     }
 
+    if (ctx.isUserCanceled(tabId) || ctx.humanYield.isPaused(tabId)) {
+      ctx.setTabState(tabId, "user_in_control");
+      return;
+    }
+
     const finalTab = tabStillAlive ? await ctx.api.getTab(tabId).catch(() => null) : null;
     if (!finalTab) {
+      ctx.revokeVaultForTab?.(tabId);
       ctx.setTabState(tabId, "closed");
       ctx.callbacks.emitCdpDetach({ v: PROTOCOL_VERSION, t: "cdp.detach", tabId, reason: "target_closed" });
       ctx.callbacks.emitTabRemoved({ v: PROTOCOL_VERSION, t: "tab.removed", tabId });
     } else if (
       ctx.api.isDrivenTab?.(tabId) === true &&
-      classifyWithheldTabUrl(finalTab.url ?? finalTab.pendingUrl).withheld
+      (classifyWithheldTabUrl(finalTab.pendingUrl).withheld ||
+        classifyWithheldTabUrl(finalTab.url).withheld)
     ) {
-      ctx.markTabWithheld(tabId);
+      ctx.markTabWithheld(tabId, finalTab.pendingUrl ?? finalTab.url);
+      ctx.revokeVaultForTab?.(tabId);
       ctx.callbacks.emitCdpDetach({ v: PROTOCOL_VERSION, t: "cdp.detach", tabId, reason: "target_closed" });
     } else {
       ctx.setTabState(tabId, "detached_idle");
@@ -408,8 +437,9 @@ export function handleDebuggerEventHelper(
     ) {
       const resp = isRecord(safeParams["response"]) ? safeParams["response"] : undefined;
       const mimeType = typeof resp?.["mimeType"] === "string" ? resp["mimeType"] : undefined;
+      const respUrl = typeof resp?.["url"] === "string" ? resp["url"] : undefined;
       if (classifyWithheldTabUrl(undefined, mimeType).withheld) {
-        ctx.enterWithheldFromEvent?.(tabId);
+        ctx.enterWithheldFromEvent?.(tabId, respUrl);
         return;
       }
     }
@@ -449,6 +479,8 @@ export function handleDebuggerEventHelper(
       if (mainFrameId !== undefined) {
         runtime.mainFrameId = mainFrameId;
         runtime.isolatedWorlds.clear();
+        const frameUrl = typeof frame?.["url"] === "string" ? frame["url"] : undefined;
+        ctx.revokeVaultForTabExceptUrl?.(tabId, frameUrl);
         ctx.bumpSurfaceGeneration(tabId, { markMustLookAgain: isBfCacheRestore });
         ctx.humanYield.resetOverlayForNavigation(tabId);
         void ctx.humanYield.mountOverlayAndWatch(tabId);

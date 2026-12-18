@@ -434,7 +434,11 @@ describe("G2-EXT-4 P0: Vault permission gate", () => {
       }),
     ).resolves.toEqual({});
 
-    // Cross-origin child OOPIF session MUST NEVER receive forwarded credentials even with active top-level grant
+    // Register a legitimate cross-origin child OOPIF session first; even an admitted OOPIF MUST NEVER receive forwarded credentials
+    h.dbg.handleDebuggerEvent({ tabId: 10 }, "Target.attachedToTarget", {
+      sessionId: "child-oopif-session-1",
+      targetInfo: { targetId: "oopif-1", type: "iframe", url: "https://widget.other.example/frame" },
+    });
     await expect(
       h.dbg.sendCommand(
         10,

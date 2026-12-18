@@ -19,6 +19,7 @@ import type { UrlGuard } from "./urlGuard.ts";
 import type { VaultPermissionGate } from "./vaultPermissionGate.ts";
 
 export interface BridgeRoutesDeps {
+  readonly api: ChromeGlobalApi;
   readonly capabilities: BrowserRuntimeCapabilities;
   readonly urlGuard: UrlGuard;
   readonly identityStore: PersistentIdentityStore;
@@ -182,7 +183,12 @@ export async function handleLifecycleReqHelper(
       const ownerAuthorized = payload["ownerAuthorized"] === true;
       const ttlMs = typeof payload["ttlMs"] === "number" ? payload["ttlMs"] : undefined;
       const tabState = deps.debuggerManager.getTabState(tabId);
-      if (tabState === "user_in_control" || tabState === "withheld" || tabState === "closed") {
+      if (
+        tabState === "user_in_control" ||
+        tabState === "withheld" ||
+        tabState === "devtools_open" ||
+        tabState === "closed"
+      ) {
         throw new BridgeOperationError({
           code: "vault_permission_denied",
           message: `Cannot authorize vault credentials while tab ${tabId} is in "${tabState}" state.`,
@@ -197,10 +203,29 @@ export async function handleLifecycleReqHelper(
           nothingSent: true,
         });
       }
+      const liveTab = await deps.api.tabs.get(tabId).catch(() => null);
+      if (!liveTab || liveTab.discarded === true) {
+        throw new BridgeOperationError({
+          code: "vault_permission_denied",
+          message: `Cannot authorize vault credentials: tab ${tabId} is unavailable or discarded.`,
+          nothingSent: true,
+        });
+      }
+      const liveDecision = deps.urlGuard.checkTab(liveTab, { allowAboutBlank: false });
+      if (
+        !liveDecision.allowed ||
+        liveDecision.normalizedOrigin.toLowerCase() !== originDecision.normalizedOrigin.toLowerCase()
+      ) {
+        throw new BridgeOperationError({
+          code: "vault_permission_denied",
+          message: "Cannot authorize vault credentials: live tab origin does not match requested origin.",
+          nothingSent: true,
+        });
+      }
       return deps.vaultGate.grantSession({
         sessionId,
         tabId,
-        origin: originDecision.normalizedOrigin,
+        origin: liveDecision.normalizedOrigin,
         ownerAuthorized,
         ...(ttlMs !== undefined ? { ttlMs } : {}),
       });

@@ -64,6 +64,9 @@ declare namespace chrome {
       readonly name: string;
       readonly permissions?: readonly string[];
       readonly optional_permissions?: readonly string[];
+      readonly action?: {
+        readonly default_popup?: string;
+      };
     }
 
     interface Port {

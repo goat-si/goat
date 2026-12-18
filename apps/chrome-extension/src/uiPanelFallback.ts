@@ -25,7 +25,7 @@ export interface PanelFallbackChromeApi {
 export class AppModePopupFallbackManager {
   private readonly api: PanelFallbackChromeApi;
   private popupWindowId: number | null = null;
-  private openInFlight: Promise<PanelOpenResult> | null = null;
+  private popupOpenInFlight: Promise<PanelOpenResult> | null = null;
 
   constructor(api: PanelFallbackChromeApi) {
     this.api = api;
@@ -47,19 +47,6 @@ export class AppModePopupFallbackManager {
    * otherwise opens or reuses a single de-duplicated popup window.
    */
   async openForWindow(windowId: number): Promise<PanelOpenResult> {
-    if (this.openInFlight !== null) {
-      return this.openInFlight;
-    }
-    const task = this.openForWindowInternal(windowId).finally(() => {
-      if (this.openInFlight === task) {
-        this.openInFlight = null;
-      }
-    });
-    this.openInFlight = task;
-    return task;
-  }
-
-  private async openForWindowInternal(windowId: number): Promise<PanelOpenResult> {
     const win = await this.api.getWindow(windowId).catch(() => null);
     if (win !== null && win.type === "normal" && typeof this.api.openSidePanel === "function") {
       try {
@@ -69,7 +56,23 @@ export class AppModePopupFallbackManager {
         // Fall through to single de-duplicated popup fallback if sidePanel rejects.
       }
     }
+    return this.openOrReuseFallbackPopup();
+  }
 
+  private openOrReuseFallbackPopup(): Promise<PanelOpenResult> {
+    if (this.popupOpenInFlight !== null) {
+      return this.popupOpenInFlight;
+    }
+    const task = this.openOrReuseFallbackPopupInternal().finally(() => {
+      if (this.popupOpenInFlight === task) {
+        this.popupOpenInFlight = null;
+      }
+    });
+    this.popupOpenInFlight = task;
+    return task;
+  }
+
+  private async openOrReuseFallbackPopupInternal(): Promise<PanelOpenResult> {
     if (this.popupWindowId !== null) {
       const existingId = this.popupWindowId;
       const existing = await this.api.getWindow(existingId).catch(() => null);

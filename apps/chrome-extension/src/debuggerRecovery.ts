@@ -87,13 +87,15 @@ export async function attachWithForeignIframeMitigationHelper(
       });
     }
 
-    const hiddenCount = await mitigate(tabId).catch(() => 0);
-    if (hiddenCount <= 0) {
-      throw initialErr;
-    }
-
     let lastErr: unknown = initialErr;
+    let shouldRestore = false;
     try {
+      shouldRestore = true;
+      const hiddenCount = await mitigate(tabId);
+      if (hiddenCount <= 0) {
+        throw initialErr;
+      }
+
       for (const delayMs of FOREIGN_IFRAME_RETRY_BACKOFF_MS) {
         await ctx.sleepMs(delayMs);
         if (ctx.isUserCanceled(tabId) || ctx.humanYield.isPaused(tabId)) {
@@ -131,8 +133,15 @@ export async function attachWithForeignIframeMitigationHelper(
         }
       }
       throw lastErr;
+    } catch (mitigateErr) {
+      if (mitigateErr instanceof BridgeOperationError) {
+        throw mitigateErr;
+      }
+      throw lastErr;
     } finally {
-      await ctx.api.restoreForeignExtensionIframes?.(tabId).catch(() => {});
+      if (shouldRestore) {
+        await ctx.api.restoreForeignExtensionIframes?.(tabId).catch(() => {});
+      }
     }
   }
 }
@@ -285,9 +294,26 @@ export async function reconcileOrphanAttachmentsHelper(
 
           if (isHostConnected() && mayAdopt()) {
             const tab = await ctx.api.getTab(orphan.tabId).catch(() => null);
-            const tabUrl = tab?.url ?? tab?.pendingUrl;
-            if (tab && ctx.api.isDrivenTab?.(orphan.tabId) === true && classifyWithheldTabUrl(tabUrl).withheld) {
-              ctx.markTabWithheld(orphan.tabId);
+            if (!tab) {
+              await releaseAttachmentHelper(ctx.api, orphan.tabId);
+              return "detached";
+            }
+            const tabUrl = tab.pendingUrl ?? tab.url;
+            if (
+              ctx.api.isDrivenTab?.(orphan.tabId) === true &&
+              (classifyWithheldTabUrl(tab.pendingUrl).withheld ||
+                classifyWithheldTabUrl(tab.url).withheld)
+            ) {
+              ctx.markTabWithheld(orphan.tabId, tabUrl);
+              await releaseAttachmentHelper(ctx.api, orphan.tabId);
+              return "detached";
+            }
+            const allowFileScheme = await ctx.api.isAllowedFileSchemeAccess().catch(() => false);
+            const urlDecision = ctx.urlGuard.checkTab(tab, {
+              allowFileScheme,
+              allowAboutBlank: true,
+            });
+            if (!urlDecision.allowed) {
               await releaseAttachmentHelper(ctx.api, orphan.tabId);
               return "detached";
             }

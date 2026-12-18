@@ -36,15 +36,15 @@ export interface CommandExecContext {
   readonly attachedTabs: Map<number, AttachedTabRuntime>;
   readonly userCanceledTabs: Set<number>;
   readonly withheldTabs: Set<number>;
+  readonly withheldUrlByTab: Map<number, string>;
   readonly reattachWaiters: Map<
     number,
     { readonly promise: Promise<boolean>; readonly resolve: (ok: boolean) => void }
   >;
   readonly getTabState: (tabId: number) => TabDebuggerState;
   readonly setTabState: (tabId: number, state: TabDebuggerState) => void;
-  readonly attachTabLocked: (
-    tabId: number,
-  ) => Promise<{ readonly externalTabId: number; readonly surfaceGeneration: number }>;
+  readonly getSurfaceGeneration: (tabId: number) => number;
+  readonly attachAndRearmDomains: (tabId: number) => Promise<void>;
   readonly resetIdleTimer: (runtime: AttachedTabRuntime) => void;
   readonly purgePerTabMaps: (tabId: number) => void;
   readonly notifyAttachedChanged: () => void;
@@ -52,9 +52,89 @@ export interface CommandExecContext {
     tabId: number,
     options?: { readonly markMustLookAgain?: boolean },
   ) => void;
-  readonly enterWithheldLocked: (tabId: number) => Promise<void>;
+  readonly enterWithheldLocked: (tabId: number, withheldUrl?: string) => Promise<void>;
   readonly clearWithheldFlag: (tabId: number) => void;
   readonly sessionContext: () => SessionHelperContext;
+}
+
+function normalizeTrackUrl(rawUrl: string | undefined): string | undefined {
+  if (typeof rawUrl !== "string") return undefined;
+  const trimmed = rawUrl.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+export async function attachTabLockedHelper(
+  ctx: CommandExecContext,
+  tabId: number,
+): Promise<{ readonly externalTabId: number; readonly surfaceGeneration: number }> {
+  const state = ctx.getTabState(tabId);
+  if (state === "user_in_control") {
+    throw new BridgeOperationError({
+      code: "user_in_control",
+      message: "User took control of this tab. Wait for Hand back before reattaching.",
+      nothingSent: true,
+    });
+  }
+  if (state === "withheld") {
+    throw new BridgeOperationError({
+      code: "tab_withheld",
+      message: `Tab ${tabId} is withheld on a PDF viewer or browser internal page. Ownership is retained until returning to http(s).`,
+      nothingSent: true,
+    });
+  }
+  if (state === "devtools_open") {
+    throw new BridgeOperationError({
+      code: "devtools_open",
+      message: "Chrome DevTools is open on this tab. Close DevTools before retrying.",
+      nothingSent: true,
+    });
+  }
+  if (state === "closed") {
+    throw new BridgeOperationError({
+      code: "tab_closed",
+      message: `Tab ${tabId} is closed.`,
+      nothingSent: true,
+    });
+  }
+
+  const existing = ctx.attachedTabs.get(tabId);
+  if (existing) {
+    ctx.resetIdleTimer(existing);
+    return { externalTabId: tabId, surfaceGeneration: ctx.getSurfaceGeneration(tabId) };
+  }
+
+  const tab = await ctx.api.getTab(tabId);
+  if (!tab) {
+    ctx.setTabState(tabId, "closed");
+    throw new BridgeOperationError({
+      code: "tab_closed",
+      message: `Tab ${tabId} no longer exists.`,
+      nothingSent: true,
+    });
+  }
+  if (tab.discarded === true) {
+    throw new BridgeOperationError({
+      code: "tab_discarded",
+      message: `Tab ${tabId} is discarded. Reload or navigate before interacting.`,
+      nothingSent: true,
+    });
+  }
+
+  const allowFileScheme = await ctx.api.isAllowedFileSchemeAccess().catch(() => false);
+  const urlDecision = ctx.urlGuard.checkTab(tab, {
+    allowFileScheme,
+    allowAboutBlank: true,
+  });
+  if (!urlDecision.allowed) {
+    throw new BridgeOperationError({
+      code: urlDecision.code,
+      message: urlDecision.message,
+      nothingSent: true,
+    });
+  }
+
+  await ctx.attachAndRearmDomains(tabId);
+  return { externalTabId: tabId, surfaceGeneration: ctx.getSurfaceGeneration(tabId) };
 }
 
 export async function handleTabUrlChangedLocked(
@@ -72,28 +152,33 @@ export async function handleTabUrlChangedLocked(
     return;
   }
 
-  const rawUrl = tab.url ?? tab.pendingUrl;
-  const classification = classifyWithheldTabUrl(rawUrl, mimeType);
-  if (classification.withheld) {
-    await ctx.enterWithheldLocked(tabId);
-    return;
-  }
+  const pendingUrl = normalizeTrackUrl(tab.pendingUrl);
+  const currentUrl = normalizeTrackUrl(tab.url);
+  const effectiveUrl = pendingUrl ?? currentUrl;
 
-  // Revoke any origin-scoped vault grant if the tab navigated to a new origin.
-  if (rawUrl && ctx.vaultGate) {
-    try {
-      const origin = new URL(rawUrl).origin.toLowerCase();
-      ctx.vaultGate.revokeForTabExceptOrigin(tabId, origin);
-    } catch {
-      ctx.vaultGate.revokeForTab(tabId);
-    }
+  const pendingWithheld = pendingUrl !== undefined && classifyWithheldTabUrl(pendingUrl, mimeType).withheld;
+  const currentWithheld = currentUrl !== undefined && classifyWithheldTabUrl(currentUrl, mimeType).withheld;
+  if (pendingWithheld || currentWithheld || classifyWithheldTabUrl(undefined, mimeType).withheld) {
+    await ctx.enterWithheldLocked(tabId, pendingWithheld ? pendingUrl : (currentUrl ?? pendingUrl));
+    return;
   }
 
   if (!ctx.withheldTabs.has(tabId)) {
     return;
   }
 
-  if (!rawUrl || !/^https?:\/\//iu.test(rawUrl.trim())) {
+  // Must have a valid http(s) URL (and if pendingUrl is set, it must also be http(s))
+  if (effectiveUrl === undefined || !/^https?:\/\//iu.test(effectiveUrl)) {
+    return;
+  }
+  if (currentUrl !== undefined && !/^https?:\/\//iu.test(currentUrl)) {
+    return;
+  }
+
+  // Extensionless PDFs (e.g. Content-Type: application/pdf) fire subsequent tabs.onUpdated events
+  // for the exact same URL without mimeType; stay withheld until navigating to a different URL.
+  const recordedWithheldUrl = ctx.withheldUrlByTab.get(tabId);
+  if (recordedWithheldUrl !== undefined && effectiveUrl === recordedWithheldUrl) {
     return;
   }
 
@@ -108,7 +193,7 @@ export async function handleTabUrlChangedLocked(
     ctx.setTabState(tabId, "detached_idle");
   }
   try {
-    await ctx.attachTabLocked(tabId);
+    await attachTabLockedHelper(ctx, tabId);
     ctx.bumpSurfaceGeneration(tabId);
   } catch {
     // Leave fail-closed if re-attach fails (e.g. tab closed or navigated away).
@@ -157,20 +242,32 @@ export async function executeSendCommandLocked(
       const postState = ctx.getTabState(tabId);
       throw new BridgeOperationError({
         code:
-          postState === "closed"
-            ? "tab_closed"
-            : postState === "withheld"
-              ? "tab_withheld"
-              : "restricted_url",
+          postState === "user_in_control"
+            ? "user_in_control"
+            : postState === "closed"
+              ? "tab_closed"
+              : postState === "withheld"
+                ? "tab_withheld"
+                : "restricted_url",
         message:
-          postState === "closed"
-            ? `Tab ${tabId} closed during navigation reattach.`
-            : postState === "withheld"
-              ? `Tab ${tabId} entered withheld state on a PDF or browser internal page.`
-              : `Tab ${tabId} could not be reattached after navigation.`,
+          postState === "user_in_control"
+            ? `Tab ${tabId} was cancelled or taken over by the user during reattach.`
+            : postState === "closed"
+              ? `Tab ${tabId} closed during navigation reattach.`
+              : postState === "withheld"
+                ? `Tab ${tabId} entered withheld state on a PDF or browser internal page.`
+                : `Tab ${tabId} could not be reattached after navigation.`,
         nothingSent: true,
       });
     }
+    if (ctx.userCanceledTabs.has(tabId)) {
+      throw new BridgeOperationError({
+        code: "user_in_control",
+        message: `Tab ${tabId} was cancelled by the user. Explicit re-consent is required before resuming.`,
+        nothingSent: true,
+      });
+    }
+    ctx.humanYield.assertCommandAllowed(tabId, method, params);
   }
 
   const state = ctx.getTabState(tabId);
@@ -222,7 +319,7 @@ export async function executeSendCommandLocked(
   }
 
   if (!ctx.attachedTabs.has(tabId)) {
-    await ctx.attachTabLocked(tabId);
+    await attachTabLockedHelper(ctx, tabId);
   }
 
   const runtime = ctx.attachedTabs.get(tabId);
@@ -237,6 +334,14 @@ export async function executeSendCommandLocked(
   ctx.resetIdleTimer(runtime);
 
   const tab = await ctx.api.getTab(tabId);
+  if (ctx.userCanceledTabs.has(tabId)) {
+    throw new BridgeOperationError({
+      code: "user_in_control",
+      message: `Tab ${tabId} was cancelled by the user. Explicit re-consent is required before resuming.`,
+      nothingSent: true,
+    });
+  }
+  ctx.humanYield.assertCommandAllowed(tabId, method, params);
   if (!tab) {
     ctx.setTabState(tabId, "closed");
     throw new BridgeOperationError({
@@ -263,6 +368,29 @@ export async function executeSendCommandLocked(
       message: currentUrlDecision.message,
       nothingSent: true,
     });
+  }
+
+  if (sessionId !== undefined && sessionId.length > 0 && !runtime.childSessions.has(sessionId)) {
+    throw new BridgeOperationError({
+      code: "restricted_cdp_method",
+      message: `CDP sessionId "${sessionId}" is not an admitted child iframe session for tab ${tabId}.`,
+      nothingSent: true,
+    });
+  }
+
+  if (method === "Target.getTargetInfo") {
+    const requestedTargetId = typeof params?.["targetId"] === "string" ? params["targetId"] : "";
+    if (requestedTargetId.length > 0) {
+      const targets = await ctx.api.getTargets().catch(() => []);
+      const matched = targets.find((t) => t.id === requestedTargetId);
+      if (matched === undefined || matched.tabId !== tabId) {
+        throw new BridgeOperationError({
+          code: "restricted_cdp_method",
+          message: `Target.getTargetInfo targetId "${requestedTargetId}" does not match attached tab ${tabId}.`,
+          nothingSent: true,
+        });
+      }
+    }
   }
 
   if (isCredentialForwardingCdpCommand(method, params)) {

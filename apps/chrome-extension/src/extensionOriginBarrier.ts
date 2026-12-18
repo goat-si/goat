@@ -47,15 +47,26 @@ const COOKIE_OR_NAV_CDP_METHODS = new Set([
   "Network.deleteCookies",
   "Network.clearBrowserCookies",
   "Page.navigate",
+  "Page.navigateToHistoryEntry",
   "Target.createTarget",
 ]);
 
-// Global unscoped cookie/storage extraction methods that cross extension/internal origin boundaries
-const GLOBAL_UNSCOPED_STORAGE_METHODS = new Set([
+// Global unscoped cookie/storage/target methods that can escape tab origin boundaries
+const GLOBAL_UNSCOPED_BARRIER_METHODS = new Set([
   "Network.getAllCookies",
   "Storage.getCookies",
   "Storage.clearCookies",
   "Network.clearBrowserCookies",
+  "Page.navigateToHistoryEntry",
+  "Target.attachToTarget",
+  "Target.attachToBrowserTarget",
+  "Target.getTargets",
+  "Target.setDiscoverTargets",
+  "Target.setAutoAttach",
+  "Target.exposeDevToolsProtocol",
+  "Target.createBrowserContext",
+  "Target.disposeBrowserContext",
+  "Target.closeTarget",
 ]);
 
 const ORIGIN_LIKE_PARAM_KEYS = new Set([
@@ -170,19 +181,19 @@ export function checkCdpExtensionOriginBarrier(
   method: string,
   params?: Record<string, unknown>,
 ): ExtensionOriginBarrierDecision {
+  // Unscoped browser-wide cookie/storage/target/history methods can escape tab origin boundaries.
+  if (GLOBAL_UNSCOPED_BARRIER_METHODS.has(method)) {
+    return {
+      allowed: false,
+      code: "restricted_cdp_method",
+      message: `CDP method "${method}" is blocked by the extension origin barrier.`,
+    };
+  }
+
   const isStorageDomain = STORAGE_OR_ORIGIN_CDP_DOMAINS.some((prefix) => method.startsWith(prefix));
   const isCookieOrNav = COOKIE_OR_NAV_CDP_METHODS.has(method);
   if (!isStorageDomain && !isCookieOrNav) {
     return { allowed: true };
-  }
-
-  // Unscoped browser-wide cookie/storage reads can expose extension/internal session cookies.
-  if (GLOBAL_UNSCOPED_STORAGE_METHODS.has(method)) {
-    return {
-      allowed: false,
-      code: "restricted_cdp_method",
-      message: `CDP method "${method}" is blocked by the extension origin barrier (unscoped storage/cookie access).`,
-    };
   }
 
   const isStrictStorage =
@@ -321,6 +332,77 @@ export function restoreForeignExtensionIframesInDocument(doc: MinimalIframeQuery
     }
     iframe.removeAttribute(FOREIGN_IFRAME_ATTR_HAD);
     iframe.removeAttribute(FOREIGN_IFRAME_ATTR_SAVED);
+    restoredCount += 1;
+  }
+  return restoredCount;
+}
+
+/**
+ * Self-contained zero-closure function safe for `chrome.scripting.executeScript({ func })`.
+ * Contains zero outer imports or lexical bindings so MV3 serialization runs cleanly in-page.
+ */
+export function injectableHideForeignExtensionIframes(ownExtensionId: string): number {
+  const attrSaved = "data-goat2-orig-srcdoc";
+  const attrHad = "data-goat2-had-srcdoc";
+  const schemes = [
+    "chrome-extension://",
+    "moz-extension://",
+    "safari-extension://",
+    "safari-web-extension://",
+    "ms-browser-extension://",
+  ];
+  const ownPrefix =
+    ownExtensionId.length > 0 ? `chrome-extension://${ownExtensionId.toLowerCase()}/` : "";
+  let hiddenCount = 0;
+  const iframes = document.querySelectorAll("iframe");
+  for (let i = 0; i < iframes.length; i += 1) {
+    const iframe = iframes[i];
+    if (!iframe) continue;
+    const rawSrc = (iframe.getAttribute("src") || iframe.src || "").trim().toLowerCase();
+    if (rawSrc.length === 0) continue;
+    if (ownPrefix.length > 0 && rawSrc.startsWith(ownPrefix)) continue;
+    let isForeign = false;
+    for (let j = 0; j < schemes.length; j += 1) {
+      const prefix = schemes[j];
+      if (prefix !== undefined && rawSrc.startsWith(prefix)) {
+        isForeign = true;
+        break;
+      }
+    }
+    if (!isForeign) continue;
+    if (!iframe.hasAttribute(attrHad)) {
+      const hadSrcdoc = iframe.hasAttribute("srcdoc");
+      iframe.setAttribute(attrHad, hadSrcdoc ? "1" : "0");
+      if (hadSrcdoc) {
+        iframe.setAttribute(attrSaved, iframe.getAttribute("srcdoc") ?? "");
+      }
+    }
+    iframe.setAttribute("srcdoc", "");
+    hiddenCount += 1;
+  }
+  return hiddenCount;
+}
+
+/**
+ * Self-contained zero-closure restore function safe for `chrome.scripting.executeScript({ func })`.
+ */
+export function injectableRestoreForeignExtensionIframes(): number {
+  const attrSaved = "data-goat2-orig-srcdoc";
+  const attrHad = "data-goat2-had-srcdoc";
+  let restoredCount = 0;
+  const iframes = document.querySelectorAll(`iframe[${attrHad}]`);
+  for (let i = 0; i < iframes.length; i += 1) {
+    const iframe = iframes[i];
+    if (!iframe) continue;
+    const had = iframe.getAttribute(attrHad);
+    if (had === null) continue;
+    if (had === "1") {
+      iframe.setAttribute("srcdoc", iframe.getAttribute(attrSaved) ?? "");
+    } else {
+      iframe.removeAttribute("srcdoc");
+    }
+    iframe.removeAttribute(attrHad);
+    iframe.removeAttribute(attrSaved);
     restoredCount += 1;
   }
   return restoredCount;

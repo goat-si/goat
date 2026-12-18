@@ -117,6 +117,7 @@ export class BridgeController {
 
     this.humanYield = new HumanYieldManager({
       emitYield: (frame) => {
+        this.vaultGate.revokeForTab(frame.tabId);
         this.nativePort.sendFrame(frame);
         this.updateActionBadge();
       },
@@ -442,6 +443,7 @@ export class BridgeController {
 
   private routesDeps(): BridgeRoutesDeps {
     return {
+      api: this.api,
       capabilities: this.capabilities,
       urlGuard: this.urlGuard,
       identityStore: this.identityStore,

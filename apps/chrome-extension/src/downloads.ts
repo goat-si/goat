@@ -493,9 +493,7 @@ export class DownloadGuardManager {
     if (correlatedTabId !== undefined) {
       const now = this.clock.monoNow();
       const matched = this.windows.get(correlatedTabId);
-      if (matched && matched.expiresAtMs >= now) {
-        return matched;
-      }
+      return matched && matched.expiresAtMs >= now ? matched : undefined;
     }
     return this.selectLatestActiveWindow();
   }

@@ -5,8 +5,8 @@ import { unsupportedDebuggerError } from "./backgroundRoutes.ts";
 import type { DebuggerChromeApi } from "./debuggerPolicy.ts";
 import type { DownloadsChromeApi } from "./downloads.ts";
 import {
-  mitigateForeignExtensionIframesInDocument,
-  restoreForeignExtensionIframesInDocument,
+  injectableHideForeignExtensionIframes,
+  injectableRestoreForeignExtensionIframes,
 } from "./extensionOriginBarrier.ts";
 import type { TabLifecycleChromeApi } from "./tabLifecycle.ts";
 import type { PanelFallbackChromeApi } from "./uiPanelFallback.ts";
@@ -32,10 +32,12 @@ export function buildPanelFallbackApi(resolvedApi: ChromeGlobalApi): PanelFallba
             resolvedApi.sidePanel?.open?.(opts) ?? Promise.resolve(),
         }
       : {}),
-    getPopupUrl: () =>
-      typeof resolvedApi.runtime.getURL === "function"
-        ? resolvedApi.runtime.getURL("dist/popup.html")
-        : `chrome-extension://${resolvedApi.runtime.id}/dist/popup.html`,
+    getPopupUrl: () => {
+      const popupPath = resolvedApi.runtime.getManifest().action?.default_popup ?? "popup.html";
+      return typeof resolvedApi.runtime.getURL === "function"
+        ? resolvedApi.runtime.getURL(popupPath)
+        : `chrome-extension://${resolvedApi.runtime.id}/${popupPath}`;
+    },
   };
 }
 
@@ -83,8 +85,7 @@ export function buildDebuggerApi(
             const results = await scriptingApi
               .executeScript({
                 target: { tabId, allFrames: false },
-                func: (ownId: string) =>
-                  mitigateForeignExtensionIframesInDocument(document, ownId),
+                func: injectableHideForeignExtensionIframes,
                 args: [resolvedApi.runtime.id],
               })
               .catch(() => []);
@@ -95,7 +96,7 @@ export function buildDebuggerApi(
             await scriptingApi
               .executeScript({
                 target: { tabId, allFrames: false },
-                func: () => restoreForeignExtensionIframesInDocument(document),
+                func: injectableRestoreForeignExtensionIframes,
               })
               .catch(() => {});
           },
