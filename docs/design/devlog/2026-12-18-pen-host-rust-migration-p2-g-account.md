@@ -108,7 +108,7 @@ Review round 1 (2026-12-18, base `38ce71692f`):
   poke. The logout is fenced. Local counts every applied sign-in under `acct_save` (`signin_gen`, bumped by
   `set_local_account_state*`, `set_entitlement_token` with a token and `sync_local_account_from_binding`); the feed
   reads the count before the view, and the logout runs only while the count is unchanged and the view is still unbound,
-  both checked under `acct_save`. So an old unbinding event cannot clear a later sign-in. The vouch poke of
+  both checked under `acct_save`. So an old unbinding event cannot clear a later sign-in. (Superseded in review round 2, finding 1: the fence now compares the sign-in's recorded hub generation with the transition's publication window; see the round-2 table.) The vouch poke of
   `viewChanged` already runs in the vouch loop. The other steps of Go's `viewChanged` (`closeOwned`, the owner
   lineage reconcile, `roomKeyMemberRevoked`, `writeKnownHosts`, `pokeReach`) belong to other lanes.
 - The entitlement refresh follows Links' wake from sleep (finding 3, `wake.go:36`). When the links handle is set
@@ -235,6 +235,25 @@ samples are not seen one by one, so a bind and an unbind inside one window colla
 published binding has to wait for D7a's lift.
 
 ## Verification Proofs
+
+Final head, run by the lead on the lane worktree (macOS, kache, `RUST_TEST_THREADS` default), after review round 2:
+
+- `scripts/disk-preflight.sh`: ok, 530 GB free; kache 2.4.0 daemon and settings ok.
+- `cargo test --locked -p goat2-pen-node -p goat2-pen-cli --no-fail-fast`: 42 result lines, 416 passed, 0 failed.
+- `cargo clippy --locked -p goat2-pen-node -p goat2-pen-cli --all-targets -- -D warnings`: clean. `cargo fmt --all -- --check`: clean.
+- `cargo metadata --format-version 1 --no-deps --locked | python3 scripts/check-layers.py` and `python3 scripts/check-layers.py --manifests`: ok, 73
+  crates, 0 layer violations.
+- `pnpm check:ratchets`: exit 0, no regression; `rust-file-lines-over-1000` 133 / 134 (not grown).
+- `node scripts/check-discipline.ts f1705a93bb HEAD`: 0 findings. `git diff --check f1705a93bb HEAD`: clean.
+- A lead run before the round-2 fixes caught one flaky CLI test (`verbs::login::tests::a_go_daemon_is_refused_before_it_gets_a_request`:
+  it read the fake daemon's record before the fake had logged the closed connection). The test now waits, bounded,
+  for that record; 30 of 30 runs passed afterwards.
+
+How the lane was built: the four node parts and the CLI were first given to Codex `gpt-6.1-terra` (xhigh, default
+tier) workers, as the repo asks. All six Terra runs (two rounds, the second with a four-hour timeout) ended within 3 to
+10 minutes with only primitives committed, so the parts, the integration and both fix rounds were done by native
+subagents on the lead's model (Opus) in GOAT-managed worktrees, and merged by the lead. The two review rounds ran on
+Codex `gpt-6.3-astra` (high, default service tier).
 
 Review round 2, on the lane worktree (macOS, kache, `RUST_TEST_THREADS` default). The test and clippy runs are at
 `f5182ec9b8`. The commits after it (`discipline-allow` comments in test files and this entry) were checked with
