@@ -79,6 +79,13 @@ public enum ThreadRNFeedStyle {
         palette.screen.relativeLuminance < 0.18
     }
 
+    /// `--color-thread-canvas` (= RN `--color-screen` canvas): `#FBFCFD` Light / `#16171A` Dark.
+    /// RN draws the feed, user bubbles and composer on this canvas (apps/mobile/src/lib/mobileThemePaletteColors.ts:164-174,
+    /// apps/mobile/src/lib/mobileTheme.ts:402,415). The `#F1F2F4` porcelain floor hides the `#EFF1F5` user bubble.
+    public static func threadCanvas(for palette: GoatColorPalette) -> GoatHexColor {
+        isDark(palette) ? GoatHexColor(hex: 0x16171A) : GoatHexColor(hex: 0xFBFCFD)
+    }
+
     /// `--color-user-bubble`: `#EFF1F5` Light / `#24262C` Dark.
     public static func userBubble(for palette: GoatColorPalette) -> GoatHexColor {
         isDark(palette) ? GoatHexColor(hex: 0x24262C) : GoatHexColor(hex: 0xEFF1F5)

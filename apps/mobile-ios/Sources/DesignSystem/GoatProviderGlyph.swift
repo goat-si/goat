@@ -24,6 +24,8 @@ public enum GoatSVGPathCommand: Sendable, Equatable {
 }
 
 /// Result of parsing a static SVG `d` path string once into an immutable command buffer.
+public typealias GoatSVGPathData = GoatParsedSVGPath
+
 public struct GoatParsedSVGPath: Sendable, Equatable {
     public let commands: [GoatSVGPathCommand]
     public let issues: [String]
@@ -70,8 +72,71 @@ public struct GoatParsedSVGPath: Sendable, Equatable {
 }
 
 /// Zero-dependency, spec-compliant SVG path data (`d`) parser supporting `M/m`, `L/l`, `H/h`, `V/v`,
-/// `C/c`, `S/s`, `Q/q`, `T/t`, `A/a` (W3C SVG 1.1 F.6.5–F.6.6 arc-to-cubic conversion), and `Z/z`.
+/// `C/c`, `S/s`, `Q/q`, `T/t`, `A/a` (W3C SVG 1.1 F.6.5–F.6.6 arc-to-cubic conversion), and `Z/z`,
+/// plus exact primitive lowering (`rect`, `circle`, `ellipse`, `line`) through the same arc-to-cubic core.
 public enum GoatSVGPathParser {
+    /// Lowers an SVG `<rect x y width height rx ry>` element through the exact arc-to-cubic parser.
+    public static func rect(
+        x: CGFloat,
+        y: CGFloat,
+        width: CGFloat,
+        height: CGFloat,
+        rx rawRx: CGFloat = 0,
+        ry rawRy: CGFloat? = nil
+    ) -> GoatParsedSVGPath {
+        guard width > 0, height > 0 else {
+            return GoatParsedSVGPath(commands: [], issues: [])
+        }
+        let rx = min(max(0, rawRx), width / 2.0)
+        let ry = min(max(0, rawRy ?? rx), height / 2.0)
+        if rx == 0 || ry == 0 {
+            return parse("M\(fmt(x)) \(fmt(y))H\(fmt(x + width))V\(fmt(y + height))H\(fmt(x))Z")
+        }
+        let x1 = x + rx
+        let x2 = x + width - rx
+        let x3 = x + width
+        let y1 = y + ry
+        let y2 = y + height - ry
+        let y3 = y + height
+        return parse(
+            "M\(fmt(x1)) \(fmt(y))" +
+            "H\(fmt(x2))" +
+            "A\(fmt(rx)) \(fmt(ry)) 0 0 1 \(fmt(x3)) \(fmt(y1))" +
+            "V\(fmt(y2))" +
+            "A\(fmt(rx)) \(fmt(ry)) 0 0 1 \(fmt(x2)) \(fmt(y3))" +
+            "H\(fmt(x1))" +
+            "A\(fmt(rx)) \(fmt(ry)) 0 0 1 \(fmt(x)) \(fmt(y2))" +
+            "V\(fmt(y1))" +
+            "A\(fmt(rx)) \(fmt(ry)) 0 0 1 \(fmt(x1)) \(fmt(y))Z"
+        )
+    }
+
+    /// Lowers an SVG `<circle cx cy r>` element through the exact W3C arc-to-cubic parser.
+    public static func circle(cx: CGFloat, cy: CGFloat, r: CGFloat) -> GoatParsedSVGPath {
+        ellipse(cx: cx, cy: cy, rx: r, ry: r)
+    }
+
+    /// Lowers an SVG `<ellipse cx cy rx ry>` element through the exact W3C arc-to-cubic parser.
+    public static func ellipse(cx: CGFloat, cy: CGFloat, rx: CGFloat, ry: CGFloat) -> GoatParsedSVGPath {
+        guard rx > 0, ry > 0 else {
+            return GoatParsedSVGPath(commands: [], issues: [])
+        }
+        return parse(
+            "M\(fmt(cx - rx)) \(fmt(cy))" +
+            "A\(fmt(rx)) \(fmt(ry)) 0 1 0 \(fmt(cx + rx)) \(fmt(cy))" +
+            "A\(fmt(rx)) \(fmt(ry)) 0 1 0 \(fmt(cx - rx)) \(fmt(cy))Z"
+        )
+    }
+
+    /// Lowers an SVG `<line x1 y1 x2 y2>` element.
+    public static func line(x1: CGFloat, y1: CGFloat, x2: CGFloat, y2: CGFloat) -> GoatParsedSVGPath {
+        parse("M\(fmt(x1)) \(fmt(y1))L\(fmt(x2)) \(fmt(y2))")
+    }
+
+    private static func fmt(_ value: CGFloat) -> String {
+        String(Double(value))
+    }
+
     public static func parse(_ d: String) -> GoatParsedSVGPath {
         var scanner = ScannerState(d)
         var commands: [GoatSVGPathCommand] = []
@@ -517,35 +582,110 @@ public struct GoatVectorGradientStop: Sendable, Equatable {
     }
 }
 
+public struct GoatVectorOpacityStop: Sendable, Equatable {
+    public let location: CGFloat
+    public let opacity: Double
+
+    public init(location: CGFloat, opacity: Double) {
+        self.location = location
+        self.opacity = opacity
+    }
+}
+
+public struct GoatVectorStrokeStyle: Sendable, Equatable {
+    public let lineWidth: CGFloat
+    public let lineCap: CGLineCap
+    public let lineJoin: CGLineJoin
+
+    public init(
+        lineWidth: CGFloat,
+        lineCap: CGLineCap = .butt,
+        lineJoin: CGLineJoin = .miter
+    ) {
+        self.lineWidth = lineWidth
+        self.lineCap = lineCap
+        self.lineJoin = lineJoin
+    }
+}
+
 public enum GoatVectorBrandFill: Sendable, Equatable {
+    /// Suppresses paint on this pass (e.g. `fill="none"` on stroke-only paths).
+    case none
     /// Adapts to the active Light/Dark monochrome icon ink.
     case monochromeInk
     /// Adapts between explicit light and dark hex values.
-    case adaptive(lightHex: UInt32, darkHex: UInt32)
+    case adaptive(lightHex: UInt32, darkHex: UInt32, opacity: Double = 1.0)
     /// Fixed official brand hex color.
     case fixed(hex: UInt32, opacity: Double = 1.0)
     /// Linear gradient expressed in viewBox coordinates.
     case linearGradient(start: CGPoint, end: CGPoint, stops: [GoatVectorGradientStop])
+    /// Adaptive linear gradient whose stops tint an adaptive Light/Dark hex with per-stop opacities.
+    case adaptiveLinearGradient(
+        start: CGPoint,
+        end: CGPoint,
+        lightHex: UInt32,
+        darkHex: UInt32,
+        stopOpacities: [GoatVectorOpacityStop]
+    )
     /// Radial gradient expressed in viewBox coordinates.
     case radialGradient(center: CGPoint, radius: CGFloat, stops: [GoatVectorGradientStop])
 }
 
 public struct GoatVectorLayer: Sendable, Equatable {
+    /// Exact verbatim SVG `d` string when parsed from path data (`nil` for lowered primitives).
+    public let rawPathData: String?
     public let parsedPath: GoatParsedSVGPath
     public let fillRuleEvenOdd: Bool
+    public let fillOpacity: Double
     public let monochromeOpacity: Double
     public let brandFill: GoatVectorBrandFill
+    public let stroke: GoatVectorStrokeStyle?
+    public let brandStroke: GoatVectorBrandFill?
+    public let monochromeStrokeOpacity: Double
 
     public init(
         d: String,
         fillRuleEvenOdd: Bool = false,
-        monochromeOpacity: Double = 1.0,
-        brandFill: GoatVectorBrandFill = .monochromeInk
+        fillOpacity: Double = 1.0,
+        monochromeOpacity: Double? = nil,
+        brandFill: GoatVectorBrandFill = .monochromeInk,
+        stroke: GoatVectorStrokeStyle? = nil,
+        brandStroke: GoatVectorBrandFill? = nil,
+        monochromeStrokeOpacity: Double? = nil
     ) {
+        self.rawPathData = d
         self.parsedPath = GoatSVGPathParser.parse(d)
         self.fillRuleEvenOdd = fillRuleEvenOdd
-        self.monochromeOpacity = monochromeOpacity
+        let hasFill = brandFill != .none
+        self.fillOpacity = hasFill ? fillOpacity : 0.0
+        self.monochromeOpacity = monochromeOpacity ?? (hasFill ? fillOpacity : 0.0)
         self.brandFill = brandFill
+        self.stroke = stroke
+        self.brandStroke = stroke != nil ? (brandStroke ?? .monochromeInk) : nil
+        self.monochromeStrokeOpacity = monochromeStrokeOpacity ?? (stroke != nil ? 1.0 : 0.0)
+    }
+
+    public init(
+        parsedPath: GoatParsedSVGPath,
+        rawPathData: String? = nil,
+        fillRuleEvenOdd: Bool = false,
+        fillOpacity: Double = 1.0,
+        monochromeOpacity: Double? = nil,
+        brandFill: GoatVectorBrandFill = .monochromeInk,
+        stroke: GoatVectorStrokeStyle? = nil,
+        brandStroke: GoatVectorBrandFill? = nil,
+        monochromeStrokeOpacity: Double? = nil
+    ) {
+        self.rawPathData = rawPathData
+        self.parsedPath = parsedPath
+        self.fillRuleEvenOdd = fillRuleEvenOdd
+        let hasFill = brandFill != .none
+        self.fillOpacity = hasFill ? fillOpacity : 0.0
+        self.monochromeOpacity = monochromeOpacity ?? (hasFill ? fillOpacity : 0.0)
+        self.brandFill = brandFill
+        self.stroke = stroke
+        self.brandStroke = stroke != nil ? (brandStroke ?? .monochromeInk) : nil
+        self.monochromeStrokeOpacity = monochromeStrokeOpacity ?? (stroke != nil ? 1.0 : 0.0)
     }
 }
 
@@ -571,6 +711,34 @@ public struct GoatSVGVectorAsset: Sendable, Equatable {
             all.append(contentsOf: cutout.issues)
         }
         return all
+    }
+
+    /// Combines all monochrome-visible filled and stroked layers into a single SwiftUI `Path`.
+    /// Stroke-only layers are expanded via `.strokedPath(...)` so hollow outlines stay hollow.
+    public func combinedMonochromePath(in rect: CGRect) -> Path {
+        guard rect.width > 0, rect.height > 0, viewBox.width > 0, viewBox.height > 0 else {
+            return Path()
+        }
+        if let cutout = monochromeCutout {
+            return cutout.makePath(viewBox: viewBox, in: rect)
+        }
+        let scale = min(rect.width / viewBox.width, rect.height / viewBox.height)
+        var combined = Path()
+        for layer in layers {
+            let raw = layer.parsedPath.makePath(viewBox: viewBox, in: rect)
+            if layer.brandFill != .none, layer.monochromeOpacity > 0 {
+                combined.addPath(raw)
+            }
+            if let stroke = layer.stroke, layer.monochromeStrokeOpacity > 0 {
+                let style = StrokeStyle(
+                    lineWidth: max(0.01, stroke.lineWidth * scale),
+                    lineCap: stroke.lineCap,
+                    lineJoin: stroke.lineJoin
+                )
+                combined.addPath(raw.strokedPath(style))
+            }
+        }
+        return combined
     }
 }
 
@@ -777,15 +945,7 @@ public struct GoatProviderGlyphShape: Shape {
     }
 
     public func path(in rect: CGRect) -> Path {
-        let asset = provider.vectorAsset
-        if let cutout = asset.monochromeCutout {
-            return cutout.makePath(viewBox: asset.viewBox, in: rect)
-        }
-        var combined = Path()
-        for layer in asset.layers where layer.monochromeOpacity > 0 {
-            combined.addPath(layer.parsedPath.makePath(viewBox: asset.viewBox, in: rect))
-        }
-        return combined
+        provider.vectorAsset.combinedMonochromePath(in: rect)
     }
 }
 
@@ -798,15 +958,7 @@ public struct GoatChannelGlyphShape: Shape {
     }
 
     public func path(in rect: CGRect) -> Path {
-        let asset = channel.vectorAsset
-        if let cutout = asset.monochromeCutout {
-            return cutout.makePath(viewBox: asset.viewBox, in: rect)
-        }
-        var combined = Path()
-        for layer in asset.layers where layer.monochromeOpacity > 0 {
-            combined.addPath(layer.parsedPath.makePath(viewBox: asset.viewBox, in: rect))
-        }
-        return combined
+        channel.vectorAsset.combinedMonochromePath(in: rect)
     }
 }
 
@@ -930,12 +1082,17 @@ public struct GoatChannelGlyph: View {
     }
 }
 
-private struct GoatVectorAssetView: View {
+internal struct GoatVectorAssetView: View {
     let asset: GoatSVGVectorAsset
     let size: CGFloat
     let renderingMode: GoatGlyphRenderingMode
     let palette: GoatColorPalette
     let colorScheme: ColorScheme
+
+    private var aspectFitScale: CGFloat {
+        guard size > 0, asset.viewBox.width > 0, asset.viewBox.height > 0 else { return 0 }
+        return min(size / asset.viewBox.width, size / asset.viewBox.height)
+    }
 
     var body: some View {
         ZStack {
@@ -946,16 +1103,12 @@ private struct GoatVectorAssetView: View {
                         .fill(style: FillStyle(eoFill: true))
                 } else {
                     ForEach(Array(asset.layers.enumerated()), id: \.offset) { _, layer in
-                        if layer.monochromeOpacity > 0 {
-                            GoatSVGPathShape(parsedPath: layer.parsedPath, viewBox: asset.viewBox)
-                                .fill(style: FillStyle(eoFill: layer.fillRuleEvenOdd))
-                                .opacity(layer.monochromeOpacity)
-                        }
+                        monochromeLayer(layer)
                     }
                 }
             case .brand:
                 ForEach(Array(asset.layers.enumerated()), id: \.offset) { _, layer in
-                    brandFilledLayer(layer)
+                    brandLayer(layer)
                 }
             }
         }
@@ -963,17 +1116,77 @@ private struct GoatVectorAssetView: View {
     }
 
     @ViewBuilder
-    private func brandFilledLayer(_ layer: GoatVectorLayer) -> some View {
+    private func monochromeLayer(_ layer: GoatVectorLayer) -> some View {
         let shape = GoatSVGPathShape(parsedPath: layer.parsedPath, viewBox: asset.viewBox)
-        let style = FillStyle(eoFill: layer.fillRuleEvenOdd)
-        switch layer.brandFill {
+        if layer.brandFill != .none, layer.monochromeOpacity > 0 {
+            if case .adaptiveLinearGradient(let start, let end, _, _, let stopOpacities) = layer.brandFill {
+                let startUnit = unitPoint(for: start, viewBox: asset.viewBox)
+                let endUnit = unitPoint(for: end, viewBox: asset.viewBox)
+                shape
+                    .fill(style: FillStyle(eoFill: layer.fillRuleEvenOdd))
+                    .opacity(layer.monochromeOpacity)
+                    .mask(
+                        LinearGradient(
+                            stops: stopOpacities.map {
+                                Gradient.Stop(color: Color.black.opacity($0.opacity), location: $0.location)
+                            },
+                            startPoint: startUnit,
+                            endPoint: endUnit
+                        )
+                    )
+            } else {
+                shape
+                    .fill(style: FillStyle(eoFill: layer.fillRuleEvenOdd))
+                    .opacity(layer.monochromeOpacity)
+            }
+        }
+        if let stroke = layer.stroke, layer.monochromeStrokeOpacity > 0, aspectFitScale > 0 {
+            shape
+                .stroke(
+                    style: StrokeStyle(
+                        lineWidth: stroke.lineWidth * aspectFitScale,
+                        lineCap: stroke.lineCap,
+                        lineJoin: stroke.lineJoin
+                    )
+                )
+                .opacity(layer.monochromeStrokeOpacity)
+        }
+    }
+
+    @ViewBuilder
+    private func brandLayer(_ layer: GoatVectorLayer) -> some View {
+        let shape = GoatSVGPathShape(parsedPath: layer.parsedPath, viewBox: asset.viewBox)
+        if layer.brandFill != .none, layer.fillOpacity > 0 {
+            brandFilled(shape: shape, fill: layer.brandFill, fillRuleEvenOdd: layer.fillRuleEvenOdd, opacity: layer.fillOpacity)
+        }
+        if let stroke = layer.stroke, let brandStroke = layer.brandStroke, brandStroke != .none, aspectFitScale > 0 {
+            let strokeStyle = StrokeStyle(
+                lineWidth: stroke.lineWidth * aspectFitScale,
+                lineCap: stroke.lineCap,
+                lineJoin: stroke.lineJoin
+            )
+            brandStroked(shape: shape, paint: brandStroke, strokeStyle: strokeStyle)
+        }
+    }
+
+    @ViewBuilder
+    private func brandFilled(
+        shape: GoatSVGPathShape,
+        fill: GoatVectorBrandFill,
+        fillRuleEvenOdd: Bool,
+        opacity: Double
+    ) -> some View {
+        let style = FillStyle(eoFill: fillRuleEvenOdd)
+        switch fill {
+        case .none:
+            EmptyView()
         case .monochromeInk:
-            shape.fill(palette.icon.color, style: style)
-        case .adaptive(let lightHex, let darkHex):
+            shape.fill(palette.icon.color.opacity(opacity), style: style)
+        case .adaptive(let lightHex, let darkHex, let baseOpacity):
             let color = colorScheme == .dark ? GoatHexColor(hex: darkHex).color : GoatHexColor(hex: lightHex).color
-            shape.fill(color, style: style)
-        case .fixed(let hex, let opacity):
-            shape.fill(GoatHexColor(hex: hex).color.opacity(opacity), style: style)
+            shape.fill(color.opacity(baseOpacity * opacity), style: style)
+        case .fixed(let hex, let baseOpacity):
+            shape.fill(GoatHexColor(hex: hex).color.opacity(baseOpacity * opacity), style: style)
         case .linearGradient(let start, let end, let stops):
             let startUnit = unitPoint(for: start, viewBox: asset.viewBox)
             let endUnit = unitPoint(for: end, viewBox: asset.viewBox)
@@ -985,10 +1198,25 @@ private struct GoatVectorAssetView: View {
                 ),
                 style: style
             )
+            .opacity(opacity)
+        case .adaptiveLinearGradient(let start, let end, let lightHex, let darkHex, let stopOpacities):
+            let startUnit = unitPoint(for: start, viewBox: asset.viewBox)
+            let endUnit = unitPoint(for: end, viewBox: asset.viewBox)
+            let baseColor = colorScheme == .dark ? GoatHexColor(hex: darkHex).color : GoatHexColor(hex: lightHex).color
+            shape.fill(
+                LinearGradient(
+                    stops: stopOpacities.map {
+                        Gradient.Stop(color: baseColor.opacity($0.opacity), location: $0.location)
+                    },
+                    startPoint: startUnit,
+                    endPoint: endUnit
+                ),
+                style: style
+            )
+            .opacity(opacity)
         case .radialGradient(let center, let radius, let stops):
             let centerUnit = unitPoint(for: center, viewBox: asset.viewBox)
-            let maxDim = max(asset.viewBox.width, asset.viewBox.height)
-            let scaledRadius = maxDim > 0 ? (radius / maxDim) * size : 0
+            let scaledRadius = radius * aspectFitScale
             shape.fill(
                 RadialGradient(
                     stops: stops.map(\.gradientStop),
@@ -997,6 +1225,63 @@ private struct GoatVectorAssetView: View {
                     endRadius: scaledRadius
                 ),
                 style: style
+            )
+            .opacity(opacity)
+        }
+    }
+
+    @ViewBuilder
+    private func brandStroked(
+        shape: GoatSVGPathShape,
+        paint: GoatVectorBrandFill,
+        strokeStyle: StrokeStyle
+    ) -> some View {
+        switch paint {
+        case .none:
+            EmptyView()
+        case .monochromeInk:
+            shape.stroke(palette.icon.color, style: strokeStyle)
+        case .adaptive(let lightHex, let darkHex, let opacity):
+            let color = colorScheme == .dark ? GoatHexColor(hex: darkHex).color : GoatHexColor(hex: lightHex).color
+            shape.stroke(color.opacity(opacity), style: strokeStyle)
+        case .fixed(let hex, let opacity):
+            shape.stroke(GoatHexColor(hex: hex).color.opacity(opacity), style: strokeStyle)
+        case .linearGradient(let start, let end, let stops):
+            let startUnit = unitPoint(for: start, viewBox: asset.viewBox)
+            let endUnit = unitPoint(for: end, viewBox: asset.viewBox)
+            shape.stroke(
+                LinearGradient(
+                    stops: stops.map(\.gradientStop),
+                    startPoint: startUnit,
+                    endPoint: endUnit
+                ),
+                style: strokeStyle
+            )
+        case .adaptiveLinearGradient(let start, let end, let lightHex, let darkHex, let stopOpacities):
+            let startUnit = unitPoint(for: start, viewBox: asset.viewBox)
+            let endUnit = unitPoint(for: end, viewBox: asset.viewBox)
+            let baseColor = colorScheme == .dark ? GoatHexColor(hex: darkHex).color : GoatHexColor(hex: lightHex).color
+            shape.stroke(
+                LinearGradient(
+                    stops: stopOpacities.map {
+                        Gradient.Stop(color: baseColor.opacity($0.opacity), location: $0.location)
+                    },
+                    startPoint: startUnit,
+                    endPoint: endUnit
+                ),
+                style: strokeStyle
+            )
+        case .radialGradient(let center, let radius, let stops):
+            let centerUnit = unitPoint(for: center, viewBox: asset.viewBox)
+            let scaledRadius = radius * aspectFitScale
+            shape.stroke(
+                RadialGradient(
+                    stops: stops.map(\.gradientStop),
+                    center: centerUnit,
+                    startRadius: 0,
+                    endRadius: scaledRadius
+                ),
+                style: strokeStyle
             )
         }
     }
@@ -1016,14 +1301,14 @@ private struct GoatVectorAssetView: View {
 // MARK: - Ground-Truth Static Vector Catalogs (Parsed Once)
 
 private enum GoatProviderVectorCatalog {
-    // Ground truth: packages/provider-icons/src/Icons.tsx (OpenAI)
+    // Ground truth: packages/provider-icons/src/Icons.tsx (OpenAI) & assets/codex.svg
     static let codex = GoatSVGVectorAsset(
         viewBox: CGRect(x: 100, y: 100, width: 411, height: 411),
         layers: [
             GoatVectorLayer(
                 d: "M252.794 108.802C289.191 99.0484 326.265 110.305 351.148 135.135C385.113 126.072 422.85 134.862 449.492 161.505C476.136 188.149 484.925 225.888 475.862 259.85V259.854C500.696 284.735 511.95 321.81 502.198 358.207C492.447 394.602 464.161 421.084 430.215 430.217C421.083 464.162 394.603 492.448 358.206 502.199C321.812 511.951 284.734 500.693 259.852 475.864C225.887 484.927 188.15 476.137 161.507 449.495C134.864 422.851 126.073 385.111 135.136 351.149C110.304 326.266 99.0496 289.192 108.801 252.795C118.552 216.4 146.84 189.918 180.784 180.785C189.917 146.841 216.396 118.553 252.794 108.802ZM374.292 407.145C374.292 411.271 372.092 415.086 368.517 417.148L283.723 466.102C302.487 480.585 327.555 486.459 352.217 479.852C386.997 470.532 410.068 439.312 410.555 405.006V317.717C410.555 315.08 409.125 312.621 406.843 311.303L374.292 292.509V407.145ZM251.868 415.897C248.296 417.959 243.893 417.959 240.317 415.897L155.526 366.942C152.366 390.436 159.811 415.08 177.866 433.136H177.863C203.325 458.594 241.896 462.962 271.85 446.232L347.449 402.586C349.735 401.268 351.148 398.8 351.148 396.163V358.579L251.868 415.897ZM368.602 220.628C366.319 219.309 363.474 219.318 361.191 220.637L328.641 239.431L427.921 296.749C431.496 298.811 433.697 302.627 433.697 306.752V404.661C455.622 395.654 473.244 376.881 479.851 352.218C489.169 317.442 473.668 281.85 444.201 264.274L368.602 220.628ZM177.303 206.34C155.377 215.348 137.756 234.122 131.148 258.783C121.832 293.561 137.331 329.153 166.799 346.727L242.398 390.373C244.68 391.692 247.525 391.684 249.807 390.366L282.357 371.572L183.078 314.253C179.504 312.189 177.303 308.375 177.303 304.251V206.34ZM259.849 279.145V331.858L305.5 358.213L351.15 331.858V279.145L305.5 252.789L259.849 279.145ZM327.276 144.9C308.512 130.418 283.445 124.543 258.782 131.15C224.002 140.471 200.931 171.691 200.445 205.995V293.286C200.445 295.923 201.875 298.381 204.158 299.7L236.707 318.493V203.856C236.707 199.731 238.909 195.916 242.483 193.853L327.276 144.9ZM433.137 177.867C407.675 152.407 369.103 148.038 339.149 164.769L263.55 208.415C261.265 209.734 259.852 212.202 259.852 214.838V252.423L359.132 195.105C362.703 193.041 367.108 193.041 370.682 195.105L455.473 244.06C458.635 220.567 451.189 195.922 433.135 177.867H433.137Z",
                 fillRuleEvenOdd: true,
-                brandFill: .monochromeInk
+                brandFill: .adaptive(lightHex: 0x000000, darkHex: 0xFFFFFF)
             ),
         ]
     )
@@ -1056,11 +1341,11 @@ private enum GoatProviderVectorCatalog {
         layers: [
             GoatVectorLayer(
                 d: "M9.26905 15.284L17.2479 9.36086C17.6391 9.07047 18.1981 9.18374 18.3845 9.63478C19.3655 12.0135 18.9272 14.8721 16.9755 16.8349C15.0238 18.7976 12.3082 19.228 9.8261 18.2477L7.1146 19.5102C11.0037 22.1834 15.7263 21.5223 18.6774 18.5525C21.0182 16.1985 21.7432 12.9897 21.0653 10.0961L21.0714 10.1023C20.0884 5.85143 21.3131 4.15233 23.8218 0.677913C23.8812 0.595532 23.9406 0.513151 24 0.428711L20.6987 3.74866V3.73836L9.267 15.2861",
-                brandFill: .monochromeInk
+                brandFill: .adaptive(lightHex: 0x0F0F0F, darkHex: 0xF5F5F5)
             ),
             GoatVectorLayer(
                 d: "M7.62249 16.7237C4.83113 14.0422 5.3124 9.89222 7.69417 7.49905C9.45541 5.72786 12.341 5.00497 14.86 6.06768L17.5653 4.81138C17.0779 4.45714 16.4533 4.07613 15.7365 3.80839C12.4966 2.46764 8.6178 3.13492 5.98413 5.78141C3.45081 8.32904 2.65415 12.2463 4.02219 15.5889C5.04412 18.0871 3.36889 19.8541 1.68137 21.6377C1.08337 22.2699 0.483318 22.9022 0 23.5716L7.62045 16.7257",
-                brandFill: .monochromeInk
+                brandFill: .adaptive(lightHex: 0x0F0F0F, darkHex: 0xF5F5F5)
             ),
         ]
     )
@@ -1125,7 +1410,7 @@ private enum GoatProviderVectorCatalog {
         ]
     )
 
-    // Ground truth: packages/provider-icons/src/providerIconDefs.ts (opencodeIcon)
+    // Ground truth: packages/provider-icons/src/providerIconDefs.ts (opencodeIcon) & assets/opencode.svg
     static let opencode = GoatSVGVectorAsset(
         viewBox: CGRect(x: 0, y: 0, width: 32, height: 40),
         layers: [
@@ -1136,24 +1421,24 @@ private enum GoatProviderVectorCatalog {
             ),
             GoatVectorLayer(
                 d: "M24 8H8V32H24V8ZM32 40H0V0H32V40Z",
-                fillRuleEvenOdd: true,
+                fillRuleEvenOdd: false,
                 brandFill: .adaptive(lightHex: 0x211E1E, darkHex: 0xF1ECEC)
             ),
         ]
     )
 
-    // Ground truth: packages/provider-icons/src/providerIconDefs.ts (piIcon)
+    // Ground truth: packages/provider-icons/src/providerIconDefs.ts (piIcon) & assets/pi.svg
     static let pi = GoatSVGVectorAsset(
         viewBox: CGRect(x: 165.29, y: 165.29, width: 469.43, height: 469.43),
         layers: [
             GoatVectorLayer(
                 d: "M165.29 165.29H517.36V400H400V517.36H282.65V634.72H165.29ZM282.65 282.65V400H400V282.65Z",
                 fillRuleEvenOdd: true,
-                brandFill: .monochromeInk
+                brandFill: .adaptive(lightHex: 0x0F0F0F, darkHex: 0xF5F5F5)
             ),
             GoatVectorLayer(
                 d: "M517.36 400H634.72V634.72H517.36Z",
-                brandFill: .monochromeInk
+                brandFill: .adaptive(lightHex: 0x0F0F0F, darkHex: 0xF5F5F5)
             ),
         ]
     )
@@ -1199,7 +1484,7 @@ private enum GoatProviderVectorCatalog {
         layers: [
             GoatVectorLayer(
                 d: "M237.89 0C243.18 0 249.38 1.42 253.03 3.07L255.09 4.01L250.08 18.63L247.68 17.75C244.9 16.72 241.94 15.8 238.49 15.8C234.98 15.8 232.79 16.56 231.08 18.32C229.23 20.23 227.63 23.64 226.23 29.76L226.23 29.76L226.23 29.76L225.14 34.85H241.67L260.43 34.95L260.69 34.95L260.84 35.17L278.85 61.63L296.74 34.95H320.87L291.68 76.74L322.1 119.75H299.33L299.18 119.55L241.14 40.48L239.35 49.4H222.07L205.69 127.21C203.93 135.71 201.19 142.84 196.78 147.87C192.27 153.01 186.2 155.75 178.34 155.75C174.18 155.75 170.75 155.11 167.91 154.11L166.24 153.52V137.18L166.9 137.4L169.53 138.28C172.18 139.16 174.41 139.8 177.14 139.8C178.53 139.8 179.7 139.53 180.73 138.98C181.76 138.43 182.68 137.6 183.52 136.44C185.3 133.99 186.72 130.13 187.9 124.67L203.76 49.4H189.87L191.76 39.44L192.04 39.35L206.82 34.47L208.15 28.64C210.52 18.21 213.77 10.94 218.71 6.32C223.74 1.61 230.13 0 237.89 0ZM273.99 99.08L260.07 120.25H234.54L261 82.02L273.99 99.08Z",
-                brandFill: .monochromeInk
+                brandFill: .adaptive(lightHex: 0x0F0F0F, darkHex: 0xF5F5F5)
             ),
         ]
     )
@@ -1210,7 +1495,7 @@ private enum GoatProviderVectorCatalog {
         layers: [
             GoatVectorLayer(
                 d: "M568.003 115.821L517.278 27.9661C507.183 10.4816 489.084 0.0227367 468.894 0.0227367C448.727 0.0227367 430.674 10.4361 420.556 27.8752L343.251 161.749H242.755C236.23 161.749 230.386 158.384 227.135 152.745C223.861 147.106 223.861 140.376 227.135 134.715L277.861 46.8603C281.112 41.2216 286.955 37.8338 293.481 37.8338C300.006 37.8338 305.827 41.1988 309.101 46.8603L312.125 52.0897C313.353 54.2042 315.604 55.5002 318.036 55.5002C320.469 55.5002 322.743 54.1815 323.948 52.067L337.385 28.5118C338.795 26.0335 338.522 22.9413 336.703 20.7586C325.699 7.57131 309.874 0 293.322 0C292.662 0 292.003 0 291.321 0.0454733C272.04 0.75031 254.76 11.1864 245.074 27.9434L200.215 105.657L155.81 29.1484C145.465 11.2092 126.594 0.0227367 106.608 0.0227367C105.949 0.0227367 105.289 0.0227367 104.607 0.06821C85.3265 0.773047 68.0467 11.2092 58.3608 27.9661L7.65806 115.821C-6.25678 139.899 -0.868187 168.82 21.05 187.759C29.8945 195.422 41.6039 199.628 54.0181 199.628H148.648C151.081 199.628 153.332 198.332 154.56 196.217L168.52 172.026C169.748 169.911 169.748 167.319 168.52 165.205C167.292 163.09 165.041 161.794 162.608 161.794H56.0417C49.5163 161.794 43.6729 158.429 40.4216 152.79C37.1475 147.152 37.1475 140.422 40.4216 134.76L91.1471 46.9057C94.3985 41.2671 100.242 37.8793 106.767 37.8793C113.293 37.8793 119.113 41.2443 122.387 46.9057L194.826 172.526C195.031 172.89 195.258 173.208 195.531 173.526C198.76 178.665 202.83 183.485 207.786 187.782C216.631 195.444 228.34 199.651 240.754 199.651H321.424L315.581 209.769C314.353 211.883 314.353 214.475 315.581 216.59C316.809 218.704 319.059 220 321.492 220H349.436C351.868 220 354.119 218.704 355.347 216.59L364.396 200.901L367.17 196.468C367.17 196.468 367.261 196.331 367.284 196.263L453.274 46.9285C456.525 41.2898 462.369 37.902 468.894 37.902C475.42 37.902 481.263 41.2671 484.514 46.9285L535.24 134.783C538.491 140.422 538.514 147.174 535.24 152.813C531.988 158.452 526.145 161.84 519.62 161.84H418.669C416.236 161.84 413.985 163.136 412.757 165.25L398.774 189.442C397.546 191.556 397.546 194.148 398.774 196.263C400.002 198.377 402.253 199.673 404.686 199.673H518.21C539.81 199.673 559.295 188.237 569.026 169.843C578.053 152.79 577.666 132.623 567.981 115.843L568.003 115.821Z",
-                brandFill: .monochromeInk
+                brandFill: .adaptive(lightHex: 0x000000, darkHex: 0xFFFFFF)
             ),
         ]
     )
@@ -1222,7 +1507,7 @@ private enum GoatProviderVectorCatalog {
             GoatVectorLayer(
                 d: "M2 12a5 5 0 1 1 10 0 5 5 0 0 1-10 0Zm10 0a5 5 0 1 1 10 0 5 5 0 0 1-10 0ZM7 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6Zm10 0a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z",
                 fillRuleEvenOdd: true,
-                brandFill: .monochromeInk
+                brandFill: .adaptive(lightHex: 0x0F0F0F, darkHex: 0xF5F5F5)
             ),
         ]
     )
@@ -1233,7 +1518,7 @@ private enum GoatProviderVectorCatalog {
         layers: [
             GoatVectorLayer(
                 d: "M3 20V9.5a4.5 4.5 0 0 1 9 0V20h-2V9.5a2.5 2.5 0 0 0-5 0V20Zm9 0V9.5a4.5 4.5 0 0 1 9 0V20h-2V9.5a2.5 2.5 0 0 0-5 0V20Z",
-                brandFill: .monochromeInk
+                brandFill: .adaptive(lightHex: 0x0F0F0F, darkHex: 0xF5F5F5)
             ),
         ]
     )
@@ -1257,22 +1542,28 @@ private enum GoatProviderVectorCatalog {
         ]
     )
 
-    // Geometric CPU fallback matching apps/web/src/components/chat/ProviderInstanceIcon.tsx (CpuSvgGlyph)
-    // Built as crisp filled vector geometry so it renders cleanly at 14pt–24pt without stroke-weight drift.
-    static let generic = GoatSVGVectorAsset(
-        viewBox: CGRect(x: 0, y: 0, width: 24, height: 24),
-        layers: [
-            GoatVectorLayer(
-                d: "M7.5 5.25h9A2.25 2.25 0 0 1 18.75 7.5v9a2.25 2.25 0 0 1-2.25 2.25h-9A2.25 2.25 0 0 1 5.25 16.5v-9A2.25 2.25 0 0 1 7.5 5.25ZM7.5 7a.5.5 0 0 0-.5.5v9a.5.5 0 0 0 .5.5h9a.5.5 0 0 0 .5-.5v-9a.5.5 0 0 0-.5-.5h-9Z",
-                fillRuleEvenOdd: true,
-                brandFill: .monochromeInk
-            ),
-            GoatVectorLayer(
-                d: "M8.125 2h1.75v3.25h-1.75V2Zm6 0h1.75v3.25h-1.75V2Zm-6 16.75h1.75V22h-1.75v-3.25Zm6 0h1.75V22h-1.75v-3.25ZM2 8.125h3.25v1.75H2v-1.75Zm0 6h3.25v1.75H2v-1.75Zm16.75-6H22v1.75h-3.25v-1.75Zm0 6H22v1.75h-3.25v-1.75Z",
-                brandFill: .monochromeInk
-            ),
-        ]
-    )
+    // Ground truth: apps/web/src/components/chat/ProviderInstanceIcon.tsx (CpuSvgGlyph)
+    // Exact hollow stroked 1.75px rounded rect + 8 verbatim pin strokes (zero filled approximation).
+    static let generic: GoatSVGVectorAsset = {
+        let stroke = GoatVectorStrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round)
+        return GoatSVGVectorAsset(
+            viewBox: CGRect(x: 0, y: 0, width: 24, height: 24),
+            layers: [
+                GoatVectorLayer(
+                    parsedPath: GoatSVGPathParser.rect(x: 6, y: 6, width: 12, height: 12, rx: 2),
+                    brandFill: .none,
+                    stroke: stroke,
+                    brandStroke: .monochromeInk
+                ),
+                GoatVectorLayer(
+                    d: "M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4",
+                    brandFill: .none,
+                    stroke: stroke,
+                    brandStroke: .monochromeInk
+                ),
+            ]
+        )
+    }()
 
     static func asset(for kind: GoatProviderKind) -> GoatSVGVectorAsset {
         switch kind {
@@ -1350,6 +1641,230 @@ private enum GoatChannelVectorCatalog {
         case .slack: return slack
         case .discord: return discord
         case .telegram: return telegram
+        }
+    }
+}
+
+// MARK: - Canonical MobileBotSvgChips Monochrome 24x24 Stroke Glyphs
+
+/// All 23 monochrome 24x24 `strokeWidth=1.75` glyphs ported verbatim from
+/// `apps/mobile/src/features/goat-bot/MobileBotSvgChips.tsx` (`ICON_PATHS`).
+public enum GoatBotChipIconKind: String, CaseIterable, Sendable, Equatable, Hashable {
+    case laptop
+    case server
+    case cpu
+    case clock
+    case pencil
+    case code
+    case `repeat`
+    case sliders
+    case message
+    case briefcase
+    case book
+    case image
+    case video
+    case fileCode = "file-code"
+    case fileText = "file-text"
+    case archive
+    case file
+    case alertCircle = "alert-circle"
+    case wifiOff = "wifi-off"
+    case refresh
+    case checkCircle = "check-circle"
+    case pin
+    case layers
+
+    public var displayName: String { rawValue }
+
+    public static func resolve(_ raw: String?) -> GoatBotChipIconKind? {
+        guard let raw else { return nil }
+        let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return GoatBotChipIconKind(rawValue: normalized)
+    }
+
+    public var vectorAsset: GoatSVGVectorAsset {
+        GoatBotChipVectorCatalog.asset(for: self)
+    }
+}
+
+/// Pure SwiftUI `Shape` for any `GoatBotChipIconKind` (`MobileBotSvgChips.tsx`).
+public struct GoatBotChipGlyphShape: Shape {
+    public let kind: GoatBotChipIconKind
+
+    public init(kind: GoatBotChipIconKind) {
+        self.kind = kind
+    }
+
+    public func path(in rect: CGRect) -> Path {
+        kind.vectorAsset.combinedMonochromePath(in: rect)
+    }
+}
+
+/// Renders any of the 23 verbatim `MobileBotSvgChips.tsx` 24x24 `strokeWidth=1.75` glyphs.
+public struct GoatBotChipGlyph: View {
+    @Environment(\.goatPalette) private var palette
+    @Environment(\.colorScheme) private var colorScheme
+
+    public let kind: GoatBotChipIconKind
+    public let size: CGFloat
+    public let renderingMode: GoatGlyphRenderingMode
+    public let isDecorative: Bool
+    private let explicitAccessibilityLabel: String?
+
+    public init(
+        kind: GoatBotChipIconKind,
+        size: CGFloat = 15,
+        renderingMode: GoatGlyphRenderingMode = .monochrome,
+        decorative: Bool = true,
+        accessibilityLabel: String? = nil
+    ) {
+        self.kind = kind
+        self.size = size
+        self.renderingMode = renderingMode
+        self.isDecorative = decorative
+        self.explicitAccessibilityLabel = accessibilityLabel
+    }
+
+    public var resolvedAccessibilityLabel: String {
+        explicitAccessibilityLabel ?? kind.displayName
+    }
+
+    public var body: some View {
+        let base = GoatVectorAssetView(
+            asset: kind.vectorAsset,
+            size: size,
+            renderingMode: renderingMode,
+            palette: palette,
+            colorScheme: colorScheme
+        )
+        if isDecorative {
+            base.accessibilityHidden(true)
+        } else {
+            base
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(resolvedAccessibilityLabel)
+                .accessibilityAddTraits(.isImage)
+        }
+    }
+}
+
+private enum GoatBotChipVectorCatalog {
+    private static let chipStroke = GoatVectorStrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round)
+
+    private static func strokeAsset(_ paths: [String]) -> GoatSVGVectorAsset {
+        GoatSVGVectorAsset(
+            viewBox: CGRect(x: 0, y: 0, width: 24, height: 24),
+            layers: paths.map { d in
+                GoatVectorLayer(d: d, brandFill: .none, stroke: chipStroke, brandStroke: .monochromeInk)
+            }
+        )
+    }
+
+    // Ground truth: apps/mobile/src/features/goat-bot/MobileBotSvgChips.tsx (ICON_PATHS)
+    static let laptop = strokeAsset(["M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v9H4V6z", "M2 18h20"])
+    static let server = strokeAsset([
+        "M4 5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5z",
+        "M4 15a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-4z",
+        "M8 7h.01",
+        "M8 17h.01",
+    ])
+    static let cpu = strokeAsset([
+        "M7 7h10v10H7z",
+        "M10 10h4v4h-4z",
+        "M9 3v4",
+        "M15 3v4",
+        "M9 17v4",
+        "M15 17v4",
+        "M3 9h4",
+        "M3 15h4",
+        "M17 9h4",
+        "M17 15h4",
+    ])
+    static let clock = strokeAsset(["M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z", "M12 7v5l3 2"])
+    static let pencil = strokeAsset(["M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3z", "M13.5 6.5l4 4"])
+    static let code = strokeAsset(["M8 8l-4 4 4 4", "M16 8l4 4-4 4", "M14 5l-4 14"])
+    static let `repeat` = strokeAsset([
+        "M17 2l4 4-4 4",
+        "M3 11V9a3 3 0 0 1 3-3h15",
+        "M7 22l-4-4 4-4",
+        "M21 13v2a3 3 0 0 1-3 3H3",
+    ])
+    static let sliders = strokeAsset(["M4 6h16", "M4 12h16", "M4 18h16", "M8 4v4", "M16 10v4", "M11 16v4"])
+    static let message = strokeAsset(["M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H9l-5 4V6z"])
+    static let briefcase = strokeAsset([
+        "M4 9a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V9z",
+        "M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2",
+    ])
+    static let book = strokeAsset(["M4 5a2 2 0 0 1 2-2h12v16H6a2 2 0 0 0-2 2V5z", "M6 19h12", "M8 7h6"])
+    static let image = strokeAsset([
+        "M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6z",
+        "M9 9.5a1 1 0 1 0 0 .01",
+        "M5 17l4.5-4.5a1.5 1.5 0 0 1 2.1 0L16 17",
+        "M14 15l1.5-1.5a1.5 1.5 0 0 1 2.1 0L19 15",
+    ])
+    static let video = strokeAsset([
+        "M3 7a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z",
+        "M16 10l5-3v10l-5-3v-4z",
+    ])
+    static let fileCode = strokeAsset([
+        "M6 3h8l5 5v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z",
+        "M14 3v5h5",
+        "M10 13l-2 2 2 2",
+        "M14 13l2 2-2 2",
+    ])
+    static let fileText = strokeAsset([
+        "M6 3h8l5 5v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z",
+        "M14 3v5h5",
+        "M8 13h8",
+        "M8 17h5",
+    ])
+    static let archive = strokeAsset(["M4 5h16v4H4V5z", "M6 9v10a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V9", "M10 13h4"])
+    static let file = strokeAsset(["M6 3h8l5 5v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z", "M14 3v5h5"])
+    static let alertCircle = strokeAsset(["M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z", "M12 8v5", "M12 16h.01"])
+    static let wifiOff = strokeAsset([
+        "M3 3l18 18",
+        "M8.5 16.5a5 5 0 0 1 7 0",
+        "M5 13a10 10 0 0 1 5.2-2.6",
+        "M15.8 10.9A10 10 0 0 1 19 13",
+        "M12 19h.01",
+    ])
+    static let refresh = strokeAsset([
+        "M20 11a8 8 0 0 0-14.5-4.6L4 8",
+        "M4 4v4h4",
+        "M4 13a8 8 0 0 0 14.5 4.6L20 16",
+        "M20 20v-4h-4",
+    ])
+    static let checkCircle = strokeAsset(["M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z", "M8.5 12.5l2.3 2.3 4.7-5.1"])
+    static let pin = strokeAsset([
+        "M14 4l6 6-2 2-3-1-4 4 1 3-2 2-3.5-3.5L3 20l3.5-3.5L3 13l2-2 3 1 4-4-1-3 2-2z",
+    ])
+    static let layers = strokeAsset(["M12 4l8 4-8 4-8-4 8-4z", "M4 12l8 4 8-4", "M4 16l8 4 8-4"])
+
+    static func asset(for kind: GoatBotChipIconKind) -> GoatSVGVectorAsset {
+        switch kind {
+        case .laptop: return laptop
+        case .server: return server
+        case .cpu: return cpu
+        case .clock: return clock
+        case .pencil: return pencil
+        case .code: return code
+        case .repeat: return `repeat`
+        case .sliders: return sliders
+        case .message: return message
+        case .briefcase: return briefcase
+        case .book: return book
+        case .image: return image
+        case .video: return video
+        case .fileCode: return fileCode
+        case .fileText: return fileText
+        case .archive: return archive
+        case .file: return file
+        case .alertCircle: return alertCircle
+        case .wifiOff: return wifiOff
+        case .refresh: return refresh
+        case .checkCircle: return checkCircle
+        case .pin: return pin
+        case .layers: return layers
         }
     }
 }

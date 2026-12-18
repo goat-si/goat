@@ -169,15 +169,11 @@ public final class WorkspaceViewModel {
         registerWorkspaceRoutes()
     }
 
-    /// True whenever a startup Keychain cutover gate is configured and has not yet succeeded.
+    /// True only when a configured startup Keychain cutover gate cannot finish (U1-16).
+    /// While it runs, the shell shows and the gated client holds every call until it completes.
     public var isBlockedByCutover: Bool {
         guard cutoverGate != nil else { return false }
-        switch cutoverState {
-        case .completed:
-            return false
-        case .idle, .waitingForDeviceUnlock, .migrating, .postponed, .failed:
-            return true
-        }
+        return cutoverState.blocksShell
     }
 
     public var snapshot: WorkspaceSnapshot? {
