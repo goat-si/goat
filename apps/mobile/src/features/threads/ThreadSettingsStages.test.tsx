@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from "vite-plus/test";
 
 const probe = vi.hoisted(() => ({
   heights: [] as number[],
+  backgrounds: [] as (string | undefined)[],
   session: { setSearchQuery: vi.fn(), setFavoritesOnly: vi.fn(), setProviderFilter: vi.fn() },
 }));
 vi.mock("react-native", async () => {
@@ -23,9 +24,11 @@ vi.mock("react-native-reanimated", async () => {
   };
 });
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 34 }) }));
+vi.mock("../../lib/useUniwindTheme", () => ({ useUniwindTheme: () => ({ "--color-sheet": "#0b0b0d" }) }));
 vi.mock("../../components/ui/ScreenContent", async () => { const { createElement } = await import("react"); return { ScreenContent: ({ children }: { children?: ReactNode }) => createElement("div", null, children) }; });
 vi.mock("../../native/StackHeader", () => ({
-  NativeStackScreenOptions: (props: { options: { contentStyle: { height: number } } }) => {
+  NativeStackScreenOptions: (props: { options: { contentStyle: { height: number; backgroundColor?: string } } }) => {
+    probe.backgrounds.push(props.options.contentStyle.backgroundColor);
     probe.heights.push(props.options.contentStyle.height);
     return null;
   },
@@ -59,6 +62,8 @@ it("grows the one sheet into the model picker and folds it back without pushing 
   try {
     expect(stage()).toBe("effort");
     expect(probe.heights.at(-1)).toBe(320);
+    // The strip under the home indicator is the sheet surface, not the screen behind it.
+    expect(probe.backgrounds.at(-1)).toBe("#0b0b0d");
 
     await act(() => container.querySelector<HTMLButtonElement>('[data-stage="effort"]')?.click());
     expect(stage()).toBe("models");

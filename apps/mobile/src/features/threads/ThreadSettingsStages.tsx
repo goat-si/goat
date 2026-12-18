@@ -5,6 +5,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { useReduceMotionEnabled } from "../../lib/appState";
+import { useUniwindTheme } from "../../lib/useUniwindTheme";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { ThreadSettingsModelStage } from "./ThreadSettingsModelStage";
 import { ThreadSettingsTraits } from "./ThreadSettingsTraits";
@@ -27,6 +28,11 @@ export type ThreadSettingsStage = "effort" | "models";
  */
 export function ThreadSettingsStages(props: { readonly onClose: () => void }) {
   const session = useThreadSettingsSession();
+  const theme = useUniwindTheme();
+  const sheetToken = theme["--color-sheet"];
+  // The sheet's column falls back to bg-screen; naming bg-sheet keeps the strip under the home
+  // indicator the same surface as the stages instead of a lighter band.
+  const sheetBackground = typeof sheetToken === "string" ? sheetToken : undefined;
   const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
   // Reanimated reads the setting once; the app-state hook follows it while the sheet is open.
@@ -61,8 +67,8 @@ export function ThreadSettingsStages(props: { readonly onClose: () => void }) {
     <>
       {Platform.OS === "ios" ? (
         <NativeStackScreenOptions
-          options={{ contentStyle: { height: sheetHeight } }}
-          optionsVersion={sheetHeight}
+          options={{ contentStyle: { height: sheetHeight, backgroundColor: sheetBackground } }}
+          optionsVersion={[sheetHeight, sheetBackground]}
         />
       ) : null}
       <ScreenContent fitToContents>

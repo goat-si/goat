@@ -350,6 +350,8 @@ export function ThreadSettingsModelStage(props: {
   const keyboardHeight = useKeyboardState((state) => (state.isVisible ? state.height : 0));
   const tab = activeProviderTab(session);
   const { models, notice } = providerTabModels(session, tab);
+  // Open with the model in use on screen, however far down its provider lists it.
+  const appliedIndex = models.findIndex((option) => session.isApplied(option));
   const searching = session.searchQuery.trim().length > 0;
   const emptyText =
     tab === FAVORITES_TAB && !searching
@@ -386,9 +388,11 @@ export function ThreadSettingsModelStage(props: {
         <View className="min-h-0 flex-1 overflow-hidden rounded-[20px] border border-border bg-grouped-card">
           <SearchLine session={session} tab={tab} />
           <LegendList
+            key={tab ?? "none"}
             data={models}
             keyExtractor={(option) => option.key}
             estimatedItemSize={44}
+            initialScrollIndex={appliedIndex > 3 ? appliedIndex - 2 : undefined}
             renderItem={({ item }) => (
               <PickerModelRow session={session} option={item} showProviderIcon={tab === FAVORITES_TAB} />
             )}
