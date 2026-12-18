@@ -203,8 +203,40 @@ conservative defaults. How each point holds on the final head:
      pinning it off, with a test.
 
   P2 (Known gaps): bind requests to the armed session and allowed target before a real driver ships.
-- Round 6 (final head): see Verification.
+- Round 6 (`88ff5a66`): PASS, 0 P0 / 0 P1.
+- Round 7 (`e7658ac9`, ratchet refactor): FAIL, 1 P1. Dropping the `sudo` stem let read-only
+  sudo tools resolve to `strict: false`. Fixed in `928cc9fa` with the `sud` prefix stem, and both
+  names were added to the protected matrix.
+- Round 8 (`928cc9fa`, final code head): **PASS, 0 P0 / 0 P1**. One P2 remains. Before a production
+  cache driver ships, requests must be bound to the armed instance and session (Known gaps).
 
 ## Verification (fresh, this VM)
 
-(final run below)
+Code head `928cc9fa`, merge base `2630ca90`. The commit after it changes only this devlog.
+
+| Check | Result |
+|---|---|
+| `cargo test -p goat2-contracts` | 917 passed |
+| `cargo test -p goat2-engine-api` | 166 passed |
+| `cargo test -p goat2-host-ports` | 407 passed |
+| `cargo test -p goat2-host-mcp-catalog` (catalog-wide strict test) | 38 passed |
+| `cargo test -p goat2-host-bot` | 386 passed. The first run under load failed 1 Pool test, `auto_hub_remote_leader_keeps_a_legacy_replica_without_boards` ("no Hub leader"), in code this branch doesn't touch. It passed 3 out of 3 alone, and the full suite rerun passed 386/386. |
+| `cargo test -p goat2-host-core` | 651 passed, 1 ignored |
+| Protected `bot_runtime` `a_quick_message_carries_the_fast_tier_hint_and_the_model_stays` (file unchanged) | passed |
+| Settings parity, `cargo test -p goat2-host-mcp-dispatch settings` | 9 passed |
+| `packages/contracts` `src/agentSurface` (incl. `settingsAccess.test.ts`) via `vp test` on pinned Node 26.12.1 | 48 passed |
+| `cargo clippy` on the 6 touched crates, `--all-targets -D warnings` | clean |
+| `cargo fmt --all --check` | clean |
+| `python3 scripts/check-layers.py --manifests` | ok, 74 crates, 0 violations |
+| `pnpm -r typecheck` | passed |
+| Web `src/settings/bot` and `src/slot-features/bot-inspector` | 167/167 tests. 17 of 18 files pass. B-10's `ActiveWaitsPanel.browser.test.tsx` can't launch because Playwright's headless shell isn't installed on this VM. |
+| `@goat2/client` `computerUsePermissions` | 10 passed |
+| `check-web-i18n` | 9 locales, 11,797 keys, 0 problems |
+| `check-surface-parity` | 0 findings |
+| Catalog codegen, feature index, unwired seams | passed |
+| Ratchet counters | All pass except `rust-file-lines-over-1000` at 135/134, which is the same count as base `2630ca90`. This branch adds 0. |
+| `node scripts/check-ratchets.ts` | Fails on base `2630ca90` as well. `check-perf-guards` reports a new violation in `crates/goat2-host-bot/src/bot/proactive/store.rs:140` plus stale entries, reproduced on a clean `git archive` of base. No flagged file is in this diff. |
+| OPT-13 #6424 (`ffd7ca76`) and current `origin/goat2` (`60ff0468`) | `git merge-tree` is conflict-free with both |
+| Mutation proofs | Each check below makes its test fail. Removing the strict guard, making the resolver name-only, or dropping the `sud` stem. Carrying the primary's tier. Restoring the old closed-tab check. |
+
+`NOT RUN`: live provider drivers. No engine implements the cache operations, and Part C has no live serializer. Also not run: the packaged desktop app, and the full web suite (an earlier full run had 6 failures that also fail on base).
