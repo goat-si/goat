@@ -253,7 +253,7 @@ where
 /// An assertion body as Go's `strictjson.Unmarshal` reads it (`login.go:249-261`, `strictjson.go`): exact member names,
 /// no unknown or repeated member, no trailing data, while a missing or `null` member keeps its zero value.
 /// [`Assertion::verify`] checks the values.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct AssertionBody {
     #[serde(deserialize_with = "go_null_as_zero")]
@@ -282,18 +282,41 @@ pub struct AssertionBody {
 
 /// A login service assertion. Its JSON form is Go's (`login.go:278-304`): `{"body":<base64url>,"sig":<base64url>}`,
 /// read strictly (exactly those two members) and parsed by [`Assertion::parse_b64`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Assertion {
     pub body: Vec<u8>,
     pub sig: [u8; 64],
     pub claims: AssertionBody,
 }
 
+impl std::fmt::Debug for AssertionBody {
+    /// The issuer, key id and times; the account's subject, email and keys stay out of logs.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AssertionBody")
+            .field("v", &self.v)
+            .field("iss", &self.iss)
+            .field("kid", &self.kid)
+            .field("iat", &self.iat)
+            .field("exp", &self.exp)
+            .field("provider", &self.provider)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for Assertion {
+    /// The claims as [`AssertionBody`] shows them; the signed body and the signature stay out of logs.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Assertion")
+            .field("claims", &self.claims)
+            .finish_non_exhaustive()
+    }
+}
+
 /// The assertion's wire members (Go `signedJSON`), read as `strictjson.Unmarshal` does: an object (never an array)
 /// with no member but `body` and `sig`, each at most once. A missing member fails later, as an empty one does in Go.
 struct SignedJsonIn {
-    body: String,
-    sig: String,
+    body: Zeroizing<String>,
+    sig: Zeroizing<String>,
 }
 
 impl<'de> Deserialize<'de> for SignedJsonIn {
@@ -318,7 +341,7 @@ impl<'de> Deserialize<'de> for SignedJsonIn {
                     if slot.is_some() {
                         return Err(serde::de::Error::custom("repeated assertion member"));
                     }
-                    *slot = Some(m.next_value::<String>()?);
+                    *slot = Some(Zeroizing::new(m.next_value::<String>()?));
                 }
                 Ok(SignedJsonIn {
                     body: body.unwrap_or_default(),
@@ -353,79 +376,98 @@ impl<'de> Deserialize<'de> for Assertion {
     /// Go `Assertion.UnmarshalJSON` (`login.go:288-304`); a JSON `null` never reaches it (an absent assertion).
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let SignedJsonIn { body, sig } = SignedJsonIn::deserialize(d)?;
-        let (body, sig) = (Zeroizing::new(body), Zeroizing::new(sig));
         Self::parse_b64(&body, &sig).map_err(serde::de::Error::custom)
     }
 }
 
 /// A phone-signed temporary web session grant (`pen/internal/login/qr_transcript.go:143-163`), as message 1's
-/// `tempWebGrant` carries it. Go reads it with plain `encoding/json`: an unknown member is ignored and a missing or
-/// `null` member keeps its zero value; a value of the wrong type (a negative or fractional time, a number where a string
-/// belongs) is an error. Members are written in Go's order, `browserLabel` and `ipRegion` only when not empty. Nothing
-/// here checks the grant: admission (lane P2-H, Go `admitTempWeb`) verifies it. It must be an object, and a repeated
-/// member keeps its last value, as in Go. Member names match exactly; Go also matches them case-insensitively, which
-/// this decoder shares with the rest of message 1 (devlog P1-A-D3).
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(remote = "Self", default, rename_all = "camelCase")]
+/// `tempWebGrant` carries it. Members are written in Go's order, `browserLabel` and `ipRegion` only when not empty.
+/// Nothing here checks the grant: admission (lane P2-H, Go `admitTempWeb`) verifies it.
+///
+/// It is read as Go's plain `encoding/json` reads it, member by member in order: an object only, an unknown member
+/// skipped whatever its value, a value of the wrong type (a negative or fractional time, a number where a string
+/// belongs) an error even when a later repeat is valid, `null` leaving the member as it was, and a repeated member's
+/// last value kept. Member names match exactly; Go also matches them case-insensitively, which this reader shares with
+/// the rest of message 1 (devlog P1-A-D3).
+#[derive(Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TempWebGrantV1 {
-    #[serde(deserialize_with = "go_null_as_zero")]
     pub v: i64,
-    #[serde(deserialize_with = "go_null_as_zero")]
     pub grant_id: String,
-    #[serde(deserialize_with = "go_null_as_zero")]
     pub account_id: String,
-    #[serde(deserialize_with = "go_null_as_zero")]
     pub mesh_id: String,
-    #[serde(deserialize_with = "go_null_as_zero")]
     pub target_node_id: String,
-    #[serde(deserialize_with = "go_null_as_zero")]
     pub session_id: String,
-    #[serde(deserialize_with = "go_null_as_zero")]
     pub nonce: String,
-    #[serde(deserialize_with = "go_null_as_zero")]
     pub origin: String,
-    #[serde(deserialize_with = "go_null_as_zero")]
     pub web_sign_pub: String,
-    #[serde(deserialize_with = "go_null_as_zero")]
     pub web_noise_pub: String,
-    #[serde(deserialize_with = "go_null_as_zero")]
     pub scope: String,
-    #[serde(deserialize_with = "go_null_as_zero")]
     pub issued_at_ms: u64,
-    #[serde(deserialize_with = "go_null_as_zero")]
     pub expires_at_ms: u64,
-    #[serde(deserialize_with = "go_null_as_zero")]
     pub idle_timeout_ms: u64,
-    #[serde(deserialize_with = "go_null_as_zero")]
     pub approver_phone_id: String,
-    #[serde(deserialize_with = "go_null_as_zero")]
     pub approver_sign_pub: String,
-    #[serde(
-        skip_serializing_if = "String::is_empty",
-        deserialize_with = "go_null_as_zero"
-    )]
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub browser_label: String,
-    #[serde(
-        skip_serializing_if = "String::is_empty",
-        deserialize_with = "go_null_as_zero"
-    )]
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub ip_region: String,
-    #[serde(deserialize_with = "go_null_as_zero")]
     pub sig: String,
-}
-
-impl Serialize for TempWebGrantV1 {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        TempWebGrantV1::serialize(self, s)
-    }
 }
 
 impl<'de> Deserialize<'de> for TempWebGrantV1 {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        // An object only (the derived reader would take an array too); the map keeps a repeated member's last value.
-        let members = serde_json::Map::<String, serde_json::Value>::deserialize(d)?;
-        TempWebGrantV1::deserialize(serde_json::Value::Object(members))
-            .map_err(serde::de::Error::custom)
+        struct Members;
+        impl<'de> serde::de::Visitor<'de> for Members {
+            type Value = TempWebGrantV1;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a temporary web grant object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut m: A,
+            ) -> Result<TempWebGrantV1, A::Error> {
+                /// One member's value; `null` keeps what the member holds.
+                fn set<'de, A: serde::de::MapAccess<'de>, T: Deserialize<'de>>(
+                    m: &mut A,
+                    slot: &mut T,
+                ) -> Result<(), A::Error> {
+                    if let Some(v) = m.next_value::<Option<T>>()? {
+                        *slot = v;
+                    }
+                    Ok(())
+                }
+                let mut g = TempWebGrantV1::default();
+                while let Some(k) = m.next_key::<String>()? {
+                    match k.as_str() {
+                        "v" => set(&mut m, &mut g.v)?,
+                        "grantId" => set(&mut m, &mut g.grant_id)?,
+                        "accountId" => set(&mut m, &mut g.account_id)?,
+                        "meshId" => set(&mut m, &mut g.mesh_id)?,
+                        "targetNodeId" => set(&mut m, &mut g.target_node_id)?,
+                        "sessionId" => set(&mut m, &mut g.session_id)?,
+                        "nonce" => set(&mut m, &mut g.nonce)?,
+                        "origin" => set(&mut m, &mut g.origin)?,
+                        "webSignPub" => set(&mut m, &mut g.web_sign_pub)?,
+                        "webNoisePub" => set(&mut m, &mut g.web_noise_pub)?,
+                        "scope" => set(&mut m, &mut g.scope)?,
+                        "issuedAtMs" => set(&mut m, &mut g.issued_at_ms)?,
+                        "expiresAtMs" => set(&mut m, &mut g.expires_at_ms)?,
+                        "idleTimeoutMs" => set(&mut m, &mut g.idle_timeout_ms)?,
+                        "approverPhoneId" => set(&mut m, &mut g.approver_phone_id)?,
+                        "approverSignPub" => set(&mut m, &mut g.approver_sign_pub)?,
+                        "browserLabel" => set(&mut m, &mut g.browser_label)?,
+                        "ipRegion" => set(&mut m, &mut g.ip_region)?,
+                        "sig" => set(&mut m, &mut g.sig)?,
+                        _ => {
+                            m.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(g)
+            }
+        }
+        d.deserialize_map(Members)
     }
 }
 

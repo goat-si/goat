@@ -20,6 +20,28 @@ const VECTORS: &str = include_str!("vectors/session-payload-credentials.json");
 /// admission refuses (fail closed).
 const CASE_VARIANT: &str = "decode grant case variant member";
 
+/// Inputs Go decodes and Rust refuses (the payload closes 4400; fail closed), in vector order: Go's base64url reader
+/// skips CR/LF and ignores nonzero tail bits where the shared `identity::decode_b64url` refuses them; Go reads `-0` as
+/// an integer where serde reads a float; Go's `strictjson` takes a stray `}` after the body's object; Go turns a lone
+/// UTF-16 surrogate escape into U+FFFD where serde refuses it.
+const RUST_REFUSES: &[&str] = &[
+    "decode assertion sig newline",
+    "decode assertion sig nonzero tail bits",
+    "decode assertion body negative zero",
+    "decode assertion body trailing closer",
+    "decode assertion body lone surrogate",
+    "decode grant lone surrogate",
+    "decode grant negative zero v",
+];
+
+/// Go writes `<`, `>`, `&`, U+2028 and U+2029 escaped, serde as they are: `(case, Go's spelling, Rust's)`. A
+/// node never admits a grant through the length check (`goat2-pen-node` `respond::canonical`), and a phone or browser
+/// never writes these escapes.
+const GO_ESCAPES: &[(&str, &str, &str)] = &[
+    ("decode grant html", r"\u003ca\u0026b\u003e", "<a&b>"),
+    ("decode grant line separator", r"a\u2028b", "a\u{2028}b"),
+];
+
 fn cases() -> Vec<Value> {
     let v: Value = serde_json::from_str(VECTORS).expect("vectors");
     v["cases"].as_array().expect("cases").clone()
@@ -46,9 +68,9 @@ fn write_back(p: &SessionPayload) -> String {
 #[test]
 fn go_vectors_cover_both_directions() {
     let all = cases();
-    assert_eq!(all.len(), 59);
+    assert_eq!(all.len(), 73);
     let rejected = all.iter().filter(|c| c["ok"] == false).count();
-    assert_eq!(rejected, 33, "Go rejects 33 inputs");
+    assert_eq!(rejected, 35, "Go rejects 35 inputs");
 }
 
 #[test]
@@ -74,7 +96,9 @@ fn rust_writes_go_encoded_payloads_byte_for_byte() {
 #[test]
 fn rust_decodes_exactly_what_go_decodes() {
     let mut checked = 0;
-    for c in cases()
+    let mut refused = Vec::new();
+    let all = cases();
+    for c in all
         .iter()
         .filter(|c| c["name"].as_str().unwrap().starts_with("decode "))
     {
@@ -96,15 +120,23 @@ fn rust_decodes_exactly_what_go_decodes() {
                     c["tempWebGrant"] == true,
                     "{name}"
                 );
-                assert_eq!(write_back(&p), c["out"].as_str().unwrap(), "{name}");
+                let go = c["out"].as_str().unwrap();
+                if let Some((_, escaped, raw)) = GO_ESCAPES.iter().find(|(n, ..)| *n == name) {
+                    assert!(go.contains(escaped), "{name}: {go}");
+                    assert_eq!(write_back(&p), go.replace(escaped, raw), "{name}");
+                } else {
+                    assert_eq!(write_back(&p), go, "{name}");
+                }
             }
             (Err(_), false) => {}
             (Ok(p), false) => panic!("{name}: Go rejects, Rust decoded {p:?}"),
+            (Err(_), true) if RUST_REFUSES.contains(&name) => refused.push(name),
             (Err(e), true) => panic!("{name}: Go decodes, Rust rejected: {e}"),
         }
         checked += 1;
     }
-    assert_eq!(checked, 54);
+    assert_eq!(checked, 68);
+    assert_eq!(refused, RUST_REFUSES, "inputs Go decodes and Rust refuses");
 }
 
 #[test]
@@ -175,4 +207,18 @@ fn debug_never_prints_a_credential() {
         shown.contains("temp_web_grant: Some(<redacted>)"),
         "{shown}"
     );
+    // the credentials' own Debug, for code that logs them directly
+    let direct = format!("{:?} {:?}", p.assertion.unwrap(), p.temp_web_grant.unwrap());
+    for secret in [
+        "a@example.com",
+        "eyJ2Ijox",
+        "BwcHBwcH",
+        "AQEBAQEB",
+        "AgICAgIC",
+        "\"s1\"",
+        "\"nn\"",
+    ] {
+        assert!(!direct.contains(secret), "{secret} in {direct}");
+    }
+    assert!(direct.contains("kid: \"k1\""), "{direct}");
 }

@@ -57,8 +57,15 @@ impl Ended {
 /// (a case-variant member), a repeated member or a longer spelling adds bytes. Member order is not
 /// checked: a reordered payload of the same members decodes alike in Go and here. A payload Go wrote with its HTML
 /// escapes (`<`, `>`, `&` in a name) is longer and refused too; no name P2-D admits can hold those characters.
+///
+/// A payload carrying a `tempWebGrant` is never canonical: the grant's reader gives a missing member its zero value,
+/// which is written back and can make up for the bytes of a dropped member, so the length no longer proves the
+/// payload. Before X-2 every grant was dropped and so refused alike; client admission with grants (P2-H) needs the raw
+/// line instead. An `assertion` is written back from exactly what it read (`body` and `sig` are required), so it
+/// keeps the proof.
 pub fn canonical(payload: &SessionPayload, line_len: usize) -> bool {
-    encode_payload_line(payload).is_ok_and(|line| line.len() == line_len)
+    payload.temp_web_grant.is_none()
+        && encode_payload_line(payload).is_ok_and(|line| line.len() == line_len)
 }
 
 async fn fail(conn: &BoxConn, cut: &Cut, c: Close) -> Ended {
@@ -179,5 +186,25 @@ mod tests {
         let line = encode_payload_line(&p).unwrap();
         assert!(canonical(&p, line.len()));
         assert!(!canonical(&p, line.len() + 10));
+    }
+
+    /// X-2 review: a grant missing a member is written back with that member's default, which can make up for the bytes
+    /// of a member the decoder drops. Here the grant lacks `"v":0,` (6 bytes) and the payload carries a case-variant
+    /// `,"V":2` (6 bytes) that Go reads last and refuses (`session.go:503-504`): the lengths match, so length alone would
+    /// admit a member's TCP session Go closes 4400.
+    #[test]
+    fn a_sparse_grant_cannot_hide_a_dropped_member() {
+        let mut full = SessionPayload::tcp(22);
+        full.temp_web_grant = Some(Default::default());
+        let written = String::from_utf8(encode_payload_line(&full).unwrap()).unwrap();
+        let sparse = written
+            .replacen(r#"{"v":0,"#, "{", 1)
+            .replacen("}}\n", r#"},"V":2}"#, 1);
+        assert_eq!(sparse.len() + 1, written.len(), "{sparse}");
+        let parsed: SessionPayload = serde_json::from_str(&sparse).unwrap();
+        assert_eq!(parsed, full);
+        assert!(!canonical(&parsed, sparse.len() + 1));
+        // Any grant fails closed until admission can compare the raw line (P2-H, devlog X-2 decision 8).
+        assert!(!canonical(&full, written.len()));
     }
 }

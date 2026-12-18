@@ -40,24 +40,38 @@ Class: C4 (a wire schema shared by the phone and the node, and an admission rule
 3. **`AssertionBody` reads as Go's `strictjson` does.** The Go vectors showed two gaps in the existing reader: a missing
    or `null` member failed in Rust and is a zero value in Go, and an array body (`[1,"iss"]`) decoded in Rust (serde
    reads a struct from a sequence) and fails in Go. Both are fixed for every caller of `Assertion::parse_b64` (the
-   phone's sign-in included); `Assertion::verify` still refuses a body with zero values.
-4. **Objects only, and a grant keeps a repeated member's last value.** The assertion's `{body,sig}` reader takes a map
-   only, refusing an unknown or repeated member. The grant is read through a JSON map, so an array fails and a repeated
-   member keeps its last value, as in Go.
+   phone's sign-in included); `Assertion::verify` then applies Go's checks to the values, as Go's `Verify` does after
+   the same reading.
+4. **Objects only; the grant is read member by member.** The assertion's `{body,sig}` reader takes a map only,
+   refusing an unknown or repeated member. The grant's reader walks the members in order as Go does: an array fails, a
+   wrong-typed value fails even when a later repeat is valid, `null` leaves the member as it was, a repeated member's
+   last value wins, and an unknown member is skipped whatever its value (`1e999` included).
 5. **Member names match exactly.** Go matches the grant's members case-insensitively; the rest of message 1 is read with
    exact names here (P1-A-D3), and so is the grant. A case-variant grant member (`GrantId`) is ignored and keeps its zero
    value, which admission refuses (fail closed); the case is pinned in `tests/proto_session_payload.rs`. Closing this,
    with the outer payload, is P1-A-D3's raw-payload work.
 6. **Debug never shows a credential.** `SessionPayload`'s `Debug` shows each credential only as `<redacted>` (an assertion
-   names the account's email), and `TempWebGrantV1`'s omits the session id, nonce and signature. Wire strings of an
-   assertion are held in `Zeroizing` while parsed or written.
+   names the account's email); `Assertion` and `AssertionBody` show only the issuer, key id, times and provider, and
+   `TempWebGrantV1` omits the session id, nonce and signature. An assertion's wire strings are held in `Zeroizing` from
+   the moment they are read, also when the envelope is refused, and while written.
 7. **Writing.** Rust writes what Go writes, byte for byte, for every Go-encoded vector. As before, Rust does not apply Go's
-   HTML escapes (`<`, `>`, `&`); a phone or browser never needs them, and P2-D's canonical check refuses a payload
-   written with them.
+   escapes of `<`, `>`, `&`, U+2028 and U+2029; a phone or browser never writes them, the two grant cases are pinned
+   (`GO_ESCAPES`), and P2-D never admits a grant through its length check (decision 8).
+8. **P2-D's length check refuses every grant (review round 1).** `respond::canonical` proves a payload by its length:
+   anything the decoder drops makes the line longer than the payload written back. A grant breaks that, since a missing
+   grant member is written back as its zero value: a grant without `"v":0,` (6 bytes) plus a case-variant `,"V":2`
+   (6 bytes, dropped here, read last and refused by Go at `session.go:503-504`) kept the length and admitted a member's
+   TCP session Go closes 4400. `canonical` is now false for any payload with a grant, which is what every grant got
+   before X-2 (dropped, so longer). An assertion is written back from what it read (both members required, strict
+   base64url), so it keeps the proof. Client admission with grants (P2-H) needs the raw line.
+9. **Inputs Go reads and Rust refuses are pinned (fail closed).** `RUST_REFUSES` in `tests/proto_session_payload.rs`:
+   base64url with CR/LF or nonzero tail bits (Go's `RawURLEncoding` takes them, the shared `decode_b64url` refuses),
+   `-0` as an integer (serde reads a float), a stray `}` after an assertion body (Go's `strictjson` stops at the
+   object), and lone UTF-16 surrogate escapes (Go writes U+FFFD). Each closes 4400 where Go reaches admission.
 
 ## Go vectors
 
-`crates/goat2-pen-proto/tests/vectors/session-payload-credentials.json` (59 cases: 5 encoded by Go, 54 decoded, 33 of
+`crates/goat2-pen-proto/tests/vectors/session-payload-credentials.json` (73 cases: 5 encoded by Go, 68 decoded, 35 of
 them rejected by Go) was written by Go itself without touching `pen/**`, through a test file added with
 `go test -overlay` (the overlay maps `pen/internal/session/zz_gen_x2_test.go` to a scratch copy of the file below):
 
@@ -170,6 +184,22 @@ func TestZZGenX2(t *testing.T) {
 	dec("grant array members", pre+`"tempWebGrant":[1,"g1"]}`)
 	dec("grant repeated member", pre+`"tempWebGrant":{"grantId":"a","grantId":"b"}}`)
 	dec("grant case variant member", pre+`"tempWebGrant":{"GrantId":"x"}}`)
+	tail := []byte(as)
+	tail[len(tail)-1] = 'J'
+	dec("assertion sig newline", pre+`"assertion":`+aj(ab, as[:40]+`\n`+as[40:])+`}`)
+	dec("assertion sig nonzero tail bits", pre+`"assertion":`+aj(ab, string(tail))+`}`)
+	dec("assertion body negative zero", pre+`"assertion":`+aj(b64([]byte(`{"v":1,"iat":-0}`)), as)+`}`)
+	dec("assertion body trailing closer", pre+`"assertion":`+aj(b64([]byte(`{"v":1}}`)), as)+`}`)
+	dec("assertion body lone surrogate", pre+`"assertion":`+aj(b64([]byte(`{"v":1,"email":"\ud800"}`)), as)+`}`)
+	dec("grant repeated invalid then valid", pre+`"tempWebGrant":{"v":"x","v":1}}`)
+	dec("grant repeated value then null", pre+`"tempWebGrant":{"grantId":"a","grantId":null}}`)
+	dec("grant unknown huge number", pre+`"tempWebGrant":{"extra":1e999}}`)
+	dec("grant unknown lone surrogate", pre+`"tempWebGrant":{"extra":"\ud800"}}`)
+	dec("grant lone surrogate", pre+`"tempWebGrant":{"grantId":"\ud800"}}`)
+	dec("grant negative zero uint", pre+`"tempWebGrant":{"issuedAtMs":-0}}`)
+	dec("grant negative zero v", pre+`"tempWebGrant":{"v":-0}}`)
+	dec("grant html", pre+`"tempWebGrant":{"browserLabel":"<a&b>"}}`)
+	dec("grant line separator", pre+`"tempWebGrant":{"browserLabel":"a\u2028b"}}`)
 	dec("grant string", pre+`"tempWebGrant":"x"}`)
 	dec("grant array", pre+`"tempWebGrant":[]}`)
 	dec("grant empty object", pre+`"tempWebGrant":{}}`)
@@ -196,6 +226,21 @@ func TestZZGenX2(t *testing.T) {
 
 </details>
 
+## Code review round 1 (Codex `gpt-6.3-astra`, high, default tier, on `2cee7cb64e`): 0 P0, 1 P1, all accepted
+
+- P1, P2-D length check with a sparse grant: fixed by decision 8, with the reviewer's equal-length case as the
+  regression test `a_sparse_grant_cannot_hide_a_dropped_member` (`goat2-pen-node` `sessions/respond.rs`), which
+  failed on `2cee7cb64e` at its `!canonical` assertion.
+- P2, grant reader lost an earlier invalid value and turned a trailing `null` into a zero: fixed by decision 4 (Go
+  vectors `grant repeated invalid then valid`, `grant repeated value then null`, `grant unknown huge number`).
+- P2, Go-only inputs (CR/LF and tail bits in base64url, `-0`, a stray `}`, lone surrogates, Go's write escapes): added to
+  the Go vectors and pinned (decisions 7 and 9).
+- P2, direct `Debug` of an assertion and envelope strings dropped before `Zeroizing` on an error: fixed by decision 6.
+- P3, `responder/route.rs` module doc and decision 3 overstated: reworded.
+- The reviewer confirmed the conflict ordering against `clients.go:160-163` and found no check of the phone's sign-in
+  weakened relative to Go. What Go does that this slice does not: the live-registration, slot, grant and same-account
+  admission of `clients.go:180-245`, which P2-G and P2-H own.
+
 ## Verification
 
 Fail first: with only `tests/proto_responder.rs` changed (cases 23 to 25 removed from `RUST_ANSWERS`), the test failed on
@@ -206,8 +251,9 @@ led to decision 3's object check.
 Gates on the final tree (Linux, 2026-12-18):
 
 - `cargo test --locked -p goat2-pen-proto -p goat2-mobile-transport -p goat2-client-ffi -p goat2-pen-node -p goat2-pen-cli`
-  -> exit 0, 78 test binaries, 745 passed, 0 failed, 0 ignored; includes `tests/proto_session_payload.rs` (6 tests),
-  `tests/proto_responder.rs` (1) and `sessions::desk::tests::both_credentials_are_refused_before_the_unregistered_answer`.
+  -> exit 0, 78 test binaries, 746 passed, 0 failed, 0 ignored; includes `tests/proto_session_payload.rs` (6 tests),
+  `tests/proto_responder.rs` (1), `sessions::desk::tests::both_credentials_are_refused_before_the_unregistered_answer`
+  and `sessions::respond::tests::a_sparse_grant_cannot_hide_a_dropped_member`.
 - `cargo clippy --locked -p goat2-pen-proto -p goat2-mobile-transport -p goat2-client-ffi --all-targets -- -D warnings`
   -> exit 0; the same for `-p goat2-pen-node` -> exit 0.
 - `cargo fmt --all -- --check` -> exit 0.
