@@ -46,8 +46,9 @@ Baseline `origin/goat2` `f33db24edf`. Issue #6312 reported both refusals on Nigh
 ## Decisions
 
 - The receiving logic lives in goat2-host-bot (`pool_brain_peer.rs`), keeping `pool_brain.rs`
-  under 1000 lines and goat2-host-core under its `host-core-src-lines` budget (91488 of 91495).
-  Host core only routes the new body and maps refusals.
+  under 1000 lines and goat2-host-core under its `host-core-src-lines` budget. Host core only
+  routes the new body. `PeerFenceRefusal` (pure) moved to `goat2-host-ports/src/bot/peer_fence.rs`
+  with its `wire()` mapping and stays re-exported at `goat2_host_core::bot::pool_brain`.
 - Map the sender by `PeerDialer::bound_peer_identity` and accept the device only when
   `is_bound_peer` holds and `resolve_ui_device(device)` resolves back to the same Pen node, the
   two-way binding `fleet_hub.rs` requires. Otherwise keep the Pen node id, which a fence naming a
@@ -67,6 +68,30 @@ Baseline `origin/goat2` `f33db24edf`. Issue #6312 reported both refusals on Nigh
 - Not changed here: the manual-Pool replica push (`peer_dispatch.rs` `PoolReplicaPush` passes
   `peer.node_id` to `pool_sync::receive`) compares the same two namespaces. Automatic Hubs refuse
   version 1 replicas, so it does not affect #6312. It is listed under Open Gaps.
+
+## Review round 1 (gpt-6.3-astra, high, default tier) on `bc2587a4d4`
+
+Verdict BLOCK, 0 P0 / 2 P1, both receiver deadline gaps that existed before this change and became
+reachable once fenced writes stopped being refused on every peer:
+
+1. P1, fixed: a remote force stop sent `Msg::ForceStop` without `Msg::Fenced`, and its 500 ms
+   fallback tore the session down without checking the deadline
+   (`remote_dispatch/peer_thread_ops.rs`). It now goes out fenced (the actor drops it after the
+   deadline), the fallback runs only while the deadline holds, and a stop the actor dropped is
+   answered `brain_fenced`.
+2. P1, fixed: a keyed launch and a direct organize checked the deadline before writing their
+   receipt, then acted (`peer_launch.rs`, `peer_send.rs`). Both check again after the receipt
+   write. A refused organize removes its receipt and a refused launch keeps its pending receipt,
+   so a retry of the same key works.
+3. P2, fix forward: the fallback to the raw Pen node id relies on Pen node ids and device ids never
+   being equal. Device ids are UUIDs with dashes, and Pen node ids use an alphabet without them.
+   A stricter rule (require a binding) would change the existing brain tests' fixtures.
+
+RED for the round-1 fixes (observed): with only the three new checks removed (pause points kept),
+`cargo test --locked -p goat2-host-mcp-dispatch --lib issue_6312` failed 3 of 5. The late launch
+created a thread, the late organize answered `sequence 3` (pinned), and the late force stop
+answered `stopped`. With the checks, 5 of 5 pass. The tests run the deadline out at the exact
+point with `brain_deadline::test_clock` and `RemoteDispatchService::pause_at`, without sleeps.
 
 ## Active Branches/SHAs
 

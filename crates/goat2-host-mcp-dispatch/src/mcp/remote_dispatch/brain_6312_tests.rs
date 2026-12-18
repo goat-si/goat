@@ -388,3 +388,131 @@ async fn a_receiver_outside_the_senders_record_asks_the_sender_to_confirm_its_fe
     outside.shutdown().await;
     p.shutdown().await;
 }
+
+/// Runs `body` on the receiver as the Pen-proved sender inside a fenced call's deadline, holds it
+/// at `point` (right after its receipt or right before its effect), runs the deadline out there
+/// and lets it go on.
+async fn late_at(p: &Pair, point: &str, body: PeerRpcBody) -> PeerRpcResponse {
+    use goat2_engine_api::brain_deadline::test_clock;
+    let deadline = test_clock::deadline(Duration::from_secs(3600));
+    let (reached, release) = p.receiver.mesh_state().remote_dispatch().pause_at(point);
+    let receiver = p.receiver.clone();
+    let task = tokio::spawn(async move {
+        let from = Peer {
+            node_id: SENDER.into(),
+            name: SENDER.into(),
+        };
+        goat2_host_ports::brain_deadline::CALL_BRAIN_DEADLINE
+            .scope(
+                deadline,
+                handle_peer_rpc_body(&receiver, &from, "rpc-late".into(), body, None),
+            )
+            .await
+    });
+    reached.await.expect("the call reached its pause point");
+    test_clock::expire(deadline);
+    drop(release);
+    task.await.unwrap()
+}
+
+/// The same call inside a deadline that holds.
+async fn in_time(p: &Pair, body: PeerRpcBody) -> PeerRpcResponse {
+    let open = goat2_engine_api::brain_deadline::test_clock::deadline(Duration::from_secs(3600));
+    let from = Peer {
+        node_id: SENDER.into(),
+        name: SENDER.into(),
+    };
+    goat2_host_ports::brain_deadline::CALL_BRAIN_DEADLINE
+        .scope(
+            open,
+            handle_peer_rpc_body(&p.receiver, &from, "rpc-open".into(), body, None),
+        )
+        .await
+}
+
+/// A thread the sender's main bot launched on the receiver (so the sender may control it there).
+async fn launched_on_receiver(p: &Pair, title: &str) -> ThreadId {
+    let launched = p.sender.mcp().thread_launch(&p.bot, launch(title)).await;
+    let SurfaceResult::Ok { value, .. } = launched else {
+        panic!("launch failed: {launched:?}");
+    };
+    ThreadId::new(value["threadId"].as_str().unwrap())
+}
+
+/// Review P1 (#6312): a keyed launch whose fence ran out while its receipt was written creates
+/// nothing, and a retry of the same key inside a live fence creates the thread once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_launch_whose_fence_ran_out_after_its_receipt_creates_nothing() {
+    let p = pair(true).await;
+    let mut req = direct_launch(&p.bot.thread_id, "reserved", None);
+    if let PeerRpcBody::LaunchThread {
+        client_request_id, ..
+    } = &mut req.body
+    {
+        *client_request_id = Some("late-reserved".into());
+    }
+    let before = p.receiver_cards();
+    let late = late_at(&p, "remote_launch_reserved", req.body.clone()).await;
+    assert_eq!(refusal(&late), Some("brain_fenced"), "{late:?}");
+    assert_eq!(
+        p.receiver_cards(),
+        before,
+        "no thread after the fence ran out"
+    );
+    let retry = in_time(&p, req.body).await;
+    assert!(retry.ok, "{retry:?}");
+    assert_eq!(p.receiver_cards(), before + 1, "the retry made it once");
+    p.shutdown().await;
+}
+
+/// Review P1 (#6312): a direct organize (pin) whose fence ran out while its receipt was written
+/// changes nothing, and the key stays free for a retry inside a live fence.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_organize_whose_fence_ran_out_after_its_receipt_changes_nothing() {
+    let p = pair(true).await;
+    let thread = launched_on_receiver(&p, "to pin").await;
+    let pin = || PeerRpcBody::OrganizeThread {
+        caller_thread_id: p.bot.thread_id.clone(),
+        caller_runtime_mode: goat2_contracts::RuntimeMode::FullAccess,
+        input: serde_json::from_value(json!({
+            "action": "pin",
+            "threadId": thread,
+            "clientRequestId": "pin-late",
+        }))
+        .unwrap(),
+    };
+    let late = late_at(&p, "remote_organize_reserved", pin()).await;
+    assert_eq!(refusal(&late), Some("brain_fenced"), "{late:?}");
+    let card = || p.receiver.store().card(&thread).unwrap();
+    assert!(
+        card().pinned_at.is_none(),
+        "not pinned after the fence ran out"
+    );
+    let retry = in_time(&p, pin()).await;
+    assert!(retry.ok, "{retry:?}");
+    assert!(card().pinned_at.is_some(), "the retry pinned it");
+    p.shutdown().await;
+}
+
+/// Review P1 (#6312): a remote force stop whose fence runs out before the thread takes it stops
+/// nothing (the thread's actor drops it), and the receiver answers it as fenced.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_force_stop_taken_after_the_fence_ran_out_stops_nothing() {
+    let p = pair(true).await;
+    let thread = launched_on_receiver(&p, "to force stop").await;
+    let force = || PeerRpcBody::ForceStopThread {
+        caller_thread_id: p.bot.thread_id.clone(),
+        thread_id: thread.clone(),
+        run_id: None,
+        reason: Some("late".into()),
+        caller_runtime_mode: None,
+    };
+    let run = || p.receiver.store().card(&thread).unwrap().active_run_id;
+    let before = run();
+    let late = late_at(&p, "remote_force_stop", force()).await;
+    assert_eq!(refusal(&late), Some("brain_fenced"), "{late:?}");
+    assert_eq!(run(), before, "the run was not stopped");
+    let stopped = in_time(&p, force()).await;
+    assert!(stopped.ok, "{stopped:?}");
+    p.shutdown().await;
+}

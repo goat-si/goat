@@ -664,6 +664,12 @@ pub(super) async fn execute_remote_launch(
             }
         }
     }
+    // Again after the receipt was written: the sender's brain fence may have run out (#6312).
+    let svc = host.inner.mesh.remote_dispatch();
+    svc.pause_point("remote_launch_reserved").await;
+    if let Some(refused) = crate::bot::pool_brain::call_deadline_refusal() {
+        return refused;
+    }
     let recovered = launch_id.as_ref().and_then(|id| host.inner.store.card(id));
     let is_recovered = recovered.is_some();
     let created = match recovered {

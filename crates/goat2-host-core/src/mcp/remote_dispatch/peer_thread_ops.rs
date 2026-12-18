@@ -203,6 +203,13 @@ pub async fn handle_remote_stop(
             Some(c) => crate::core::actor::Msg::Ceiling(c, Box::new(msg)),
             None => msg,
         };
+        // The actor drops it unanswered once the sender's brain fence ran out (#6312).
+        let msg = match goat2_host_ports::brain_deadline::call_brain_deadline() {
+            Some(deadline) => crate::core::actor::Msg::Fenced(deadline, Box::new(msg)),
+            None => msg,
+        };
+        let svc = host.inner.mesh.remote_dispatch();
+        svc.pause_point("remote_force_stop").await;
         if !host.send(&card.id, msg) {
             return SurfaceResult::err(
                 ErrorCode::NotFound,
@@ -215,7 +222,8 @@ pub async fn handle_remote_stop(
         let answer = match tokio::time::timeout(Duration::from_millis(500), &mut rx).await {
             Ok(ans) => Some(ans),
             Err(_) => {
-                if let Some(sess) = live.as_ref() {
+                let fenced = crate::bot::pool_brain::call_deadline_refusal().is_some();
+                if let Some(sess) = live.as_ref().filter(|_| !fenced) {
                     let _ = tokio::time::timeout(Duration::from_secs(2), sess.force_shutdown(&why))
                         .await;
                     let _ = tokio::time::timeout(Duration::from_secs(2), sess.shutdown()).await;
@@ -226,6 +234,13 @@ pub async fn handle_remote_stop(
                     .ok()
             }
         };
+        // Dropped unanswered after the fence ran out, and not torn down: nothing was stopped.
+        if !torn_down
+            && matches!(answer, Some(Err(_)))
+            && let Some(refused) = crate::bot::pool_brain::call_deadline_refusal()
+        {
+            return refused;
+        }
         let status = match answer {
             Some(Ok(stopped)) if stopped || torn_down => {
                 goat2_contracts::ThreadForceStopStatus::Stopped
