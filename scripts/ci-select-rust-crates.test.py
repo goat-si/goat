@@ -237,7 +237,8 @@ class CiSelectRustCratesTests(unittest.TestCase):
         self.assertIn("goat2-host-mesh", data["touched"])
 
     PEN_RUST_CRATES = {
-        "goat2-pen-proto", "goat2-pen-store", "goat2-pen-net", "goat2-pen-discovery", "goat2-pen-node", "goat2-pen-cli",
+        "goat2-pen-proto", "goat2-pen-store", "goat2-pen-net", "goat2-pen-discovery", "goat2-pen-node", "goat2-pen-relay",
+        "goat2-pen-cli",
     }
 
     def test_pen_go_packages_select_the_rust_crates_that_port_them(self) -> None:
@@ -255,7 +256,13 @@ class CiSelectRustCratesTests(unittest.TestCase):
             "pen/internal/relay/uplink.go": {"goat2-pen-proto", "goat2-pen-net", "goat2-pen-cli"},
             "pen/internal/traffic/meter.go": {"goat2-pen-net", "goat2-pen-cli"},
             "pen/internal/pathrace/pathrace.go": {"goat2-pen-net", "goat2-pen-cli"},
-            "pen/internal/relayserver/relayserver.go": {"goat2-pen-net", "goat2-pen-node", "goat2-pen-cli"},
+            # goat2-pen-relay ports the relay server (P3-0).
+            "pen/internal/relayserver/relayserver.go": {
+                "goat2-pen-net", "goat2-pen-node", "goat2-pen-relay", "goat2-pen-cli",
+            },
+            "pen/internal/relayserver/push_apns.go": {
+                "goat2-pen-net", "goat2-pen-node", "goat2-pen-relay", "goat2-pen-cli",
+            },
             "pen/internal/daemon/control.go": {
                 "goat2-pen-proto", "goat2-pen-store", "goat2-pen-net", "goat2-pen-node", "goat2-pen-cli",
             },
@@ -270,6 +277,16 @@ class CiSelectRustCratesTests(unittest.TestCase):
             "pen/internal/magicdns/dial.go": {"goat2-pen-discovery", "goat2-pen-cli"},
             "pen/internal/directaddrs/directaddrs.go": {"goat2-pen-discovery", "goat2-pen-cli"},
             "pen/internal/cli/pqflag.go": {"goat2-pen-proto", "goat2-pen-store", "goat2-pen-cli"},
+            # relay serve's library half is ported in goat2-pen-relay (P3-0); relay check is not.
+            "pen/internal/cli/relaycmd.go": {"goat2-pen-proto", "goat2-pen-store", "goat2-pen-relay", "goat2-pen-cli"},
+            "pen/internal/cli/relaycmd_security.go": {
+                "goat2-pen-proto", "goat2-pen-store", "goat2-pen-relay", "goat2-pen-cli",
+            },
+            "pen/internal/cli/relaypush.go": {"goat2-pen-proto", "goat2-pen-store", "goat2-pen-relay", "goat2-pen-cli"},
+            "pen/internal/cli/relaycmd_sighup_unix.go": {
+                "goat2-pen-proto", "goat2-pen-store", "goat2-pen-relay", "goat2-pen-cli",
+            },
+            "pen/internal/cli/relaycheck.go": {"goat2-pen-proto", "goat2-pen-store", "goat2-pen-cli"},
             "pen/main.go": {"goat2-pen-cli"},
             "pen/conformance-vectors/04-pathrace-selection.json": {"goat2-pen-proto", "goat2-pen-net"},
             "pen/protocol/vectors/mesh.json": {"goat2-pen-proto", "goat2-pen-store", "goat2-pen-net"},
@@ -305,6 +322,15 @@ class CiSelectRustCratesTests(unittest.TestCase):
         self.assertEqual(data["mode"], "scoped")
         self.assertEqual(data["touched"], ["goat2-pen-node"])
         self.assertEqual(set(data["crates"]), {"goat2-pen-node", "goat2-pen-cli"})
+
+    def test_the_relay_crate_selects_itself_and_the_cli_only(self) -> None:
+        # goat2-pen-relay (layer 3, P3-0) is used only by goat2-pen-cli; no host or phone crate depends on it (D10).
+        data = json.loads(
+            self.run_cached("--changed-stdin", stdin_text="crates/goat2-pen-relay/src/room/mod.rs\n").stdout
+        )
+        self.assertEqual(data["mode"], "scoped")
+        self.assertEqual(data["touched"], ["goat2-pen-relay"])
+        self.assertEqual(set(data["crates"]), {"goat2-pen-relay", "goat2-pen-cli"})
 
     def test_deleted_or_unowned_crates_path_and_unknown_path_fail_open(self) -> None:
         for path in (
@@ -507,6 +533,18 @@ class PrRustTestShardTests(unittest.TestCase):
         self.assertEqual(self.plan("crates/goat2-pen-node/src/runtime/mod.rs"), {
             "core": ["cargo test --locked --no-fail-fast -p goat2-pen-cli -p goat2-pen-node"],
         })
+
+    def test_a_relay_change_also_runs_the_cli_harness(self) -> None:
+        # relay serve and the P3-E load harness that exercise the relay live in goat2-pen-cli.
+        self.assertEqual(self.plan("crates/goat2-pen-relay/src/tunnel/mod.rs"), {
+            "core": ["cargo test --locked --no-fail-fast -p goat2-pen-cli -p goat2-pen-relay"],
+        })
+
+    def test_a_go_relay_server_change_runs_the_relay_that_ports_it(self) -> None:
+        core = self.plan("pen/internal/relayserver/tunnel.go")["core"]
+        self.assertEqual(len(core), 1)
+        for crate in ("goat2-pen-relay", "goat2-pen-cli", "goat2-pen-net", "goat2-pen-node"):
+            self.assertRegex(core[0], rf"(?:^|\s)-p {crate}(?:\s|$)")
 
     def test_lockfile_or_ci_only_changes_run_the_smoke_shard(self) -> None:
         for paths in (("Cargo.lock",), (".github/workflows/ci.yml",), ("rust-toolchain.toml", "docs/a.md")):

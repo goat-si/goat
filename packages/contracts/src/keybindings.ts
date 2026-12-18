@@ -32,6 +32,17 @@ export const RAIL_JUMP_KEYBINDING_COMMANDS = [
 ] as const;
 export type RailJumpKeybindingCommand = (typeof RAIL_JUMP_KEYBINDING_COMMANDS)[number];
 
+/** The bot chat's tabs (#6310): act on the tab that is showing, without clicking it first. */
+export const BOT_TAB_KEYBINDING_COMMANDS = [
+  "botTab.new",
+  "botTab.close",
+  "botTab.rename",
+  "botTab.next",
+  "botTab.previous",
+  "botTab.reopen",
+] as const;
+export type BotTabKeybindingCommand = (typeof BOT_TAB_KEYBINDING_COMMANDS)[number];
+
 export const MODEL_PICKER_JUMP_KEYBINDING_COMMANDS = [
   "modelPicker.jump.1",
   "modelPicker.jump.2",
@@ -74,6 +85,7 @@ export const STATIC_KEYBINDING_COMMANDS = [
   "bot.previous",
   "bot.next",
   ...BOT_JUMP_KEYBINDING_COMMANDS,
+  ...BOT_TAB_KEYBINDING_COMMANDS,
   ...RAIL_JUMP_KEYBINDING_COMMANDS,
   "workspace.focusNext",
   "workspace.focusPrevious",

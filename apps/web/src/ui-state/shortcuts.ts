@@ -7,6 +7,7 @@ import { isThreadUnread, type ReadMarks } from "../threads/readState.ts";
 import { dispatchPreviewAction } from "../uiHelpersEntry.ts";
 import { isImeComposingEvent } from "./ime.ts";
 import { ESCAPE_OWNER_SELECTOR, isNonBlockingOverlay } from "./escapeStack.ts";
+import { BOT_TAB_COMMAND_OF, type BotTabCommand } from "./botTabCommands.ts";
 
 export type DailyShortcutAction =
   | { readonly type: "open_command_palette" }
@@ -29,6 +30,7 @@ export type DailyShortcutAction =
   | { readonly type: "next_thread" }
   | { readonly type: "previous_bot" | "next_bot" | "rename_thread" }
   | { readonly type: "jump_bot"; readonly index: number }
+  | { readonly type: "bot_tab"; readonly command: BotTabCommand }
   | { readonly type: "toggle_pin_thread" }
   | { readonly type: "toggle_settle_thread" }
   | { readonly type: "copy_thread_reference" }
@@ -273,6 +275,14 @@ export function resolveDailyShortcut(
         case "thread.rename":
           if (ctx.hasOverlay || ctx.inTerminal) return null;
           return { type: "rename_thread" };
+        case "botTab.new":
+        case "botTab.close":
+        case "botTab.rename":
+        case "botTab.next":
+        case "botTab.previous":
+        case "botTab.reopen":
+          if (ctx.hasOverlay || ctx.inTerminal) return null;
+          return { type: "bot_tab", command: BOT_TAB_COMMAND_OF[command] };
         case "thread.pin":
           if (ctx.hasOverlay || ctx.inTerminal || ctx.inExpandedCombobox) return null;
           return { type: "toggle_pin_thread" };

@@ -80,6 +80,20 @@ const DEFAULT_FACE_COLOR = "#64748B";
 const HEX_COLOR_RE = /^#[0-9A-Fa-f]{6}$/;
 const EPOCH_ISO = "1970-01-01T00:00:00.000Z";
 const DEFAULT_BOTS_SNAPSHOT_WAIT_MS = 3_000;
+// The roster screen's own list read (channel listBots). A cold card catch-up over a relayed link
+// (Pen on cellular) can take longer than three seconds, so a platform with slow links sets a longer
+// budget once at startup. Commands, sends and owner checks keep DEFAULT_BOTS_SNAPSHOT_WAIT_MS.
+let botRosterListWaitMs = DEFAULT_BOTS_SNAPSHOT_WAIT_MS;
+
+/** The budget of one bot roster read through the listBots method; three seconds unless a platform set one. */
+export function goat2BotRosterListWaitMs(): number {
+  return botRosterListWaitMs;
+}
+
+/** Sets the listBots read budget for every later read; an invalid value restores the default. */
+export function setGoat2BotRosterListWaitMs(ms: number): void {
+  botRosterListWaitMs = Number.isFinite(ms) && ms > 0 ? ms : DEFAULT_BOTS_SNAPSHOT_WAIT_MS;
+}
 // Up to 1,024 profiles plus their work frames and a bounded window of resumed card deltas.
 const MAX_REFRESH_FRAMES = 4096;
 
@@ -730,8 +744,13 @@ function ensureBotsSnapshot(
     }
     // Commands may already know their target from a previous command result.
     if (purpose === "command" && store.bots.size > 0) return;
+    // A shell that claims the store mid-bootstrap gets only what is left of the same budget.
+    const start = yield* Clock.currentTimeMillis;
     yield* bootstrapGoat2BotsSnapshot(wire, store, timeoutMs);
-    if (store.shellSubscribers && !store.snapshotReady) yield* waitForStoreSnapshotWake(wire, store, timeoutMs);
+    const remaining = timeoutMs - ((yield* Clock.currentTimeMillis) - start);
+    if (store.shellSubscribers && !store.snapshotReady && remaining > 0) {
+      yield* waitForStoreSnapshotWake(wire, store, remaining);
+    }
   });
 }
 
@@ -1419,7 +1438,7 @@ export function subscribeGoat2BotTaskChanges(
 
 export const registerGoat2BotMethods = () => ({
   [CHANNEL_GATEWAY_WS_METHODS.listBots]: (wire: Goat2Wire, input: unknown) =>
-    listGoat2Bots(wire, (input ?? {}) as ChannelListBotsInput),
+    listGoat2Bots(wire, (input ?? {}) as ChannelListBotsInput, { snapshotWaitMs: botRosterListWaitMs }),
   [CHANNEL_GATEWAY_WS_METHODS.createBot]: (wire: Goat2Wire, input: unknown) =>
     createGoat2Bot(wire, input as ChannelCreateBotInput),
   [CHANNEL_GATEWAY_WS_METHODS.updateBot]: (wire: Goat2Wire, input: unknown) =>

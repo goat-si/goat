@@ -3395,16 +3395,23 @@ dependencies = [
  "goat2-pen-net",
  "goat2-pen-node",
  "goat2-pen-proto",
+ "goat2-pen-relay",
  "goat2-pen-store",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "libc",
+ "rustls",
  "serde",
  "serde_json",
  "socket2",
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "windows-sys 0.61.2",
+ "x509-parser",
 ]
 
 [[package]]
@@ -3513,6 +3520,42 @@ dependencies = [
  "unicode-general-category",
  "url",
  "x25519-dalek",
+ "zeroize",
+]
+
+[[package]]
+name = "goat2-pen-relay"
+version = "0.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "ed25519-dalek",
+ "futures-util",
+ "goat2-pen-proto",
+ "hex",
+ "hmac 0.12.1",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "ipnet",
+ "rand 0.9.5",
+ "ring",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "socket2",
+ "subtle",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite 0.28.0",
+ "tracing",
+ "url",
+ "webpki-roots 0.26.11",
  "zeroize",
 ]
 

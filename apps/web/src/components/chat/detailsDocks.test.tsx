@@ -94,7 +94,9 @@ describe("ThreadAutomationsPanel", () => {
     );
     expect(host.textContent).toContain("Nightly check");
     expect(host.textContent).toContain("Every day at 09:00 · next in 3h");
-    expect(host.querySelector('[data-automation-status="success"]')?.textContent).toBe("Active");
+    // PHIL-02: a healthy schedule is the default and shows no status badge.
+    expect(host.querySelector("[data-automation-status]")).toBeNull();
+    expect(host.textContent).not.toContain("Active");
 
     const runBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Run Nightly check now"]');
     const toggleBtn = host.querySelector<HTMLButtonElement>('button[role="switch"]');
@@ -198,7 +200,32 @@ describe("ThreadAutomationsPanel", () => {
     expect(host.querySelector('[data-thread-automation-row="task-2"]')).toBeNull();
     expect(host.textContent).toContain("Build health check");
     expect(host.textContent).toContain("Every 5m · next 10:05");
-    expect(host.querySelector('[data-automation-status="success"]')?.textContent).toBe("Active");
+    // A succeeded last run maps to the silent default: no status badge, and never the failed one.
+    expect(host.querySelector('[data-thread-automation-row="task-1"] [data-automation-status]')).toBeNull();
+  });
+
+  it("names only a schedule that deviates from its default, in neutral ink or danger red without a dot or border", () => {
+    setThreadAutomations("t-states", [
+      { id: "idle", title: "Idle", cadence: "Hourly", status: "idle", enabled: true },
+      { id: "ok", title: "Healthy", cadence: "Hourly", status: "success", enabled: true },
+      { id: "run", title: "Busy", cadence: "Hourly", status: "running", enabled: true },
+      { id: "off", title: "Off", cadence: "Hourly", status: "success", enabled: false },
+      { id: "err", title: "Broken", cadence: "Hourly", status: "error", enabled: true },
+    ]);
+    const host = render(<ThreadAutomationsPanel threadId="t-states" />);
+    const status = (id: string) =>
+      host.querySelector<HTMLElement>('[data-thread-automation-row="' + id + '"] [data-automation-status]');
+    expect(status("idle")).toBeNull();
+    expect(status("ok")).toBeNull();
+    expect(status("run")?.textContent).toBe("Running");
+    expect(status("run")?.className).toContain("text-muted-foreground");
+    expect(status("off")?.textContent).toBe("Paused");
+    expect(status("off")?.className).toContain("text-muted-foreground");
+    expect(status("err")?.className).toContain("text-destructive");
+    for (const badge of host.querySelectorAll<HTMLElement>("[data-automation-status]")) {
+      expect(badge.className).not.toMatch(/\bborder\b|rounded/);
+    }
+    expect(host.querySelector("[data-thread-automation-row] .rounded-full")).toBeNull();
   });
 });
 

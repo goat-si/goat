@@ -390,6 +390,7 @@ jobs:
         goat2-pen-net
         goat2-pen-discovery
         goat2-pen-node
+        goat2-pen-relay
         goat2-pen-cli
     steps:
       # Defender scanning every build file roughly doubles a cold Windows build (as in windows-tests).

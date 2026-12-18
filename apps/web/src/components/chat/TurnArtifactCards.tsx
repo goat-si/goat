@@ -188,11 +188,12 @@ export function ArtifactChip(props: {
           latest !== null && version !== null && latest > version ? webT("artifacts.chip.newer", { version: latest }) : null,
           machineName,
         ].filter((part): part is string => part !== null).join(" · ");
-  const status = offline
-    ? { label: webT("artifacts.chip.offline"), dot: "bg-muted-foreground/50" }
+  // PHIL-02/03: the status is muted text only. No green, blue or gray dot rides along with it.
+  const statusLabel = offline
+    ? webT("artifacts.chip.offline")
     : props.change === "updated"
-      ? { label: webT("artifacts.chip.updated"), dot: "bg-info" }
-      : { label: webT(props.change === "saved" ? "artifacts.chip.saved" : "artifacts.chip.created"), dot: "bg-success" };
+      ? webT("artifacts.chip.updated")
+      : webT(props.change === "saved" ? "artifacts.chip.saved" : "artifacts.chip.created");
   const content = (
     <>
       <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted/60 text-secondary-label">
@@ -204,9 +205,8 @@ export function ArtifactChip(props: {
           {detail}
         </span>
       </span>
-      <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground" data-artifact-chip-status="">
-        <span aria-hidden className={cn("size-1.5 rounded-full", status.dot)} />
-        {status.label}
+      <span className="inline-flex shrink-0 items-center text-xs text-muted-foreground" data-artifact-chip-status="">
+        {statusLabel}
       </span>
     </>
   );
@@ -221,7 +221,7 @@ export function ArtifactChip(props: {
       type="button"
       data-artifact-chip={artifactId}
       data-artifact-chip-version={version ?? undefined}
-      aria-label={webT("artifacts.chip.open", { title, status: status.label })}
+      aria-label={webT("artifacts.chip.open", { title, status: statusLabel })}
       aria-describedby={detailId}
       onClick={open}
       className={cn(className, "cursor-pointer hover:bg-accent/40 focus-visible:outline-2 focus-visible:outline-ring")}

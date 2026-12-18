@@ -275,13 +275,14 @@ describe("web bot chat Show more / Show less (owner 2026-12-06 polish)", () => {
 });
 
 
-it("renders only the human-readable answer and relay notice in Bot chat", async () => {
+it("keeps the human-readable decision answer and hides cross-thread updates and repeated watchdog notices in Bot chat", async () => {
   teardown.push(installTimelineDomShims());
   const card = makeBotCard(THREAD);
   const { transport, client } = connectedClient(card);
   const mounted = mountWithHost(client, <BotChat bot={botRow(card)} onOpenTask={vi.fn()} />);
   teardown.push(mounted.unmount);
   await flush();
+  const silentDeath = '[GOAT watchdog: SILENT_DEATH] Your worker for "[bot-sprint-fleet-hub]" (thr_a749) stopped at 19:10 without reporting a result.';
   act(() => emitLines(transport, THREAD, [
     accepted(1, "a", "Decision answered: Layout\nDecision id: pending:t:ask_1\nAnswer:\n- Layout: Single line\n- Scope: Mobile too\nAnswered by: the person", { kind: "system" }),
     started(2, "r1", ["a"]),
@@ -291,12 +292,75 @@ it("renders only the human-readable answer and relay notice in Bot chat", async 
     finished(6, "r2"),
     { ...accepted(7, "c", "internal update"), createdBy: "agent", senderThreadId: "peer" } as LogLine,
     started(8, "r3", ["c"]),
+    finished(9, "r3"),
+    accepted(10, "w1", silentDeath, { kind: "system" }),
+    accepted(11, "w2", silentDeath, { kind: "system" }),
+    started(12, "r4", ["w1", "w2"]),
+    answer(13, "r4", "a4", "Wave 1 is running cleanly."),
+    finished(14, "r4"),
   ]));
   await flush();
   const text = mounted.host.textContent ?? "";
   expect(text).toContain("Answered · Single line · Mobile too");
-  expect(text.match(/Update from another thread/g)).toHaveLength(2);
+  expect(text).toContain("Wave 1 is running cleanly.");
+  expect(text).not.toContain("Update from another thread");
+  expect(text).not.toContain("GOAT watchdog");
+  expect(text).not.toContain("SILENT_DEATH");
   expect(text).not.toMatch(/Decision (id|answered)|Answered by|GOAT:|goat_skill|internal update/);
+});
+
+it("suppresses NO_REPLY followed by leaked user/<USER_REQUEST>/<ADDITIONAL_METADATA> watchdog echo and strips trailing leaked XML blocks from real replies", async () => {
+  teardown.push(installTimelineDomShims());
+  const card = makeBotCard(THREAD);
+  const { transport, client } = connectedClient(card);
+  const mounted = mountWithHost(client, <BotChat bot={botRow(card)} onOpenTask={vi.fn()} />);
+  teardown.push(mounted.unmount);
+  await flush();
+  const leakedNoReply = [
+    "NO_REPLY",
+    "user",
+    "<USER_REQUEST>",
+    '[GOAT watchdog: SILENT_DEATH] Your worker for "[bot-ui-mobilecleanchat] mobile bot chat: stop rendering cross-thread/watchdog notices as user bubbles [$cxc-loop $dev-design]" (thr_8a38661962a6b9fe1dbd9a6a321e23f9) stopped at 2026-12-18T10:36:11Z without reporting a result. Treat that work as failed: read its log, then retry it or tell the person.',
+    "Silent worker recap (thr_8a38661962a6b9fe1dbd9a6a321e23f9, completed silently): 5 command(s) (0 failed), 0 file edit(s), 4 other tool call(s).",
+    "</USER_REQUEST>",
+    "<ADDITIONAL_METADATA>",
+    "The current local time is: 2026-12-18T19:38:44+09:00.",
+    "</ADDITIONAL_METADATA>",
+  ].join("\n");
+  const replyWithTrailingLeak = [
+    "빌드 확인 완료했습니다.",
+    "user",
+    "<USER_REQUEST>",
+    "[GOAT watchdog: STALLED] internal prompt echo",
+    "</USER_REQUEST>",
+    "<ADDITIONAL_METADATA>",
+    "The current local time is: 2026-12-18T19:39:00+09:00.",
+    "</ADDITIONAL_METADATA>",
+  ].join("\n");
+  act(() => emitLines(transport, THREAD, [
+    accepted(1, "u1", "진행 상황 알려줘"),
+    started(2, "r1", ["u1"]),
+    answer(3, "r1", "a-leak", leakedNoReply),
+    answer(4, "r1", "a-ok", replyWithTrailingLeak),
+    finished(5, "r1"),
+  ]));
+  await flush();
+  const text = mounted.host.textContent ?? "";
+  expect(text).toContain("진행 상황 알려줘");
+  expect(text).toContain("빌드 확인 완료했습니다.");
+  expect(text).not.toContain("NO_REPLY");
+  expect(text).not.toContain("<USER_REQUEST>");
+  expect(text).not.toContain("<ADDITIONAL_METADATA>");
+  expect(text).not.toContain("SILENT_DEATH");
+  expect(text).not.toContain("Silent worker recap");
+  expect(mounted.host.querySelector('[data-message-id="a-leak"]')).toBeNull();
+});
+
+it("keeps full-width bubble actions on a valid sibling CSS selector with zero nested :has()", () => {
+  const css = readFileSync(path.join(import.meta.dirname, "botChatPolish.css"), "utf8");
+  expect(css).not.toMatch(/:has\([^)]*:has\(/);
+  expect(css).toContain('~ [data-bot-slot="actions"]');
+  expect(css).toContain("@container goat2-markdown-pane (max-width: 520px)");
 });
 
 it.each(["Inbox", "Bot chat"])("closes a runless bot ask answered through %s without sending a chat turn", async (surface) => {
