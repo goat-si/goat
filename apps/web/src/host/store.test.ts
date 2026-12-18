@@ -629,7 +629,7 @@ describe("G12 streaming cleanup, offset-0 replay guard, and queue sync", () => {
 describe("botRows", () => {
   it("a bot whose workspace preparation failed is not working while its input waits (P5-W, cc-02 P3)", () => {
     const queued = card("tb", 1, { kind: "bot", botId: "b1", status: "queued" });
-    const state = (c: ThreadCard): HostState => ({ ...emptyState(), cards: { [c.id]: c } });
+    const state = (c: ThreadCard): HostState => ({ ...emptyState(), cards: { [c.id]: c }, cardsCaughtUp: true });
     expect(botRows(state(queued))[0]!.state).toBe("working");
     const failed = { ...queued, workspace: { mode: "worktree", root: "/r", worktreePath: null, branch: null, baseRef: "HEAD", managed: true, preparation: "failed" } } as ThreadCard;
     expect(botRows(state(failed))[0]!.state).toBe("idle");

@@ -21,14 +21,14 @@ export { openThreadPatch };
 /** Threads on screen: thread mode's thread; in inbox mode the selected detail thread; in bot mode the bot's chat, worker
  * panel, and split thread. The Pool's main bot on another desktop (poolMain) is the main row there, under its
  * machine-scoped key. */
-export function threadsOnScreen(ui: UiState, state: Pick<HostState, "cards" | "bots">, poolMain: PoolSnapshot = null): string[] {
+export function threadsOnScreen(ui: UiState, state: Pick<HostState, "cards" | "bots" | "cardsCaughtUp">, poolMain: PoolSnapshot = null): string[] {
   if (ui.mode === "threads") return ui.threadId ? [ui.threadId] : [];
   if (ui.mode === "inbox") {
     const selected = activeInboxThreadId();
     return selected ? [selected] : [];
   }
   if (ui.mode !== "bots") return [];
-  const rows = poolMain ? poolMainRows(state.cards, poolMain) : botRows(state as HostState);
+  const rows = poolMain ? poolMainRows(state.cards, poolMain) : botRows(state);
   const bot = rows.find((r) => r.botId === ui.botId) ?? rows.find((r) => r.role === "main");
   const ids: string[] = [];
   const key = bot && botThreadKey(bot);

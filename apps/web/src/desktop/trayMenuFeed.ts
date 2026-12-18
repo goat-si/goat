@@ -181,15 +181,8 @@ function deriveTrayBots(cards: readonly ThreadCard[], options?: DeriveTrayMenuOp
   if (!hasBotCard && Object.keys(botsRecord).length === 0) return [];
 
   const poolMain = options?.poolMain ?? null;
-  const rows = poolMain ? poolMainRows(cardRecord, poolMain) : botRows({
-    cardsSubId: null,
-    cardsCaughtUp: true,
-    cardCursor: null,
-    cards: cardRecord,
-    bots: { ...botsRecord },
-    threads: {},
-    toolOutput: {},
-  });
+  // The feed passes cards and bots only once they are settled (flush: cardsSettled).
+  const rows = poolMain ? poolMainRows(cardRecord, poolMain) : botRows({ cardsCaughtUp: true, cards: cardRecord, bots: { ...botsRecord } });
   const byId = new Map(rows.map((row) => [row.botId, row]));
   const pinnedSet = new Set<string>([
     ...(options?.pinnedBotIds ?? []),

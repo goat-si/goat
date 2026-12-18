@@ -132,17 +132,17 @@ describe("executeReturnToBotAction & ThreadComputerUseStrip in-flight guard", ()
 describe("Routines UiState mode integration", () => {
   it("supports routines mode cleanly in UiStore and does not suppress thread notifications while viewing Routines", () => {
     const store = new UiStore({ mode: "threads", threadId: "t-1" }, null);
-    expect(threadsOnScreen(store.get(), { cards: {}, bots: {} })).toEqual(["t-1"]);
+    expect(threadsOnScreen(store.get(), { cards: {}, bots: {}, cardsCaughtUp: true })).toEqual(["t-1"]);
 
     store.set({ mode: "routines" });
     expect(store.get().mode).toBe("routines");
-    expect(threadsOnScreen(store.get(), { cards: {}, bots: {} })).toEqual([]);
+    expect(threadsOnScreen(store.get(), { cards: {}, bots: {}, cardsCaughtUp: true })).toEqual([]);
 
     // Direct store writes (notifications, tray menu, history) immediately leave routines mode.
     store.set({ mode: "threads", threadId: "t-2" });
     expect(store.get().mode).toBe("threads");
     expect(store.get().threadId).toBe("t-2");
-    expect(threadsOnScreen(store.get(), { cards: {}, bots: {} })).toEqual(["t-2"]);
+    expect(threadsOnScreen(store.get(), { cards: {}, bots: {}, cardsCaughtUp: true })).toEqual(["t-2"]);
   });
 });
 

@@ -10,7 +10,7 @@ import { goat2PerfHook } from "../perfHook.ts";
 import { remoteProviderFlowsOutdatedError } from "../remoteSettingsFeeds.ts";
 import { remoteThreadContextUnsupportedError } from "../remoteThreadContextCapability.ts";
 import { recordCardsReset, recordSendTrace, sendTraceDigest } from "../sendTrace.ts";
-import { botRows } from "../store.ts";
+import { botSessionThreadIdOf } from "../cardSelectors.ts";
 
 export const browserHostClientPlatform: HostClientPlatform = {
   timers: { setTimeout: (run, ms) => setTimeout(run, ms), clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>) },
@@ -28,7 +28,7 @@ export const browserHostClientPlatform: HostClientPlatform = {
   sanitizeProviders: (raw) => sanitizeProviderEntries(raw),
   remoteThreadContextError: (records, supported) => remoteThreadContextUnsupportedError(records, supported, getWebLocale()),
   remoteProviderFlowsOutdatedError: (machine) => remoteProviderFlowsOutdatedError(machine),
-  botSessionThreadId: (state, botId) => botRows(state).find((row) => row.botId === botId)?.threadId ?? null,
+  botSessionThreadId: (state, botId) => botSessionThreadIdOf(state, botId),
   computerUseStopped: (reason) => {
     if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("goat2:cua-emergency-stop", { detail: { reason } }));
   },
