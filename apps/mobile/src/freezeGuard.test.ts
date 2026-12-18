@@ -170,7 +170,7 @@ function reviewedServiceGroups(platform: "android" | "ios"): Record<string, stri
   };
   for (const [name, why] of Object.entries(SLEEP_CALLS)) entries[`goat-pen-rs/${platform} async-own-queue ${name}`] = why;
   for (const name of PAIRING_CALLS) entries[`goat-pen-rs/${platform} async-shared-queue ${name}`] = PAIRING_HANDOFF;
-  for (const name of ["fetchToSink", "upload", "registerMediaProxyRoute"]) {
+  for (const name of ["fetchToSink", "upload", "uploadWithProgress", "uploadBytes", "registerMediaProxyRoute"]) {
     entries[`goat-pen-rs/${platform} async-shared-queue ${name}`] = HTTP_MEDIA_HANDOFF;
   }
   // L2-E: before a Go or listed Rust dial, the key's idle Rust HTTP sessions at the node give their phone slots back.
