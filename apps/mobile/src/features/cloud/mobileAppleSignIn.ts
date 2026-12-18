@@ -8,7 +8,7 @@ export async function signInWithApple(options: {
   readonly deviceName: string;
   readonly loginUrl: string;
 }): Promise<MobileDeviceTokenPayload> {
-  // GoatPenAppleSignIn (Go) or GoatPenRs.Pairing (Rust), as the pairing group's switch decides (L2-A-wire).
+  // GoatPenRs.Pairing (Rust only since mobile Pen L3-A); a build without it reports Apple sign-in unavailable.
   const services = penPairingServices();
   if (!(await services.appleSignInAvailable())) throw new Error("Apple sign-in is unavailable.");
 

@@ -31,7 +31,7 @@ export const MAX_OFFLINE_APPROVAL_BYTES = 64 * 1024;
 export const DEFAULT_APPROVAL_TTL_MS = 24 * 60 * 60 * 1000;
 const DELIVERY_LEASE_MS = 30_000;
 
-/** The goat-pen bridge's OfflineOutbox handle (apps/mobile/modules/goat-pen/go/offline_outbox.go). */
+/** A native OfflineOutbox handle: GoatPenRs.Outbox since mobile Pen L3-A (penOfflineOutbox.ts adapts it). */
 export interface OfflineOutboxNative {
   readonly enqueueApproval: (
     requestId: string,
