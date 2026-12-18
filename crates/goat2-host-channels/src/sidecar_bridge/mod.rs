@@ -18,8 +18,8 @@ mod pump;
 mod tests;
 
 use std::collections::HashMap;
-use std::path::Path;
-use std::sync::{Arc, Mutex, RwLock};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, RwLock, Weak};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -104,7 +104,13 @@ pub(crate) fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
+/// The started bridge of each data dir. A manager opened again for the same dir (the host
+/// replacing its channels manager) must not leave the earlier bridge streaming the same slots.
+static STARTED_BRIDGES: LazyLock<Mutex<HashMap<PathBuf, Weak<SidecarBridge>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
 pub struct SidecarBridge {
+    data_dir: PathBuf,
     manifests: SidecarManifestStore,
     secrets: Arc<dyn SecretStore>,
     db: Arc<SidecarStateDb>,
@@ -138,6 +144,7 @@ impl SidecarBridge {
         let db = SidecarStateDb::open(&base.join("sidecar_state.sqlite"), now_ms())?;
         let (shutdown_tx, _) = watch::channel(false);
         Ok(Arc::new(Self {
+            data_dir: data_dir.to_path_buf(),
             manifests,
             secrets: Arc::new(secrets),
             db: Arc::new(db),
@@ -180,8 +187,17 @@ impl SidecarBridge {
     /// its event stream; also starts the outbound reply loop.
     pub fn start(self: &Arc<Self>, sink: Arc<dyn UnifiedChannelInboundSink>) {
         *self.inbound_sink.write().unwrap_or_else(|p| p.into_inner()) = Some(sink.clone());
+        let previous = STARTED_BRIDGES
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(self.data_dir.clone(), Arc::downgrade(self))
+            .and_then(|w| w.upgrade())
+            .filter(|prev| !Arc::ptr_eq(prev, self));
         let me = Arc::clone(self);
         let starter = tokio::spawn(async move {
+            if let Some(prev) = previous {
+                prev.shutdown().await;
+            }
             let _ops = me.ops_lock.lock().await;
             for manifest in me.manifests.list().into_iter().filter(|m| m.enabled) {
                 if let Err(err) = me.start_slot(&manifest).await {
@@ -206,6 +222,15 @@ impl SidecarBridge {
     /// Stops every slot without `POST /shutdown` (the sidecar processes are not the host's).
     pub async fn shutdown(&self) {
         let _ = self.shutdown_tx.send(true);
+        {
+            let mut started = STARTED_BRIDGES.lock().unwrap_or_else(|p| p.into_inner());
+            if started
+                .get(&self.data_dir)
+                .is_some_and(|w| std::ptr::eq(w.as_ptr(), self))
+            {
+                started.remove(&self.data_dir);
+            }
+        }
         self.registry.halt_all().await;
         let pumps: Vec<JoinHandle<()>> = self
             .pumps

@@ -1092,3 +1092,34 @@ async fn stop_and_restart_and_remove_send_shutdown_and_remove_forgets_the_slot()
     assert!(!dir.path().join("sidecars/relay.json").exists());
     bridge.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_second_bridge_on_the_same_data_dir_replaces_the_first_without_double_streaming() {
+    let dir = tempfile::tempdir().unwrap();
+    let (base, mock) = start_mock(Vec::new()).await;
+    let sink = Arc::new(FakeSink::default());
+    let m = manifest("relay", &base);
+    let first = bridge_with(dir.path(), &m, &sink);
+    first.start(sink.clone());
+    wait_until("first connect", || {
+        mock.last_event_ids.lock().unwrap().len() == 1
+    })
+    .await;
+    let second = bridge_with(dir.path(), &m, &sink);
+    second.start(sink.clone());
+    wait_until("second bridge streams", || {
+        second.registry.get("relay").is_some()
+    })
+    .await;
+    wait_until("first bridge halted", || {
+        first.registry.get("relay").is_none()
+    })
+    .await;
+    assert!(*first.shutdown_tx.borrow());
+    assert_eq!(
+        mock.shutdown_calls.load(Ordering::SeqCst),
+        0,
+        "a replaced bridge never stops the sidecar"
+    );
+    second.shutdown().await;
+}
