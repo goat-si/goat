@@ -72,6 +72,7 @@ pub struct ThreadSnapshot {
     completed_at: Option<String>,
     needs_kind: Option<String>,
     open_asks: u32,
+    open_resends: u32,
     /// Pull request states of the last card that listed them (the overlay lists every linked one);
     /// a card without pull requests (the raw store card) never erases them.
     pull_requests: HashMap<String, String>,
@@ -140,6 +141,7 @@ pub fn advance(previous: &ThreadSnapshot, card: &ThreadCard) -> ThreadSnapshot {
             .as_ref()
             .map(|needs| needs.kind.as_str().to_owned()),
         open_asks: card.open_asks,
+        open_resends: card.open_resends.unwrap_or(0),
         pull_requests,
     }
 }
@@ -192,8 +194,10 @@ pub fn safe_generic_payload(
 }
 
 /// The events a card change carries relative to `previous` (`None`: a thread not seen before). A
-/// waiting request fires when more requests are open, or when the kind changed without fewer open:
-/// answering the newest of two requests shows the older one's kind again, which is no new request.
+/// waiting request fires when more asks or more resends are open, or when the kind changed and none
+/// closed: answering the newest of two requests shows the older one's kind again, which is no new
+/// request. Asks and resends are counted apart (a finishing run can close an ask and open a resend
+/// in one card change).
 pub fn diff_card(previous: Option<&ThreadSnapshot>, card: &ThreadCard) -> Vec<CardEvent> {
     let empty = ThreadSnapshot::default();
     let previous = previous.unwrap_or(&empty);
@@ -215,19 +219,22 @@ pub fn diff_card(previous: Option<&ThreadSnapshot>, card: &ThreadCard) -> Vec<Ca
             ));
         }
     }
+    let resends = card.open_resends.unwrap_or(0);
+    let more_open = card.open_asks > previous.open_asks || resends > previous.open_resends;
+    let none_closed = card.open_asks >= previous.open_asks && resends >= previous.open_resends;
     if let Some(needs) = &card.needs_you
         && let Some(kind) = request_event_kind(&needs.kind)
-        && (card.open_asks > previous.open_asks
-            || (previous.needs_kind.as_deref() != Some(needs.kind.as_str())
-                && card.open_asks >= previous.open_asks))
+        && (more_open
+            || (previous.needs_kind.as_deref() != Some(needs.kind.as_str()) && none_closed))
     {
         events.push((
             kind,
             format!(
-                "{}|{}|{}",
+                "{}|{}|{}|{}",
                 needs.kind.as_str(),
                 card.needs_you_at.as_deref().unwrap_or(""),
-                card.open_asks
+                card.open_asks,
+                resends
             ),
             None,
             safe_generic_payload(card, kind, None),

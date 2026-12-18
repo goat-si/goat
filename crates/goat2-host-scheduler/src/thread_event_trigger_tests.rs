@@ -133,6 +133,17 @@ fn waiting_requests_fire_on_a_new_kind_or_more_open_asks_and_skip_unknown_kinds(
         kinds(&diff_card(Some(&answered), &c)),
         vec![StoredThreadEventKind::ThreadNeedsInput]
     );
+    // A finishing run closes an open approval and leaves a resend in one card change: fewer asks,
+    // one more resend, still a new request.
+    let mut finishing = card("t6");
+    needs(&mut finishing, RequestKind::Approval, T10, 1);
+    let approval = base(&finishing);
+    needs(&mut finishing, RequestKind::Resend, T10, 0);
+    finishing.open_resends = Some(1);
+    assert_eq!(
+        kinds(&diff_card(Some(&approval), &finishing)),
+        vec![StoredThreadEventKind::ThreadNeedsInput]
+    );
     for kind in [
         RequestKind::Signin,
         RequestKind::Decision,

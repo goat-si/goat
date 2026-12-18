@@ -251,9 +251,11 @@ Review rounds with Astra 6.3 (`high`, service tier `default`) on the delta:
 3. Round 3 (`9b2292c2d917`) passed with 0 P0/P1 (no lock-order inversion, reference cycle or
    stranded subscription found). Of its findings, the next commit fixes the P2 where answering the
    newer of two open requests showed the older one's kind again and fired it as new: a waiting
-   request now fires only when more requests are open, or when the kind changed without fewer
-   open. The P3 store-replay test is now deterministic, because the routine is written after the
-   producer's completion with an earlier time.
+   request now fires only when more asks or more resends are open, or when the kind changed and
+   none closed. Round 4 (`0a11d74a785e`, 0 P0/P1) found that this first version missed a resend
+   left by a finishing run that also closed an approval in the same card change. Asks and resends
+   are now counted apart. The P3 store-replay test writes the routine after the producer's
+   completion with an earlier time, so the seed path is the expected one.
 
 Remaining gaps on thread events:
 
@@ -261,7 +263,8 @@ Remaining gaps on thread events:
    overlays every stored card and builds its whole replay before the 256-event queue cap applies.
 2. P2: the card exposes only the newest open request's kind and the oldest one's time. On replay, a
    request opened after the oldest open one carries the oldest one's time, so a routine created
-   between the two does not see it (for example an approval opened after an older question). The
-   live path sees each new request.
+   between the two does not see it (for example an approval opened after an older question). Live,
+   a request answered and another of the same kind opened between two card changes leaves the
+   kind and count unchanged and fires nothing.
 3. P3: a routine written straight to the store (archive restore) waits up to 5 seconds for the
    recheck, and a request opened and answered inside that window is not replayed.
