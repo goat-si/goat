@@ -265,3 +265,27 @@ async fn stop_ends_every_registration() {
             .is_ok()
     );
 }
+
+#[tokio::test]
+async fn the_fail_closed_state_ends_every_registration() {
+    let s = scratch(&[]);
+    let lane = ServicesLane::default();
+    let mut o = s.options(|_| {});
+    o.signout_every = Duration::from_millis(20);
+    let d = start(o, &[&lane]).await;
+    let (mut c, _) = register(&s, "goat2", 4000).await;
+    std::fs::write(s.home.path("signout.pending"), b"1\n").unwrap();
+    assert!(
+        c.eof().await,
+        "the holder is closed: no holder op runs after the transition"
+    );
+    until(|| d.core.fail_closed().is_some() && lane.services().registrations() == 0).await;
+    let (_c, j) = register(&s, "goat2", 4000).await;
+    assert!(
+        j["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("this node failed closed: "),
+        "{j}"
+    );
+}
