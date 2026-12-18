@@ -17,7 +17,7 @@ mod pump;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, RwLock, Weak};
 use std::time::Duration;
@@ -109,6 +109,23 @@ pub(crate) fn now_ms() -> i64 {
 static STARTED_BRIDGES: LazyLock<Mutex<HashMap<PathBuf, Weak<SidecarBridge>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// One lock per data dir, shared by every bridge on it: start, settings ops, generation restarts
+/// and shutdown never interleave, also across a manager replacement.
+static DIR_LOCKS: LazyLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn dir_lock(data_dir: &Path) -> Arc<tokio::sync::Mutex<()>> {
+    DIR_LOCKS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .entry(data_dir.to_path_buf())
+        .or_default()
+        .clone()
+}
+
+/// Pause before a slot generation is started again after a drop or a ledger write failure.
+const GENERATION_RESTART_DELAY: Duration = Duration::from_millis(500);
+
 pub struct SidecarBridge {
     data_dir: PathBuf,
     manifests: SidecarManifestStore,
@@ -117,12 +134,17 @@ pub struct SidecarBridge {
     registry: SidecarRegistry,
     app_sink: RwLock<Arc<dyn SidecarAppEventSink>>,
     inbound_sink: RwLock<Option<Arc<dyn UnifiedChannelInboundSink>>>,
-    /// One settings op (or the start pass) at a time.
-    ops_lock: tokio::sync::Mutex<()>,
+    /// See [DIR_LOCKS].
+    dir_lock: Arc<tokio::sync::Mutex<()>>,
     /// One outbound flush at a time, so a reply is never sent twice concurrently.
     flush_lock: tokio::sync::Mutex<()>,
     pumps: Mutex<HashMap<String, JoinHandle<()>>>,
     background: Mutex<Vec<JoinHandle<()>>>,
+    /// Sidecar threads whose replies could not be read or persisted: collected again on the
+    /// retry tick, independent of new card updates.
+    dirty_threads: Mutex<HashSet<String>>,
+    /// Slots whose owner was already alerted since they last started.
+    alerted: Mutex<HashSet<String>>,
     shutdown_tx: watch::Sender<bool>,
     slot_tuning: Option<fn(&mut SidecarSlotConfig)>,
 }
@@ -151,10 +173,12 @@ impl SidecarBridge {
             registry: SidecarRegistry::new(),
             app_sink: RwLock::new(Arc::new(NoopSidecarAppEventSink)),
             inbound_sink: RwLock::new(None),
-            ops_lock: tokio::sync::Mutex::new(()),
+            dir_lock: dir_lock(data_dir),
             flush_lock: tokio::sync::Mutex::new(()),
             pumps: Mutex::new(HashMap::new()),
             background: Mutex::new(Vec::new()),
+            dirty_threads: Mutex::new(HashSet::new()),
+            alerted: Mutex::new(HashSet::new()),
             shutdown_tx,
             slot_tuning,
         }))
@@ -183,8 +207,55 @@ impl SidecarBridge {
         &self.db
     }
 
+    fn is_shut_down(&self) -> bool {
+        *self.shutdown_tx.borrow()
+    }
+
+    fn ensure_live(&self) -> Result<(), UnifiedChannelError> {
+        if self.is_shut_down() {
+            return Err(UnifiedChannelError::NotAvailable(
+                "Sidecar slots are not available on this host right now".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Alerts the owner once per slot start (rejected credentials, a halted slot).
+    pub(super) fn alert_once(&self, slot_id: &str, message: String) {
+        let first = self
+            .alerted
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(slot_id.to_owned());
+        if first {
+            self.app_sink().on_sidecar_alert(SidecarOwnerAlert {
+                slot_id: slot_id.to_owned(),
+                message,
+            });
+        }
+    }
+
+    pub(super) fn mark_thread_dirty(&self, thread_id: &str, dirty: bool) {
+        let mut set = self.dirty_threads.lock().unwrap_or_else(|p| p.into_inner());
+        if dirty {
+            set.insert(thread_id.to_owned());
+        } else {
+            set.remove(thread_id);
+        }
+    }
+
+    pub(super) fn dirty_threads(&self) -> Vec<String> {
+        self.dirty_threads
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .cloned()
+            .collect()
+    }
+
     /// Starts the enabled slots: each slot first replays its `Pending` inbound rows, then opens
-    /// its event stream; also starts the outbound reply loop.
+    /// its event stream; also starts the outbound reply loop. An earlier bridge started on the same
+    /// data dir is shut down first, under the data dir lock.
     pub fn start(self: &Arc<Self>, sink: Arc<dyn UnifiedChannelInboundSink>) {
         *self.inbound_sink.write().unwrap_or_else(|p| p.into_inner()) = Some(sink.clone());
         let previous = STARTED_BRIDGES
@@ -195,10 +266,10 @@ impl SidecarBridge {
             .filter(|prev| !Arc::ptr_eq(prev, self));
         let me = Arc::clone(self);
         let starter = tokio::spawn(async move {
+            let _dir = me.dir_lock.lock().await;
             if let Some(prev) = previous {
-                prev.shutdown().await;
+                prev.shutdown_locked().await;
             }
-            let _ops = me.ops_lock.lock().await;
             for manifest in me.manifests.list().into_iter().filter(|m| m.enabled) {
                 if let Err(err) = me.start_slot(&manifest).await {
                     tracing::warn!(slot_id = %manifest.slot_id, %err, "sidecar slot did not start");
@@ -221,6 +292,11 @@ impl SidecarBridge {
 
     /// Stops every slot without `POST /shutdown` (the sidecar processes are not the host's).
     pub async fn shutdown(&self) {
+        let _dir = self.dir_lock.lock().await;
+        self.shutdown_locked().await;
+    }
+
+    async fn shutdown_locked(&self) {
         let _ = self.shutdown_tx.send(true);
         {
             let mut started = STARTED_BRIDGES.lock().unwrap_or_else(|p| p.into_inner());
@@ -286,15 +362,20 @@ impl SidecarBridge {
     }
 
     /// Replays the slot's `Pending` rows, then registers it (resuming from the committed cursor)
-    /// and starts its inbound pump. Callers hold `ops_lock`.
+    /// and starts its inbound pump. Callers hold the data dir lock.
     async fn start_slot(self: &Arc<Self>, m: &SidecarSlotManifest) -> Result<(), String> {
-        if *self.shutdown_tx.borrow() {
+        if self.is_shut_down() {
             return Err("sidecar bridge is shut down".into());
         }
         let token = self
             .load_token(&m.slot_id)?
             .ok_or_else(|| "sidecar slot has no bearer token".to_owned())?;
-        self.replay_pending(&m.slot_id).await;
+        self.alerted
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&m.slot_id);
+        // A failed replay leaves the rows Pending; the pump retries them on its tick.
+        let _ = self.replay_pending(&m.slot_id).await;
         let cursor: Arc<dyn SidecarCursorProvider> = self.db.clone();
         let (slot, rx) = self
             .registry
@@ -336,6 +417,30 @@ impl SidecarBridge {
         }
     }
 
+    /// Starts a fresh generation of a slot (no `POST /shutdown`): a new stream from the committed
+    /// cursor and a new inbound queue, so nothing of the old stream is processed after a queue
+    /// drop or a ledger write failure. Called by the slot's own pump, which exits right after.
+    pub(super) fn restart_generation(self: &Arc<Self>, slot_id: &str) {
+        let (me, slot_id) = (Arc::clone(self), slot_id.to_owned());
+        tokio::spawn(async move {
+            tokio::time::sleep(GENERATION_RESTART_DELAY).await;
+            let _dir = me.dir_lock.lock().await;
+            if me.is_shut_down() {
+                return;
+            }
+            me.stop_slot(&slot_id, false).await;
+            match me.manifests.load(&slot_id) {
+                Ok(Some(m)) if m.enabled => {
+                    if let Err(err) = me.start_slot(&m).await {
+                        tracing::warn!(slot_id = %slot_id, %err, "sidecar slot did not restart");
+                    }
+                }
+                Ok(_) => {}
+                Err(err) => tracing::warn!(slot_id = %slot_id, %err, "sidecar manifest unreadable"),
+            }
+        });
+    }
+
     pub(crate) fn view(&self, m: &SidecarSlotManifest) -> SidecarSlotView {
         let has_token = self
             .secrets
@@ -363,13 +468,16 @@ impl SidecarBridge {
         }
     }
 
-    /// Creates or updates a slot. The token is stored before the manifest, so a saved manifest
-    /// always has its token; a running slot is restarted without `POST /shutdown`.
+    /// Creates or updates a slot. The running generation is stopped first (no `POST /shutdown`),
+    /// so nothing it still queued is admitted under the new settings. A new base URL needs the
+    /// token again, drops the old endpoint's resume cursor and fails replies still waiting for it.
+    /// A failed save restores the previous token and restarts the previous generation.
     pub async fn upsert_slot(
         self: &Arc<Self>,
         input: SidecarSlotInput,
     ) -> Result<BotChannelResult, UnifiedChannelError> {
-        let _ops = self.ops_lock.lock().await;
+        let _dir = self.dir_lock.lock().await;
+        self.ensure_live()?;
         let slot_id = input.slot_id.trim().to_owned();
         manifest::validate_slot_id(&slot_id).map_err(UnifiedChannelError::InvalidRequest)?;
         // An unreadable manifest is replaced (that is how the owner repairs it from Settings).
@@ -393,23 +501,41 @@ impl SidecarBridge {
             None => None,
         };
         let had_token = self.load_token(&slot_id).ok().flatten().is_some();
-        if new_token.is_none() && !had_token {
-            return Err(UnifiedChannelError::InvalidRequest(
-                "A bearer token is required for a new sidecar slot".into(),
-            ));
+        let endpoint_changed = existing
+            .as_ref()
+            .is_some_and(|e| e.base_url != merged.base_url);
+        if new_token.is_none() && (!had_token || endpoint_changed) {
+            return Err(UnifiedChannelError::InvalidRequest(if endpoint_changed {
+                "Enter the bearer token again when the base URL changes".into()
+            } else {
+                "A bearer token is required for a new sidecar slot".into()
+            }));
         }
-        if let Some(token) = &new_token {
-            self.secrets
+        self.stop_slot(&slot_id, false).await;
+        let previous_token = self.secrets.get(&name).ok().flatten();
+        let saved = match &new_token {
+            Some(token) => self
+                .secrets
                 .set(&name, token.expose().as_bytes())
-                .map_err(|e| UnifiedChannelError::Internal(format!("sidecar bearer token: {e}")))?;
+                .map_err(|e| format!("sidecar bearer token: {e}")),
+            None => Ok(()),
         }
-        if let Err(err) = self.manifests.save(&merged) {
-            if existing.is_none() {
-                let _ = self.secrets.remove(&name);
+        .and_then(|()| self.manifests.save(&merged));
+        if let Err(err) = saved {
+            let _ = match &previous_token {
+                Some(bytes) => self.secrets.set(&name, bytes),
+                None => self.secrets.remove(&name),
+            };
+            if let Some(old) = existing.as_ref().filter(|e| e.enabled)
+                && let Err(restart) = self.start_slot(old).await
+            {
+                tracing::warn!(slot_id = %slot_id, err = %restart, "previous sidecar slot did not restart");
             }
             return Err(UnifiedChannelError::Internal(err));
         }
-        self.stop_slot(&slot_id, false).await;
+        if endpoint_changed && let Err(err) = self.db.reset_endpoint(&slot_id, now_ms()) {
+            tracing::warn!(slot_id = %slot_id, %err, "could not reset the sidecar endpoint state");
+        }
         if merged.enabled
             && let Err(err) = self.start_slot(&merged).await
         {
@@ -426,7 +552,8 @@ impl SidecarBridge {
         self: &Arc<Self>,
         slot_id: &str,
     ) -> Result<BotChannelResult, UnifiedChannelError> {
-        let _ops = self.ops_lock.lock().await;
+        let _dir = self.dir_lock.lock().await;
+        self.ensure_live()?;
         let m = self.manifest(slot_id)?;
         if !m.enabled {
             return Err(UnifiedChannelError::InvalidRequest(
@@ -458,7 +585,8 @@ impl SidecarBridge {
         self: &Arc<Self>,
         slot_id: &str,
     ) -> Result<BotChannelResult, UnifiedChannelError> {
-        let _ops = self.ops_lock.lock().await;
+        let _dir = self.dir_lock.lock().await;
+        self.ensure_live()?;
         let m = self.manifest(slot_id)?;
         self.stop_slot(slot_id, true).await;
         if m.enabled {
@@ -477,7 +605,8 @@ impl SidecarBridge {
         &self,
         slot_id: &str,
     ) -> Result<BotChannelResult, UnifiedChannelError> {
-        let _ops = self.ops_lock.lock().await;
+        let _dir = self.dir_lock.lock().await;
+        self.ensure_live()?;
         manifest::validate_slot_id(slot_id).map_err(UnifiedChannelError::InvalidRequest)?;
         if matches!(self.manifests.load(slot_id), Ok(None)) {
             return Err(UnifiedChannelError::NotFound(format!(

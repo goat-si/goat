@@ -44,9 +44,9 @@ function slotState(slot: SidecarSlotView): SidecarSlotState | "disabled" {
   return slot.settings.enabled ? "stopped" : "disabled";
 }
 
+/** Only a 401/403 from the sidecar means the bearer token was refused (a 4xx reply rejection does not). */
 function credentialsRejected(slot: SidecarSlotView): boolean {
-  const reason = slot.lastReceipt?.failureReason;
-  return reason === "unauthorized" || reason === "rejected";
+  return slot.lastReceipt?.failureReason === "unauthorized";
 }
 
 function runtimeLabel(mode: string, t: (key: WebTranslationKey) => string): string {
@@ -88,7 +88,12 @@ export function SidecarSlotSummaryRow({ slot }: { readonly slot: SidecarSlotView
   const receipt = slot.lastReceipt?.state;
   const settings = slot.settings;
   const rejected = credentialsRejected(slot);
-  const senders = settings.allowedSenderIds.length > 0 ? settings.allowedSenderIds.join(", ") : t("settings.channels.sidecars.allowedSendersNone");
+  const senders =
+    settings.allowedSenderIds.length > 0
+      ? settings.allowedSenderIds.join(", ")
+      : settings.openDm
+        ? t("settings.channels.sidecars.openDmOn")
+        : t("settings.channels.sidecars.allowedSendersNone");
   const lastError = slot.summary?.lastError ? redactBotChannelSecrets(slot.summary.lastError) : undefined;
   return (
     <div data-sidecar-summary-row={settings.slotId} style={{ display: "flex", flexDirection: "column", gap: 8, minWidth: 0 }}>

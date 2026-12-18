@@ -312,6 +312,13 @@ impl SidecarSlot {
         }
 
         let result = self.shared.client.send_message(&message).await;
+        // A sidecar that echoes the bearer token in its acknowledgement never hands it on.
+        let result = result.map(|mut ack| {
+            ack.body = ack
+                .body
+                .map(|b| super::strip_bearer_echo_json(b, &self.shared.config.bearer_token));
+            ack
+        });
         if let Err(ref err) = result {
             let is_auth_failure = matches!(err, SidecarError::Unauthorized { .. });
             let redacted = self.shared.redact_error(err);
@@ -578,12 +585,26 @@ async fn run_sse_loop(
                         Ok(Ok(SseStreamItem::Event(evt))) => {
                             let now_inst = Instant::now();
                             let now_ms = now_epoch_ms();
-                            let payload = serde_json::from_str::<serde_json::Value>(&evt.data)
-                                .unwrap_or(serde_json::Value::String(evt.data));
+                            // The bearer token never leaves the transport: an echoed token in the
+                            // data, the type or the id is redacted before anything else sees it.
+                            let secret = &shared.config.bearer_token;
+                            let data = super::strip_bearer_echo(&evt.data, secret);
+                            let payload = serde_json::from_str::<serde_json::Value>(&data)
+                                .unwrap_or(serde_json::Value::String(data));
+                            let echoed_id = evt
+                                .id
+                                .as_deref()
+                                .is_some_and(|id| id.contains(secret.expose()));
+                            let seen_id = evt
+                                .id
+                                .as_deref()
+                                .map(|id| super::strip_bearer_echo(id, secret));
                             let envelope = SidecarEventEnvelope {
                                 slot_id: shared.config.slot_id.clone(),
-                                event_id: evt.id.clone(),
-                                event_type: evt.event_type,
+                                // Only an id this frame set names the event; an inherited one is
+                                // the stream's resume point, not this event's identity.
+                                event_id: evt.id.clone().filter(|_| evt.id_updated && !echoed_id),
+                                event_type: super::strip_bearer_echo(&evt.event_type, secret),
                                 payload,
                                 received_at_ms: now_ms,
                             };
@@ -598,8 +619,8 @@ async fn run_sse_loop(
                                 st.last_sse_activity = Some(now_inst);
                                 st.last_heartbeat_ms = Some(now_ms);
                                 if evt.id_updated {
-                                    st.last_event_id = evt.id.clone();
-                                } else if let Some(ref id) = evt.id {
+                                    st.last_event_id = seen_id.clone();
+                                } else if let Some(ref id) = seen_id {
                                     st.last_event_id = Some(id.clone());
                                 }
                                 if let Some(retry_ms) = evt.retry_ms {
@@ -686,7 +707,12 @@ async fn run_sse_loop(
                                     st.last_sse_activity = Some(now_inst);
                                     st.last_heartbeat_ms = Some(now_ms);
                                     if let Some(updated_id) = pending_id_update {
-                                        st.last_event_id = updated_id;
+                                        st.last_event_id = updated_id.map(|id| {
+                                            super::strip_bearer_echo(
+                                                &id,
+                                                &shared.config.bearer_token,
+                                            )
+                                        });
                                     }
                                     if st.sse_is_fresh(now_inst, heartbeat_timeout)
                                         && st.health_is_fresh(now_inst, heartbeat_timeout)
@@ -707,7 +733,12 @@ async fn run_sse_loop(
                             shared.update_state(|st| {
                                 if !st.is_terminal() {
                                     if let Some(updated_id) = pending_id_update {
-                                        st.last_event_id = updated_id;
+                                        st.last_event_id = updated_id.map(|id| {
+                                            super::strip_bearer_echo(
+                                                &id,
+                                                &shared.config.bearer_token,
+                                            )
+                                        });
                                     }
                                     st.sse_connected = false;
                                     st.healthy = false;
@@ -730,7 +761,9 @@ async fn run_sse_loop(
                                     return;
                                 }
                                 if let Some(updated_id) = pending_id_update {
-                                    st.last_event_id = updated_id;
+                                    st.last_event_id = updated_id.map(|id| {
+                                        super::strip_bearer_echo(&id, &shared.config.bearer_token)
+                                    });
                                 }
                                 st.sse_connected = false;
                                 st.healthy = false;
@@ -758,7 +791,12 @@ async fn run_sse_loop(
                             shared.update_state(|st| {
                                 if !st.is_terminal() {
                                     if let Some(updated_id) = pending_id_update {
-                                        st.last_event_id = updated_id;
+                                        st.last_event_id = updated_id.map(|id| {
+                                            super::strip_bearer_echo(
+                                                &id,
+                                                &shared.config.bearer_token,
+                                            )
+                                        });
                                     }
                                     st.sse_connected = false;
                                     st.healthy = false;

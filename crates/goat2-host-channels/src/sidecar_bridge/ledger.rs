@@ -85,12 +85,13 @@ impl InboundOutcome {
 }
 
 /// What `begin_inbound` found for a dedup key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum InboundBegin {
     /// First sight: a `Pending` row was written.
     New,
-    /// A `Pending` row from an earlier attempt (crash or failed admission): process it again.
-    Pending { attempts: u32 },
+    /// A `Pending` row from an earlier attempt (crash or failed admission): process the stored
+    /// event again (never the newly received copy, which may differ under the same id).
+    Pending(PendingInbound),
     /// Already final: a duplicate.
     Done,
 }
@@ -199,6 +200,17 @@ fn outbound_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<OutboundRow> {
     })
 }
 
+fn pending_row(r: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<PendingInbound> {
+    let payload: String = r.get(at + 3)?;
+    Ok(PendingInbound {
+        dedup_key: r.get(at)?,
+        event_id: r.get(at + 1)?,
+        event_type: r.get(at + 2)?,
+        payload: serde_json::from_str(&payload).unwrap_or(serde_json::Value::Null),
+        attempts: u32::try_from(r.get::<_, i64>(at + 4)?).unwrap_or(u32::MAX),
+    })
+}
+
 fn to_i64(v: u64) -> i64 {
     i64::try_from(v).unwrap_or(i64::MAX)
 }
@@ -248,17 +260,16 @@ impl SidecarStateDb {
         if inserted == 1 {
             return Ok(InboundBegin::New);
         }
-        let (state, attempts): (String, i64) = conn
+        let (state, row) = conn
             .query_row(
-                "SELECT state, attempts FROM sidecar_inbound_ledger WHERE slot_id = ?1 AND dedup_key = ?2",
+                "SELECT state, dedup_key, event_id, event_type, payload, attempts FROM sidecar_inbound_ledger
+                 WHERE slot_id = ?1 AND dedup_key = ?2",
                 params![slot_id, dedup_key],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get::<_, String>(0)?, pending_row(r, 1)?)),
             )
             .map_err(err)?;
         Ok(if state == "Pending" {
-            InboundBegin::Pending {
-                attempts: u32::try_from(attempts).unwrap_or(u32::MAX),
-            }
+            InboundBegin::Pending(row)
         } else {
             InboundBegin::Done
         })
@@ -340,16 +351,7 @@ impl SidecarStateDb {
             )
             .map_err(err)?;
         let rows = stmt
-            .query_map(params![slot_id], |r| {
-                let payload: String = r.get(3)?;
-                Ok(PendingInbound {
-                    dedup_key: r.get(0)?,
-                    event_id: r.get(1)?,
-                    event_type: r.get(2)?,
-                    payload: serde_json::from_str(&payload).unwrap_or(serde_json::Value::Null),
-                    attempts: u32::try_from(r.get::<_, i64>(4)?).unwrap_or(u32::MAX),
-                })
-            })
+            .query_map(params![slot_id], |r| pending_row(r, 0))
             .map_err(err)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(err)
     }
@@ -381,7 +383,8 @@ impl SidecarStateDb {
             .execute(
                 "INSERT INTO sidecar_conversations (thread_id, slot_id, conversation_key, sender_id, conversation_id, notified_seq)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                 ON CONFLICT(thread_id) DO UPDATE SET sender_id = excluded.sender_id",
+                 ON CONFLICT(thread_id) DO UPDATE SET sender_id = excluded.sender_id,
+                 conversation_id = excluded.conversation_id",
                 params![
                     c.thread_id,
                     c.slot_id,
@@ -558,6 +561,25 @@ impl SidecarStateDb {
             .optional()
             .ok()
             .flatten()
+    }
+
+    /// A slot moved to another endpoint: the old sidecar's resume cursor is dropped and replies
+    /// still waiting for the old endpoint fail as `Rejected` (never sent to the new one).
+    pub fn reset_endpoint(&self, slot_id: &str, now_ms: i64) -> Result<(), String> {
+        let mut conn = self.conn();
+        let tx = conn.transaction().map_err(err)?;
+        tx.execute(
+            "DELETE FROM sidecar_cursor WHERE slot_id = ?1",
+            params![slot_id],
+        )
+        .map_err(err)?;
+        tx.execute(
+            "UPDATE sidecar_outbound_ledger SET state = 'Failed', failure_reason = 'Rejected', updated_at_ms = ?2
+             WHERE slot_id = ?1 AND state = 'PendingSend'",
+            params![slot_id, now_ms],
+        )
+        .map_err(err)?;
+        tx.commit().map_err(err)
     }
 
     /// A removed slot: its unadmitted inbound rows, cursor and conversations go, and replies

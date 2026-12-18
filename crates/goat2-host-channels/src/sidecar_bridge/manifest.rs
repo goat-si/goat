@@ -137,14 +137,8 @@ impl SidecarSlotManifest {
                 "allowedSenderIds may list at most {MAX_ALLOWED_SENDERS} senders"
             ));
         }
-        if self
-            .allowed_sender_ids
-            .iter()
-            .any(|s| !is_clean_id(s, super::gate::MAX_SENDER_ID_LEN) || s.trim() != s)
-        {
-            return Err(
-                "allowedSenderIds entries must be trimmed ids without control characters".into(),
-            );
+        if self.allowed_sender_ids.iter().any(|s| !is_sender_id(s)) {
+            return Err(SENDER_ID_RULE.into());
         }
         Ok(())
     }
@@ -171,6 +165,16 @@ impl SidecarSlotManifest {
     }
 }
 
+const SENDER_ID_RULE: &str =
+    "allowedSenderIds entries must be ids without commas, spaces or control characters";
+
+/// An allowlisted sender id: no commas or whitespace, so a comma-separated list round-trips
+/// losslessly through Settings and never splits one id into two.
+fn is_sender_id(id: &str) -> bool {
+    is_clean_id(id, super::gate::MAX_SENDER_ID_LEN)
+        && !id.chars().any(|c| c == ',' || c.is_whitespace())
+}
+
 /// `^[a-z0-9][a-z0-9_-]{0,63}$`: safe as a file name and a secret name on every OS.
 pub fn validate_slot_id(slot_id: &str) -> Result<(), String> {
     let bytes = slot_id.as_bytes();
@@ -180,11 +184,18 @@ pub fn validate_slot_id(slot_id: &str) -> Result<(), String> {
         && bytes
             .iter()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'));
-    if ok {
-        Ok(())
-    } else {
-        Err("slotId must match ^[a-z0-9][a-z0-9_-]{0,63}$".into())
+    if !ok {
+        return Err("slotId must match ^[a-z0-9][a-z0-9_-]{0,63}$".into());
     }
+    // Device names Windows reserves for every file name, with or without an extension.
+    let reserved = matches!(slot_id, "con" | "prn" | "aux" | "nul")
+        || (slot_id.len() == 4
+            && (slot_id.starts_with("com") || slot_id.starts_with("lpt"))
+            && matches!(bytes[3], b'1'..=b'9'));
+    if reserved {
+        return Err(format!("slotId {slot_id} is a reserved device name"));
+    }
+    Ok(())
 }
 
 /// The secret store reference of a slot's bearer token.
@@ -199,8 +210,8 @@ fn normalize_sender_ids(ids: &[String]) -> Result<Vec<String>, String> {
         if id.is_empty() {
             continue;
         }
-        if !is_clean_id(id, super::gate::MAX_SENDER_ID_LEN) {
-            return Err("allowedSenderIds entries must be ids without control characters".into());
+        if !is_sender_id(id) {
+            return Err(SENDER_ID_RULE.into());
         }
         if !out.iter().any(|o| o == id) {
             out.push(id.to_owned());

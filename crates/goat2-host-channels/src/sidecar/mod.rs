@@ -89,6 +89,45 @@ pub fn redact_sidecar_message(raw: &str, secret: Option<&SidecarSecret>) -> Stri
     truncate_utf8(&redacted, MAX_REDACTED_ERROR_BYTES)
 }
 
+/// Replaces every exact occurrence of the slot's bearer token in `raw` (no truncation): applied
+/// to everything a sidecar sends back before it is logged, stored or shown, so a sidecar that
+/// echoes the token never moves it into host state.
+pub fn strip_bearer_echo(raw: &str, secret: &SidecarSecret) -> String {
+    if raw.contains(secret.expose()) {
+        goat2_secret_redaction::redact_exact_needles(raw, &[secret.expose()], "[REDACTED]")
+    } else {
+        raw.to_owned()
+    }
+}
+
+/// [strip_bearer_echo] over every string (keys included) of a JSON value.
+pub fn strip_bearer_echo_json(
+    value: serde_json::Value,
+    secret: &SidecarSecret,
+) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        Value::String(s) => Value::String(strip_bearer_echo(&s, secret)),
+        Value::Array(items) => Value::Array(
+            items
+                .into_iter()
+                .map(|v| strip_bearer_echo_json(v, secret))
+                .collect(),
+        ),
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(k, v)| {
+                    (
+                        strip_bearer_echo(&k, secret),
+                        strip_bearer_echo_json(v, secret),
+                    )
+                })
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
 fn truncate_utf8(input: &str, max_bytes: usize) -> String {
     if input.len() <= max_bytes {
         return input.to_owned();

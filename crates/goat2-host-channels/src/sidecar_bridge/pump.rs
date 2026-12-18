@@ -14,7 +14,7 @@ use tokio::sync::{mpsc, watch};
 use super::gate::{self, SidecarEventKind};
 use super::ledger::{InboundBegin, InboundOutcome, NewOutbound, SidecarConversation};
 use super::manifest::SidecarSlotManifest;
-use super::{SidecarAppEvent, SidecarBridge, SidecarOwnerAlert, now_ms};
+use super::{SidecarAppEvent, SidecarBridge, now_ms};
 use crate::sidecar::{SidecarError, SidecarSlot};
 use crate::unified_runtime::{UnifiedChannelInboundSink, UnifiedInboundMessage};
 
@@ -31,9 +31,20 @@ pub(super) enum EventOrigin {
     Replay,
 }
 
-/// Reads one slot's events in stream order. A dropped event (a full queue) would leave a gap
-/// behind a later committed cursor, so on any drop the pump discards what is queued and
-/// reconnects: the sidecar resends everything after the committed cursor.
+/// The event could not be recorded: committing any later cursor would skip it.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct NotRecorded;
+
+fn slot_stopped(state: SidecarSlotState) -> bool {
+    matches!(
+        state,
+        SidecarSlotState::Failed | SidecarSlotState::Stopping | SidecarSlotState::Stopped
+    )
+}
+
+/// Reads one slot generation's events in stream order. A drop (a full queue) or an event the
+/// ledger could not record would leave a gap behind a later committed cursor, so either ends this
+/// generation: the pump drops its queue and a fresh generation resumes from the committed cursor.
 pub(super) async fn run_inbound_pump(
     bridge: Arc<SidecarBridge>,
     slot: Arc<SidecarSlot>,
@@ -41,7 +52,6 @@ pub(super) async fn run_inbound_pump(
     mut shutdown: watch::Receiver<bool>,
 ) {
     let slot_id = slot.slot_id().to_owned();
-    let mut seen_dropped = slot.summary().events_dropped;
     let mut retry = tokio::time::interval(PENDING_RETRY_INTERVAL);
     retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     retry.tick().await;
@@ -50,35 +60,53 @@ pub(super) async fn run_inbound_pump(
             biased;
             changed = shutdown.changed() => {
                 if changed.is_err() || *shutdown.borrow() {
-                    break;
+                    return;
                 }
             }
             event = rx.recv() => {
                 let Some(event) = event else { break };
-                let dropped = slot.summary().events_dropped;
-                if dropped > seen_dropped {
-                    seen_dropped = dropped;
-                    while rx.try_recv().is_ok() {}
+                // A fresh slot starts at zero drops; any drop ends the generation.
+                if slot.summary().events_dropped > 0 {
                     tracing::warn!(slot_id = %slot_id, "sidecar events were dropped; resuming from the committed cursor");
-                    slot.request_reconnect();
-                    continue;
+                    drop(rx);
+                    bridge.restart_generation(&slot_id);
+                    return;
                 }
-                bridge.process_event(event, EventOrigin::Live).await;
+                if bridge.process_event(event, EventOrigin::Live).await == Err(NotRecorded) {
+                    drop(rx);
+                    bridge.restart_generation(&slot_id);
+                    return;
+                }
             }
-            _ = retry.tick() => bridge.replay_pending(&slot_id).await,
+            _ = retry.tick() => {
+                let _ = bridge.replay_pending(&slot_id).await;
+            }
         }
+    }
+    // The stream ended: the slot halted. Tell the owner when it stopped on its own.
+    let summary = slot.summary();
+    if summary.state == SidecarSlotState::Failed && !*shutdown.borrow() {
+        let reason = summary
+            .last_error
+            .unwrap_or_else(|| "the slot stopped".into());
+        bridge.alert_once(
+            &slot_id,
+            format!(
+                "The sidecar slot stopped: {reason}. Check its bearer token, then reconnect it."
+            ),
+        );
     }
 }
 
 impl SidecarBridge {
     /// Processes the slot's `Pending` rows again (idempotent: the dedup key binds the input's
     /// client request id).
-    pub(super) async fn replay_pending(&self, slot_id: &str) {
+    pub(super) async fn replay_pending(&self, slot_id: &str) -> Result<(), NotRecorded> {
         let rows = match self.db.pending_inbound(slot_id) {
             Ok(rows) => rows,
             Err(err) => {
                 tracing::warn!(slot_id = %slot_id, %err, "could not read pending sidecar events");
-                return;
+                return Err(NotRecorded);
             }
         };
         for row in rows {
@@ -89,43 +117,57 @@ impl SidecarBridge {
                 payload: row.payload,
                 received_at_ms: now_ms(),
             };
-            self.process_event(envelope, EventOrigin::Replay).await;
+            self.process_event(envelope, EventOrigin::Replay).await?;
         }
+        Ok(())
     }
 
-    /// The unified inbound gate, for message and non-message events alike.
-    pub(super) async fn process_event(&self, envelope: SidecarEventEnvelope, origin: EventOrigin) {
-        let slot_id = envelope.slot_id.clone();
-        let key = gate::dedup_key(&envelope);
+    /// The unified inbound gate, for message and non-message events alike. `Err(NotRecorded)`
+    /// only when the event could not be written to the ledger.
+    pub(super) async fn process_event(
+        &self,
+        received: SidecarEventEnvelope,
+        origin: EventOrigin,
+    ) -> Result<(), NotRecorded> {
+        let slot_id = received.slot_id.clone();
+        let key = gate::dedup_key(&received);
         let cursor = match origin {
-            EventOrigin::Live => envelope.event_id.clone().filter(|id| !id.is_empty()),
+            EventOrigin::Live => received.event_id.clone().filter(|id| !id.is_empty()),
             EventOrigin::Replay => None,
         };
         let now = now_ms();
         // Step 4 (receipt half): record the event as Pending before anything else, so a crash
         // from here on replays it, and a duplicate stops here.
-        match self.db.begin_inbound(
+        let begin = self.db.begin_inbound(
             &slot_id,
             &key,
-            envelope.event_id.as_deref(),
-            &envelope.event_type,
-            &envelope.payload,
+            received.event_id.as_deref(),
+            &received.event_type,
+            &received.payload,
             now,
-        ) {
+        );
+        let envelope = match begin {
             Ok(InboundBegin::Done) => {
                 if let Some(c) = cursor.as_deref()
                     && let Err(err) = self.db.commit_cursor(&slot_id, c, now)
                 {
                     tracing::warn!(slot_id = %slot_id, %err, "could not commit sidecar cursor");
                 }
-                return;
+                return Ok(());
             }
-            Ok(InboundBegin::New | InboundBegin::Pending { .. }) => {}
+            Ok(InboundBegin::New) => received,
+            // The recorded event is the one admitted, never a different copy under the same key.
+            Ok(InboundBegin::Pending(stored)) => SidecarEventEnvelope {
+                event_id: stored.event_id,
+                event_type: stored.event_type,
+                payload: stored.payload,
+                ..received
+            },
             Err(err) => {
-                tracing::warn!(slot_id = %slot_id, %err, "could not record sidecar event; it stays uncommitted");
-                return;
+                tracing::warn!(slot_id = %slot_id, %err, "could not record sidecar event");
+                return Err(NotRecorded);
             }
-        }
+        };
         let finish = |outcome: InboundOutcome, thread_id: Option<&str>| {
             if let Err(err) = self.db.finish_inbound(
                 &slot_id,
@@ -135,7 +177,7 @@ impl SidecarBridge {
                 cursor.as_deref(),
                 now_ms(),
             ) {
-                tracing::warn!(slot_id = %slot_id, %err, "could not finish sidecar event");
+                tracing::warn!(slot_id = %slot_id, %err, "could not finish sidecar event; it stays pending");
             }
         };
         let reject = |reason: &str| {
@@ -145,15 +187,21 @@ impl SidecarBridge {
         // Step 1: the slot exists and is on.
         let manifest = match self.manifests.load(&slot_id) {
             Ok(Some(m)) if m.enabled => m,
-            Ok(_) => return reject("slot missing or disabled"),
+            Ok(_) => {
+                reject("slot missing or disabled");
+                return Ok(());
+            }
             Err(err) => {
                 tracing::warn!(slot_id = %slot_id, %err, "sidecar manifest unreadable; event stays pending");
-                return;
+                return Ok(());
             }
         };
         let kind = match gate::classify(&envelope) {
             Ok(kind) => kind,
-            Err(reason) => return reject(reason),
+            Err(reason) => {
+                reject(reason);
+                return Ok(());
+            }
         };
         // Step 2: the fail-closed sender policy. A confirmation is attributed to the recipient of
         // the reply it confirms when it names no sender.
@@ -164,10 +212,13 @@ impl SidecarBridge {
                 Ok(Some(row)) if row.slot_id == slot_id => {
                     c.sender_id.clone().or(Some(row.recipient_id))
                 }
-                Ok(_) => return reject("confirmation names no reply of this slot"),
+                Ok(_) => {
+                    reject("confirmation names no reply of this slot");
+                    return Ok(());
+                }
                 Err(err) => {
                     tracing::warn!(slot_id = %slot_id, %err, "sidecar receipt lookup failed; event stays pending");
-                    return;
+                    return Ok(());
                 }
             },
         };
@@ -176,7 +227,8 @@ impl SidecarBridge {
             manifest.open_dm,
             sender.as_deref(),
         ) {
-            return reject("sender not allowed");
+            reject("sender not allowed");
+            return Ok(());
         }
         // Steps 3 and 5: host-owned routing, then dispatch.
         let admitted = match kind {
@@ -217,10 +269,12 @@ impl SidecarBridge {
                 }
             }
         }
+        Ok(())
     }
 
     /// Hands a message to the host as an unlinked external sender on the slot's own bot, runtime
-    /// mode and attachment policy; nothing in the event can change those.
+    /// mode and attachment policy; nothing in the event can change those. The conversation thread
+    /// is bound to the slot's bot, and replies go to the latest admitted sender.
     async fn admit_message(
         &self,
         manifest: &SidecarSlotManifest,
@@ -230,19 +284,21 @@ impl SidecarBridge {
         let sink = self
             .inbound_sink()
             .ok_or_else(|| "host inbound sink not started".to_owned())?;
+        let bot_key = manifest
+            .target_bot_id
+            .as_ref()
+            .map_or("main", |b| b.as_str());
         let conversation_key = gate::conversation_key(&msg);
-        let thread_id = gate::conversation_thread_id(&manifest.slot_id, &conversation_key);
+        let thread_id = gate::conversation_thread_id(&manifest.slot_id, bot_key, &conversation_key);
         let existing = self.db.conversation(&thread_id)?;
-        if existing.is_none() {
-            self.db.upsert_conversation(&SidecarConversation {
-                thread_id: thread_id.clone(),
-                slot_id: manifest.slot_id.clone(),
-                conversation_key: conversation_key.clone(),
-                sender_id: msg.sender_id.clone(),
-                conversation_id: msg.conversation_id.clone(),
-                notified_seq: 0,
-            })?;
-        }
+        self.db.upsert_conversation(&SidecarConversation {
+            thread_id: thread_id.clone(),
+            slot_id: manifest.slot_id.clone(),
+            conversation_key: format!("bot:{bot_key}|{conversation_key}"),
+            sender_id: msg.sender_id.clone(),
+            conversation_id: msg.conversation_id.clone(),
+            notified_seq: 0,
+        })?;
         let inbound = UnifiedInboundMessage {
             platform: ChannelPlatform::Sidecar,
             connection_id: manifest.slot_id.clone(),
@@ -270,7 +326,8 @@ impl SidecarBridge {
     }
 
     /// Reads a sidecar thread's new replies and persists them as `PendingSend` (advancing the
-    /// conversation's reply cursor in the same transaction), then flushes the slot.
+    /// conversation's reply cursor in the same transaction), then flushes the slot. A read or
+    /// write that fails marks the thread for the retry tick.
     pub(super) async fn collect_replies(
         &self,
         sink: &dyn UnifiedChannelInboundSink,
@@ -278,17 +335,17 @@ impl SidecarBridge {
     ) {
         let conv = match self.db.conversation(tid.as_str()) {
             Ok(Some(conv)) => conv,
-            Ok(None) => return,
+            Ok(None) => return self.mark_thread_dirty(tid.as_str(), false),
             Err(err) => {
                 tracing::warn!(%err, "sidecar conversation lookup failed");
-                return;
+                return self.mark_thread_dirty(tid.as_str(), true);
             }
         };
         let (items, last) = match sink.read_thread_reply_items(tid, conv.notified_seq).await {
             Ok(read) => read,
             Err(err) => {
-                tracing::debug!(%err, "sidecar thread replies not readable");
-                return;
+                tracing::debug!(%err, "sidecar thread replies not readable yet");
+                return self.mark_thread_dirty(tid.as_str(), true);
             }
         };
         if last > conv.notified_seq {
@@ -309,26 +366,22 @@ impl SidecarBridge {
                 .db
                 .persist_pending_replies(&conv, &replies, last, now_ms())
             {
-                tracing::warn!(%err, "could not persist sidecar replies; they are read again later");
-                return;
+                tracing::warn!(%err, "could not persist sidecar replies; they are read again");
+                return self.mark_thread_dirty(tid.as_str(), true);
             }
         }
+        self.mark_thread_dirty(tid.as_str(), false);
         self.flush_slot(&conv.slot_id).await;
     }
 
-    /// Sends the slot's `PendingSend` rows in order. Every retry reuses the row's request id. A
-    /// 401/403 fails the row as `Unauthorized` and stops (the slot halts itself; no retry loop).
+    /// Sends the slot's `PendingSend` rows in order. Every retry reuses the row's request id. The
+    /// slot state is checked before every POST; a 401/403 fails the row as `Unauthorized`,
+    /// alerts the owner once and stops (the slot halts itself; no retry loop).
     pub(super) async fn flush_slot(&self, slot_id: &str) {
         let _flush = self.flush_lock.lock().await;
         let Some(slot) = self.registry.get(slot_id) else {
             return;
         };
-        if matches!(
-            slot.summary().state,
-            SidecarSlotState::Failed | SidecarSlotState::Stopping | SidecarSlotState::Stopped
-        ) {
-            return;
-        }
         let rows = match self.db.pending_outbound(slot_id) {
             Ok(rows) => rows,
             Err(err) => {
@@ -337,6 +390,9 @@ impl SidecarBridge {
             }
         };
         for row in rows {
+            if slot_stopped(slot.summary().state) {
+                return;
+            }
             let message = SidecarOutboundMessage {
                 request_id: row.request_id.clone(),
                 kind: "reply".to_owned(),
@@ -369,10 +425,10 @@ impl SidecarBridge {
                     }
                 }
                 Err(SidecarError::Unauthorized { status }) => {
-                    self.app_sink().on_sidecar_alert(SidecarOwnerAlert {
-                        slot_id: slot_id.to_owned(),
-                        message: format!("The sidecar refused the bearer token (HTTP {status}). Replies are held until the token is updated."),
-                    });
+                    self.alert_once(
+                        slot_id,
+                        format!("The sidecar refused the bearer token (HTTP {status}). Replies are held until the token is updated."),
+                    );
                     (
                         SidecarDeliveryReceiptState::Failed,
                         Some(SidecarDeliveryFailureReason::Unauthorized),
@@ -392,6 +448,14 @@ impl SidecarBridge {
                         false,
                     )
                 }
+                // Our own message cannot be sent as it is: retrying the same bytes cannot help.
+                Err(SidecarError::BodyTooLarge { .. } | SidecarError::Serialization(_)) => (
+                    SidecarDeliveryReceiptState::Failed,
+                    Some(SidecarDeliveryFailureReason::Rejected),
+                    None,
+                    None,
+                    false,
+                ),
                 Err(err) => {
                     tracing::debug!(slot_id = %slot_id, error = %err, "sidecar reply send will be retried");
                     (
@@ -426,7 +490,8 @@ impl SidecarBridge {
     }
 }
 
-/// Collects replies of sidecar threads as the host wakes them, and retries held sends.
+/// Collects replies of sidecar threads as the host wakes them, and on every tick collects the
+/// threads a failed read left behind and retries held sends.
 pub(super) async fn run_outbound_loop(
     bridge: Arc<SidecarBridge>,
     sink: Arc<dyn UnifiedChannelInboundSink>,
@@ -455,7 +520,12 @@ pub(super) async fn run_outbound_loop(
                 Some(_) => {}
                 None => updates = None,
             },
-            _ = retry.tick() => bridge.flush_all().await,
+            _ = retry.tick() => {
+                for tid in bridge.dirty_threads() {
+                    bridge.collect_replies(sink.as_ref(), &ThreadId::new(tid)).await;
+                }
+                bridge.flush_all().await;
+            }
         }
     }
 }

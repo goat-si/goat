@@ -246,10 +246,14 @@ pub fn conversation_key(msg: &InboundMessage) -> String {
     }
 }
 
-/// Stable bot thread id of one slot conversation (`thr_sidecar_<slot>_<hash>`).
-pub fn conversation_thread_id(slot_id: &str, conversation_key: &str) -> String {
+/// Stable bot thread id of one slot conversation with one bot (`thr_sidecar_<slot>_<hash>`). The
+/// bot is part of the key: after the owner points the slot at another bot, the conversation
+/// continues in a new thread of that bot, never in the old bot's thread.
+pub fn conversation_thread_id(slot_id: &str, bot_key: &str, conversation_key: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(slot_id.as_bytes());
+    hasher.update([0u8]);
+    hasher.update(bot_key.as_bytes());
     hasher.update([0u8]);
     hasher.update(conversation_key.as_bytes());
     let digest = hex(&hasher.finalize());

@@ -860,4 +860,3 @@ function demoAssetUrl(asset: { readonly mime: string; readonly body: string }): 
   }
   return `data:${asset.mime};charset=utf-8,${encodeURIComponent(asset.body)}`;
 }
-

@@ -114,12 +114,12 @@ impl SidecarHttpClient {
             });
         }
 
+        // A 2xx is an acceptance whatever its body says: an acknowledgement that is not JSON
+        // only carries no metadata (an error here would make the caller send the reply again).
         let body = if resp.body.iter().all(|b| b.is_ascii_whitespace()) {
             None
         } else {
-            let parsed = serde_json::from_slice::<serde_json::Value>(&resp.body)
-                .map_err(|err| SidecarError::Serialization(self.redact(&err.to_string())))?;
-            Some(parsed)
+            serde_json::from_slice::<serde_json::Value>(&resp.body).ok()
         };
 
         Ok(SidecarOutboundAck {
