@@ -208,4 +208,3 @@ describe("#6317 last answer does not fade at the end", () => {
     await vi.waitFor(() => expect(fade(), "the fade stays after scrolling back to the end").toBe(false), { timeout: 5000 });
   });
 });
-
