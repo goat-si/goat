@@ -18,6 +18,19 @@ export interface AndroidHeaderActionBudgetOptions {
   readonly leadingSlotCount?: number;
   readonly trailingSlotCount?: number;
   readonly fontScale?: number;
+  /** Actual measured/configured icon button width in dp (>= 48dp). */
+  readonly slotWidth?: number;
+  /**
+   * True when `trailingSlotCount` already includes a caller overflow menu; false when collapsing
+   * actions will introduce a new overflow trigger slot.
+   */
+  readonly hasOverflowMenu?: boolean;
+}
+
+export const ANDROID_HEADER_MIN_TITLE_WIDTH = 92;
+
+function resolveHeaderSlotWidth(slotWidth?: number): number {
+  return Math.max(48, Math.round(slotWidth ?? 48));
 }
 
 export function androidHeaderMenuActions(items: ReadonlyArray<AppBarMenuItem>): MenuAction[] {
@@ -63,19 +76,28 @@ export function findHeaderMenuAction(
 
 /**
  * Computes how many inline actions fit beside the title on an Android app bar without
- * crowding the title, accounting for leading/trailing chrome slots and system font scaling.
+ * crowding the title, accounting for real measured button slot width, leading/trailing chrome,
+ * and system font scaling. Returns `0` when ultra-narrow columns must collapse all actions into
+ * a single unified overflow menu.
  */
 export function resolveAndroidHeaderDirectActionLimit(
   input: AndroidHeaderActionBudgetOptions,
 ): number {
   const fontScale = Math.max(1, Math.min(input.fontScale ?? 1, 1.4));
+  const slotWidth = resolveHeaderSlotWidth(input.slotWidth);
   const leadingSlots = input.leadingSlotCount ?? (input.hasLeading ? 1 : 0);
-  const chromeWidth = leadingSlots * 48 + (input.trailingSlotCount ?? 0) * 48;
+  const trailingSlots = input.trailingSlotCount ?? 0;
+  const chromeWidth = (leadingSlots + trailingSlots) * slotWidth;
   const effectiveWidth = input.width / fontScale - chromeWidth;
-  if (input.width >= 560 && effectiveWidth >= 420) return 3;
-  if (input.width >= 420 && effectiveWidth >= 280) return 2;
-  if (effectiveWidth < 180) return 1;
-  return 1;
+  let tierCap = 1;
+  if (input.width >= 560 && effectiveWidth >= 420) tierCap = 3;
+  else if (input.width >= 420 && effectiveWidth >= 280) tierCap = 2;
+
+  const overflowReserve = input.hasOverflowMenu === false ? slotWidth : 0;
+  const minTitleWidth = ANDROID_HEADER_MIN_TITLE_WIDTH * fontScale;
+  const availableForDirect = input.width - chromeWidth - overflowReserve - minTitleWidth;
+  const physicalCap = Math.max(0, Math.floor(availableForDirect / slotWidth));
+  return Math.min(tierCap, physicalCap);
 }
 
 export function splitAndroidHeaderActions<Action extends { readonly overflowOnly?: boolean }>(
@@ -83,20 +105,43 @@ export function splitAndroidHeaderActions<Action extends { readonly overflowOnly
   widthOrOptions: boolean | AndroidHeaderActionBudgetOptions,
 ) {
   const inline = actions.filter((action) => !action.overflowOnly);
+  const hasOverflowOnly = inline.length < actions.length;
   let directCount: number;
   if (typeof widthOrOptions === "boolean") {
     directCount = actions.length > 2 ? (widthOrOptions ? 3 : 1) : inline.length;
   } else {
     const fontScale = Math.max(1, Math.min(widthOrOptions.fontScale ?? 1, 1.4));
+    const slotWidth = resolveHeaderSlotWidth(widthOrOptions.slotWidth);
     const leadingSlots = widthOrOptions.leadingSlotCount ?? (widthOrOptions.hasLeading ? 1 : 0);
-    const chromeWidth = leadingSlots * 48 + (widthOrOptions.trailingSlotCount ?? 0) * 48;
+    const trailingSlots = widthOrOptions.trailingSlotCount ?? 0;
+    const chromeWidth = (leadingSlots + trailingSlots) * slotWidth;
     const effectiveWidth = widthOrOptions.width / fontScale - chromeWidth;
-    if (effectiveWidth < 180) {
-      directCount = Math.min(inline.length, 1);
-    } else if (actions.length <= 2) {
-      directCount = inline.length;
+    const minTitleWidth = ANDROID_HEADER_MIN_TITLE_WIDTH * fontScale;
+    const createsNewOverflowSlot = widthOrOptions.hasOverflowMenu === false;
+
+    if (inline.length === 0) {
+      directCount = 0;
+    } else if (inline.length === 1 && !hasOverflowOnly && createsNewOverflowSlot) {
+      // Never wrap a single inline action in a standalone overflow button: both take one slot.
+      directCount = 1;
     } else {
-      directCount = resolveAndroidHeaderDirectActionLimit(widthOrOptions);
+      const tierCap =
+        actions.length <= 2
+          ? effectiveWidth < 180
+            ? 1
+            : inline.length
+          : resolveAndroidHeaderDirectActionLimit(widthOrOptions);
+      const maxCandidate = Math.min(inline.length, tierCap);
+      directCount = 0;
+      for (let candidate = maxCandidate; candidate >= 1; candidate -= 1) {
+        const needsNewOverflow =
+          createsNewOverflowSlot && (candidate < inline.length || hasOverflowOnly);
+        const actionSlots = candidate + (needsNewOverflow ? 1 : 0);
+        if (widthOrOptions.width - chromeWidth - actionSlots * slotWidth >= minTitleWidth) {
+          directCount = candidate;
+          break;
+        }
+      }
     }
   }
   const visibleActions = inline.slice(0, directCount);
@@ -122,7 +167,27 @@ export function mergeAndroidHeaderOverflowMenu(
   readonly dispatch: (eventId: string) => boolean;
 } {
   const handlers = new Map<string, () => void>();
-  const overflowMenuActions: MenuAction[] = overflowActions.map((action, index) => {
+  const callerEntries: Array<{ readonly onPress: () => void; readonly selected: boolean }> = [];
+  const collectCallerEntries = (items: ReadonlyArray<AppBarMenuItem>) => {
+    for (const item of items) {
+      if ("items" in item) {
+        collectCallerEntries(item.items);
+      } else {
+        callerEntries.push({ onPress: item.onPress, selected: Boolean(item.selected) });
+      }
+    }
+  };
+  if (menu) {
+    collectCallerEntries(menu.items);
+  }
+  const dedupedOverflowActions = overflowActions.filter(
+    (action) =>
+      !callerEntries.some(
+        (entry) =>
+          entry.onPress === action.onPress && entry.selected === Boolean(action.selected),
+      ),
+  );
+  const overflowMenuActions: MenuAction[] = dedupedOverflowActions.map((action, index) => {
     const id = `o:${index}`;
     const isDisabled = Boolean(action.disabled || action.loading);
     if (!isDisabled) {

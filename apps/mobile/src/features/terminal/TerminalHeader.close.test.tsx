@@ -155,3 +155,37 @@ it("exposes Browse mode toggle in header action and options menu when wired", as
   await act(() => browseButtons[0]?.click());
   expect(onToggleBrowseMode).toHaveBeenCalledOnce();
 });
+
+it("keeps Browse mode out of Android's options menu items so unified overflow never duplicates it", async () => {
+  platform.OS = "android";
+  const onToggleBrowseMode = vi.fn();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  roots.push(root);
+  await act(() =>
+    root.render(
+      <TerminalHeader
+        subtitle="goat2"
+        isEnvironmentReady
+        canOperateTerminal
+        browseMode={false}
+        fontSize={12}
+        terminalId="1"
+        sessions={[]}
+        status={{ status: "running", hasRunningSubprocess: false }}
+        workspaceRoot="/work/goat2"
+        onBack={() => {}}
+        onCloseTerminal={() => {}}
+        onDecreaseFontSize={() => {}}
+        onIncreaseFontSize={() => {}}
+        onOpenNewTerminal={() => {}}
+        onSelectTerminal={() => {}}
+        onToggleBrowseMode={onToggleBrowseMode}
+      />,
+    ),
+  );
+  const allButtons = [...container.querySelectorAll("button")].map((b) => b.textContent);
+  expect(allButtons.filter((label) => label === "Browse mode")).toHaveLength(1);
+  const menuItems = [...container.querySelectorAll('[role="menuitem"]')].map((i) => i.textContent);
+  expect(menuItems).not.toContain("Browse mode");
+});

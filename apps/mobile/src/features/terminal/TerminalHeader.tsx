@@ -107,7 +107,9 @@ export function TerminalHeader(props: {
                     selected: session.terminalId === props.terminalId,
                     onPress: () => props.onSelectTerminal(session.terminalId),
                   })),
-                  ...(props.onToggleBrowseMode
+                  // Android exposes Browse mode and Close as header actions (which collapse into this
+                  // menu when narrow); iPhone keeps them in the options menu directly.
+                  ...(Platform.OS !== "android" && props.onToggleBrowseMode
                     ? [
                         {
                           id: "terminal-browse",

@@ -5,7 +5,7 @@ import { NativeThemeHost } from "./NativeThemeHost.android";
 import { useControlTheme } from "./useControlTheme";
 import { useToolbarLayout } from "./useToolbarLayout";
 
-/** Internal renderer. The surrounding screen owns status-bar and sheet insets. */
+/** Internal renderer. The surrounding screen owns status-bar, cutout, and sheet insets. */
 export function NativeAppBar(props: {
   readonly title: ReactElement;
   readonly navigationIcon?: ReactElement;
