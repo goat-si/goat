@@ -121,6 +121,7 @@ fn new_bound_invite(
 }
 
 /// `CreateBoundNotify`: an invite that admits only `sub`, valid until `expires_at` (Unix ms); `hook` hears its end.
+/// The caller's copy wipes its secret when dropped.
 pub(crate) fn create_bound(
     acct: &Account,
     book: &dyn BoundBook,
@@ -128,9 +129,9 @@ pub(crate) fn create_bound(
     mint: &str,
     expires_at: i64,
     hook: Option<EndHook>,
-) -> Result<Invite, String> {
+) -> Result<book::Owned, String> {
     book::check_bound(&sub, mint)?;
-    let x = new_bound_invite(acct, sub, mint, expires_at)?;
+    let x = book::Owned(new_bound_invite(acct, sub, mint, expires_at)?);
     run(book, &|| acct.core.now_ms(), |t| {
         Ok(((), book::create_bound(t, &x, hook.clone())?))
     })?;

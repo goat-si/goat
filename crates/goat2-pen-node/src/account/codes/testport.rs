@@ -13,6 +13,7 @@ use goat2_pen_store::Home;
 use goat2_pen_store::mesh_file::MeshFile;
 use goat2_pen_store::offers::{OFFERS_FILE, Offers};
 
+use super::book::wipe_offers;
 use super::port::{BoundBook, Change, EndHook, MembershipPort, Txn};
 use crate::membership::{Ended, InviteBook, Membership};
 
@@ -87,12 +88,12 @@ impl ScratchBook {
             .collect();
         if st.retired {
             next.settle(now);
-        } else {
-            self.home
-                .save_offers(&mut next, now)
-                .map_err(|e| e.to_string())?;
+        } else if let Err(e) = self.home.save_offers(&mut next, now) {
+            wipe_offers(&mut next);
+            return Err(e.to_string());
         }
-        st.offers = next;
+        let mut old = std::mem::replace(&mut st.offers, next);
+        wipe_offers(&mut old);
         let live: Vec<String> = st
             .offers
             .by_id

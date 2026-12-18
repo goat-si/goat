@@ -18,6 +18,7 @@
 //!             Change::Commit { next, attach, cancelled } => {
 //!                 let sigs: Vec<_> = cancelled.iter().filter_map(|id| st.signals.get(id).cloned()).collect();
 //!                 let hooks: Vec<_> = cancelled.iter().filter_map(|id| st.hooks.get(id).cloned()).collect();
+//!                 // Secrets (mesh/invites.go:458-493), see "Secret contract" below.
 //!                 self.commit(&mut st, now, next)?;
 //!                 if let Some((id, h)) = attach { st.hooks.insert(id, h); }
 //!                 for s in sigs { s.fire(Ended::Cancelled); }
@@ -34,6 +35,13 @@
 //! }
 //! // codes/seams.rs membership_port: acct.hooks().membership().map(|m| Arc::clone(m) as Arc<dyn MembershipPort>)
 //! ```
+//!
+//! Secret contract (Go clears a cancelled invite's secret once `commitLocked` succeeded; `Invite.secret` is a plain
+//! `Vec` in `goat2-pen-store`, so the copies are wiped by whoever drops them). A transition's `next` book is a copy
+//! with its own secrets. P2-B's `commitLocked` therefore wipes `next` with [`super::book::wipe_offers`] when its write
+//! fails, and wipes the book it replaced the same way when it succeeds (the new book keeps its own copies of the live
+//! secrets). The store's `Offers::settle` should wipe the secret of each entry it settles. The test book
+//! (`testport.rs`) does the first two.
 //!
 //! Owner: lane P2-G (account), part `codes`.
 

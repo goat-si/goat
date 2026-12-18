@@ -474,3 +474,32 @@ fn run_returns_the_commit_error() {
     });
     assert!(r.is_err());
 }
+
+/// `CancelAllLive` (`invites.go:456-495`): after a successful commit no cancelled entry keeps a secret, in the book
+/// or in a reload; status answers carry no secret; the wipe helpers clear every copy they are given.
+#[test]
+fn cancelled_secrets_are_wiped_and_status_carries_none() {
+    let b = book();
+    b.create(&invite("x", "m1", NOW + MINUTE), NOW).unwrap();
+    b.create(&invite("y", "m2", NOW + MINUTE), NOW).unwrap();
+    let (st, _) = status_entry(&txn(&b.book.offers(), NOW), "x", "");
+    assert!(st.unwrap().secret.is_none(), "a status copy has no secret");
+    let n = run(b.book.as_ref(), &|| NOW, |t| Ok(cancel_all_live(t))).unwrap();
+    assert_eq!(n, 2);
+    for book in [b.book.offers(), b.reloaded().offers()] {
+        assert!(
+            book.by_id
+                .iter()
+                .all(|x| x.secret.is_none() && x.state == "cancelled")
+        );
+    }
+
+    let mut o = Offers::default();
+    o.by_id.push(invite("a", "", NOW + MINUTE));
+    o.fences.push(invite("", "f", NOW + MINUTE));
+    wipe_offers(&mut o);
+    assert!(o.by_id.iter().chain(&o.fences).all(|x| x.secret.is_none()));
+    let owned = Owned(invite("z", "", NOW + MINUTE));
+    assert_eq!(owned.id, "z");
+    assert!(owned.secret.is_some(), "the owner reads it until it drops");
+}
