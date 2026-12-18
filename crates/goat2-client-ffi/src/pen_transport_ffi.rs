@@ -18,6 +18,7 @@
 //!   synchronously in the reader loop before reading the next WebSocket frame; ungranted binary
 //!   frames fail closed with `1003`.
 
+use crate::error::{redact_error_message, strip_url_query};
 use futures_util::StreamExt;
 use goat2_mobile_transport::pen::client::{
     BUSY_MESSAGE, BoundedOutboundQueue, DEFAULT_WRITE_TIMEOUT, DialLegs, InboundBinaryOutcome,
@@ -42,7 +43,6 @@ use goat2_mobile_transport::pen::pathrace::{
 use goat2_mobile_transport::pen::wire::{ChannelTag, close_code};
 use goat2_mobile_transport::svc::http_pool::close_idle_everywhere;
 use goat2_mobile_transport::svc::tunnel_v2::{TunnelStats, Tunnels, retire_process_tunnels};
-use crate::error::{redact_error_message, strip_url_query};
 use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -582,11 +582,7 @@ enum FrameDelivery {
     ListenerFailed(String),
 }
 
-fn deliver_frame_with_gate<F>(
-    inner: &ManagerInner,
-    slot: &SocketSlot,
-    invoke: F,
-) -> FrameDelivery
+fn deliver_frame_with_gate<F>(inner: &ManagerInner, slot: &SocketSlot, invoke: F) -> FrameDelivery
 where
     F: FnOnce() -> Result<(), PenListenerError>,
 {
@@ -951,8 +947,7 @@ impl PenTransportManager {
                     });
                 }
                 let max_total_sockets = if self.inner.config.enforce_socket_cap {
-                    (self.inner.config.max_active_sockets as usize)
-                        .min(MAX_CONFIG_SOCKETS as usize)
+                    (self.inner.config.max_active_sockets as usize).min(MAX_CONFIG_SOCKETS as usize)
                 } else {
                     MAX_CONFIG_SOCKETS as usize
                 };
@@ -2523,7 +2518,11 @@ mod tests {
         let listener_err = crate::listener::ListenerError::from(
             uniffi::UnexpectedUniFFICallbackError::new("foreign crash goat_at_SECRET_ACCESS_777"),
         );
-        assert!(!listener_err.to_string().contains("goat_at_SECRET_ACCESS_777"));
+        assert!(
+            !listener_err
+                .to_string()
+                .contains("goat_at_SECRET_ACCESS_777")
+        );
 
         let samples = [
             (
@@ -2542,10 +2541,7 @@ mod tests {
                 "DPoP PROOF_SECRET_555 noiseKey=NOISE_KEY_SECRET_666 invite_secret=INVITE_777",
                 &["PROOF_SECRET_555", "NOISE_KEY_SECRET_666", "INVITE_777"][..],
             ),
-            (
-                "Authorization: Bearer\tTAB_SECRET_1",
-                &["TAB_SECRET_1"][..],
-            ),
+            ("Authorization: Bearer\tTAB_SECRET_1", &["TAB_SECRET_1"][..]),
             (
                 "Cookie: a=1; session=SECOND_COOKIE_SECRET_2\nnext=ok",
                 &["SECOND_COOKIE_SECRET_2"][..],
@@ -2624,14 +2620,22 @@ mod tests {
                 _: u64,
                 text: String,
             ) -> Result<(), PenListenerError> {
-                self.events.lock().unwrap().push(format!("text-start:{text}"));
+                self.events
+                    .lock()
+                    .unwrap()
+                    .push(format!("text-start:{text}"));
                 if let Some(hook) = self.on_text_hook.lock().unwrap().take() {
                     hook();
                 }
                 self.events.lock().unwrap().push(format!("text-end:{text}"));
                 Ok(())
             }
-            fn on_binary_frame(&self, _: String, _: u64, _: Vec<u8>) -> Result<(), PenListenerError> {
+            fn on_binary_frame(
+                &self,
+                _: String,
+                _: u64,
+                _: Vec<u8>,
+            ) -> Result<(), PenListenerError> {
                 self.events.lock().unwrap().push("binary".into());
                 Ok(())
             }

@@ -667,14 +667,22 @@ fn background_time_expiring_does_not_block_behind_quiesce_lifecycle_lock() {
     })
     .to_string();
     handle
-        .ingest_raw_frame("env-bg".into(), "sock-bg".into(), attach.attachment_epoch, frame, 110)
+        .ingest_raw_frame(
+            "env-bg".into(),
+            "sock-bg".into(),
+            attach.attachment_epoch,
+            frame,
+            110,
+        )
         .expect("ingest");
     assert!(handle.conversation_cache().open_connection_count() > 0);
 
     // Hold an external SQLite write transaction so a concurrent write blocks inside SQLite,
     // causing quiesce_and_close(1500, ...) to drain for up to 1500ms.
     let blocker = rusqlite::Connection::open(&conv_path).expect("open external sqlite");
-    blocker.execute_batch("BEGIN IMMEDIATE;").expect("begin immediate");
+    blocker
+        .execute_batch("BEGIN IMMEDIATE;")
+        .expect("begin immediate");
 
     let h_writer = Arc::clone(&handle);
     let writer_started = Arc::new(AtomicBool::new(false));
@@ -695,22 +703,27 @@ fn background_time_expiring_does_not_block_behind_quiesce_lifecycle_lock() {
     while !writer_started.load(Ordering::Acquire) {
         std::thread::yield_now();
     }
-    // Wait briefly until the writer enters active transaction state (up to 1s).
-    let wait_start = Instant::now();
-    while handle.conversation_cache().active_transaction_count() == 0
-        && wait_start.elapsed() < Duration::from_secs(1)
-    {
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    assert!(
+        wait_until(Duration::from_secs(2), || {
+            handle.conversation_cache().active_transaction_count() > 0
+        }),
+        "writer thread never entered active SQLite transaction"
+    );
 
-    // Start a long-deadline quiesce on Thread A (1500ms).
+    // Start a long-deadline quiesce on Thread A (1500ms) and wait deterministically until it
+    // enters `Draining` before firing iOS BGTask expiration on Thread B.
     let (q_tx, q_rx) = mpsc::channel();
     let h_quiesce = Arc::clone(&handle);
     std::thread::spawn(move || {
         let rep = h_quiesce.quiesce_and_close(1_500, 200);
         let _ = q_tx.send(rep);
     });
-    std::thread::sleep(Duration::from_millis(40));
+    assert!(
+        wait_until(Duration::from_secs(2), || {
+            handle.conversation_cache().phase() == CachePhase::Draining
+        }),
+        "quiesce_and_close never entered Draining phase"
+    );
 
     // Fire iOS BGTask expiration on Thread B: must NOT stall behind Thread A's 1500ms quiesce!
     let exp_start = Instant::now();
@@ -721,7 +734,10 @@ fn background_time_expiring_does_not_block_behind_quiesce_lifecycle_lock() {
     let _ = writer_thread.join();
     let _ = q_rx.recv_timeout(Duration::from_secs(5));
 
-    assert!(exp_res.is_ok(), "background_time_expiring failed: {exp_res:?}");
+    assert!(
+        exp_res.is_ok(),
+        "background_time_expiring failed: {exp_res:?}"
+    );
     assert!(
         exp_elapsed < Duration::from_millis(500),
         "background_time_expiring stalled for {exp_elapsed:?} behind quiesce lifecycle mutex (0xdead10cc risk!)"
@@ -761,15 +777,25 @@ fn ingest_from_tokio_worker_offloads_sqlite_writes_without_stalling_runtime() {
     })
     .to_string();
     handle
-        .ingest_raw_frame("env-off".into(), "sock-off".into(), attach.attachment_epoch, seed, 110)
+        .ingest_raw_frame(
+            "env-off".into(),
+            "sock-off".into(),
+            attach.attachment_epoch,
+            seed,
+            110,
+        )
         .expect("seed ingest");
 
     // Lock BOTH SQLite databases from external connections so any synchronous write on the Tokio
     // worker thread would stall for at least SQLite's 50ms busy timeout per DB (>= 100ms total).
     let lock_conv = rusqlite::Connection::open(&conv_path).expect("open conv");
     let lock_shell = rusqlite::Connection::open(&shell_path).expect("open shell");
-    lock_conv.execute_batch("BEGIN IMMEDIATE;").expect("lock conv");
-    lock_shell.execute_batch("BEGIN IMMEDIATE;").expect("lock shell");
+    lock_conv
+        .execute_batch("BEGIN IMMEDIATE;")
+        .expect("lock conv");
+    lock_shell
+        .execute_batch("BEGIN IMMEDIATE;")
+        .expect("lock shell");
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
@@ -1078,11 +1104,19 @@ fn background_time_expiring_with_long_busy_timeout_bounds_wait_and_returns_unsaf
     })
     .to_string();
     handle
-        .ingest_raw_frame("env-bt".into(), "sock-bt".into(), attach.attachment_epoch, seed, 110)
+        .ingest_raw_frame(
+            "env-bt".into(),
+            "sock-bt".into(),
+            attach.attachment_epoch,
+            seed,
+            110,
+        )
         .expect("seed");
 
     let blocker = rusqlite::Connection::open(&conv_path).expect("open external sqlite");
-    blocker.execute_batch("BEGIN IMMEDIATE;").expect("lock conv");
+    blocker
+        .execute_batch("BEGIN IMMEDIATE;")
+        .expect("lock conv");
 
     let h_writer = Arc::clone(&handle);
     let writer = std::thread::spawn(move || {
@@ -1097,12 +1131,12 @@ fn background_time_expiring_with_long_busy_timeout_bounds_wait_and_returns_unsaf
             },
         );
     });
-    let wait_tx = Instant::now();
-    while handle.conversation_cache().active_transaction_count() == 0
-        && wait_tx.elapsed() < Duration::from_secs(1)
-    {
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    assert!(
+        wait_until(Duration::from_secs(2), || {
+            handle.conversation_cache().active_transaction_count() > 0
+        }),
+        "writer never entered active transaction"
+    );
 
     let start = Instant::now();
     let rep = handle
@@ -1125,8 +1159,6 @@ fn background_time_expiring_with_long_busy_timeout_bounds_wait_and_returns_unsaf
 
 #[test]
 fn delayed_offloaded_baseline_never_regresses_newer_sync_baseline() {
-    use std::time::Duration;
-
     let dir = tempfile::tempdir().expect("tempdir");
     let handle = make_test_handle(&dir);
     let shell_path = dir.path().join("shell-store.sqlite");
@@ -1156,13 +1188,21 @@ fn delayed_offloaded_baseline_never_regresses_newer_sync_baseline() {
     })
     .to_string();
     handle
-        .ingest_raw_frame("env-ord".into(), "sock-ord".into(), attach.attachment_epoch, f1, 110)
+        .ingest_raw_frame(
+            "env-ord".into(),
+            "sock-ord".into(),
+            attach.attachment_epoch,
+            f1,
+            110,
+        )
         .expect("seed seq 1");
 
     // Lock shell-store.sqlite so the offloaded DB worker blocks on dirty card flush before
     // processing Tokio's queued conversation baseline (seq 2).
     let lock_shell = rusqlite::Connection::open(&shell_path).expect("open shell");
-    lock_shell.execute_batch("BEGIN IMMEDIATE;").expect("lock shell");
+    lock_shell
+        .execute_batch("BEGIN IMMEDIATE;")
+        .expect("lock shell");
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
@@ -1198,12 +1238,21 @@ fn delayed_offloaded_baseline_never_regresses_newer_sync_baseline() {
     })
     .to_string();
     handle
-        .ingest_raw_frame("env-ord".into(), "sock-ord".into(), attach.attachment_epoch, f3, 130)
+        .ingest_raw_frame(
+            "env-ord".into(),
+            "sock-ord".into(),
+            attach.attachment_epoch,
+            f3,
+            130,
+        )
         .expect("sync seq 3");
 
-    // Release shell lock and let the offloaded DB worker drain any pending jobs.
+    // Release shell lock and deterministically drain the offloaded DB worker via quiesce + resume.
     let _ = lock_shell.execute_batch("ROLLBACK;");
-    std::thread::sleep(Duration::from_millis(120));
+    let _ = handle
+        .quiesce_and_close(500, 140)
+        .expect("drain offloaded worker");
+    let _ = handle.resume_writes(150).expect("resume after drain");
 
     let g = handle.conversation_cache().generation();
     let scope = "env-ord:thr-ord".to_owned();
@@ -1256,11 +1305,19 @@ fn background_time_expiring_during_blocked_shutdown_reports_unsafe_until_closed(
     })
     .to_string();
     handle
-        .ingest_raw_frame("env-sd".into(), "sock-sd".into(), attach.attachment_epoch, seed, 110)
+        .ingest_raw_frame(
+            "env-sd".into(),
+            "sock-sd".into(),
+            attach.attachment_epoch,
+            seed,
+            110,
+        )
         .expect("seed");
 
     let blocker = rusqlite::Connection::open(&conv_path).expect("open external sqlite");
-    blocker.execute_batch("BEGIN IMMEDIATE;").expect("lock conv");
+    blocker
+        .execute_batch("BEGIN IMMEDIATE;")
+        .expect("lock conv");
 
     let h_writer = Arc::clone(&handle);
     let writer = std::thread::spawn(move || {
@@ -1275,26 +1332,24 @@ fn background_time_expiring_during_blocked_shutdown_reports_unsafe_until_closed(
             },
         );
     });
-    let wait_tx = Instant::now();
-    while handle.conversation_cache().active_transaction_count() == 0
-        && wait_tx.elapsed() < Duration::from_secs(1)
-    {
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    assert!(handle.conversation_cache().active_transaction_count() > 0);
+    assert!(
+        wait_until(Duration::from_secs(2), || {
+            handle.conversation_cache().active_transaction_count() > 0
+        }),
+        "writer never entered active transaction before shutdown"
+    );
 
     let (sd_tx, sd_rx) = mpsc::channel();
     let h_sd = Arc::clone(&handle);
     std::thread::spawn(move || {
         let _ = sd_tx.send(h_sd.shutdown(200));
     });
-    let wait_closed = Instant::now();
-    while handle.conversation_cache().phase() != CachePhase::Closed
-        && wait_closed.elapsed() < Duration::from_secs(1)
-    {
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    assert_eq!(handle.conversation_cache().phase(), CachePhase::Closed);
+    assert!(
+        wait_until(Duration::from_secs(2), || {
+            handle.conversation_cache().phase() == CachePhase::Closed
+        }),
+        "conversation_cache never transitioned to Closed during shutdown"
+    );
 
     let exp_start = Instant::now();
     let exp = handle
@@ -1329,7 +1384,9 @@ fn background_time_expiring_does_not_block_behind_first_open_under_exclusive_loc
     // Pre-create and hold BEGIN EXCLUSIVE before NativeClientHandle ever opens the file.
     let blocker = rusqlite::Connection::open(&conv_path).expect("open external sqlite");
     blocker
-        .execute_batch("CREATE TABLE IF NOT EXISTS prelock (id INTEGER PRIMARY KEY); BEGIN EXCLUSIVE;")
+        .execute_batch(
+            "CREATE TABLE IF NOT EXISTS prelock (id INTEGER PRIMARY KEY); BEGIN EXCLUSIVE;",
+        )
         .expect("begin exclusive");
 
     let mut cfg = default_native_client_config(conv_path.to_string_lossy().into_owned());
@@ -1352,14 +1409,13 @@ fn background_time_expiring_does_not_block_behind_first_open_under_exclusive_loc
         );
     });
 
-    // Wait until cache_for() increments opening_count and enters ClientCache::open under lock.
-    let wait_open = Instant::now();
-    while handle.conversation_cache().open_connection_count() == 0
-        && wait_open.elapsed() < Duration::from_secs(1)
-    {
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    assert!(handle.conversation_cache().open_connection_count() > 0);
+    // Wait deterministically until cache_for() increments opening_count and enters ClientCache::open.
+    assert!(
+        wait_until(Duration::from_secs(2), || {
+            handle.conversation_cache().open_connection_count() > 0
+        }),
+        "writer never entered blocked ClientCache::open"
+    );
 
     let exp_start = Instant::now();
     let exp = handle
@@ -1417,11 +1473,19 @@ fn quiesce_shares_single_deadline_across_db_worker_and_pool_drain() {
     })
     .to_string();
     handle
-        .ingest_raw_frame("env-dl".into(), "sock-dl".into(), attach.attachment_epoch, seed, 110)
+        .ingest_raw_frame(
+            "env-dl".into(),
+            "sock-dl".into(),
+            attach.attachment_epoch,
+            seed,
+            110,
+        )
         .expect("seed");
 
     let lock_shell = rusqlite::Connection::open(&shell_path).expect("open shell");
-    lock_shell.execute_batch("BEGIN IMMEDIATE;").expect("lock shell");
+    lock_shell
+        .execute_batch("BEGIN IMMEDIATE;")
+        .expect("lock shell");
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
@@ -1445,13 +1509,13 @@ fn quiesce_shares_single_deadline_across_db_worker_and_pool_drain() {
             .expect("tokio ingest");
     });
 
-    // Wait until the offloaded DB worker enters the blocked shell SQLite transaction.
-    let wait_tx = Instant::now();
-    while handle.shell_cache().active_transaction_count() == 0
-        && wait_tx.elapsed() < Duration::from_secs(1)
-    {
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    // Wait deterministically until the offloaded DB worker enters the blocked shell SQLite tx.
+    assert!(
+        wait_until(Duration::from_secs(2), || {
+            handle.shell_cache().active_transaction_count() > 0
+        }),
+        "offloaded DB worker never entered blocked shell SQLite transaction"
+    );
 
     let start = Instant::now();
     let rep = handle.quiesce_and_close(150, 200).expect("quiesce");
@@ -1533,7 +1597,9 @@ fn background_time_expiring_does_not_block_behind_shell_first_open_under_exclusi
     let shell_path = dir.path().join("shell-store.sqlite");
     let blocker = rusqlite::Connection::open(&shell_path).expect("open external shell");
     blocker
-        .execute_batch("CREATE TABLE IF NOT EXISTS prelock (id INTEGER PRIMARY KEY); BEGIN EXCLUSIVE;")
+        .execute_batch(
+            "CREATE TABLE IF NOT EXISTS prelock (id INTEGER PRIMARY KEY); BEGIN EXCLUSIVE;",
+        )
         .expect("begin exclusive");
 
     let mut cfg = default_native_client_config(conv_path.to_string_lossy().into_owned());
@@ -1552,8 +1618,13 @@ fn background_time_expiring_does_not_block_behind_shell_first_open_under_exclusi
             "missing-card".into(),
         );
     });
-    // Allow writer thread to enter SiblingShellStore writer open under core mutex.
-    std::thread::sleep(Duration::from_millis(60));
+    // Wait deterministically until CountedSiblingConn::open opens the writer FD under BEGIN EXCLUSIVE.
+    assert!(
+        wait_until(Duration::from_secs(2), || {
+            handle.shell_cache().open_connection_count() > 0
+        }),
+        "shell writer never entered blocked CountedSiblingConn::open"
+    );
 
     let start = Instant::now();
     let rep = handle
@@ -1625,7 +1696,12 @@ fn background_time_expiring_does_not_block_behind_conversation_reopen_under_excl
             },
         );
     });
-    std::thread::sleep(Duration::from_millis(60));
+    assert!(
+        wait_until(Duration::from_secs(2), || {
+            handle.conversation_cache().open_connection_count() > 0
+        }),
+        "conversation reopen writer never opened FD under BEGIN EXCLUSIVE"
+    );
 
     let start = Instant::now();
     let rep = handle
@@ -1651,13 +1727,15 @@ fn background_time_expiring_does_not_block_behind_conversation_reopen_under_excl
 
 #[test]
 fn background_time_expiring_recovers_to_safe_after_initial_open_during_shutdown_finishes() {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     let dir = tempfile::tempdir().expect("tempdir");
     let conv_path = dir.path().join("conversations.sqlite");
     let blocker = rusqlite::Connection::open(&conv_path).expect("open external sqlite");
     blocker
-        .execute_batch("CREATE TABLE IF NOT EXISTS prelock (id INTEGER PRIMARY KEY); BEGIN EXCLUSIVE;")
+        .execute_batch(
+            "CREATE TABLE IF NOT EXISTS prelock (id INTEGER PRIMARY KEY); BEGIN EXCLUSIVE;",
+        )
         .expect("begin exclusive");
 
     let mut cfg = default_native_client_config(conv_path.to_string_lossy().into_owned());
@@ -1679,12 +1757,12 @@ fn background_time_expiring_recovers_to_safe_after_initial_open_during_shutdown_
             },
         );
     });
-    let wait_open = Instant::now();
-    while handle.conversation_cache().open_connection_count() == 0
-        && wait_open.elapsed() < Duration::from_secs(1)
-    {
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    assert!(
+        wait_until(Duration::from_secs(2), || {
+            handle.conversation_cache().open_connection_count() > 0
+        }),
+        "writer never entered blocked initial open before shutdown"
+    );
 
     // Shutdown while initial open is blocked returns unsafe (`opening_count == 1`).
     let sd = handle.shutdown(200).expect("shutdown");
@@ -1711,6 +1789,7 @@ fn background_time_expiring_recovers_to_safe_after_initial_open_during_shutdown_
 
 #[test]
 fn background_time_expiring_ignores_concurrent_phase_and_preceding_resign_under_exclusive_lock() {
+    use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
     // Part A: Shell first open blocked under BEGIN EXCLUSIVE + concurrent `shell_cache().phase()`
@@ -1742,19 +1821,36 @@ fn background_time_expiring_ignores_concurrent_phase_and_preceding_resign_under_
                 "missing".into(),
             );
         });
-        std::thread::sleep(Duration::from_millis(60));
+        assert!(
+            wait_until(Duration::from_secs(2), || {
+                handle.shell_cache().open_connection_count() > 0
+            }),
+            "shell writer never entered blocked CountedSiblingConn::open"
+        );
 
         // Preceding `will_resign_active` AND concurrent `phase()` must NOT hold facade or
         // lifecycle mutexes across the blocked core open!
+        let (resign_tx, resign_rx) = mpsc::channel();
         let h_resign = Arc::clone(&handle);
         let resign_t = std::thread::spawn(move || {
+            let _ = resign_tx.send(());
             let _ = h_resign.will_resign_active(210);
         });
+        let (phase_tx, phase_rx) = mpsc::channel();
         let h_phase = Arc::clone(&handle);
         let phase_t = std::thread::spawn(move || {
+            let _ = phase_tx.send(());
             let _ = h_phase.shell_cache().phase();
         });
-        std::thread::sleep(Duration::from_millis(25));
+        resign_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("resign thread started");
+        phase_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("phase thread started");
+        for _ in 0..64 {
+            std::thread::yield_now();
+        }
 
         let start = Instant::now();
         let rep = handle
@@ -1801,7 +1897,12 @@ fn background_time_expiring_ignores_concurrent_phase_and_preceding_resign_under_
                 },
             )
             .expect("seed");
-        assert!(handle.quiesce_and_close(200, 150).expect("q").safe_to_suspend);
+        assert!(
+            handle
+                .quiesce_and_close(200, 150)
+                .expect("q")
+                .safe_to_suspend
+        );
         let _ = handle.resume_writes(200).expect("resume");
 
         let blocker = rusqlite::Connection::open(&conv_path).expect("open conv");
@@ -1822,17 +1923,34 @@ fn background_time_expiring_ignores_concurrent_phase_and_preceding_resign_under_
                 },
             );
         });
-        std::thread::sleep(Duration::from_millis(60));
+        assert!(
+            wait_until(Duration::from_secs(2), || {
+                handle.conversation_cache().open_connection_count() > 0
+            }),
+            "conversation reopen writer never opened FD under BEGIN EXCLUSIVE"
+        );
 
+        let (resign_tx, resign_rx) = mpsc::channel();
         let h_resign = Arc::clone(&handle);
         let resign_t = std::thread::spawn(move || {
+            let _ = resign_tx.send(());
             let _ = h_resign.will_resign_active(210);
         });
+        let (phase_tx, phase_rx) = mpsc::channel();
         let h_phase = Arc::clone(&handle);
         let phase_t = std::thread::spawn(move || {
+            let _ = phase_tx.send(());
             let _ = h_phase.conversation_cache().phase();
         });
-        std::thread::sleep(Duration::from_millis(25));
+        resign_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("resign thread started");
+        phase_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("phase thread started");
+        for _ in 0..64 {
+            std::thread::yield_now();
+        }
 
         let start = Instant::now();
         let rep = handle
@@ -1854,4 +1972,15 @@ fn background_time_expiring_ignores_concurrent_phase_and_preceding_resign_under_
         assert_eq!(rep.conversations.phase, CachePhase::Draining);
         let _ = handle.shutdown(300);
     }
+}
+
+fn wait_until(timeout: std::time::Duration, mut pred: impl FnMut() -> bool) -> bool {
+    let start = std::time::Instant::now();
+    while !pred() {
+        if start.elapsed() >= timeout {
+            return false;
+        }
+        std::thread::yield_now();
+    }
+    true
 }

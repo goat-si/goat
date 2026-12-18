@@ -293,7 +293,10 @@ impl CloudAuthManagerHandle {
         Ok((inc << INCARNATION_SHIFT) | (core_gen & CORE_GEN_MASK))
     }
 
-    fn decode_ticket(&self, ticket: FfiRefreshTicket) -> Result<Option<RefreshTicket>, FfiCloudAuthError> {
+    fn decode_ticket(
+        &self,
+        ticket: FfiRefreshTicket,
+    ) -> Result<Option<RefreshTicket>, FfiCloudAuthError> {
         let inc = self.vault_ref()?.incarnation;
         if (ticket.session_generation >> INCARNATION_SHIFT) != inc {
             return Ok(None);

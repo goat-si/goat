@@ -141,8 +141,8 @@ impl MegazordInner {
     ) -> Result<FfiNativeQuiesceReport, FfiNativeClientError> {
         // Share ONE single absolute deadline across BOTH pool drains and DB worker idle wait so
         // total wait never stacks two separate budgets (e.g. quiesce(150) stays <= 200ms).
-        let wait_deadline =
-            Instant::now() + Duration::from_millis(deadline_ms.saturating_add(QUIESCE_WAIT_OVERHEAD_MS));
+        let wait_deadline = Instant::now()
+            + Duration::from_millis(deadline_ms.saturating_add(QUIESCE_WAIT_OVERHEAD_MS));
 
         // Pause Pen failback timers/probes while this quiesce epoch is active.
         if self.is_epoch_current(epoch) {
@@ -210,12 +210,18 @@ impl MegazordInner {
 
         // Fast path: if neither pool has an open handle, finish inline with zero threads spawned.
         if conv_cache.is_none() && shell_store_arc.is_none() {
-            let c = self
-                .conversation_cache
-                .finish_background_quiesce(None, conv_gen, conv_nothing_open, deadline_ms);
-            let s = self
-                .shell_cache
-                .finish_background_quiesce(None, shell_gen, shell_closed, deadline_ms);
+            let c = self.conversation_cache.finish_background_quiesce(
+                None,
+                conv_gen,
+                conv_nothing_open,
+                deadline_ms,
+            );
+            let s = self.shell_cache.finish_background_quiesce(
+                None,
+                shell_gen,
+                shell_closed,
+                deadline_ms,
+            );
             return (c, false, s, false);
         }
 
@@ -284,8 +290,12 @@ impl MegazordInner {
                 true,
             ),
             PoolDrainWait::NotOpen => (
-                self.conversation_cache
-                    .finish_background_quiesce(None, conv_gen, conv_nothing_open, deadline_ms),
+                self.conversation_cache.finish_background_quiesce(
+                    None,
+                    conv_gen,
+                    conv_nothing_open,
+                    deadline_ms,
+                ),
                 false,
             ),
         };
@@ -312,8 +322,12 @@ impl MegazordInner {
                 true,
             ),
             PoolDrainWait::NotOpen => (
-                self.shell_cache
-                    .finish_background_quiesce(None, shell_gen, shell_closed, deadline_ms),
+                self.shell_cache.finish_background_quiesce(
+                    None,
+                    shell_gen,
+                    shell_closed,
+                    deadline_ms,
+                ),
                 false,
             ),
         };
@@ -355,9 +369,8 @@ impl MegazordInner {
         // shell cards completely outside `self.lifecycle`, fenced by `epoch` and `shutdown_started`.
         let conv = self.conversation_cache.finish_resume(conv_prep);
         let shell = self.shell_cache.finish_resume(shell_prep);
-        let still_valid = || {
-            self.is_epoch_current(epoch) && !self.shutdown_started.load(Ordering::SeqCst)
-        };
+        let still_valid =
+            || self.is_epoch_current(epoch) && !self.shutdown_started.load(Ordering::SeqCst);
         if still_valid() {
             self.pen.set_failback_paused(false);
         }
@@ -525,7 +538,10 @@ impl MegazordInner {
             && conversations.outcome != CacheQuiesceOutcome::Stale
             && conversations.close_failures == 0;
         let shell_quiescent = !shell_timed_out
-            && matches!(shell_store.phase, CachePhase::Quiescent | CachePhase::Closed)
+            && matches!(
+                shell_store.phase,
+                CachePhase::Quiescent | CachePhase::Closed
+            )
             && matches!(live_shell_phase, CachePhase::Quiescent | CachePhase::Closed)
             && !shell_store.resumed_during_drain
             && shell_store.outcome != CacheQuiesceOutcome::Stale

@@ -177,7 +177,11 @@ pub(crate) fn pump_quiesce_close_commands_internal(
     epoch: u64,
     now_ms: u64,
 ) -> Result<(), super::types::FfiNativeClientError> {
-    if inner.lifecycle_epoch.load(std::sync::atomic::Ordering::SeqCst) != epoch {
+    if inner
+        .lifecycle_epoch
+        .load(std::sync::atomic::Ordering::SeqCst)
+        != epoch
+    {
         return Ok(());
     }
     let commands = inner.supervisor.take_commands().map_err(|e| {
@@ -187,8 +191,10 @@ pub(crate) fn pump_quiesce_close_commands_internal(
         }
     })?;
     for cmd in commands {
-        let epoch_current =
-            inner.lifecycle_epoch.load(std::sync::atomic::Ordering::SeqCst) == epoch;
+        let epoch_current = inner
+            .lifecycle_epoch
+            .load(std::sync::atomic::Ordering::SeqCst)
+            == epoch;
         if !epoch_current {
             if let Ok(mut guard) = inner.lock_runtime() {
                 guard.push_deferred_supervisor_command(cmd);

@@ -285,9 +285,7 @@ impl ConversationCache {
 
     /// Non-blocking step 1 of `will_resign_active`: updates in-memory driver state under
     /// `self.state` (~50ns) and returns inputs to run `cache.pause_writes` completely unlocked.
-    pub(crate) fn begin_resign(
-        &self,
-    ) -> (Option<Arc<ClientCache>>, u64, bool, bool) {
+    pub(crate) fn begin_resign(&self) -> (Option<Arc<ClientCache>>, u64, bool, bool) {
         let mut state = lock(&self.state);
         if state.closed {
             return (None, state.driver.generation, true, false);
@@ -330,9 +328,7 @@ impl ConversationCache {
 
     /// Non-blocking step 1 of foreground/active resume: bumps `driver.generation` under
     /// `self.state` (~50ns) and returns inputs to run `cache.resume_writes` completely unlocked.
-    pub(crate) fn begin_resume_any(
-        &self,
-    ) -> (Option<Arc<ClientCache>>, Option<u64>, u64, bool) {
+    pub(crate) fn begin_resume_any(&self) -> (Option<Arc<ClientCache>>, Option<u64>, u64, bool) {
         let mut state = lock(&self.state);
         if state.closed {
             return (None, None, state.driver.generation, true);
@@ -871,7 +867,8 @@ impl ConversationCache {
                 );
                 let mut state = lock(&self.state);
                 if state.opening_count > 0 {
-                    rep.open_connections_after = rep.open_connections_after.max(state.opening_count);
+                    rep.open_connections_after =
+                        rep.open_connections_after.max(state.opening_count);
                     rep.active_transactions_after =
                         rep.active_transactions_after.max(state.opening_count);
                 } else if rep.open_connections_after == 0

@@ -321,7 +321,9 @@ impl DbPersistWorker {
             if q.shutdown {
                 return;
             }
-            if q.committed_seq(&scope).is_some_and(|committed| seq < committed) {
+            if q.committed_seq(&scope)
+                .is_some_and(|committed| seq < committed)
+            {
                 return;
             }
             if let Some((_, existing_gen, existing_seq, _)) = q.baselines.get(&scope)
@@ -364,7 +366,9 @@ impl DbPersistWorker {
             .unwrap_or_else(|e| e.into_inner());
         {
             let mut q = self.shared.queue.lock().unwrap_or_else(|e| e.into_inner());
-            if q.committed_seq(&scope).is_some_and(|committed| seq < committed) {
+            if q.committed_seq(&scope)
+                .is_some_and(|committed| seq < committed)
+            {
                 return;
             }
             if let Some((_, pending_gen, pending_seq, _)) = q.baselines.get(&scope) {
@@ -471,15 +475,13 @@ fn db_persist_worker_loop(shared: Arc<DbPersistShared>, inner_weak: Weak<Megazor
                     .iter()
                     .min_by_key(|(_, (t, _, _, _))| *t)
                     .map(|(k, _)| k.clone())
-                    && let Some((_, submitted_gen, seq, payload)) = q.baselines.remove(&oldest_scope)
+                    && let Some((_, submitted_gen, seq, payload)) =
+                        q.baselines.remove(&oldest_scope)
                 {
                     q.in_flight = true;
                     break Some(Some((oldest_scope, submitted_gen, seq, payload)));
                 }
-                q = shared
-                    .work_cv
-                    .wait(q)
-                    .unwrap_or_else(|e| e.into_inner());
+                q = shared.work_cv.wait(q).unwrap_or_else(|e| e.into_inner());
             }
         };
 

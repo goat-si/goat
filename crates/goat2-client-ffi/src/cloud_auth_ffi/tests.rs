@@ -568,7 +568,13 @@ fn refresh_tickets_are_incarnation_fenced_across_drop_and_recreate() {
     )
     .unwrap();
     mgr1.sign_in(
-        FfiCloudTokensInput::new("acct-inc".into(), SENTINEL_ACCESS.into(), None, 100_000, None),
+        FfiCloudTokensInput::new(
+            "acct-inc".into(),
+            SENTINEL_ACCESS.into(),
+            None,
+            100_000,
+            None,
+        ),
         1_000,
     )
     .unwrap();
@@ -593,7 +599,13 @@ fn refresh_tickets_are_incarnation_fenced_across_drop_and_recreate() {
     )
     .unwrap();
     mgr2.sign_in(
-        FfiCloudTokensInput::new("acct-inc".into(), SENTINEL_ACCESS.into(), None, 100_000, None),
+        FfiCloudTokensInput::new(
+            "acct-inc".into(),
+            SENTINEL_ACCESS.into(),
+            None,
+            100_000,
+            None,
+        ),
         2_000,
     )
     .unwrap();
@@ -618,7 +630,13 @@ fn refresh_tickets_are_incarnation_fenced_across_drop_and_recreate() {
     assert!(matches!(
         mgr2.commit_refresh(
             old_ticket,
-            FfiCloudTokensInput::new("acct-inc".into(), "goat_at_stale".into(), None, 200_000, None),
+            FfiCloudTokensInput::new(
+                "acct-inc".into(),
+                "goat_at_stale".into(),
+                None,
+                200_000,
+                None
+            ),
             91_500,
         ),
         Err(FfiCloudAuthError::Conflict { .. })

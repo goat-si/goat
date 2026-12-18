@@ -252,12 +252,7 @@ impl CacheShellHandle {
                     s.close_failures,
                 )
             }
-            None => (
-                Self::phase_of_snapshot(closed, None, idle),
-                0,
-                0,
-                0,
-            ),
+            None => (Self::phase_of_snapshot(closed, None, idle), 0, 0, 0),
         };
         early_quiesce_report(
             outcome,
@@ -271,9 +266,7 @@ impl CacheShellHandle {
 
     /// Non-blocking step 1 of `will_resign_active`: updates in-memory driver under `self.state`
     /// (~50ns) and returns inputs to run `store.pause_writes` completely unlocked.
-    pub(crate) fn begin_resign(
-        &self,
-    ) -> (Option<Arc<SiblingShellStore>>, u64, bool, bool) {
+    pub(crate) fn begin_resign(&self) -> (Option<Arc<SiblingShellStore>>, u64, bool, bool) {
         let mut state = lock(&self.state);
         if state.closed {
             return (None, state.driver.generation, true, false);
@@ -342,9 +335,7 @@ impl CacheShellHandle {
         let outcome = match (bumped, store) {
             (None, _) => CacheLifecycleOutcome::NoChange,
             (Some(_), None) => CacheLifecycleOutcome::Applied,
-            (Some(next_gen), Some(store)) => {
-                map_lifecycle_outcome(store.resume_writes(next_gen))
-            }
+            (Some(next_gen), Some(store)) => map_lifecycle_outcome(store.resume_writes(next_gen)),
         };
         CacheTransition {
             generation,
@@ -397,9 +388,7 @@ impl CacheShellHandle {
 
     /// Crate-internal step 1 of coordinated dual-SQLite quiesce: atomically marks the driver
     /// backgrounded under lock (non-blocking) and snapshots `(store, generation, closed)`.
-    pub(crate) fn begin_background_quiesce(
-        &self,
-    ) -> (Option<Arc<SiblingShellStore>>, u64, bool) {
+    pub(crate) fn begin_background_quiesce(&self) -> (Option<Arc<SiblingShellStore>>, u64, bool) {
         let mut state = lock(&self.state);
         if state.closed {
             let nothing_open = state.store.is_none();
@@ -537,9 +526,17 @@ impl CacheShellHandle {
         let (store, generation, early) = {
             let state = lock(&self.state);
             if state.closed {
-                (None, state.driver.generation, Some(CacheQuiesceOutcome::NothingOpen))
+                (
+                    None,
+                    state.driver.generation,
+                    Some(CacheQuiesceOutcome::NothingOpen),
+                )
             } else if !state.driver.backgrounded {
-                (None, state.driver.generation, Some(CacheQuiesceOutcome::Stale))
+                (
+                    None,
+                    state.driver.generation,
+                    Some(CacheQuiesceOutcome::Stale),
+                )
             } else {
                 (state.store.clone(), state.driver.generation, None)
             }

@@ -87,11 +87,8 @@ impl MegazordInner {
             let flush_card_now = {
                 let mut guard = self.lock_runtime()?;
                 let key = (meta.environment_id.clone(), meta.thread_id.clone());
-                let prev = guard.insert_known_shell_card(
-                    key.clone(),
-                    meta.is_running,
-                    meta.needs_you,
-                );
+                let prev =
+                    guard.insert_known_shell_card(key.clone(), meta.is_running, meta.needs_you);
                 let state_changed = prev != Some((meta.is_running, meta.needs_you));
                 guard.insert_dirty_shell_card(key, card);
                 state_changed || meta.is_final
