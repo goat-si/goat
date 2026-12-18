@@ -1110,6 +1110,12 @@ describe("UsageRouteScreen machines (query_usage machine / fleet)", () => {
       expect(text).toContain("Machines not asked: 2");
       // The merged ledger's own totals, not the connected machine's summary.
       expect(text).toContain("4.50M");
+      // By machine is the last section: a long fleet list never pushes the chart, providers, totals or models away.
+      const byMachine = text.indexOf("By machine");
+      for (const title of ["Providers", "Totals", "Cost", "By model"]) {
+        expect(text.lastIndexOf(title), title).toBeGreaterThanOrEqual(0);
+        expect(text.lastIndexOf(title), title).toBeLessThan(byMachine);
+      }
     } finally {
       view.cleanup();
     }
