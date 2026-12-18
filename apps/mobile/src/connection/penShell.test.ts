@@ -9,7 +9,7 @@ vi.mock("../native/lazyNativeModules", () => ({
     },
   }),
 }));
-import { loadPenShell, resetPenShellForTests } from "./penShell";
+import { goFreeDirectCandidates, loadPenShell, resetPenShellForTests } from "./penShell";
 
 function shellNative(overrides: Record<string, unknown> = {}) {
   return {
@@ -66,5 +66,27 @@ describe("penShell (mobile Pen L1-E; Go-free only since L3-A)", () => {
     // The next call looks again (a rejection is not cached).
     native.shell = shellNative();
     await expect(loadPenShell()).resolves.toBeDefined();
+  });
+});
+
+describe("a pairing dial's direct candidates from the shell (mobile Pen L3-A)", () => {
+  it("returns LAN discovery's candidates and the node's identity-bound cached ones", async () => {
+    const cachedDirectHints = vi.fn(async (_nodeId: string, _noisePub: string) => ["100.64.0.2:4000", "", 7]);
+    native.shell = shellNative({ cachedDirectHints });
+    expect(await goFreeDirectCandidates("node", "pub")).toEqual({
+      lan: ["10.0.0.1:4000", "[fd7a::1]:4000"],
+      cached: ["100.64.0.2:4000"],
+    });
+    expect(cachedDirectHints).toHaveBeenCalledWith("node", "pub");
+  });
+
+  it("gives LAN discovery's alone on a shell without the cache read or when the read fails, and none without a shell", async () => {
+    native.shell = shellNative();
+    expect(await goFreeDirectCandidates("node", "pub")).toEqual({ lan: ["10.0.0.1:4000", "[fd7a::1]:4000"], cached: [] });
+    native.shell = shellNative({ cachedDirectHints: vi.fn(async () => { throw new Error("busy"); }) });
+    expect(await goFreeDirectCandidates("node", "pub")).toEqual({ lan: ["10.0.0.1:4000", "[fd7a::1]:4000"], cached: [] });
+    native.shell = null;
+    expect(await goFreeDirectCandidates("node", "pub")).toEqual({ lan: [], cached: [] });
+    expect(native.lookups.every((name) => name === "GoatPenShell")).toBe(true);
   });
 });

@@ -68,5 +68,9 @@ public final class GoatPenShellModule: Module {
     Function("goNativeEntries") { () -> [String] in
       PenGoUse.shared.entries
     }
+    // A pairing dial's identity-bound direct hints from the Rust store (mobile Pen L3-A); read only.
+    AsyncFunction("cachedDirectHints") { (nodeId: String, noisePub: String) -> [String] in
+      PenDirectHintOwnership.shared.cachedDirect(nodeId: nodeId, noisePubB64: noisePub)
+    }.runOnQueue(queue)
   }
 }

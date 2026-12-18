@@ -45,6 +45,17 @@ public final class PenDirectHintOwnership: @unchecked Sendable {
     }
   }
 
+  /// The direct addresses a node told this phone on earlier sessions under this noise key (identity-bound), read from the
+  /// Rust provider without claiming or loading anything: a pairing dial adds them, as GoatPen's did (mobile Pen L3-A).
+  /// Hints only, so no provider or an unreadable answer gives none.
+  public func cachedDirect(nodeId: String, noisePubB64: String) -> [String] {
+    guard let provider = rustProvider else { return [] }
+    let json = provider.sharedHints(token: provider.dialToken(nodeId: nodeId), nodeId: nodeId, noisePubB64: noisePubB64)
+    guard let object = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+          let direct = object["direct"] as? [String] else { return [] }
+    return direct.filter { !$0.isEmpty }
+  }
+
   /// Deletes the hint file at `path` and its `.direct-addrs-*` temporary siblings without loading them, only while no
   /// transport owns the file (mobile Pen L3-A: a JS runtime that did not claim it forgets this way). Holding the lock
   /// keeps a claim from interleaving. False, with nothing deleted, once a provider (or Go) owns the file.
@@ -56,17 +67,35 @@ public final class PenDirectHintOwnership: @unchecked Sendable {
     }
   }
 
+  /// Only a file or directory confirmed missing counts as deleted; any other failure to list, check or remove throws,
+  /// so a sign-out never reports a forget it could not verify.
   static func removeHintFiles(at file: URL) throws {
     let files = FileManager.default
     let directory = file.deletingLastPathComponent()
     var targets = [file]
-    if files.fileExists(atPath: directory.path) {
+    do {
       targets += try files.contentsOfDirectory(atPath: directory.path)
         .filter { $0.hasPrefix(".direct-addrs-") }
         .map { directory.appendingPathComponent($0) }
+    } catch let error where isMissing(error) {
+      // No directory: nothing was written there.
     }
-    for target in targets where files.fileExists(atPath: target.path) {
-      try files.removeItem(at: target)
+    for target in targets {
+      do {
+        try files.removeItem(at: target)
+      } catch let error where isMissing(error) {
+        // Already gone.
+      }
     }
+  }
+
+  /// Whether a file operation failed only because the item does not exist (ENOENT), never for any other reason.
+  static func isMissing(_ error: Error) -> Bool {
+    let ns = error as NSError
+    if let underlying = ns.userInfo[NSUnderlyingErrorKey] as? NSError, underlying.domain == NSPOSIXErrorDomain {
+      return underlying.code == Int(ENOENT)
+    }
+    if ns.domain == NSPOSIXErrorDomain { return ns.code == Int(ENOENT) }
+    return ns.domain == NSCocoaErrorDomain && (ns.code == NSFileNoSuchFileError || ns.code == NSFileReadNoSuchFileError)
   }
 }

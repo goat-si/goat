@@ -20,6 +20,7 @@ import {
   isPenServiceActivationCurrent,
   isPenServicesForeground,
   isPenServicesReloading,
+  PEN_SERVICE_RUST_VERSION,
   penServiceUnavailable,
   settlePenServiceOperation,
   subscribePenServiceLifecycle,
@@ -87,6 +88,28 @@ export interface PenPairingServicesDependencies {
   readonly rust: () => PairingRustNative | null;
   /** GoatPenRs's event emitter (the Pairing room events). */
   readonly rustEvents: () => { addListener(name: RustEventName, listener: (event: Record<string, unknown>) => void): Subscription } | null;
+  /**
+   * A node's direct candidates beside its own: LAN discovery's live ones and the identity-bound addresses the node told
+   * this phone on earlier sessions (penShell.ts goFreeDirectCandidates). Absent: none.
+   */
+  readonly directCandidates?: (nodeId: string, noisePub: string) => Promise<PenDialCandidates>;
+}
+
+export interface PenDialCandidates {
+  readonly lan: readonly string[];
+  readonly cached: readonly string[];
+}
+
+/** At most this many direct candidates per pairing dial (crates/goat2-client-ffi pen_pairing_ffi.rs MAX_PEN_SERVICE_DIRECT). */
+export const MAX_PAIRING_DIRECT_CANDIDATES = 16;
+
+/**
+ * LAN discovery's candidates, then the node's own (pairing QR v2), then the ones it told this phone on earlier sessions,
+ * each once and at most {@link MAX_PAIRING_DIRECT_CANDIDATES}: the order GoatPen built every pairing dial in
+ * (PenbridgeNodeWithDirectHints). Each still has to pass the Noise handshake, and the relays stay in the race.
+ */
+export function mergePairingDirect(found: PenDialCandidates, own: readonly string[]): string[] {
+  return [...new Set([...found.lan, ...own, ...found.cached])].slice(0, MAX_PAIRING_DIRECT_CANDIDATES);
 }
 
 export const ERR_PEN_STALE = "ERR_PEN_STALE";
@@ -169,6 +192,14 @@ export function createPenPairingServices(deps: PenPairingServicesDependencies) {
   let lifecycleInstalled = false;
   /** A fatal retirement holds room restarts until the next lifecycle or network edge (no immediate restart loop). */
   let restartHeld = false;
+
+  /** The dial options of a node with its merged direct candidates; a cancel while they load ends the dial. */
+  async function dialWithCandidates(options: NodeOptions, guard?: PairDialGuard): Promise<Record<string, unknown>> {
+    const found = deps.directCandidates
+      ? await untilCancelled(deps.directCandidates(options.nodeId, options.noisePub), guard)
+      : { lan: [], cached: [] };
+    return { ...dialOptions(options), direct: mergePairingDirect(found, options.direct ?? []) };
+  }
 
   // ---- Tickets ----
 
@@ -293,21 +324,23 @@ export function createPenPairingServices(deps: PenPairingServicesDependencies) {
   /**
    * A Rust dial with a phone key takes a phone slot: the key's idle Rust HTTP sessions at the node give theirs back first
    * (as Go did, `socket.go:293`, `pairing.go:43`) for a listed session (the probe, the identity read; the Rust service
-   * pairing frees them natively). The attempt and the activation are checked after the wait and `dispatch` runs in the
-   * same synchronous step, so no cancel or retirement falls between check and dial.
+   * pairing frees them natively). The node's direct candidates load next (`dialWithCandidates`). The attempt and the
+   * activation are checked after both waits and `dispatch` runs in the same synchronous step, so no cancel or retirement
+   * falls between check and dial.
    */
   async function dialRustAfterSlots<T>(
-    target: { readonly noiseKey: string; readonly nodeId: string },
+    target: NodeOptions,
     ticket: PenServiceTicket,
     guard: PairDialGuard | undefined,
     session: "listed" | "service-pair",
-    dispatch: () => Promise<T>,
+    dispatch: (dial: Record<string, unknown>) => Promise<T>,
   ): Promise<T> {
     // The Rust service pairing frees Rust's natively; a listed session (the probe, the identity read) frees them here.
     if (session === "listed") await untilCancelled(freeRustHttpSlotsBeforeDial(target.noiseKey, target.nodeId), guard);
+    const dial = await dialWithCandidates(target, guard);
     if (guard?.cancelled()) throw new PairDialCancelledError();
     if (!isPenServiceActivationCurrent("pairing", ticket.activationId)) throw staleError();
-    return dispatch();
+    return dispatch(dial);
   }
 
   /** The calls createPenPairing makes (penPairing.ts PenPairingNative), routed. */
@@ -317,7 +350,7 @@ export function createPenPairingServices(deps: PenPairingServicesDependencies) {
       return routed(
         async (native, ticket) => {
           const opened = await dialRustAfterSlots(options, ticket, guard, "service-pair",
-            () => native.pairOpen({ ...dialOptions(options), inviteSecret: options.inviteSecret }));
+            (dial) => native.pairOpen({ ...dial, inviteSecret: options.inviteSecret }));
           const id = "rs-pair-" + String(++nextId);
           streams.set(id, { nativeId: opened.pairingId, activation: ticket.activationId });
           return { ...opened, pairingId: id };
@@ -345,7 +378,7 @@ export function createPenPairingServices(deps: PenPairingServicesDependencies) {
       return routed(
         async (native, ticket) => {
           if (!(await dialRustAfterSlots(options, ticket, guard, "listed",
-            () => native.pairProbe({ ...dialOptions(options), path: options.path })))) {
+            (dial) => native.pairProbe({ ...dial, path: options.path })))) {
             throw new Error("Pen probe: the key was not issued a session");
           }
           // Rust already closed the probe socket with 1000.
@@ -366,7 +399,7 @@ export function createPenPairingServices(deps: PenPairingServicesDependencies) {
   ): Promise<T> {
     return routed(async (native, ticket) => {
       const text = await dialRustAfterSlots(target, ticket, undefined, "listed",
-        () => native.readFirstFrame({ ...dialOptions(target), path: "/ws" }));
+        (dial) => native.readFirstFrame({ ...dial, path: "/ws" }));
       const listeners = new Set<(event: { data?: unknown }) => void>();
       const socket = {
         readyState: 1,
@@ -404,10 +437,19 @@ export function createPenPairingServices(deps: PenPairingServicesDependencies) {
     );
   }
 
-  /** Whether this build can exchange an Apple credential (GoatPenRs.Pairing). */
+  /**
+   * Whether this build can exchange an Apple credential (GoatPenRs.Pairing): the group at this JS's version, so an OTA
+   * update on an older binary never shows the Apple sheet for an exchange that would then fail closed.
+   */
   async function appleSignInAvailable(): Promise<boolean> {
     await deps.prepare();
-    return typeof deps.rust()?.signInWithApple === "function";
+    const native = deps.rust();
+    if (typeof native?.signInWithApple !== "function") return false;
+    try {
+      return native.version() >= PEN_SERVICE_RUST_VERSION;
+    } catch {
+      return false;
+    }
   }
 
   function exchangeAppleSignIn(options: Readonly<Record<string, string>>): Promise<string> {
@@ -416,16 +458,23 @@ export function createPenPairingServices(deps: PenPairingServicesDependencies) {
 
   function requestAccountPhoneAdmit(options: AccountPhoneAdmitOptions): Promise<AccountPhoneAdmitResult> {
     return routed(
-      async (native) =>
-        parse(await native.requestAccountPhoneAdmit({
-          ...dialOptions(options), assertionJson: options.assertionJson, deviceName: options.deviceName, platform: options.platform,
-        })),
+      async (native, ticket) => {
+        const dial = await dialWithCandidates(options);
+        if (!isPenServiceActivationCurrent("pairing", ticket.activationId)) throw staleError();
+        return parse(await native.requestAccountPhoneAdmit({
+          ...dial, assertionJson: options.assertionJson, deviceName: options.deviceName, platform: options.platform,
+        }));
+      },
     );
   }
 
   function fetchAccountRoomKey(options: NodeOptions): Promise<AccountRoomKeyFetchResult> {
     return routed(
-      async (native) => parse(await native.fetchAccountRoomKey(dialOptions(options))),
+      async (native, ticket) => {
+        const dial = await dialWithCandidates(options);
+        if (!isPenServiceActivationCurrent("pairing", ticket.activationId)) throw staleError();
+        return parse(await native.fetchAccountRoomKey(dial));
+      },
     );
   }
 
@@ -771,6 +820,7 @@ const productionDeps: PenPairingServicesDependencies = {
     const module = natives?.rs;
     return module?.addListener ? { addListener: module.addListener.bind(module) } : null;
   },
+  directCandidates: async (nodeId, noisePub) => (await import("./penShell")).goFreeDirectCandidates(nodeId, noisePub),
 };
 
 const slot = globalThis as typeof globalThis & { __GOAT_PEN_PAIRING_SERVICES__?: PenPairingServices };

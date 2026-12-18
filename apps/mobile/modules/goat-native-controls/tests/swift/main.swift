@@ -68,7 +68,68 @@ let goOwned = PenDirectHintOwnership()
 _ = goOwned.resolveForGo()
 precondition(try! !goOwned.discardUnclaimed(path: hintFile.path))
 precondition(FileManager.default.fileExists(atPath: hintFile.path))
+
+// A forget that cannot be verified throws; only a missing file or directory counts as discarded.
+precondition(PenDirectHintOwnership.isMissing(CocoaError(.fileNoSuchFile)))
+precondition(PenDirectHintOwnership.isMissing(NSError(domain: NSPOSIXErrorDomain, code: Int(ENOENT))))
+precondition(!PenDirectHintOwnership.isMissing(NSError(domain: NSPOSIXErrorDomain, code: Int(EACCES))))
+precondition(!PenDirectHintOwnership.isMissing(CocoaError(.fileReadNoPermission)))
+precondition(!PenDirectHintOwnership.isMissing(NSError(
+  domain: NSCocoaErrorDomain, code: NSFileReadNoSuchFileError,
+  userInfo: [NSUnderlyingErrorKey: NSError(domain: NSPOSIXErrorDomain, code: Int(ENOTDIR))])), "the POSIX cause decides")
+func discardThrows(_ path: String) -> Bool {
+  do {
+    _ = try PenDirectHintOwnership().discardUnclaimed(path: path)
+    return false
+  } catch {
+    return true
+  }
+}
+let missingDir = hintDir.appendingPathComponent("never-created/goat-pen-direct-addrs.json")
+precondition(try! PenDirectHintOwnership().discardUnclaimed(path: missingDir.path), "a missing directory holds nothing")
+let blocker = hintDir.appendingPathComponent("blocker")
+try! Data("x".utf8).write(to: blocker)
+precondition(discardThrows(blocker.appendingPathComponent("goat-pen-direct-addrs.json").path), "a parent that is a file is not missing")
+for (mode, label) in [(0o000, "an unreadable directory"), (0o444, "a directory whose entries cannot be checked"), (0o555, "a directory that refuses the delete")] {
+  let locked = hintDir.appendingPathComponent("locked-\(mode)")
+  try! FileManager.default.createDirectory(at: locked, withIntermediateDirectories: true)
+  let lockedFile = locked.appendingPathComponent("goat-pen-direct-addrs.json")
+  try! Data("{}".utf8).write(to: lockedFile)
+  try! FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: locked.path)
+  precondition(discardThrows(lockedFile.path), label + " throws")
+  try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path)
+  precondition(FileManager.default.fileExists(atPath: lockedFile.path), label + " keeps the file")
+}
 print("PASS discardUnclaimed deletes only an unowned file and its temporary siblings")
+
+// cachedDirect (mobile Pen L3-A): a pairing dial's identity-bound hints, read with the provider's own dial token.
+final class HintsProvider: PenDirectHintProvider, @unchecked Sendable {
+  var answer = ""
+  var asked: [String] = []
+  func dialToken(nodeId: String) -> String { "token-" + nodeId }
+  func sharedHints(token: String, nodeId: String, noisePubB64: String) -> String {
+    asked.append(token + "|" + nodeId + "|" + noisePubB64)
+    return answer
+  }
+  func observeShared(token: String, nodeId: String, noisePubB64: String, phonePubB64: String, winner: String, raced: String, refused: Bool) -> String { "" }
+  func completeShared(reservation: String, token: String, nodeId: String, noisePubB64: String, phonePubB64: String, answered: Bool, direct: String, relays: String) {}
+  func forget(nodeId: String) throws {}
+  func forgetStoredBefore(nodeId: String, atMs: Int64) throws {}
+  func clear() throws {}
+  func noteNetworkChanged() {}
+}
+let hints = HintsProvider()
+let unclaimedHints = PenDirectHintOwnership()
+precondition(unclaimedHints.cachedDirect(nodeId: "node", noisePubB64: "pub").isEmpty, "no provider, no hints")
+precondition(unclaimedHints.owner == .undecided, "reading hints never claims")
+let claimedHints = PenDirectHintOwnership()
+_ = claimedHints.claimRust { hints }
+hints.answer = #"{"direct":["10.0.0.5:4000","","[fd7a::1]:4000"],"relays":["wss://relay.example"]}"#
+precondition(claimedHints.cachedDirect(nodeId: "node", noisePubB64: "pub") == ["10.0.0.5:4000", "[fd7a::1]:4000"])
+precondition(hints.asked == ["token-node|node|pub"], "asked with its own dial token, the node and its key")
+hints.answer = "not json"
+precondition(claimedHints.cachedDirect(nodeId: "node", noisePubB64: "pub").isEmpty)
+print("PASS cachedDirect reads identity-bound hints only from a claimed Rust provider")
 
 // PenGoUse: the process record of Go Pen use the Go-free shell answers for JS (mobile Pen L1-E).
 let use = PenGoUse()

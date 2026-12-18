@@ -16,7 +16,14 @@ import {
 import { createMobileCloudSessionController, type MobileAccountRoomBridge, type SecureKeyValueStore } from "../features/cloud/mobileCloudSession";
 import { encodePairQr } from "../../../../packages/pen-protocol/src/client/pairing";
 import { createPenPairing } from "./penPairing";
-import { createPenPairingServices, ERR_PEN_STALE, type PairingRustNative, type PenPairingServicesDependencies } from "./penPairingServices";
+import {
+  createPenPairingServices,
+  ERR_PEN_STALE,
+  MAX_PAIRING_DIRECT_CANDIDATES,
+  type PairingRustNative,
+  type PenDialCandidates,
+  type PenPairingServicesDependencies,
+} from "./penPairingServices";
 import { createPairDialGuard, PairDialCancelledError, setRunningRustHttpForTests } from "./penPhoneSlots";
 
 const KEY = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
@@ -83,7 +90,9 @@ interface World {
 }
 
 /** Mobile Pen L3-A: the pairing group runs on Rust only; `rust: false` launches with no stored preference at all. */
-function world(options: { rust?: boolean; version?: number } = {}): World {
+function world(
+  options: { rust?: boolean; version?: number; candidates?: (nodeId: string, noisePub: string) => Promise<PenDialCandidates> } = {},
+): World {
   const kv = createMemoryKvBackend();
   if (options.rust !== false) {
     kv.setStringSync(PEN_SERVICES_STORAGE_KEY, JSON.stringify({ v: 1, groups: { pairing: RUST_ENTRY } }));
@@ -108,6 +117,7 @@ function world(options: { rust?: boolean; version?: number } = {}): World {
     prepare: async () => undefined,
     rust: () => rust.native,
     rustEvents: () => rust.emitter,
+    ...(options.candidates ? { directCandidates: options.candidates } : {}),
   };
   w.services = createPenPairingServices(deps);
   return w;
@@ -194,7 +204,8 @@ describe("penPairingServices", () => {
     const w = world({ version: 0 });
     await expect(w.services.fetchAccountRoomKey(NODE)).rejects.toMatchObject({ code: "ERR_PEN_RS_UNAVAILABLE", reason: "native-missing" });
     await expect(w.services.accountBridge.subscribeAccountRoom(ROOM)).rejects.toMatchObject({ code: "ERR_PEN_RS_UNAVAILABLE" });
-    expect(await w.services.appleSignInAvailable()).toBe(true);
+    // Apple sign-in reports unavailable too, so the Apple sheet never opens for an exchange that would fail closed.
+    expect(await w.services.appleSignInAvailable()).toBe(false);
     expect(w.rust.native.fetchAccountRoomKey).not.toHaveBeenCalled();
     expect(pairingCounters().fallbackBy["native-missing"]).toBe(2);
   });
@@ -678,5 +689,81 @@ describe("the pairing controller on Rust", () => {
     expect(w.rust.native.pairProbe).toHaveBeenCalledWith(expect.objectContaining({ nodeId, path: "/ws", relays: [relay] }));
     expect(w.rust.native.readFirstFrame).toHaveBeenCalledOnce();
     expect(targets[0]).toMatchObject({ environmentId: "env-1", label: "Mac" });
+  });
+});
+
+describe("direct candidates of a Rust pairing dial (mobile Pen L3-A review)", () => {
+  beforeEach(() => resetPenServicesSwitchForTests());
+  afterEach(() => {
+    resetPenServicesSwitchForTests();
+    setRunningRustHttpForTests(undefined);
+    vi.restoreAllMocks();
+  });
+
+  const own = ["192.168.1.9:4000", "100.64.0.2:4000"];
+  const found: PenDialCandidates = { lan: ["192.168.1.9:4000", "10.0.0.5:4000"], cached: ["100.64.0.2:4000", "[fd7a::1]:4000"] };
+  // LAN discovery first, then the node's own (QR v2), then what it told this phone earlier: each once (GoatPen's order).
+  const merged = ["192.168.1.9:4000", "10.0.0.5:4000", "100.64.0.2:4000", "[fd7a::1]:4000"];
+
+  it("adds LAN discovery's and the node's earlier identity-bound addresses to all five pairing dials", async () => {
+    const candidates = vi.fn(async (_nodeId: string, _noisePub: string) => found);
+    const w = world({ candidates });
+    const r = w.rust.native;
+    const node = { ...NODE, direct: own };
+    await w.services.pairingNative.pair({ ...node, inviteSecret: KEY }, createPairDialGuard());
+    await w.services.pairingNative.openSocket({ ...node, path: "/ws", purpose: "pairing" }, createPairDialGuard());
+    await w.services.readFirstFrame(node, async () => "read");
+    await w.services.requestAccountPhoneAdmit({ ...node, assertionJson: "{}", deviceName: "Phone", platform: "ios" });
+    await w.services.fetchAccountRoomKey(node);
+    for (const fn of [r.pairOpen, r.pairProbe, r.readFirstFrame, r.requestAccountPhoneAdmit, r.fetchAccountRoomKey]) {
+      expect((fn.mock.calls[0] as unknown as [{ direct: string[] }])[0].direct).toEqual(merged);
+    }
+    expect(candidates.mock.calls).toEqual(Array.from({ length: 5 }, () => [NODE.nodeId, NODE.noisePub]));
+  });
+
+  it("sends at most the 16 candidates Rust accepts, the node's own before the cached ones", async () => {
+    const lan = Array.from({ length: 10 }, (_, i) => "10.0.0." + String(i) + ":4000");
+    const cached = Array.from({ length: 10 }, (_, i) => "100.64.0." + String(i) + ":4000");
+    const w = world({ candidates: async () => ({ lan, cached }) });
+    await w.services.fetchAccountRoomKey({ ...NODE, direct: ["192.168.1.9:4000"] });
+    const sent = (w.rust.native.fetchAccountRoomKey.mock.calls[0] as unknown as [{ direct: string[] }])[0].direct;
+    expect(sent).toHaveLength(MAX_PAIRING_DIRECT_CANDIDATES);
+    expect(sent.slice(0, 11)).toEqual([...lan, "192.168.1.9:4000"]);
+  });
+
+  it("dispatches nothing when the dial is cancelled or its activation retires while the candidates load", async () => {
+    let held = deferred<PenDialCandidates>();
+    let asked = deferred<void>();
+    const w = world({ candidates: async () => { asked.resolve(); return held.promise; } });
+    const r = w.rust.native;
+    const guard = createPairDialGuard();
+    const cancelled = w.services.pairingNative.pair({ ...NODE, inviteSecret: KEY }, guard);
+    await asked.promise;
+    guard.cancel();
+    await expect(cancelled).rejects.toBeInstanceOf(PairDialCancelledError);
+    held.resolve(found);
+
+    for (const dial of [
+      () => w.services.pairingNative.pair({ ...NODE, inviteSecret: KEY }, createPairDialGuard()),
+      () => w.services.fetchAccountRoomKey(NODE),
+    ]) {
+      held = deferred<PenDialCandidates>();
+      asked = deferred<void>();
+      const retired = dial();
+      await asked.promise;
+      const retirement = retirePenServicesForReload();
+      held.resolve(found);
+      await expect(retired).rejects.toMatchObject({ code: ERR_PEN_STALE });
+      retirement.restore();
+    }
+    expect(r.pairOpen).not.toHaveBeenCalled();
+    expect(r.fetchAccountRoomKey).not.toHaveBeenCalled();
+    expect(pairingCounters().fatal).toBe(0);
+  });
+
+  it("keeps the node's own addresses alone when no candidates are found", async () => {
+    const w = world({ candidates: async () => ({ lan: [], cached: [] }) });
+    await w.services.fetchAccountRoomKey({ ...NODE, direct: own });
+    expect((w.rust.native.fetchAccountRoomKey.mock.calls[0] as unknown as [{ direct: string[] }])[0].direct).toEqual(own);
   });
 });

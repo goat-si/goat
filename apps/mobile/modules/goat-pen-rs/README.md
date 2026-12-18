@@ -193,23 +193,18 @@ armv7-linux-androideabi i686-linux-android x86_64-linux-android` on the Android 
   5.17.0 brings a 16 KB-aligned `libjnidispatch.so`. Gradle's `verifyGoatPenRsNativeLibs` fails a build that packages an ABI
   without its library.
 
-Local development linking during Expo prebuild follows these settings.
-
-| Setting | Artifacts match the sources | Missing or stale |
-|---|---|---|
-| default (`GOAT_MOBILE_LINK_PEN_RS` unset or `auto`) | linked | left out of autolinking, with a warning naming the build command |
-| `GOAT_MOBILE_REQUIRE_CLIENT_CORE=1` (also `GOAT_MOBILE_REQUIRE_PEN_RS=1` or `GOAT_MOBILE_LINK_PEN_RS=1`) | linked | prebuild fails |
-| `GOAT_MOBILE_LINK_PEN_RS=0` | left out | left out |
+Every build links goat-pen-rs (mobile Pen L3-A: the app runs Pen on Rust only, with no Go fallback). Expo prebuild
+(`plugins/withGoatPenRs.cjs`) fails when the artifacts are missing or do not match the sources, and names the build
+command; `GOAT_MOBILE_LINK_PEN_RS=0` is refused, and an autolinking exclude an older prebuild wrote is removed.
 
 `GoatPenRs.podspec` never depends on the artifacts when CocoaPods evaluates it: autolinking evaluates every module's podspec
-before it applies an exclude (expo-widgets' `use_expo_modules_widgets!` for the widget extension does), so a build that leaves
-goat-pen-rs out still reads it. A build that does compile the pod without its artifacts fails in its script phase
-(`scripts/check-ios-artifacts.sh`, before compile).
+(expo-widgets' `use_expo_modules_widgets!` for the widget extension does too). A build that compiles the pod without its
+artifacts fails in its script phase (`scripts/check-ios-artifacts.sh`, before compile).
 
 TestFlight, Release simulator evidence and Android Release/Beta builds require the Rust client core.
 The scripts set `GOAT_MOBILE_REQUIRE_CLIENT_CORE=1`. The generated Xcode application phase and Gradle
 pre-build tasks recheck the source fingerprint, bindings, platform slices and actual module inclusion.
-After a Debug prebuild excluded the library, build the artifacts and rerun Expo prebuild before Release.
+After the sources change, build the artifacts again and rerun Expo prebuild.
 Run `node scripts/link-state.cjs release ios` or `node scripts/link-state.cjs release android` from this
 module to diagnose a missing file or stale fingerprint.
 

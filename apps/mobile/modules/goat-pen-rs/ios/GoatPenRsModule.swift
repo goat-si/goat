@@ -161,9 +161,12 @@ public final class GoatPenRsModule: Module {
     }
 
     // A JS runtime that did not claim the file forgets by deleting it, never loading it; false once a provider owns it
-    // (mobile Pen L3-A). On the hint queue, behind any forget already queued.
+    // (mobile Pen L3-A). On the hint queue, behind any forget already queued. Without a cache path the forget cannot be
+    // verified, so it rejects.
     AsyncFunction("discardDirectHints") { () throws -> Bool in
-      guard let path = PenDirectHintOwnership.shared.cacheFilePath else { return true }
+      guard let path = PenDirectHintOwnership.shared.cacheFilePath else {
+        throw NSError(domain: "GoatPenRs", code: 5, userInfo: [NSLocalizedDescriptionKey: "the direct hint cache path is unavailable"])
+      }
       return try PenDirectHintOwnership.shared.discardUnclaimed(path: path)
     }.runOnQueue(GoatPenRustHintProvider.queue)
 

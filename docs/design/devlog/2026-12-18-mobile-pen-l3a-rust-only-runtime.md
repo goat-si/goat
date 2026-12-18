@@ -84,12 +84,19 @@ After Phase 2 every Pen surface has a Rust path, but the production runtime stil
    for the fenced sign-out forget too: an unclaimed file is written by nobody in this process, so all it holds was stored
    before the cutoff. No flag is stored, the damaged record stays untouched, and a latched install keeps no file at all
    after its first forget.
+   A discard counts only a file or directory confirmed missing (ENOENT) as deleted: a cache path iOS cannot name, a
+   listing, metadata check or delete that fails for any other reason rejects (iOS `PenDirectHintOwnership.isMissing`,
+   Android `AndroidPenHintFiles` on `android.system.Os` errno, since minSdk 24 has no `java.nio.file`).
 6. **Facades.** Each Go branch becomes the fail-closed rejection: pairing (`routed` and `onHandle` take only Rust; the
    room backend is `rust | none`; Go identity read, Go Apple exchange, Go relays and Go slot freeing removed; a room
    subscribe checks the room's own eligibility (foreground, no reload) right before the native call, after the ticket,
    and otherwise leaves the handle suspended for exactly one restart request at the next eligible edge; after a fatal
    retirement suspended rooms wait for the next active/restored/network edge instead of restarting at once, on every
-   restart path; the listed-dial Rust HTTP slot release stays),
+   restart path; the listed-dial Rust HTTP slot release stays; every pairing dial (service pair, probe, identity read,
+   account admission, room key) carries LAN discovery's candidates, the node's own and the identity-bound ones it told
+   this phone earlier, each once and at most 16, the order GoatPen built them in (`PenbridgeNodeWithDirectHints`), read
+   through `GoatPenShell.cachedDirectHints` (goat-native-controls, read only) before the dial's cancel and activation
+   checks; Apple sign-in reports unavailable below the group's version),
    sleep (every call on a non-Rust handle id rejects `ERR_PEN_SLEEP_RUST_UNAVAILABLE`; `sleepIngressAckVersion` is
    2; a processed `fatal` still stops and zeroizes every Rust handle of the runtime, and handle registration, stale
    undo and trust retirement stay as they are), HTTP/media (Rust only; owner retirement and tunnel eviction Rust only), push (`null` without GoatPenRs), relays
@@ -200,3 +207,14 @@ answer (`PenRelayStartup.swift`, `GoatPenStartupPackage.kt`), their Swift/JVM te
   stored. Round 2 confirmed the startup guards and the room foreground check. Remaining P2s taken: `native-queue.test.ts`
   startup expectations, the dev-client artifact step and its cache inputs, the OTA wording, the speech send window,
   `hermesRuntimeSafety.test.ts` and `penSocket.racer.test.ts`. Its resolution is checked again in the code review.
+- 2026-12-18 Astra 6.3 (high, default tier) code review round 1 at 9fad098254: FAIL, 0 P0 / 2 P1; the round-2 purge
+  ordering and downgrade findings confirmed closed. (1) An unowned discard could report a forget it had not verified:
+  iOS without a cache path, an Android directory listing that failed, a failed metadata lookup on either OS. Fixed in
+  decision 5 (only ENOENT counts as missing); Swift tests cover the error classification, a parent that is a file and
+  unreadable or locked directories, Kotlin JVM tests inject listing and delete failures. (2) Rust pairing dials dropped
+  LAN discovery's and the cached identity-bound candidates GoatPen added, losing a reachable path on a stale QR or with
+  relays offline. Fixed in decision 6; `penPairingServices.test.ts` "direct candidates of a Rust pairing dial" fails
+  3 of 4 on the previous code (merge on all five dials, the 16 cap, cancel and reload while the candidates load).
+  P2s taken: Apple sign-in availability checks the group version, the goat-pen-rs README linking table. P2s left as
+  follow-ups (fix forward): the dev-client Rust fingerprint, adopting an inherited provider after a marker write failed,
+  a speech enable guard, and further gaps of the source invariant.
