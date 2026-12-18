@@ -4367,6 +4367,11 @@ fn upstream_detail_is_a_code_and_fixed_diagnostics_only() {
     );
     assert!(developer.contains("Settings > Privacy & Security > Developer Mode"));
     assert_eq!(detail("tunnel_error").as_deref(), Some("tunnel_error"));
+    // A message without a code still names a diagnostic it mentions.
+    assert_eq!(
+        detail("UDS sidecar request timed out").as_deref(),
+        Some("The device did not answer in time.")
+    );
     // A specific diagnostic wins over the generic transport code it arrives with.
     assert_eq!(
         detail("transport_error: tunnel could not start").as_deref(),

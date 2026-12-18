@@ -181,8 +181,10 @@ pub(super) fn scan_file(
 
                 // Most Codex and Claude lines (tool output, messages, reasoning) can neither add an
                 // event nor change the parser state: one borrowed pass reads their `type` (and,
-                // for Claude, the session id) without building a `Value` tree. Every line is still
-                // checked as JSON, so malformed lines are counted as before.
+                // for Claude, the session id) without building a `Value` tree. Events and parser
+                // state match the full parse. One counter differs: a skipped line that only the
+                // full parse rejects (a number out of range, a lone surrogate escape) is no longer
+                // counted in `malformed_lines_skipped`.
                 match peek_line(provider, trimmed, &cursor.parser) {
                     LinePeek::Skip => continue,
                     LinePeek::Malformed => {

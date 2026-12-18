@@ -395,13 +395,12 @@ pub(crate) fn upstream_public_detail(raw: &str) -> Option<String> {
             Some(code) => (Some(*code), rest),
             None => (None, scanned),
         },
-        None => (
-            UPSTREAM_PUBLIC_CODES
-                .iter()
-                .find(|c| **c == scanned.trim())
-                .copied(),
-            "",
-        ),
+        // No `<code>:` prefix: the message is a bare known code, or words to match as a whole
+        // ("UDS sidecar request timed out").
+        None => match UPSTREAM_PUBLIC_CODES.iter().find(|c| **c == scanned.trim()) {
+            Some(code) => (Some(*code), ""),
+            None => (None, scanned),
+        },
     };
     let words: Vec<String> = body
         .split_whitespace()

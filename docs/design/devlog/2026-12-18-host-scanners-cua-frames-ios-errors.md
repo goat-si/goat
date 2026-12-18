@@ -98,10 +98,26 @@
 
 Observed on 2026-12-18 on the branch.
 
-- Red first (the base behavior restored in the source files, the new tests unchanged):
-  - #6351: `physical_ios_upstream_error_keeps_the_sanitized_device_reason` and
+- Red first, run at `aa7412d8` (the first implementation, before review): the base behavior was restored in the source
+  files and the new tests were left unchanged.
+  - #6351: the upstream-detail test (now `physical_ios_upstream_error_names_the_device_side_cause`) and
     `withheld_screenshots_name_their_cause_instead_of_control_disabled` fail (`left: "control_disabled"`).
   - Scanner: full parses 69 vs 8 (Codex) and 38 vs 3 (Claude). Antigravity page queries 155 vs 3.
   - Folded open: 5 turns open folded vs 10.
   - CUA: the unchanged screenshot is transcoded twice, and the repeated identical frame is re-sent.
-- Green: see the PR body for the gate commands and their results on the final head.
+  - The review rounds since changed some expectations: the upstream detail is now a known code plus a fixed sentence,
+    and the scanner tests count 9 and 8 full parses because any peek error now takes the full parse.
+- Independent review: `gpt-6.3-astra` (high, default tier), four rounds. Rounds 1-3 requested changes (sanitizer leaks,
+  observe reason, curtain envelopes, `not_observed`, peek state, replay rule, memo), all addressed. Round 4 approved
+  `cbd3f6b7` with 0 P0 / 0 P1; its two P3 notes and one P2 (unprefixed diagnostics) are fixed on the final head.
+- Green on the final head: see the PR body for the gate commands and results.
+
+## Open Gaps
+
+- `goat2-phone` maps a daemon `observe` error envelope `privacy_curtain_active` to `PhoneError::ControlLocked`
+  (`crates/goat2-phone/src/sidecar/uds.rs`), so that one path still reaches the agent as `control_disabled`. The fix
+  belongs in `goat2-phone`, outside this lane's files.
+- The folded open still decodes every scanned line in the thread store. A raw-line read in `goat2-thread-store` would
+  let `scan_fresh_tail` skip decoding left-out items.
+- The web live-view input refusal list (`apps/web/src/components/device/deviceStreamSession.ts`) does not know
+  `privacy_curtain_active`; it shows the generic refusal for it.
