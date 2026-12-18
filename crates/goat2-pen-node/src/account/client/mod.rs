@@ -4,3 +4,6 @@
 //! Ports: `pen/internal/login/client.go`.
 //!
 //! Owner: lane P2-G (account), part `local`.
+
+mod errors;
+pub use errors::{ConflictError, HTTPError, Sentinel, parse_conflict_error};
