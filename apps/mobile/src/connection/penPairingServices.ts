@@ -35,6 +35,7 @@ import {
   untilCancelled,
   type PairDialGuard,
 } from "./penPhoneSlots";
+import { relayOriginKey } from "./penRelays";
 
 /**
  * The pairing service group (goat.mobile.pen_services.v1 group "pairing", L2-A-wire) on Rust (GoatPenRs.Pairing): service
@@ -98,6 +99,8 @@ export interface PenPairingServicesDependencies {
 export interface PenDialCandidates {
   readonly lan: readonly string[];
   readonly cached: readonly string[];
+  /** The relays the node told this phone on earlier sessions (identity-bound, same snapshot as `cached`); absent: none. */
+  readonly cachedRelays?: readonly string[];
 }
 
 /** At most this many direct candidates per pairing dial (crates/goat2-client-ffi pen_pairing_ffi.rs MAX_PEN_SERVICE_DIRECT). */
@@ -110,6 +113,24 @@ export const MAX_PAIRING_DIRECT_CANDIDATES = 16;
  */
 export function mergePairingDirect(found: PenDialCandidates, own: readonly string[]): string[] {
   return [...new Set([...found.lan, ...own, ...found.cached])].slice(0, MAX_PAIRING_DIRECT_CANDIDATES);
+}
+
+/**
+ * The relays the node told this phone on earlier sessions first, then the saved ones, each relay once by its origin (a
+ * trailing slash or the wss/https spelling ignored, the first spelling kept): CONTRACT "Relay refresh (v1.11)", as
+ * GoatPen built every pairing dial (pen/mobile NodeFromSharedHints). The hint store keeps only relays on this build's
+ * allowlist, and the Rust dialer enforces it again.
+ */
+export function mergePairingRelays(cached: readonly string[], saved: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const url of [...cached, ...saved]) {
+    const key = relayOriginKey(url);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(url);
+  }
+  return out;
 }
 
 export const ERR_PEN_STALE = "ERR_PEN_STALE";
@@ -193,12 +214,16 @@ export function createPenPairingServices(deps: PenPairingServicesDependencies) {
   /** A fatal retirement holds room restarts until the next lifecycle or network edge (no immediate restart loop). */
   let restartHeld = false;
 
-  /** The dial options of a node with its merged direct candidates; a cancel while they load ends the dial. */
+  /** The dial options of a node with its merged direct candidates and relays; a cancel while they load ends the dial. */
   async function dialWithCandidates(options: NodeOptions, guard?: PairDialGuard): Promise<Record<string, unknown>> {
     const found = deps.directCandidates
       ? await untilCancelled(deps.directCandidates(options.nodeId, options.noisePub), guard)
       : { lan: [], cached: [] };
-    return { ...dialOptions(options), direct: mergePairingDirect(found, options.direct ?? []) };
+    return {
+      ...dialOptions(options),
+      relays: mergePairingRelays(found.cachedRelays ?? [], options.relays),
+      direct: mergePairingDirect(found, options.direct ?? []),
+    };
   }
 
   // ---- Tickets ----

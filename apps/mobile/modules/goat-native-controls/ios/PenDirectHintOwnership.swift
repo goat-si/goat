@@ -45,15 +45,16 @@ public final class PenDirectHintOwnership: @unchecked Sendable {
     }
   }
 
-  /// The direct addresses a node told this phone on earlier sessions under this noise key (identity-bound), read from the
-  /// Rust provider without claiming anything (it waits at most 300 ms for the file load a claim started): a pairing dial adds them, as GoatPen's did (mobile Pen L3-A).
-  /// Hints only, so no provider or an unreadable answer gives none.
-  public func cachedDirect(nodeId: String, noisePubB64: String) -> [String] {
-    guard let provider = rustProvider else { return [] }
+  /// The direct addresses and relays a node told this phone on earlier sessions under this noise key (identity-bound),
+  /// both from one snapshot of the Rust provider, read without claiming anything (it waits at most 300 ms for the file
+  /// load a claim started): a pairing dial adds them, as GoatPen's did (NodeFromSharedHints; mobile Pen L3-A). The store
+  /// keeps only relays on this build's allowlist. Hints only, so no provider or an unreadable answer gives none.
+  public func cachedHints(nodeId: String, noisePubB64: String) -> (direct: [String], relays: [String]) {
+    guard let provider = rustProvider else { return ([], []) }
     let json = provider.sharedHints(token: provider.dialToken(nodeId: nodeId), nodeId: nodeId, noisePubB64: noisePubB64)
-    guard let object = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
-          let direct = object["direct"] as? [String] else { return [] }
-    return direct.filter { !$0.isEmpty }
+    guard let object = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else { return ([], []) }
+    let list = { (key: String) in ((object[key] as? [Any]) ?? []).compactMap { $0 as? String }.filter { !$0.isEmpty } }
+    return (list("direct"), list("relays"))
   }
 
   /// Deletes the hint file at `path` and its `.direct-addrs-*` temporary siblings without loading them, only while no

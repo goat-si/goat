@@ -766,4 +766,35 @@ describe("direct candidates of a Rust pairing dial (mobile Pen L3-A review)", ()
     await w.services.fetchAccountRoomKey({ ...NODE, direct: own });
     expect((w.rust.native.fetchAccountRoomKey.mock.calls[0] as unknown as [{ direct: string[] }])[0].direct).toEqual(own);
   });
+
+  type Dialed = { relays: string[]; direct: string[] };
+  const dialed = (fn: { mock: { calls: unknown[][] } }, call = 0) => fn.mock.calls[call]![0] as Dialed;
+
+  it("dials a machine paired without saved relays on the relays it reported earlier (relay-only cache entry)", async () => {
+    // The QR approval context dials with the target's saved relays, here none, and no LAN answer (qrApprovalContext.ts).
+    const w = world({ candidates: async () => ({ lan: [], cached: [], cachedRelays: ["https://relay-2.example"] }) });
+    await w.services.fetchAccountRoomKey({ ...NODE, relays: [] });
+    expect(dialed(w.rust.native.fetchAccountRoomKey)).toMatchObject({ relays: ["https://relay-2.example"], direct: [] });
+  });
+
+  it("races the node's reported relays first, then the saved ones, each relay once by origin, on all five dials", async () => {
+    const cachedRelays = ["https://relay-2.example", "https://relay.example/"];
+    const w = world({ candidates: async () => ({ lan: [], cached: [], cachedRelays }) });
+    const r = w.rust.native;
+    const node = { ...NODE, relays: ["wss://relay.example", "https://relay-3.example"] };
+    await w.services.pairingNative.pair({ ...node, inviteSecret: KEY }, createPairDialGuard());
+    await w.services.pairingNative.openSocket({ ...node, path: "/ws", purpose: "pairing" }, createPairDialGuard());
+    await w.services.readFirstFrame(node, async () => "read");
+    await w.services.requestAccountPhoneAdmit({ ...node, assertionJson: "{}", deviceName: "Phone", platform: "ios" });
+    await w.services.fetchAccountRoomKey(node);
+    for (const fn of [r.pairOpen, r.pairProbe, r.readFirstFrame, r.requestAccountPhoneAdmit, r.fetchAccountRoomKey]) {
+      expect(dialed(fn).relays).toEqual(["https://relay-2.example", "https://relay.example/", "https://relay-3.example"]);
+    }
+  });
+
+  it("keeps the saved relays as they are when the node reported none, or the shell predates the relay read", async () => {
+    const w = world({ candidates: async () => ({ lan: ["10.0.0.5:4000"], cached: [] }) });
+    await w.services.fetchAccountRoomKey(NODE);
+    expect(dialed(w.rust.native.fetchAccountRoomKey)).toEqual(expect.objectContaining({ relays: NODE.relays, direct: ["10.0.0.5:4000"] }));
+  });
 });

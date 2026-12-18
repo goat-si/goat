@@ -102,14 +102,16 @@ for (mode, label) in [(0o000, "an unreadable directory"), (0o444, "a directory w
 }
 print("PASS discardUnclaimed deletes only an unowned file and its temporary siblings")
 
-// cachedDirect (mobile Pen L3-A): a pairing dial's identity-bound hints, read with the provider's own dial token.
+// cachedHints (mobile Pen L3-A): a pairing dial's identity-bound addresses and relays, one snapshot read with the
+// provider's own dial token and the node's key (the Rust store answers nothing for another key).
 final class HintsProvider: PenDirectHintProvider, @unchecked Sendable {
   var answer = ""
+  var key = "pub"
   var asked: [String] = []
   func dialToken(nodeId: String) -> String { "token-" + nodeId }
   func sharedHints(token: String, nodeId: String, noisePubB64: String) -> String {
     asked.append(token + "|" + nodeId + "|" + noisePubB64)
-    return answer
+    return noisePubB64 == key ? answer : #"{"direct":[],"relays":[]}"#
   }
   func observeShared(token: String, nodeId: String, noisePubB64: String, phonePubB64: String, winner: String, raced: String, refused: Bool) -> String { "" }
   func completeShared(reservation: String, token: String, nodeId: String, noisePubB64: String, phonePubB64: String, answered: Bool, direct: String, relays: String) {}
@@ -120,16 +122,24 @@ final class HintsProvider: PenDirectHintProvider, @unchecked Sendable {
 }
 let hints = HintsProvider()
 let unclaimedHints = PenDirectHintOwnership()
-precondition(unclaimedHints.cachedDirect(nodeId: "node", noisePubB64: "pub").isEmpty, "no provider, no hints")
+let noHints = unclaimedHints.cachedHints(nodeId: "node", noisePubB64: "pub")
+precondition(noHints.direct.isEmpty && noHints.relays.isEmpty, "no provider, no hints")
 precondition(unclaimedHints.owner == .undecided, "reading hints never claims")
 let claimedHints = PenDirectHintOwnership()
 _ = claimedHints.claimRust { hints }
 hints.answer = #"{"direct":["10.0.0.5:4000","","[fd7a::1]:4000"],"relays":["wss://relay.example"]}"#
-precondition(claimedHints.cachedDirect(nodeId: "node", noisePubB64: "pub") == ["10.0.0.5:4000", "[fd7a::1]:4000"])
+let read = claimedHints.cachedHints(nodeId: "node", noisePubB64: "pub")
+precondition(read.direct == ["10.0.0.5:4000", "[fd7a::1]:4000"] && read.relays == ["wss://relay.example"])
 precondition(hints.asked == ["token-node|node|pub"], "asked with its own dial token, the node and its key")
+hints.answer = #"{"direct":[],"relays":["https://relay-2.example"]}"#
+let relayOnly = claimedHints.cachedHints(nodeId: "node", noisePubB64: "pub")
+precondition(relayOnly.direct.isEmpty && relayOnly.relays == ["https://relay-2.example"], "a relay-only entry")
+let otherKey = claimedHints.cachedHints(nodeId: "node", noisePubB64: "other")
+precondition(otherKey.direct.isEmpty && otherKey.relays.isEmpty, "another key gets nothing")
 hints.answer = "not json"
-precondition(claimedHints.cachedDirect(nodeId: "node", noisePubB64: "pub").isEmpty)
-print("PASS cachedDirect reads identity-bound hints only from a claimed Rust provider")
+let broken = claimedHints.cachedHints(nodeId: "node", noisePubB64: "pub")
+precondition(broken.direct.isEmpty && broken.relays.isEmpty)
+print("PASS cachedHints reads identity-bound addresses and relays only from a claimed Rust provider")
 
 // PenGoUse: the process record of Go Pen use the Go-free shell answers for JS (mobile Pen L1-E).
 let use = PenGoUse()

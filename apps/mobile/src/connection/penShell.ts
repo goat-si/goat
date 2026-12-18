@@ -20,8 +20,8 @@ interface PenShellNative {
   networkPathSummary(): Promise<string | null>;
   localTailnet(): Promise<boolean>;
   goNativeEntries?(): string[];
-  /** The identity-bound direct addresses a node told this phone earlier (the Rust hint store, read only); absent before L3-A. */
-  cachedDirectHints?(nodeId: string, noisePub: string): Promise<string[]>;
+  /** The identity-bound addresses and relays a node told this phone earlier (the Rust hint store, read only); absent before L3-A. */
+  cachedNodeHints?(nodeId: string, noisePub: string): Promise<{ direct?: unknown; relays?: unknown }>;
 }
 
 // The shell's own event names: iOS sendEvent reaches every module that declares a name, and GoatPen keeps declaring
@@ -134,26 +134,31 @@ export async function goFreeLanCandidates(nodeId: string): Promise<string[]> {
 }
 
 /**
- * A node's direct candidates from the shell: LAN discovery's live ones, and the addresses the node told this phone on
- * earlier sessions under this noise key (the Rust hint store, read only: it never claims or starts a load, and waits at most 300 ms for one under way). Hints only, so a
- * shell that is missing or fails gives none, and a build from before L3-A gives LAN discovery's alone.
+ * A node's dial candidates from the shell: LAN discovery's live addresses, and the addresses and relays the node told
+ * this phone on earlier sessions under this noise key, both from one snapshot (the Rust hint store, read only: it never
+ * claims or starts a load, and waits at most 300 ms for one under way). Hints only, so a shell that is missing or fails
+ * gives none, and a build from before L3-A gives LAN discovery's alone.
  */
-export async function goFreeDirectCandidates(nodeId: string, noisePub: string): Promise<{ lan: string[]; cached: string[] }> {
+export async function goFreeDirectCandidates(
+  nodeId: string,
+  noisePub: string,
+): Promise<{ lan: string[]; cached: string[]; cachedRelays: string[] }> {
+  const none = { lan: [], cached: [], cachedRelays: [] };
   try {
     const { requireOptionalNativeModule } = await loadExpo();
     const native = requireOptionalNativeModule<unknown>("GoatPenShell");
-    if (!isPenShellNative(native)) return { lan: [], cached: [] };
+    if (!isPenShellNative(native)) return none;
     const lan = shellOf(native).lanCandidates(nodeId);
-    let cached: string[] = [];
+    const strings = (value: unknown) =>
+      Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string" && entry !== "") : [];
     try {
-      const raw = await native.cachedDirectHints?.(nodeId, noisePub);
-      if (Array.isArray(raw)) cached = raw.filter((entry): entry is string => typeof entry === "string" && entry !== "");
+      const raw = await native.cachedNodeHints?.(nodeId, noisePub);
+      return { lan, cached: strings(raw?.direct), cachedRelays: strings(raw?.relays) };
     } catch {
-      cached = [];
+      return { lan, cached: [], cachedRelays: [] };
     }
-    return { lan, cached };
   } catch {
-    return { lan: [], cached: [] };
+    return none;
   }
 }
 

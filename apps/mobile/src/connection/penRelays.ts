@@ -59,6 +59,11 @@ export function resetPenRelaysForTests(): void {
   compiledPromise = undefined;
 }
 
+/** A relay's identity for deduplication: its wss origin (a trailing slash or the https spelling ignored), else its text. */
+export function relayOriginKey(url: string): string {
+  return normalizeRelayOrigin(url) ?? url.replace(/\/+$/, "");
+}
+
 /**
  * The offered relays this build dials. Empty is allowed only beside direct addresses: a machine paired from a pairing
  * QR v2 without a relay this app dials (CONTRACT v1.7) is reached on its addresses alone.

@@ -76,15 +76,21 @@ class PenDirectHintOwnership internal constructor(private val files: PenHintFile
   }
 
   /**
-   * The direct addresses a node told this phone on earlier sessions under this noise key (identity-bound), read from the
-   * Rust provider without claiming anything (it waits at most 300 ms for the file load a claim started): a pairing dial adds them, as GoatPen's did (mobile Pen L3-A).
-   * Hints only, so no provider or an unreadable answer gives none.
+   * The direct addresses and relays a node told this phone on earlier sessions under this noise key (identity-bound),
+   * both from one snapshot of the Rust provider, read without claiming anything (it waits at most 300 ms for the file
+   * load a claim started): a pairing dial adds them, as GoatPen's did (NodeFromSharedHints; mobile Pen L3-A). The store
+   * keeps only relays on this build's allowlist. Hints only, so no provider or an unreadable answer gives none.
    */
-  fun cachedDirect(nodeId: String, noisePubB64: String): List<String> {
-    val current = rustProvider ?: return emptyList()
+  fun cachedHints(nodeId: String, noisePubB64: String): Map<String, List<String>> {
+    val none = mapOf("direct" to emptyList<String>(), "relays" to emptyList())
+    val current = rustProvider ?: return none
     val json = current.sharedHints(current.dialToken(nodeId), nodeId, noisePubB64)
-    val direct = runCatching { org.json.JSONObject(json).optJSONArray("direct") }.getOrNull() ?: return emptyList()
-    return (0 until direct.length()).mapNotNull { direct.optString(it).takeIf(String::isNotEmpty) }
+    val parsed = runCatching { org.json.JSONObject(json) }.getOrNull() ?: return none
+    fun list(key: String): List<String> {
+      val array = parsed.optJSONArray(key) ?: return emptyList()
+      return (0 until array.length()).mapNotNull { (array.opt(it) as? String)?.takeIf(String::isNotEmpty) }
+    }
+    return mapOf("direct" to list("direct"), "relays" to list("relays"))
   }
 
   /**

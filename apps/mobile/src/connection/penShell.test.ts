@@ -70,23 +70,30 @@ describe("penShell (mobile Pen L1-E; Go-free only since L3-A)", () => {
 });
 
 describe("a pairing dial's direct candidates from the shell (mobile Pen L3-A)", () => {
-  it("returns LAN discovery's candidates and the node's identity-bound cached ones", async () => {
-    const cachedDirectHints = vi.fn(async (_nodeId: string, _noisePub: string) => ["100.64.0.2:4000", "", 7]);
-    native.shell = shellNative({ cachedDirectHints });
+  it("returns LAN discovery's candidates and the node's identity-bound cached addresses and relays", async () => {
+    const cachedNodeHints = vi.fn(async (_nodeId: string, _noisePub: string) => ({
+      direct: ["100.64.0.2:4000", "", 7],
+      relays: ["https://relay-2.example", null],
+    }));
+    native.shell = shellNative({ cachedNodeHints });
     expect(await goFreeDirectCandidates("node", "pub")).toEqual({
       lan: ["10.0.0.1:4000", "[fd7a::1]:4000"],
       cached: ["100.64.0.2:4000"],
+      cachedRelays: ["https://relay-2.example"],
     });
-    expect(cachedDirectHints).toHaveBeenCalledWith("node", "pub");
+    expect(cachedNodeHints).toHaveBeenCalledWith("node", "pub");
   });
 
   it("gives LAN discovery's alone on a shell without the cache read or when the read fails, and none without a shell", async () => {
+    const lanOnly = { lan: ["10.0.0.1:4000", "[fd7a::1]:4000"], cached: [], cachedRelays: [] };
     native.shell = shellNative();
-    expect(await goFreeDirectCandidates("node", "pub")).toEqual({ lan: ["10.0.0.1:4000", "[fd7a::1]:4000"], cached: [] });
-    native.shell = shellNative({ cachedDirectHints: vi.fn(async () => { throw new Error("busy"); }) });
-    expect(await goFreeDirectCandidates("node", "pub")).toEqual({ lan: ["10.0.0.1:4000", "[fd7a::1]:4000"], cached: [] });
+    expect(await goFreeDirectCandidates("node", "pub")).toEqual(lanOnly);
+    native.shell = shellNative({ cachedNodeHints: vi.fn(async () => { throw new Error("busy"); }) });
+    expect(await goFreeDirectCandidates("node", "pub")).toEqual(lanOnly);
+    native.shell = shellNative({ cachedNodeHints: vi.fn(async () => null) });
+    expect(await goFreeDirectCandidates("node", "pub")).toEqual(lanOnly);
     native.shell = null;
-    expect(await goFreeDirectCandidates("node", "pub")).toEqual({ lan: [], cached: [] });
+    expect(await goFreeDirectCandidates("node", "pub")).toEqual({ lan: [], cached: [], cachedRelays: [] });
     expect(native.lookups.every((name) => name === "GoatPenShell")).toBe(true);
   });
 });

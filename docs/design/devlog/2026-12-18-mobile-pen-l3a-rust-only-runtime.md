@@ -94,9 +94,12 @@ After Phase 2 every Pen surface has a Rust path, but the production runtime stil
    retirement suspended rooms wait for the next active/restored/network edge instead of restarting at once, on every
    restart path; the listed-dial Rust HTTP slot release stays; every pairing dial (service pair, probe, identity read,
    account admission, room key) carries LAN discovery's candidates, the node's own and the identity-bound ones it told
-   this phone earlier, each once and at most 16, the order GoatPen built them in (`PenbridgeNodeWithDirectHints`), read
-   through `GoatPenShell.cachedDirectHints` (goat-native-controls, read only) before the dial's cancel and activation
-   checks; Apple sign-in reports unavailable below the group's version),
+   this phone earlier, each once and at most 16, the order GoatPen built them in (`PenbridgeNodeWithDirectHints`), and
+   the relays the node reported (CONTRACT "Relay refresh (v1.11)") ahead of the saved ones, each relay once by origin
+   (`pen/mobile` `NodeFromSharedHints`); both lists come from one snapshot of the Rust store through
+   `GoatPenShell.cachedNodeHints` (goat-native-controls, read only; the store keeps only allowlisted relays and the
+   Rust dialer enforces the allowlist again), read before the dial's cancel and activation checks; Apple sign-in reports
+   unavailable below the group's version),
    sleep (every call on a non-Rust handle id rejects `ERR_PEN_SLEEP_RUST_UNAVAILABLE`; `sleepIngressAckVersion` is
    2; a processed `fatal` still stops and zeroizes every Rust handle of the runtime, and handle registration, stale
    undo and trust retirement stay as they are), HTTP/media (Rust only; owner retirement and tunnel eviction Rust only), push (`null` without GoatPenRs), relays
@@ -218,3 +221,10 @@ answer (`PenRelayStartup.swift`, `GoatPenStartupPackage.kt`), their Swift/JVM te
   P2s taken: Apple sign-in availability checks the group version, the goat-pen-rs README linking table. P2s left as
   follow-ups (fix forward): the dev-client Rust fingerprint, adopting an inherited provider after a marker write failed,
   a speech enable guard, and further gaps of the source invariant.
+- 2026-12-18 code review round 2 at 7fe471de20: FAIL, 0 P0 / 1 P1; both round-1 P1s confirmed closed for addresses and
+  the discard. P1: the pairing dials still dropped the relays the node reported (CONTRACT "Relay refresh (v1.11)"),
+  so a machine paired without saved relays and with no LAN answer (the QR approval context's room-key fetch) had no
+  route at all. Fixed in decision 6: one snapshot gives addresses and relays (`cachedNodeHints`), reported relays
+  first, each once by origin; `penPairingServices.test.ts` relay-only and five-dial merge cases fail on the previous
+  code, Swift covers relay-only, another key and malformed snapshots. P3 taken: the goat-pen-rs README no longer
+  describes optional linking or a Go fallback.
