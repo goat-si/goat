@@ -25,6 +25,7 @@ use futures_util::future::BoxFuture;
 use tokio::sync::broadcast::error::RecvError;
 
 use super::Account;
+use super::local::ViewSpan;
 use crate::runtime::bus::StopSignal;
 use crate::runtime::{Core, Event, Install};
 use crate::sessions::DeskPath;
@@ -160,12 +161,15 @@ async fn run(acct: Arc<Account>, stop: StopSignal) {
     );
 }
 
-/// Feeds each published view, with the one before it, to the account half of Go's `viewChanged`
-/// ([`Account::account_view_changed`]: the logout of a lost binding, `forgetRevoked`, the refresh poke), one view
-/// at a time in publication order, outside every lock.
+/// Feeds each view the hook samples, with the one before it, to the account half of Go's `viewChanged`
+/// ([`Account::account_view_changed`]: the logout of a lost binding, `forgetRevoked`, the refresh poke), one
+/// transition at a time in publication order, outside every lock. Each sample reads the view with the hub's generation
+/// (one hub lock), and the transition carries both generations, so the logout clears only a sign-in applied before
+/// the unbinding view was published, however late this hook runs. Like Go's `viewChanged` (daemon.go:1280-1287), which
+/// reads the newest view and compares it with `lastView`, views published between two samples are not seen one by one.
 async fn watch_views(acct: Arc<Account>, mut stop: StopSignal) {
     let mut events = acct.core.bus().subscribe();
-    let mut last = acct.core.view();
+    let (mut last, mut last_gen) = acct.published_view();
     loop {
         let ev = tokio::select! {
             e = events.recv() => e,
@@ -176,13 +180,17 @@ async fn watch_views(acct: Arc<Account>, mut stop: StopSignal) {
             Ok(_) => continue,
             Err(RecvError::Closed) => return,
         }
-        // Read before the view: a sign-in counted after this read wins over the logout this view may cause.
-        let signins = acct.signin_generation();
-        let v = acct.core.view();
+        let (v, generation) = acct.published_view();
         if !Arc::ptr_eq(&v, &last) {
-            acct.account_view_changed(&last, &v, signins).await;
+            let span = ViewSpan {
+                after: last_gen,
+                by: generation,
+            };
+            acct.account_view_changed(&last, &v, span).await;
             last = v;
         }
+        // The old view is still the newest at this generation (or the new one now is).
+        last_gen = generation;
     }
 }
 

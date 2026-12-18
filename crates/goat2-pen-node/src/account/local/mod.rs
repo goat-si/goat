@@ -32,6 +32,7 @@ use std::time::Duration;
 
 // The API the other parts use; `account/mod.rs` re-exports what the CLI and the integrator use.
 pub use claims::{entitlement_allows_relay, entitlement_refuses_relay};
+pub(crate) use entitlement::ViewSpan;
 pub use entitlement::{EntitlementCell, REFRESH_LEAD, REFRESH_MAX_BACKOFF, REFRESH_MIN_BACKOFF};
 pub use logout::{PushRevoker, new_http_push_revoker, push_revoke_context};
 pub use signin::{ERR_LOGIN_FLIGHT_FORGOTTEN, SetStateError};
@@ -100,9 +101,9 @@ pub(crate) struct Part {
     pub(crate) running: AtomicBool,
     /// `signOutChecks`.
     pub(crate) sign_out_checks: AtomicU64,
-    /// Counts the sign-ins applied on this node (every one under `acct_save`): the view hook's logout of a lost
-    /// binding runs only while no sign-in came after the view it saw.
-    pub(crate) signin_gen: AtomicU64,
+    /// Where the hub stood when the last sign-in was applied (written under `acct_save`): the view hook's logout of a
+    /// lost binding clears only a sign-in older than the unbinding view ([`entitlement::ViewSpan`]).
+    pub(crate) signin_mark: std::sync::Mutex<entitlement::SigninMark>,
 }
 
 impl std::fmt::Debug for Part {
@@ -143,7 +144,7 @@ impl Part {
             deletion_hold: AtomicBool::new(hold),
             running: AtomicBool::new(false),
             sign_out_checks: AtomicU64::new(0),
-            signin_gen: AtomicU64::new(0),
+            signin_mark: std::sync::Mutex::new(entitlement::SigninMark::default()),
         })
     }
 }

@@ -33,6 +33,35 @@ pub const REFRESH_LEAD: Duration = Duration::from_secs(300);
 /// `entitlementRefreshRequestTimeout`.
 pub const REFRESH_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// Where the hub stood when a sign-in was applied: its snapshot generation and whether the published view was bound,
+/// read under one hub lock ([`Account::published_view`]). The default (generation 0) is the state loaded at start,
+/// older than every view.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SigninMark {
+    pub(crate) generation: u64,
+    pub(crate) bound: bool,
+}
+
+/// One view transition the view hook saw: `after` is the hub generation read with the old view, `by` the one read
+/// with the new view. For a lost binding (old bound, new not), the first view without the binding was published at a
+/// generation in `(after, by]`, and every view published in `(after, that one)` was still bound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ViewSpan {
+    pub(crate) after: u64,
+    pub(crate) by: u64,
+}
+
+impl ViewSpan {
+    /// Whether the sign-in `m` was applied before a view that dropped the binding (Go logs out at that view's
+    /// publication, daemon.go:1327-1331, so such a sign-in is cleared). Not before `by`: the new view was already
+    /// published, so the sign-in came after the unbinding. At or before `after`: the old, bound view was still the
+    /// newest, so the unbinding came later. In between: the sign-in saw a bound view (the unbinding came after it) or an
+    /// unbound one (the unbinding came before it, and it stays).
+    pub(crate) fn unbinding_follows(self, m: SigninMark) -> bool {
+        m.generation < self.by && (m.generation <= self.after || m.bound)
+    }
+}
+
 /// What Go's `d.mu` guards for the account: `localAcct` and the counts cache.
 #[derive(Debug, Default)]
 pub(crate) struct Inner {
@@ -183,17 +212,17 @@ impl Account {
     /// The account half of `viewChanged` (daemon.go:1327-1339): a lost binding (`old` bound, `new` not) signs this
     /// node out (`AccountLogout`), a revoked member's flights are forgotten, and the entitlement refresh is poked (a
     /// newly bound view gives it an account to refresh). Runs in view order, after the view lock is released.
-    /// `signins` is [`Account::signin_generation`] read before `new` was: a sign-in after that view wins over its
-    /// logout (checked under `acct_save`).
+    /// `span` holds the hub generations read with `old` and with `new`: the logout clears only a sign-in applied
+    /// before the unbinding view was published (checked under `acct_save`, [`ViewSpan::unbinding_follows`]).
     pub(crate) async fn account_view_changed(
         &self,
         old: &goat2_pen_proto::mesh::view::View,
         new: &goat2_pen_proto::mesh::view::View,
-        signins: u64,
+        span: ViewSpan,
     ) {
         if old.account.is_some() && new.account.is_none() {
             let ctx = Ctx::background();
-            if let (Err(e), _) = self.account_logout_if_unbound(&ctx, signins).await {
+            if let (Err(e), _) = self.account_logout_if_unbound(&ctx, span).await {
                 self.core.log(&format!("clear unbound account: {e}"));
             }
         }
@@ -201,14 +230,36 @@ impl Account {
         self.poke_entitlement_refresh();
     }
 
-    /// The sign-ins applied so far (read before a view, for [`Account::account_view_changed`]).
-    pub(crate) fn signin_generation(&self) -> u64 {
-        self.local.signin_gen.load(Ordering::SeqCst)
+    /// The published view and the hub's snapshot generation, read under one hub lock. The generation rises by one at
+    /// every publication (a view swap raises it under the same lock that swaps the view; relay and advice snapshots
+    /// raise it too), so the pair says: this view was published at or before this generation, and anything published
+    /// later carries a higher one.
+    pub(crate) fn published_view(&self) -> (Arc<goat2_pen_proto::mesh::view::View>, u64) {
+        let st = self.core.hub.lock();
+        (Arc::clone(&st.last_view), st.snap_gen)
     }
 
-    /// Counts a sign-in; the caller holds `acct_save`.
+    /// Where the hub stood at the last sign-in (the view hook's logout reads it under `acct_save`).
+    pub(crate) fn signin_mark(&self) -> SigninMark {
+        *self
+            .local
+            .signin_mark
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Marks a sign-in with where the hub stands now; the caller holds `acct_save`, so no logout decides between the
+    /// mark and the sign-in it marks.
     pub(crate) fn note_signin_locked(&self) {
-        self.local.signin_gen.fetch_add(1, Ordering::SeqCst);
+        let (view, generation) = self.published_view();
+        *self
+            .local
+            .signin_mark
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = SigninMark {
+            generation,
+            bound: view.account.is_some(),
+        };
     }
 
     /// `entitlementRefreshBackoffs`.

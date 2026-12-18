@@ -16,6 +16,7 @@ use goat2_pen_proto::identity::{PenIdentity, encode_b64url};
 
 use super::super::Account;
 use super::super::client::{Client, Ctx};
+use super::entitlement::ViewSpan;
 use super::seams;
 use super::signout::sign_out_pending;
 use super::state::{ACCOUNT_STATE_FILE, trim_bytes};
@@ -172,22 +173,24 @@ impl Account {
         self.account_logout_when(ctx, requested, None).await
     }
 
-    /// `AccountLogout` from the view hook of a lost binding: it runs only while the view is still unbound and no
-    /// sign-in was applied since the hook read `signins` (both decided under `acct_save`), so an old view event
-    /// cannot clear a later sign-in. The second value reports a sign-out that ran.
+    /// `AccountLogout` from the view hook of a lost binding (`span`, the transition the hook saw): it runs only when
+    /// the last sign-in was applied before the unbinding view was published ([`ViewSpan::unbinding_follows`], decided
+    /// under `acct_save`), so a late view event cannot clear a sign-in that came after that view. Like Go, which logs
+    /// out at the publication itself (daemon.go:1327-1331), it does not look at the view of the moment. The second value
+    /// reports a sign-out that ran.
     pub(crate) async fn account_logout_if_unbound(
         &self,
         ctx: &Ctx,
-        signins: u64,
+        span: ViewSpan,
     ) -> (Result<AccountLogoutResult, String>, bool) {
-        self.account_logout_when(ctx, false, Some(signins)).await
+        self.account_logout_when(ctx, false, Some(span)).await
     }
 
     async fn account_logout_when(
         &self,
         ctx: &Ctx,
         requested: bool,
-        unbound_at: Option<u64>,
+        unbound: Option<ViewSpan>,
     ) -> (Result<AccountLogoutResult, String>, bool) {
         let _one = self.shared.logout.lock().await;
         let clients = self.hooks.clients().cloned();
@@ -196,8 +199,8 @@ impl Account {
             if requested && !sign_out_pending(self.core.home()) {
                 return (Ok(AccountLogoutResult::default()), false);
             }
-            if let Some(signins) = unbound_at
-                && (self.signin_generation() != signins || self.core.view().account.is_some())
+            if let Some(span) = unbound
+                && !span.unbinding_follows(self.signin_mark())
             {
                 return (Ok(AccountLogoutResult::default()), false);
             }
