@@ -22,11 +22,19 @@ mod activity;
 mod batcher_ffi;
 mod board_ffi;
 mod cache;
+pub mod cache_shell_ffi;
+pub mod cloud_auth_ffi;
+pub mod composer_outbox_ffi;
+pub mod core_platform_ffi;
+pub mod domains_mvp_ffi;
+pub mod domains_parity_ffi;
 mod engine;
 mod error;
 mod fleet_ffi;
 mod indexes;
 mod listener;
+pub mod markdown_ffi;
+pub mod notifications_ffi;
 pub mod pen_http_media_ffi;
 mod pen_outbox_ffi;
 pub mod pen_pairing_ffi;
@@ -35,7 +43,12 @@ mod pen_transport_ffi;
 mod raw_ingress;
 mod records;
 mod row_batch_ffi;
+pub mod rpc_ffi;
+pub mod secret_store_ffi;
+pub mod supervisor_ffi;
+pub mod thread_session_ffi;
 mod types;
+pub mod workspace_ffi;
 pub mod zstd_bridge;
 pub use zstd_bridge::{client_ws_zstd_offer, decode_client_ws_zstd};
 
@@ -56,11 +69,19 @@ pub use cache::{
     ConversationCacheError, ConversationCacheStats, DEFAULT_DRAIN_BUDGET_MS, MAX_CACHE_READERS,
     MAX_DRAIN_BUDGET_MS, default_conversation_cache_config,
 };
+pub use cache_shell_ffi::*;
+pub use cloud_auth_ffi::*;
+pub use composer_outbox_ffi::*;
+pub use core_platform_ffi::*;
+pub use domains_mvp_ffi::*;
+pub use domains_parity_ffi::*;
 pub use engine::ClientCoreEngine;
 pub use error::ClientCoreError;
 pub use fleet_ffi::*;
 pub use indexes::{CardIndexes, child_list_key};
 pub use listener::{ActivityListener, ChangeListener, ListenerError};
+pub use markdown_ffi::*;
+pub use notifications_ffi::*;
 pub use pen_outbox_ffi::*;
 pub use pen_sleep_ffi::*;
 pub use pen_transport_ffi::*;
@@ -82,6 +103,11 @@ pub use row_batch_ffi::{
     MAX_REMOVE_IDS_PER_OP, MAX_ROW_BATCH_BYTES, MAX_ROW_BATCH_OPS, MAX_ROW_BATCH_ROWS,
     RowProjectorError, RowProjectorHandle, feed_is_http_url, row_batch_limits,
 };
+pub use rpc_ffi::*;
+pub use secret_store_ffi::*;
+pub use supervisor_ffi::*;
+pub use thread_session_ffi::*;
+pub use workspace_ffi::*;
 
 /// The default limits (see [EngineConfig]).
 #[uniffi::export]

@@ -1666,6 +1666,8 @@ version = "0.0.0"
 dependencies = [
  "libc",
  "rusqlite",
+ "serde",
+ "serde_json",
  "tempfile",
  "thiserror",
 ]
@@ -1678,6 +1680,9 @@ dependencies = [
  "goat2-contracts",
  "serde",
  "serde_json",
+ "thiserror",
+ "url",
+ "zeroize",
 ]
 
 [[package]]
@@ -1691,6 +1696,7 @@ dependencies = [
  "getrandom 0.4.3",
  "goat2-client-cache",
  "goat2-client-core",
+ "goat2-client-markdown",
  "goat2-contracts",
  "goat2-mobile-transport",
  "hmac 0.12.1",
