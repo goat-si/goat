@@ -175,8 +175,10 @@ fn expired_invite_is_refused() {
     let relay = Relay::start();
     let mut a = Node::new(Impl::Rust, "a");
     let mut b = Node::new(Impl::Go, "b");
-    a.up(&["--relay", &relay.url]);
+    // Go's founder() keeps its uplink whatever its invites: here the uplink must outlive the expired invite too
+    a.up(&["--relay", &relay.url, "--zero-relay-anonymous=false"]);
     b.up(&["--relay", &relay.url]);
+    a.wait_status("uplink up", |s| s["uplink"] == "up");
     let invite = a.cli(&["invite", "--auto", "--ttl", "1s"]);
     assert!(invite.status.success(), "{}", text(&invite));
     let output = String::from_utf8(invite.stdout).unwrap();

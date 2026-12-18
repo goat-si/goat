@@ -484,15 +484,18 @@ impl Node {
         }
     }
 
-    /// A plain invite token (`invite --auto`).
+    /// A plain invite token (`invite --auto`), once the inviter's uplink is up (a live invite opens a signed-out
+    /// node's zero-relay gate; the joiner can reach it only after that).
     pub fn invite(&self) -> String {
         let out = self.cli(&["invite", "--auto"]);
         assert!(out.status.success(), "{} invite: {}", self.name, text(&out));
-        String::from_utf8_lossy(&out.stdout)
+        let token = String::from_utf8_lossy(&out.stdout)
             .split_whitespace()
             .find(|w| w.starts_with("goat2pen1"))
             .expect("a token")
-            .to_owned()
+            .to_owned();
+        self.wait_status("uplink up for the invite", |s| s["uplink"] == "up");
+        token
     }
 
     /// Joins with `token` through the running daemon.
