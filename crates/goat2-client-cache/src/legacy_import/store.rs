@@ -375,7 +375,7 @@ impl SiblingShellStore {
         }
         let staged = {
             let guard = self.engine.begin_external_read(generation)?;
-            stage_legacy_sources_tracked(sources, now_ms, &guard)?
+            stage_legacy_sources_tracked(sources, now_ms, self.path(), &guard)?
         };
         self.engine
             .write_durable(generation, WriteClass::Essential, move |c| {

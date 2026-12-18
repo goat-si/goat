@@ -445,6 +445,20 @@ fn kv_batch_aggregate_byte_cap_and_durable_sync_full_mode_are_enforced() {
         Err(CacheError::InvalidInput(_))
     ));
 
+    // Individual sets within MAX_KV_VALUE_BYTES succeed, but reading them together via get_batch
+    // or prefix_scan enforces MAX_KV_BATCH_TOTAL_BYTES (8 MiB).
+    for item in &oversized_batch {
+        kv::set(&conn, item).expect("individual set");
+    }
+    assert!(matches!(
+        kv::get_batch(&conn, "bulk", &["k1".into(), "k2".into(), "k3".into()], 10),
+        Err(CacheError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        kv::prefix_scan(&conn, "bulk", "k", Some(10), 10),
+        Err(CacheError::InvalidInput(_))
+    ));
+
     // Verify write_durable runs under PRAGMA synchronous = FULL (2) and restores NORMAL (1).
     let dir = tempfile::tempdir().expect("tempdir");
     let engine = SiblingDbEngine::open(

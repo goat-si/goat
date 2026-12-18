@@ -326,22 +326,25 @@ fn execute_write(
                     drop(tx);
                     return Err(CacheError::Interrupted);
                 }
-                let _gate = shared.lock_epoch_gate();
-                let current = shared.epoch();
-                if current != generation {
-                    drop(tx);
-                    return Err(CacheError::StaleGeneration {
-                        submitted: generation,
-                        current,
-                    });
-                }
-                if let Err(err) = tx.commit() {
-                    if !c.is_autocommit() {
-                        let _ = c.execute_batch("ROLLBACK");
+                {
+                    let _gate = shared.lock_epoch_gate();
+                    let current = shared.epoch();
+                    if current != generation {
+                        drop(tx);
+                        return Err(CacheError::StaleGeneration {
+                            submitted: generation,
+                            current,
+                        });
                     }
-                    return Err(CacheError::from(err));
+                    if let Err(err) = tx.commit() {
+                        if !c.is_autocommit() {
+                            let _ = c.execute_batch("ROLLBACK");
+                        }
+                        return Err(CacheError::from(err));
+                    }
+                    shared.record_commit();
                 }
-                shared.record_commit();
+                // Release epoch_gate BEFORE optional passive checkpoint so lifecycle transitions never block behind checkpoint I/O.
                 if durable_sync && !cancel.is_cancelled() {
                     let _ = passive_checkpoint(conn);
                 }

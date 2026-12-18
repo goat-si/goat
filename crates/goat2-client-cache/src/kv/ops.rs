@@ -154,8 +154,19 @@ pub fn get_batch(
         })
     })?;
     let mut out = Vec::with_capacity(keys.len());
+    let mut total_bytes: usize = 0;
     for row in rows {
-        out.push(row?);
+        let entry = row?;
+        total_bytes = total_bytes
+            .saturating_add(entry.namespace.len())
+            .saturating_add(entry.key.len())
+            .saturating_add(entry.value.len());
+        if total_bytes > MAX_KV_BATCH_TOTAL_BYTES {
+            return Err(CacheError::InvalidInput(format!(
+                "kv get_batch result exceeds MAX_KV_BATCH_TOTAL_BYTES ({MAX_KV_BATCH_TOTAL_BYTES})"
+            )));
+        }
+        out.push(entry);
     }
     Ok(out)
 }
@@ -279,6 +290,20 @@ pub fn prefix_scan(
             .clamp(1, MAX_KV_PREFIX_LIMIT),
     );
     let mut out = Vec::new();
+    let mut total_bytes: usize = 0;
+    let mut push_bounded = |entry: KvEntry| -> Result<(), CacheError> {
+        total_bytes = total_bytes
+            .saturating_add(entry.namespace.len())
+            .saturating_add(entry.key.len())
+            .saturating_add(entry.value.len());
+        if total_bytes > MAX_KV_BATCH_TOTAL_BYTES {
+            return Err(CacheError::InvalidInput(format!(
+                "kv prefix_scan result exceeds MAX_KV_BATCH_TOTAL_BYTES ({MAX_KV_BATCH_TOTAL_BYTES})"
+            )));
+        }
+        out.push(entry);
+        Ok(())
+    };
     if prefix.is_empty() {
         let mut stmt = conn.prepare_cached(
             "SELECT namespace, key, value, updated_at_ms
@@ -290,7 +315,7 @@ pub fn prefix_scan(
         )?;
         let rows = stmt.query_map(params![namespace, now_ms, capped_limit], map_kv_row)?;
         for row in rows {
-            out.push(row?);
+            push_bounded(row?)?;
         }
     } else if let Some(upper) = utf8_prefix_upper_bound(prefix) {
         let mut stmt = conn.prepare_cached(
@@ -308,7 +333,7 @@ pub fn prefix_scan(
             map_kv_row,
         )?;
         for row in rows {
-            out.push(row?);
+            push_bounded(row?)?;
         }
     } else {
         let mut stmt = conn.prepare_cached(
@@ -322,7 +347,7 @@ pub fn prefix_scan(
         )?;
         let rows = stmt.query_map(params![namespace, prefix, now_ms, capped_limit], map_kv_row)?;
         for row in rows {
-            out.push(row?);
+            push_bounded(row?)?;
         }
     }
     Ok(out)

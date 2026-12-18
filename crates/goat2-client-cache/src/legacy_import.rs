@@ -9,6 +9,8 @@ pub mod store;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_edge;
 
 use serde::{Deserialize, Serialize};
 

@@ -28,7 +28,14 @@ pub fn read_migration_report_on_conn(
 ) -> Result<MigrationReport, CacheError> {
     let phase = read_phase(conn, now_ms)?;
     match phase {
-        None => Ok(MigrationReport::default()),
+        None => {
+            if kv::get(conn, CUTOVER_NAMESPACE, CUTOVER_REPORT_KEY, now_ms)?.is_some() {
+                return Err(CacheError::InvalidInput(
+                    "orphaned cutover migration report present without phase marker".into(),
+                ));
+            }
+            Ok(MigrationReport::default())
+        }
         Some(MigrationPhase::Importing) => {
             if let Some(entry) = kv::get(conn, CUTOVER_NAMESPACE, CUTOVER_REPORT_KEY, now_ms)?
                 && let Ok(mut report) = serde_json::from_str::<MigrationReport>(&entry.value)
@@ -124,12 +131,12 @@ pub fn apply_staged_import(
     staged: &StagedLegacyImport,
     now_ms: i64,
 ) -> Result<MigrationReport, CacheError> {
-    let existing_phase = read_phase(conn, now_ms)?;
+    let existing = read_migration_report_on_conn(conn, now_ms)?;
     if matches!(
-        existing_phase,
+        existing.phase,
         Some(MigrationPhase::ImportedPendingCleanup | MigrationPhase::Complete)
     ) {
-        return read_migration_report_on_conn(conn, now_ms);
+        return Ok(existing);
     }
 
     let importing_report = MigrationReport {
@@ -168,12 +175,12 @@ pub fn run_legacy_import_on_conn(
     sources: &LegacyImportSources,
     now_ms: i64,
 ) -> Result<MigrationReport, CacheError> {
-    let existing_phase = read_phase(conn, now_ms)?;
+    let existing = read_migration_report_on_conn(conn, now_ms)?;
     if matches!(
-        existing_phase,
+        existing.phase,
         Some(MigrationPhase::ImportedPendingCleanup | MigrationPhase::Complete)
     ) {
-        return read_migration_report_on_conn(conn, now_ms);
+        return Ok(existing);
     }
     let staged = stage_legacy_sources(sources, now_ms)?;
     apply_staged_import(conn, &staged, now_ms)

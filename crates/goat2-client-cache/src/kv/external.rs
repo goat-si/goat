@@ -152,11 +152,15 @@ fn configure_external_readonly(conn: &Connection) -> Result<(), CacheError> {
     Ok(())
 }
 
-fn has_non_empty_wal(path: &Path) -> bool {
-    let mut wal = path.as_os_str().to_os_string();
+fn has_non_empty_wal(canonical_path: &Path) -> Result<bool, CacheError> {
+    let mut wal = canonical_path.as_os_str().to_os_string();
     wal.push(OsStr::new("-wal"));
     let wal_path = PathBuf::from(wal);
-    fs::metadata(wal_path).map(|m| m.len() > 0).unwrap_or(false)
+    match fs::metadata(&wal_path) {
+        Ok(meta) => Ok(meta.len() > 0),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(CacheError::Io(err)),
+    }
 }
 
 fn encode_sqlite_file_uri(path: &Path) -> Option<String> {
@@ -176,10 +180,20 @@ fn encode_sqlite_file_uri(path: &Path) -> Option<String> {
     Some(out)
 }
 
-fn open_readonly_preserving_sidecars(path: &Path) -> Result<Connection, CacheError> {
-    if !has_non_empty_wal(path)
-        && let Some(uri) = encode_sqlite_file_uri(path)
-    {
+/// Validates `path` is a regular (non-symlink) file, canonicalizes its real filesystem identity
+/// (resolving any parent directory symlinks so `-wal` lookup uses the exact backing file), and
+/// opens strictly read-only (`immutable=1` only when `-wal` is confirmed absent or 0 bytes).
+pub(crate) fn open_readonly_preserving_sidecars(path: &Path) -> Result<Connection, CacheError> {
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.file_type().is_file() {
+        return Err(CacheError::InvalidInput(format!(
+            "legacy sqlite source {} must be a regular file (symlinks and directories are rejected)",
+            path.display()
+        )));
+    }
+    let canonical = fs::canonicalize(path)?;
+    let has_wal = has_non_empty_wal(&canonical)?;
+    if !has_wal && let Some(uri) = encode_sqlite_file_uri(&canonical) {
         return Ok(Connection::open_with_flags(
             uri,
             OpenFlags::SQLITE_OPEN_READ_ONLY
@@ -188,7 +202,7 @@ fn open_readonly_preserving_sidecars(path: &Path) -> Result<Connection, CacheErr
         )?);
     }
     Ok(Connection::open_with_flags(
-        path,
+        &canonical,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?)
 }

@@ -83,6 +83,34 @@ fn create_legacy_hot_shell_db(path: &Path) {
     .expect("insert volatile key");
 }
 
+fn valid_note_payload(env: &str, path: &str, body: &str, ts: i64) -> String {
+    serde_json::json!({
+        "environmentId": env,
+        "path": path,
+        "body": body,
+        "baseRevision": null,
+        "localUpdatedAt": ts,
+        "state": "pending",
+        "current": null,
+        "inFlight": null
+    })
+    .to_string()
+}
+
+fn valid_queued_message_json(msg_id: &str) -> String {
+    serde_json::json!({
+        "schemaVersion": 3,
+        "environmentId": "env-1",
+        "threadId": "thr-1",
+        "messageId": msg_id,
+        "commandId": "cmd-1",
+        "text": "hello",
+        "attachments": [],
+        "createdAt": "2026-12-18T00:00:00Z"
+    })
+    .to_string()
+}
+
 fn create_legacy_client_db(path: &Path) {
     let conn = Connection::open(path).expect("create legacy client db");
     conn.execute_batch(
@@ -102,7 +130,12 @@ fn create_legacy_client_db(path: &Path) {
     .expect("client db schema");
     conn.execute(
         "INSERT INTO note_outbox (environment_id, path, payload, updated_at) VALUES (?1, ?2, ?3, ?4)",
-        rusqlite::params!["env-1", "notes/todo.md", "{\"body\":\"sync me\"}", 4950_i64],
+        rusqlite::params![
+            "env-1",
+            "notes/todo.md",
+            valid_note_payload("env-1", "notes/todo.md", "sync me", 4950),
+            4950_i64
+        ],
     )
     .expect("insert note_outbox");
     conn.execute(
@@ -120,7 +153,7 @@ fn legacy_import_reads_only_imports_idempotently_and_survives_clear_volatile() {
     let outbox_dir = dir.path().join("thread-outbox");
     fs::create_dir_all(&outbox_dir).expect("mkdir outbox");
     let msg_path = outbox_dir.join("msg-1.json");
-    fs::write(&msg_path, "{\"messageId\":\"msg-1\",\"text\":\"hello\"}").expect("write msg");
+    fs::write(&msg_path, valid_queued_message_json("msg-1")).expect("write msg");
 
     create_legacy_hot_shell_db(&hot_shell_path);
     create_legacy_client_db(&client_db_path);
@@ -160,7 +193,7 @@ fn legacy_import_reads_only_imports_idempotently_and_survives_clear_volatile() {
     assert_eq!(report.imported_kv_entries, 5);
     assert_eq!(
         report.cleanup_manifest.note_outbox_keys,
-        vec!["env-1:notes/todo.md"]
+        vec!["[\"env-1\",\"notes/todo.md\"]"]
     );
     assert_eq!(
         report.cleanup_manifest.app_group_keys,
@@ -237,7 +270,7 @@ fn legacy_import_reads_only_imports_idempotently_and_survives_clear_volatile() {
                 1,
                 ReadClass::Required,
                 "note_outbox",
-                "env-1:notes/todo.md",
+                "[\"env-1\",\"notes/todo.md\"]",
                 6000
             )
             .expect("get")
@@ -333,11 +366,16 @@ fn legacy_import_fails_closed_on_overflow_corrupt_outbox_and_missing_report() {
         let tx = conn.unchecked_transaction().expect("tx");
         {
             let mut stmt = tx
-                .prepare("INSERT INTO note_outbox VALUES ('env-1', ?1, '{}', ?2)")
+                .prepare("INSERT INTO note_outbox VALUES ('env-1', ?1, ?2, ?3)")
                 .expect("prepare");
             for i in 0..=(MAX_LEGACY_ROWS as i64) {
-                stmt.execute(rusqlite::params![format!("n/{i}.md"), i])
-                    .expect("insert");
+                let p = format!("n/{i}.md");
+                stmt.execute(rusqlite::params![
+                    &p,
+                    valid_note_payload("env-1", &p, "body", i),
+                    i
+                ])
+                .expect("insert");
             }
         }
         tx.commit().expect("commit");

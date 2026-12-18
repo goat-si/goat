@@ -2,11 +2,13 @@
 //! file-based outbox (`thread-outbox/*.json`), and App Group entries.
 //!
 //! Legacy databases are opened strictly read-only (`immutable=1` when no non-empty `-wal` sidecar
-//! exists so clean WAL DBs acquire zero new sidecars; standard `SQLITE_OPEN_READ_ONLY` when a
-//! non-empty `-wal` exists so committed WAL frames are read). Any overflow, corrupt durable
-//! entry, or budget overrun FAILS CLOSED so incomplete cutovers never authorize cleanup.
+//! exists on the canonical path; standard `SQLITE_OPEN_READ_ONLY` when a non-empty `-wal` exists).
+//! Any overflow, wrong-schema DB, destination alias, symlink source, duplicate key, or malformed
+//! durable entry FAILS CLOSED so incomplete cutovers never authorize cleanup.
 
+use std::collections::HashSet;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
@@ -17,8 +19,12 @@ use crate::error::CacheError;
 use crate::kv::external::{ExternalOpGuard, TrackedExternalConn};
 use crate::kv::{KvDurability, KvWrite, MAX_KV_VALUE_BYTES, is_protected_durable};
 use crate::legacy_import::CleanupManifest;
-use crate::legacy_import::snapshot::{decode_hot_shell_snapshot, open_standalone_readonly};
+use crate::legacy_import::snapshot::{
+    decode_hot_shell_snapshot, encode_composite_key, open_standalone_readonly,
+    stage_thread_outbox_dir, validate_note_outbox_payload,
+};
 use crate::shell_cards::ShellCardUpsert;
+use crate::sibling_store::SHELL_STORE_FILENAME;
 
 /// Maximum legacy SQLite rows read per table before failing closed on overflow.
 pub const MAX_LEGACY_ROWS: usize = 10_000;
@@ -63,6 +69,7 @@ pub struct StagedLegacyImport {
     pub imported_drafts: u64,
     pub cleanup_manifest: CleanupManifest,
     staged_bytes: usize,
+    seen_kv_keys: HashSet<(String, String)>,
 }
 
 impl StagedLegacyImport {
@@ -77,6 +84,15 @@ impl StagedLegacyImport {
     }
 
     pub(crate) fn push_kv(&mut self, write: KvWrite) -> Result<(), CacheError> {
+        if !self
+            .seen_kv_keys
+            .insert((write.namespace.clone(), write.key.clone()))
+        {
+            return Err(CacheError::InvalidInput(format!(
+                "duplicate staged legacy KV identity ({:?}, {:?}); refusing cutover to prevent overwrite",
+                write.namespace, write.key
+            )));
+        }
         self.account_bytes(write.namespace.len() + write.key.len() + write.value.len())?;
         self.kv_writes.push(write);
         Ok(())
@@ -114,16 +130,17 @@ pub fn stage_legacy_sources(
     sources: &LegacyImportSources,
     now_ms: i64,
 ) -> Result<StagedLegacyImport, CacheError> {
-    stage_inner(sources, now_ms, None)
+    stage_inner(sources, now_ms, None, None)
 }
 
 /// Suspension-tracked staging used by `SiblingShellStore::legacy_import_run`.
 pub(crate) fn stage_legacy_sources_tracked(
     sources: &LegacyImportSources,
     now_ms: i64,
+    destination_path: &Path,
     guard: &ExternalOpGuard,
 ) -> Result<StagedLegacyImport, CacheError> {
-    stage_inner(sources, now_ms, Some(guard))
+    stage_inner(sources, now_ms, Some(destination_path), Some(guard))
 }
 
 fn check_cancel(guard: Option<&ExternalOpGuard>) -> Result<(), CacheError> {
@@ -140,37 +157,105 @@ fn open_legacy(path: &Path, guard: Option<&ExternalOpGuard>) -> Result<ReadonlyH
     Ok(ReadonlyHandle::Standalone(open_standalone_readonly(path)?))
 }
 
+/// Validates a supplied legacy DB path: returns `Ok(None)` ONLY on `NotFound`; rejects symlinks,
+/// directories, destination aliases (`shell-store.sqlite` or same canonical path), and I/O errors.
+fn inspect_legacy_db_path(
+    label: &str,
+    path: &Path,
+    canonical_dest: Option<&Path>,
+) -> Result<Option<PathBuf>, CacheError> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(CacheError::Io(err)),
+    };
+    if !meta.file_type().is_file() {
+        return Err(CacheError::InvalidInput(format!(
+            "{label} ({}) must be a regular file (symlinks and directories are rejected)",
+            path.display()
+        )));
+    }
+    if path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case(SHELL_STORE_FILENAME))
+    {
+        return Err(CacheError::InvalidInput(format!(
+            "{label} must not alias destination {SHELL_STORE_FILENAME}"
+        )));
+    }
+    let canonical = fs::canonicalize(path)?;
+    if let Some(dest) = canonical_dest
+        && canonical == dest
+    {
+        return Err(CacheError::InvalidInput(format!(
+            "{label} aliases destination sibling store {}; refusing cutover",
+            dest.display()
+        )));
+    }
+    Ok(Some(canonical))
+}
+
+fn inspect_legacy_outbox_dir(path: &Path) -> Result<Option<PathBuf>, CacheError> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(CacheError::Io(err)),
+    };
+    if !meta.file_type().is_dir() {
+        return Err(CacheError::InvalidInput(format!(
+            "thread_outbox_dir ({}) must be a regular directory (symlinks and files are rejected)",
+            path.display()
+        )));
+    }
+    Ok(Some(fs::canonicalize(path)?))
+}
+
 fn stage_inner(
     sources: &LegacyImportSources,
     now_ms: i64,
+    destination_path: Option<&Path>,
     guard: Option<&ExternalOpGuard>,
 ) -> Result<StagedLegacyImport, CacheError> {
     let mut staged = StagedLegacyImport::default();
+    let canonical_dest = destination_path.and_then(|p| fs::canonicalize(p).ok());
 
-    if let Some(hot_shell_path) = &sources.hot_shell_db_path
-        && hot_shell_path.is_file()
+    let hot_canonical = match &sources.hot_shell_db_path {
+        Some(p) => inspect_legacy_db_path("hot_shell_db_path", p, canonical_dest.as_deref())?,
+        None => None,
+    };
+    let client_canonical = match &sources.client_db_path {
+        Some(p) => inspect_legacy_db_path("client_db_path", p, canonical_dest.as_deref())?,
+        None => None,
+    };
+    if let (Some(h), Some(c)) = (&hot_canonical, &client_canonical)
+        && h == c
     {
-        check_cancel(guard)?;
-        stage_hot_shell_db(hot_shell_path, now_ms, guard, &mut staged)?;
-        staged
-            .cleanup_manifest
-            .legacy_file_paths
-            .push(hot_shell_path.to_string_lossy().into_owned());
+        return Err(CacheError::InvalidInput(
+            "hot_shell_db_path and client_db_path alias the same file".into(),
+        ));
     }
 
-    if let Some(client_db_path) = &sources.client_db_path
-        && client_db_path.is_file()
-    {
+    if let (Some(raw_path), Some(_)) = (&sources.hot_shell_db_path, &hot_canonical) {
         check_cancel(guard)?;
-        stage_client_db(client_db_path, now_ms, guard, &mut staged)?;
+        stage_hot_shell_db(raw_path, now_ms, guard, &mut staged)?;
         staged
             .cleanup_manifest
             .legacy_file_paths
-            .push(client_db_path.to_string_lossy().into_owned());
+            .push(raw_path.to_string_lossy().into_owned());
+    }
+
+    if let (Some(raw_path), Some(_)) = (&sources.client_db_path, &client_canonical) {
+        check_cancel(guard)?;
+        stage_client_db(raw_path, now_ms, guard, &mut staged)?;
+        staged
+            .cleanup_manifest
+            .legacy_file_paths
+            .push(raw_path.to_string_lossy().into_owned());
     }
 
     if let Some(outbox_dir) = &sources.thread_outbox_dir
-        && outbox_dir.is_dir()
+        && inspect_legacy_outbox_dir(outbox_dir)?.is_some()
     {
         check_cancel(guard)?;
         stage_thread_outbox_dir(outbox_dir, now_ms, guard, &mut staged)?;
@@ -220,6 +305,15 @@ fn row_cap_plus_one() -> i64 {
     i64::try_from(MAX_LEGACY_ROWS.saturating_add(1)).unwrap_or(i64::MAX)
 }
 
+fn reject_destination_schema(conn: &Connection, label: &str) -> Result<(), CacheError> {
+    if table_exists(conn, "kv_entries")? || table_exists(conn, "shell_cards")? {
+        return Err(CacheError::InvalidInput(format!(
+            "{label} contains sibling shell-store tables; refusing to treat destination DB as legacy source"
+        )));
+    }
+    Ok(())
+}
+
 fn stage_hot_shell_db(
     path: &Path,
     now_ms: i64,
@@ -228,8 +322,19 @@ fn stage_hot_shell_db(
 ) -> Result<(), CacheError> {
     let handle = open_legacy(path, guard)?;
     let conn = handle.conn();
+    reject_destination_schema(conn, "hot_shell_db_path")?;
+    if table_exists(conn, "note_outbox")?
+        || table_exists(conn, "client_preferences")?
+        || table_exists(conn, "shell_cache_rows")?
+    {
+        return Err(CacheError::InvalidInput(
+            "hot_shell_db_path contains legacy client DB tables (wrong source slot); refusing cutover".into(),
+        ));
+    }
     if !table_exists(conn, "hot_shell_kv")? {
-        return Ok(());
+        return Err(CacheError::InvalidInput(
+            "hot_shell_db_path does not contain required legacy hot_shell_kv table; refusing cutover".into(),
+        ));
     }
     let mut stmt =
         conn.prepare("SELECT key, value, updated_at FROM hot_shell_kv ORDER BY key ASC LIMIT ?1")?;
@@ -294,8 +399,24 @@ fn stage_client_db(
 ) -> Result<(), CacheError> {
     let handle = open_legacy(path, guard)?;
     let conn = handle.conn();
+    reject_destination_schema(conn, "client_db_path")?;
+    if table_exists(conn, "hot_shell_kv")? {
+        return Err(CacheError::InvalidInput(
+            "client_db_path contains hot_shell_kv table (wrong source slot); refusing cutover"
+                .into(),
+        ));
+    }
+    let has_note_outbox = table_exists(conn, "note_outbox")?;
+    let has_preferences = table_exists(conn, "client_preferences")?;
+    let has_shell_rows = table_exists(conn, "shell_cache_rows")?;
+    let has_client_cache = table_exists(conn, "client_cache")?;
+    if !has_note_outbox && !has_preferences && !has_shell_rows && !has_client_cache {
+        return Err(CacheError::InvalidInput(
+            "client_db_path does not match legacy mobile client DB schema; refusing cutover".into(),
+        ));
+    }
 
-    if table_exists(conn, "note_outbox")? {
+    if has_note_outbox {
         let mut stmt = conn.prepare(
             "SELECT environment_id, path, payload, updated_at
              FROM note_outbox ORDER BY updated_at ASC LIMIT ?1",
@@ -325,10 +446,11 @@ fn stage_client_db(
             }
             if payload.len() > MAX_KV_VALUE_BYTES {
                 return Err(CacheError::InvalidInput(format!(
-                    "legacy note_outbox entry {env_id}:{note_path} exceeds MAX_KV_VALUE_BYTES; refusing incomplete cutover"
+                    "legacy note_outbox entry ({env_id:?}, {note_path:?}) exceeds MAX_KV_VALUE_BYTES; refusing incomplete cutover"
                 )));
             }
-            let key = format!("{env_id}:{note_path}");
+            validate_note_outbox_payload(&env_id, &note_path, &payload)?;
+            let key = encode_composite_key(&env_id, &note_path)?;
             staged.push_kv(KvWrite {
                 namespace: "note_outbox".to_owned(),
                 key: key.clone(),
@@ -342,7 +464,7 @@ fn stage_client_db(
         }
     }
 
-    if table_exists(conn, "client_preferences")? {
+    if has_preferences {
         let mut stmt =
             conn.prepare("SELECT payload, updated_at FROM client_preferences LIMIT 2")?;
         let rows = stmt.query_map([], |row| {
@@ -354,6 +476,17 @@ fn stage_client_db(
             if payload.len() > MAX_KV_VALUE_BYTES {
                 return Err(CacheError::InvalidInput(
                     "legacy client_preferences exceeds MAX_KV_VALUE_BYTES; refusing incomplete cutover".into(),
+                ));
+            }
+            let parsed: JsonValue = serde_json::from_str(&payload).map_err(|err| {
+                CacheError::InvalidInput(format!(
+                    "legacy client_preferences has invalid JSON ({err}); refusing incomplete cutover"
+                ))
+            })?;
+            if !parsed.is_object() {
+                return Err(CacheError::InvalidInput(
+                    "legacy client_preferences must be a JSON object; refusing incomplete cutover"
+                        .into(),
                 ));
             }
             staged.push_kv(KvWrite {
@@ -368,7 +501,7 @@ fn stage_client_db(
         }
     }
 
-    if table_exists(conn, "shell_cache_rows")? {
+    if has_shell_rows {
         let mut stmt = conn.prepare(
             "SELECT environment_id, row_key, payload, updated_at
              FROM shell_cache_rows ORDER BY updated_at DESC LIMIT ?1",
@@ -394,9 +527,10 @@ fn stage_client_db(
             if env_id.is_empty() || row_key.is_empty() || payload.len() > MAX_KV_VALUE_BYTES {
                 continue;
             }
+            let key = encode_composite_key(&env_id, &row_key)?;
             staged.push_kv(KvWrite {
                 namespace: "legacy_shell_rows".to_owned(),
-                key: format!("{env_id}:{row_key}"),
+                key,
                 value: payload,
                 durability: KvDurability::Volatile,
                 expires_at_ms: None,
@@ -406,89 +540,5 @@ fn stage_client_db(
         }
     }
 
-    Ok(())
-}
-
-fn stage_thread_outbox_dir(
-    dir: &Path,
-    now_ms: i64,
-    guard: Option<&ExternalOpGuard>,
-    staged: &mut StagedLegacyImport,
-) -> Result<(), CacheError> {
-    let mut paths: Vec<PathBuf> = Vec::new();
-    for entry in fs::read_dir(dir)? {
-        check_cancel(guard)?;
-        let entry = entry?;
-        let path = entry.path();
-        if path.extension().and_then(|s| s.to_str()) != Some("json") {
-            continue;
-        }
-        if paths.len() >= MAX_LEGACY_FILES {
-            return Err(CacheError::InvalidInput(format!(
-                "legacy thread-outbox directory exceeds MAX_LEGACY_FILES ({MAX_LEGACY_FILES}); refusing incomplete cutover"
-            )));
-        }
-        let meta = fs::symlink_metadata(&path)?;
-        if !meta.file_type().is_file() {
-            return Err(CacheError::InvalidInput(format!(
-                "legacy thread-outbox entry {} is not a regular file; refusing incomplete cutover",
-                path.display()
-            )));
-        }
-        if meta.len() > MAX_LEGACY_FILE_BYTES {
-            return Err(CacheError::InvalidInput(format!(
-                "legacy thread-outbox file {} ({} bytes) exceeds MAX_LEGACY_FILE_BYTES; refusing incomplete cutover",
-                path.display(),
-                meta.len()
-            )));
-        }
-        paths.push(path);
-    }
-    paths.sort();
-    for path in paths {
-        check_cancel(guard)?;
-        let Some(file_name) = path.file_name().and_then(|s| s.to_str()) else {
-            return Err(CacheError::InvalidInput(format!(
-                "legacy thread-outbox filename {} is not valid UTF-8",
-                path.display()
-            )));
-        };
-        let raw = fs::read_to_string(&path)?;
-        if raw.len() > MAX_KV_VALUE_BYTES {
-            return Err(CacheError::InvalidInput(format!(
-                "legacy thread-outbox file {file_name:?} exceeds MAX_KV_VALUE_BYTES"
-            )));
-        }
-        let parsed: JsonValue = serde_json::from_str(&raw).map_err(|err| {
-            CacheError::InvalidInput(format!(
-                "legacy thread-outbox file {file_name:?} contains invalid JSON ({err}); refusing incomplete cutover"
-            ))
-        })?;
-        let Some(obj) = parsed.as_object() else {
-            return Err(CacheError::InvalidInput(format!(
-                "legacy thread-outbox file {file_name:?} must be a JSON object; refusing incomplete cutover"
-            )));
-        };
-        if let Some(msg_id) = obj.get("messageId")
-            && msg_id.as_str().map(str::is_empty).unwrap_or(true)
-        {
-            return Err(CacheError::InvalidInput(format!(
-                "legacy thread-outbox file {file_name:?} has invalid messageId; refusing incomplete cutover"
-            )));
-        }
-        staged.push_kv(KvWrite {
-            namespace: "thread_outbox".to_owned(),
-            key: file_name.to_owned(),
-            value: raw,
-            durability: KvDurability::Durable,
-            expires_at_ms: None,
-            updated_at_ms: now_ms,
-        })?;
-        staged
-            .cleanup_manifest
-            .legacy_file_paths
-            .push(path.to_string_lossy().into_owned());
-        staged.imported_outbox_entries += 1;
-    }
     Ok(())
 }

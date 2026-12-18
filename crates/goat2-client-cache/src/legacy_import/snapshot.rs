@@ -1,62 +1,174 @@
-//! Legacy `hot-shell:v1` JSON snapshot decoder and standalone sidecar-preserving readonly DB opener.
+//! Legacy `hot-shell:v1` JSON snapshot decoder and strict durable payload schema validators
+//! (`NoteOutboxRow` and `QueuedThreadMessageSchema`).
 
-use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::Connection;
 use serde_json::Value as JsonValue;
 
 use crate::error::CacheError;
+use crate::kv::external::{ExternalOpGuard, open_readonly_preserving_sidecars};
 use crate::kv::{KvDurability, KvWrite, MAX_KV_VALUE_BYTES};
-use crate::legacy_import::sources::StagedLegacyImport;
+use crate::legacy_import::sources::{MAX_LEGACY_FILE_BYTES, MAX_LEGACY_FILES, StagedLegacyImport};
 use crate::shell_cards::{MAX_SHELL_CARD_JSON_BYTES, ShellCardUpsert};
 
 pub(crate) fn open_standalone_readonly(path: &Path) -> Result<Connection, CacheError> {
-    let mut wal = path.as_os_str().to_os_string();
-    wal.push(OsStr::new("-wal"));
-    let has_wal = fs::metadata(PathBuf::from(wal))
-        .map(|m| m.len() > 0)
-        .unwrap_or(false);
-    let conn = if !has_wal && let Some(utf8) = path.to_str() {
-        let mut uri = String::with_capacity(utf8.len() + 32);
-        uri.push_str("file:");
-        for ch in utf8.chars() {
-            match ch {
-                '?' => uri.push_str("%3F"),
-                '#' => uri.push_str("%23"),
-                '%' => uri.push_str("%25"),
-                '\\' => uri.push('/'),
-                other => uri.push(other),
-            }
-        }
-        uri.push_str("?mode=ro&immutable=1");
-        Connection::open_with_flags(
-            uri,
-            OpenFlags::SQLITE_OPEN_READ_ONLY
-                | OpenFlags::SQLITE_OPEN_NO_MUTEX
-                | OpenFlags::SQLITE_OPEN_URI,
-        )?
-    } else {
-        Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?
-    };
+    let conn = open_readonly_preserving_sidecars(path)?;
     conn.busy_timeout(Duration::from_millis(50))?;
     conn.pragma_update(None, "query_only", true)?;
     conn.pragma_update(None, "mmap_size", 0)?;
     Ok(conn)
 }
 
+/// Encodes a composite `(environment_id, sub_key)` identity unambiguously as a JSON 2-tuple
+/// matching `packages/goat2-client/runtime/notes/outbox.ts:noteOutboxKey`.
+pub(crate) fn encode_composite_key(
+    environment_id: &str,
+    sub_key: &str,
+) -> Result<String, CacheError> {
+    serde_json::to_string(&[environment_id, sub_key])
+        .map_err(|err| CacheError::InvalidInput(format!("failed to encode composite key: {err}")))
+}
+
+/// Validates a `note_outbox` JSON payload against `NoteOutboxRow` so malformed rows fail closed
+/// instead of being silently accepted into cleanup authorization.
+pub(crate) fn validate_note_outbox_payload(
+    env_id: &str,
+    note_path: &str,
+    raw: &str,
+) -> Result<(), CacheError> {
+    let parsed: JsonValue = serde_json::from_str(raw).map_err(|err| {
+        CacheError::InvalidInput(format!(
+            "legacy note_outbox ({env_id:?}, {note_path:?}) has invalid JSON ({err}); refusing incomplete cutover"
+        ))
+    })?;
+    let Some(obj) = parsed.as_object() else {
+        return Err(CacheError::InvalidInput(format!(
+            "legacy note_outbox ({env_id:?}, {note_path:?}) must be a JSON object; refusing incomplete cutover"
+        )));
+    };
+    let require_non_empty_str = |field: &str| -> Result<(), CacheError> {
+        match obj.get(field).and_then(JsonValue::as_str) {
+            Some(s) if !s.is_empty() => Ok(()),
+            _ => Err(CacheError::InvalidInput(format!(
+                "legacy note_outbox ({env_id:?}, {note_path:?}) missing/invalid string {field:?}; refusing incomplete cutover"
+            ))),
+        }
+    };
+    require_non_empty_str("environmentId")?;
+    require_non_empty_str("path")?;
+    if !matches!(obj.get("body"), Some(JsonValue::String(_))) {
+        return Err(CacheError::InvalidInput(format!(
+            "legacy note_outbox ({env_id:?}, {note_path:?}) missing/invalid string \"body\"; refusing incomplete cutover"
+        )));
+    }
+    if !matches!(obj.get("localUpdatedAt"), Some(JsonValue::Number(_))) {
+        return Err(CacheError::InvalidInput(format!(
+            "legacy note_outbox ({env_id:?}, {note_path:?}) missing/invalid number \"localUpdatedAt\"; refusing incomplete cutover"
+        )));
+    }
+    if !matches!(
+        obj.get("state").and_then(JsonValue::as_str),
+        Some("pending" | "conflict")
+    ) {
+        return Err(CacheError::InvalidInput(format!(
+            "legacy note_outbox ({env_id:?}, {note_path:?}) missing/invalid \"state\" (expected \"pending\"|\"conflict\"); refusing incomplete cutover"
+        )));
+    }
+    if !matches!(
+        obj.get("baseRevision"),
+        Some(JsonValue::Null | JsonValue::String(_) | JsonValue::Number(_))
+    ) {
+        return Err(CacheError::InvalidInput(format!(
+            "legacy note_outbox ({env_id:?}, {note_path:?}) missing/invalid \"baseRevision\"; refusing incomplete cutover"
+        )));
+    }
+    if !matches!(
+        obj.get("current"),
+        Some(JsonValue::Null | JsonValue::Object(_))
+    ) {
+        return Err(CacheError::InvalidInput(format!(
+            "legacy note_outbox ({env_id:?}, {note_path:?}) missing/invalid \"current\"; refusing incomplete cutover"
+        )));
+    }
+    if !matches!(
+        obj.get("inFlight"),
+        Some(JsonValue::Null | JsonValue::Object(_))
+    ) {
+        return Err(CacheError::InvalidInput(format!(
+            "legacy note_outbox ({env_id:?}, {note_path:?}) missing/invalid \"inFlight\"; refusing incomplete cutover"
+        )));
+    }
+    Ok(())
+}
+
+/// Validates a `thread-outbox/*.json` file against `QueuedThreadMessageSchema`
+/// (`apps/mobile/src/state/thread-outbox-model.ts:64-87`).
+pub(crate) fn validate_queued_thread_message_payload(
+    file_name: &str,
+    raw: &str,
+) -> Result<(), CacheError> {
+    let parsed: JsonValue = serde_json::from_str(raw).map_err(|err| {
+        CacheError::InvalidInput(format!(
+            "legacy thread-outbox file {file_name:?} contains invalid JSON ({err}); refusing incomplete cutover"
+        ))
+    })?;
+    let Some(obj) = parsed.as_object() else {
+        return Err(CacheError::InvalidInput(format!(
+            "legacy thread-outbox file {file_name:?} must be a JSON object; refusing incomplete cutover"
+        )));
+    };
+    let version = obj.get("schemaVersion").and_then(JsonValue::as_i64);
+    if !matches!(version, Some(1..=4)) {
+        return Err(CacheError::InvalidInput(format!(
+            "legacy thread-outbox file {file_name:?} missing/invalid schemaVersion (expected 1..=4); refusing incomplete cutover"
+        )));
+    }
+    for field in [
+        "environmentId",
+        "threadId",
+        "messageId",
+        "commandId",
+        "createdAt",
+    ] {
+        if !matches!(obj.get(field).and_then(JsonValue::as_str), Some(s) if !s.is_empty()) {
+            return Err(CacheError::InvalidInput(format!(
+                "legacy thread-outbox file {file_name:?} missing/invalid {field:?}; refusing incomplete cutover"
+            )));
+        }
+    }
+    if !matches!(obj.get("text"), Some(JsonValue::String(_))) {
+        return Err(CacheError::InvalidInput(format!(
+            "legacy thread-outbox file {file_name:?} missing/invalid string \"text\"; refusing incomplete cutover"
+        )));
+    }
+    if !matches!(obj.get("attachments"), Some(JsonValue::Array(_))) {
+        return Err(CacheError::InvalidInput(format!(
+            "legacy thread-outbox file {file_name:?} missing/invalid array \"attachments\"; refusing incomplete cutover"
+        )));
+    }
+    Ok(())
+}
+
+/// Decodes `hot-shell:v1` JSON snapshot. Fails closed on corrupt snapshot JSON or malformed
+/// `composerDrafts` containers so user drafts cannot be lost when legacy files are cleaned up.
 pub(crate) fn decode_hot_shell_snapshot(
     raw: &str,
     fallback_ts: i64,
     staged: &mut StagedLegacyImport,
 ) -> Result<(), CacheError> {
-    let Ok(JsonValue::Object(root)) = serde_json::from_str::<JsonValue>(raw) else {
-        return Ok(());
+    let parsed: JsonValue = serde_json::from_str(raw).map_err(|err| {
+        CacheError::InvalidInput(format!(
+            "legacy hot-shell:v1 snapshot contains invalid JSON ({err}); refusing incomplete cutover"
+        ))
+    })?;
+    let Some(root) = parsed.as_object() else {
+        return Err(CacheError::InvalidInput(
+            "legacy hot-shell:v1 snapshot must be a JSON object; refusing incomplete cutover"
+                .into(),
+        ));
     };
     let saved_at = root
         .get("savedAt")
@@ -170,7 +282,14 @@ pub(crate) fn decode_hot_shell_snapshot(
         }
     }
 
-    if let Some(JsonValue::Object(drafts)) = root.get("composerDrafts") {
+    if let Some(drafts_val) = root.get("composerDrafts")
+        && !drafts_val.is_null()
+    {
+        let Some(drafts) = drafts_val.as_object() else {
+            return Err(CacheError::InvalidInput(
+                "legacy hot-shell:v1 composerDrafts must be a JSON object; refusing incomplete cutover".into(),
+            ));
+        };
         for (draft_key, draft_val) in drafts {
             let Some(text) = draft_val.as_str() else {
                 return Err(CacheError::InvalidInput(format!(
@@ -195,6 +314,78 @@ pub(crate) fn decode_hot_shell_snapshot(
             })?;
             staged.imported_drafts += 1;
         }
+    }
+    Ok(())
+}
+
+pub(crate) fn stage_thread_outbox_dir(
+    dir: &Path,
+    now_ms: i64,
+    guard: Option<&ExternalOpGuard>,
+    staged: &mut StagedLegacyImport,
+) -> Result<(), CacheError> {
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        if let Some(g) = guard {
+            g.check_cancelled()?;
+        }
+        let entry = entry?;
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        if paths.len() >= MAX_LEGACY_FILES {
+            return Err(CacheError::InvalidInput(format!(
+                "legacy thread-outbox directory exceeds MAX_LEGACY_FILES ({MAX_LEGACY_FILES}); refusing incomplete cutover"
+            )));
+        }
+        let meta = fs::symlink_metadata(&path)?;
+        if !meta.file_type().is_file() {
+            return Err(CacheError::InvalidInput(format!(
+                "legacy thread-outbox entry {} is not a regular file; refusing incomplete cutover",
+                path.display()
+            )));
+        }
+        if meta.len() > MAX_LEGACY_FILE_BYTES {
+            return Err(CacheError::InvalidInput(format!(
+                "legacy thread-outbox file {} ({} bytes) exceeds MAX_LEGACY_FILE_BYTES; refusing incomplete cutover",
+                path.display(),
+                meta.len()
+            )));
+        }
+        paths.push(path);
+    }
+    paths.sort();
+    for path in paths {
+        if let Some(g) = guard {
+            g.check_cancelled()?;
+        }
+        let Some(file_name) = path.file_name().and_then(|s| s.to_str()) else {
+            return Err(CacheError::InvalidInput(format!(
+                "legacy thread-outbox filename {} is not valid UTF-8",
+                path.display()
+            )));
+        };
+        let raw = fs::read_to_string(&path)?;
+        if raw.len() > MAX_KV_VALUE_BYTES {
+            return Err(CacheError::InvalidInput(format!(
+                "legacy thread-outbox file {file_name:?} exceeds MAX_KV_VALUE_BYTES"
+            )));
+        }
+        validate_queued_thread_message_payload(file_name, &raw)?;
+        staged.push_kv(KvWrite {
+            namespace: "thread_outbox".to_owned(),
+            key: file_name.to_owned(),
+            value: raw,
+            durability: KvDurability::Durable,
+            expires_at_ms: None,
+            updated_at_ms: now_ms,
+        })?;
+        staged
+            .cleanup_manifest
+            .legacy_file_paths
+            .push(path.to_string_lossy().into_owned());
+        staged.imported_outbox_entries += 1;
     }
     Ok(())
 }
