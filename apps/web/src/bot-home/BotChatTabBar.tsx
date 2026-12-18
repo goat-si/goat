@@ -43,8 +43,10 @@ export function BotChatTabBar({ tabs, activeThreadId, canReopen, busy, labels, o
   const returnFocus = useRef<HTMLElement | null>(null);
   // Set once a rename ends, so the blur that returning focus causes neither saves twice nor saves a cancelled one.
   const renameEnded = useRef(false);
-  const startRename = (tab: BotChatTabRow) => {
+  const bar = useRef<HTMLDivElement | null>(null);
+  const startRename = (tab: BotChatTabRow, returnTo: HTMLElement | null = null) => {
     renameEnded.current = false;
+    returnFocus.current = returnTo;
     setDraft(tab.title);
     setRenaming(tab.threadId);
   };
@@ -83,21 +85,35 @@ export function BotChatTabBar({ tabs, activeThreadId, canReopen, busy, labels, o
         return true;
       case "rename":
         if (!active) return false;
-        returnFocus.current = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
-        startRename(active);
+        startRename(active, document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null);
         return true;
       case "next":
       case "previous": {
         if (tabs.length < 2) return false;
         const step = command === "next" ? 1 : -1;
         const target = tabs[(Math.max(index, 0) + step + tabs.length) % tabs.length];
-        if (target) onSelect(target.threadId);
+        if (!target) return true;
+        onSelect(target.threadId);
+        // Keyboard focus on a tab follows the switch, so F2 or Delete there acts on the tab now showing.
+        const node = bar.current;
+        if (node?.contains(document.activeElement)) {
+          const el = [...node.querySelectorAll<HTMLElement>("[data-bot-chat-tab]")].find((t) => t.dataset.botChatTab === target.threadId);
+          el?.focus({ preventScroll: true });
+        }
         return true;
       }
     }
   });
   // A ref callback with cleanup (React 19) registers the bar for its mounted lifetime; its identity never changes.
-  const registerCommands = useStableCallback((node: HTMLDivElement | null) => (node ? registerBotTabCommands(runCommand) : undefined));
+  const registerCommands = useStableCallback((node: HTMLDivElement | null) => {
+    if (!node) return undefined;
+    bar.current = node;
+    const unregister = registerBotTabCommands(runCommand);
+    return () => {
+      unregister();
+      bar.current = null;
+    };
+  });
   const onTabKey = (event: KeyboardEvent<HTMLDivElement>, tab: BotChatTabRow) => {
     if (isImeComposingEvent(event)) return;
     if (event.key === "F2") {

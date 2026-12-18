@@ -29,7 +29,7 @@ const keyEvent = (key: string, patch: Partial<ShortcutKeyEventLike> = {}): Short
 
 describe("bot chat tab shortcuts", () => {
   it("maps the bot chat tab keys only while the bot chat has focus, per platform (#6310)", () => {
-    document.body.innerHTML = '<div data-bot-chat-column><div contenteditable="true" id="composer"></div></div><aside id="panel"><button id="panel-button"></button></aside>';
+    document.body.innerHTML = '<div data-bot-chat-column><div data-bot-chat-tabs role="tablist"></div><div contenteditable="true" id="composer"></div></div><aside id="panel"><button id="panel-button"></button></aside>';
     const inChat = document.getElementById("composer")!;
     const inPanel = document.getElementById("panel-button")!;
     const live = (platform: string, key: string, target: Element, patch: Partial<ShortcutKeyEventLike> = {}) =>
@@ -58,6 +58,21 @@ describe("bot chat tab shortcuts", () => {
       expect(live("Win32", "w", document.body, { code: "KeyW", ctrlKey: true })).toEqual({ type: "bot_tab", command: "close" });
       // Dialogs and the terminal keep them.
       expect(resolveDailyShortcut(keyEvent("w", { target: inChat, code: "KeyW", ctrlKey: true }), macCtx({ platform: "Win32", hasOverlay: true }), liveDailyShortcutLookup)).toBeNull();
+    } finally {
+      document.body.innerHTML = "";
+    }
+  });
+
+  it("leaves the tab keys global in a bot chat without a tab bar, and follows a loading Hub chat's tab bar", () => {
+    const win = (key: string, target: Element, patch: Partial<ShortcutKeyEventLike> = {}) =>
+      resolveDailyShortcut(keyEvent(key, { target, ctrlKey: true, ...patch }), macCtx({ platform: "Win32", inEditable: true }), liveDailyShortcutLookup);
+    try {
+      document.body.innerHTML = '<div data-bot-chat-column><textarea id="composer"></textarea></div>';
+      expect(win("w", document.getElementById("composer")!, { code: "KeyW" })).toEqual({ type: "close_active" });
+      expect(win("t", document.getElementById("composer")!, { code: "KeyT" })).toBeNull();
+      // A Hub chat still loading shows its tab bar outside the chat column.
+      document.body.innerHTML = '<main><div data-bot-chat-tabs role="tablist"><div role="tab" tabindex="0" id="tab"></div></div><div role="status"></div></main>';
+      expect(win("w", document.getElementById("tab")!, { code: "KeyW" })).toEqual({ type: "bot_tab", command: "close" });
     } finally {
       document.body.innerHTML = "";
     }

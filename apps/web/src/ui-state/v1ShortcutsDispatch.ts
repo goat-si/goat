@@ -332,14 +332,16 @@ export function dispatchDailyShortcut(
     }
 
     case "bot_tab": {
-      // #6310: the shown bot's tab bar acts on its active tab. The first chat never closes, so Cmd/Ctrl+W there keeps
-      // closing the right panel as before; any other command with nothing to act on leaves the key alone.
+      // #6310: the shown bot's tab bar acts on its active tab. The first chat never closes, so the default Cmd/Ctrl+W
+      // there keeps closing the right panel as before (a person's own botTab.close chord never does); any other command
+      // with nothing to act on leaves the key alone.
       if (cur.ui.mode !== "bots") return false;
       if (runBotTabCommand(action.command)) {
         event.preventDefault();
         return true;
       }
-      return action.command === "close" ? closeBotRightPanel(cur, deps, event) : false;
+      const defaultClose = action.command === "close" && (lookup.isDefaultCommandBinding?.("botTab.close") ?? false);
+      return defaultClose ? closeBotRightPanel(cur, deps, event) : false;
     }
 
     case "stop_turn":

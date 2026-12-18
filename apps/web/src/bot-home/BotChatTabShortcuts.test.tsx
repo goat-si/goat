@@ -5,6 +5,7 @@
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setWebLocaleForTest } from "../i18n/index.ts";
+import { removeLocalKeybindingRule, upsertLocalKeybindingRule } from "../keybindingsStore.ts";
 import { rememberBotChat } from "./botChatTabs.ts";
 import { click, mountBotHome, setUpDom, tearDown, waitFor } from "./botHomeAppHarness.tsx";
 
@@ -144,5 +145,34 @@ describe("bot chat tab shortcuts (#6310)", { timeout: 30_000 }, () => {
     await setInput(input, "Inline name");
     await act(async () => { input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
     await waitFor(() => host.world.threads[id]?.card.title === "Inline name", "the inline rename on the host");
+  });
+
+  it("moves keyboard focus with Ctrl+Tab from a focused tab, so F2 there renames the tab now showing", async () => {
+    usePlatform("Win32");
+    const { container } = await mountBotHome({ botId: "standup" });
+    const id = await openSecondTab(container);
+    const second = container.querySelector<HTMLElement>(`[data-bot-chat-tab="${id}"]`)!;
+    await act(async () => { second.focus(); });
+    await press(second, { key: "Tab", code: "Tab", ctrlKey: true });
+    await waitFor(() => activeTab(container) === "t-standup", "Ctrl+Tab to the first tab");
+    expect((document.activeElement as HTMLElement | null)?.dataset.botChatTab).toBe("t-standup");
+    await press(document.activeElement!, { key: "F2", code: "F2" });
+    await waitFor(() => container.querySelector('[data-bot-chat-tab="t-standup"] input'), "the first tab's rename field");
+    expect(container.querySelector(`[data-bot-chat-tab="${id}"] input`)).toBeNull();
+  });
+
+  it("never closes the right panel from the first tab on a person's own botTab.close chord", async () => {
+    usePlatform("Win32");
+    const rule = { command: "botTab.close" as const, key: "mod+shift+w", when: "botChatFocus" };
+    expect(upsertLocalKeybindingRule(rule).ok).toBe(true);
+    try {
+      const { container, store } = await mountBotHome({ botId: "standup", panelOpen: true });
+      await waitFor(() => container.querySelector("[data-bot-chat-tabs]"), "the tab bar");
+      const event = await press(await composer(container), { key: "W", code: "KeyW", ctrlKey: true, shiftKey: true });
+      expect(event.defaultPrevented).toBe(false);
+      expect(store.get().panelOpen).toBe(true);
+    } finally {
+      removeLocalKeybindingRule(rule);
+    }
   });
 });

@@ -30,8 +30,9 @@ is out of scope here.
 - New contract commands `botTab.new`, `botTab.close`, `botTab.rename`, `botTab.next`, `botTab.previous` and
   `botTab.reopen` (`packages/contracts/src/keybindings.ts` `BOT_TAB_KEYBINDING_COMMANDS`). Older clients drop the
   unknown commands (`ResolvedKeybindingsConfig` is forward compatible). The host stores keybindings as opaque rules.
-- Their defaults hold only while the bot chat has focus (`botChatFocus`: focus inside Workspace's
-  `[data-bot-chat-column]`, or no focused element while that column is shown). Cmd/Ctrl+T new, Cmd/Ctrl+W close,
+- Their defaults hold only while a bot chat that shows its tab bar has focus (`botChatFocus`: focus inside Workspace's
+  `[data-bot-chat-column]` or the tab bar itself, which sits outside the column while a Hub chat loads, or no focused
+  element while it is shown). Without a tab bar the keys keep their global commands. Cmd/Ctrl+T new, Cmd/Ctrl+W close,
   Cmd/Ctrl+Shift+T reopen, F2 rename in place, Ctrl+Tab / Ctrl+Shift+Tab and Cmd/Ctrl+Shift+] / [ next and previous.
   Ctrl+Tab is Ctrl on macOS too, because Cmd+Tab is the app switcher. macOS Ctrl+W stays the text field's own key.
 - `botChatFocus` is read from the key event's own target inside `resolveShortcutCommand`, as `editableFocus` is, so
@@ -44,8 +45,9 @@ is out of scope here.
 - The mounted `BotChatTabBar` carries out the commands through `ui-state/botTabCommands.ts`, the way
   `modelPicker.toggle` reaches the active model chip. It registers with a React 19 ref callback that returns its cleanup,
   so the frozen effect-hook ratchet does not grow. Tab operations keep the bar's busy guard, error line and remembered
-  chat. A command with nothing to act on returns false. Cmd/Ctrl+W on the first chat, which never closes, keeps closing
-  the right panel as before.
+  chat. A command with nothing to act on returns false. The default Cmd/Ctrl+W on the first chat, which never closes,
+  keeps closing the right panel as before. A person's own `botTab.close` chord never does. Ctrl+Tab from a focused
+  tab moves keyboard focus to the tab now showing.
 - F2 starts the tab bar's inline rename on the active tab. Enter or Escape returns focus to where it came from (the
   composer), and a guard stops the blur that this causes from saving twice or saving a cancelled name.
 - Not changed (issue section 5, minor): Alt-only shortcuts still wait while an IME composition is active
@@ -73,3 +75,16 @@ is out of scope here.
 
 NOT RUN: a live Windows desktop app against a macOS host (the report's setup); the Playwright/browser vitest project;
 the full web vitest suite; `scripts/ci-full.sh` (release-cut gate only).
+
+## Review (Codex gpt-6.3-astra, high, default tier)
+
+- Round 1 on `2c8a791744`: approve, 0 P0 and 0 P1. Four P2s and one P3, fixed in the follow-up commit with tests
+  that failed on `2c8a791744` (3 failed, then passed):
+  - After Ctrl+Tab, keyboard focus stayed on the previous tab, so F2 there renamed the wrong tab.
+  - `botChatFocus` missed the tab bar of a loading Hub chat, and it claimed Cmd/Ctrl+T in a bot chat without a tab
+    bar.
+  - The first-tab fallback closed the right panel on a person's own `botTab.close` chord.
+  - P3: a keyboard rename's return-focus target outlived a blur and redirected a later rename started on the tab.
+- Open, not fixed here (P2): an older client that saves keybindings drops custom rules for commands it does not know,
+  `botTab.*` included (`apps/web/src/keybindingsStore.ts`, host appearance store). This holds for any new
+  keybinding command, so it is outside this fix.
