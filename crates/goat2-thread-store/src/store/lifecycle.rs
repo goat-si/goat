@@ -166,6 +166,7 @@ impl Store {
             creating: Mutex::new(HashSet::new()),
             creating_done: std::sync::Condvar::new(),
             compact_pause: Mutex::new(None),
+            compact_queue: Arc::default(),
             sync_group: SyncGroup::default(),
             writers: Mutex::new(crate::writers::Writers::new(max_open_logs)),
             flush_waker: Mutex::new(None),
