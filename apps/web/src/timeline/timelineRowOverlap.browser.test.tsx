@@ -576,6 +576,92 @@ describe("Wave 5D timeline row overlap & thread-switch regressions", () => {
     expect(visibleTextsAfter).toContain(savedTurnMatch![0]);
   });
 
+  it("keyed ThreadMode switch to a middle-restored thread stays masked across a >250ms first-frame stall until scrollTop restores", async () => {
+    await page.viewport(1200, 800);
+    const world = demoWorld();
+    const base = Object.values(world.threads)[0]!;
+    for (const id of Object.keys(world.threads)) delete world.threads[id];
+    const tA = "t-wave5d-slow-a";
+    const tB = "t-wave5d-slow-b";
+    world.threads[tA] = { ...base, card: { ...base.card, id: tA, title: "Slow Thread A", status: "idle" }, lines: makeLongThreadLines(tA, 20) };
+    world.threads[tB] = { ...base, card: { ...base.card, id: tB, title: "Slow Thread B", status: "idle" }, lines: makeLongThreadLines(tB, 20) };
+    const fake = new FakeHost(world);
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "integration" });
+    const host = document.createElement("div");
+    host.style.cssText = "width:1200px;height:800px;overflow:hidden";
+    document.body.append(host);
+    const root = createRoot(host);
+    let setThread!: (id: string) => void;
+    function Mounted() {
+      const [ui, setUi] = useState<UiState>({ ...DEFAULT_UI, mode: "threads", threadId: tA });
+      setThread = (id) => setUi((old) => ({ ...old, threadId: id }));
+      return (
+        <HostProvider value={{ client, now: () => new Date(BASE + 3_600_000), desktop: false, build: null }}>
+          <V1I18n>
+            <ThreadMode
+              ui={ui}
+              setUi={(patch) => setUi((old) => ({ ...old, ...(typeof patch === "function" ? patch(old) : patch) }))}
+              rail={null}
+              lights={null}
+              stamp={null}
+              toggleSidebar={() => {}}
+            />
+          </V1I18n>
+        </HostProvider>
+      );
+    }
+    root.render(<Mounted />);
+    cleanups.push(() => {
+      vi.useRealTimers();
+      root.unmount();
+      client.close();
+      host.remove();
+    });
+    await vi.waitFor(
+      () => expect(host.querySelector<HTMLElement>(".messages-timeline-scroll")?.dataset.timelineReady).toBe("true"),
+      { timeout: 10_000 },
+    );
+    await frames(8);
+
+    act(() => setThread(tB));
+    await vi.waitFor(
+      () => expect(host.querySelector<HTMLElement>(".messages-timeline-scroll")?.dataset.timelineReady).toBe("true"),
+      { timeout: 10_000 },
+    );
+    await frames(6);
+    const scrollerB = host.querySelector<HTMLElement>(".messages-timeline-scroll")!;
+    scrollerB.scrollTop = Math.round(scrollerB.scrollHeight * 0.45);
+    scrollerB.dispatchEvent(new Event("scroll"));
+    await frames(8);
+
+    act(() => setThread(tA));
+    await frames(10);
+
+    // Simulate a loaded CPU where mounting B + the first frame exceeds 250ms wall-clock
+    // before LegendList's 2-frame runWhenReady executes scrollToIndex.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance", "Date"] });
+    const snapshots: FrameGeometrySnapshot[] = [];
+    act(() => setThread(tB));
+    snapshots.push(measureTimelineGeometry(host));
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+    snapshots.push(measureTimelineGeometry(host));
+    vi.useRealTimers();
+    for (let f = 1; f <= 15; f += 1) {
+      await frame();
+      snapshots.push(measureTimelineGeometry(host));
+    }
+    for (const snap of snapshots) {
+      if (snap.opacity > 0 && snap.visibleCount > 0) {
+        expect(snap.maxOverlap, `visible overlap ${snap.worstPair}`).toBeLessThanOrEqual(1);
+        expect(snap.scrollTop).toBeGreaterThan(500);
+      }
+    }
+    expect(snapshots[snapshots.length - 1]!.opacity).toBe(1);
+    expect(snapshots[snapshots.length - 1]!.scrollTop).toBeGreaterThan(500);
+  });
+
   it("in-place MessagesTimeline thread switch (A->B->A) never paints visible overlapping rows or stale scroll, and empty/BotChat/wheel-cancel stay safe", async () => {
     await page.viewport(1100, 750);
     const world = demoWorld();
