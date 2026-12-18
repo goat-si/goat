@@ -8,6 +8,7 @@
  * - Propagates permanent failures and throws `RustShellDeferredError` on lifecycle deferral.
  */
 
+import { utf8ByteLength } from "@goat2/client";
 import type { HotShellKvStore } from "./hot-shell-store";
 import {
   RUST_SHELL_MAX_KV_BATCH_BYTES,
@@ -21,8 +22,9 @@ import {
 } from "./rustShellStoreTypes";
 
 const MAX_L0_CACHE_ENTRIES = 256;
+/** Matches `HOT_SHELL_MAX_BYTES` (256 KiB UTF-8) so every valid hot-shell snapshot stays in L0. */
 const MAX_L0_CACHE_VALUE_BYTES = 256 * 1024;
-const MAX_L0_CACHE_TOTAL_BYTES = 512 * 1024;
+const MAX_L0_CACHE_TOTAL_BYTES = 768 * 1024;
 const MAX_KEY_VERSION_ENTRIES = 2048;
 
 export interface RustShellKvAdapter {
@@ -139,11 +141,11 @@ export function createRustShellKvAdapter(
         cache.delete(key);
         cacheTotalBytes -= existing.bytes;
       }
-      pinnedEntries.set(key, { value, expiresAtMs, bytes: value.length * 2 });
+      pinnedEntries.set(key, { value, expiresAtMs, bytes: utf8ByteLength(value) });
       return;
     }
     cacheEvict(key);
-    const bytes = value.length * 2;
+    const bytes = utf8ByteLength(value);
     if (bytes > MAX_L0_CACHE_VALUE_BYTES) return;
     while (
       cache.size >= MAX_L0_CACHE_ENTRIES ||

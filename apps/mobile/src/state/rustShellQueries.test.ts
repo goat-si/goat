@@ -16,6 +16,7 @@ import {
   type RustShellKvEntry,
   type RustShellStoreNative,
 } from "../persistence/rustShellStore";
+import { clearConversationCache, setLaunchConversationCache, type ConversationCacheNative } from "../connection/conversation-cache";
 import { clearActiveRustShellEnvironment } from "../connection/rust-shell-persistence";
 import { rustShellScopedMachineId } from "../persistence/shell-cold-index";
 import {
@@ -733,5 +734,38 @@ describe("rustShellQueries & threadListV2 Rust CardIndexes integration", () => {
       cur = pg.nextCursor;
     }
     expect(seenPri.size).toBe(513);
+
+    // 10. P1 #3: Store lazily activated MID-`clearConversationCache({ type: "all" })` inherits module global-clear barrier (0 orphaned remote cards!).
+    setLaunchConversationCache(null);
+    setActiveRustShellStore(null);
+    let releaseColdPrefix!: () => void;
+    let markColdCardsDone!: () => void;
+    const coldCardsDone = new Promise<void>((r) => { markColdCardsDone = r; });
+    const { store: coldTemplate, cardMap: coldCards } = createFakeQueryStore([]);
+    const origColdPrefix = coldTemplate.native.clearKvPrefix;
+    const coldUnified: ConversationCacheNative & RustShellStoreNative = {
+      ...coldTemplate.native,
+      loadBaseline: async () => null,
+      saveBaseline: async () => ({ status: "saved" as const }),
+      removeScopes: async () => undefined,
+      listScopes: async () => [],
+      clear: async () => undefined,
+      clearKvPrefix: async (prefix, ess) => {
+        if (prefix === "goat2:shell-") {
+          markColdCardsDone();
+          await new Promise<void>((r) => { releaseColdPrefix = r; });
+        }
+        return origColdPrefix(prefix, ess);
+      },
+    };
+    const clearColdP = clearConversationCache({ type: "all" }, async () => coldUnified);
+    await coldCardsDone;
+    // Lazily activate brand-new store mid-global-clear and attempt remote live card insert:
+    const midActivatedStore = createActiveRustShellStore(coldUnified);
+    setActiveRustShellStore(midActivatedStore);
+    const midRemoteSync = syncLiveShellThreadsToRustIndex(midActivatedStore, [remoteShell]);
+    releaseColdPrefix();
+    await Promise.all([clearColdP, midRemoteSync]);
+    expect(coldCards.size).toBe(0);
   });
 });

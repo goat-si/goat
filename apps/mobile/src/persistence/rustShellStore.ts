@@ -181,6 +181,9 @@ interface PendingEnvManifestClear {
  * `(machineId, threadId)` identities, reconciles persisted keys after cold restart or partial
  * chunk deferral, and commits cursor/manifest KV atomically only after every card chunk succeeds.
  */
+/** Module-level global-clear barrier inherited even by stores lazily activated mid-clear. */
+let moduleGlobalClearsInFlight = 0;
+
 export function createRustShellCardSync(
   native: RustShellStoreNative,
   options?: {
@@ -239,7 +242,7 @@ export function createRustShellCardSync(
     startEpoch: number,
     syncOptions?: RustShellSyncOptions,
   ): Promise<RustShellCardSyncResult> => {
-    if (activeGlobalClears > 0 || globalClearEpoch !== startEpoch) {
+    if (activeGlobalClears > 0 || moduleGlobalClearsInFlight > 0 || globalClearEpoch !== startEpoch) {
       return { upserted: 0, deleted: 0, skipped: 0, outcome: { status: "deferred", reason: "cleared" } };
     }
     let knownState: EnvSyncState;
@@ -256,7 +259,7 @@ export function createRustShellCardSync(
       options?.onError?.("reconcile", cause);
       throw cause;
     }
-    if (activeGlobalClears > 0 || globalClearEpoch !== startEpoch) {
+    if (activeGlobalClears > 0 || moduleGlobalClearsInFlight > 0 || globalClearEpoch !== startEpoch) {
       return { upserted: 0, deleted: 0, skipped: 0, outcome: { status: "deferred", reason: "cleared" } };
     }
     const previous = knownState.cards;
@@ -750,14 +753,24 @@ export function createRustShellCardSync(
       expectedClearRevision !== undefined &&
       options?.getClearRevision !== undefined &&
       options.getClearRevision() !== expectedClearRevision;
-    if (activeGlobalClears > 0 || globalClearEpoch !== startEpoch || isStaleClearRev()) {
+    if (
+      activeGlobalClears > 0 ||
+      moduleGlobalClearsInFlight > 0 ||
+      globalClearEpoch !== startEpoch ||
+      isStaleClearRev()
+    ) {
       return { status: "deferred", reason: "stale-clear-revision" };
     }
     if (upserts.length === 0 && deletes.length === 0) {
       return { status: "saved" };
     }
     const owned = await ensureKnownState(environmentId, startEpoch);
-    if (activeGlobalClears > 0 || globalClearEpoch !== startEpoch || isStaleClearRev()) {
+    if (
+      activeGlobalClears > 0 ||
+      moduleGlobalClearsInFlight > 0 ||
+      globalClearEpoch !== startEpoch ||
+      isStaleClearRev()
+    ) {
       return { status: "deferred", reason: "stale-clear-revision" };
     }
     const workingState = new Map<string, RustShellCardRecord | null>(owned);
@@ -767,7 +780,12 @@ export function createRustShellCardSync(
       Math.ceil(deletes.length / RUST_SHELL_MAX_CARDS_PER_TX),
     );
     for (let idx = 0; idx < totalChunks; idx += 1) {
-      if (activeGlobalClears > 0 || globalClearEpoch !== startEpoch || isStaleClearRev()) {
+      if (
+        activeGlobalClears > 0 ||
+        moduleGlobalClearsInFlight > 0 ||
+        globalClearEpoch !== startEpoch ||
+        isStaleClearRev()
+      ) {
         return { status: "deferred", reason: "stale-clear-revision" };
       }
       const upChunk = upserts.slice(
@@ -996,6 +1014,18 @@ export function subscribeActiveRustShellStore(listener: () => void): () => void 
   return () => {
     activeStoreListeners.delete(listener);
   };
+}
+
+/** Acquires the module-level global-clear barrier (blocks even stores lazily activated mid-clear). */
+export async function beginRustShellGlobalClearBarrier(): Promise<void> {
+  moduleGlobalClearsInFlight += 1;
+  await activeRustShellStore?.cardSync.beginGlobalClear?.();
+}
+
+/** Releases the module-level global-clear barrier and notifies any currently active store. */
+export function endRustShellGlobalClearBarrier(): void {
+  moduleGlobalClearsInFlight = Math.max(0, moduleGlobalClearsInFlight - 1);
+  activeRustShellStore?.cardSync.endGlobalClear?.();
 }
 
 export function createActiveRustShellStore(

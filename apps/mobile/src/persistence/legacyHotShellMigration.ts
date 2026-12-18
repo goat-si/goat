@@ -393,13 +393,13 @@ export async function migrateLegacyHotShellToRust(
   try {
     const startGuard = await captureNativeReadGuard(native);
     if (!startGuard.ok) {
-      if (overlay !== null) cancelRustHotShellMigrationOverlay(overlay);
+      // Preserve `overlay` across pre-sentinel deferrals (e.g. Launch #2 starting paused) so
+      // drafts and writes flushed before foreground resume are captured and merged cleanly.
       return { status: "deferred", reason: startGuard.reason, imported: 0, skipped: 0 };
     }
     const sentinel = await native.getKv(LEGACY_HOT_SHELL_MIGRATION_SENTINEL_KEY, null);
     const sentinelCheck = await verifyNativeReadGuard(native, startGuard.generation);
     if (sentinelCheck !== null) {
-      if (overlay !== null) cancelRustHotShellMigrationOverlay(overlay);
       return { status: "deferred", reason: sentinelCheck, imported: 0, skipped: 0 };
     }
 

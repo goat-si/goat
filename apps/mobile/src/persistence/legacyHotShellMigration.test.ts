@@ -1118,5 +1118,52 @@ describe("legacyHotShellMigration & unified Rust KV steady state", () => {
       "env-abc:c": "C",
       "env-abc:d": "D",
     });
+
+    // 4. P1 #1 (Launch #2 paused BEFORE sentinel read loses Draft B) + P1 #2 (valid >128 KiB UTF-8 snapshot with 20x7000-char drafts survives hydration + Draft B merge).
+    resetHotShellStoreForTests();
+    const fakeLarge = createFakeUnifiedNative();
+    const sLarge1 = createActiveRustShellStore(fakeLarge.native);
+    setActiveRustShellStore(sLarge1);
+    await migrateLegacyHotShellToRust({
+      native: fakeLarge.native,
+      kvAdapter: sLarge1.kvAdapter,
+      openLegacyDb: () => null,
+    });
+    for (let i = 0; i < 20; i += 1) {
+      scheduleHotShellComposerDraftWrite(`env-big:d${i}`, `d${i}:` + "x".repeat(7_000));
+    }
+    await flushHotShellComposerDraftWrites();
+    await sLarge1.kvAdapter.drainInFlight();
+    const bigRaw = fakeLarge.kv.get(HOT_SHELL_SNAPSHOT_KEY)?.value ?? "";
+    expect(bigRaw.length).toBeGreaterThan(135_000);
+
+    // Simulate Launch #2 starting PAUSED (fails startGuard BEFORE sentinel read!):
+    resetHotShellStoreForTests();
+    fakeLarge.setStatus({ phase: "paused", generation: 1 });
+    const sLarge2 = createActiveRustShellStore(fakeLarge.native);
+    setActiveRustShellStore(sLarge2);
+    const pausedAttempt = await migrateLegacyHotShellToRust({
+      native: fakeLarge.native,
+      kvAdapter: sLarge2.kvAdapter,
+      openLegacyDb: () => null,
+    });
+    expect(pausedAttempt.status).toBe("deferred");
+    // Flush Draft B while still paused before resume!
+    scheduleHotShellComposerDraftWrite("env-big:late-b", "Late B while paused");
+    await flushHotShellComposerDraftWrites();
+
+    // Resume active -> hydrates >135 KiB snapshot from Rust AND merges Late B on top of all 20 drafts!
+    fakeLarge.setStatus({ phase: "active", generation: 2 });
+    const resumedAttempt = await migrateLegacyHotShellToRust({
+      native: fakeLarge.native,
+      kvAdapter: sLarge2.kvAdapter,
+      openLegacyDb: () => null,
+    });
+    expect(resumedAttempt.status).toBe("already-migrated");
+    const mergedDrafts = readHotShellSnapshotSync()?.composerDrafts ?? {};
+    expect(mergedDrafts["env-big:late-b"]).toBe("Late B while paused");
+    expect(mergedDrafts["env-big:d0"]?.length).toBe(7_003);
+    expect(mergedDrafts["env-big:d19"]?.length).toBe(7_004);
+    expect(Object.keys(mergedDrafts).length).toBe(21);
   });
 });

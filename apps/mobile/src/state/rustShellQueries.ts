@@ -440,15 +440,35 @@ export function syncLiveShellThreadsToRustIndex(
       }
       for (const envId of envIds) {
         if (isStaleClear()) return false;
+        const envUpserts = upsertsByEnv.get(envId) ?? [];
+        const envDeletes = deletesByEnv.get(envId) ?? [];
         const outcome = await store.cardSync.upsertLiveCards(
           envId,
-          upsertsByEnv.get(envId) ?? [],
-          deletesByEnv.get(envId) ?? [],
+          envUpserts,
+          envDeletes,
           false,
           submittedClearRev,
         );
+        if (outcome.status !== "saved") {
+          isStaleClear();
+          return false;
+        }
+        // Record this environment's committed keys immediately so an unrelated environment clear
+        // aborting a later iteration never leaves this environment's newly committed cards untracked!
+        for (const [k, cardKey] of nextKeys) {
+          if (ownerOf(cardKey.machineId) === envId) {
+            st.keys.set(k, cardKey);
+            const sh = nextTracked.get(k);
+            if (sh !== undefined) st.tracked.set(k, sh);
+          }
+        }
+        for (const [k, cardKey] of [...st.keys.entries()]) {
+          if (ownerOf(cardKey.machineId) === envId && !nextKeys.has(k)) {
+            st.keys.delete(k);
+            st.tracked.delete(k);
+          }
+        }
         if (isStaleClear()) return false;
-        if (outcome.status !== "saved") return false;
       }
     } else {
       for (let i = 0; i < upserts.length; i += RUST_SHELL_MAX_CARDS_PER_TX) {

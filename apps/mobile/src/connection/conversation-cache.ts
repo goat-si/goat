@@ -5,7 +5,11 @@ import {
   clearActiveRustShellEnvironment,
   invalidateActiveRustShellOnGlobalClear,
 } from "./rust-shell-persistence";
-import { getActiveRustShellStore } from "../persistence/rustShellStore";
+import {
+  beginRustShellGlobalClearBarrier,
+  endRustShellGlobalClearBarrier,
+  getActiveRustShellStore,
+} from "../persistence/rustShellStore";
 import {
   RustShellDeferredError,
   isRustShellStoreNative,
@@ -154,10 +158,9 @@ type PendingChange =
 async function clearUnifiedRustCachesPreservingDurableKv(
   native: ConversationCacheNative & RustShellStoreNative,
 ): Promise<void> {
-  const active = getActiveRustShellStore();
-  // Hold the global-clear barrier across card deletion AND prefix/manifest deletion so no concurrent
-  // live card upsert can sneak between `clearAllShellCards` and `clearKvPrefix` and become orphaned.
-  await active?.cardSync.beginGlobalClear?.();
+  // Hold the module-level global-clear barrier across card deletion AND prefix/manifest deletion so
+  // even a Rust store lazily activated mid-clear cannot insert a remote card between the two steps.
+  await beginRustShellGlobalClearBarrier();
   try {
     await native.start();
     const stored = await native.listScopes();
@@ -180,8 +183,8 @@ async function clearUnifiedRustCachesPreservingDurableKv(
     }
     await native.trimMemory().catch(() => undefined);
   } finally {
-    active?.cardSync.endGlobalClear?.();
-    active?.bumpRevision();
+    endRustShellGlobalClearBarrier();
+    getActiveRustShellStore()?.bumpRevision();
   }
 }
 
