@@ -283,6 +283,8 @@ async fn run_forward(
         tokio::select! {
             a = ln.accept() => match a {
                 Ok((tcp, _)) => {
+                    // connections that ended are reaped as new ones come, so a long forward holds only live ones
+                    while tasks.try_join_next().is_some() {}
                     tasks.spawn(serve_conn(Arc::clone(&fwd), Arc::clone(&conns), tcp, stopping.clone(), Arc::clone(err)));
                 }
                 Err(e) => break fail(err, e),
@@ -430,7 +432,7 @@ mod tests {
     use goat2_pen_node::services::Target;
     use tokio::io::AsyncWriteExt as _;
 
-    use super::super::service::fixture::*;
+    use super::fixture::*;
     use super::*;
 
     fn args(a: &[&str]) -> Vec<String> {
@@ -624,5 +626,213 @@ mod tests {
         assert_eq!(code(r.task).await, 1);
         assert_eq!(text(&r.err), format!("pen: {NO_OPENER}\n"));
         assert_eq!(text(&r.out), "", "nothing listens without an opener");
+    }
+}
+
+/// Scratch homes and an in-process daemon for the P2-E verb tests (never a live data home; the daemon's ready
+/// callback is awaited before any deadline).
+#[cfg(all(test, unix))]
+pub(super) mod fixture {
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use goat2_pen_node::runtime::{Core, Daemon, Lane, Options};
+    use goat2_pen_proto::identity::PenIdentity;
+    use goat2_pen_proto::mesh::record::{self, Card, RecordFields, TYPE_ADMIT, TYPE_REVOKE};
+    use goat2_pen_proto::wire::ChannelTag;
+    use goat2_pen_store::Home;
+    use goat2_pen_store::config::Config;
+    use goat2_pen_store::mesh_file::MeshFile;
+
+    use super::Out;
+
+    pub const WAIT: Duration = Duration::from_secs(10);
+    pub const KEY: &str = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc";
+
+    pub struct Scratch {
+        pub _dir: tempfile::TempDir,
+        pub home: Home,
+        pub id: PenIdentity,
+    }
+
+    /// A home founded by node-a with member node-b (seed 21).
+    pub fn scratch() -> (Scratch, PenIdentity) {
+        let dir = tempfile::Builder::new()
+            .prefix("p2e-cli-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let home = Home::open_dir_with(
+            ChannelTag::Release,
+            &dir.path().join("pen"),
+            Some(dir.path()),
+        )
+        .unwrap();
+        let (id, _) = home.ensure_identity().unwrap();
+        home.save_config(&Config {
+            name: "node-a".into(),
+            ..Config::default()
+        })
+        .unwrap();
+        MeshFile::found(
+            &home,
+            record::EPOCH_SHARED,
+            &id,
+            "node-a",
+            1_700_000_000_000,
+        )
+        .unwrap();
+        let peer = PenIdentity::from_seeds([21; 32], [22; 32]).unwrap();
+        let mut m = MeshFile::load(&home).unwrap().unwrap();
+        m.set.self_key = id.sign_pub_b64();
+        let mesh = m.set.mesh_id.clone();
+        let card = Card::make(
+            &peer,
+            ChannelTag::Release,
+            &mesh,
+            &id.node_id(),
+            "CQkJCQkJCQkJCQkJCQkJCQ",
+            "node-b",
+        )
+        .unwrap();
+        m.set
+            .append(
+                &id,
+                TYPE_ADMIT,
+                1_700_000_000_100,
+                &RecordFields {
+                    card: Some(card),
+                    ..RecordFields::default()
+                },
+            )
+            .unwrap();
+        m.save(&home).unwrap();
+        (
+            Scratch {
+                _dir: dir,
+                home,
+                id,
+            },
+            peer,
+        )
+    }
+
+    impl Scratch {
+        /// Revokes `peer` through the running daemon's mesh writer.
+        pub fn revoke(&self, core: &Arc<Core>, peer: &PenIdentity) {
+            let me = PenIdentity::from_seeds(*self.id.sign_seed(), *self.id.noise_priv()).unwrap();
+            let sub = peer.sign_pub_b64();
+            core.commit_mesh(move |m| {
+                m.set
+                    .append(
+                        &me,
+                        TYPE_REVOKE,
+                        1_700_000_001_000,
+                        &RecordFields {
+                            subjects: Some(vec![sub]),
+                            ..RecordFields::default()
+                        },
+                    )
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            })
+            .unwrap();
+        }
+    }
+
+    /// Starts a daemon on the home with `lanes`; its core once it serves.
+    pub async fn start(s: &Scratch, lanes: &[&dyn Lane]) -> Arc<Core> {
+        start_with(s, lanes, |_| {}).await
+    }
+
+    /// [`start`] with its options changed by `f`.
+    pub async fn start_with(
+        s: &Scratch,
+        lanes: &[&dyn Lane],
+        f: impl FnOnce(&mut Options),
+    ) -> Arc<Core> {
+        let mut o = Options::new(s.home.clone());
+        f(&mut o);
+        o.log = Arc::new(|_| {});
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        o.ready = Some(Box::new(move || {
+            let _ = tx.send(());
+        }));
+        let mut d = Daemon::new(o).unwrap();
+        for l in lanes {
+            d.install(*l).unwrap();
+        }
+        let core = Arc::clone(d.core());
+        tokio::spawn(async move { d.run(std::future::pending()).await });
+        tokio::time::timeout(WAIT, rx).await.unwrap().unwrap();
+        core
+    }
+
+    /// An output the test reads back.
+    pub fn capture() -> (Out, Arc<Mutex<Vec<u8>>>) {
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        (Arc::clone(&buf) as Out, buf)
+    }
+
+    pub fn text(b: &Arc<Mutex<Vec<u8>>>) -> String {
+        String::from_utf8_lossy(&b.lock().unwrap()).into_owned()
+    }
+
+    /// Waits (bounded, polling after ready) until `f` holds.
+    pub async fn until(mut f: impl FnMut() -> bool) {
+        let deadline = tokio::time::Instant::now() + WAIT;
+        while !f() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "condition not reached in time"
+            );
+            // discipline-allow: test-fixed-sleep bounded poll of a condition after ready, never a sleep then read
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// A stand-in for lane P2-D's opener: records each request, then fails, echoes, or holds the session open.
+    #[derive(Default)]
+    pub struct FakeOpener {
+        pub requests: Mutex<Vec<goat2_pen_node::services::OpenRequest>>,
+        pub fail: Option<goat2_pen_node::services::OpenFailure>,
+        pub hold: bool,
+        pub held: Mutex<Vec<goat2_pen_net::conn::BoxConn>>,
+    }
+
+    async fn echo(y: tokio::io::DuplexStream) {
+        use tokio::io::AsyncWriteExt as _;
+        let (mut r, mut w) = tokio::io::split(y);
+        let _ = tokio::io::copy(&mut r, &mut w).await;
+        let _ = w.shutdown().await;
+    }
+
+    impl goat2_pen_node::services::SessionOpener for FakeOpener {
+        fn open(
+            &self,
+            req: goat2_pen_node::services::OpenRequest,
+        ) -> goat2_pen_node::services::OpenFuture {
+            self.requests.lock().unwrap().push(req);
+            if let Some(f) = self.fail.clone() {
+                return Box::pin(async move { Err(f) });
+            }
+            let (ours, member) = goat2_pen_net::conn::pipe();
+            if self.hold {
+                self.held.lock().unwrap().push(member);
+            } else {
+                tokio::spawn(async move {
+                    let (x, y) = tokio::io::duplex(1 << 16);
+                    tokio::spawn(echo(y));
+                    let (r, w) = tokio::io::split(x);
+                    let _ = goat2_pen_net::splice::splice(&*member, r, w, true).await;
+                });
+            }
+            Box::pin(async move {
+                Ok(goat2_pen_node::services::Opened {
+                    link: ours,
+                    used: "wss://relay.example".into(),
+                    winner: "wss://relay.example".into(),
+                })
+            })
+        }
     }
 }

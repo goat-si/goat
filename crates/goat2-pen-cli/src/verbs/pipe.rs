@@ -40,7 +40,7 @@ use tokio::sync::mpsc;
 
 use super::Invocation;
 use super::common::{Flags, local_view, open_state, short, tag};
-use super::service::{Out, Stream, dial_rust, say};
+use super::service::{Out, Stream, dial_rust, say, try_say};
 use crate::channel::Channel;
 use crate::pq_flag::quote;
 
@@ -186,6 +186,15 @@ impl Drop for Watch {
     }
 }
 
+/// Whether `line` decodes as a watch line (an object with `"t":"view"`) and carries no `error`.
+fn watch_line(line: &[u8]) -> bool {
+    let Ok(serde_json::Value::Object(v)) = serde_json::from_slice::<serde_json::Value>(line) else {
+        return false;
+    };
+    v.get("error").is_none_or(|e| e.as_str() == Some(""))
+        && v.get("t").and_then(|t| t.as_str()) == Some("view")
+}
+
 fn revoked_in(line: &[u8], ids: &[&str]) -> Option<String> {
     let v: serde_json::Value = serde_json::from_slice(line).ok()?;
     v.get("revoked")?
@@ -217,12 +226,19 @@ pub(super) fn watch_revoked(home: &Home, me: &str, m: &Member) -> Result<Watch, 
         .send(b"{\"op\":\"watch\"}\n")
         .and_then(|()| c.line(256 << 20, Some(Instant::now() + Duration::from_secs(2))))
         .map_err(|_| ERR_WATCH_DROPPED.to_owned())?;
+    // Go's Next: an {"error"} line or a line that is not a watch line is a dropped watch, never a served one
+    if !watch_line(&first) {
+        return Err(ERR_WATCH_DROPPED.into());
+    }
     if let Some(who) = revoked_in(&first, &[&ids[0], &ids[1]]) {
         return Err(format!("{}; nothing was opened", revoked_who(m, who == me)));
     }
     let sock = c.stream.try_clone().map_err(|e| e.to_string())?;
     std::thread::spawn(move || {
         while let Ok(l) = c.line(256 << 20, None) {
+            if !watch_line(&l) {
+                return;
+            }
             if let Some(who) = revoked_in(&l, &[&ids[0], &ids[1]]) {
                 let _ = tx.send(who);
                 return;
@@ -238,7 +254,7 @@ pub(super) fn watch_revoked(home: &Home, me: &str, m: &Member) -> Result<Watch, 
 
 /// The flags before the node (Go's `fs.Parse` stops at the first positional): ssh puts the host name into what
 /// follows, and a name that arrives as several arguments must not be read as flags.
-fn split_flags(args: &[String]) -> (&[String], &[String]) {
+pub(super) fn split_flags(args: &[String]) -> (&[String], &[String]) {
     let mut i = 0;
     while let Some(a) = args.get(i) {
         if a == "--" {
@@ -362,15 +378,17 @@ where
     };
     if matches!(what, Target::Service(_)) {
         // the ready line, then the path line, in one write, before stdin is read
-        say(
-            stderr,
-            &format!(
-                "pen-ready v1 {} {}\n{}\n",
-                m.node_id,
-                m.noise_pub,
-                path_line(&opened.used, &opened.winner)
-            ),
+        let ready = format!(
+            "pen-ready v1 {} {}\n{}\n",
+            m.node_id,
+            m.noise_pub,
+            path_line(&opened.used, &opened.winner)
         );
+        if !try_say(stderr, &ready) {
+            // nobody can learn that the stream is ready: Go closes the session and exits 255 without a word
+            opened.link.close(close_code::NORMAL).await;
+            return 255;
+        }
     }
     let link = Arc::clone(&opened.link);
     let ended = tokio::select! {
@@ -473,8 +491,30 @@ async fn reader_gone() {
     std::future::pending::<()>().await;
 }
 
-/// Stdout whose shutdown closes descriptor 1, as Go closes `os.Stdout` at the member's FIN so the reader sees EOF.
-struct ClosingStdout(tokio::io::Stdout);
+/// Stdout written through its own descriptor (no line buffer, so a small binary answer goes out at once, as Go's
+/// unbuffered `os.Stdout` does) and closed at the member's FIN, as Go closes `os.Stdout`, so the reader sees EOF.
+pub(super) struct ClosingStdout(Option<tokio::fs::File>);
+
+impl ClosingStdout {
+    pub(super) fn from_std(f: std::fs::File) -> Self {
+        ClosingStdout(Some(tokio::fs::File::from_std(f)))
+    }
+
+    /// Takes over this process's stdout.
+    fn take() -> Self {
+        #[cfg(unix)]
+        // SAFETY: the pipe owns descriptor 1 for its whole life and nothing else writes it; the File closes it once.
+        let f = unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(1) };
+        #[cfg(windows)]
+        // SAFETY: as on Unix, for the process's standard output handle.
+        let f = unsafe {
+            <std::fs::File as std::os::windows::io::FromRawHandle>::from_raw_handle(
+                std::os::windows::io::AsRawHandle::as_raw_handle(&io::stdout()),
+            )
+        };
+        Self::from_std(f)
+    }
+}
 
 impl AsyncWrite for ClosingStdout {
     fn poll_write(
@@ -482,21 +522,27 @@ impl AsyncWrite for ClosingStdout {
         cx: &mut Context<'_>,
         b: &[u8],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.0).poll_write(cx, b)
+        match self.0.as_mut() {
+            Some(f) => Pin::new(f).poll_write(cx, b),
+            None => Poll::Ready(Err(io::ErrorKind::BrokenPipe.into())),
+        }
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.0).poll_flush(cx)
+        match self.0.as_mut() {
+            Some(f) => Pin::new(f).poll_flush(cx),
+            None => Poll::Ready(Ok(())),
+        }
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        let r = Pin::new(&mut self.0).poll_flush(cx);
-        #[cfg(unix)]
-        if r.is_ready() {
-            // SAFETY: stdout is flushed and nothing writes to descriptor 1 after the session's FIN.
-            unsafe { libc::close(1) };
+        if let Some(f) = self.0.as_mut() {
+            let r = std::task::ready!(Pin::new(f).poll_flush(cx));
+            // dropping the file closes the descriptor once its last write is done
+            self.0 = None;
+            return Poll::Ready(r);
         }
-        r
+        Poll::Ready(Ok(()))
     }
 }
 
@@ -531,7 +577,7 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
             home_of,
             session_opener,
             tokio::io::stdin(),
-            ClosingStdout(tokio::io::stdout()),
+            ClosingStdout::take(),
             &err,
             stop,
             &orphaned,
@@ -550,7 +596,7 @@ mod tests {
     use goat2_pen_node::services::{OpenFailure, Target};
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-    use super::super::service::fixture::*;
+    use super::super::forward::fixture::*;
     use super::*;
 
     fn args(a: &[&str]) -> Vec<String> {
@@ -744,51 +790,22 @@ mod tests {
         assert_eq!(text(&err), "goat2-pen pipe: no node named \"node-b\"\n");
     }
 
-    #[test]
-    fn resolve_follows_go() {
-        let m = |id: &str, name: &str| Member {
-            node_id: id.into(),
-            name: name.into(),
-            ..Member::default()
-        };
-        let ms = vec![
-            m("abcdefgh2345", "mac"),
-            m("abcdxyz", "pen-box"),
-            m("qqqq", "mac"),
-        ];
-        assert_eq!(
-            resolve(&ms, "abcdefgh2345", Channel::Release).unwrap().name,
-            "mac"
-        );
-        assert_eq!(
-            resolve(&ms, "goat2-pen-pen-box", Channel::Release)
-                .unwrap()
-                .node_id,
-            "abcdxyz"
-        );
-        assert_eq!(
-            resolve(&ms, "abcde", Channel::Release).unwrap().node_id,
-            "abcdefgh2345"
-        );
-        assert_eq!(
-            resolve(&ms, "MAC", Channel::Release).unwrap_err(),
-            "\"MAC\" matches mac (abcdefgh), mac (qqqq); use a longer nodeId"
-        );
-        assert_eq!(
-            resolve(&ms, "abcd", Channel::Release).unwrap_err(),
-            "\"abcd\" matches mac (abcdefgh), pen-box (abcdxyz); use a longer nodeId"
-        );
-        assert_eq!(
-            resolve(&ms, "ab", Channel::Release).unwrap_err(),
-            "no node named \"ab\" (a nodeId prefix needs at least 4 characters)"
-        );
-        assert_eq!(
-            split_flags(&args(&["--home", "h", "host", "-x"])).1,
-            &args(&["host", "-x"])[..]
-        );
-        assert_eq!(
-            split_flags(&args(&["--node=n", "--", "-p"])).1,
-            &args(&["-p"])[..]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_error_instead_of_a_watch_line_opens_nothing() {
+        let (s, _) = scratch();
+        let core = start_with(&s, &[], |o| {
+            o.signout_every = std::time::Duration::from_millis(20)
+        })
+        .await;
+        std::fs::write(s.home.path("signout.pending"), b"1\n").unwrap();
+        until(|| core.fail_closed().is_some()).await;
+        let opener = Arc::new(FakeOpener::default());
+        let (_i, _o, t, err) = run_pipe(&s, &["node-b", "22"], Some(Arc::clone(&opener)));
+        assert_eq!(code(t).await, 255);
+        assert_eq!(text(&err), format!("goat2-pen pipe: {ERR_WATCH_DROPPED}\n"));
+        assert!(
+            opener.requests.lock().unwrap().is_empty(),
+            "nothing was opened"
         );
     }
 }

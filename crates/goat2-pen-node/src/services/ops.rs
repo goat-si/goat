@@ -54,10 +54,13 @@ pub(crate) fn handle(
             generation,
             clients,
         } => {
-            if let Some(reason) = not_client_key(core, &clients) {
-                return refuse(reason);
-            }
             let applied = svc.book.with(reg, |current, rs| {
+                // The view is read right before the swap, under the book's lock (Go reads it under d.mu, which the
+                // member sweep also holds; a client admission that must exclude a member admitted in between is
+                // lane P2-H's, against the same book).
+                if let Some(reason) = not_client_key(core, &clients) {
+                    return Err(Some(reason));
+                }
                 if !current {
                     return Err(Some(REFUSED_REPLACED));
                 }

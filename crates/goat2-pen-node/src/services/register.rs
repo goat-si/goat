@@ -89,11 +89,15 @@ pub(crate) async fn serve(svc: Arc<Services>, call: OpCall) {
         st: Mutex::new(RegState::default()),
     });
     let wguard = reg.wmu.lock().await;
-    // The fail-closed state and shutdown end the registration (its holder may not mutate after them).
-    let q = Arc::clone(&reg.queue);
+    // The fail-closed state and shutdown end the registration at once, under the gate's sweep: it stops being
+    // current, its deliveries are aborted, and its holder may not mutate after them.
+    let (gate_svc, gate_reg) = (Arc::clone(&svc), Arc::clone(&reg));
     let live = match core.admit(Live {
         keep: Box::new(|_| true),
-        close: Box::new(move |_| q.fail()),
+        close: Box::new(move |_| {
+            gate_reg.queue.fail();
+            abort_all(gate_svc.book.end(&gate_reg));
+        }),
     }) {
         Ok(k) => k,
         Err(e) => {
@@ -113,6 +117,10 @@ pub(crate) async fn serve(svc: Arc<Services>, call: OpCall) {
         abort_all(doomed);
         old
     });
+    if reg.queue.failed() {
+        // the gate closed between the admission and the book's add: the registration never serves
+        abort_all(svc.book.end(&reg));
+    }
     let ConnParts {
         mut reader,
         mut writer,

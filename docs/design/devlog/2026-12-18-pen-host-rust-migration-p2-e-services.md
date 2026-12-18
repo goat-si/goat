@@ -107,9 +107,10 @@ as a decimal integer with Go's `invalid value ... for flag -port: parse error` t
 On `goat/7162d7a6`, base `ac4529f02a` (Linux, lidge):
 
 - `cargo test --locked -p goat2-pen-node -p goat2-pen-cli` -> exit 0: node lib 12 (P2-E: holder queue cap and order,
-  path lines, direct candidates, registration ids), `tests/p2e_register.rs` 8, `tests/p2e_deliver.rs` 5,
-  `tests/p2e_dial.rs` 11, P2-A's `switch.rs` 5, `lanes.rs` 6, `failclosed.rs` 7 unchanged; CLI lib 19 (P2-E: service 3,
-  pipe 5, forward 4), `checked_client` 2, `control` 3, `oracle` 1, `t3_control` 3 unchanged.
+  path lines, direct candidates, registration ids), `tests/p2e_register.rs` 9, `tests/p2e_deliver.rs` 6,
+  `tests/p2e_dial.rs` 12, P2-A's `switch.rs` 5, `lanes.rs` 6, `failclosed.rs` 7 unchanged; CLI lib 22 (P2-E: service 6,
+  pipe 5, forward 4), `checked_client` 2, `control` 3, `oracle` 1, `t3_control` 3 unchanged; 88 tests in all. The P2-E
+  suites ran 30 more times under `RUST_TEST_THREADS=4` (node and CLI) with 0 failures.
 - What the P2-E tests prove, all through `Daemon::install(&ServicesLane)` on scratch homes: an unverified
   `service.register` or `service.dial` gets `impl_unverified` and leaves no registration and no open; the exact
   `registered` line with `"impl":"rust"`; Go's validation texts; replacement (old holder gets
@@ -139,7 +140,7 @@ On `goat/7162d7a6`, base `ac4529f02a` (Linux, lidge):
 - `python3 scripts/check-layers.py --manifests` and `cargo metadata --format-version 1 --locked | python3
   scripts/check-layers.py` -> `ok, 73 crates, 0 without a layer, 0 layer violations`.
 - `pnpm check:ratchets` (`node scripts/check-ratchets.ts`) -> exit 0; `rust-file-lines-over-1000` 133 / 134, the base's
-  value (no file of this diff is over 850 lines: largest `verbs/service.rs` with its test fixture); `unlocked-spawns-and-pipes`
+  value (no file of this diff is over 850 lines: largest `verbs/forward.rs`, 838 with the CLI test fixture); `unlocked-spawns-and-pipes`
   0 / 0 (the verb function is `pipe_cmd`, since the ratchet reads `pipe(` as an OS pipe).
 - `node scripts/check-discipline.ts` -> 0 findings; `git diff --check origin/goat2...HEAD` -> clean.
 - NOT RUN: Windows (the node's integration tests are `cfg(unix)`, as P2-A's; the CLI's Windows paths compile only
@@ -148,7 +149,43 @@ On `goat/7162d7a6`, base `ac4529f02a` (Linux, lidge):
 
 ## Review
 
-Code review, Codex `gpt-6.3-astra` (high, default tier): see below.
+Code review round 1, Codex `gpt-6.3-astra` (high, default tier), on `5f21c785a9`: CHANGES REQUESTED, 0 P0, 5 P1, 5 P2.
+All taken:
+
+- P1: a revoked or failed-closed dial stream could still deliver bytes (the splice was polled before a ready abort)
+  and closed 4404. The stream now ends through a `biased` select that checks the abort first at every poll, the
+  gate's callback closes the session itself with the reason's code (4401 for a revoke or the fail-closed state, 4404
+  on shutdown; Go closes 4401 before it aborts, `daemon.go:1315-1319`), and the frame pump ends with the stream
+  (`AbortOnDrop`). Test: 40 live streams, revoke, every member then sends DATA; every program reads EOF with zero
+  bytes and the session closes 4401. On the old code the same test failed (4404 instead of 4401, and with the code
+  check removed, leaked bytes in 1 of 3 runs).
+- P1: a dial whose open was pending sat outside admission, so the fail-closed state did not cancel it. The stream is
+  now admitted before the open and the open races the gate (abort first). Test: fail-closed while the fake opener
+  holds the open: the open is dropped, the program gets `refused` with `this node failed closed: ...`, the dial slot
+  is free again.
+- P1: a registration's end cancelled its deliveries only asynchronously, and line 3 ignored the abort. The gate's
+  callback of a registration now ends it in the book and aborts its deliveries synchronously (as the book's add does
+  for a replacement), the delivery checks the abort before line 3 and races its write against it, the splice checks
+  it first at every poll, and a `Committed` guard uncommits however the delivery future ends. Tests: 40 live
+  deliveries, a newer registration, then DATA from every member: every retired program reads EOF with nothing; the
+  fail-closed state ends the registration and closes a live delivery with nothing after it. (The delivery tests pass
+  on the old code too, by timing; the fix is by construction.)
+- P1: `pipe` / `forward` took an `{"error"}` or invalid first watch line as a served watch. Go's `Next` makes both an
+  error (`control.go:950-964`), so they are now `ErrWatchDropped` and nothing opens; a later error line ends the watch.
+  Test: a failed-closed daemon answers `watch` with its error; `pipe` exits 255 with Go's text and the opener is never
+  called.
+- P1: production stdout went through tokio's `Stdout`, whose std line buffer held a small binary answer until the FIN.
+  `pipe` now writes through its own descriptor (a `tokio::fs::File` over fd 1 or the stdout handle, unbuffered as
+  Go's `os.Stdout`) and closes it at the FIN. Test: three bytes are readable from a socket pair before the shutdown, and
+  the shutdown gives EOF.
+- P2, taken: `service register` dies with the daemon's `{"error"}` text (Go's `Next`; test with a failed-closed
+  daemon); the end grace with every op answered is a release (exit 0, Go checks it first); `forward` reaps finished
+  connection tasks; the holder's client-key check reads the view under the book's lock right before the swap (full
+  serialization against the mesh writer needs P2-A's hub and is P2-H's admission concern, Open Gap 2); `pipe` exits
+  255 silently, closing the session, when its ready line cannot be written.
+
+To keep every production file under 850 lines, the CLI tests' fixture moved to `verbs/forward.rs` and two `pipe` tests to
+`verbs/service.rs` (`split_flags` and `ClosingStdout` became `pub(super)` for them).
 
 ## Open Gaps
 

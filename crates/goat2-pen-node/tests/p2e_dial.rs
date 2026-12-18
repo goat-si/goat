@@ -251,10 +251,27 @@ async fn dials_use_their_own_pool_and_free_the_control_slot() {
 #[tokio::test]
 async fn a_revoke_closes_the_live_stream() {
     let mut n = node(&["wss://relay.example"], None, |_| {}).await;
-    let (mut c, _member, task) = n.stream(b"").await;
+    let mut streams = Vec::new();
+    for _ in 0..40 {
+        streams.push(n.stream(b"").await);
+    }
     n.s.revoke(&n.d.core, &n.peer);
-    assert_eq!(close_code(task).await, close_code::OFFLINE);
-    assert!(c.eof().await);
+    // what the member sends once the revoke returned never reaches the program
+    // (the first member sends nothing, so its splice reads the close code itself rather than a send error)
+    for (_, member, _) in streams.iter_mut().skip(1) {
+        let _ = member.write_all(b"late").await;
+    }
+    for (i, (mut c, _member, task)) in streams.into_iter().enumerate() {
+        let code = close_code(task).await;
+        if i == 0 {
+            assert_eq!(
+                code,
+                close_code::NOT_ADMITTED,
+                "Go closes a revoked session 4401"
+            );
+        }
+        assert!(read_all(&mut c.r).await.is_empty());
+    }
     // and the revoked member is refused from then on, before any open
     let mut c = Client::verified(&n.s).await;
     c.send(&n.dial_line("service.dial", "")).await;
@@ -387,4 +404,45 @@ async fn a_hang_up_during_the_dial_cancels_it() {
     c.w.shutdown().await.unwrap();
     tokio::time::timeout(WAIT, answer.closed()).await.unwrap();
     assert!(c.eof().await, "nothing answers a program that left");
+}
+
+#[tokio::test]
+async fn the_fail_closed_state_cancels_a_dial_in_progress() {
+    let s = scratch(&["wss://relay.example"]);
+    let peer = s.add_peer(21, "node-b", None);
+    let (tx, mut opens) = mpsc::unbounded_channel();
+    let lane = ServicesLane::new(ServicesConfig {
+        opener: Some(Arc::new(FakeOpener(tx))),
+        ..ServicesConfig::default()
+    });
+    let mut o = s.options(|_| {});
+    o.signout_every = std::time::Duration::from_millis(20);
+    let d = start(o, &[&lane, &NoLinks]).await;
+    let mut c = Client::verified(&s).await;
+    c.send(
+        format!(
+            "{{\"op\":\"service.dial\",\"name\":\"echo\",\"nodeId\":\"{}\",\"noisePub\":\"{}\"}}\n",
+            peer.node_id(),
+            peer.noise_pub_b64()
+        )
+        .as_bytes(),
+    )
+    .await;
+    let (_, mut answer) = tokio::time::timeout(WAIT, opens.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(d.core.dial_slots().available_permits(), 511);
+    std::fs::write(s.home.path("signout.pending"), b"1\n").unwrap();
+    tokio::time::timeout(WAIT, answer.closed()).await.unwrap();
+    let j = c.json().await;
+    assert_eq!(j["t"], "refused");
+    assert!(
+        j["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("this node failed closed: "),
+        "{j}"
+    );
+    until(|| d.core.dial_slots().available_permits() == 512).await;
 }

@@ -180,9 +180,13 @@ pub(super) fn dial_rust(home: &Home) -> Result<Option<RustConn>, String> {
 pub(super) type Out = Arc<Mutex<dyn Write + Send>>;
 
 pub(super) fn say(w: &Out, s: &str) {
+    let _ = try_say(w, s);
+}
+
+/// [`say`] that reports whether the whole text was written.
+pub(super) fn try_say(w: &Out, s: &str) -> bool {
     let mut w = w.lock().unwrap_or_else(|e| e.into_inner());
-    let _ = w.write_all(s.as_bytes());
-    let _ = w.flush();
+    w.write_all(s.as_bytes()).and_then(|()| w.flush()).is_ok()
 }
 
 pub(super) fn run(inv: &Invocation<'_>) -> i32 {
@@ -309,6 +313,10 @@ fn node_lines(mut conn: RustConn, name: &str, c: &Counts, out: &Out, err: &Out) 
                 }
                 let since = *c.released_at.lock().unwrap_or_else(|e| e.into_inner());
                 if since.is_some_and(|at| at.elapsed() >= END_GRACE) {
+                    // the grace ends the read; with every op answered that is still a release (Go checks it first)
+                    if c.unanswered() == 0 {
+                        return Some(RELEASED);
+                    }
                     say(
                         err,
                         &format!(
@@ -445,6 +453,14 @@ pub(super) fn register(
         Err(e) => return die(&e.to_string()),
     };
     let v: serde_json::Value = serde_json::from_slice(&first).unwrap_or_default();
+    // Go's Next: an {"error"} answer is the error
+    if let Some(e) = v
+        .get("error")
+        .and_then(|e| e.as_str())
+        .filter(|e| !e.is_empty())
+    {
+        return die(e);
+    }
     let t = v.get("t").and_then(|t| t.as_str()).unwrap_or_default();
     if t != "registered" {
         return die(&format!("unexpected answer {}", quote(t)));
@@ -483,204 +499,6 @@ pub(super) fn register(
     code
 }
 
-/// Scratch homes and an in-process daemon for the P2-E verb tests (never a live data home; the daemon's ready
-/// callback is awaited before any deadline).
-#[cfg(all(test, unix))]
-pub(super) mod fixture {
-    use std::sync::{Arc, Mutex};
-    use std::time::Duration;
-
-    use goat2_pen_node::runtime::{Core, Daemon, Lane, Options};
-    use goat2_pen_proto::identity::PenIdentity;
-    use goat2_pen_proto::mesh::record::{self, Card, RecordFields, TYPE_ADMIT, TYPE_REVOKE};
-    use goat2_pen_proto::wire::ChannelTag;
-    use goat2_pen_store::Home;
-    use goat2_pen_store::config::Config;
-    use goat2_pen_store::mesh_file::MeshFile;
-
-    use super::Out;
-
-    pub const WAIT: Duration = Duration::from_secs(10);
-    pub const KEY: &str = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc";
-
-    pub struct Scratch {
-        pub _dir: tempfile::TempDir,
-        pub home: Home,
-        pub id: PenIdentity,
-    }
-
-    /// A home founded by node-a with member node-b (seed 21).
-    pub fn scratch() -> (Scratch, PenIdentity) {
-        let dir = tempfile::Builder::new()
-            .prefix("p2e-cli-")
-            .tempdir_in("/tmp")
-            .unwrap();
-        let home = Home::open_dir_with(
-            ChannelTag::Release,
-            &dir.path().join("pen"),
-            Some(dir.path()),
-        )
-        .unwrap();
-        let (id, _) = home.ensure_identity().unwrap();
-        home.save_config(&Config {
-            name: "node-a".into(),
-            ..Config::default()
-        })
-        .unwrap();
-        MeshFile::found(
-            &home,
-            record::EPOCH_SHARED,
-            &id,
-            "node-a",
-            1_700_000_000_000,
-        )
-        .unwrap();
-        let peer = PenIdentity::from_seeds([21; 32], [22; 32]).unwrap();
-        let mut m = MeshFile::load(&home).unwrap().unwrap();
-        m.set.self_key = id.sign_pub_b64();
-        let mesh = m.set.mesh_id.clone();
-        let card = Card::make(
-            &peer,
-            ChannelTag::Release,
-            &mesh,
-            &id.node_id(),
-            "CQkJCQkJCQkJCQkJCQkJCQ",
-            "node-b",
-        )
-        .unwrap();
-        m.set
-            .append(
-                &id,
-                TYPE_ADMIT,
-                1_700_000_000_100,
-                &RecordFields {
-                    card: Some(card),
-                    ..RecordFields::default()
-                },
-            )
-            .unwrap();
-        m.save(&home).unwrap();
-        (
-            Scratch {
-                _dir: dir,
-                home,
-                id,
-            },
-            peer,
-        )
-    }
-
-    impl Scratch {
-        /// Revokes `peer` through the running daemon's mesh writer.
-        pub fn revoke(&self, core: &Arc<Core>, peer: &PenIdentity) {
-            let me = PenIdentity::from_seeds(*self.id.sign_seed(), *self.id.noise_priv()).unwrap();
-            let sub = peer.sign_pub_b64();
-            core.commit_mesh(move |m| {
-                m.set
-                    .append(
-                        &me,
-                        TYPE_REVOKE,
-                        1_700_000_001_000,
-                        &RecordFields {
-                            subjects: Some(vec![sub]),
-                            ..RecordFields::default()
-                        },
-                    )
-                    .map(|_| ())
-                    .map_err(|e| e.to_string())
-            })
-            .unwrap();
-        }
-    }
-
-    /// Starts a daemon on the home with `lanes`; its core once it serves.
-    pub async fn start(s: &Scratch, lanes: &[&dyn Lane]) -> Arc<Core> {
-        let mut o = Options::new(s.home.clone());
-        o.log = Arc::new(|_| {});
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        o.ready = Some(Box::new(move || {
-            let _ = tx.send(());
-        }));
-        let mut d = Daemon::new(o).unwrap();
-        for l in lanes {
-            d.install(*l).unwrap();
-        }
-        let core = Arc::clone(d.core());
-        tokio::spawn(async move { d.run(std::future::pending()).await });
-        tokio::time::timeout(WAIT, rx).await.unwrap().unwrap();
-        core
-    }
-
-    /// An output the test reads back.
-    pub fn capture() -> (Out, Arc<Mutex<Vec<u8>>>) {
-        let buf = Arc::new(Mutex::new(Vec::new()));
-        (Arc::clone(&buf) as Out, buf)
-    }
-
-    pub fn text(b: &Arc<Mutex<Vec<u8>>>) -> String {
-        String::from_utf8_lossy(&b.lock().unwrap()).into_owned()
-    }
-
-    /// Waits (bounded, polling after ready) until `f` holds.
-    pub async fn until(mut f: impl FnMut() -> bool) {
-        let deadline = tokio::time::Instant::now() + WAIT;
-        while !f() {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "condition not reached in time"
-            );
-            // discipline-allow: test-fixed-sleep bounded poll of a condition after ready, never a sleep then read
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    }
-
-    /// A stand-in for lane P2-D's opener: records each request, then fails, echoes, or holds the session open.
-    #[derive(Default)]
-    pub struct FakeOpener {
-        pub requests: Mutex<Vec<goat2_pen_node::services::OpenRequest>>,
-        pub fail: Option<goat2_pen_node::services::OpenFailure>,
-        pub hold: bool,
-        pub held: Mutex<Vec<goat2_pen_net::conn::BoxConn>>,
-    }
-
-    async fn echo(y: tokio::io::DuplexStream) {
-        use tokio::io::AsyncWriteExt as _;
-        let (mut r, mut w) = tokio::io::split(y);
-        let _ = tokio::io::copy(&mut r, &mut w).await;
-        let _ = w.shutdown().await;
-    }
-
-    impl goat2_pen_node::services::SessionOpener for FakeOpener {
-        fn open(
-            &self,
-            req: goat2_pen_node::services::OpenRequest,
-        ) -> goat2_pen_node::services::OpenFuture {
-            self.requests.lock().unwrap().push(req);
-            if let Some(f) = self.fail.clone() {
-                return Box::pin(async move { Err(f) });
-            }
-            let (ours, member) = goat2_pen_net::conn::pipe();
-            if self.hold {
-                self.held.lock().unwrap().push(member);
-            } else {
-                tokio::spawn(async move {
-                    let (x, y) = tokio::io::duplex(1 << 16);
-                    tokio::spawn(echo(y));
-                    let (r, w) = tokio::io::split(x);
-                    let _ = goat2_pen_net::splice::splice(&*member, r, w, true).await;
-                });
-            }
-            Box::pin(async move {
-                Ok(goat2_pen_node::services::Opened {
-                    link: ours,
-                    used: "wss://relay.example".into(),
-                    winner: "wss://relay.example".into(),
-                })
-            })
-        }
-    }
-}
-
 #[cfg(all(test, unix))]
 mod tests {
     use std::io::Write as _;
@@ -688,7 +506,8 @@ mod tests {
 
     use goat2_pen_node::services::ServicesLane;
 
-    use super::fixture::*;
+    use super::super::forward::fixture::*;
+    use super::super::pipe;
     use super::*;
 
     fn args(a: &[&str]) -> Vec<String> {
@@ -766,6 +585,31 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_daemon_error_answer_is_the_error() {
+        let (s, _) = scratch();
+        let lane = ServicesLane::default();
+        let core = start_with(&s, &[&lane], |o| {
+            o.signout_every = std::time::Duration::from_millis(20)
+        })
+        .await;
+        std::fs::write(s.home.path("signout.pending"), b"1\n").unwrap();
+        until(|| core.fail_closed().is_some()).await;
+        let (mut stdin, t, _, err) = spawn(&s, &["register", "echo", "--port", "4000"]);
+        stdin.write_all(format!("{KEY}\n").as_bytes()).unwrap();
+        assert_eq!(
+            tokio::task::spawn_blocking(move || t.join().unwrap())
+                .await
+                .unwrap(),
+            2
+        );
+        assert!(
+            text(&err).starts_with("goat2-pen service: this node failed closed: "),
+            "{}",
+            text(&err)
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn setup_failures_exit_2() {
         let (s, _) = scratch();
         let run = |a: &[&str], stdin: &[u8]| {
@@ -808,6 +652,96 @@ mod tests {
                 format!("{KEY}\n").as_bytes()
             ),
             (2, format!("goat2-pen service: {ERR_NOT_RUNNING}\n"))
+        );
+    }
+
+    #[test]
+    fn resolve_follows_go() {
+        let m = |id: &str, name: &str| goat2_pen_proto::mesh::view::Member {
+            node_id: id.into(),
+            name: name.into(),
+            ..goat2_pen_proto::mesh::view::Member::default()
+        };
+        let ms = vec![
+            m("abcdefgh2345", "mac"),
+            m("abcdxyz", "pen-box"),
+            m("qqqq", "mac"),
+        ];
+        assert_eq!(
+            pipe::resolve(&ms, "abcdefgh2345", crate::channel::Channel::Release)
+                .unwrap()
+                .name,
+            "mac"
+        );
+        assert_eq!(
+            pipe::resolve(&ms, "goat2-pen-pen-box", crate::channel::Channel::Release)
+                .unwrap()
+                .node_id,
+            "abcdxyz"
+        );
+        assert_eq!(
+            pipe::resolve(&ms, "abcde", crate::channel::Channel::Release)
+                .unwrap()
+                .node_id,
+            "abcdefgh2345"
+        );
+        assert_eq!(
+            pipe::resolve(&ms, "MAC", crate::channel::Channel::Release).unwrap_err(),
+            "\"MAC\" matches mac (abcdefgh), mac (qqqq); use a longer nodeId"
+        );
+        assert_eq!(
+            pipe::resolve(&ms, "abcd", crate::channel::Channel::Release).unwrap_err(),
+            "\"abcd\" matches mac (abcdefgh), pen-box (abcdxyz); use a longer nodeId"
+        );
+        assert_eq!(
+            pipe::resolve(&ms, "ab", crate::channel::Channel::Release).unwrap_err(),
+            "no node named \"ab\" (a nodeId prefix needs at least 4 characters)"
+        );
+        assert_eq!(
+            pipe::split_flags(&args(&["--home", "h", "host", "-x"])).1,
+            &args(&["host", "-x"])[..]
+        );
+        assert_eq!(
+            pipe::split_flags(&args(&["--node=n", "--", "-p"])).1,
+            &args(&["-p"])[..]
+        );
+    }
+
+    #[tokio::test]
+    async fn stdout_bytes_go_out_before_the_fin_and_the_fin_closes_it() {
+        use std::io::Read as _;
+        let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        let mut w =
+            pipe::ClosingStdout::from_std(std::fs::File::from(std::os::fd::OwnedFd::from(ours)));
+        tokio::io::AsyncWriteExt::write_all(&mut w, b"abc")
+            .await
+            .unwrap();
+        tokio::io::AsyncWriteExt::flush(&mut w).await.unwrap();
+        let reader = tokio::task::spawn_blocking(move || {
+            let mut theirs = theirs;
+            theirs.set_read_timeout(Some(WAIT)).unwrap();
+            let mut b = [0u8; 3];
+            theirs.read_exact(&mut b).unwrap();
+            (theirs, b)
+        });
+        let (mut theirs, got) = tokio::time::timeout(WAIT, reader).await.unwrap().unwrap();
+        assert_eq!(
+            &got, b"abc",
+            "a small binary answer is readable before the FIN"
+        );
+        tokio::io::AsyncWriteExt::shutdown(&mut w).await.unwrap();
+        let rest = tokio::task::spawn_blocking(move || {
+            let mut rest = Vec::new();
+            theirs.read_to_end(&mut rest).map(|_| rest)
+        });
+        assert!(
+            tokio::time::timeout(WAIT, rest)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()
+                .is_empty(),
+            "the FIN closes it"
         );
     }
 }

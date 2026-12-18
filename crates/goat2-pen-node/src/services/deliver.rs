@@ -31,7 +31,7 @@ use tokio::net::TcpStream;
 use tokio::sync::watch;
 use tokio::time::{Instant, timeout, timeout_at};
 
-use super::book::{Abort, Reg};
+use super::book::{Abort, Book, Reg};
 use super::lane::Services;
 use crate::runtime::Core;
 
@@ -116,8 +116,8 @@ impl Services {
             return;
         };
         let (tx, mut aborted) = watch::channel(false);
-        let (mut tcp, key) = match self
-            .deliver_to(core, &reg, remote_noise, Arc::new(tx))
+        let (mut tcp, commit) = match self
+            .deliver_to(core, &reg, remote_noise, Arc::new(tx), &mut aborted)
             .await
         {
             Ok(d) => d,
@@ -128,14 +128,16 @@ impl Services {
             }
         };
         drop(slot);
+        // The registration's end wins over the splice at every poll: nothing reaches a retired program.
         let result = {
             let (r, w) = tcp.split();
             tokio::select! {
-                res = splice(&*link, r, w, true) => Some(res),
+                biased;
                 _ = aborted.wait_for(|a| *a) => None,
+                res = splice(&*link, r, w, true) => Some(res),
             }
         };
-        self.book.uncommit(&reg, key);
+        drop(commit);
         match result {
             // the registration ended: its deliveries close
             None => link.close(close_code::OFFLINE).await,
@@ -148,14 +150,16 @@ impl Services {
         }
     }
 
-    /// `deliverTo` for a member: the connection committed to `reg` after line 3, and its delivery key.
-    pub(crate) async fn deliver_to(
-        &self,
+    /// `deliverTo` for a member: the connection committed to `reg` after line 3, and its commit (dropping it
+    /// uncommits). `abort` is what the registration's end sends; `aborted` watches it.
+    pub(crate) async fn deliver_to<'a>(
+        &'a self,
         core: &Core,
         reg: &Arc<Reg>,
         remote_noise: &str,
         abort: Abort,
-    ) -> Result<(TcpStream, u64), DeliveryError> {
+        aborted: &mut watch::Receiver<bool>,
+    ) -> Result<(TcpStream, Committed<'a>), DeliveryError> {
         let addr = SocketAddr::from(([127, 0, 0, 1], reg.port));
         let mut c = match timeout(self.limits.delivery_dial, TcpStream::connect(addr)).await {
             Ok(Ok(c)) => c,
@@ -187,34 +191,38 @@ impl Services {
                 "the program's answer does not prove the registered key",
             ));
         }
-        let Some(key) = self.book.commit(reg, abort) else {
-            return Err(failed(
+        let ended = || {
+            failed(
                 cause::REPLACED,
                 "the registration ended during the delivery",
-            ));
+            )
         };
-        let j = match member_line(core, remote_noise, &reg.name) {
-            Ok(j) => j,
-            Err(e) => {
-                self.book.uncommit(reg, key);
-                return Err(e);
-            }
+        let Some(key) = self.book.commit(reg, abort) else {
+            return Err(ended());
         };
+        let commit = Committed {
+            book: &self.book,
+            reg: Arc::clone(reg),
+            key,
+        };
+        let j = member_line(core, remote_noise, &reg.name)?;
         let b = service_mac(
             &*reg.key,
             &format!("{proto}-svc/1 pen"),
             &[&nd, &ng, j.as_bytes()],
         );
-        let written = timeout_at(
-            deadline,
-            c.write_all(&service_identity_line(j.as_bytes(), &b)),
-        )
-        .await;
-        if let Err(e) = io_cause(written) {
-            self.book.uncommit(reg, key);
-            return Err(e);
+        // line 3 names the caller: never once the registration ended
+        if *aborted.borrow() {
+            return Err(ended());
         }
-        Ok((c, key))
+        let line3 = service_identity_line(j.as_bytes(), &b);
+        let written = tokio::select! {
+            biased;
+            _ = aborted.wait_for(|a| *a) => return Err(ended()),
+            r = timeout_at(deadline, c.write_all(&line3)) => r,
+        };
+        io_cause(written)?;
+        Ok((c, commit))
     }
 
     /// `logDelivery`: at most once a minute per cause.
@@ -246,4 +254,17 @@ fn member_line(core: &Core, remote_noise: &str, name: &str) -> Result<String, De
             "an identifier, key or name is outside its alphabet",
         )
     })
+}
+
+/// A delivery committed to its registration; dropping it uncommits (whichever way the delivery ends).
+pub(crate) struct Committed<'a> {
+    book: &'a Book,
+    reg: Arc<Reg>,
+    key: u64,
+}
+
+impl Drop for Committed<'_> {
+    fn drop(&mut self) {
+        self.book.uncommit(&self.reg, self.key);
+    }
 }

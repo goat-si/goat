@@ -14,8 +14,9 @@
 //! Owner: lane P2-E (services). Ports `controlServiceDial`, `exactMember`, `sameRelay`, `selfMember`, `handoff`
 //! and `frameReader` (`pen/internal/daemon/servicedial.go`).
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+use goat2_pen_net::conn::Link;
 use goat2_pen_net::splice::splice;
 use goat2_pen_proto::control::reply::{DialReply, NO_BETTER_PATH_CODE, NO_DIRECT_PATH_CODE};
 use goat2_pen_proto::control::{error_line, unknown_op};
@@ -31,7 +32,7 @@ use super::lane::Services;
 use super::opener::{OpenRequest, Target, dial_error, direct_urls, path_line};
 use super::register::SERVICE_NAME_RULE;
 use crate::control::{ConnParts, ConnReader, OpCall};
-use crate::runtime::{AdmitError, Core, Live, LiveKey};
+use crate::runtime::{AdmitError, CloseWhy, Core, Live, LiveKey};
 
 /// Bytes a program may send before `ready` that the node keeps while it dials (`maxEarly`).
 pub const MAX_EARLY: usize = 64 << 10;
@@ -106,7 +107,7 @@ async fn frame_pump(
     early: Vec<u8>,
     mut reader: ConnReader,
     mut out: DuplexStream,
-    abort: Arc<watch::Sender<bool>>,
+    abort: Arc<watch::Sender<Option<End>>>,
 ) {
     let mut src = std::io::Cursor::new(early).chain(reader.inner());
     let mut buf = vec![0u8; 32 << 10];
@@ -139,7 +140,13 @@ async fn frame_pump(
             }
         }
     }
-    abort.send_replace(true);
+    abort.send_if_modified(|e| {
+        let first = e.is_none();
+        if first {
+            *e = Some(End::Program);
+        }
+        first
+    });
     std::future::pending::<()>().await;
 }
 
@@ -215,6 +222,42 @@ pub(crate) async fn serve(svc: Arc<Services>, call: OpCall, mode: Mode) {
         slot: _,
         dial: _dial_slot,
     } = conn.into_parts();
+    // The stream is admitted before the dial, so a revoke, the fail-closed state or shutdown cancels a dial in
+    // progress too, and a session opened after one is closed at once.
+    let (abort, mut aborted) = watch::channel(None::<End>);
+    let abort = Arc::new(abort);
+    let link_slot: Arc<Mutex<Option<Arc<dyn Link>>>> = Arc::new(Mutex::new(None));
+    let (noise, me) = (m.noise_pub.clone(), core.keys().sign_pub.clone());
+    let (on_close, closing, rt) = (
+        Arc::clone(&abort),
+        Arc::clone(&link_slot),
+        tokio::runtime::Handle::current(),
+    );
+    let admitted = core.admit(Live {
+        keep: Box::new(move |v: &View| {
+            v.member_by_noise(&noise).is_some() && v.members.contains_key(&me)
+        }),
+        close: Box::new(move |why| {
+            let code = gate_code(&why);
+            on_close.send_replace(Some(End::Gate(why)));
+            // Go closes the session (4401) before it aborts the stream
+            if let Some(l) = closing.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                rt.spawn(async move { l.close(code).await });
+            }
+        }),
+    });
+    let _admitted = match admitted {
+        Ok(k) => Admitted(Arc::clone(&core), k),
+        Err(e) => {
+            let why = match e {
+                AdmitError::NotMember => CloseWhy::NotMember,
+                AdmitError::FailClosed(r) => CloseWhy::FailClosed(r),
+                AdmitError::Stopping => CloseWhy::Shutdown,
+            };
+            let _ = writer.write(&refused(&core, &m, &why)).await;
+            return;
+        }
+    };
     let request = OpenRequest {
         node_id: m.node_id.clone(),
         noise_pub: m.noise_pub.clone(),
@@ -234,14 +277,23 @@ pub(crate) async fn serve(svc: Arc<Services>, call: OpCall, mode: Mode) {
     let mut early = Vec::new();
     let mut stop = core.stop_signal();
     let opened = tokio::select! {
-        r = opener.open(request) => r,
+        biased;
+        _ = aborted.wait_for(Option::is_some) => None,
+        _ = stop.stopped() => return,
         // the program left while the dial ran (or sent more than the node keeps): nobody takes the stream
         () = watch_early(&mut reader, &mut early) => return,
-        _ = stop.stopped() => return,
+        r = opener.open(request) => Some(r),
     };
     let opened = match opened {
-        Ok(o) => o,
-        Err(f) => {
+        Some(Ok(o)) => o,
+        None => {
+            let end = aborted.borrow().clone();
+            if let Some(End::Gate(why)) = end {
+                let _ = writer.write(&refused(&core, &m, &why)).await;
+            }
+            return;
+        }
+        Some(Err(f)) => {
             let r = DialReply::Failed {
                 code: None,
                 error: dial_error(&f, &m, &req.name),
@@ -251,36 +303,14 @@ pub(crate) async fn serve(svc: Arc<Services>, call: OpCall, mode: Mode) {
         }
     };
     let link = Arc::clone(&opened.link);
-    let (abort, mut aborted) = watch::channel(false);
-    let abort = Arc::new(abort);
-    let (noise, me, on_close) = (
-        m.noise_pub.clone(),
-        core.keys().sign_pub.clone(),
-        Arc::clone(&abort),
-    );
-    let admitted = core.admit(Live {
-        keep: Box::new(move |v: &View| {
-            v.member_by_noise(&noise).is_some() && v.members.contains_key(&me)
-        }),
-        close: Box::new(move |_| {
-            on_close.send_replace(true);
-        }),
-    });
-    let _admitted = match admitted {
-        Ok(k) => Admitted(Arc::clone(&core), k),
-        Err(e) => {
-            link.close(close_code::NOT_ADMITTED).await;
-            let error = match e {
-                AdmitError::NotMember if !self_member(&core) => {
-                    "this node left the mesh or was revoked".into()
-                }
-                AdmitError::NotMember => format!("node {} is no longer a member", m.node_id),
-                other => other.to_string(),
-            };
-            let _ = writer.write(&DialReply::Refused { error }.line(true)).await;
-            return;
-        }
-    };
+    *link_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&link));
+    let end = aborted.borrow().clone();
+    if let Some(End::Gate(why)) = end {
+        // the gate closed while the session opened, before it could take the link
+        link.close(gate_code(&why)).await;
+        let _ = writer.write(&refused(&core, &m, &why)).await;
+        return;
+    }
     let ready = DialReply::Ready {
         node_id: m.node_id.clone(),
         noise_pub: m.noise_pub.clone(),
@@ -291,16 +321,66 @@ pub(crate) async fn serve(svc: Arc<Services>, call: OpCall, mode: Mode) {
         return;
     }
     let (from_program, frames) = tokio::io::duplex(64 << 10);
-    let pump = tokio::spawn(frame_pump(early, reader, frames, Arc::clone(&abort)));
+    let _pump = AbortOnDrop(tokio::spawn(frame_pump(
+        early,
+        reader,
+        frames,
+        Arc::clone(&abort),
+    )));
+    // An abort wins over the splice at every poll: nothing the member sends after it reaches the program.
     let ended = tokio::select! {
-        r = splice(&*link, ReadOnly(from_program), writer.inner(), true) => Some(r),
-        _ = aborted.wait_for(|a| *a) => None,
+        biased;
+        _ = aborted.wait_for(Option::is_some) => None,
         _ = stop.stopped() => None,
+        r = splice(&*link, ReadOnly(from_program), writer.inner(), true) => Some(r),
     };
     if ended.is_none() {
-        link.close(close_code::OFFLINE).await;
+        let end = aborted.borrow().clone();
+        let code = match end {
+            Some(End::Gate(why)) => gate_code(&why),
+            _ => close_code::OFFLINE,
+        };
+        link.close(code).await;
     }
-    pump.abort();
+}
+
+/// Why a stream ends from outside the splice.
+#[derive(Debug, Clone)]
+enum End {
+    /// The admission gate closed it (a revoke, the fail-closed state, shutdown).
+    Gate(CloseWhy),
+    /// The program broke the frame rules or dropped the stream.
+    Program,
+}
+
+/// The session's close code when the gate ends a stream: 4401 when admission ended, 4404 on shutdown.
+fn gate_code(why: &CloseWhy) -> u16 {
+    match why {
+        CloseWhy::NotMember | CloseWhy::FailClosed(_) => close_code::NOT_ADMITTED,
+        CloseWhy::Shutdown => close_code::OFFLINE,
+    }
+}
+
+/// The `refused` answer of a dial the gate did not admit (or stopped admitting).
+fn refused(core: &Core, m: &Member, why: &CloseWhy) -> Vec<u8> {
+    let error = match why {
+        CloseWhy::NotMember if !self_member(core) => {
+            "this node left the mesh or was revoked".to_owned()
+        }
+        CloseWhy::NotMember => format!("node {} is no longer a member", m.node_id),
+        CloseWhy::FailClosed(r) => format!("this node failed closed: {r}"),
+        CloseWhy::Shutdown => "the daemon is stopping".to_owned(),
+    };
+    DialReply::Refused { error }.line(true)
+}
+
+/// Ends the frame pump with the stream, whichever way the dial returns.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 /// The frame pump's output as the splice's reader.

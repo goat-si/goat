@@ -168,20 +168,65 @@ async fn the_end_of_a_registration_closes_its_deliveries() {
     let d = start(s.options(|_| {}), &[&lane]).await;
     let program = Program::bind().await;
     let (holder, _) = register(&s, "echo", program.port).await;
-    let (link, remote) = link_pair();
-    let (_member, task) = member_side(remote);
-    let (svc, core, noise) = (lane.services(), Arc::clone(&d.core), peer.noise_pub_b64());
-    let serving = tokio::spawn(async move { svc.serve_stream(&core, "echo", &noise, link).await });
-    let (mut c, nd, ng) = program.answer(&KEY_BYTES, "echo").await;
-    Program::identity(&mut c, &nd, &ng).await;
+    let mut live = Vec::new();
+    for _ in 0..40 {
+        let (link, remote) = link_pair();
+        let (member, task) = member_side(remote);
+        let (svc, core, noise) = (lane.services(), Arc::clone(&d.core), peer.noise_pub_b64());
+        let serving =
+            tokio::spawn(async move { svc.serve_stream(&core, "echo", &noise, link).await });
+        let (mut c, nd, ng) = program.answer(&KEY_BYTES, "echo").await;
+        Program::identity(&mut c, &nd, &ng).await;
+        live.push((c, member, task, serving));
+    }
     // a newer registration replaces it: the delivery committed to the old one closes
     let (_newer, j) = register(&s, "echo", program.port).await;
     assert_eq!(j["t"], "registered");
+    // what the member sends once the replacement answered never reaches the retired program
+    for (_, member, _, _) in live.iter_mut().skip(1) {
+        let _ = member.write_all(b"late").await;
+    }
+    for (i, (mut c, _member, task, serving)) in live.into_iter().enumerate() {
+        let code = close_code(task).await;
+        if i == 0 {
+            assert_eq!(code, close_code::OFFLINE);
+        }
+        assert!(
+            read_all(&mut c).await.is_empty(),
+            "the program's socket closes with nothing after the end"
+        );
+        tokio::time::timeout(WAIT, serving).await.unwrap().unwrap();
+    }
+    drop(holder);
+}
+
+#[tokio::test]
+async fn the_fail_closed_state_closes_live_deliveries() {
+    let s = scratch(&[]);
+    let peer = s.add_peer(21, "node-b", None);
+    let lane = ServicesLane::default();
+    let mut o = s.options(|_| {});
+    o.signout_every = std::time::Duration::from_millis(20);
+    let d = start(o, &[&lane]).await;
+    let program = Program::bind().await;
+    let (_holder, _) = register(&s, "echo", program.port).await;
+    let (link, remote) = link_pair();
+    let (mut member, task) = member_side(remote);
+    let (svc, core, noise) = (lane.services(), Arc::clone(&d.core), peer.noise_pub_b64());
+    tokio::spawn(async move { svc.serve_stream(&core, "echo", &noise, link).await });
+    let (mut c, nd, ng) = program.answer(&KEY_BYTES, "echo").await;
+    Program::identity(&mut c, &nd, &ng).await;
+    std::fs::write(s.home.path("signout.pending"), b"1\n").unwrap();
+    until(|| d.core.fail_closed().is_some()).await;
+    assert_eq!(
+        lane.services().registrations(),
+        0,
+        "the gate's sweep ended the registration"
+    );
+    let _ = member.write_all(b"late").await;
     assert_eq!(close_code(task).await, close_code::OFFLINE);
     assert!(
         read_all(&mut c).await.is_empty(),
-        "the program's socket closes"
+        "nothing reaches the program after the transition"
     );
-    tokio::time::timeout(WAIT, serving).await.unwrap().unwrap();
-    drop(holder);
 }
