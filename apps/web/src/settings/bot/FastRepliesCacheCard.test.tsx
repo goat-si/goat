@@ -49,7 +49,7 @@ beforeEach(() => { restore = installTimelineDomShims(); });
 afterEach(() => { cleanup?.(); cleanup = null; restore?.(); restore = null; remoteScope.value = null; capabilityCalls.length = 0; });
 
 async function flush() {
-  await act(async () => { for (let i = 0; i < 4; i++) await new Promise((resolve) => setTimeout(resolve, 0)); });
+  await act(async () => { await Promise.resolve(); });
 }
 
 async function mount(status: Record<string, unknown>, bot: BotProfile = SCOUT, entries = demoProviderEntries("2026-12-01T10:00:00.000Z")) {
