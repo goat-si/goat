@@ -586,6 +586,8 @@ describe("rustShellQueries & threadListV2 Rust CardIndexes integration", () => {
 
     // 4. P1 #7: Delayed multi-env live sync must NOT resurrect cards cleared on env-2 while env-1 was in flight!
     let releaseEnv1!: () => void;
+    let markEnv1Started!: () => void;
+    const env1Started = new Promise<void>((r) => { markEnv1Started = r; });
     let delayedOnce = true;
     const { store: raceStore, cardMap: raceCards } = createFakeQueryStore([]);
     const origSync = raceStore.native.syncShellDelta;
@@ -594,6 +596,7 @@ describe("rustShellQueries & threadListV2 Rust CardIndexes integration", () => {
       syncShellDelta: async (up, del, kp, kd, ess) => {
         if (delayedOnce && up.some((c) => c.machineId.includes("env-000"))) {
           delayedOnce = false;
+          markEnv1Started();
           await new Promise<void>((r) => { releaseEnv1 = r; });
         }
         return origSync(up, del, kp, kd, ess);
@@ -604,10 +607,65 @@ describe("rustShellQueries & threadListV2 Rust CardIndexes integration", () => {
     const env1Shell = shells.find((s) => String(s.environmentId) === "env-000")!;
     const env2Shell = shells.find((s) => String(s.environmentId) === "env-002")!;
     const inFlightSync = syncLiveShellThreadsToRustIndex(raceActive, [env1Shell, env2Shell]);
-    await Promise.resolve();
+    await env1Started;
     await clearActiveRustShellEnvironment("env-002");
     releaseEnv1();
     expect(await inFlightSync).toBe(false);
     expect([...raceCards.values()].some((c) => c.machineId.includes("env-002"))).toBe(false);
+
+    // 5. P1 #4: Queued live sync submitted before clear AND live upsert queued behind in-flight clear
+    //    must BOTH abort without reinserting cleared cards!
+    let releaseFirstSync!: () => void;
+    let markFirstStarted!: () => void;
+    const firstStarted = new Promise<void>((r) => { markFirstStarted = r; });
+    let holdFirst = true;
+    const { store: qStore, cardMap: qCards } = createFakeQueryStore([]);
+    const origQSync = qStore.native.syncShellDelta;
+    const qWrapped: RustShellStoreNative = {
+      ...qStore.native,
+      syncShellDelta: async (up, del, kp, kd, ess) => {
+        if (holdFirst && up.length > 0) {
+          holdFirst = false;
+          markFirstStarted();
+          await new Promise<void>((r) => { releaseFirstSync = r; });
+        }
+        return origQSync(up, del, kp, kd, ess);
+      },
+    };
+    const qActive = createActiveRustShellStore(qWrapped);
+    setActiveRustShellStore(qActive);
+    const sync1 = syncLiveShellThreadsToRustIndex(qActive, [env1Shell]);
+    const sync2QueuedBeforeClear = syncLiveShellThreadsToRustIndex(qActive, [env1Shell, env2Shell]);
+    await firstStarted;
+    const clearP = clearActiveRustShellEnvironment("env-000");
+    // Submit a third sync while `clearP` is in flight on `env-000`: must also abort!
+    const sync3DuringClear = syncLiveShellThreadsToRustIndex(qActive, [env1Shell]);
+    releaseFirstSync();
+    await Promise.all([sync1, sync2QueuedBeforeClear, clearP, sync3DuringClear]);
+    expect([...qCards.values()].some((c) => c.machineId.includes("env-000"))).toBe(false);
+
+    // 6. P2 #2: Multi-page browse does not duplicate page-1 supplemental priority rows on page 2.
+    const browse61 = [olderExact, ...newerMatches.slice(0, 60)];
+    const browse61ByKey = buildThreadByKeyMap(browse61);
+    const { store: bStore } = createFakeQueryStore([]);
+    setActiveRustShellStore(bStore);
+    await syncLiveShellThreadsToRustIndex(bStore, browse61);
+    const bp1 = await queryRustShellThreadPage(bStore, {
+      environmentId: "env-000" as EnvironmentId,
+      searchQuery: "",
+      limit: 60,
+      threadByKey: browse61ByKey,
+    });
+    expect(bp1.pageThreads.length).toBe(61);
+    expect(bp1.hasMore).toBe(true);
+    const bp2 = await queryRustShellThreadPage(bStore, {
+      environmentId: "env-000" as EnvironmentId,
+      searchQuery: "",
+      cursor: bp1.nextCursor,
+      limit: 60,
+      threadByKey: browse61ByKey,
+    });
+    expect(bp2.pageThreads.length).toBe(0);
+    expect(bp1.pageThreads.length + bp2.pageThreads.length).toBe(61);
   });
 });

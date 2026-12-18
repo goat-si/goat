@@ -346,6 +346,7 @@ export async function migrateLegacyHotShellToRust(
   const installDefault = options.installDefaultBackend ?? true;
 
   const overlay = installDefault ? beginRustHotShellMigrationOverlay() : null;
+  const retryingAfterPostSentinelDeferral = overlay?.sentinelCommitted === true;
   let customLegacyDb: SyncSqliteDatabaseLike | null = null;
   let openedSingletonLegacyTemporarily = false;
   let legacyDbForMarker: SyncSqliteDatabaseLike | null = null;
@@ -402,10 +403,30 @@ export async function migrateLegacyHotShellToRust(
 
     if (sentinel !== null) {
       sentinelCommitted = true;
+      if (overlay !== null) overlay.sentinelCommitted = true;
       const hydrateErr = await hydrateStartupCriticalKeys(native, kvAdapter);
       if (hydrateErr !== null) {
-        // Keep `overlay` preserved so late writes/drafts survive until hydration retry succeeds!
+        // Keep `overlay` preserved across repeated deferrals so late writes/drafts survive!
         return { status: "deferred", reason: hydrateErr, imported: 0, skipped: 0 };
+      }
+      // Mark legacy SQLite migrated if this is a post-sentinel retry or the singleton still holds
+      // an unmarked legacy handle (so Launch #2 never reopens stale Pen latches, while a normal
+      // already-migrated Launch #2 never re-opens `goat-hot-shell.db`).
+      if (legacyDbForMarker === null && (retryingAfterPostSentinelDeferral || isLegacyHotShellOwnedBySingleton())) {
+        try {
+          if (options.openLegacyDb !== undefined) {
+            customLegacyDb = options.openLegacyDb();
+            legacyDbForMarker = customLegacyDb;
+          } else {
+            const opened = openLegacyHotShellSqliteForMigration();
+            if (opened.status === "opened") {
+              legacyDbForMarker = opened.db;
+              openedSingletonLegacyTemporarily = !opened.reusedSingleton;
+            }
+          }
+        } catch {
+          // Non-fatal: sentinel is already committed; best-effort marker only.
+        }
       }
       await commitLateOverlayAndFinish(nowMs());
       return { status: "already-migrated", imported: 0, skipped: 0 };
@@ -734,6 +755,9 @@ export async function migrateLegacyHotShellToRust(
       return { status: "deferred", reason: finalOutcome.reason, imported, skipped };
     }
     sentinelCommitted = true;
+    // Mark legacy DB migrated immediately once sentinel commits so even a crash or hydration
+    // deferral before backend swap cannot let Launch #2 reopen stale legacy latches.
+    markLegacyDbMigratedBestEffort(legacyDbForMarker, ts);
     if (overlay !== null) {
       commitRustHotShellMigrationOverlay(overlay, peekedOverlay);
     }

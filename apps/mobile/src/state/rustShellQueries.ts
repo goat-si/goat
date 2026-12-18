@@ -357,21 +357,24 @@ export function syncLiveShellThreadsToRustIndex(
     liveIndexSyncByStore.set(store, state);
   }
   const st = state;
+  // Capture clearRevision SYNCHRONOUSLY at submission time so any clear triggered before this
+  // queued sync starts (or while it runs) aborts stale inserts before they touch SQLite.
+  const submittedClearRev = store.getClearRevision?.() ?? 0;
   const run = async (): Promise<boolean> => {
-    const startClearRev = store.getClearRevision?.() ?? 0;
-    if (startClearRev !== st.lastClearRevision) {
-      st.tracked.clear();
-      st.keys.clear();
-      st.lastClearRevision = startClearRev;
-    }
     const isStaleClear = (): boolean => {
       const current = store.getClearRevision?.() ?? 0;
-      if (current === startClearRev) return false;
+      if (current === submittedClearRev) return false;
       st.tracked.clear();
       st.keys.clear();
       st.lastClearRevision = current;
       return true;
     };
+    if (isStaleClear()) return false;
+    if (submittedClearRev !== st.lastClearRevision) {
+      st.tracked.clear();
+      st.keys.clear();
+      st.lastClearRevision = submittedClearRev;
+    }
     const upserts: Array<RustShellCardRecord> = [];
     const seen = new Set<string>();
     const nextTracked = new Map<string, EnvironmentThreadShell>();
@@ -427,6 +430,7 @@ export function syncLiveShellThreadsToRustIndex(
           upsertsByEnv.get(envId) ?? [],
           deletesByEnv.get(envId) ?? [],
           false,
+          submittedClearRev,
         );
         if (isStaleClear()) return false;
         if (outcome.status !== "saved") return false;
@@ -700,6 +704,18 @@ export async function queryRustShellThreadPage(
         ordered = false;
       }
     }
+  }
+
+  // On cursor continuation browse pages (`cursor != null`), exclude `needsYou`/`running` rows
+  // already surfaced via the page-1 partial-index supplement so multi-page browse stays duplicate-free.
+  if (
+    !scopeDisjoint &&
+    trimmedSearch.length === 0 &&
+    input.cursor != null &&
+    input.needsYou == null &&
+    input.running == null
+  ) {
+    cards = cards.filter((card) => !card.needsYou && !card.running);
   }
 
   const pageThreads: Array<EnvironmentThreadShell> = [];

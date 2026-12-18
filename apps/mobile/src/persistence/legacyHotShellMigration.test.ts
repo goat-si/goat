@@ -37,8 +37,10 @@ import {
   CATALOG_METADATA_KEY,
   HOT_SHELL_SCHEMA_VERSION,
   HOT_SHELL_SNAPSHOT_KEY,
+  LEGACY_DB_MIGRATED_MARKER_KEY,
   createSqliteSyncKvBackend,
   defaultHotShellKvStore,
+  flushHotShellComposerDraftWrites,
   isDurableHotShellStorageAvailable,
   isRustHotShellBackendActive,
   readHotShellSnapshotSync,
@@ -937,5 +939,107 @@ describe("legacyHotShellMigration & unified Rust KV steady state", () => {
     await getActiveRustShellStore()!.cardSync.flushPending();
     expect(await persistence.loadCursor("env-manifest-def")).toBeNull();
     expect(fake2.cards.size).toBe(1);
+  });
+
+  it("preserves overlay across repeated inactive post-sentinel retries, marks legacy DB on already-migrated retry, and preserves Draft A when Draft B flushes during hydration", async () => {
+    // 1. P1 #1 (repeated inactive post-sentinel retry) + P1 #2 (legacy DB marked on retry).
+    resetHotShellStoreForTests();
+    const fake = createFakeUnifiedNative();
+    let deferOnce = true;
+    const native: RustShellStoreNative = {
+      ...fake.native,
+      getKvBatch: async (keys, now) => {
+        if (deferOnce && fake.kv.has(LEGACY_HOT_SHELL_MIGRATION_SENTINEL_KEY)) {
+          deferOnce = false;
+          fake.setStatus({ phase: "paused", generation: 1 });
+        }
+        return fake.native.getKvBatch(keys, now);
+      },
+    };
+    const store = createActiveRustShellStore(native);
+    setActiveRustShellStore(store);
+
+    // Attempt 1: sentinel commits, hydration defers (while native transitions to paused).
+    const r1 = await migrateLegacyHotShellToRust({
+      native,
+      kvAdapter: store.kvAdapter,
+      openLegacyDb: () => null,
+    });
+    expect(r1.status).toBe("deferred");
+    defaultHotShellKvStore.setStringSync(CATALOG_METADATA_KEY, "{\"schemaVersion\":2,\"keep\":true}");
+    scheduleHotShellComposerDraftWrite("env-rep:d", "Keep across repeated deferrals");
+
+    // Attempt 2: immediate retry while STILL paused — MUST NOT cancel the preserved overlay!
+    const r2 = await migrateLegacyHotShellToRust({
+      native,
+      kvAdapter: store.kvAdapter,
+      openLegacyDb: () => null,
+    });
+    expect(r2.status).toBe("deferred");
+
+    // Attempt 3: active resume with an unmarked legacy DB — commits preserved catalog + draft AND marks legacy DB!
+    const unmarkedLegacy = openLegacySqliteDb();
+    createSqliteSyncKvBackend(unmarkedLegacy.adapter).setStringSync(
+      PEN_TRANSPORT_STORAGE_KEY,
+      JSON.stringify({ v: 1, configured: "rust", pendingActivation: false, crashes: 0, rolledBackAtMs: null }),
+    );
+    let wroteMigratedMarker = false;
+    const trackedLegacyAdapter: SyncSqliteDatabaseLike = {
+      ...unmarkedLegacy.adapter,
+      runSync: (sql, ...params) => {
+        if (params.includes(LEGACY_DB_MIGRATED_MARKER_KEY)) wroteMigratedMarker = true;
+        return unmarkedLegacy.adapter.runSync(sql, ...params);
+      },
+    };
+    fake.setStatus({ phase: "active", generation: 2 });
+    const r3 = await migrateLegacyHotShellToRust({
+      native,
+      kvAdapter: store.kvAdapter,
+      openLegacyDb: () => trackedLegacyAdapter,
+    });
+    expect(r3.status).toBe("already-migrated");
+    expect(fake.kv.get(CATALOG_METADATA_KEY)?.value).toBe("{\"schemaVersion\":2,\"keep\":true}");
+    expect(readHotShellSnapshotSync()?.composerDrafts["env-rep:d"]).toBe(
+      "Keep across repeated deferrals",
+    );
+    // P1 #2: Legacy DB received `LEGACY_DB_MIGRATED_MARKER_KEY` before close!
+    expect(wroteMigratedMarker).toBe(true);
+    expect(unmarkedLegacy.closed()).toBe(true);
+
+    // 2. P1 #3: Flushing Draft B via `flushHotShellComposerDraftWrites()` during post-sentinel hydration preserves Draft A!
+    resetHotShellStoreForTests();
+    const fake3 = createFakeUnifiedNative();
+    let flushedDraftB = false;
+    const flushMidHydrationNative: RustShellStoreNative = {
+      ...fake3.native,
+      getKvBatch: async (keys, now) => {
+        if (!flushedDraftB && fake3.kv.has(LEGACY_HOT_SHELL_MIGRATION_SENTINEL_KEY)) {
+          flushedDraftB = true;
+          scheduleHotShellComposerDraftWrite("env-flush:b", "B");
+          await flushHotShellComposerDraftWrites();
+        }
+        return fake3.native.getKvBatch(keys, now);
+      },
+    };
+    const store3 = createActiveRustShellStore(flushMidHydrationNative);
+    setActiveRustShellStore(store3);
+    scheduleHotShellComposerDraftWrite("env-flush:a", "A");
+    const rFlush = await migrateLegacyHotShellToRust({
+      native: flushMidHydrationNative,
+      kvAdapter: store3.kvAdapter,
+      openLegacyDb: () => null,
+    });
+    expect(rFlush.status).toBe("migrated");
+    expect(readHotShellSnapshotSync()?.composerDrafts).toEqual({
+      "env-flush:a": "A",
+      "env-flush:b": "B",
+    });
+    const persistedSnap = JSON.parse(fake3.kv.get(HOT_SHELL_SNAPSHOT_KEY)!.value) as {
+      readonly composerDrafts: Record<string, string>;
+    };
+    expect(persistedSnap.composerDrafts).toEqual({
+      "env-flush:a": "A",
+      "env-flush:b": "B",
+    });
   });
 });

@@ -148,6 +148,7 @@ export interface HotShellStore {
   ) => Promise<HotShellWriteResult>;
   readonly clearHotShellSnapshotSync: () => void;
   readonly invalidateSnapshotCache?: () => void;
+  readonly seedInMemorySnapshot?: (encoded: string) => void;
 }
 
 const CARD_PRIORITY: Readonly<Record<HotShellCardSummary["status"], number>> = {
@@ -478,6 +479,9 @@ export function createHotShellStore(kv?: HotShellKvStore): HotShellStore {
     invalidateSnapshotCache: () => {
       cachedSnapshot = undefined;
     },
+    seedInMemorySnapshot: (encoded) => {
+      cachedSnapshot = decodeHotShellSnapshot(encoded);
+    },
   };
 }
 
@@ -490,6 +494,7 @@ let rustHotShellBootstrapPromise: Promise<boolean> | null = null;
 
 export interface HotShellMigrationOverlay {
   clearedAll: boolean;
+  sentinelCommitted: boolean;
   readonly writes: Map<string, string | null>;
 }
 
@@ -795,18 +800,11 @@ export function updateHotShellComposerDraftAsync(draftKey: string, text: string)
   return writeHotShellSnapshotAsync(takeUpdatedHotShellDraftSnapshot(draftKey, text));
 }
 
-/**
- * Records a composer draft for the L1 hot-shell snapshot without touching it on the keystroke:
- * one asynchronous write lands once typing pauses for HOT_SHELL_DRAFT_WRITE_DELAY_MS. Each
- * write re-encodes the whole snapshot (up to HOT_SHELL_MAX_BYTES), which is too slow to repeat
- * for every character.
- */
+/** Records a composer draft and writes once typing pauses for HOT_SHELL_DRAFT_WRITE_DELAY_MS. */
 export function scheduleHotShellComposerDraftWrite(draftKey: string, text: string): void {
   pendingComposerDraftWrites.set(draftKey, text);
   if (pendingComposerDraftTimer !== null) clearTimeout(pendingComposerDraftTimer);
-  pendingComposerDraftTimer = setTimeout(() => {
-    void flushHotShellComposerDraftWrites();
-  }, HOT_SHELL_DRAFT_WRITE_DELAY_MS);
+  pendingComposerDraftTimer = setTimeout(() => { void flushHotShellComposerDraftWrites(); }, HOT_SHELL_DRAFT_WRITE_DELAY_MS);
 }
 
 /** Writes every scheduled composer draft now, in one snapshot write; null when none wait. */
@@ -820,31 +818,18 @@ export function flushHotShellComposerDraftWrites(): Promise<HotShellWriteResult 
 
 export const CATALOG_METADATA_KEY = "goat.catalog.metadata.v2";
 
-/**
- * Synchronously reads the persisted Hub environment ID from local catalog metadata (0 awaits),
- * returning null if unavailable or unreadable. Kept in hot-shell-store so callers avoid pulling
- * expo-secure-store onto startup or Node test paths.
- */
-export function readStoredHubEnvironmentIdSync(
-  localStore: HotShellKvStore = defaultHotShellKvStore,
-): EnvironmentId | null {
+/** Synchronously reads the persisted Hub environment ID from local catalog metadata (0 awaits). */
+export function readStoredHubEnvironmentIdSync(localStore: HotShellKvStore = defaultHotShellKvStore): EnvironmentId | null {
   try {
     const raw = localStore.getStringSync(CATALOG_METADATA_KEY);
     if (raw === null || raw.trim() === "") return null;
     const parsedEnvelope = JSON.parse(raw) as unknown;
-    if (!isRecord(parsedEnvelope) || parsedEnvelope.schemaVersion !== 2) return null;
-    if (typeof parsedEnvelope.metadataDocumentRaw !== "string") return null;
+    if (!isRecord(parsedEnvelope) || parsedEnvelope.schemaVersion !== 2 || typeof parsedEnvelope.metadataDocumentRaw !== "string") return null;
     const parsedDoc = JSON.parse(parsedEnvelope.metadataDocumentRaw) as unknown;
-    if (!isRecord(parsedDoc)) return null;
-    const hub = parsedDoc.hub;
-    if (!isRecord(hub)) return null;
-    const environmentId = hub.environmentId;
-    return typeof environmentId === "string" && environmentId.length > 0
-      ? (environmentId as EnvironmentId)
-      : null;
-  } catch {
-    return null;
-  }
+    if (!isRecord(parsedDoc) || !isRecord(parsedDoc.hub)) return null;
+    const environmentId = parsedDoc.hub.environmentId;
+    return typeof environmentId === "string" && environmentId.length > 0 ? (environmentId as EnvironmentId) : null;
+  } catch { return null; }
 }
 
 export function clearHotShellSnapshotSync(): void {
@@ -910,7 +895,11 @@ export function resetHotShellStoreForTests(
 /** Begins (or reuses a preserved post-sentinel) overlay recording concurrent writes during migration. */
 export function beginRustHotShellMigrationOverlay(): HotShellMigrationOverlay {
   if (activeMigrationOverlay !== null) return activeMigrationOverlay;
-  const overlay: HotShellMigrationOverlay = { clearedAll: false, writes: new Map() };
+  const overlay: HotShellMigrationOverlay = {
+    clearedAll: false,
+    sentinelCommitted: false,
+    writes: new Map(),
+  };
   activeMigrationOverlay = overlay;
   return overlay;
 }
@@ -938,11 +927,11 @@ export function peekRustHotShellMigrationOverlay(
   return { clearedAll: overlay.clearedAll, entries: [...merged.entries()], rawWrites, draftSnapshot };
 }
 
-/** Consumes only overlay/draft entries that actually committed with the sentinel (keeps newer late writes). */
 export function commitRustHotShellMigrationOverlay(
   overlay: HotShellMigrationOverlay,
   committed: HotShellMigrationOverlaySnapshot,
 ): void {
+  overlay.sentinelCommitted = true;
   if (committed.clearedAll) overlay.clearedAll = false;
   for (const [key, value] of committed.rawWrites) {
     if (overlay.writes.get(key) === value) overlay.writes.delete(key);
@@ -951,6 +940,12 @@ export function commitRustHotShellMigrationOverlay(
     if (pendingComposerDraftWrites.get(draftKey) === draftText) {
       pendingComposerDraftWrites.delete(draftKey);
     }
+  }
+  if (committed.draftSnapshot.length > 0) {
+    // Seed the committed snapshot (with Draft A) into the pre-swap singleton's in-memory cache so
+    // any debounce flush of Draft B during hydration merges on top of Draft A without touching legacy SQLite!
+    const committedSnap = committed.entries.find(([k]) => k === HOT_SHELL_SNAPSHOT_KEY)?.[1];
+    if (typeof committedSnap === "string") singletonStore?.seedInMemorySnapshot?.(committedSnap);
   }
   if (pendingComposerDraftWrites.size === 0) cancelPendingComposerDraftTimer();
 }
@@ -972,9 +967,9 @@ export function drainRustHotShellMigrationOverlay(overlay: HotShellMigrationOver
   return { clearedAll, entries };
 }
 
-/** Cancels an active migration overlay if migration was deferred or failed before swap. */
+/** Cancels an active migration overlay unless the sentinel already committed (post-sentinel writes stay preserved). */
 export function cancelRustHotShellMigrationOverlay(overlay: HotShellMigrationOverlay): void {
-  if (activeMigrationOverlay === overlay) {
+  if (activeMigrationOverlay === overlay && !overlay.sentinelCommitted) {
     activeMigrationOverlay = null;
   }
 }
@@ -1018,11 +1013,7 @@ export function completeRustHotShellBackendInstall(
   return { store: singletonStore, lateClearedAll, lateEntries: lateRawWrites };
 }
 
-/**
- * Installs a Rust-backed KV adapter as the default hot-shell store. Defaults `durable` to `false`
- * unless the caller guarantees synchronous on-disk durability so callers relying on synchronous
- * durability (`isDurableHotShellStorageAvailable()`) are never misled by async write-behind queues.
- */
+/** Installs a Rust-backed KV adapter as the default hot-shell store (`durable` defaults to false). */
 export function installRustHotShellKvBackend(
   kv: HotShellKvStore,
   options?: { readonly durable?: boolean },
