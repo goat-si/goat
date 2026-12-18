@@ -53,6 +53,12 @@ const FORM_GRID: CSSProperties = {
 
 const ERROR_STYLE: CSSProperties = text(12, "var(--signal-danger, var(--goat2-danger, #D83A3A))");
 
+const DANGER_BUTTON: CSSProperties = {
+  ...SECONDARY_BUTTON,
+  border: "1px solid var(--goat2-danger-border, #F2C9C9)",
+  color: "var(--signal-danger, var(--goat2-danger, #D83A3A))",
+};
+
 const BADGE_ROW: CSSProperties = {
   display: "flex",
   alignItems: "center",
@@ -136,6 +142,7 @@ function TeamRoutineCard({
   const t = useWebT();
   const { spec, scheduledRoutine, inline } = display;
   const [pending, setPending] = useState<"schedule" | "run" | "toggle" | "remove" | null>(null);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const pendingRef = useRef(false);
   const stages = computeTeamRoutineStages(spec.steps);
@@ -168,6 +175,7 @@ function TeamRoutineCard({
           return;
         }
         if (!result.ok) setActionError(result.message || t("settings.routines.team.actionFailed"));
+        else if (kind === "remove") setConfirmingDelete(false);
       } catch {
         setActionError(t("settings.routines.team.actionFailed"));
       }
@@ -225,7 +233,10 @@ function TeamRoutineCard({
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => void perform("remove")}
+                onClick={() => {
+                  if (inline) setConfirmingDelete(true);
+                  else void perform("remove");
+                }}
                 style={{ ...SECONDARY_BUTTON, color: "var(--signal-danger, var(--goat2-danger, #D83A3A))", ...disabledStyle(busy) }}
               >
                 {t("settings.routines.team.removeScheduleButton")}
@@ -243,6 +254,42 @@ function TeamRoutineCard({
           )}
         </div>
       </div>
+
+      {confirmingDelete && inline && scheduledRoutine ? (
+        <div
+          role="region"
+          aria-label={t("settings.routines.confirmDeleteButton")}
+          data-team-routine-delete-confirm=""
+          style={{
+            ...SUBTLE_BOX_STYLE,
+            border: "1px solid var(--goat2-danger-border, #F2C9C9)",
+          }}
+        >
+          <div style={{ ...text(12, INK), maxWidth: "65ch" }}>
+            {t("settings.routines.deleteConfirmPrompt", { title: spec.name })}
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <button
+              type="button"
+              data-team-routine-btn="danger"
+              disabled={busy}
+              onClick={() => void perform("remove")}
+              style={{ ...DANGER_BUTTON, ...disabledStyle(busy) }}
+            >
+              {pending === "remove" ? t("settings.routines.deletingButton") : t("settings.routines.confirmDeleteButton")}
+            </button>
+            <button
+              type="button"
+              data-team-routine-btn="secondary"
+              disabled={busy}
+              onClick={() => setConfirmingDelete(false)}
+              style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy) }}
+            >
+              {t("settings.routines.cancelButton")}
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       {actionError ? <div role="alert" style={ERROR_STYLE}><HostErrorText message={actionError} /></div> : null}
 

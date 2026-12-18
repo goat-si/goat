@@ -599,6 +599,32 @@ impl TeamRoutineExecutor {
         cwd: &Path,
         caller_mode: &RuntimeMode,
     ) -> Result<TeamRoutineRunRecord, ScheduleError> {
+        Self::execute_with_gate_output(
+            runner,
+            host,
+            spec,
+            task_id,
+            firing_id,
+            cwd,
+            caller_mode,
+            None,
+        )
+        .await
+    }
+
+    /// Executes `spec` with optional pre-check stdout forwarded from an outer scheduled-task
+    /// `gate_script` into `{{gate.output}}`.
+    #[allow(clippy::too_many_arguments)] // reason: team run needs runner, host, spec, firing, cwd, mode, and outer gate output
+    pub async fn execute_with_gate_output(
+        runner: &Runner,
+        host: &Host,
+        spec: &TeamRoutineSpec,
+        task_id: &str,
+        firing_id: &str,
+        cwd: &Path,
+        caller_mode: &RuntimeMode,
+        initial_gate_output: Option<String>,
+    ) -> Result<TeamRoutineRunRecord, ScheduleError> {
         spec.validate()?;
         if !spec.enabled {
             return Err(ScheduleError::PermissionDenied(format!(
@@ -608,7 +634,7 @@ impl TeamRoutineExecutor {
         }
 
         let nonce = uuid::Uuid::new_v4().simple().to_string();
-        let mut gate_output: Option<String> = None;
+        let mut gate_output: Option<String> = initial_gate_output;
 
         // 1. Routine-level 0-token gate_script pre-check.
         if let Some(script) = spec.gate_script.as_deref() {
@@ -641,7 +667,12 @@ impl TeamRoutineExecutor {
                     });
                 }
                 GateDecision::Proceed { output } => {
-                    gate_output = output;
+                    if let Some(inner) = output {
+                        gate_output = match gate_output {
+                            Some(prev) => Some(format!("{prev}\n{inner}")),
+                            None => Some(inner),
+                        };
+                    }
                 }
             }
         }

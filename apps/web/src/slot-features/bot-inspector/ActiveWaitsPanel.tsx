@@ -695,3 +695,5 @@ export function HostActiveWaitsPanel({
     />
   );
 }
+
+export default HostActiveWaitsPanel;

@@ -3,6 +3,7 @@ import { useWebLocale, useWebT } from "../i18n/index.ts";
 import { FAINT, INK, MUTED, text } from "../providers/ui.tsx";
 import {
   CARD_STYLE,
+  disabledStyle,
   INPUT_STYLE,
   PAGE_SHELL,
   PRIMARY_BUTTON,
@@ -291,20 +292,23 @@ function RoutinesSettingsView({
                 <button
                   type="button"
                   role="tab"
-                  aria-selected={surfaceTab === "routines"}
+                  aria-selected={createOpen || surfaceTab === "routines"}
                   data-routines-surface-tab="routines"
                   onClick={() => setSurfaceTab("routines")}
-                  style={segmentButtonStyle(surfaceTab === "routines")}
+                  style={segmentButtonStyle(createOpen || surfaceTab === "routines")}
                 >
                   {webT("settings.routines.team.viewTabSingle")}
                 </button>
                 <button
                   type="button"
                   role="tab"
-                  aria-selected={surfaceTab === "team"}
+                  aria-selected={!createOpen && surfaceTab === "team"}
+                  disabled={createOpen}
                   data-routines-surface-tab="team"
-                  onClick={() => setSurfaceTab("team")}
-                  style={segmentButtonStyle(surfaceTab === "team")}
+                  onClick={() => {
+                    if (!createOpen) setSurfaceTab("team");
+                  }}
+                  style={{ ...segmentButtonStyle(!createOpen && surfaceTab === "team"), ...disabledStyle(createOpen) }}
                 >
                   {webT("settings.routines.team.viewTabTeam")}
                 </button>
@@ -319,7 +323,7 @@ function RoutinesSettingsView({
             >
               {copy.globalDefaultsTitle}
             </button>
-            {surfaceTab === "routines" && canCreate && (!sidebarManaged || createOpen) ? (
+            {(createOpen || surfaceTab === "routines") && canCreate && (!sidebarManaged || createOpen) ? (
               <button
                 type="button"
                 data-routine-btn={createOpen ? "secondary" : "primary"}

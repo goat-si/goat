@@ -449,7 +449,17 @@ describe("TeamRoutinesPanel", () => {
 
     await click(button("Run now", fileCard2));
     expect(onRun).toHaveBeenCalledWith("sched-file-2");
+
+    // Inline DAG deletion requires explicit confirmation (cancel preserves, confirm deletes).
     await click(button("Remove", inlineCard));
+    expect(onDelete).not.toHaveBeenCalled();
+    expect(inlineCard.querySelector("[data-team-routine-delete-confirm]")).not.toBeNull();
+    await click(button("Cancel", inlineCard));
+    expect(onDelete).not.toHaveBeenCalled();
+    expect(inlineCard.querySelector("[data-team-routine-delete-confirm]")).toBeNull();
+
+    await click(button("Remove", inlineCard));
+    await click(button("Confirm delete", inlineCard));
     expect(onDelete).toHaveBeenCalledWith("sched-inline-1");
   });
 

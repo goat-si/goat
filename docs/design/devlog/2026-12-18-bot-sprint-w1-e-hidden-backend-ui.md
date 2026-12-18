@@ -66,4 +66,13 @@ All commands below were run fresh on the final tree before commit and exited 0:
 
 ## Open Gaps
 - **P2 (fix-forward)**: Remaining 4 low-severity P2 observations from Astra 6.3 (e.g., native Windows CI coverage for `goat2-host-kit` unit tests) do not block merge and can be addressed in follow-up slices if prioritized.
-- **Merge gate**: PR opened against `goat2` with opt-in CI labels `ci:web`, `ci:rust-test`, `ci:rust-full`; awaiting CI green and sequential merge by `BOT-VERIFIER-ASTRA` (`LANE-MERGE-GRANT-01`).
+- **Pre-existing base CI note**: `crates/goat2-pen-cli/src/verbs/mod.rs:115` (`function unsupported is never used`, from base `#6300`) was observed in `PR Rust clippy` and is outside Lane W1-E's scope.
+- **Merge gate**: PR `#6354` updated with follow-up fixes for all 6 `BOT-VERIFIER-ASTRA` / CI findings; awaiting fresh CI green and sequential merge by `BOT-VERIFIER-ASTRA` (`LANE-MERGE-GRANT-01`).
+
+### 2026-12-18 Follow-up (`BOT-VERIFIER-ASTRA` Findings #1–#6)
+1. **Scoped tablist invariant** (`apps/web/src/settings/routines/RoutinesSidebar.test.tsx`): preserved 1 search input + 1 vertical status filter `[role="tablist"]` in `[data-routines-sidebar]` and separately verified `[data-routines-surface-tabs]` in `[data-main-well]`.
+2. **`gate_script` + `team_routines` interaction** (`crates/goat2-host-scheduler/src/runner/dispatch.rs`, `team_routines.rs`, `part8_autonomy_tests.rs`): separated outer `gate_script` stdout from `task.prompt` until after team routine resolution, forwarding stdout into `TeamRoutineExecutor::execute_with_gate_output` (`{{gate.output}}`); non-team routines retain framed stdout. Verified via `part8_autonomy_tests` (6/6) and `team_routines` (4/4).
+3. **Inline DAG delete confirmation** (`apps/web/src/settings/routines/TeamRoutinesPanel.tsx`, `TeamRoutinesPanel.test.tsx`): inline team routines require explicit `Confirm delete` / `Cancel` confirmation matching `RoutineRowCard.tsx`.
+4. **Surface tab vs `+ New routine` form** (`apps/web/src/settings/RoutinesSettingsPage.tsx`, `RoutinesSidebar.test.tsx`): disables `Team routines` tab and keeps `Routines` selected while `createOpen` is active so unsaved drafts are preserved and `aria-selected` matches rendered content.
+5. **Host integration test constructors** (`crates/goat2-host/tests/mcp_schedule.rs`): added `gate_script: None, gate_timeout_ms: None` to all 7 `CreateScheduledTask`/`UpdateScheduledTask` struct literals; verified `cargo test -p goat2-host --test mcp_schedule` (12/12 passed) and `cargo check -p goat2-host --tests` (0 errors).
+6. **Feature bundle budget** (`apps/web/src/slot-features/bot-inspector/BotInspector.tsx`, `ActiveWaitsPanel.tsx`): lazy-loaded `ActiveWaitsPanel.tsx` via `React.lazy` + `Suspense`, reducing `goat.bot-inspector` from `31,367 B` to `24,157 / 26,000 B gzip` (`pnpm --filter @goat2/web build && node apps/web/scripts/check-entry-bundle.mjs` passed).
