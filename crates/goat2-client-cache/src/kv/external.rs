@@ -180,9 +180,10 @@ fn encode_sqlite_file_uri(path: &Path) -> Option<String> {
     Some(out)
 }
 
-/// Validates `path` is a regular (non-symlink) file, canonicalizes its real filesystem identity
-/// (resolving any parent directory symlinks so `-wal` lookup uses the exact backing file), and
-/// opens strictly read-only (`immutable=1` only when `-wal` is confirmed absent or 0 bytes).
+/// Validates `path` is a regular (non-symlink, single-link) file, canonicalizes its real
+/// filesystem identity (resolving any parent directory symlinks so `-wal` lookup uses the exact
+/// backing file), and opens strictly read-only (`immutable=1` only when `-wal` is confirmed absent
+/// or 0 bytes).
 pub(crate) fn open_readonly_preserving_sidecars(path: &Path) -> Result<Connection, CacheError> {
     let meta = fs::symlink_metadata(path)?;
     if !meta.file_type().is_file() {
@@ -190,6 +191,17 @@ pub(crate) fn open_readonly_preserving_sidecars(path: &Path) -> Result<Connectio
             "legacy sqlite source {} must be a regular file (symlinks and directories are rejected)",
             path.display()
         )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.nlink() > 1 {
+            return Err(CacheError::InvalidInput(format!(
+                "legacy sqlite source {} has multiple hard links (nlink={}); refusing ambiguous WAL identity",
+                path.display(),
+                meta.nlink()
+            )));
+        }
     }
     let canonical = fs::canonicalize(path)?;
     let has_wal = has_non_empty_wal(&canonical)?;

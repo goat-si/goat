@@ -340,7 +340,23 @@ fn symlink_legacy_db_is_rejected_while_wal_only_committed_rows_on_real_db_are_re
         Err(CacheError::InvalidInput(_))
     ));
 
-    // Real DB with active committed WAL reads the WAL-only row accurately!
+    // Hard-linked DB alias MUST ALSO fail closed (ambiguous WAL sidecar identity!).
+    let hard_db = dir.path().join("hard-client.db");
+    fs::hard_link(&real_db, &hard_db).expect("hard_link");
+    assert!(matches!(
+        store.legacy_import_run(
+            1,
+            &LegacyImportSources {
+                client_db_path: Some(hard_db.clone()),
+                ..LegacyImportSources::default()
+            },
+            100,
+        ),
+        Err(CacheError::InvalidInput(_))
+    ));
+    fs::remove_file(&hard_db).expect("remove hard_link");
+
+    // Real DB (single link) with active committed WAL reads the WAL-only row accurately!
     let rep = store
         .legacy_import_run(
             1,
@@ -353,4 +369,140 @@ fn symlink_legacy_db_is_rejected_while_wal_only_committed_rows_on_real_db_are_re
         .expect("import real wal db");
     assert_eq!(rep.imported_outbox_entries, 1);
     drop(writer);
+}
+
+#[test]
+fn unrelated_tables_and_nested_durable_payload_defects_fail_closed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = SiblingShellStore::open(
+        dir.path().join(SHELL_STORE_FILENAME),
+        1,
+        CacheConfig::default(),
+    )
+    .expect("open");
+
+    // 1. Unrelated DB with bogus client_cache(unrelated TEXT) + documents MUST fail closed.
+    let bogus_db = dir.path().join("bogus.db");
+    {
+        let c = Connection::open(&bogus_db).expect("open");
+        c.execute_batch(
+            "CREATE TABLE client_cache (unrelated TEXT);
+             CREATE TABLE documents (id INTEGER PRIMARY KEY);",
+        )
+        .expect("seed");
+    }
+    assert!(matches!(
+        store.legacy_import_run(
+            1,
+            &LegacyImportSources {
+                client_db_path: Some(bogus_db),
+                ..LegacyImportSources::default()
+            },
+            100,
+        ),
+        Err(CacheError::InvalidInput(_))
+    ));
+
+    // 2. Note with mismatched payload environmentId vs SQLite row fails closed.
+    let mismatch_db = dir.path().join("mismatch.db");
+    create_note_db(
+        &mismatch_db,
+        &[("env-1", "a.md", valid_note("env-OTHER", "a.md", "hi", 1), 1)],
+    );
+    assert!(matches!(
+        store.legacy_import_run(
+            1,
+            &LegacyImportSources {
+                client_db_path: Some(mismatch_db),
+                ..LegacyImportSources::default()
+            },
+            100,
+        ),
+        Err(CacheError::InvalidInput(_))
+    ));
+
+    // 3. Note with numeric baseRevision and empty inFlight object fails closed.
+    let bad_nested_db = dir.path().join("bad-nested.db");
+    create_note_db(
+        &bad_nested_db,
+        &[(
+            "env-1",
+            "a.md",
+            serde_json::json!({
+                "environmentId": "env-1",
+                "path": "a.md",
+                "body": "hi",
+                "baseRevision": 123,
+                "localUpdatedAt": 1,
+                "state": "pending",
+                "current": null,
+                "inFlight": {}
+            })
+            .to_string(),
+            1,
+        )],
+    );
+    assert!(matches!(
+        store.legacy_import_run(
+            1,
+            &LegacyImportSources {
+                client_db_path: Some(bad_nested_db),
+                ..LegacyImportSources::default()
+            },
+            100,
+        ),
+        Err(CacheError::InvalidInput(_))
+    ));
+
+    // 4. Queued message with attachments: [null] fails closed.
+    let bad_att_dir = dir.path().join("bad-att-outbox");
+    fs::create_dir_all(&bad_att_dir).expect("mkdir");
+    fs::write(
+        bad_att_dir.join("m1.json"),
+        serde_json::json!({
+            "schemaVersion": 3,
+            "environmentId": "env-1",
+            "threadId": "thr-1",
+            "messageId": "m1",
+            "commandId": "c1",
+            "text": "hi",
+            "attachments": [null],
+            "createdAt": "2026-12-18T00:00:00Z"
+        })
+        .to_string(),
+    )
+    .expect("write");
+    assert!(matches!(
+        store.legacy_import_run(
+            1,
+            &LegacyImportSources {
+                thread_outbox_dir: Some(bad_att_dir),
+                ..LegacyImportSources::default()
+            },
+            100,
+        ),
+        Err(CacheError::InvalidInput(_))
+    ));
+
+    // 5. Non-empty composer draft under an empty key fails closed (never silently dropped).
+    let empty_key_draft_db = dir.path().join("empty-key-draft.db");
+    {
+        let c = Connection::open(&empty_key_draft_db).expect("open");
+        c.execute_batch(
+            "CREATE TABLE hot_shell_kv (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL, updated_at INTEGER NOT NULL) WITHOUT ROWID;
+             INSERT INTO hot_shell_kv VALUES ('hot-shell:v1', '{\"schemaVersion\":1,\"composerDrafts\":{\"\":\"do not lose me\"}}', 10);",
+        )
+        .expect("seed");
+    }
+    assert!(matches!(
+        store.legacy_import_run(
+            1,
+            &LegacyImportSources {
+                hot_shell_db_path: Some(empty_key_draft_db),
+                ..LegacyImportSources::default()
+            },
+            100,
+        ),
+        Err(CacheError::InvalidInput(_))
+    ));
 }

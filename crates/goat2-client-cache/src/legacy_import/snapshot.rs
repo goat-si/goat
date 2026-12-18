@@ -1,6 +1,7 @@
 //! Legacy `hot-shell:v1` JSON snapshot decoder and strict durable payload schema validators
 //! (`NoteOutboxRow` and `QueuedThreadMessageSchema`).
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -32,80 +33,204 @@ pub(crate) fn encode_composite_key(
         .map_err(|err| CacheError::InvalidInput(format!("failed to encode composite key: {err}")))
 }
 
-/// Validates a `note_outbox` JSON payload against `NoteOutboxRow` so malformed rows fail closed
-/// instead of being silently accepted into cleanup authorization.
-pub(crate) fn validate_note_outbox_payload(
-    env_id: &str,
-    note_path: &str,
-    raw: &str,
+/// Lists all non-internal SQLite user tables (`type = 'table' AND name NOT LIKE 'sqlite_%'`).
+pub(crate) fn list_user_tables(conn: &Connection) -> Result<HashSet<String>, CacheError> {
+    let mut stmt = conn.prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+    )?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+    let mut out = HashSet::new();
+    for row in rows {
+        out.insert(row?);
+    }
+    Ok(out)
+}
+
+/// Verifies that `table` (a trusted static legacy table name) contains every column in `required`.
+pub(crate) fn verify_table_columns(
+    conn: &Connection,
+    table: &str,
+    required: &[&str],
 ) -> Result<(), CacheError> {
-    let parsed: JsonValue = serde_json::from_str(raw).map_err(|err| {
-        CacheError::InvalidInput(format!(
-            "legacy note_outbox ({env_id:?}, {note_path:?}) has invalid JSON ({err}); refusing incomplete cutover"
-        ))
-    })?;
-    let Some(obj) = parsed.as_object() else {
-        return Err(CacheError::InvalidInput(format!(
-            "legacy note_outbox ({env_id:?}, {note_path:?}) must be a JSON object; refusing incomplete cutover"
-        )));
-    };
-    let require_non_empty_str = |field: &str| -> Result<(), CacheError> {
-        match obj.get(field).and_then(JsonValue::as_str) {
-            Some(s) if !s.is_empty() => Ok(()),
-            _ => Err(CacheError::InvalidInput(format!(
-                "legacy note_outbox ({env_id:?}, {note_path:?}) missing/invalid string {field:?}; refusing incomplete cutover"
-            ))),
+    let sql = format!("PRAGMA table_info({table})");
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+    let mut cols = HashSet::new();
+    for row in rows {
+        cols.insert(row?);
+    }
+    for &col in required {
+        if !cols.contains(col) {
+            return Err(CacheError::InvalidInput(format!(
+                "legacy table {table:?} is missing required column {col:?}; refusing cutover"
+            )));
         }
-    };
-    require_non_empty_str("environmentId")?;
-    require_non_empty_str("path")?;
+    }
+    Ok(())
+}
+
+fn validate_sent_edit_fields(
+    obj: &serde_json::Map<String, JsonValue>,
+    context: &str,
+) -> Result<(), CacheError> {
     if !matches!(obj.get("body"), Some(JsonValue::String(_))) {
         return Err(CacheError::InvalidInput(format!(
-            "legacy note_outbox ({env_id:?}, {note_path:?}) missing/invalid string \"body\"; refusing incomplete cutover"
+            "{context} missing/invalid string \"body\"; refusing incomplete cutover"
         )));
     }
     if !matches!(obj.get("localUpdatedAt"), Some(JsonValue::Number(_))) {
         return Err(CacheError::InvalidInput(format!(
-            "legacy note_outbox ({env_id:?}, {note_path:?}) missing/invalid number \"localUpdatedAt\"; refusing incomplete cutover"
+            "{context} missing/invalid number \"localUpdatedAt\"; refusing incomplete cutover"
         )));
     }
-    if !matches!(
-        obj.get("state").and_then(JsonValue::as_str),
-        Some("pending" | "conflict")
-    ) {
-        return Err(CacheError::InvalidInput(format!(
-            "legacy note_outbox ({env_id:?}, {note_path:?}) missing/invalid \"state\" (expected \"pending\"|\"conflict\"); refusing incomplete cutover"
-        )));
+    match obj.get("baseRevision") {
+        Some(JsonValue::Null) => {}
+        Some(JsonValue::String(s)) if !s.is_empty() => {}
+        _ => {
+            return Err(CacheError::InvalidInput(format!(
+                "{context} missing/invalid \"baseRevision\" (expected null or non-empty string); refusing incomplete cutover"
+            )));
+        }
     }
-    if !matches!(
-        obj.get("baseRevision"),
-        Some(JsonValue::Null | JsonValue::String(_) | JsonValue::Number(_))
-    ) {
+    if let Some(status) = obj.get("status")
+        && !matches!(status, JsonValue::String(s) if !s.is_empty())
+    {
         return Err(CacheError::InvalidInput(format!(
-            "legacy note_outbox ({env_id:?}, {note_path:?}) missing/invalid \"baseRevision\"; refusing incomplete cutover"
-        )));
-    }
-    if !matches!(
-        obj.get("current"),
-        Some(JsonValue::Null | JsonValue::Object(_))
-    ) {
-        return Err(CacheError::InvalidInput(format!(
-            "legacy note_outbox ({env_id:?}, {note_path:?}) missing/invalid \"current\"; refusing incomplete cutover"
-        )));
-    }
-    if !matches!(
-        obj.get("inFlight"),
-        Some(JsonValue::Null | JsonValue::Object(_))
-    ) {
-        return Err(CacheError::InvalidInput(format!(
-            "legacy note_outbox ({env_id:?}, {note_path:?}) missing/invalid \"inFlight\"; refusing incomplete cutover"
+            "{context} has invalid optional \"status\"; refusing incomplete cutover"
         )));
     }
     Ok(())
 }
 
+/// Validates a `note_outbox` JSON payload against `NoteOutboxRow` (`packages/goat2-client/runtime/notes/outbox.ts`)
+/// including identity consistency against SQLite `(environment_id, path)` and nested `current`/`inFlight`.
+pub(crate) fn validate_note_outbox_payload(
+    env_id: &str,
+    note_path: &str,
+    raw: &str,
+) -> Result<(), CacheError> {
+    let ctx = format!("legacy note_outbox ({env_id:?}, {note_path:?})");
+    let parsed: JsonValue = serde_json::from_str(raw).map_err(|err| {
+        CacheError::InvalidInput(format!(
+            "{ctx} has invalid JSON ({err}); refusing incomplete cutover"
+        ))
+    })?;
+    let Some(obj) = parsed.as_object() else {
+        return Err(CacheError::InvalidInput(format!(
+            "{ctx} must be a JSON object; refusing incomplete cutover"
+        )));
+    };
+    match obj.get("environmentId").and_then(JsonValue::as_str) {
+        Some(s) if s == env_id => {}
+        _ => {
+            return Err(CacheError::InvalidInput(format!(
+                "{ctx} payload environmentId does not match SQLite row identity; refusing incomplete cutover"
+            )));
+        }
+    }
+    match obj.get("path").and_then(JsonValue::as_str) {
+        Some(s) if s == note_path => {}
+        _ => {
+            return Err(CacheError::InvalidInput(format!(
+                "{ctx} payload path does not match SQLite row identity; refusing incomplete cutover"
+            )));
+        }
+    }
+    validate_sent_edit_fields(obj, &ctx)?;
+    if !matches!(
+        obj.get("state").and_then(JsonValue::as_str),
+        Some("pending" | "conflict")
+    ) {
+        return Err(CacheError::InvalidInput(format!(
+            "{ctx} missing/invalid \"state\" (expected \"pending\"|\"conflict\"); refusing incomplete cutover"
+        )));
+    }
+    match obj.get("current") {
+        Some(JsonValue::Null) => {}
+        Some(JsonValue::Object(cur)) => {
+            let valid_cur = matches!(cur.get("path").and_then(JsonValue::as_str), Some(s) if !s.is_empty())
+                && matches!(cur.get("title"), Some(JsonValue::String(_)))
+                && matches!(cur.get("body"), Some(JsonValue::String(_)))
+                && matches!(cur.get("revision").and_then(JsonValue::as_str), Some(s) if !s.is_empty());
+            if !valid_cur {
+                return Err(CacheError::InvalidInput(format!(
+                    "{ctx} has malformed \"current\" note document; refusing incomplete cutover"
+                )));
+            }
+        }
+        _ => {
+            return Err(CacheError::InvalidInput(format!(
+                "{ctx} missing/invalid \"current\"; refusing incomplete cutover"
+            )));
+        }
+    }
+    match obj.get("inFlight") {
+        Some(JsonValue::Null) => {}
+        Some(JsonValue::Object(inflight)) => {
+            validate_sent_edit_fields(inflight, &format!("{ctx}.inFlight"))?;
+        }
+        _ => {
+            return Err(CacheError::InvalidInput(format!(
+                "{ctx} missing/invalid \"inFlight\"; refusing incomplete cutover"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_composer_attachment(att: &JsonValue, file_name: &str) -> Result<(), CacheError> {
+    let Some(obj) = att.as_object() else {
+        return Err(CacheError::InvalidInput(format!(
+            "legacy thread-outbox file {file_name:?} contains non-object attachment; refusing incomplete cutover"
+        )));
+    };
+    for field in ["id", "name", "mimeType"] {
+        if !matches!(obj.get(field), Some(JsonValue::String(_))) {
+            return Err(CacheError::InvalidInput(format!(
+                "legacy thread-outbox file {file_name:?} attachment missing string {field:?}; refusing incomplete cutover"
+            )));
+        }
+    }
+    if !matches!(obj.get("sizeBytes").and_then(JsonValue::as_f64), Some(n) if n.is_finite() && n >= 0.0)
+    {
+        return Err(CacheError::InvalidInput(format!(
+            "legacy thread-outbox file {file_name:?} attachment missing valid \"sizeBytes\"; refusing incomplete cutover"
+        )));
+    }
+    match obj.get("type").and_then(JsonValue::as_str) {
+        Some("image") => {
+            if !matches!(obj.get("previewUri"), Some(JsonValue::String(_))) {
+                return Err(CacheError::InvalidInput(format!(
+                    "legacy thread-outbox file {file_name:?} image attachment missing \"previewUri\"; refusing incomplete cutover"
+                )));
+            }
+            let has_file =
+                matches!(obj.get("fileUri").and_then(JsonValue::as_str), Some(s) if !s.is_empty());
+            let has_data =
+                matches!(obj.get("dataUrl").and_then(JsonValue::as_str), Some(s) if !s.is_empty());
+            if !has_file && !has_data {
+                return Err(CacheError::InvalidInput(format!(
+                    "legacy thread-outbox file {file_name:?} image attachment lacks fileUri/dataUrl; refusing incomplete cutover"
+                )));
+            }
+            Ok(())
+        }
+        Some("file") => {
+            if !matches!(obj.get("fileUri"), Some(JsonValue::String(_))) {
+                return Err(CacheError::InvalidInput(format!(
+                    "legacy thread-outbox file {file_name:?} file attachment missing \"fileUri\"; refusing incomplete cutover"
+                )));
+            }
+            Ok(())
+        }
+        _ => Err(CacheError::InvalidInput(format!(
+            "legacy thread-outbox file {file_name:?} attachment has invalid \"type\"; refusing incomplete cutover"
+        ))),
+    }
+}
+
 /// Validates a `thread-outbox/*.json` file against `QueuedThreadMessageSchema`
-/// (`apps/mobile/src/state/thread-outbox-model.ts:64-87`).
+/// (`apps/mobile/src/state/thread-outbox-model.ts:64-87`) and `DraftComposerAttachmentSchema`.
 pub(crate) fn validate_queued_thread_message_payload(
     file_name: &str,
     raw: &str,
@@ -144,10 +269,13 @@ pub(crate) fn validate_queued_thread_message_payload(
             "legacy thread-outbox file {file_name:?} missing/invalid string \"text\"; refusing incomplete cutover"
         )));
     }
-    if !matches!(obj.get("attachments"), Some(JsonValue::Array(_))) {
+    let Some(attachments) = obj.get("attachments").and_then(JsonValue::as_array) else {
         return Err(CacheError::InvalidInput(format!(
             "legacy thread-outbox file {file_name:?} missing/invalid array \"attachments\"; refusing incomplete cutover"
         )));
+    };
+    for att in attachments {
+        validate_composer_attachment(att, file_name)?;
     }
     Ok(())
 }
@@ -296,8 +424,13 @@ pub(crate) fn decode_hot_shell_snapshot(
                     "legacy composer draft {draft_key:?} is not a string; refusing incomplete cutover"
                 )));
             };
-            if draft_key.is_empty() || text.is_empty() {
+            if text.is_empty() {
                 continue;
+            }
+            if draft_key.is_empty() {
+                return Err(CacheError::InvalidInput(
+                    "legacy composerDrafts contains non-empty draft under empty key; refusing incomplete cutover".into(),
+                ));
             }
             if text.len() > MAX_KV_VALUE_BYTES {
                 return Err(CacheError::InvalidInput(format!(

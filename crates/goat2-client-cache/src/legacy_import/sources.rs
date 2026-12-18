@@ -20,8 +20,8 @@ use crate::kv::external::{ExternalOpGuard, TrackedExternalConn};
 use crate::kv::{KvDurability, KvWrite, MAX_KV_VALUE_BYTES, is_protected_durable};
 use crate::legacy_import::CleanupManifest;
 use crate::legacy_import::snapshot::{
-    decode_hot_shell_snapshot, encode_composite_key, open_standalone_readonly,
-    stage_thread_outbox_dir, validate_note_outbox_payload,
+    decode_hot_shell_snapshot, encode_composite_key, list_user_tables, open_standalone_readonly,
+    stage_thread_outbox_dir, validate_note_outbox_payload, verify_table_columns,
 };
 use crate::shell_cards::ShellCardUpsert;
 use crate::sibling_store::SHELL_STORE_FILENAME;
@@ -292,26 +292,8 @@ fn stage_inner(
     Ok(staged)
 }
 
-fn table_exists(conn: &Connection, table: &str) -> Result<bool, CacheError> {
-    let found: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
-        [table],
-        |row| row.get(0),
-    )?;
-    Ok(found > 0)
-}
-
 fn row_cap_plus_one() -> i64 {
     i64::try_from(MAX_LEGACY_ROWS.saturating_add(1)).unwrap_or(i64::MAX)
-}
-
-fn reject_destination_schema(conn: &Connection, label: &str) -> Result<(), CacheError> {
-    if table_exists(conn, "kv_entries")? || table_exists(conn, "shell_cards")? {
-        return Err(CacheError::InvalidInput(format!(
-            "{label} contains sibling shell-store tables; refusing to treat destination DB as legacy source"
-        )));
-    }
-    Ok(())
 }
 
 fn stage_hot_shell_db(
@@ -322,20 +304,18 @@ fn stage_hot_shell_db(
 ) -> Result<(), CacheError> {
     let handle = open_legacy(path, guard)?;
     let conn = handle.conn();
-    reject_destination_schema(conn, "hot_shell_db_path")?;
-    if table_exists(conn, "note_outbox")?
-        || table_exists(conn, "client_preferences")?
-        || table_exists(conn, "shell_cache_rows")?
-    {
-        return Err(CacheError::InvalidInput(
-            "hot_shell_db_path contains legacy client DB tables (wrong source slot); refusing cutover".into(),
-        ));
-    }
-    if !table_exists(conn, "hot_shell_kv")? {
+    let tables = list_user_tables(conn)?;
+    if !tables.contains("hot_shell_kv") {
         return Err(CacheError::InvalidInput(
             "hot_shell_db_path does not contain required legacy hot_shell_kv table; refusing cutover".into(),
         ));
     }
+    if tables.len() != 1 {
+        return Err(CacheError::InvalidInput(
+            "hot_shell_db_path contains unexpected tables outside legacy hot_shell_kv schema; refusing cutover".into(),
+        ));
+    }
+    verify_table_columns(conn, "hot_shell_kv", &["key", "value", "updated_at"])?;
     let mut stmt =
         conn.prepare("SELECT key, value, updated_at FROM hot_shell_kv ORDER BY key ASC LIMIT ?1")?;
     let rows = stmt.query_map([row_cap_plus_one()], |row| {
@@ -397,23 +377,66 @@ fn stage_client_db(
     guard: Option<&ExternalOpGuard>,
     staged: &mut StagedLegacyImport,
 ) -> Result<(), CacheError> {
+    const ALLOWED_CLIENT_TABLES: &[&str] = &[
+        "note_outbox",
+        "client_preferences",
+        "shell_cache_rows",
+        "client_cache",
+    ];
     let handle = open_legacy(path, guard)?;
     let conn = handle.conn();
-    reject_destination_schema(conn, "client_db_path")?;
-    if table_exists(conn, "hot_shell_kv")? {
+    let tables = list_user_tables(conn)?;
+    if tables.is_empty() {
         return Err(CacheError::InvalidInput(
-            "client_db_path contains hot_shell_kv table (wrong source slot); refusing cutover"
-                .into(),
+            "client_db_path contains no legacy mobile client DB tables; refusing cutover".into(),
         ));
     }
-    let has_note_outbox = table_exists(conn, "note_outbox")?;
-    let has_preferences = table_exists(conn, "client_preferences")?;
-    let has_shell_rows = table_exists(conn, "shell_cache_rows")?;
-    let has_client_cache = table_exists(conn, "client_cache")?;
-    if !has_note_outbox && !has_preferences && !has_shell_rows && !has_client_cache {
-        return Err(CacheError::InvalidInput(
-            "client_db_path does not match legacy mobile client DB schema; refusing cutover".into(),
-        ));
+    for table in &tables {
+        if !ALLOWED_CLIENT_TABLES.contains(&table.as_str()) {
+            return Err(CacheError::InvalidInput(format!(
+                "client_db_path contains unexpected table {table:?} outside legacy client DB schema; refusing cutover"
+            )));
+        }
+    }
+    let has_note_outbox = tables.contains("note_outbox");
+    let has_preferences = tables.contains("client_preferences");
+    let has_shell_rows = tables.contains("shell_cache_rows");
+    let has_client_cache = tables.contains("client_cache");
+
+    if has_note_outbox {
+        verify_table_columns(
+            conn,
+            "note_outbox",
+            &["environment_id", "path", "payload", "updated_at"],
+        )?;
+    }
+    if has_preferences {
+        verify_table_columns(
+            conn,
+            "client_preferences",
+            &["singleton", "payload", "updated_at"],
+        )?;
+    }
+    if has_shell_rows {
+        verify_table_columns(
+            conn,
+            "shell_cache_rows",
+            &["environment_id", "row_key", "payload", "updated_at"],
+        )?;
+    }
+    if has_client_cache {
+        verify_table_columns(
+            conn,
+            "client_cache",
+            &[
+                "environment_id",
+                "kind",
+                "cache_key",
+                "schema_version",
+                "payload",
+                "updated_at",
+            ],
+        )?;
     }
 
     if has_note_outbox {
