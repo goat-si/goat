@@ -22,11 +22,11 @@
 //!
 //! Known difference (blueprint D3, X-1; devlog P1-A-D3), a blocker for using this responder in a node: message 1's
 //! payload is decoded by the phone's `SessionPayload` (serde: exact member names, an error on a repeated member, typed
-//! ranges, `assertion` and `tempWebGrant` dropped), Go's with `encoding/json` (names matched case-insensitively, the last
-//! repeated member wins, `assertion` and `tempWebGrant` decoded and checked). Two kinds of non-canonical payload differ:
+//! ranges), Go's with `encoding/json` (names matched case-insensitively, the last repeated member wins). Both decode and
+//! check `assertion` and `tempWebGrant` alike (X-2). Two kinds of non-canonical payload differ:
 //! some close 4400 here and reach admission in Go (a case-variant `stream`, a repeated member, a port outside u16, a
 //! missing or null `stream`), and some reach admission here and close 4400 in Go (a case-variant member Go reads last,
-//! such as `V`, or an `assertion` / `tempWebGrant` Go cannot decode); a case-variant `stream` also routes differently.
+//! such as `V`); a case-variant `stream` also routes differently.
 //! Go, the phone and the web client only write canonical payloads, so no canonical exchange differs, and
 //! `proto-responder.json` pins every listed case. The phone facade exposes no raw line, so P1-A cannot decode the payload
 //! as Go does: lane P2-D must not admit sessions through this responder until X-1 and its `SessionPayload` change give it

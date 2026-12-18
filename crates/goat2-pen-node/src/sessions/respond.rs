@@ -7,11 +7,11 @@
 //! is, without a close of our own (Go returns the error); a link the gate cut ends with the cut's code.
 //!
 //! Message 1's payload is decoded by `goat2_pen_proto`'s `SessionPayload` (exact member names), Go's by
-//! `encoding/json` (case-insensitive, last member wins, `assertion` and `tempWebGrant` decoded); P1-A-D3 lists the
-//! payloads where the two differ. Every one of them that this decoder accepts carries bytes the parsed payload does not
-//! account for, so admission learns whether message 1's payload is exactly as long as the parsed payload written back
-//! the way the phone writes it ([`canonical`]); a non-canonical payload is never admitted (4400, where Go closes
-//! the cases it cannot decode).
+//! `encoding/json` (case-insensitive, last member wins); both decode `assertion` and `tempWebGrant` alike (X-2).
+//! P1-A-D3 lists the payloads where the two differ. Every one of them that this decoder accepts carries bytes the parsed
+//! payload does not account for, so admission learns whether message 1's payload is exactly as long as the parsed
+//! payload written back the way the phone writes it ([`canonical`]); a non-canonical payload is never admitted (4400,
+//! where Go closes the cases it cannot decode).
 //!
 //! Owner: lane P2-D (sessions). Ports `pen/internal/session/session.go:449-603`.
 
@@ -54,7 +54,7 @@ impl Ended {
 /// Whether a payload line of `line_len` bytes is exactly the parsed `payload` written back, as `serde_json` (the
 /// phone) writes it. `serde_json` writes every member at its shortest (no space, the shortest escapes, integers as
 /// digits), so a line of that exact length holds the parsed members and nothing else: any member the decoder dropped
-/// (a case-variant member, an `assertion`), a repeated member or a longer spelling adds bytes. Member order is not
+/// (a case-variant member), a repeated member or a longer spelling adds bytes. Member order is not
 /// checked: a reordered payload of the same members decodes alike in Go and here. A payload Go wrote with its HTML
 /// escapes (`<`, `>`, `&` in a name) is longer and refused too; no name P2-D admits can hold those characters.
 pub fn canonical(payload: &SessionPayload, line_len: usize) -> bool {
