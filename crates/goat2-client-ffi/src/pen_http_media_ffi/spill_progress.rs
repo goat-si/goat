@@ -1,15 +1,18 @@
-//! Byte-level throttled progress callbacks (`MediaProgressCallback`) for OPT-15 media spill.
+//! Byte-level throttled progress callbacks (`MediaProgressCallback`) with reentrancy-safe
+//! serialized FIFO delivery for OPT-15 media spill.
 //!
 //! Guarantees:
 //! - 120Hz native UI threads are never flooded: intermediate callbacks are throttled by both
 //!   elapsed monotonic time (`min_interval_ms`) and byte delta (`min_bytes`).
 //! - Important transitions (spill-to-disk transition, terminal completion, terminal cancellation)
 //!   always emit immediately.
-//! - Foreign callbacks are invoked outside any Rust lock and inside `catch_unwind`.
+//! - Foreign callbacks run outside the transfer state mutex, inside `catch_unwind`, and in strict
+//!   FIFO order across concurrent threads without deadlocking if a callback re-enters `cancel()`.
 
+use std::collections::VecDeque;
 use std::panic::AssertUnwindSafe;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 /// Default minimum interval between non-terminal progress callbacks (~60Hz cap for 120Hz UIs).
@@ -60,12 +63,89 @@ impl ProgressClock for MonotonicProgressClock {
     }
 }
 
-/// Stateful throttle controller held inside a sink or source lock; returns a pending callback
-/// payload to invoke AFTER the lock is dropped.
+/// Reentrancy-safe FIFO dispatcher separating callback delivery from the transfer state mutex.
+///
+/// Updates are enqueued while the state mutex is held (establishing a total order), and drained
+/// after the state mutex is released. Only one thread drains at a time (`draining: bool`); if a
+/// concurrent caller or a re-entrant callback pushes another update while a drain is active, the
+/// active drainer delivers it before returning, guaranteeing strict FIFO ordering with zero
+/// deadlock.
+pub(super) struct ProgressDispatcher {
+    callback: Option<Arc<dyn MediaProgressCallback>>,
+    state: Mutex<DispatchState>,
+}
+
+struct DispatchState {
+    queue: VecDeque<MediaProgressUpdate>,
+    draining: bool,
+}
+
+impl ProgressDispatcher {
+    pub(super) fn new(callback: Option<Arc<dyn MediaProgressCallback>>) -> Self {
+        Self {
+            callback,
+            state: Mutex::new(DispatchState {
+                queue: VecDeque::new(),
+                draining: false,
+            }),
+        }
+    }
+
+    /// Enqueues an update (called while the caller still holds its state lock to preserve order).
+    pub(super) fn enqueue(&self, update: MediaProgressUpdate) {
+        if self.callback.is_none() {
+            return;
+        }
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.queue.push_back(update);
+    }
+
+    /// Drains queued updates in strict FIFO order without holding any transfer state lock.
+    pub(super) fn drain(&self, callback_faults: &AtomicU64) {
+        let Some(cb) = self.callback.as_ref() else {
+            return;
+        };
+        {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if st.draining {
+                return;
+            }
+            st.draining = true;
+        }
+
+        // Guard ensures `draining` is cleared even on unexpected unwind.
+        struct DrainGuard<'a>(&'a Mutex<DispatchState>);
+        impl Drop for DrainGuard<'_> {
+            fn drop(&mut self) {
+                let mut st = self.0.lock().unwrap_or_else(|e| e.into_inner());
+                st.draining = false;
+            }
+        }
+        let _guard = DrainGuard(&self.state);
+
+        loop {
+            let next = {
+                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                match st.queue.pop_front() {
+                    Some(u) => u,
+                    None => {
+                        st.draining = false;
+                        return;
+                    }
+                }
+            };
+            if std::panic::catch_unwind(AssertUnwindSafe(|| cb.on_progress(next))).is_err() {
+                callback_faults.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+/// Stateful throttle controller held inside a sink or source lock.
 pub(super) struct ProgressThrottler {
     transfer_id: String,
     total_bytes: Option<u64>,
-    callback: Option<Arc<dyn MediaProgressCallback>>,
+    has_callback: bool,
     clock: Arc<dyn ProgressClock>,
     min_interval_ms: u64,
     min_bytes: u64,
@@ -75,13 +155,11 @@ pub(super) struct ProgressThrottler {
     terminal_sent: bool,
 }
 
-pub(super) type PendingProgress = (Arc<dyn MediaProgressCallback>, MediaProgressUpdate);
-
 impl ProgressThrottler {
     pub(super) fn new(
         transfer_id: String,
         total_bytes: Option<u64>,
-        callback: Option<Arc<dyn MediaProgressCallback>>,
+        has_callback: bool,
         clock: Arc<dyn ProgressClock>,
         min_interval_ms: u64,
         min_bytes: u64,
@@ -89,7 +167,7 @@ impl ProgressThrottler {
         Self {
             transfer_id,
             total_bytes,
-            callback,
+            has_callback,
             clock,
             min_interval_ms: min_interval_ms.min(MAX_PROGRESS_MIN_INTERVAL_MS),
             min_bytes,
@@ -100,16 +178,14 @@ impl ProgressThrottler {
         }
     }
 
-    /// Evaluates whether an intermediate progress update should fire right now.
     pub(super) fn maybe_emit(
         &mut self,
         bytes_transferred: u64,
         spilled_to_disk: bool,
-    ) -> Option<PendingProgress> {
-        if self.terminal_sent {
+    ) -> Option<MediaProgressUpdate> {
+        if !self.has_callback || self.terminal_sent {
             return None;
         }
-        let cb = self.callback.as_ref()?;
         let now = self.clock.now_ms();
         let spilled_transition = spilled_to_disk && !self.last_spilled;
         let first_emit = self.last_emit_ms.is_none();
@@ -129,55 +205,37 @@ impl ProgressThrottler {
         self.last_emit_ms = Some(now);
         self.last_emit_bytes = bytes_transferred;
         self.last_spilled = spilled_to_disk;
-        Some((
-            Arc::clone(cb),
-            MediaProgressUpdate {
-                transfer_id: self.transfer_id.clone(),
-                bytes_transferred,
-                total_bytes: self.total_bytes,
-                spilled_to_disk,
-                completed: false,
-                canceled: false,
-            },
-        ))
+        Some(MediaProgressUpdate {
+            transfer_id: self.transfer_id.clone(),
+            bytes_transferred,
+            total_bytes: self.total_bytes,
+            spilled_to_disk,
+            completed: false,
+            canceled: false,
+        })
     }
 
-    /// Always prepares a terminal completion or cancellation update once.
     pub(super) fn emit_terminal(
         &mut self,
         bytes_transferred: u64,
         spilled_to_disk: bool,
         completed: bool,
         canceled: bool,
-    ) -> Option<PendingProgress> {
-        if self.terminal_sent {
+    ) -> Option<MediaProgressUpdate> {
+        if !self.has_callback || self.terminal_sent {
             return None;
         }
         self.terminal_sent = true;
-        let cb = self.callback.as_ref()?;
         self.last_emit_ms = Some(self.clock.now_ms());
         self.last_emit_bytes = bytes_transferred;
         self.last_spilled = spilled_to_disk;
-        Some((
-            Arc::clone(cb),
-            MediaProgressUpdate {
-                transfer_id: self.transfer_id.clone(),
-                bytes_transferred,
-                total_bytes: self.total_bytes,
-                spilled_to_disk,
-                completed,
-                canceled,
-            },
-        ))
-    }
-}
-
-/// Invokes a foreign progress callback outside any Rust lock, catching any panic.
-pub(super) fn deliver_progress(pending: Option<PendingProgress>, callback_faults: &AtomicU64) {
-    let Some((cb, update)) = pending else {
-        return;
-    };
-    if std::panic::catch_unwind(AssertUnwindSafe(|| cb.on_progress(update))).is_err() {
-        callback_faults.fetch_add(1, Ordering::Relaxed);
+        Some(MediaProgressUpdate {
+            transfer_id: self.transfer_id.clone(),
+            bytes_transferred,
+            total_bytes: self.total_bytes,
+            spilled_to_disk,
+            completed,
+            canceled,
+        })
     }
 }

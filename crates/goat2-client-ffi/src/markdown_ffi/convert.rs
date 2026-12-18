@@ -1,18 +1,18 @@
 //! Conversions from `goat2-client-markdown` core records into flat UniFFI records, applying
-//! the strict security gate and LaTeX math range extraction.
+//! the strict security gate and source-aware O(N) LaTeX math range extraction.
 
 use goat2_client_markdown::{
-    Alignment, Block, BlockNode, BlockPatch, BlockedReason, InlineRun, Link, LinkKind, LinkTarget,
-    NodeKind, ParseStats, RichText, RunKind, Span, TableCell,
+    Alignment, Block, BlockNode, BlockedReason, InlineRun, Link, LinkKind, LinkTarget, NodeKind,
+    ParseStats, RichText, RunKind, Span, TableCell,
 };
 
 use super::math::extract_math_ranges;
 use super::security::{classify_image_source_strict, classify_link_strict};
 use super::types::{
-    FfiMarkdownAlignment, FfiMarkdownBlock, FfiMarkdownBlockNode, FfiMarkdownBlockPatch,
-    FfiMarkdownBlockedReason, FfiMarkdownInlineRun, FfiMarkdownLink, FfiMarkdownLinkKind,
-    FfiMarkdownLinkTarget, FfiMarkdownNodeKind, FfiMarkdownParseStats, FfiMarkdownRichText,
-    FfiMarkdownRunKind, FfiMarkdownSpan, FfiMarkdownTableCell, FfiMarkdownTableRow,
+    FfiMarkdownAlignment, FfiMarkdownBlock, FfiMarkdownBlockNode, FfiMarkdownBlockedReason,
+    FfiMarkdownInlineRun, FfiMarkdownLink, FfiMarkdownLinkKind, FfiMarkdownLinkTarget,
+    FfiMarkdownNodeKind, FfiMarkdownParseStats, FfiMarkdownRichText, FfiMarkdownRunKind,
+    FfiMarkdownSpan, FfiMarkdownTableCell, FfiMarkdownTableRow,
 };
 
 impl From<Span> for FfiMarkdownSpan {
@@ -129,132 +129,103 @@ impl From<&Link> for FfiMarkdownLink {
     }
 }
 
-impl From<&RichText> for FfiMarkdownRichText {
-    fn from(rich: &RichText) -> Self {
-        Self {
-            text: rich.text.clone(),
-            runs: rich.runs.iter().map(FfiMarkdownInlineRun::from).collect(),
-            links: rich.links.iter().map(FfiMarkdownLink::from).collect(),
-            math_ranges: extract_math_ranges(rich),
-        }
+pub(crate) fn convert_rich_text(rich: &RichText, source: Option<&str>) -> FfiMarkdownRichText {
+    FfiMarkdownRichText {
+        text: rich.text.clone(),
+        runs: rich.runs.iter().map(FfiMarkdownInlineRun::from).collect(),
+        links: rich.links.iter().map(FfiMarkdownLink::from).collect(),
+        math_ranges: extract_math_ranges(rich, source),
     }
 }
 
-impl From<&TableCell> for FfiMarkdownTableCell {
-    fn from(cell: &TableCell) -> Self {
-        Self {
-            span: cell.span.into(),
-            text: FfiMarkdownRichText::from(&cell.text),
-        }
+fn convert_table_cell(cell: &TableCell, source: Option<&str>) -> FfiMarkdownTableCell {
+    FfiMarkdownTableCell {
+        span: cell.span.into(),
+        text: convert_rich_text(&cell.text, source),
     }
 }
 
-impl From<&NodeKind> for FfiMarkdownNodeKind {
-    fn from(kind: &NodeKind) -> Self {
-        match kind {
-            NodeKind::Paragraph { text } => Self::Paragraph {
-                text: FfiMarkdownRichText::from(text),
-            },
-            NodeKind::Heading {
-                level,
-                setext,
-                text,
-            } => Self::Heading {
-                level: *level,
-                setext: *setext,
-                text: FfiMarkdownRichText::from(text),
-            },
-            NodeKind::CodeBlock {
-                fenced,
-                fence_closed,
-                info,
-                language,
-                code,
-            } => Self::CodeBlock {
-                fenced: *fenced,
-                fence_closed: *fence_closed,
-                info: info.clone(),
-                language: language.clone(),
-                code: code.clone(),
-            },
-            NodeKind::BlockQuote => Self::BlockQuote,
-            NodeKind::List {
-                ordered,
-                start,
-                tight,
-                marker,
-            } => Self::List {
-                ordered: *ordered,
-                start: *start,
-                tight: *tight,
-                marker: marker.clone(),
-            },
-            NodeKind::ListItem { task } => Self::ListItem { task: *task },
-            NodeKind::Table {
-                alignments,
-                header,
-                rows,
-            } => Self::Table {
-                alignments: alignments.iter().copied().map(Into::into).collect(),
-                header: header.iter().map(FfiMarkdownTableCell::from).collect(),
-                rows: rows
-                    .iter()
-                    .map(|row| FfiMarkdownTableRow {
-                        cells: row.iter().map(FfiMarkdownTableCell::from).collect(),
-                    })
-                    .collect(),
-            },
-            NodeKind::ThematicBreak => Self::ThematicBreak,
-        }
+fn convert_node_kind(kind: &NodeKind, source: Option<&str>) -> FfiMarkdownNodeKind {
+    match kind {
+        NodeKind::Paragraph { text } => FfiMarkdownNodeKind::Paragraph {
+            text: convert_rich_text(text, source),
+        },
+        NodeKind::Heading {
+            level,
+            setext,
+            text,
+        } => FfiMarkdownNodeKind::Heading {
+            level: *level,
+            setext: *setext,
+            text: convert_rich_text(text, source),
+        },
+        NodeKind::CodeBlock {
+            fenced,
+            fence_closed,
+            info,
+            language,
+            code,
+        } => FfiMarkdownNodeKind::CodeBlock {
+            fenced: *fenced,
+            fence_closed: *fence_closed,
+            info: info.clone(),
+            language: language.clone(),
+            code: code.clone(),
+        },
+        NodeKind::BlockQuote => FfiMarkdownNodeKind::BlockQuote,
+        NodeKind::List {
+            ordered,
+            start,
+            tight,
+            marker,
+        } => FfiMarkdownNodeKind::ListBlock {
+            ordered: *ordered,
+            start: *start,
+            tight: *tight,
+            marker: marker.clone(),
+        },
+        NodeKind::ListItem { task } => FfiMarkdownNodeKind::ListItem { task: *task },
+        NodeKind::Table {
+            alignments,
+            header,
+            rows,
+        } => FfiMarkdownNodeKind::Table {
+            alignments: alignments.iter().copied().map(Into::into).collect(),
+            header: header
+                .iter()
+                .map(|c| convert_table_cell(c, source))
+                .collect(),
+            rows: rows
+                .iter()
+                .map(|row| FfiMarkdownTableRow {
+                    cells: row.iter().map(|c| convert_table_cell(c, source)).collect(),
+                })
+                .collect(),
+        },
+        NodeKind::ThematicBreak => FfiMarkdownNodeKind::ThematicBreak,
     }
 }
 
-impl From<&BlockNode> for FfiMarkdownBlockNode {
-    fn from(node: &BlockNode) -> Self {
-        Self {
-            parent: node.parent,
-            depth: node.depth,
-            span: node.span.into(),
-            kind: FfiMarkdownNodeKind::from(&node.kind),
-        }
+fn convert_block_node(node: &BlockNode, source: Option<&str>) -> FfiMarkdownBlockNode {
+    FfiMarkdownBlockNode {
+        parent: node.parent,
+        depth: node.depth,
+        span: node.span.into(),
+        kind: convert_node_kind(&node.kind, source),
     }
 }
 
-impl From<&Block> for FfiMarkdownBlock {
-    fn from(block: &Block) -> Self {
-        Self {
-            id: block.id,
-            rev: block.rev,
-            closed: block.closed,
-            span: block.span.into(),
-            nodes: block.nodes.iter().map(FfiMarkdownBlockNode::from).collect(),
-        }
-    }
-}
-
-impl From<&BlockPatch> for FfiMarkdownBlockPatch {
-    fn from(patch: &BlockPatch) -> Self {
-        match patch {
-            BlockPatch::InsertBlock { index, block } => Self::InsertBlock {
-                index: *index,
-                block: FfiMarkdownBlock::from(block),
-            },
-            BlockPatch::UpdateTailBlock { index, block } => Self::UpdateTailBlock {
-                index: *index,
-                block: FfiMarkdownBlock::from(block),
-            },
-            BlockPatch::CloseBlock { index, block } => Self::CloseBlock {
-                index: *index,
-                block: FfiMarkdownBlock::from(block),
-            },
-            BlockPatch::RemoveTailBlock { index, id } => Self::RemoveTailBlock {
-                index: *index,
-                id: *id,
-            },
-            BlockPatch::ResetBlocks { blocks } => Self::ResetBlocks {
-                blocks: blocks.iter().map(FfiMarkdownBlock::from).collect(),
-            },
-        }
+pub(crate) fn convert_block(block: &Block, source: Option<&str>) -> FfiMarkdownBlock {
+    FfiMarkdownBlock {
+        id: block.id,
+        rev: block.rev,
+        closed: block.closed,
+        span: block.span.into(),
+        nodes: block
+            .nodes
+            .iter()
+            .map(|n| convert_block_node(n, source))
+            .collect(),
     }
 }
 

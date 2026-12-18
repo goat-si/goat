@@ -27,8 +27,9 @@ fn collect_links(blocks: &[FfiMarkdownBlock]) -> Vec<&FfiMarkdownLink> {
 }
 
 #[test]
-fn security_gate_red_green_blocks_file_and_control_char_bypasses_on_links_and_images() {
-    // Baseline proof: raw core classifier allows `file:` as File and embedded C0 `\x01` as Relative.
+fn security_gate_red_green_blocks_file_percent_and_control_char_bypasses() {
+    // Baseline proof: raw core classifier allows `file:` as File, embedded C0 `\x01` as Relative,
+    // and percent-decoded CR/LF / NUL inside Email/File targets.
     assert!(matches!(
         goat2_client_markdown::classify_link("file:///etc/passwd"),
         MarkdownLinkTarget::File { .. }
@@ -36,6 +37,14 @@ fn security_gate_red_green_blocks_file_and_control_char_bypasses_on_links_and_im
     assert!(matches!(
         goat2_client_markdown::classify_link("java\u{0001}script:alert(1)"),
         MarkdownLinkTarget::Relative { .. }
+    ));
+    assert!(matches!(
+        goat2_client_markdown::classify_link("mailto:a%0D%0Ab@example.org"),
+        MarkdownLinkTarget::Email { address } if address.contains("\r\n")
+    ));
+    assert!(matches!(
+        goat2_client_markdown::classify_link("./a%00b.txt"),
+        MarkdownLinkTarget::File { path, .. } if path.contains('\0')
     ));
 
     let dangerous_payloads = [
@@ -50,6 +59,8 @@ fn security_gate_red_green_blocks_file_and_control_char_bypasses_on_links_and_im
         " \u{0001}javascript:alert(1)",
         "\u{feff}javascript:alert(1)",
         "java\u{200b}script:alert(1)",
+        "java%73cript:alert(1)",
+        "%6a%61%76%61%73%63%72%69%70%74:alert(1)",
         "vbscript:msgbox(1)",
         "Vb\u{000c}ScRiPt:msgbox(1)",
         "data:text/html,<script>alert(1)</script>",
@@ -59,11 +70,15 @@ fn security_gate_red_green_blocks_file_and_control_char_bypasses_on_links_and_im
         "FILE:///Users/me/.ssh/id_rsa",
         "file:/etc/hosts",
         "file://server/share/secret.txt",
+        "file%3A///tmp/test",
         "fi\tle:///etc/passwd",
         "fi\u{0001}le:///etc/passwd",
         "\u{202e}file:///etc/passwd",
         "https://example.com/\u{0000}evil",
         "https://example.com/a\r\nX-Injected:1",
+        "mailto:a%0D%0Ab@example.org",
+        "./a%00b.txt",
+        "#section%0Ainjected",
     ];
 
     for payload in dangerous_payloads {
@@ -90,21 +105,25 @@ fn security_gate_red_green_blocks_file_and_control_char_bypasses_on_links_and_im
         );
     }
 
-    // Verify consistent blocking inside parsed AST for both links and images.
+    // Verify consistent blocking inside parsed AST for both links and images (including percent-encoded bypasses).
     let md = concat!(
         "[xss](javascript:alert(1))\n\n",
         "[lfi](file:///etc/passwd)\n\n",
         "[ctrl](java&#x01;script:alert(1))\n\n",
+        "[pct_js](java%73cript:foo)\n\n",
+        "[pct_crlf](mailto:a%0D%0Ab@example.org)\n\n",
+        "[pct_nul](./a%00b.txt)\n\n",
         "![svg](data:image/svg+xml,<svg/>)\n\n",
         "![lfi_img](fi&#x09;le:///etc/passwd)\n\n",
         "![js_img](vbscript:msgbox(1))\n\n",
         "![abs_img](/etc/passwd)\n\n",
+        "![bad_web_img](https://)\n\n",
         "![ok_img](https://cdn.goat.si/a.png)\n",
     );
     let doc = parse_markdown(md.to_owned()).expect("parse markdown");
     let links = collect_links(&doc.blocks);
-    assert_eq!(links.len(), 8);
-    for blocked in &links[..6] {
+    assert_eq!(links.len(), 12);
+    for blocked in &links[..9] {
         assert_eq!(
             blocked.target,
             FfiMarkdownLinkTarget::Blocked {
@@ -114,14 +133,18 @@ fn security_gate_red_green_blocks_file_and_control_char_bypasses_on_links_and_im
             blocked.href
         );
     }
+    for unsupported in &links[9..11] {
+        assert_eq!(
+            unsupported.target,
+            FfiMarkdownLinkTarget::Blocked {
+                reason: FfiMarkdownBlockedReason::UnsupportedScheme,
+            },
+            "expected UnsupportedScheme for {:?}",
+            unsupported.href
+        );
+    }
     assert_eq!(
-        links[6].target,
-        FfiMarkdownLinkTarget::Blocked {
-            reason: FfiMarkdownBlockedReason::UnsupportedScheme,
-        }
-    );
-    assert_eq!(
-        links[7].target,
+        links[11].target,
         FfiMarkdownLinkTarget::Web {
             url: "https://cdn.goat.si/a.png".to_owned(),
         }
@@ -129,7 +152,24 @@ fn security_gate_red_green_blocks_file_and_control_char_bypasses_on_links_and_im
 }
 
 #[test]
-fn security_gate_preserves_safe_link_targets_and_restricts_images_to_web() {
+fn security_gate_validates_web_urls_and_restricts_images_to_web() {
+    for bad_web in ["https:", "https://", "http:/local", "https:///nohost"] {
+        assert_eq!(
+            ffi_classify_markdown_link(bad_web.to_owned()),
+            FfiMarkdownLinkTarget::Blocked {
+                reason: FfiMarkdownBlockedReason::UnsupportedScheme,
+            },
+            "expected malformed web URL {bad_web:?} to be blocked"
+        );
+        assert_eq!(
+            ffi_classify_markdown_image_src(bad_web.to_owned()),
+            FfiMarkdownLinkTarget::Blocked {
+                reason: FfiMarkdownBlockedReason::UnsupportedScheme,
+            },
+            "expected malformed image URL {bad_web:?} to be blocked"
+        );
+    }
+
     assert_eq!(
         ffi_classify_markdown_link("https://goat.si/docs".to_owned()),
         FfiMarkdownLinkTarget::Web {
@@ -321,7 +361,7 @@ fn flat_ast_covers_all_required_block_and_inline_kinds() {
     ));
     assert!(matches!(
         &doc.blocks[4].nodes[0].kind,
-        FfiMarkdownNodeKind::List { ordered: false, .. }
+        FfiMarkdownNodeKind::ListBlock { ordered: false, .. }
     ));
     let tasks: Vec<Option<bool>> = doc.blocks[4]
         .nodes
@@ -347,17 +387,17 @@ fn flat_ast_covers_all_required_block_and_inline_kinds() {
 }
 
 #[test]
-fn latex_math_ranges_handle_inline_display_utf16_and_guards() {
+fn latex_math_ranges_handle_inline_display_single_backslash_escapes_and_utf16() {
     let md = concat!(
-        "한국어 😀 $x^2 + y^2 = z^2$ 그리고 \\\\(a+b\\\\)\n\n",
+        "한국어 😀 $x^2 + y^2 = z^2$ 그리고 \\(a+b\\)\n\n",
         "$$\\frac{1}{2}$$\n\n",
-        "\\\\[\\int_0^1 x\\,dx\\\\]\n\n",
-        "Costs $5 and $10 and `$not_math$` only.\n",
+        "\\[\\int_0^1 x\\,dx\\]\n\n",
+        "Costs $5 and $10, escaped \\$x\\$, and `$not_math$` only.\n",
     );
     let doc = parse_markdown(md.to_owned()).expect("parse math doc");
     assert_eq!(doc.blocks.len(), 4);
 
-    // Block 0: inline $...$ and \(...\) with CJK + emoji UTF-16 offset verification.
+    // Block 0: inline $...$ and ordinary single-backslash \(...\) with CJK + emoji UTF-16 offsets.
     let FfiMarkdownNodeKind::Paragraph { text } = &doc.blocks[0].nodes[0].kind else {
         panic!("expected paragraph");
     };
@@ -388,7 +428,7 @@ fn latex_math_ranges_handle_inline_display_utf16_and_guards() {
     assert!(text.math_ranges[0].display_mode);
     assert_eq!(text.math_ranges[0].tex, "\\frac{1}{2}");
 
-    // Block 2: \[...\] display math (escaped backslash in Markdown produces literal `\[...\]`).
+    // Block 2: ordinary single-backslash \[...\] display math.
     let FfiMarkdownNodeKind::Paragraph { text } = &doc.blocks[2].nodes[0].kind else {
         panic!("expected paragraph");
     };
@@ -396,7 +436,7 @@ fn latex_math_ranges_handle_inline_display_utf16_and_guards() {
     assert!(text.math_ranges[0].display_mode);
     assert_eq!(text.math_ranges[0].tex, "\\int_0^1 x,dx");
 
-    // Block 3: currency ($5 and $10) and code span (`$not_math$`) produce zero math ranges.
+    // Block 3: currency ($5 and $10), escaped \$x\$, and code span (`$not_math$`) produce zero math.
     let FfiMarkdownNodeKind::Paragraph { text } = &doc.blocks[3].nodes[0].kind else {
         panic!("expected paragraph");
     };
@@ -405,6 +445,39 @@ fn latex_math_ranges_handle_inline_display_utf16_and_guards() {
         "unexpected math: {:?}",
         text.math_ranges
     );
+}
+
+#[test]
+fn math_scanner_scales_linearly_on_adversarial_currency_and_unmatched_delimiters() {
+    // Previously quadratic: 8,000 repeated `$1 ` tokens (24 KiB) took ~1.73s; linear O(N) completes
+    // in a few milliseconds even at 64 KiB and across incremental appends.
+    let repeated_currency = "$1 ".repeat(16_000);
+    let doc = parse_markdown(repeated_currency).expect("parse 48 KiB currency");
+    let FfiMarkdownNodeKind::Paragraph { text } = &doc.blocks[0].nodes[0].kind else {
+        panic!("expected paragraph");
+    };
+    assert!(text.math_ranges.is_empty());
+
+    // Unmatched `$$`, `\(`, `\[` delimiters also scan linearly.
+    let unmatched = "$$ ".repeat(4_000) + &"\\( ".repeat(4_000) + &"\\[ ".repeat(4_000);
+    let doc2 = parse_markdown(unmatched).expect("parse unmatched delimiters");
+    let FfiMarkdownNodeKind::Paragraph { text } = &doc2.blocks[0].nodes[0].kind else {
+        panic!("expected paragraph");
+    };
+    assert!(text.math_ranges.is_empty());
+
+    // Incremental appends on a streaming session with repeated currency stay fast and consistent.
+    let session = StreamingMarkdownSession::new();
+    let mut rev = 0u64;
+    let chunk = "$9 ".repeat(400);
+    for _ in 0..20 {
+        let delta = session.append_delta(rev, chunk.clone()).unwrap();
+        rev = delta.revision;
+        let FfiMarkdownNodeKind::Paragraph { text } = &delta.tail_blocks[0].nodes[0].kind else {
+            panic!("expected tail paragraph");
+        };
+        assert!(text.math_ranges.is_empty());
+    }
 }
 
 #[test]

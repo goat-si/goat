@@ -192,7 +192,9 @@ pub enum FfiMarkdownNodeKind {
         code: String,
     },
     BlockQuote,
-    List {
+    /// Named `ListBlock` (rather than `List`) so UniFFI Kotlin generation never shadows
+    /// `kotlin.collections.List<T>` inside sibling variants such as `Table`.
+    ListBlock {
         ordered: bool,
         start: u64,
         tight: bool,

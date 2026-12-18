@@ -1,23 +1,32 @@
-//! Pinned cache-root path confinement, symlink rejection, atomic temp creation, and SHA-256 helpers
-//! for OPT-15 zero-copy media spill.
+//! Pinned cache-root path confinement, private staging isolation, reserved `.spill-*` namespace,
+//! and SHA-256 hex helpers for OPT-15 zero-copy media spill.
 
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
+use super::spill_dirfd::{DirFd, FileIdentity};
 use super::spill_types::MediaSpillError;
 
 const MAX_RELATIVE_PATH_LEN: usize = 512;
 const MAX_PATH_COMPONENTS: usize = 16;
+/// Private staging directory strictly reserved inside the pinned cache root.
+pub(super) const STAGING_DIR_NAME: &str = ".spill-stage";
+/// Reserved filename prefix for staging directories and temporary spill files.
+pub(super) const RESERVED_SPILL_PREFIX: &str = ".spill-";
 
-/// Canonicalized cache root that confines all OPT-15 spill reads and writes.
-#[derive(Debug, Clone)]
+/// Pinned cache root holding live kernel directory descriptors (`root_fd` and private
+/// `staging_fd`) so concurrent directory swaps cannot redirect any read, write, rename, or unlink.
+#[derive(Debug)]
 pub(super) struct PinnedCacheRoot {
     canonical_root: PathBuf,
+    root_fd: DirFd,
+    staging_fd: DirFd,
 }
 
 impl PinnedCacheRoot {
-    /// Opens or creates `root_dir`, verifies it is a real directory, and pins its canonical path.
+    /// Pins `root_dir`, refusing symlinks at `root_dir` (and any newly created leaf directories),
+    /// and opens both `root_fd` and the private `.spill-stage` directory descriptor.
     pub(super) fn pin(root_dir: &str) -> Result<Self, MediaSpillError> {
         let trimmed = root_dir.trim();
         if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
@@ -26,42 +35,27 @@ impl PinnedCacheRoot {
             });
         }
         let raw = Path::new(trimmed);
-        // Reject if the caller directly passes a symlink as the cache root leaf.
-        if let Ok(meta) = std::fs::symlink_metadata(raw) {
-            if meta.file_type().is_symlink() {
-                return Err(MediaSpillError::PathEscape {
-                    reason: "cache root must not be a symlink".into(),
-                });
-            }
-            if !meta.file_type().is_dir() {
-                return Err(MediaSpillError::InvalidPath {
-                    reason: "cache root is not a directory".into(),
-                });
-            }
-        } else {
-            std::fs::create_dir_all(raw).map_err(|e| MediaSpillError::Io {
-                reason: format!("create cache root: {}", e.kind()),
-            })?;
-        }
-
+        let root_fd = open_or_create_pinned_root(raw)?;
         let canonical_root = std::fs::canonicalize(raw).map_err(|e| MediaSpillError::Io {
             reason: format!("canonicalize cache root: {}", e.kind()),
         })?;
-        let meta = std::fs::metadata(&canonical_root).map_err(|e| MediaSpillError::Io {
-            reason: format!("stat cache root: {}", e.kind()),
-        })?;
-        if !meta.is_dir() {
-            return Err(MediaSpillError::InvalidPath {
-                reason: "cache root is not a directory".into(),
+        if !root_fd.matches_path(&canonical_root)? {
+            return Err(MediaSpillError::PathEscape {
+                reason: "cache root changed concurrently during pin".into(),
             });
         }
-        Ok(Self { canonical_root })
+        let staging_fd = root_fd.mkdir_and_open_dir_at(STAGING_DIR_NAME)?;
+        Ok(Self {
+            canonical_root,
+            root_fd,
+            staging_fd,
+        })
     }
 
-    /// Validates `rel` as a safe relative file path strictly inside this pinned root.
+    /// Validates `rel` as a safe caller-addressable relative file path strictly inside this root.
     ///
     /// Rejects absolute paths, Windows drive prefixes, `..`, `.`, empty segments, backslashes,
-    /// control/NUL characters, hidden `.spill-*` temp names, and any symlink component.
+    /// control/NUL characters, and any reserved `.spill-*` segment (including `.spill-stage`).
     pub(super) fn parse_relative_components(rel: &str) -> Result<Vec<String>, MediaSpillError> {
         if rel.is_empty()
             || rel.len() > MAX_RELATIVE_PATH_LEN
@@ -74,7 +68,6 @@ impl PinnedCacheRoot {
                 reason: "relative path contains disallowed characters or root prefix".into(),
             });
         }
-        // Reject Windows drive prefixes like `C:` or `C:foo`.
         let bytes = rel.as_bytes();
         if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
             return Err(MediaSpillError::PathEscape {
@@ -89,6 +82,12 @@ impl PinnedCacheRoot {
                     reason: "relative path must not contain empty, '.' or '..' segments".into(),
                 });
             }
+            if seg.starts_with(RESERVED_SPILL_PREFIX) {
+                return Err(MediaSpillError::PathEscape {
+                    reason: "reserved '.spill-*' staging namespace cannot be addressed directly"
+                        .into(),
+                });
+            }
             parts.push(seg.to_owned());
         }
 
@@ -98,9 +97,7 @@ impl PinnedCacheRoot {
             });
         }
 
-        // Cross-check with std::path::Path components so platform-specific prefixes never slip by.
-        let path_check = Path::new(rel);
-        for comp in path_check.components() {
+        for comp in Path::new(rel).components() {
             if !matches!(comp, Component::Normal(_)) {
                 return Err(MediaSpillError::PathEscape {
                     reason: "path contains non-normal component".into(),
@@ -110,12 +107,13 @@ impl PinnedCacheRoot {
         Ok(parts)
     }
 
-    /// Ensures parent directories exist strictly within the pinned root (creating missing dirs
-    /// without traversing any symlink) and returns `(canonical_parent, target_path)`.
+    /// Walks/creates parent directories relative to `root_fd` with `O_NOFOLLOW`, pins the target's
+    /// parent directory descriptor, verifies the target slot is not a symlink or directory, and
+    /// returns `(pinned_parent_fd, leaf_file_name, display_target_path)`.
     pub(super) fn prepare_write_target(
         &self,
         rel: &str,
-    ) -> Result<(PathBuf, PathBuf), MediaSpillError> {
+    ) -> Result<(DirFd, String, PathBuf), MediaSpillError> {
         let parts = Self::parse_relative_components(rel)?;
         let Some((file_name, parent_parts)) = parts.split_last() else {
             return Err(MediaSpillError::InvalidPath {
@@ -123,193 +121,156 @@ impl PinnedCacheRoot {
             });
         };
 
-        let mut cur = self.canonical_root.clone();
+        let mut display = self.canonical_root.clone();
+        let mut parent_fd: Option<DirFd> = None;
         for seg in parent_parts {
-            cur.push(seg);
-            match std::fs::symlink_metadata(&cur) {
-                Ok(meta) => {
-                    if meta.file_type().is_symlink() {
-                        return Err(MediaSpillError::PathEscape {
-                            reason: "symlink component rejected inside cache root".into(),
-                        });
-                    }
-                    if !meta.file_type().is_dir() {
-                        return Err(MediaSpillError::InvalidPath {
-                            reason: "parent path component is not a directory".into(),
-                        });
-                    }
-                }
-                Err(e) if e.kind() == ErrorKind::NotFound => {
-                    std::fs::create_dir(&cur).map_err(|err| MediaSpillError::Io {
-                        reason: format!("create parent dir: {}", err.kind()),
-                    })?;
-                }
-                Err(e) => {
-                    return Err(MediaSpillError::Io {
-                        reason: format!("stat parent dir: {}", e.kind()),
-                    });
-                }
-            }
+            display.push(seg);
+            let next = match &parent_fd {
+                None => self.root_fd.mkdir_and_open_dir_at(seg)?,
+                Some(cur) => cur.mkdir_and_open_dir_at(seg)?,
+            };
+            parent_fd = Some(next);
         }
 
-        let canonical_parent = std::fs::canonicalize(&cur).map_err(|e| MediaSpillError::Io {
-            reason: format!("canonicalize parent dir: {}", e.kind()),
-        })?;
-        if !canonical_parent.starts_with(&self.canonical_root) {
-            return Err(MediaSpillError::PathEscape {
-                reason: "parent directory escapes pinned cache root".into(),
-            });
-        }
-
-        let target = canonical_parent.join(file_name);
-        // Reject if destination already exists as a symlink or directory.
-        if let Ok(meta) = std::fs::symlink_metadata(&target) {
-            if meta.file_type().is_symlink() {
-                return Err(MediaSpillError::PathEscape {
-                    reason: "target path is a symlink".into(),
-                });
-            }
-            if meta.file_type().is_dir() {
-                return Err(MediaSpillError::InvalidPath {
-                    reason: "target path is a directory".into(),
-                });
-            }
-        }
-        Ok((canonical_parent, target))
+        let target_parent = match parent_fd {
+            Some(fd) => fd,
+            None => self.root_fd.open_dir_at(".")?,
+        };
+        target_parent.verify_publish_slot(file_name)?;
+        display.push(file_name);
+        Ok((target_parent, file_name.clone(), display))
     }
 
-    /// Re-verifies parent confinement and target safety immediately before atomic rename.
-    pub(super) fn verify_commit_target(&self, rel: &str) -> Result<PathBuf, MediaSpillError> {
-        let (_parent, target) = self.prepare_write_target(rel)?;
-        Ok(target)
-    }
-
-    /// Atomically creates a unique hidden `.spill-<random>.tmp` file inside `pinned_parent`
-    /// using `O_CREAT | O_EXCL` (`create_new(true)`), never following a pre-existing symlink.
-    pub(super) fn create_temp_file(
+    /// Atomically creates a private staged file inside `.spill-stage` using `O_CREAT | O_EXCL |
+    /// O_NOFOLLOW` and returns `(temp_name, file, identity)`.
+    pub(super) fn create_staged_file(
         &self,
-        pinned_parent: &Path,
-    ) -> Result<(PathBuf, File), MediaSpillError> {
-        let canonical_parent =
-            std::fs::canonicalize(pinned_parent).map_err(|e| MediaSpillError::Io {
-                reason: format!("canonicalize spill dir: {}", e.kind()),
-            })?;
-        if !canonical_parent.starts_with(&self.canonical_root) {
-            return Err(MediaSpillError::PathEscape {
-                reason: "temp spill directory escapes pinned cache root".into(),
-            });
-        }
-
+    ) -> Result<(String, File, FileIdentity), MediaSpillError> {
         for _ in 0..8 {
             let mut rand_bytes = [0u8; 12];
             getrandom::fill(&mut rand_bytes).map_err(|_| MediaSpillError::Io {
-                reason: "entropy unavailable for temp file".into(),
+                reason: "entropy unavailable for staging file".into(),
             })?;
-            let suffix = encode_hex_lower(&rand_bytes);
-            let tmp_path = canonical_parent.join(format!(".spill-{suffix}.tmp"));
-            match OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp_path)
+            let tmp_name = format!(
+                "{RESERVED_SPILL_PREFIX}{}.tmp",
+                encode_hex_lower(&rand_bytes)
+            );
+            if let Some((file, identity)) =
+                self.staging_fd.create_exclusive_rw_file_at(&tmp_name)?
             {
-                Ok(file) => return Ok((tmp_path, file)),
-                Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
-                Err(e) => {
-                    return Err(MediaSpillError::Io {
-                        reason: format!("create spill temp file: {}", e.kind()),
-                    });
-                }
+                return Ok((tmp_name, file, identity));
             }
         }
         Err(MediaSpillError::Io {
-            reason: "temp file name collision".into(),
+            reason: "staging file name collision".into(),
         })
     }
 
-    /// Opens an existing regular file strictly inside this pinned cache root for zero-copy reading.
-    ///
-    /// Rejects traversal, symlink ancestors, symlink targets, non-regular files, and Unix TOCTOU
-    /// inode swaps.
-    pub(super) fn open_read_file(
+    /// Publishes `tmp_name` (bound to `identity`) from the private staging directory to
+    /// `target_parent / target_name` atomically via `renameat`, verifying identity both before and
+    /// immediately after publication while the verified descriptor stays open.
+    pub(super) fn publish_staged_file(
         &self,
-        rel: &str,
-    ) -> Result<(PathBuf, File, u64), MediaSpillError> {
-        let parts = Self::parse_relative_components(rel)?;
-        let mut cur = self.canonical_root.clone();
-        for (idx, seg) in parts.iter().enumerate() {
-            cur.push(seg);
-            let meta = std::fs::symlink_metadata(&cur).map_err(|e| {
-                if e.kind() == ErrorKind::NotFound {
-                    MediaSpillError::NotFound {
-                        reason: "source file not found".into(),
-                    }
-                } else {
-                    MediaSpillError::Io {
-                        reason: format!("stat source path: {}", e.kind()),
-                    }
-                }
-            })?;
-            if meta.file_type().is_symlink() {
-                return Err(MediaSpillError::PathEscape {
-                    reason: "symlink rejected inside cache root".into(),
-                });
-            }
-            let is_last = idx + 1 == parts.len();
-            if is_last && !meta.file_type().is_file() {
-                return Err(MediaSpillError::InvalidPath {
-                    reason: "source path is not a regular file".into(),
-                });
-            }
-            if !is_last && !meta.file_type().is_dir() {
-                return Err(MediaSpillError::InvalidPath {
-                    reason: "source ancestor is not a directory".into(),
-                });
-            }
-        }
-
-        let canonical_target = std::fs::canonicalize(&cur).map_err(|e| MediaSpillError::Io {
-            reason: format!("canonicalize source file: {}", e.kind()),
-        })?;
-        if !canonical_target.starts_with(&self.canonical_root) {
-            return Err(MediaSpillError::PathEscape {
-                reason: "source file escapes pinned cache root".into(),
-            });
-        }
-
-        let pre_meta =
-            std::fs::symlink_metadata(&canonical_target).map_err(|e| MediaSpillError::Io {
-                reason: format!("stat canonical source: {}", e.kind()),
-            })?;
-        if pre_meta.file_type().is_symlink() || !pre_meta.file_type().is_file() {
-            return Err(MediaSpillError::PathEscape {
-                reason: "source file is not a pinned regular file".into(),
-            });
-        }
-
-        let file = File::open(&canonical_target).map_err(|e| MediaSpillError::Io {
-            reason: format!("open source file: {}", e.kind()),
-        })?;
-        let post_meta = file.metadata().map_err(|e| MediaSpillError::Io {
-            reason: format!("stat opened source file: {}", e.kind()),
-        })?;
-        if !post_meta.file_type().is_file() {
-            return Err(MediaSpillError::PathEscape {
-                reason: "opened source descriptor is not a regular file".into(),
-            });
-        }
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            if pre_meta.dev() != post_meta.dev() || pre_meta.ino() != post_meta.ino() {
-                return Err(MediaSpillError::PathEscape {
-                    reason: "source file changed during open".into(),
-                });
-            }
-        }
-
-        Ok((canonical_target, file, post_meta.len()))
+        tmp_name: &str,
+        identity: FileIdentity,
+        target_parent: &DirFd,
+        target_name: &str,
+    ) -> Result<(), MediaSpillError> {
+        self.staging_fd.verify_entry_identity(tmp_name, identity)?;
+        target_parent.verify_publish_slot(target_name)?;
+        self.staging_fd
+            .rename_at(tmp_name, target_parent, target_name)?;
+        target_parent.verify_entry_identity(target_name, identity)?;
+        Ok(())
     }
+
+    /// Unlinks `tmp_name` inside the pinned staging directory only if it still matches `identity`.
+    pub(super) fn cleanup_staged_file(&self, tmp_name: &str, identity: FileIdentity) {
+        self.staging_fd
+            .unlink_if_identity_matches(tmp_name, identity);
+    }
+
+    /// Walks relative components from `root_fd` using `O_DIRECTORY | O_NOFOLLOW` and opens the
+    /// target regular file with `O_RDONLY | O_NOFOLLOW`.
+    pub(super) fn open_read_file(&self, rel: &str) -> Result<(File, u64), MediaSpillError> {
+        let parts = Self::parse_relative_components(rel)?;
+        let Some((file_name, parent_parts)) = parts.split_last() else {
+            return Err(MediaSpillError::InvalidPath {
+                reason: "missing source file name".into(),
+            });
+        };
+
+        let mut parent_fd: Option<DirFd> = None;
+        for seg in parent_parts {
+            let next = match &parent_fd {
+                None => self.root_fd.open_dir_at(seg)?,
+                Some(cur) => cur.open_dir_at(seg)?,
+            };
+            parent_fd = Some(next);
+        }
+
+        let (file, len, _id) = match &parent_fd {
+            None => self.root_fd.open_readonly_file_at(file_name)?,
+            Some(cur) => cur.open_readonly_file_at(file_name)?,
+        };
+        Ok((file, len))
+    }
+
+    #[cfg(test)]
+    pub(super) fn staging_path_for_test(&self, tmp_name: &str) -> PathBuf {
+        self.canonical_root.join(STAGING_DIR_NAME).join(tmp_name)
+    }
+}
+
+/// Opens an existing directory with `O_NOFOLLOW` or safely walks/creates missing leaf segments
+/// from the nearest existing directory without following symlinks at the created leaf components.
+fn open_or_create_pinned_root(raw: &Path) -> Result<DirFd, MediaSpillError> {
+    match DirFd::open_root(raw) {
+        Ok(fd) => return Ok(fd),
+        Err(MediaSpillError::NotFound { .. }) => {}
+        Err(err) => return Err(err),
+    }
+
+    // Find the deepest existing ancestor and collect missing tail segments.
+    let mut missing = Vec::new();
+    let mut probe = raw.to_path_buf();
+    while !probe.exists() {
+        let Some(name) = probe.file_name().and_then(|s| s.to_str()) else {
+            return Err(MediaSpillError::InvalidPath {
+                reason: "cache root has no valid existing ancestor".into(),
+            });
+        };
+        missing.push(name.to_owned());
+        let Some(parent) = probe.parent() else {
+            return Err(MediaSpillError::InvalidPath {
+                reason: "cache root has no parent directory".into(),
+            });
+        };
+        probe = parent.to_path_buf();
+    }
+
+    // Reject if the deepest existing ancestor itself is a symlink leaf.
+    if let Ok(meta) = std::fs::symlink_metadata(&probe)
+        && meta.file_type().is_symlink()
+    {
+        return Err(MediaSpillError::PathEscape {
+            reason: "cache root ancestor is a symlink".into(),
+        });
+    }
+
+    let mut cur = match DirFd::open_root(&probe) {
+        Ok(fd) => fd,
+        Err(MediaSpillError::NotFound { .. }) => {
+            return Err(MediaSpillError::Io {
+                reason: format!("open cache ancestor: {}", ErrorKind::NotFound),
+            });
+        }
+        Err(err) => return Err(err),
+    };
+    for seg in missing.into_iter().rev() {
+        cur = cur.mkdir_and_open_dir_at(&seg)?;
+    }
+    Ok(cur)
 }
 
 /// Validates and normalizes an optional expected SHA-256 hex digest (64 ASCII hex characters).

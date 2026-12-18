@@ -86,7 +86,7 @@ pub fn parse_markdown(text: String) -> Result<FfiMarkdownDocument, FfiMarkdownEr
         }
         let blocks = goat2_client_markdown::parse(&text)
             .iter()
-            .map(FfiMarkdownBlock::from)
+            .map(|b| convert::convert_block(b, Some(&text)))
             .collect();
         Ok(FfiMarkdownDocument { blocks })
     })) {

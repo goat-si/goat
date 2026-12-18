@@ -1,8 +1,9 @@
 //! OPT-15 zero-copy chunked media spill reader (`MediaSpillSource`).
 //!
-//! Streams bytes directly from a regular file pinned inside the cache root in bounded chunks
-//! (default 64 KiB, max 4 MiB) without loading large payloads into memory or encoding them as
-//! base64 JSON. Computes an incremental SHA-256 digest and emits throttled progress updates.
+//! Streams bytes directly from a regular file pinned inside the cache root via descriptor-relative
+//! `O_NOFOLLOW` opens in bounded chunks (default 64 KiB, max 4 MiB). Detects file truncation or
+//! growth (`SizeMismatch`), verifies optional SHA-256 digest on EOF, and dispatches throttled
+//! progress updates in strict FIFO order outside the state mutex.
 
 use std::fs::File;
 use std::io::Read;
@@ -15,7 +16,8 @@ use sha2::{Digest, Sha256};
 use super::spill_path::{PinnedCacheRoot, encode_hex_lower, normalize_expected_sha256};
 use super::spill_progress::{
     DEFAULT_PROGRESS_MIN_BYTES, DEFAULT_PROGRESS_MIN_INTERVAL_MS, MediaProgressCallback,
-    MonotonicProgressClock, PendingProgress, ProgressClock, ProgressThrottler, deliver_progress,
+    MediaProgressUpdate, MonotonicProgressClock, ProgressClock, ProgressDispatcher,
+    ProgressThrottler,
 };
 use super::spill_types::{
     MEDIA_SPILL_MAX_CHUNK_BYTES, MediaSpillError, MediaSpillState, validate_transfer_id,
@@ -59,7 +61,7 @@ pub struct MediaSpillReadChunk {
     pub offset: u64,
     pub total_bytes: u64,
     pub eof: bool,
-    /// Populated on EOF (`eof == true`) after SHA-256 verification succeeds.
+    /// Populated on EOF (`eof == true`) after size and SHA-256 verification succeed.
     pub sha256_hex: Option<String>,
 }
 
@@ -74,10 +76,16 @@ struct SourceInner {
 }
 
 impl SourceInner {
+    fn fail(&mut self, err: MediaSpillError) -> MediaSpillError {
+        self.file.take();
+        self.state = MediaSpillState::Failed;
+        err
+    }
+
     fn read_next_chunk(
         &mut self,
         requested_max: u32,
-    ) -> Result<(MediaSpillReadChunk, Option<PendingProgress>), MediaSpillError> {
+    ) -> Result<(MediaSpillReadChunk, Option<MediaProgressUpdate>), MediaSpillError> {
         match self.state {
             MediaSpillState::Active => {}
             MediaSpillState::Canceled => return Err(MediaSpillError::Canceled),
@@ -100,29 +108,31 @@ impl SourceInner {
         let n = match file.read(&mut buf) {
             Ok(n) => n,
             Err(e) => {
-                self.file.take();
-                self.state = MediaSpillState::Failed;
-                return Err(MediaSpillError::Io {
+                return Err(self.fail(MediaSpillError::Io {
                     reason: format!("read spill source: {}", e.kind()),
-                });
+                }));
             }
         };
 
         if n == 0 {
             self.file.take();
+            if self.bytes_read != self.total_bytes {
+                return Err(self.fail(MediaSpillError::SizeMismatch {
+                    expected: self.total_bytes,
+                    actual: self.bytes_read,
+                }));
+            }
             let digest = encode_hex_lower(&self.hasher.clone().finalize());
-            if let Some(expected) = &self.expected_sha256_hex
-                && &digest != expected
+            if let Some(expected) = self.expected_sha256_hex.clone()
+                && digest != expected
             {
-                let expected = expected.clone();
-                self.state = MediaSpillState::Failed;
-                return Err(MediaSpillError::DigestMismatch {
+                return Err(self.fail(MediaSpillError::DigestMismatch {
                     expected,
                     actual: digest,
-                });
+                }));
             }
             self.state = MediaSpillState::Finalized;
-            let pending = self
+            let update = self
                 .progress
                 .emit_terminal(self.bytes_read, true, true, false);
             return Ok((
@@ -133,15 +143,23 @@ impl SourceInner {
                     eof: true,
                     sha256_hex: Some(digest),
                 },
-                pending,
+                update,
             ));
+        }
+
+        let next_read = self.bytes_read.saturating_add(n as u64);
+        if next_read > self.total_bytes {
+            return Err(self.fail(MediaSpillError::SizeMismatch {
+                expected: self.total_bytes,
+                actual: next_read,
+            }));
         }
 
         buf.truncate(n);
         let offset = self.bytes_read;
         self.hasher.update(&buf);
-        self.bytes_read = self.bytes_read.saturating_add(n as u64);
-        let pending = self.progress.maybe_emit(self.bytes_read, true);
+        self.bytes_read = next_read;
+        let update = self.progress.maybe_emit(self.bytes_read, true);
         Ok((
             MediaSpillReadChunk {
                 data: buf,
@@ -150,20 +168,20 @@ impl SourceInner {
                 eof: false,
                 sha256_hex: None,
             },
-            pending,
+            update,
         ))
     }
 
-    fn cancel(&mut self) -> (bool, Option<PendingProgress>) {
+    fn cancel(&mut self) -> (bool, Option<MediaProgressUpdate>) {
         if self.state != MediaSpillState::Active {
             return (false, None);
         }
         self.file.take();
         self.state = MediaSpillState::Canceled;
-        let pending = self
+        let update = self
             .progress
             .emit_terminal(self.bytes_read, true, false, true);
-        (true, pending)
+        (true, update)
     }
 }
 
@@ -171,6 +189,7 @@ impl SourceInner {
 #[derive(uniffi::Object)]
 pub struct MediaSpillSource {
     inner: Mutex<SourceInner>,
+    dispatcher: ProgressDispatcher,
     callback_faults: AtomicU64,
 }
 
@@ -183,8 +202,7 @@ impl MediaSpillSource {
         validate_transfer_id(&config.transfer_id)?;
         let expected_sha256_hex = normalize_expected_sha256(config.expected_sha256_hex)?;
         let root = PinnedCacheRoot::pin(&config.cache_root)?;
-        let (_canonical_path, file, total_bytes) =
-            root.open_read_file(&config.relative_source_path)?;
+        let (file, total_bytes) = root.open_read_file(&config.relative_source_path)?;
 
         let min_interval_ms = config
             .progress_min_interval_ms
@@ -193,10 +211,11 @@ impl MediaSpillSource {
             .progress_min_bytes
             .unwrap_or(DEFAULT_PROGRESS_MIN_BYTES);
 
+        let has_callback = progress.is_some();
         let throttler = ProgressThrottler::new(
             config.transfer_id,
             Some(total_bytes),
-            progress,
+            has_callback,
             clock,
             min_interval_ms,
             min_bytes,
@@ -212,6 +231,7 @@ impl MediaSpillSource {
                 hasher: Sha256::new(),
                 progress: throttler,
             }),
+            dispatcher: ProgressDispatcher::new(progress),
             callback_faults: AtomicU64::new(0),
         }))
     }
@@ -235,11 +255,15 @@ impl MediaSpillSource {
     /// Reads the next bounded chunk (`0` uses the 64 KiB default; capped at 4 MiB).
     pub fn read_next_chunk(&self, max_bytes: u32) -> Result<MediaSpillReadChunk, MediaSpillError> {
         let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            let (chunk, pending) = {
+            let chunk = {
                 let mut guard = self.inner.lock().map_err(|_| MediaSpillError::Poisoned)?;
-                guard.read_next_chunk(max_bytes)?
+                let (chunk, update) = guard.read_next_chunk(max_bytes)?;
+                if let Some(u) = update {
+                    self.dispatcher.enqueue(u);
+                }
+                chunk
             };
-            deliver_progress(pending, &self.callback_faults);
+            self.dispatcher.drain(&self.callback_faults);
             Ok(chunk)
         }));
         match outcome {
@@ -251,11 +275,17 @@ impl MediaSpillSource {
     /// Cancels reading and closes the underlying file descriptor immediately. Idempotent.
     pub fn cancel(&self) -> bool {
         std::panic::catch_unwind(AssertUnwindSafe(|| {
-            let (canceled, pending) = match self.inner.lock() {
-                Ok(mut guard) => guard.cancel(),
-                Err(_) => return false,
+            let canceled = {
+                let Ok(mut guard) = self.inner.lock() else {
+                    return false;
+                };
+                let (canceled, update) = guard.cancel();
+                if let Some(u) = update {
+                    self.dispatcher.enqueue(u);
+                }
+                canceled
             };
-            deliver_progress(pending, &self.callback_faults);
+            self.dispatcher.drain(&self.callback_faults);
             canceled
         }))
         .unwrap_or(false)

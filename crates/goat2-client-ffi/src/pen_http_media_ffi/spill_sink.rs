@@ -1,13 +1,15 @@
 //! OPT-15 zero-copy streaming media spill sink (`MediaSpillSink`).
 //!
 //! Payloads `<= spill_threshold_bytes` (default 64 KiB) stay in a bounded inline buffer;
-//! payloads exceeding the threshold automatically spill to a hidden temp file inside a pinned
-//! cache root, releasing the inline buffer to keep mobile RAM bounded. On `finalize()`, the
-//! sink verifies expected size and SHA-256 digest before atomically renaming the temp file
-//! into place. Errors, cancellation, and `Drop` deterministically remove any temp file.
+//! payloads exceeding the threshold automatically spill into a private `.spill-stage` directory
+//! pinned via kernel directory descriptors, releasing the inline buffer to keep mobile RAM
+//! bounded. On `finalize()`, the sink verifies the persisted file descriptor's length and SHA-256
+//! digest directly from disk and binds that exact file identity (`dev, ino`) across `renameat`
+//! publication. Errors, cancellation, and `Drop` deterministically unlink only our identity-matched
+//! staging file.
 
 use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -15,10 +17,12 @@ use std::sync::{Arc, Mutex};
 
 use sha2::{Digest, Sha256};
 
+use super::spill_dirfd::{DirFd, FileIdentity, file_identity};
 use super::spill_path::{PinnedCacheRoot, encode_hex_lower, normalize_expected_sha256};
 use super::spill_progress::{
     DEFAULT_PROGRESS_MIN_BYTES, DEFAULT_PROGRESS_MIN_INTERVAL_MS, MediaProgressCallback,
-    MonotonicProgressClock, PendingProgress, ProgressClock, ProgressThrottler, deliver_progress,
+    MediaProgressUpdate, MonotonicProgressClock, ProgressClock, ProgressDispatcher,
+    ProgressThrottler,
 };
 use super::spill_types::{
     DEFAULT_MEDIA_SPILL_MAX_BYTES, HARD_MEDIA_SPILL_MAX_BYTES, MAX_MEDIA_SPILL_THRESHOLD_BYTES,
@@ -26,14 +30,15 @@ use super::spill_types::{
     MediaSpillSinkConfig, MediaSpillState, validate_transfer_id,
 };
 
-/// Bounded disk write buffer size (64 KiB).
+/// Bounded disk I/O buffer size (64 KiB) for both writing and persisted-FD SHA-256 verification.
 const SPILL_IO_BUF_BYTES: usize = 64 * 1024;
 
 enum Storage {
     Inline(Vec<u8>),
     Spilled {
         writer: BufWriter<File>,
-        temp_path: PathBuf,
+        temp_name: String,
+        identity: FileIdentity,
     },
     Closed,
 }
@@ -41,8 +46,9 @@ enum Storage {
 struct SinkInner {
     transfer_id: String,
     root: PinnedCacheRoot,
-    relative_target_path: String,
-    pinned_parent: PathBuf,
+    target_parent: DirFd,
+    target_name: String,
+    display_target_path: PathBuf,
     spill_threshold: u64,
     max_bytes: u64,
     always_persist_file: bool,
@@ -67,17 +73,33 @@ impl SinkInner {
         }
     }
 
-    /// Drops any open handle and removes the temp file if one exists.
+    /// Drops any open handle and unlinks the staged file inside `.spill-stage` if its kernel
+    /// identity still matches ours.
     fn cleanup_storage(&mut self) {
         let prev = std::mem::replace(&mut self.storage, Storage::Closed);
-        if let Storage::Spilled { writer, temp_path } = prev {
+        if let Storage::Spilled {
+            writer,
+            temp_name,
+            identity,
+        } = prev
+        {
             drop(writer);
-            let _ = std::fs::remove_file(&temp_path);
+            self.root.cleanup_staged_file(&temp_name, identity);
         }
     }
 
-    fn spill_inline_to_temp(&mut self) -> Result<(), MediaSpillError> {
-        let (temp_path, file) = self.root.create_temp_file(&self.pinned_parent)?;
+    /// Centralized terminal failure transition so no failed operation can leave the sink `Active`.
+    fn fail(&mut self, err: MediaSpillError) -> MediaSpillError {
+        self.cleanup_storage();
+        self.state = MediaSpillState::Failed;
+        err
+    }
+
+    fn spill_inline_to_stage(&mut self) -> Result<(), MediaSpillError> {
+        let (temp_name, file, identity) = match self.root.create_staged_file() {
+            Ok(staged) => staged,
+            Err(err) => return Err(self.fail(err)),
+        };
         let mut writer = BufWriter::with_capacity(SPILL_IO_BUF_BYTES, file);
         let inline_bytes = match &mut self.storage {
             Storage::Inline(buf) => std::mem::take(buf),
@@ -87,20 +109,24 @@ impl SinkInner {
             && let Err(e) = writer.write_all(&inline_bytes)
         {
             drop(writer);
-            let _ = std::fs::remove_file(&temp_path);
-            self.state = MediaSpillState::Failed;
-            self.storage = Storage::Closed;
-            return Err(MediaSpillError::Io {
-                reason: format!("flush inline buffer to spill file: {}", e.kind()),
-            });
+            self.root.cleanup_staged_file(&temp_name, identity);
+            return Err(self.fail(MediaSpillError::Io {
+                reason: format!("flush inline buffer to staging file: {}", e.kind()),
+            }));
         }
-        // Explicitly release the inline buffer allocation.
         drop(inline_bytes);
-        self.storage = Storage::Spilled { writer, temp_path };
+        self.storage = Storage::Spilled {
+            writer,
+            temp_name,
+            identity,
+        };
         Ok(())
     }
 
-    fn write_chunk(&mut self, chunk: &[u8]) -> Result<Option<PendingProgress>, MediaSpillError> {
+    fn write_chunk(
+        &mut self,
+        chunk: &[u8],
+    ) -> Result<Option<MediaProgressUpdate>, MediaSpillError> {
         match self.state {
             MediaSpillState::Active => {}
             MediaSpillState::Canceled => return Err(MediaSpillError::Canceled),
@@ -111,28 +137,23 @@ impl SinkInner {
 
         let chunk_len = chunk.len() as u64;
         if chunk_len > MEDIA_SPILL_MAX_CHUNK_BYTES {
-            self.cleanup_storage();
-            self.state = MediaSpillState::Failed;
-            return Err(MediaSpillError::ChunkTooLarge {
+            return Err(self.fail(MediaSpillError::ChunkTooLarge {
                 bytes: chunk_len,
                 max: MEDIA_SPILL_MAX_CHUNK_BYTES,
-            });
+            }));
         }
 
-        let next_total =
-            self.bytes_written
-                .checked_add(chunk_len)
-                .ok_or(MediaSpillError::PayloadTooLarge {
-                    bytes: u64::MAX,
-                    max: self.max_bytes,
-                })?;
+        let Some(next_total) = self.bytes_written.checked_add(chunk_len) else {
+            return Err(self.fail(MediaSpillError::PayloadTooLarge {
+                bytes: u64::MAX,
+                max: self.max_bytes,
+            }));
+        };
         if next_total > self.max_bytes {
-            self.cleanup_storage();
-            self.state = MediaSpillState::Failed;
-            return Err(MediaSpillError::PayloadTooLarge {
+            return Err(self.fail(MediaSpillError::PayloadTooLarge {
                 bytes: next_total,
                 max: self.max_bytes,
-            });
+            }));
         }
 
         if chunk.is_empty() {
@@ -140,18 +161,16 @@ impl SinkInner {
         }
 
         if !self.is_spilled() && next_total > self.spill_threshold {
-            self.spill_inline_to_temp()?;
+            self.spill_inline_to_stage()?;
         }
 
         match &mut self.storage {
             Storage::Inline(buf) => buf.extend_from_slice(chunk),
             Storage::Spilled { writer, .. } => {
                 if let Err(e) = writer.write_all(chunk) {
-                    self.cleanup_storage();
-                    self.state = MediaSpillState::Failed;
-                    return Err(MediaSpillError::Io {
+                    return Err(self.fail(MediaSpillError::Io {
                         reason: format!("write spill chunk: {}", e.kind()),
-                    });
+                    }));
                 }
             }
             Storage::Closed => return Err(MediaSpillError::AlreadyClosed),
@@ -166,7 +185,7 @@ impl SinkInner {
 
     fn finalize(
         &mut self,
-    ) -> Result<(MediaSpillReceipt, Option<PendingProgress>), MediaSpillError> {
+    ) -> Result<(MediaSpillReceipt, Option<MediaProgressUpdate>), MediaSpillError> {
         match self.state {
             MediaSpillState::Active => {}
             MediaSpillState::Canceled => return Err(MediaSpillError::Canceled),
@@ -178,131 +197,163 @@ impl SinkInner {
         if let Some(expected) = self.expected_total_bytes
             && self.bytes_written != expected
         {
-            self.cleanup_storage();
-            self.state = MediaSpillState::Failed;
-            return Err(MediaSpillError::SizeMismatch {
+            return Err(self.fail(MediaSpillError::SizeMismatch {
                 expected,
                 actual: self.bytes_written,
-            });
+            }));
         }
 
-        let digest = encode_hex_lower(&self.hasher.clone().finalize());
-        if let Some(expected) = &self.expected_sha256_hex
-            && &digest != expected
+        let stream_digest = encode_hex_lower(&self.hasher.clone().finalize());
+        if let Some(expected) = self.expected_sha256_hex.clone()
+            && stream_digest != expected
         {
-            let expected = expected.clone();
-            self.cleanup_storage();
-            self.state = MediaSpillState::Failed;
-            return Err(MediaSpillError::DigestMismatch {
+            return Err(self.fail(MediaSpillError::DigestMismatch {
                 expected,
-                actual: digest,
-            });
+                actual: stream_digest,
+            }));
         }
 
         if !self.is_spilled() && self.always_persist_file {
-            self.spill_inline_to_temp()?;
+            self.spill_inline_to_stage()?;
         }
 
         let prev = std::mem::replace(&mut self.storage, Storage::Closed);
         match prev {
             Storage::Inline(bytes) => {
                 self.state = MediaSpillState::Finalized;
-                let pending = self
+                let update = self
                     .progress
                     .emit_terminal(self.bytes_written, false, true, false);
                 Ok((
                     MediaSpillReceipt {
                         transfer_id: self.transfer_id.clone(),
                         bytes_written: self.bytes_written,
-                        sha256_hex: digest,
+                        sha256_hex: stream_digest,
                         spilled_to_disk: false,
                         spilled_path: None,
                         inline_bytes: Some(bytes),
                     },
-                    pending,
+                    update,
                 ))
             }
             Storage::Spilled {
                 mut writer,
-                temp_path,
+                temp_name,
+                identity,
             } => {
-                if let Err(e) = writer.flush() {
-                    drop(writer);
-                    let _ = std::fs::remove_file(&temp_path);
-                    self.state = MediaSpillState::Failed;
-                    return Err(MediaSpillError::Io {
-                        reason: format!("flush spill file: {}", e.kind()),
-                    });
-                }
-                let file = match writer.into_inner() {
-                    Ok(f) => f,
-                    Err(e) => {
-                        let kind = e.error().kind();
-                        drop(e);
-                        let _ = std::fs::remove_file(&temp_path);
-                        self.state = MediaSpillState::Failed;
-                        return Err(MediaSpillError::Io {
-                            reason: format!("finish spill buffer: {kind}"),
-                        });
+                let res = self.verify_and_publish_staged(
+                    &mut writer,
+                    &temp_name,
+                    identity,
+                    &stream_digest,
+                );
+                match res {
+                    Ok(()) => {
+                        drop(writer);
+                        self.state = MediaSpillState::Finalized;
+                        let update =
+                            self.progress
+                                .emit_terminal(self.bytes_written, true, true, false);
+                        Ok((
+                            MediaSpillReceipt {
+                                transfer_id: self.transfer_id.clone(),
+                                bytes_written: self.bytes_written,
+                                sha256_hex: stream_digest,
+                                spilled_to_disk: true,
+                                spilled_path: Some(
+                                    self.display_target_path.to_string_lossy().into_owned(),
+                                ),
+                                inline_bytes: None,
+                            },
+                            update,
+                        ))
                     }
-                };
-                if let Err(e) = file.sync_all() {
-                    drop(file);
-                    let _ = std::fs::remove_file(&temp_path);
-                    self.state = MediaSpillState::Failed;
-                    return Err(MediaSpillError::Io {
-                        reason: format!("sync spill file: {}", e.kind()),
-                    });
-                }
-                drop(file);
-
-                let target_path = match self.root.verify_commit_target(&self.relative_target_path) {
-                    Ok(p) => p,
                     Err(err) => {
-                        let _ = std::fs::remove_file(&temp_path);
+                        drop(writer);
+                        self.root.cleanup_staged_file(&temp_name, identity);
                         self.state = MediaSpillState::Failed;
-                        return Err(err);
+                        Err(err)
                     }
-                };
-                if let Err(e) = std::fs::rename(&temp_path, &target_path) {
-                    let _ = std::fs::remove_file(&temp_path);
-                    self.state = MediaSpillState::Failed;
-                    return Err(MediaSpillError::Io {
-                        reason: format!("atomic commit rename: {}", e.kind()),
-                    });
                 }
-
-                self.state = MediaSpillState::Finalized;
-                let pending = self
-                    .progress
-                    .emit_terminal(self.bytes_written, true, true, false);
-                Ok((
-                    MediaSpillReceipt {
-                        transfer_id: self.transfer_id.clone(),
-                        bytes_written: self.bytes_written,
-                        sha256_hex: digest,
-                        spilled_to_disk: true,
-                        spilled_path: Some(target_path.to_string_lossy().into_owned()),
-                        inline_bytes: None,
-                    },
-                    pending,
-                ))
             }
             Storage::Closed => Err(MediaSpillError::AlreadyClosed),
         }
     }
 
-    fn cancel(&mut self) -> (bool, Option<PendingProgress>) {
+    /// Flushes, syncs, verifies persisted length & SHA-256 directly through the held staging file
+    /// descriptor, and binds that verified inode across atomic `renameat` publication.
+    fn verify_and_publish_staged(
+        &self,
+        writer: &mut BufWriter<File>,
+        temp_name: &str,
+        identity: FileIdentity,
+        expected_stream_digest: &str,
+    ) -> Result<(), MediaSpillError> {
+        writer.flush().map_err(|e| MediaSpillError::Io {
+            reason: format!("flush staging file: {}", e.kind()),
+        })?;
+        let file = writer.get_mut();
+        file.sync_all().map_err(|e| MediaSpillError::Io {
+            reason: format!("sync staging file: {}", e.kind()),
+        })?;
+
+        let (fd_id, fd_len) = file_identity(file)?;
+        if fd_id != identity {
+            return Err(MediaSpillError::PathEscape {
+                reason: "staging file identity mismatch".into(),
+            });
+        }
+        if fd_len != self.bytes_written {
+            return Err(MediaSpillError::SizeMismatch {
+                expected: self.bytes_written,
+                actual: fd_len,
+            });
+        }
+
+        // Authenticate the persisted bytes on disk through the exact open descriptor before rename.
+        let (persisted_len, persisted_digest) = hash_persisted_fd(file)?;
+        if persisted_len != self.bytes_written {
+            return Err(MediaSpillError::SizeMismatch {
+                expected: self.bytes_written,
+                actual: persisted_len,
+            });
+        }
+        if persisted_digest != expected_stream_digest {
+            return Err(MediaSpillError::DigestMismatch {
+                expected: expected_stream_digest.to_owned(),
+                actual: persisted_digest,
+            });
+        }
+
+        // Keep `file` open across `renameat` and post-rename identity check so the inode cannot be
+        // reused mid-publication.
+        self.root.publish_staged_file(
+            temp_name,
+            identity,
+            &self.target_parent,
+            &self.target_name,
+        )?;
+        let (post_id, post_len) = file_identity(file)?;
+        if post_id != identity || post_len != self.bytes_written {
+            return Err(MediaSpillError::DigestMismatch {
+                expected: expected_stream_digest.to_owned(),
+                actual: "modified-during-publish".into(),
+            });
+        }
+        Ok(())
+    }
+
+    fn cancel(&mut self) -> (bool, Option<MediaProgressUpdate>) {
         if self.state != MediaSpillState::Active {
             return (false, None);
         }
         let was_spilled = self.is_spilled();
         self.cleanup_storage();
         self.state = MediaSpillState::Canceled;
-        let pending = self
+        let update = self
             .progress
             .emit_terminal(self.bytes_written, was_spilled, false, true);
-        (true, pending)
+        (true, update)
     }
 }
 
@@ -312,10 +363,32 @@ impl Drop for SinkInner {
     }
 }
 
+fn hash_persisted_fd(file: &mut File) -> Result<(u64, String), MediaSpillError> {
+    file.seek(SeekFrom::Start(0))
+        .map_err(|e| MediaSpillError::Io {
+            reason: format!("seek staging file for verification: {}", e.kind()),
+        })?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; SPILL_IO_BUF_BYTES];
+    let mut total = 0u64;
+    loop {
+        let n = file.read(&mut buf).map_err(|e| MediaSpillError::Io {
+            reason: format!("read staging file for verification: {}", e.kind()),
+        })?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        total = total.saturating_add(n as u64);
+    }
+    Ok((total, encode_hex_lower(&hasher.finalize())))
+}
+
 /// Zero-copy streaming media sink that spills payloads > 64 KiB to a pinned cache root.
 #[derive(uniffi::Object)]
 pub struct MediaSpillSink {
     inner: Mutex<SinkInner>,
+    dispatcher: ProgressDispatcher,
     callback_faults: AtomicU64,
 }
 
@@ -353,7 +426,8 @@ impl MediaSpillSink {
 
         let expected_sha256_hex = normalize_expected_sha256(config.expected_sha256_hex)?;
         let root = PinnedCacheRoot::pin(&config.cache_root)?;
-        let (pinned_parent, _target) = root.prepare_write_target(&config.relative_target_path)?;
+        let (target_parent, target_name, display_target_path) =
+            root.prepare_write_target(&config.relative_target_path)?;
 
         let min_interval_ms = config
             .progress_min_interval_ms
@@ -362,10 +436,11 @@ impl MediaSpillSink {
             .progress_min_bytes
             .unwrap_or(DEFAULT_PROGRESS_MIN_BYTES);
 
+        let has_callback = progress.is_some();
         let throttler = ProgressThrottler::new(
             config.transfer_id.clone(),
             config.expected_total_bytes,
-            progress,
+            has_callback,
             clock,
             min_interval_ms,
             min_bytes,
@@ -375,8 +450,9 @@ impl MediaSpillSink {
             inner: Mutex::new(SinkInner {
                 transfer_id: config.transfer_id,
                 root,
-                relative_target_path: config.relative_target_path,
-                pinned_parent,
+                target_parent,
+                target_name,
+                display_target_path,
                 spill_threshold,
                 max_bytes,
                 always_persist_file: config.always_persist_file,
@@ -388,15 +464,16 @@ impl MediaSpillSink {
                 storage: Storage::Inline(Vec::new()),
                 progress: throttler,
             }),
+            dispatcher: ProgressDispatcher::new(progress),
             callback_faults: AtomicU64::new(0),
         }))
     }
 
     #[cfg(test)]
-    pub(super) fn temp_path_for_test(&self) -> Option<PathBuf> {
+    pub(super) fn staged_path_for_test(&self) -> Option<PathBuf> {
         let guard = self.inner.lock().ok()?;
         match &guard.storage {
-            Storage::Spilled { temp_path, .. } => Some(temp_path.clone()),
+            Storage::Spilled { temp_name, .. } => Some(guard.root.staging_path_for_test(temp_name)),
             _ => None,
         }
     }
@@ -417,15 +494,18 @@ impl MediaSpillSink {
         }
     }
 
-    /// Appends a bounded chunk of bytes, spilling to disk transparently past the threshold.
+    /// Appends a bounded chunk of bytes, spilling to private disk staging past the threshold.
     pub fn write_chunk(&self, chunk: Vec<u8>) -> Result<u64, MediaSpillError> {
         let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            let (written, pending) = {
+            let written = {
                 let mut guard = self.inner.lock().map_err(|_| MediaSpillError::Poisoned)?;
-                let pending = guard.write_chunk(&chunk)?;
-                (guard.bytes_written, pending)
+                let update = guard.write_chunk(&chunk)?;
+                if let Some(u) = update {
+                    self.dispatcher.enqueue(u);
+                }
+                guard.bytes_written
             };
-            deliver_progress(pending, &self.callback_faults);
+            self.dispatcher.drain(&self.callback_faults);
             Ok(written)
         }));
         match outcome {
@@ -434,14 +514,18 @@ impl MediaSpillSink {
         }
     }
 
-    /// Verifies expected size and SHA-256 digest and atomically commits spilled payloads.
+    /// Authenticates persisted bytes & SHA-256 digest and atomically publishes spilled payloads.
     pub fn finalize(&self) -> Result<MediaSpillReceipt, MediaSpillError> {
         let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            let (receipt, pending) = {
+            let receipt = {
                 let mut guard = self.inner.lock().map_err(|_| MediaSpillError::Poisoned)?;
-                guard.finalize()?
+                let (receipt, update) = guard.finalize()?;
+                if let Some(u) = update {
+                    self.dispatcher.enqueue(u);
+                }
+                receipt
             };
-            deliver_progress(pending, &self.callback_faults);
+            self.dispatcher.drain(&self.callback_faults);
             Ok(receipt)
         }));
         match outcome {
@@ -450,14 +534,20 @@ impl MediaSpillSink {
         }
     }
 
-    /// Cancels the transfer and removes any temp spill file immediately. Idempotent.
+    /// Cancels the transfer and unlinks any staged spill file immediately. Idempotent.
     pub fn cancel(&self) -> bool {
         std::panic::catch_unwind(AssertUnwindSafe(|| {
-            let (canceled, pending) = match self.inner.lock() {
-                Ok(mut guard) => guard.cancel(),
-                Err(_) => return false,
+            let canceled = {
+                let Ok(mut guard) = self.inner.lock() else {
+                    return false;
+                };
+                let (canceled, update) = guard.cancel();
+                if let Some(u) = update {
+                    self.dispatcher.enqueue(u);
+                }
+                canceled
             };
-            deliver_progress(pending, &self.callback_faults);
+            self.dispatcher.drain(&self.callback_faults);
             canceled
         }))
         .unwrap_or(false)

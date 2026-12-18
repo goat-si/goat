@@ -19,6 +19,7 @@
 mod dialer;
 mod records;
 mod requests;
+mod spill_dirfd;
 mod spill_path;
 mod spill_progress;
 mod spill_sink;

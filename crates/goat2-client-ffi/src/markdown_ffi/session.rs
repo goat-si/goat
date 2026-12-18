@@ -1,15 +1,15 @@
 //! Stateful incremental Markdown session (`StreamingMarkdownSession`) for 120Hz native feeds.
 //!
 //! Tracks a strictly monotonic `revision: u64`, enforces optimistic `base: u64` ordering on every
-//! `append_delta(base, chunk)` and `finish(base)` call, and caches converted FFI records for all
-//! committed (closed) blocks so each streaming frame only converts newly closed blocks and the
-//! active open tail.
+//! `append_delta(base, chunk)` and `finish(base)` call, and applies patches directly into cached
+//! FFI committed/tail vectors so each changed block is converted at most once per delta.
 
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex};
 
 use goat2_client_markdown::{BlockPatch, MarkdownStream, PatchBatch};
 
+use super::convert::convert_block;
 use super::types::{
     FfiMarkdownBlock, FfiMarkdownBlockPatch, FfiMarkdownDeltaResult, FfiMarkdownError,
     FfiMarkdownParseStats, FfiMarkdownSnapshot, MAX_MARKDOWN_DOCUMENT_BYTES,
@@ -63,43 +63,97 @@ impl SessionState {
         Ok(())
     }
 
-    fn sync_caches_from_batch(&mut self, batch: &PatchBatch) -> (bool, Vec<FfiMarkdownBlock>) {
-        let did_reset = batch
-            .patches
-            .iter()
-            .any(|p| matches!(p, BlockPatch::ResetBlocks { .. }));
+    /// Converts every changed block in `batch` exactly once, updates `committed_cache` and
+    /// `tail_cache` directly from the converted patches, and returns `(did_reset, newly_committed,
+    /// ffi_patches)`.
+    fn apply_batch_single_pass(
+        &mut self,
+        batch: &PatchBatch,
+    ) -> (bool, Vec<FfiMarkdownBlock>, Vec<FfiMarkdownBlockPatch>) {
+        let source = self.stream.source();
+        let mut did_reset = false;
+        let mut newly_committed = Vec::new();
+        let mut ffi_patches = Vec::with_capacity(batch.patches.len());
 
-        let newly_committed = if did_reset {
-            self.committed_cache = self
-                .stream
-                .closed_blocks()
-                .iter()
-                .map(FfiMarkdownBlock::from)
-                .collect();
-            self.committed_cache.clone()
-        } else {
-            let prev_len = self.committed_cache.len();
-            let closed = self.stream.closed_blocks();
-            let mut added = Vec::new();
-            if closed.len() > prev_len {
-                added.reserve(closed.len() - prev_len);
-                for block in &closed[prev_len..] {
-                    let ffi_block = FfiMarkdownBlock::from(block);
+        // Maintain unified view of committed + tail caches via sequential patch indices so each
+        // Block is converted exactly once.
+        for patch in &batch.patches {
+            match patch {
+                BlockPatch::ResetBlocks { blocks } => {
+                    did_reset = true;
+                    self.committed_cache.clear();
+                    self.tail_cache.clear();
+                    let converted: Vec<FfiMarkdownBlock> = blocks
+                        .iter()
+                        .map(|b| convert_block(b, Some(source)))
+                        .collect();
+                    for b in &converted {
+                        if b.closed {
+                            self.committed_cache.push(b.clone());
+                        } else {
+                            self.tail_cache.push(b.clone());
+                        }
+                    }
+                    newly_committed = self.committed_cache.clone();
+                    ffi_patches.push(FfiMarkdownBlockPatch::ResetBlocks { blocks: converted });
+                }
+                BlockPatch::InsertBlock { index, block } => {
+                    let ffi_block = convert_block(block, Some(source));
+                    let idx = *index as usize;
+                    if ffi_block.closed {
+                        let pos = idx.min(self.committed_cache.len());
+                        self.committed_cache.insert(pos, ffi_block.clone());
+                        newly_committed.push(ffi_block.clone());
+                    } else {
+                        let tail_idx = idx.saturating_sub(self.committed_cache.len());
+                        let pos = tail_idx.min(self.tail_cache.len());
+                        self.tail_cache.insert(pos, ffi_block.clone());
+                    }
+                    ffi_patches.push(FfiMarkdownBlockPatch::InsertBlock {
+                        index: *index,
+                        block: ffi_block,
+                    });
+                }
+                BlockPatch::UpdateTailBlock { index, block } => {
+                    let ffi_block = convert_block(block, Some(source));
+                    let tail_idx = (*index as usize).saturating_sub(self.committed_cache.len());
+                    if let Some(slot) = self.tail_cache.get_mut(tail_idx) {
+                        *slot = ffi_block.clone();
+                    } else {
+                        self.tail_cache.push(ffi_block.clone());
+                    }
+                    ffi_patches.push(FfiMarkdownBlockPatch::UpdateTailBlock {
+                        index: *index,
+                        block: ffi_block,
+                    });
+                }
+                BlockPatch::CloseBlock { index, block } => {
+                    let ffi_block = convert_block(block, Some(source));
+                    let tail_idx = (*index as usize).saturating_sub(self.committed_cache.len());
+                    if tail_idx < self.tail_cache.len() {
+                        self.tail_cache.remove(tail_idx);
+                    }
                     self.committed_cache.push(ffi_block.clone());
-                    added.push(ffi_block);
+                    newly_committed.push(ffi_block.clone());
+                    ffi_patches.push(FfiMarkdownBlockPatch::CloseBlock {
+                        index: *index,
+                        block: ffi_block,
+                    });
+                }
+                BlockPatch::RemoveTailBlock { index, id } => {
+                    let tail_idx = (*index as usize).saturating_sub(self.committed_cache.len());
+                    if tail_idx < self.tail_cache.len() {
+                        self.tail_cache.remove(tail_idx);
+                    }
+                    ffi_patches.push(FfiMarkdownBlockPatch::RemoveTailBlock {
+                        index: *index,
+                        id: *id,
+                    });
                 }
             }
-            added
-        };
+        }
 
-        self.tail_cache = self
-            .stream
-            .tail_blocks()
-            .iter()
-            .map(FfiMarkdownBlock::from)
-            .collect();
-
-        (did_reset, newly_committed)
+        (did_reset, newly_committed, ffi_patches)
     }
 
     fn make_snapshot(&self) -> FfiMarkdownSnapshot {
@@ -200,12 +254,7 @@ impl StreamingMarkdownSession {
             let next_rev = s.next_revision()?;
             let batch = s.stream.append(&chunk);
             s.revision = next_rev;
-            let (did_reset, newly_committed) = s.sync_caches_from_batch(&batch);
-            let patches = batch
-                .patches
-                .iter()
-                .map(FfiMarkdownBlockPatch::from)
-                .collect();
+            let (did_reset, newly_committed, patches) = s.apply_batch_single_pass(&batch);
 
             Ok(FfiMarkdownDeltaResult {
                 revision: s.revision,
@@ -243,12 +292,7 @@ impl StreamingMarkdownSession {
             let next_rev = s.next_revision()?;
             let batch = s.stream.finish();
             s.revision = next_rev;
-            let (did_reset, newly_committed) = s.sync_caches_from_batch(&batch);
-            let patches = batch
-                .patches
-                .iter()
-                .map(FfiMarkdownBlockPatch::from)
-                .collect();
+            let (did_reset, newly_committed, patches) = s.apply_batch_single_pass(&batch);
 
             Ok(FfiMarkdownDeltaResult {
                 revision: s.revision,
@@ -272,7 +316,7 @@ impl StreamingMarkdownSession {
             let next_rev = s.next_revision()?;
             let batch = s.stream.reset(&full_text);
             s.revision = next_rev;
-            let _ = s.sync_caches_from_batch(&batch);
+            let _ = s.apply_batch_single_pass(&batch);
             Ok(s.make_snapshot())
         })
     }
