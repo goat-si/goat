@@ -287,7 +287,6 @@ export const THREAD_MENU_POP_OUT_ID = "pop-out" as ThreadActionMenuId;
 // Any item not placed here (a later v1 action) lands in More, so nothing becomes unreachable.
 const QUICK_STATE: ReadonlyArray<ReadonlyArray<string>> = [["pin", "unpin"], ["settle", "unsettle"], ["snooze", "unsnooze"], ["rename"]];
 const WORK: ReadonlyArray<ReadonlyArray<string>> = [["fork", "fork:current"], ["pop-out"]];
-const ORGANISE: ReadonlyArray<ReadonlyArray<string>> = [["move"], ["copy-thread"], ["copy"]];
 const MORE_ORDER: ReadonlyArray<string> = [
   "find", "new-thread-on-branch", "clear-session", "regenerate-title",
   "mark-unread", "filter-by-project", "auto-settle", "project-settings",
@@ -655,7 +654,7 @@ const MOVE_PARENT_IDS = new Set<string>(["move-under-thread", "move-to-top-level
 
 /**
  * Merges a section or hierarchy move action into the single `Move▸` submenu at the start of the Organise group
- * (before `Copy▸` / `More▸`, never after Lifecycle). Transfers the group separator from `Copy▸`/`More▸` onto `Move▸`.
+ * (before `Copy thread link` / `Copy▸` / `More▸`, never after Lifecycle). Transfers the group separator onto `Move▸`.
  */
 export function withSectionItem<T extends string>(
   items: ReadonlyArray<ContextMenuItem<T>>,

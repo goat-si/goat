@@ -1,7 +1,7 @@
 // GOAT 2 seam (G23 Item B / Issue #1): vertical resize handle for the second sidebar (Threads, Bots, Settings).
 // Powered by verbatim-lifted v1 hooks/useResizeDrag.ts: mutates `--goat2-sidebar-width` at 60fps via rAF with zero
 // React re-render thrash during pointer drag, committing final clamped width to React state & localStorage on pointer-up.
-import { type KeyboardEvent } from "react";
+import { useState, type KeyboardEvent } from "react";
 import { useResizeDrag } from "../hooks/useResizeDrag.ts";
 import { useWebT } from "../i18n/index.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
@@ -118,15 +118,17 @@ export function SidebarResizeHandle({
     };
   });
 
-  const attachHandle = (node: HTMLDivElement | null) => {
-    const cleanupDrag = dragRef(node);
-    if (!node) return cleanupDrag;
+  // Created once: a new ref callback would run the old one's cleanup on re-render, abandoning a live drag
+  // or stripping focus/hover highlight during keyboard resize (mirrors components/ui/sidebar.tsx:565-577).
+  const [attachHandle] = useState(() => (node: HTMLDivElement | null) => {
+    const releaseDrag = dragRef(node);
+    if (!node) return releaseDrag;
     const well = resolveAdjacentMainWell(node);
     return () => {
+      releaseDrag?.();
       clearAdjacentMainWellEdge(well);
-      cleanupDrag?.();
     };
-  };
+  });
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
       if (event.key === "ArrowLeft") {

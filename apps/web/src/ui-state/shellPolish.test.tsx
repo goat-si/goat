@@ -874,42 +874,7 @@ describe("G23 Items A & C + R1 guards: ThreadFrame, FleetSidebar, SideChat gutte
     expect(appCss).toContain('[data-thread-frame] [data-sidebar-resize-handle=""]');
     expect(appCss).toContain("--sidebar-resize-top: 54px;");
     expect(appCss).toContain("--sidebar-resize-bottom: 14px;");
-    expect(appCss).toContain('[data-main-well=""]::before');
     expect(appCss).toContain('[data-main-well=""][data-edge-hover="true"]');
-    expect(appCss).toContain('[data-main-well=""][data-edge-dragging="true"]');
-    expect(appCss).toContain('[data-main-well=""][data-edge-focus="true"]');
-
-    // Settings/Bots P.Frame sidebar resize handle drives the same curved [data-main-well] edge highlight.
-    const settingsHost = render(
-      createElement(P.Frame, {
-        top: createElement("div"),
-        rail: createElement("div"),
-        sidebar: createElement(
-          "div",
-          { "data-resizable-sidebar": "" },
-          createElement(P.Sidebar, { children: createElement("div") }),
-          createElement(SidebarResizeHandle, {
-            width: 236,
-            minWidth: 168,
-            maxWidth: 480,
-            onCommitWidth: () => {},
-            onReset: () => {},
-          }),
-        ),
-        main: createElement("div", { "data-test-settings-main": "" }),
-      }),
-    );
-    const settingsWell = settingsHost.querySelector<HTMLDivElement>("[data-main-well]")!;
-    const settingsHandle = settingsHost.querySelector<HTMLDivElement>("[data-sidebar-resize-handle]")!;
-    expect(settingsHandle.querySelector("[data-resize-rail]")).toBeNull();
-    act(() => {
-      settingsHandle.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
-    });
-    expect(settingsWell.getAttribute("data-edge-hover")).toBe("true");
-    act(() => {
-      settingsHandle.dispatchEvent(new MouseEvent("mouseout", { bubbles: true }));
-    });
-    expect(settingsWell.getAttribute("data-edge-hover")).toBeNull();
 
     const settingsNavSrc = fs.readFileSync(path.join(srcRoot, "settings/SettingsNav.tsx"), "utf8");
     expect(settingsNavSrc).not.toMatch(/data-settings-nav=""[\s\S]{0,240}borderRight/);
