@@ -1,8 +1,29 @@
-//! UniFFI megazord seam for `M1-E` (`ThreadSessionHandle`, OPT-7 coalescing & memory pressure).
+//! UniFFI megazord seam for `M1-E` (`ThreadSessionHandle`, Priority Inbox, OPT-7 coalescing &
+//! memory pressure eviction).
 //!
-//! Disjoint lane ownership: `M1-E` owns `crates/goat2-client-ffi/src/thread_session_ffi.rs`.
+//! Disjoint lane ownership: `M1-E` owns `crates/goat2-client-ffi/src/thread_session_ffi.rs` and
+//! `crates/goat2-client-ffi/src/thread_session_ffi/**`.
 //! Registered via `pub mod` in `lib.rs` (UniFFI exports items directly without root glob re-exports).
+
+mod handle;
+mod session_types;
+mod types;
+
+#[cfg(test)]
+mod tests;
 
 pub use goat2_client_core::activity::{
     ActivityError, DEFAULT_STREAM_COALESCE_MS, OFFSCREEN_BACKPRESSURE_MS,
+};
+
+pub use handle::ThreadSessionHandle;
+pub use session_types::{
+    FfiActivityHandleStats, FfiClientSurface, FfiMemoryEvictionReport, FfiSessionCoalesceDecision,
+    FfiSessionDeltaPacket, FfiThreadSessionStats,
+};
+pub use types::{
+    ActivityWakeListener, FfiActivityBucket, FfiActivityChange, FfiActivityChangeBatch,
+    FfiActivityError, FfiActivityFilter, FfiActivityItem, FfiActivityItemInput, FfiActivityItemKey,
+    FfiActivityItemKind, FfiActivitySummary, FfiActivityTab, FfiActivityTabBadges,
+    FfiActivityWakeSignal, FfiNeedsYouReason, FfiSnoozeRecord,
 };

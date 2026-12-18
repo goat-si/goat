@@ -3,9 +3,23 @@
 //! Disjoint lane ownership: `M1-E` owns `crates/goat2-client-core/src/outbox_delivery/**` and
 //! `crates/goat2-client-ffi/src/composer_outbox_ffi.rs`.
 
+mod backoff;
+mod dispatch;
+mod engine;
+mod types;
+
+#[cfg(test)]
+mod tests;
+
 use crate::contracts::CoreContractError;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+/// Maximum active entries retained concurrently in [`OutboxDeliveryEngine`].
+pub const MAX_OUTBOX_ENTRIES: usize = 1_024;
+
+/// Maximum acknowledged `client_request_id` entries retained in the idempotency dedup ledger.
+pub const MAX_ACKED_REQUEST_LEDGER: usize = 4_096;
 
 /// Category of queued outbound work managed by the outbox delivery engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -40,3 +54,9 @@ pub enum OutboxDeliveryError {
     #[error(transparent)]
     Contract(#[from] CoreContractError),
 }
+
+pub use backoff::{DEFAULT_BASE_DELAY_MS, DEFAULT_MAX_ATTEMPTS, DEFAULT_MAX_DELAY_MS, RetryPolicy};
+pub use engine::OutboxDeliveryEngine;
+pub use types::{
+    OutboxChange, OutboxChangeBatch, OutboxEnqueueOutcome, OutboxEnqueueRequest, OutboxEntry,
+};
