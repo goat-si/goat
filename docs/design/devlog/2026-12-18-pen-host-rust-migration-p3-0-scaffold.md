@@ -30,11 +30,12 @@ Baseline: `goat2` at `aaf8b74f35` (#6322, P2-2a-wire, over #6324, P2-H), 2026-12
   `pen/internal/cli/relaycmd.go`; candidate `instant-acme`, as the blueprint says) and an HTTP/2 client for APNs
   (`push_apns.go` speaks the APNs HTTP/2 provider API; hyper's `http2` feature brings `h2`, not locked today).
 - Observed: the relay's commands live in the CLI package: `relay serve` in `pen/internal/cli/relaycmd.go` (from
-  `serveConfig` and `parseServe` to `runRelayServe` and `loopbackHost`, then `parseTrafficNodes` and
-  `parseEntitlementKeys`), `relaycmd_security.go`, `relaypush.go`, `relaycmd_sighup_unix.go` and
+  `serveConfig` and `parseServe` to `runRelayServe` and `loopbackHost`, lines 186-759, then `parseTrafficNodes`
+  and `parseEntitlementKeys`, lines 826-932), `relaycmd_security.go`, `relaypush.go`, `relaycmd_sighup_unix.go` and
   `relaycmd_sighup_other.go`; `relay check` in `relaycheck.go`, a client-side probe (`/healthz`, certificate days
-  left, 64 KiB each way through a check node and a client) over `relay`, `state` and `ident`. `dnsName` and the
-  rest of `relaycmd.go` stay with P2-C (`downloadOrigin` calls `dnsName`).
+  left, 64 KiB each way through a check node and a client) over `relay`, `state` and `ident`. Lines 37-185 and
+  761-825 of `relaycmd.go` (`RunRelay` to `runRelayLs`, `runRelayDownload`, `downloadOrigin`, `dnsName`) stay
+  with P2-C; its `relay/mod.rs` doc now cites those ranges (it cited 37-187 and 762-830, which overlapped serve).
 - Observed: `crates/goat2-pen-cli/src/verbs/relay/mod.rs` (P2-C) answered `relay serve` and `relay check` with
   `pen: relay is not supported by goat2-pen-rust yet` (exit 2), before its own dispatch.
 
@@ -56,13 +57,13 @@ Baseline: `goat2` at `aaf8b74f35` (#6322, P2-2a-wire, over #6324, P2-H), 2026-12
 
   | Folder | Lane | Go sources (`pen/internal/relayserver/` unless named) |
   |---|---|---|
-  | `transport/` | P3-A | `relayserver.go` (`ServeHTTP` and the upgrade path, `hostMatches`, `sourceKey`, `clientSourceKey`, `authenticate`, the socket loops, `Close`), `listen.go` |
+  | `transport/` | P3-A | `relayserver.go` (`ServeHTTP` and the upgrade path, `hostMatches`, `requestOrigin`, `sourceKey`, `clientSourceKey`, `authenticate`, the socket loops, `Close`), `listen.go`; `noiseSessionKind` (`mempressure.go:61-63`, used at `relayserver.go:1946`) |
   | `budget/` | P3-A | `outq.go`; the `queued`, `reading` and `shares` accounting of `relayserver.go` |
   | `room/` | P3-A | the room and session parts of `relayserver.go` (rooms, SIDs, pending and active limits, eviction, ACKs, fair share) |
-  | `tunnel/` | P3-B | `tunnel.go`; the tunnel branches of `relayserver.go` and `outq.go` (`offerTunnelFrame`) |
+  | `tunnel/` | P3-B | `tunnel.go`; the tunnel branches of `relayserver.go`, and `offerTunnelFrame` / `offerTunnelFrameWith` (`outq.go:284-298`) on P3-A's queue |
   | `policy/` | P3-C | `entitlement.go`, `authrefresh.go`, `revocation.go`, `ownerslot.go`, `ws_ticket.go`; the trusted-proxy rules of `relayserver.go` |
   | `accounting/` | P3-C | `meter.go`, `meterstate.go`, `quota.go`, `observe.go`, `traffic.go` |
-  | `serve/` | P3-D | `mempressure.go`, `mempressure_linux.go`, `mempressure_other.go`; the library half of `pen/internal/cli/relaycmd.go` (`serve`, `serveOn`, `prepareCache`, `autocertManager`, `meterKeeper`, `removeStaleTemps`, `writeFileAtomic`), `relaycmd_security.go` (the entitlement key store), `relaypush.go`, `relaycmd_sighup_*.go` |
+  | `serve/` | P3-D | `mempressure.go` (except `noiseSessionKind`), `mempressure_linux.go`, `mempressure_other.go`; the library half of `pen/internal/cli/relaycmd.go` (`serve`, `serveOn`, `prepareCache`, `autocertManager`, `meterKeeper`, `removeStaleTemps`, `writeFileAtomic`, and `parseEntitlementKeys`, which start-up and the key store's reload share, `relaycmd_security.go:126,149`), `relaycmd_security.go` (the entitlement key store), `relaypush.go`, `relaycmd_sighup_*.go` |
   | `extensions/` | P3-D | `accountroom.go`, `push.go`, `push_http.go`, `push_provider.go`, `push_jwt.go`, `push_apns.go`, `push_fcm.go` |
 
   `relayserver.go` is one file with three lanes' code in it; P3-A owns it, and P3-B and P3-C port only the named
@@ -82,13 +83,16 @@ Baseline: `goat2` at `aaf8b74f35` (#6322, P2-2a-wire, over #6324, P2-H), 2026-12
     its lane's folder. Admin and stream tokens are a `Token` whose `Debug` never shows the value. Handles Go also
     keeps on `Server` (entitlement and JWT verifiers, the push service, the traffic log writer, quota `AccountOf`,
     the revocation-store-full callback) are passed to the core's constructor by the lane that owns their type.
-  - `hooks.rs`: `Role` (`node`, `client`, `tunnel`), `ReadKind` and the `Hooks` trait (Go's public `Hooks`,
-    default no-ops = Go's nil hooks). Go's unexported test hooks stay inside their lane.
+  - `hooks.rs`: `Role` (`node`, `client`, `tunnel`; a tunnel's logical streams are `client`, as in
+    `tunnel.go:188,222-224`), `ReadKind` and the `Hooks` trait (Go's public `Hooks`, default no-ops = Go's nil
+    hooks). Go's unexported test hooks stay inside their lane.
   - `clock.rs`: `Clock` and `SystemClock`, the wall clock behind TTLs, leases, entitlement times and the meter;
     timers use tokio's clock.
   - `service.rs`: `RelayService` (`serve`, `serve_admin`, `close`: Go's `ServeHTTP`, `AdminHandler`,
-    `Close`), which the core implements and `serve` (and P3-E's harness) runs, with the response `Body` type; and
-    `MemoryPressure`, the cgroup check P3-D implements and the core asks before each upgrade.
+    `Close` with its two bounded waits), which the core implements and `serve` (and P3-E's harness) runs, with the
+    response `Body` type and `Peer` (remote address, and whether the listener terminated TLS, which
+    `requestOrigin` needs without a public origin); and `MemoryPressure`, the cgroup check P3-D implements and the
+    core asks before each upgrade.
   - `error.rs`: `Error` (`Config` with Go's message as written, `Io`) for start-up and serving. Lane errors with
     Go's messages (`ErrEntitlement*`, `ErrOwnerSlot*`, `ErrRevocation*`) belong to P3-C.
 - **CLI verb files.** `verbs/relay/serve.rs` (P3-D) and `verbs/relay/check.rs` (P3-E) answer
@@ -104,8 +108,10 @@ Baseline: `goat2` at `aaf8b74f35` (#6322, P2-2a-wire, over #6324, P2-H), 2026-12
   `http-body-util`, `rustls` and `tokio-rustls` with `tls12` (with `goat2_pen_net::ws::default_tls`), and
   `x509-parser` for the certificate's `notAfter`.
 - **CI mapping** (`scripts/ci-select-rust-crates.py`): `pen/internal/relayserver/` adds `goat2-pen-relay` and
-  keeps every crate it selected before. `PR_TEST_COMPANIONS` pairs the relay with `goat2-pen-cli`, whose harness
-  serves it. The crate lands in the `core` test shard (`scripts/ci-rust-tests.sh` `family()`, no edit), and the
+  keeps every crate it selected before; so do the five `pen/internal/cli` files whose library half the relay ports
+  (`relaycmd.go`, `relaycmd_security.go`, `relaypush.go`, `relaycmd_sighup_unix.go`, `relaycmd_sighup_other.go`),
+  while `relaycheck.go` keeps the CLI mapping. `PR_TEST_COMPANIONS` pairs the relay with `goat2-pen-cli`, whose
+  harness serves it. The crate lands in the `core` test shard (`scripts/ci-rust-tests.sh` `family()`, no edit), and the
   hand-run `Windows Pen tests` job (`.github/workflows/ci.yml` `WINDOWS_PEN_CRATES`) lists it with the other
   `goat2-pen-*` crates.
 
@@ -133,11 +139,60 @@ coordinator-approved dependency exception.
 
 On the P3-0 branch, base `aaf8b74f35` (the PR carries the exact head):
 
-VERIFICATION_PLACEHOLDER
+- `cargo test --locked -p goat2-pen-relay -p goat2-pen-cli` -> exit 0: `goat2-pen-relay` lib 17 passed (contract
+  sizes and `Limits`, both route tables, role and read-kind names, every settings section's defaults, quota bursts,
+  token redaction); `goat2-pen-cli` lib 32 (P2-C's relay verb tests and the new `relay serve` / `relay check`
+  refusals, which open no home), `tests/checked_client.rs` 2, `control.rs` 3, `g2_clientops.rs` 4, `g2_d7a.rs` 4,
+  `g2_daemon.rs` 11, `g2_mesh.rs` 3, `g2_paths.rs` 3, `g2_services.rs` 9, `oracle.rs` 1 (Go oracle built from this
+  checkout), `t3_control.rs` 3; 0 failed, 0 ignored.
+- `cargo clippy --locked -p goat2-pen-relay -p goat2-pen-cli --all-targets -- -D warnings` -> exit 0, no warnings.
+  `cargo fmt --all --check` -> exit 0.
+- The binaries, with an empty scratch `HOME`: `goat2-pen-rust relay serve --plain` and `goat2-dev-pen-rust relay
+  serve --plain` -> `pen: relay serve is not supported by goat2-pen-rust yet`, exit 2; `relay check
+  https://x.test` -> the check line, exit 2; `relay` -> `usage: goat2-pen relay serve|add|rm|ls|download|check`,
+  exit 2; `relay bogus` -> `goat2-pen relay: unknown command "bogus"`, exit 2; the scratch home stayed empty.
+- `python3 scripts/check-layers.py --manifests` and `cargo metadata --format-version 1 --no-deps --locked |
+  python3 scripts/check-layers.py` -> `check-layers: ok, 74 crates, 0 without a layer, 0 layer violations` (both).
+- `cargo tree --locked -p <crate> -e normal,build,dev` and `--target <t> -e features` for
+  `x86_64-pc-windows-msvc`, `aarch64-apple-darwin`, `x86_64-unknown-linux-gnu` -> 0 lines naming `goat2-host` or
+  `quinn`, for `goat2-pen-relay` and `goat2-pen-cli`; the relay's only workspace dependency is `goat2-pen-proto`.
+- `git diff aaf8b74f35 -- Cargo.lock` -> 43 added lines, none removed: the `goat2-pen-relay` package and seven
+  lines in `goat2-pen-cli` (`goat2-pen-relay`, `http-body-util`, `hyper`, `hyper-util`, `rustls`,
+  `tokio-rustls`, `x509-parser`); no new third-party package. The lock was updated offline.
+- `python3.13 scripts/ci-select-rust-crates.test.py` (the machine's `python3` 3.9 has no `tomllib`) -> 38 tests OK.
+  Against the base selector the new cases fail (4 failures: relayserver `relayserver.go` and `push_apns.go`, the
+  relay companion plan `cargo test --locked --no-fail-fast -p goat2-pen-cli -p goat2-pen-relay`, the relayserver
+  core shard); the `relaycmd*` and `relaypush.go` mappings added after review fail 4 more against the first
+  commit's selector.
+- `pnpm check:ratchets` -> exit 0, `rust-file-lines-over-1000` 133 / 134 (largest new or changed `.rs` file:
+  `policy/mod.rs`, 238 lines). `node scripts/check-discipline.ts` -> `discipline: 0 finding(s)`.
+  `git diff --check` -> clean.
+
+NOT RUN: a native Windows or Linux build (macOS only here; the target-specific feature graphs resolve). NOT RUN:
+`ci:rust-test`, `ci:rust-full` and the hand-run `Windows Pen tests` job (labels and dispatch are the coordinator's
+call; this PR carries none). NOT RUN: G3 (no relay behaviour yet).
 
 ## Review
 
-REVIEW_PLACEHOLDER
+Round 1, Codex `gpt-6.3-astra` (high, default tier), on `bce50eefad`: APPROVE, 0 P0 and 0 P1. Its seven P2 and P3
+items are fixed here:
+
+- `Role::Client` documents that a tunnel's logical streams are clients (`tunnel.go:188,222-224,254`).
+- `RelayService` takes a `Peer` with `tls`, which `requestOrigin` (`relayserver.go:939-952`) needs, and
+  `close` documents Go's two bounded waits (`relayserver.go:1257-1265`, `traffic.go:454-499`).
+- `check.rs` no longer imports a test helper from `serve.rs`: each verb file keeps its own, so P3-D and P3-E share
+  no file.
+- `parseEntitlementKeys` belongs to the relay library (`serve/`), because start-up and the key store's reload both
+  call it.
+- Exact ranges: P2-C `relaycmd.go:37-185,761-825` (its `relay/mod.rs` doc corrected), P3-D `186-759,826-932`;
+  `offerTunnelFrame` (`outq.go:284-298`) is P3-B's on P3-A's queue; `noiseSessionKind` (`mempressure.go:61-63`)
+  is P3-A's.
+- The CI selector maps the five `pen/internal/cli` files whose library half the relay ports to `goat2-pen-relay`.
+- `Quota::effective_bursts` ports `effectiveBurst` (`quota.go:153-158`); the `serve` doc states the `--plain` rule
+  (loopback only without a public origin, `relaycmd.go:400-405`).
+
+The reviewer also confirmed no dropped CI selection over 679 Pen paths, that the lock adds only the relay and CLI
+lines, and clean dependency trees on macOS, Linux and Windows.
 
 ## Open Gaps
 

@@ -19,15 +19,34 @@ pub(super) fn run(_args: &[String], io: &mut Io<'_>) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::super::serve::tests::run_relay;
+    use goat2_pen_proto::wire::ChannelTag;
+    use goat2_pen_store::Home;
+
+    use super::super::{Io, dispatch};
+
+    /// `relay <args>` through the folder's dispatch; panics if the verb opens the home. Each verb file keeps its own
+    /// copy, so lanes P3-D and P3-E never share a test file.
+    fn run_relay(args: &[&str]) -> (i32, String, String) {
+        let open = || -> Result<Home, String> { panic!("the verb opened the home") };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let mut io = Io {
+            channel: ChannelTag::Release,
+            open: &open,
+            out: &mut out,
+            err: &mut err,
+        };
+        let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+        let code = dispatch(&args, &mut io);
+        (
+            code,
+            String::from_utf8(out).unwrap(),
+            String::from_utf8(err).unwrap(),
+        )
+    }
 
     #[test]
     fn check_is_refused_with_exit_2_before_anything_else() {
-        for args in [
-            &["check"][..],
-            &["check", "https://relay.example.test"],
-            &["check", "--timeout", "1s"],
-        ] {
+        for args in ARGS {
             assert_eq!(
                 run_relay(args),
                 (
@@ -39,4 +58,10 @@ mod tests {
             );
         }
     }
+
+    const ARGS: [&[&str]; 3] = [
+        &["check"],
+        &["check", "https://relay.example.test"],
+        &["check", "--timeout", "1s"],
+    ];
 }

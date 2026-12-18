@@ -1,11 +1,11 @@
 //! `relay serve`: run a relay on this machine. Until lane P3-D lands it answers that goat2-pen-rust does not run
 //! it yet (exit 2) and touches nothing, not even the home.
 //!
-//! Owner: lane P3-D (serve and extensions). Ports: the command half of `pen/internal/cli/relaycmd.go:188-761,826-932`
-//! (`serveConfig`, `parseServe`, `runRelayServe`, `loopbackHost`, `parseTrafficNodes`, `parseEntitlementKeys`; the
-//! library half, `serve` to `writeFileAtomic`, is `goat2_pen_relay::serve`) and
-//! the flag parsers of `relaycmd_security.go` (`parseTrustProxyCIDRs`, `parseWSTicketAllowedOrigins`,
-//! `parseQuotaFlags`, `validateAdminConfig`); the relay itself is `goat2_pen_relay` (`serve/` and the core).
+//! Owner: lane P3-D (serve and extensions). Ports: the command half of `pen/internal/cli/relaycmd.go:186-759,826-932`
+//! (`serveConfig`, `parseServe`, `runRelayServe`, `loopbackHost`, `parseTrafficNodes`) and the flag parsers of
+//! `relaycmd_security.go` (`parseTrustProxyCIDRs`, `parseWSTicketAllowedOrigins`, `parseQuotaFlags`,
+//! `validateAdminConfig`). The library half of those files (`serve` to `writeFileAtomic`, `parseEntitlementKeys`
+//! and the entitlement key store) and the relay itself are `goat2_pen_relay` (`serve/` and the core).
 //! Scaffolded by P3-0; the scope and gate are in `docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md` ("Phase 3").
 
 use super::Io;
@@ -19,14 +19,15 @@ pub(super) fn run(_args: &[String], io: &mut Io<'_>) -> i32 {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+mod tests {
     use goat2_pen_proto::wire::ChannelTag;
     use goat2_pen_store::Home;
 
     use super::super::{Io, dispatch};
 
-    /// `relay <args>` through the folder's dispatch; panics if the verb opens the home.
-    pub(in super::super) fn run_relay(args: &[&str]) -> (i32, String, String) {
+    /// `relay <args>` through the folder's dispatch; panics if the verb opens the home. Each verb file keeps its own
+    /// copy, so lanes P3-D and P3-E never share a test file.
+    fn run_relay(args: &[&str]) -> (i32, String, String) {
         let open = || -> Result<Home, String> { panic!("the verb opened the home") };
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let mut io = Io {
@@ -46,11 +47,7 @@ pub(super) mod tests {
 
     #[test]
     fn serve_is_refused_with_exit_2_before_anything_else() {
-        for args in [
-            &["serve"][..],
-            &["serve", "--plain", "--listen", "127.0.0.1:0"],
-            &["serve", "--bogus"],
-        ] {
+        for args in ARGS {
             assert_eq!(
                 run_relay(args),
                 (
@@ -62,4 +59,10 @@ pub(super) mod tests {
             );
         }
     }
+
+    const ARGS: [&[&str]; 3] = [
+        &["serve"],
+        &["serve", "--plain", "--listen", "127.0.0.1:0"],
+        &["serve", "--bogus"],
+    ];
 }

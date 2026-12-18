@@ -277,6 +277,16 @@ class CiSelectRustCratesTests(unittest.TestCase):
             "pen/internal/magicdns/dial.go": {"goat2-pen-discovery", "goat2-pen-cli"},
             "pen/internal/directaddrs/directaddrs.go": {"goat2-pen-discovery", "goat2-pen-cli"},
             "pen/internal/cli/pqflag.go": {"goat2-pen-proto", "goat2-pen-store", "goat2-pen-cli"},
+            # relay serve's library half is ported in goat2-pen-relay (P3-0); relay check is not.
+            "pen/internal/cli/relaycmd.go": {"goat2-pen-proto", "goat2-pen-store", "goat2-pen-relay", "goat2-pen-cli"},
+            "pen/internal/cli/relaycmd_security.go": {
+                "goat2-pen-proto", "goat2-pen-store", "goat2-pen-relay", "goat2-pen-cli",
+            },
+            "pen/internal/cli/relaypush.go": {"goat2-pen-proto", "goat2-pen-store", "goat2-pen-relay", "goat2-pen-cli"},
+            "pen/internal/cli/relaycmd_sighup_unix.go": {
+                "goat2-pen-proto", "goat2-pen-store", "goat2-pen-relay", "goat2-pen-cli",
+            },
+            "pen/internal/cli/relaycheck.go": {"goat2-pen-proto", "goat2-pen-store", "goat2-pen-cli"},
             "pen/main.go": {"goat2-pen-cli"},
             "pen/conformance-vectors/04-pathrace-selection.json": {"goat2-pen-proto", "goat2-pen-net"},
             "pen/protocol/vectors/mesh.json": {"goat2-pen-proto", "goat2-pen-store", "goat2-pen-net"},

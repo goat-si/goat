@@ -5,7 +5,7 @@
 //! the upgrade are P3-C's.
 //!
 //! Ports: `pen/internal/relayserver/tunnel.go` and the tunnel branches of `relayserver.go` and `outq.go`
-//! (`offerTunnelFrame`).
+//! (`offerTunnelFrame`, `offerTunnelFrameWith`, `outq.go:284-298`; the queue itself is P3-A's).
 //!
 //! Owner: lane P3-B.
 //! Scaffolded by P3-0; the scope and gate are in `docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md` ("Phase 3").

@@ -48,4 +48,4 @@ pub use contract::Limits;
 pub use error::Error;
 pub use hooks::{Hooks, NoHooks, ReadKind, Role};
 pub use route::Route;
-pub use service::{Body, MemoryPressure, RelayService};
+pub use service::{Body, MemoryPressure, Peer, RelayService};

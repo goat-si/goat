@@ -11,9 +11,11 @@ use std::fmt;
 pub enum Role {
     /// An uplink, `/v1/node/<id>`.
     Node,
-    /// A client session, `/v1/client/<id>`.
+    /// A client session, `/v1/client/<id>`, and each logical stream of a tunnel: Go gives a stream `roleClient`
+    /// (`tunnel.go:188`) and reports it to the hooks as `client` (`tunnel.go:222-224,254`), so stream code
+    /// takes the client paths, the first-binary check included.
     Client,
-    /// A v2 tunnel or one of its logical streams, `/v2/tunnel/<id>`.
+    /// A `/v2/tunnel/<id>` socket itself.
     Tunnel,
 }
 

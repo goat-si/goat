@@ -7,7 +7,8 @@
 //!
 //! Ports: `pen/internal/relayserver/relayserver.go` (`ServeHTTP` and the upgrade path, `hostMatches`,
 //! `sourceKey`, `clientSourceKey`, `authenticate`, the socket loops, `Close`; rooms are in [`crate::room`] and
-//! budgets in [`crate::budget`]) and `listen.go` (`Listen`: caps counted from accept, fixed socket buffers).
+//! budgets in [`crate::budget`]), `listen.go` (`Listen`: caps counted from accept, fixed socket buffers), and
+//! `noiseSessionKind` (`mempressure.go:61-63`, the Noise ephemeral check of `relayserver.go:1946`).
 //!
 //! Owner: lane P3-A (with `budget/` and `room/`), also the integrator of the crate root.
 //! Scaffolded by P3-0; the scope and gate are in `docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md` ("Phase 3").

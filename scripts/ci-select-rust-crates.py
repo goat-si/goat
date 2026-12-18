@@ -92,6 +92,15 @@ CROSS_BOUNDARY_PATH_CRATES: tuple[tuple[str, tuple[str, ...]], ...] = (
     # Control-op types and admission dispatch (proto); pending, forgets and versions files (store); the daemon itself
     # (node, which also embeds daemon/dashboard/* with include_str!).
     ("pen/internal/daemon/", (*PEN_PHONE, PEN_PROTO, PEN_STORE, PEN_NET, PEN_NODE, PEN_CLI)),
+    # The relay serve files whose library half goat2-pen-relay ports (serve/, P3-0 devlog); relaycheck.go is a client
+    # of a relay and stays with the CLI entry below.
+    *(
+        (f"pen/internal/cli/{name}", (*PEN_PHONE, PEN_PROTO, PEN_STORE, PEN_RELAY, PEN_CLI))
+        for name in (
+            "relaycmd.go", "relaycmd_security.go", "relaypush.go", "relaycmd_sighup_unix.go",
+            "relaycmd_sighup_other.go",
+        )
+    ),
     # The PQ policy and its saved pq-require marker (cli/pqflag.go: proto and store).
     ("pen/internal/cli/", (*PEN_PHONE, PEN_PROTO, PEN_STORE, PEN_CLI)),
     ("pen/internal/phoneoracle/", PEN_PHONE),

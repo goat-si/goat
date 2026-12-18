@@ -6,8 +6,8 @@
 //! drive them on scratch homes. A running daemon is reached over a checked connection: a Go daemon is refused
 //! (exit 1, nothing changed), as every goat2-pen-rust client verb does.
 //!
-//! Owner: lane P2-C (links), except `serve.rs` and `check.rs`. Ports: `pen/internal/cli/relaycmd.go:37-187,762-830`
-//! (`RunRelay`, `runRelayEdit`, `runRelayLs`, `runRelayDownload`).
+//! Owner: lane P2-C (links), except `serve.rs` and `check.rs`. Ports: `pen/internal/cli/relaycmd.go:37-185,761-825`
+//! (`RunRelay`, `runRelayEdit`, `runRelayLs`, `runRelayDownload`, `downloadOrigin`, `dnsName`).
 //! Scaffolded by P2-0; the scope and gate are in `docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md` ("Phase 2", "Phase 3").
 
 use std::io::Write;

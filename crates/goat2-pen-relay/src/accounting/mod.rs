@@ -74,6 +74,18 @@ impl Quota {
     pub fn enabled(&self) -> bool {
         self.bytes_per_sec > 0.0 || self.frames_per_sec > 0.0 || self.sessions_per_sec > 0.0
     }
+
+    /// The bucket sizes the quota buckets use for bytes, frames and sessions: each burst, or when it is at or below
+    /// zero, the larger of its rate and 1 (`effectiveBurst(rate, burst, 1)`, `quota.go:153-158`, called at
+    /// `quota.go:118,164-170,189,209,217`).
+    pub fn effective_bursts(&self) -> (f64, f64, f64) {
+        let burst = |rate: f64, burst: f64| if burst > 0.0 { burst } else { rate.max(1.0) };
+        (
+            burst(self.bytes_per_sec, self.burst_bytes),
+            burst(self.frames_per_sec, self.burst_frames),
+            burst(self.sessions_per_sec, self.burst_sessions),
+        )
+    }
 }
 
 /// Go's `DefaultQuota`: opt-in quotas sized for relays shared by many accounts (16 MiB/s with 64 MiB burst, 4,096
@@ -121,5 +133,19 @@ mod tests {
             ..Quota::default()
         };
         assert!(!bursts_only.enabled());
+    }
+
+    #[test]
+    fn unset_bursts_fall_back_to_the_rate_but_never_below_one() {
+        let q = Quota {
+            bytes_per_sec: 1000.0,
+            burst_bytes: 0.0,
+            frames_per_sec: 0.5,
+            burst_frames: -1.0,
+            sessions_per_sec: 2.0,
+            burst_sessions: 9.0,
+        };
+        assert_eq!(q.effective_bursts(), (1000.0, 1.0, 9.0));
+        assert_eq!(Quota::default().effective_bursts(), (1.0, 1.0, 1.0));
     }
 }
