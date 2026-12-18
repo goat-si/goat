@@ -1,10 +1,18 @@
-//! Bounded SQLite space reclaim. Full VACUUM is never issued: a page count below 1 makes
-//! SQLite clear the whole freelist, so a zero request does not run the pragma at all.
+//! Bounded SQLite space reclaim and WAL hygiene shared by the host's SQLite files.
+//!
+//! - Reclaim: `PRAGMA incremental_vacuum(N)` in bounded batches. A page count below 1 makes
+//!   SQLite clear the whole freelist, so a zero request does not run the pragma at all.
+//! - Auto-vacuum: [prefer_incremental] asks for `auto_vacuum = INCREMENTAL` on a file with no
+//!   pages yet. An older file keeps `NONE` until [convert_to_incremental] runs its one full VACUUM,
+//!   which callers cap by file size.
+//! - WAL: [JOURNAL_SIZE_LIMIT_BYTES] for `PRAGMA journal_size_limit`, and [truncate_wal_if_idle]
+//!   to cut the WAL file back to zero bytes without waiting on readers or writers.
 
 use std::io;
 use std::path::Path;
+use std::time::Duration;
 
-use rusqlite::Connection;
+use rusqlite::{Connection, ErrorCode};
 
 /// Free pages may use at most this fraction of the database file.
 pub const FREE_BUDGET_PERCENT: u64 = 5;
@@ -14,6 +22,9 @@ pub const FREE_BUDGET_CAP_BYTES: u64 = 64 << 20;
 pub const COMMIT_RECLAIM_MAX_PAGES: u32 = 256;
 /// Idle reclaim frees at most this many pages per call.
 pub const RECLAIM_BATCH_SIZE: u32 = 4;
+/// `PRAGMA journal_size_limit` for WAL files: after a checkpoint resets the WAL, SQLite cuts a
+/// larger file back to this size (the workspace's 64 MiB limit).
+pub const JOURNAL_SIZE_LIMIT_BYTES: i64 = crate::index::JOURNAL_SIZE_LIMIT_BYTES;
 
 /// What one look at a database's free pages found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +50,24 @@ pub enum BackupMethod {
     Clone,
     /// Ordinary byte copy. Used off macOS and when clonefile refuses the volume.
     Copy,
+}
+
+/// The auto-vacuum mode a connection found or set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoVacuum {
+    /// `auto_vacuum = INCREMENTAL`: freelist pages can be returned to the file system.
+    Incremental,
+    /// An existing file in another mode. Only a full VACUUM changes it ([convert_to_incremental]).
+    Legacy,
+}
+
+/// What one [maintain] call did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Maintenance {
+    /// Freelist pages returned to the file system.
+    pub freed_pages: u32,
+    /// The WAL file was truncated to zero bytes.
+    pub wal_truncated: bool,
 }
 
 /// Pages the free list may keep: min(5% of the file, 64 MiB) in pages.
@@ -116,6 +145,90 @@ pub fn reclaim_idle_batch(conn: &Connection) -> rusqlite::Result<IdleStep> {
     } else {
         Ok(IdleStep::More)
     }
+}
+
+/// Asks for `auto_vacuum = INCREMENTAL` when the file has no pages yet. SQLite takes the mode only
+/// before the first page is written, and `PRAGMA journal_mode = WAL` already writes the header,
+/// so call this before switching the journal mode or creating tables.
+pub fn prefer_incremental(conn: &Connection) -> rusqlite::Result<AutoVacuum> {
+    if auto_vacuum_mode(conn)? == 2 {
+        return Ok(AutoVacuum::Incremental);
+    }
+    let page_count: i64 = conn.pragma_query_value(None, "page_count", |row| row.get(0))?;
+    if page_count == 0 {
+        conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+    }
+    Ok(if auto_vacuum_mode(conn)? == 2 {
+        AutoVacuum::Incremental
+    } else {
+        AutoVacuum::Legacy
+    })
+}
+
+/// Switches an existing file to `auto_vacuum = INCREMENTAL` with one full VACUUM, which also
+/// drops every freelist page. Files above `max_bytes` are left alone: the VACUUM rewrites the whole
+/// file (through the WAL in WAL mode) and holds the write lock while it runs. Must run outside a
+/// transaction. Returns whether the file is incremental afterwards because of this call.
+pub fn convert_to_incremental(conn: &Connection, max_bytes: u64) -> rusqlite::Result<bool> {
+    let space = read_free_space(conn)?;
+    if space.incremental {
+        return Ok(false);
+    }
+    if space.page_count.saturating_mul(space.page_size) > max_bytes {
+        return Ok(false);
+    }
+    conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+    conn.execute_batch("VACUUM")?;
+    Ok(auto_vacuum_mode(conn)? == 2)
+}
+
+/// Copies the WAL into the database without waiting (busy timeout 0, restored afterwards) and,
+/// when every frame was copied, truncates the WAL file to zero bytes. A reader or writer that holds
+/// the WAL makes this a no-op that returns false. Outside WAL mode it does nothing.
+pub fn truncate_wal_if_idle(conn: &Connection) -> rusqlite::Result<bool> {
+    let timeout_ms: i64 = conn.pragma_query_value(None, "busy_timeout", |row| row.get(0))?;
+    conn.busy_timeout(Duration::ZERO)?;
+    let result = (|| {
+        let (busy, log, copied): (i64, i64, i64) =
+            conn.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?;
+        if busy != 0 || log < 0 || copied != log {
+            return Ok(false);
+        }
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+            Ok(row.get::<_, i64>(0)? == 0)
+        })
+    })();
+    conn.busy_timeout(Duration::from_millis(
+        u64::try_from(timeout_ms).unwrap_or(0),
+    ))?;
+    match result {
+        Err(err)
+            if matches!(
+                err.sqlite_error_code(),
+                Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
+            ) =>
+        {
+            Ok(false)
+        }
+        other => other,
+    }
+}
+
+/// Bounded hygiene after a commit: [reclaim_after_commit], then [truncate_wal_if_idle]. Must run
+/// outside a transaction.
+pub fn maintain(conn: &Connection) -> rusqlite::Result<Maintenance> {
+    let freed_pages = reclaim_after_commit(conn)?;
+    let wal_truncated = truncate_wal_if_idle(conn)?;
+    Ok(Maintenance {
+        freed_pages,
+        wal_truncated,
+    })
+}
+
+fn auto_vacuum_mode(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.pragma_query_value(None, "auto_vacuum", |row| row.get(0))
 }
 
 /// Copies src onto dst. On macOS this tries an APFS clone first.
@@ -284,5 +397,130 @@ mod tests {
         {
             let _ = method;
         }
+    }
+
+    fn wal_len(db: &Path) -> u64 {
+        let mut wal = db.as_os_str().to_owned();
+        wal.push("-wal");
+        std::fs::metadata(wal).map_or(0, |meta| meta.len())
+    }
+
+    /// A WAL file with a big freelist, as a store would leave it after deleting most rows.
+    fn legacy_wal_db(dir: &Path, auto_vacuum: &str) -> (std::path::PathBuf, Connection) {
+        let path = dir.join("legacy.sqlite");
+        let mut conn = Connection::open(&path).unwrap();
+        conn.pragma_update(None, "auto_vacuum", auto_vacuum)
+            .unwrap();
+        conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get::<_, String>(0))
+            .unwrap();
+        conn.execute_batch("CREATE TABLE t (b BLOB);").unwrap();
+        let blob = vec![5u8; 3500];
+        let tx = conn.transaction().unwrap();
+        for _ in 0..600 {
+            tx.execute("INSERT INTO t (b) VALUES (?1)", [&blob])
+                .unwrap();
+        }
+        tx.commit().unwrap();
+        conn.execute("DELETE FROM t WHERE rowid > 10", []).unwrap();
+        (path, conn)
+    }
+
+    #[test]
+    fn prefer_incremental_only_takes_effect_before_wal() {
+        let dir = tempfile::tempdir().unwrap();
+        let fresh = Connection::open(dir.path().join("fresh.sqlite")).unwrap();
+        assert_eq!(prefer_incremental(&fresh).unwrap(), AutoVacuum::Incremental);
+        fresh
+            .query_row("PRAGMA journal_mode = WAL", [], |r| r.get::<_, String>(0))
+            .unwrap();
+        fresh.execute_batch("CREATE TABLE t (n INTEGER);").unwrap();
+        assert!(read_free_space(&fresh).unwrap().incremental);
+
+        // The order the proactive store used: WAL first, then the pragma, which SQLite ignores.
+        let late = Connection::open(dir.path().join("late.sqlite")).unwrap();
+        late.query_row("PRAGMA journal_mode = WAL", [], |r| r.get::<_, String>(0))
+            .unwrap();
+        late.pragma_update(None, "auto_vacuum", "INCREMENTAL")
+            .unwrap();
+        late.execute_batch("CREATE TABLE t (n INTEGER);").unwrap();
+        assert!(!read_free_space(&late).unwrap().incremental);
+        assert_eq!(prefer_incremental(&late).unwrap(), AutoVacuum::Legacy);
+    }
+
+    #[test]
+    fn convert_to_incremental_vacuums_once_and_respects_the_size_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, conn) = legacy_wal_db(dir.path(), "NONE");
+        let before = read_free_space(&conn).unwrap();
+        assert!(!before.incremental);
+        assert!(
+            before.freelist_pages > 400,
+            "freelist {}",
+            before.freelist_pages
+        );
+
+        let too_small_cap = before.page_count * before.page_size - 1;
+        assert!(!convert_to_incremental(&conn, too_small_cap).unwrap());
+        assert!(!read_free_space(&conn).unwrap().incremental);
+
+        assert!(convert_to_incremental(&conn, u64::MAX).unwrap());
+        let after = read_free_space(&conn).unwrap();
+        assert!(after.incremental);
+        assert_eq!(after.freelist_pages, 0);
+        assert!(after.page_count < before.page_count / 10);
+        let rows: i64 = conn
+            .query_row("SELECT count(*) FROM t", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 10, "VACUUM keeps every live row");
+        // Already incremental: nothing to do, and no second VACUUM.
+        assert!(!convert_to_incremental(&conn, u64::MAX).unwrap());
+        assert!(truncate_wal_if_idle(&conn).unwrap());
+        assert_eq!(wal_len(&path), 0);
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().len(),
+            after.page_count * after.page_size
+        );
+    }
+
+    #[test]
+    fn truncate_wal_waits_for_no_one_and_restores_the_busy_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, conn) = legacy_wal_db(dir.path(), "INCREMENTAL");
+        conn.busy_timeout(Duration::from_millis(4321)).unwrap();
+        assert!(wal_len(&path) > 0);
+
+        // A reader whose snapshot predates the last write pins the WAL frames after it.
+        let reader = Connection::open(&path).unwrap();
+        reader
+            .execute_batch("BEGIN; SELECT count(*) FROM t;")
+            .unwrap();
+        conn.execute("DELETE FROM t WHERE rowid > 5", []).unwrap();
+        let pinned = wal_len(&path);
+        assert!(!truncate_wal_if_idle(&conn).unwrap());
+        assert_eq!(wal_len(&path), pinned);
+        let timeout: i64 = conn
+            .pragma_query_value(None, "busy_timeout", |r| r.get(0))
+            .unwrap();
+        assert_eq!(timeout, 4321);
+
+        reader.execute_batch("COMMIT").unwrap();
+        assert!(truncate_wal_if_idle(&conn).unwrap());
+        assert_eq!(wal_len(&path), 0);
+    }
+
+    #[test]
+    fn maintain_reclaims_a_bounded_batch_and_truncates_the_wal() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, conn) = legacy_wal_db(dir.path(), "INCREMENTAL");
+        let before = read_free_space(&conn).unwrap();
+        assert!(excess_pages(&before) > u64::from(COMMIT_RECLAIM_MAX_PAGES));
+        let done = maintain(&conn).unwrap();
+        assert_eq!(done.freed_pages, COMMIT_RECLAIM_MAX_PAGES);
+        assert!(done.wal_truncated);
+        assert_eq!(wal_len(&path), 0);
+        // Outside WAL mode the checkpoint half is a no-op.
+        let plain = Connection::open(dir.path().join("plain.sqlite")).unwrap();
+        plain.execute_batch("CREATE TABLE t (n INTEGER);").unwrap();
+        assert!(!truncate_wal_if_idle(&plain).unwrap());
     }
 }

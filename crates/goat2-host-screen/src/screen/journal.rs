@@ -25,6 +25,8 @@ pub const KV_MAX_ENTRIES_PER_THREAD: usize = 64;
 pub const KV_MAX_TOTAL_BYTES_PER_THREAD: usize = 128 * 1024;
 const KV_MAX_THREADS: i64 = 256;
 const JOURNAL_SIZE_LIMIT_BYTES: i64 = 67_108_864;
+/// An older `auto_vacuum = NONE` journal up to this size converts with one VACUUM at open.
+const AUTO_VACUUM_CONVERSION_MAX_BYTES: u64 = 64 * 1024 * 1024;
 
 fn io_to_sqlite_err(err: std::io::Error) -> rusqlite::Error {
     rusqlite::Error::SqliteFailure(
@@ -373,11 +375,43 @@ impl CellJournalStore {
         let conn = Connection::open_with_flags(db_path, open_flags)?;
         Self::init_conn(&conn, true)?;
         harden_sqlite_files(db_path).map_err(io_to_sqlite_err)?;
-        Ok(Self {
+        match goat2_thread_store::sqlite_space::convert_to_incremental(
+            &conn,
+            AUTO_VACUUM_CONVERSION_MAX_BYTES,
+        ) {
+            Ok(true) => tracing::info!("code cell journal converted to incremental auto_vacuum"),
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(%error, "code cell journal auto_vacuum conversion skipped")
+            }
+        }
+        let store = Self {
             conn: Mutex::new(conn),
             ttl_ms: duration_to_ms(ttl).max(1),
             max_lineages: max_lineages.max(1),
-        })
+        };
+        store.sweep_at_open();
+        Ok(store)
+    }
+
+    /// Expired and over-limit lineages were only removed when a new lineage started, so a host
+    /// that stopped using a thread kept them on disk. Sweep them once at open, then return the freed
+    /// pages and truncate the WAL (always run, so a file left with a big WAL or freelist shrinks).
+    fn sweep_at_open(&self) {
+        let conn = self.conn.lock().unwrap();
+        self.gc_locked(&conn, now_epoch_ms(), None);
+        Self::maintain_locked(&conn);
+    }
+
+    /// Bounded freelist reclaim and an idle WAL truncate after rows were deleted. Never inside a
+    /// caller's transaction.
+    pub(super) fn maintain_locked(conn: &Connection) {
+        if !conn.is_autocommit() {
+            return;
+        }
+        if let Err(error) = goat2_thread_store::sqlite_space::maintain(conn) {
+            tracing::debug!(%error, "code cell journal space reclaim deferred");
+        }
     }
 
     fn init_conn(conn: &Connection, durable: bool) -> Result<(), rusqlite::Error> {
@@ -467,7 +501,9 @@ impl CellJournalStore {
             params![thread_id],
         )
         .map_err(|e| e.to_string())?;
-        tx.commit().map_err(|e| e.to_string())
+        tx.commit().map_err(|e| e.to_string())?;
+        Self::maintain_locked(&conn);
+        Ok(())
     }
 
     pub fn fenced_threads(&self) -> Result<Vec<String>, String> {

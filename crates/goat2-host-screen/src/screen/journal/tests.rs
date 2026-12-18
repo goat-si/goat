@@ -754,3 +754,140 @@ fn durable_sqlite_journal_refuses_symlinks_enforces_0600_and_configures_wal_limi
         "expected PRAGMA journal_size_limit = 67108864 (64 MiB)"
     );
 }
+
+fn journal_wal_bytes(db: &std::path::Path) -> u64 {
+    let mut wal = db.as_os_str().to_owned();
+    wal.push("-wal");
+    std::fs::metadata(wal).map_or(0, |meta| meta.len())
+}
+
+fn journal_pragma(store: &CellJournalStore, name: &str) -> i64 {
+    store
+        .conn
+        .lock()
+        .unwrap()
+        .pragma_query_value(None, name, |r| r.get(0))
+        .unwrap()
+}
+
+/// Forty lineages with a 16 KiB result each: about 160 pages once deleted.
+fn fill_lineages(store: &CellJournalStore, thread_id: &str) {
+    let big = "x".repeat(16 * 1024);
+    for i in 0..40 {
+        let lineage = format!("lin_{i}");
+        let args = json!({"i": i});
+        store
+            .record_completed(
+                thread_id,
+                &lineage,
+                0,
+                "a.b",
+                step_fingerprint("a.b", &args),
+                step_key(&lineage, 0),
+                json!(big),
+            )
+            .unwrap();
+    }
+}
+
+fn steps_count(store: &CellJournalStore) -> i64 {
+    store
+        .conn
+        .lock()
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM code_cell_steps", [], |r| r.get(0))
+        .unwrap()
+}
+
+/// The freelist keeps at most the shared budget (5% of the file before the reclaim) and the file
+/// itself shrank well below its peak.
+fn assert_freelist_bounded(store: &CellJournalStore, peak_pages: i64) {
+    let free = journal_pragma(store, "freelist_count");
+    let pages = journal_pragma(store, "page_count");
+    assert!(
+        free <= peak_pages * 5 / 100 + 1,
+        "freelist {free} of {pages} pages (peak {peak_pages})"
+    );
+    assert!(pages * 2 < peak_pages, "{pages} pages left of {peak_pages}");
+}
+
+#[test]
+fn expired_lineages_are_swept_at_open_and_their_pages_reclaimed() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("code_cell_journals.sqlite");
+    let peak;
+    {
+        let store = CellJournalStore::open(&db_path).unwrap();
+        fill_lineages(&store, "t1");
+        assert_eq!(steps_count(&store), 40);
+        peak = journal_pragma(&store, "page_count");
+        // A day later every lineage has expired.
+        store
+            .conn
+            .lock()
+            .unwrap()
+            .execute("UPDATE code_cell_journals SET expires_at_ms = 0", [])
+            .unwrap();
+    }
+    let store = CellJournalStore::open(&db_path).unwrap();
+    assert_eq!(steps_count(&store), 0, "expired steps are swept at open");
+    assert_freelist_bounded(&store, peak);
+    assert_eq!(
+        journal_wal_bytes(&db_path),
+        0,
+        "the WAL is truncated after the sweep"
+    );
+}
+
+#[test]
+fn purging_a_deleted_thread_reclaims_its_pages_and_truncates_the_wal() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("code_cell_journals.sqlite");
+    let store = CellJournalStore::open(&db_path).unwrap();
+    fill_lineages(&store, "gone");
+    store.create_lineage("kept", "lin_kept");
+    let peak = journal_pragma(&store, "page_count");
+    store.begin_thread_delete("gone").unwrap();
+    store.purge_fenced_thread("gone").unwrap();
+    assert_eq!(steps_count(&store), 0);
+    assert!(
+        store.has_lineage("kept", "lin_kept"),
+        "other threads keep their state"
+    );
+    assert_freelist_bounded(&store, peak);
+    assert_eq!(journal_wal_bytes(&db_path), 0);
+}
+
+#[test]
+fn a_legacy_journal_is_converted_to_incremental_and_keeps_its_steps() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("code_cell_journals.sqlite");
+    let args = json!({"x": 1});
+    {
+        let store = CellJournalStore::open(&db_path).unwrap();
+        store
+            .record_completed(
+                "t1",
+                "lin_live",
+                0,
+                "a.b",
+                step_fingerprint("a.b", &args),
+                step_key("lin_live", 0),
+                json!(42),
+            )
+            .unwrap();
+    }
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch("PRAGMA auto_vacuum = NONE; VACUUM;")
+            .unwrap();
+        let mode: i64 = conn
+            .pragma_query_value(None, "auto_vacuum", |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode, 0);
+    }
+    let store = CellJournalStore::open(&db_path).unwrap();
+    assert_eq!(journal_pragma(&store, "auto_vacuum"), 2);
+    let hit = store.replay_or_admit("t1", "lin_live", 0, "a.b", &args);
+    assert!(matches!(hit, ReplayDecision::ReplayHit { .. }));
+}
