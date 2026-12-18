@@ -11,6 +11,10 @@ fn mem_fts_conn() -> Connection {
     conn
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "concise positional fixture builder for FTS5 card tests"
+)]
 fn card(
     env: &str,
     id: &str,
