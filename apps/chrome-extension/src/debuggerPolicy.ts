@@ -138,6 +138,26 @@ export async function activateTabWithoutFocusSteal(
   await fn(tabId, { active: true });
 }
 
+export async function assertActivationTargetMatchesTab(
+  api: Pick<DebuggerChromeApi, "getTargets">,
+  tabId: number,
+  method: string,
+  params?: Record<string, unknown>,
+): Promise<void> {
+  if (method !== "Target.activateTarget") return;
+  const requestedTargetId = typeof params?.["targetId"] === "string" ? params["targetId"] : "";
+  if (requestedTargetId.length === 0) return;
+  const targets = await api.getTargets().catch(() => []);
+  const matched = targets.find((t) => t.id === requestedTargetId);
+  if (matched !== undefined && matched.tabId !== undefined && matched.tabId !== tabId) {
+    throw new BridgeOperationError({
+      code: "restricted_cdp_method",
+      message: `Target.activateTarget targetId "${requestedTargetId}" does not match attached tab ${tabId}.`,
+      nothingSent: true,
+    });
+  }
+}
+
 /** Sanitize a CDP dialog frame URL (http/https only, stripping credentials, query, and fragment). */
 export function sanitizeCdpDialogLocation(raw: unknown): {
   readonly origin?: string;

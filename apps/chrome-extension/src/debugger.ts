@@ -14,6 +14,7 @@ import {
   REATTACH_BACKOFF_MS,
   REATTACH_DEADLINE_MS,
   activateTabWithoutFocusSteal,
+  assertActivationTargetMatchesTab,
   isForbiddenCdpMethod,
   isForeignExtensionConflictError,
   isNonFocusStealingActivationMethod,
@@ -365,6 +366,7 @@ export class DebuggerManager {
       // Intercept focus-stealing CDP activation methods before chrome.debugger.sendCommand.
       // Activate the tab inside its window without ever calling chrome.windows.update({ focused: true }).
       if (isNonFocusStealingActivationMethod(method)) {
+        await assertActivationTargetMatchesTab(this.api, tabId, method, params);
         try {
           await activateTabWithoutFocusSteal(tabId, this.api.updateTab);
           return {};

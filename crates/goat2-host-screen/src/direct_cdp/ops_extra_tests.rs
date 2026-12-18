@@ -1,5 +1,5 @@
 use super::{parse_storage_kinds, protected_storage_origin};
-use crate::direct_cdp::tab::sanitize_dialog_location;
+use crate::direct_cdp::tab::{redact_dialog_location_field, sanitize_dialog_location};
 use serde_json::json;
 
 #[test]
@@ -153,6 +153,34 @@ fn dialog_location_sanitizes_query_fragment_credentials_and_omits_unparseable() 
     ] {
         assert_eq!(sanitize_dialog_location(bad), (None, None), "for {bad:?}");
     }
+
+    // P1-1: lowercase percent-encoding, prefix collisions, whitespace secrets, Luhn cards, max_chars=0.
+    let redacted_pct = redact_dialog_location_field(
+        "https://app.example/a%2fb%3ac/4111111111111111/abcdef",
+        &[
+            "   ".to_owned(),
+            "abc".to_owned(),
+            "abcdef".to_owned(),
+            "a/b:c".to_owned(),
+        ],
+        8192,
+        false,
+    );
+    assert!(!redacted_pct.contains("a%2fb%3ac"), "{redacted_pct}");
+    assert!(!redacted_pct.contains("4111111111111111"), "{redacted_pct}");
+    assert!(!redacted_pct.contains("abcdef"), "{redacted_pct}");
+    assert!(
+        !redacted_pct.ends_with("def"),
+        "prefix collision leaked tail: {redacted_pct}"
+    );
+    assert_eq!(
+        redact_dialog_location_field("https://app.example", &[], 8192, true),
+        "https://app.example"
+    );
+    assert_eq!(
+        redact_dialog_location_field("https://app.example/x", &[], 0, false),
+        ""
+    );
 }
 
 #[tokio::test]
@@ -181,6 +209,7 @@ async fn dialog_event_observe_and_dialog_op_preserve_sanitized_origin_and_url() 
 
     struct DialogMockTransport {
         fail_cookies: AtomicBool,
+        fail_handle_dialog: AtomicBool,
     }
     #[async_trait]
     impl CdpTransport for DialogMockTransport {
@@ -199,7 +228,17 @@ async fn dialog_event_observe_and_dialog_op_preserve_sanitized_origin_and_url() 
                         Ok(json!({"cookies": [{"value": "CookiePathSecret77"}]}))
                     }
                 }
-                "Page.handleJavaScriptDialog" => Ok(json!({})),
+                "Page.createIsolatedWorld" => Ok(json!({"executionContextId": 9})),
+                "Runtime.callFunctionOn" => Ok(json!({
+                    "result": {"value": {"values": ["FreshPwSecret42"], "complete": true}}
+                })),
+                "Page.handleJavaScriptDialog" => {
+                    if self.fail_handle_dialog.load(Ordering::SeqCst) {
+                        Err(CdpError::Closed)
+                    } else {
+                        Ok(json!({}))
+                    }
+                }
                 _ => Ok(json!({})),
             }
         }
@@ -213,6 +252,7 @@ async fn dialog_event_observe_and_dialog_op_preserve_sanitized_origin_and_url() 
 
     let transport = Arc::new(DialogMockTransport {
         fail_cookies: AtomicBool::new(false),
+        fail_handle_dialog: AtomicBool::new(false),
     });
     let lifecycle: Arc<dyn TabLifecycleAdapter> =
         Arc::new(HeadlessChromiumLifecycle::new(transport.clone()));
@@ -311,16 +351,18 @@ async fn dialog_event_observe_and_dialog_op_preserve_sanitized_origin_and_url() 
         deadline: Instant::now() + Duration::from_secs(10),
     };
 
-    // 1. OOPIF subframe dialog with query/fragment/credential/cookie/seen secrets.
+    // 1. P0-1 & P1-2: Same-origin dialog with unswept password in path + query/fragment/cookie/seen secrets.
+    // While paused, observe() MUST withhold dialog.url (emits SOP-enforced origin only).
+    // After dialog settlement resumes scripts, dialog() sweeps field_secrets and emits sent:true + origin + redacted url.
     handle_transport_event(
         &browser,
         TransportEvent::Cdp {
-            target: CdpTarget::chrome_tab(77, Some("sess-oopif".to_owned())),
+            target: CdpTarget::chrome_tab(77, None),
             method: "Page.javascriptDialogOpening".to_owned(),
             params: json!({
                 "type": "confirm",
                 "message": "raw secret message",
-                "url": "https://user:pass@Sub.Frame.EXAMPLE:443/pay/CookiePathSecret77/SeenFieldSecret88?token=QuerySecret999#FragSecret888"
+                "url": "https://user:pass@Top.EXAMPLE:443/pay/FreshPwSecret42/CookiePathSecret77/SeenFieldSecret88?token=QuerySecret999#FragSecret888"
             }),
         },
     );
@@ -330,16 +372,15 @@ async fn dialog_event_observe_and_dialog_op_preserve_sanitized_origin_and_url() 
     let dlg = &obs["value"]["dialog"];
     assert_eq!(dlg["seq"], 1, "{obs}");
     assert_eq!(dlg["type"], "confirm", "{obs}");
-    assert_eq!(dlg["origin"], "https://sub.frame.example", "{obs}");
+    assert_eq!(dlg["origin"], "https://top.example", "{obs}");
     assert!(
-        dlg["url"]
-            .as_str()
-            .is_some_and(|u| u.starts_with("https://sub.frame.example/pay/")),
-        "{obs}"
+        dlg.get("url").is_none(),
+        "paused observe must withhold dialog.url path: {obs}"
     );
     let obs_str = obs.to_string();
     for secret in [
         "user:pass",
+        "FreshPwSecret42",
         "QuerySecret999",
         "FragSecret888",
         "CookiePathSecret77",
@@ -354,19 +395,21 @@ async fn dialog_event_observe_and_dialog_op_preserve_sanitized_origin_and_url() 
     let answered = ops::dispatch(&handle, "dialog", &req, &[]).await;
     assert_eq!(answered["kind"], "ok", "{answered}");
     assert_eq!(answered["receipt"]["kind"], "dispatched", "{answered}");
+    assert_eq!(answered["value"]["sent"], true, "{answered}");
     assert_eq!(
-        answered["value"]["origin"], "https://sub.frame.example",
+        answered["value"]["origin"], "https://top.example",
         "{answered}"
     );
     assert!(
         answered["value"]["url"]
             .as_str()
-            .is_some_and(|u| u.starts_with("https://sub.frame.example/pay/")),
+            .is_some_and(|u| u.starts_with("https://top.example/pay/")),
         "{answered}"
     );
     let ans_str = answered.to_string();
     for secret in [
         "user:pass",
+        "FreshPwSecret42",
         "QuerySecret999",
         "FragSecret888",
         "CookiePathSecret77",
@@ -375,7 +418,37 @@ async fn dialog_event_observe_and_dialog_op_preserve_sanitized_origin_and_url() 
         assert!(!ans_str.contains(secret), "leaked {secret}: {answered}");
     }
 
-    // 2. Unparseable / non-HTTP(S) dialog URL omits origin & url cleanly (100% backward compatible).
+    // 2. Cross-origin OOPIF dialog: observe & dialog emit origin (with sent:true on dialog) and omit url fail-closed.
+    handle_transport_event(
+        &browser,
+        TransportEvent::Cdp {
+            target: CdpTarget::chrome_tab(77, Some("sess-oopif".to_owned())),
+            method: "Page.javascriptDialogOpening".to_owned(),
+            params: json!({
+                "type": "confirm",
+                "message": "Confirm iframe?",
+                "url": "https://Sub.Frame.EXAMPLE:443/embed/IframeOnlySecret55?k=v#h"
+            }),
+        },
+    );
+    let obs_oopif = ops::dispatch(&handle, "observe", &Map::new(), &[]).await;
+    assert_eq!(
+        obs_oopif["value"]["dialog"]["origin"],
+        "https://sub.frame.example"
+    );
+    assert!(obs_oopif["value"]["dialog"].get("url").is_none());
+    assert!(!obs_oopif.to_string().contains("IframeOnlySecret55"));
+
+    let ans_oopif = ops::dispatch(&handle, "dialog", &req, &[]).await;
+    assert_eq!(ans_oopif["value"]["sent"], true, "{ans_oopif}");
+    assert_eq!(
+        ans_oopif["value"]["origin"], "https://sub.frame.example",
+        "{ans_oopif}"
+    );
+    assert!(ans_oopif["value"].get("url").is_none(), "{ans_oopif}");
+    assert!(!ans_oopif.to_string().contains("IframeOnlySecret55"));
+
+    // 3. Unparseable / non-HTTP(S) dialog URL omits origin & url cleanly (100% backward compatible).
     handle_transport_event(
         &browser,
         TransportEvent::Cdp {
@@ -399,7 +472,7 @@ async fn dialog_event_observe_and_dialog_op_preserve_sanitized_origin_and_url() 
     assert_eq!(answered_unparseable["kind"], "ok", "{answered_unparseable}");
     assert!(answered_unparseable.get("value").is_none());
 
-    // 3. Fail-closed: if cookie_values cannot be read during `dialog`, omit `url` while keeping `origin`.
+    // 4. Fail-closed: if cookie_values cannot be read during `dialog`, omit `url` while keeping `sent:true` + `origin`.
     transport.fail_cookies.store(true, Ordering::SeqCst);
     handle_transport_event(
         &browser,
@@ -409,18 +482,40 @@ async fn dialog_event_observe_and_dialog_op_preserve_sanitized_origin_and_url() 
             params: json!({
                 "type": "alert",
                 "message": "Hi",
-                "url": "https://safe.example/maybe-cookie-in-path?q=1"
+                "url": "https://top.example/maybe-cookie-in-path?q=1"
             }),
         },
     );
     let answered_fail_closed = ops::dispatch(&handle, "dialog", &req, &[]).await;
     assert_eq!(answered_fail_closed["kind"], "ok", "{answered_fail_closed}");
     assert_eq!(
-        answered_fail_closed["value"]["origin"], "https://safe.example",
+        answered_fail_closed["value"]["sent"], true,
+        "{answered_fail_closed}"
+    );
+    assert_eq!(
+        answered_fail_closed["value"]["origin"], "https://top.example",
         "{answered_fail_closed}"
     );
     assert!(
         answered_fail_closed["value"].get("url").is_none(),
         "must omit url when cookies cannot be read: {answered_fail_closed}"
+    );
+
+    // 5. Failed Page.handleJavaScriptDialog returns lost_channel and preserves tab.dialog.
+    transport.fail_handle_dialog.store(true, Ordering::SeqCst);
+    handle_transport_event(
+        &browser,
+        TransportEvent::Cdp {
+            target: CdpTarget::chrome_tab(77, None),
+            method: "Page.javascriptDialogOpening".to_owned(),
+            params: json!({"type": "alert", "message": "Hi", "url": "https://top.example/x"}),
+        },
+    );
+    let failed_cdp = ops::dispatch(&handle, "dialog", &req, &[]).await;
+    assert_eq!(failed_cdp["kind"], "unknown", "{failed_cdp}");
+    assert!(
+        browser
+            .with_tab("tab-dlg-1", |t| t.dialog.is_some())
+            .unwrap_or(false)
     );
 }

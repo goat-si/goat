@@ -306,4 +306,23 @@ test("G2-BRW-3: observeOpenDialogFastPath preserves sanitized dialog origin/url 
     assert.equal("origin" in (dlg ?? {}), false);
     assert.equal("url" in (dlg ?? {}), false);
   }
+
+  // maxUrlChars: 0 must omit origin/url cleanly instead of emitting empty strings.
+  const zeroUrlCap = await observeOpenDialogFastPath({
+    ref: { threadId: "t-obs", tabId: "tab-obs", generation: 1 },
+    threadKey: "t-obs",
+    surfaceGeneration: 2,
+    isPopup: false,
+    fallbackUrl: "https://top.example/checkout",
+    state: baseState,
+    dialog: { seq: 13, type: "confirm", message: "Zero cap?", url: "https://widget.example.com/step" },
+    requestedLimits: { maxUrlChars: 0 },
+    sessions,
+  });
+  assert.equal("kind" in zeroUrlCap, false);
+  if (!("kind" in zeroUrlCap)) {
+    const dlg = zeroUrlCap.dialog as Record<string, unknown> | undefined;
+    assert.equal("origin" in (dlg ?? {}), false);
+    assert.equal("url" in (dlg ?? {}), false);
+  }
 });

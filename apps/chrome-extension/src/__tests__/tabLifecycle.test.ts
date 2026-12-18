@@ -473,5 +473,19 @@ describe("urlGuard: dual-side fail-closed URL, SSRF, CWS, UNC, blocked-hosts, an
     });
     await expect(mgr.activateTab(888)).rejects.toMatchObject({ code: "tab_discarded" });
     await expect(mgr.activateTab(9999)).rejects.toMatchObject({ code: "tab_closed" });
+
+    const failingMgr = new TabLifecycleManager(
+      {
+        ...h.api,
+        updateTab: async () => {
+          throw new Error("Tabs cannot be edited right now");
+        },
+      },
+      h.urlGuard,
+      { emitTabUpdated: () => {}, emitTabRemoved: () => {}, onTabDraggedOut: async () => {} },
+    );
+    await expect(failingMgr.activateTab(opened.externalTabId)).rejects.toMatchObject({
+      code: "cdp_error",
+    });
   });
 });

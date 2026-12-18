@@ -220,19 +220,21 @@ async fn observe_value_filtered(
             dialog = Some(d);
         }
     }
-    let mut include_dialog_url = true;
-    if dialog.is_some() {
-        match seen_secrets(handle) {
-            Some(seen) => secrets.extend(seen),
-            None => include_dialog_url = false,
-        }
+    if dialog.is_some()
+        && let Some(seen) = seen_secrets(handle)
+    {
+        secrets.extend(seen);
     }
     let (mut observation, truncated) = redact::finalize_observation(&raw, limits, &secrets);
     if let Value::Object(map) = &mut observation {
         map.insert("ref".into(), tab_ref);
         map.insert("surfaceGeneration".into(), json!(surface));
         if let Some(d) = &dialog {
-            attach_dialog_location(map, d, &secrets, include_dialog_url, limits.max_url_chars);
+            // While a modal JS dialog pauses the renderer, field_secrets cannot sweep DOM passwords
+            // that the page may have copied into the URL path (Review Round 9). Emit only the
+            // SOP-enforced normalized origin here; full sanitized URL is emitted only after dialog
+            // settlement once a complete field_secrets sweep can verify it.
+            attach_dialog_location(map, d, &secrets, false, limits.max_url_chars);
         }
     }
     Ok((observation, truncated))

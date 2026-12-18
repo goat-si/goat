@@ -20,6 +20,7 @@ interface GlobalChromeStub {
 
 function makeFocusHarness(options: {
   readonly tab?: chrome.tabs.Tab | null;
+  readonly targets?: ChromeDebuggerTargetInfo[];
   readonly provideUpdateTab?: boolean;
   readonly updateTabError?: Error;
 } = {}) {
@@ -77,7 +78,7 @@ function makeFocusHarness(options: {
     attach: vi.fn(async () => {}),
     detach: vi.fn(async () => {}),
     sendCommand: sendCommandSpy,
-    getTargets: async () => [],
+    getTargets: async () => options.targets ?? [],
     getTab: async (tabId) => tabs.get(tabId) ?? null,
     getWindow: async () => ({ id: 1, focused: false, incognito: false, state: "normal" }),
     isAllowedFileSchemeAccess: async () => false,
@@ -188,13 +189,48 @@ describe("G2-BRW-3: Chrome MV3 non-focus-stealing CDP intercept", () => {
     expect(failing.sentCommands.some((c) => c.method === "Target.activateTarget")).toBe(false);
   });
 
-  it("respects human-yield, devtools_open, discarded, and restricted URL guards before activating", async () => {
+  it("respects human-yield, devtools_open, discarded, mismatched targetId, and restricted URL guards before activating", async () => {
     const yielded = makeFocusHarness();
     await yielded.humanYield.triggerYield(10, "take_over_button", { alreadyDetached: true });
     await expect(yielded.dbg.sendCommand(10, "Page.bringToFront")).rejects.toMatchObject({
       code: "user_in_control",
     });
     expect(yielded.updateTabCalls).toEqual([]);
+
+    const devtools = makeFocusHarness();
+    await devtools.dbg.attachTab(10);
+    await devtools.dbg.handleDebuggerDetach({ tabId: 10 }, "replaced_with_devtools");
+    await expect(devtools.dbg.sendCommand(10, "Page.bringToFront")).rejects.toMatchObject({
+      code: "devtools_open",
+    });
+    expect(devtools.updateTabCalls).toEqual([]);
+
+    const discarded = makeFocusHarness({
+      tab: {
+        id: 10,
+        windowId: 1,
+        url: "https://example.com/app",
+        title: "Discarded",
+        active: false,
+        pinned: false,
+        incognito: false,
+        discarded: true,
+      },
+    });
+    await expect(discarded.dbg.sendCommand(10, "Target.activateTarget")).rejects.toMatchObject({
+      code: "tab_discarded",
+    });
+    expect(discarded.updateTabCalls).toEqual([]);
+
+    const mismatched = makeFocusHarness({
+      targets: [
+        { id: "target-other", type: "page", attached: false, tabId: 99, title: "Other", url: "https://other.example" },
+      ],
+    });
+    await expect(
+      mismatched.dbg.sendCommand(10, "Target.activateTarget", { targetId: "target-other" }),
+    ).rejects.toMatchObject({ code: "restricted_cdp_method" });
+    expect(mismatched.updateTabCalls).toEqual([]);
 
     const restricted = makeFocusHarness({
       tab: {

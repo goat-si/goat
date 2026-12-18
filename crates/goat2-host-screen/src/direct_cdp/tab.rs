@@ -89,49 +89,38 @@ pub(crate) fn sanitize_dialog_location(raw: Option<&str>) -> (Option<String>, Op
     (Some(origin), Some(parsed.into()))
 }
 
-/// Redacts a sanitized dialog location value against known dynamic/cookie secrets and static
-/// secret patterns, then clamps to `max_chars`.
+/// Redacts a sanitized dialog location value against static secret patterns (including Luhn card
+/// numbers and password bullets) and known dynamic/cookie secrets (case-insensitive percent
+/// encoding, longest-first matching, blank-secret skipping), then clamps to `max_chars`.
+/// When `is_origin` is true, preserves exact WHATWG origin serialization without appending a path `/`.
 pub(crate) fn redact_dialog_location_field(
     raw: &str,
     secrets: &[String],
     max_chars: usize,
+    is_origin: bool,
 ) -> String {
-    let mut s = crate::secrets::redact::redact_text(raw);
-    for secret in secrets {
-        if secret.is_empty() {
-            continue;
+    if max_chars == 0 {
+        return String::new();
+    }
+    let mut s = if is_origin {
+        if super::redact::contains_luhn_card_number(raw) {
+            crate::secrets::redact::replacement().to_owned()
+        } else {
+            super::redact::mask_password_bullets(&crate::secrets::redact::redact_text(raw))
         }
-        let encoded: String = url::form_urlencoded::byte_serialize(secret.as_bytes()).collect();
-        let needles = [secret.as_str(), encoded.as_str()];
-        let pct_space = encoded.replace('+', "%20");
-        for needle in needles
-            .into_iter()
-            .chain(std::iter::once(pct_space.as_str()))
-        {
-            if needle.is_empty() {
-                continue;
-            }
-            if needle.len() >= 4 {
-                s = s.replace(needle, crate::secrets::redact::replacement());
-            } else {
-                let mut result = String::new();
-                let mut end = 0;
-                for (start, _) in s.match_indices(needle) {
-                    let next = start + needle.len();
-                    if super::dynamic_secrets::word_boundaries(&s, start, next) {
-                        result.push_str(&s[end..start]);
-                        result.push_str(crate::secrets::redact::replacement());
-                        end = next;
-                    }
-                }
-                result.push_str(&s[end..]);
-                s = result;
-            }
-        }
+    } else {
+        super::redact::redact_observed_text(raw)
+    };
+    let snapshot = super::dynamic_secrets::DynamicSecrets {
+        cookies: Vec::new(),
+        sensitive_values: secrets.to_vec(),
+    };
+    if let Some(redactor) = super::dynamic_secrets::DynamicSecretRedactor::new(&snapshot) {
+        s = redactor.redact_text(&s);
     }
     let mut chars = s.chars();
     let out: String = chars.by_ref().take(max_chars).collect();
-    if chars.next().is_some() && max_chars > 0 {
+    if chars.next().is_some() {
         format!("{out}…[truncated]")
     } else {
         out
@@ -150,13 +139,13 @@ pub(crate) fn attach_dialog_location(
         return;
     };
     if let Some(origin) = dialog.origin.as_deref() {
-        let masked = redact_dialog_location_field(origin, secrets, max_url_chars);
+        let masked = redact_dialog_location_field(origin, secrets, max_url_chars, true);
         if !masked.is_empty() {
             dlg.insert("origin".into(), json!(masked));
         }
     }
     if include_url && let Some(url) = dialog.url.as_deref() {
-        let masked = redact_dialog_location_field(url, secrets, max_url_chars);
+        let masked = redact_dialog_location_field(url, secrets, max_url_chars, false);
         if !masked.is_empty() {
             dlg.insert("url".into(), json!(masked));
         }

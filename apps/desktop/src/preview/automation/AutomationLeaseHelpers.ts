@@ -174,21 +174,26 @@ export async function observeOpenDialogFastPath(input: {
   const baseObservation = finalizeObservation(draft, masking, limits);
   let observation: Observation = baseObservation;
   const extraSlots: Slot[] = [];
-  if (baseObservation.dialog && (dialogLocation.origin !== undefined || dialogLocation.url !== undefined)) {
+  const locCap = Math.min(limits.maxUrlChars, limits.maxTextChars);
+  if (baseObservation.dialog && locCap > 0 && (dialogLocation.origin !== undefined || dialogLocation.url !== undefined)) {
     const obsMasking = masking as ObservationMasking;
-    const maskLoc = (text: string): string => obsMasking.redactText(obsMasking.maskDynamic(text)).slice(0, limits.maxUrlChars);
-    const enrichedDialog: { seq?: number; type: DialogPayload["type"]; message: string; origin?: string; url?: string } = {
-      ...baseObservation.dialog,
-      ...(dialogLocation.origin !== undefined ? { origin: maskLoc(dialogLocation.origin) } : {}),
-      ...(dialogLocation.url !== undefined ? { url: maskLoc(dialogLocation.url) } : {}),
-    };
-    if (enrichedDialog.origin !== undefined) {
-      extraSlots.push({ get: () => enrichedDialog.origin ?? "", set: (next: string) => { enrichedDialog.origin = next; }, max: limits.maxUrlChars });
+    const maskLoc = (text: string): string => obsMasking.redactText(obsMasking.maskDynamic(text)).slice(0, locCap);
+    const maskedOrigin = dialogLocation.origin !== undefined ? maskLoc(dialogLocation.origin) : "";
+    const maskedUrl = dialogLocation.url !== undefined ? maskLoc(dialogLocation.url) : "";
+    if (maskedOrigin.length > 0 || maskedUrl.length > 0) {
+      const enrichedDialog: { seq?: number; type: DialogPayload["type"]; message: string; origin?: string; url?: string } = {
+        ...baseObservation.dialog,
+        ...(maskedOrigin.length > 0 ? { origin: maskedOrigin } : {}),
+        ...(maskedUrl.length > 0 ? { url: maskedUrl } : {}),
+      };
+      if (enrichedDialog.origin !== undefined) {
+        extraSlots.push({ get: () => enrichedDialog.origin ?? "", set: (next: string) => { enrichedDialog.origin = next; }, max: locCap });
+      }
+      if (enrichedDialog.url !== undefined) {
+        extraSlots.push({ get: () => enrichedDialog.url ?? "", set: (next: string) => { enrichedDialog.url = next; }, max: locCap });
+      }
+      observation = { ...baseObservation, dialog: enrichedDialog };
     }
-    if (enrichedDialog.url !== undefined) {
-      extraSlots.push({ get: () => enrichedDialog.url ?? "", set: (next: string) => { enrichedDialog.url = next; }, max: limits.maxUrlChars });
-    }
-    observation = { ...baseObservation, dialog: enrichedDialog };
   }
   const delivery = input.sessions.admit(input.threadKey, [...observationSlots(observation), ...extraSlots]);
   if ("kind" in delivery) return delivery;

@@ -2,7 +2,9 @@
 
 use super::outcome::{dispatched_ok, lost_channel, refused};
 use super::redact::{lower_limits, redact_url};
-use super::tab::{PendingDialog, TabHandle, redact_dialog_location_field};
+use super::tab::{
+    PendingDialog, TabHandle, redact_dialog_location_field, sanitize_dialog_location,
+};
 use serde_json::{Map, Value, json};
 use tokio::time::Instant;
 
@@ -109,29 +111,35 @@ async fn clear_storage(handle: &TabHandle, request: &Map<String, Value>) -> Valu
 
 fn dialog_response_value(
     pending: &PendingDialog,
-    cookies: Option<Vec<String>>,
+    known: Option<Vec<String>>,
     seen: Option<Vec<String>>,
+    same_origin_with_main_frame: bool,
 ) -> Option<Value> {
     let max_url_chars = lower_limits(None).max_url_chars;
-    let include_url = cookies.is_some() && seen.is_some();
-    let mut secrets = cookies.unwrap_or_default();
+    let include_url = same_origin_with_main_frame && known.is_some() && seen.is_some();
+    let mut secrets = known.unwrap_or_default();
     if let Some(seen_values) = seen {
         secrets.extend(seen_values);
     }
     let mut val = Map::new();
     if let Some(origin) = pending.origin.as_deref() {
-        let masked = redact_dialog_location_field(origin, &secrets, max_url_chars);
+        let masked = redact_dialog_location_field(origin, &secrets, max_url_chars, true);
         if !masked.is_empty() {
             val.insert("origin".into(), json!(masked));
         }
     }
     if include_url && let Some(url) = pending.url.as_deref() {
-        let masked = redact_dialog_location_field(url, &secrets, max_url_chars);
+        let masked = redact_dialog_location_field(url, &secrets, max_url_chars, false);
         if !masked.is_empty() {
             val.insert("url".into(), json!(masked));
         }
     }
-    (!val.is_empty()).then_some(Value::Object(val))
+    if val.is_empty() {
+        return None;
+    }
+    // Preserve backward-compatible `sent: true` expected by `screen/tabs.rs` when `value` is non-null.
+    val.insert("sent".into(), json!(true));
+    Some(Value::Object(val))
 }
 
 async fn dialog(handle: &TabHandle, request: &Map<String, Value>) -> Value {
@@ -147,13 +155,6 @@ async fn dialog(handle: &TabHandle, request: &Map<String, Value>) -> Value {
     if Instant::now() >= handle.deadline {
         return refused("expired");
     }
-    let cookies = if pending.origin.is_some() || pending.url.is_some() {
-        super::ops::cookie_values(handle).await
-    } else {
-        None
-    };
-    let seen = super::ops::seen_secrets(handle);
-    handle.with_tab(|tab| tab.dialog = None);
     let mut params = json!({"accept": accept});
     if accept && let Some(text) = request.get("promptText") {
         params["promptText"] = text.clone();
@@ -165,7 +166,22 @@ async fn dialog(handle: &TabHandle, request: &Map<String, Value>) -> Value {
     {
         return lost_channel();
     }
-    let value = dialog_response_value(&pending, cookies, seen);
+    // Clear dialog state only after CDP accepted the dismissal, then sweep secrets once scripts
+    // have resumed so any password copied into the URL path is redacted before `url` is emitted.
+    let main_origin = handle
+        .with_tab(|tab| {
+            tab.dialog = None;
+            sanitize_dialog_location(Some(&tab.url)).0
+        })
+        .flatten();
+    let same_origin = pending.origin.is_some() && pending.origin == main_origin;
+    let known = if pending.origin.is_some() || pending.url.is_some() {
+        super::ops::known_secrets(handle).await
+    } else {
+        None
+    };
+    let seen = super::ops::seen_secrets(handle);
+    let value = dialog_response_value(&pending, known, seen, same_origin);
     dispatched_ok(&handle.request_id, value)
 }
 

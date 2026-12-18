@@ -351,7 +351,12 @@ export class TabLifecycleManager {
         nothingSent: true,
       });
     }
-    await activateTabWithoutFocusSteal(externalTabId, this.api.updateTab);
+    try {
+      await activateTabWithoutFocusSteal(externalTabId, this.api.updateTab);
+    } catch (err) {
+      if (err instanceof BridgeOperationError) throw err;
+      throw new BridgeOperationError({ code: "cdp_error", message: err instanceof Error ? err.message : String(err), nothingSent: false });
+    }
   }
 
   /**
