@@ -8,8 +8,8 @@ use std::time::Duration;
 use goat2_contracts::{ClientFrame, ModelSelection, RuntimeMode, ThreadKind};
 use goat2_host_gateway::gateway::outbound_webhooks::test_support::Receiver;
 use goat2_host_gateway::gateway::outbound_webhooks::{
-    CreateSubscription, DispatcherConfig, EVENT_HEADER, NetGuard, OutboundWebhookStore,
-    dispatcher::system_clock,
+    CreateSubscription, DispatcherConfig, EVENT_HEADER, NetGuard, OutboundWebhookDispatcher,
+    OutboundWebhookStore, dispatcher::system_clock,
 };
 use serde_json::Value;
 
@@ -45,14 +45,20 @@ async fn routine_firing_publishes_routine_fired_then_run_completed() {
     let outbound_store = Arc::new(
         OutboundWebhookStore::open(dir.path().join("owh.sqlite"), Arc::new(secrets)).unwrap(),
     );
-    let dispatcher = goat2_host_core::gateway::outbound::install_with(
-        &host,
+    let (dispatcher, rx) = OutboundWebhookDispatcher::new(
         outbound_store,
         NetGuard::isolated_test_loopback(),
         system_clock(),
         DispatcherConfig::default(),
     )
     .unwrap();
+    host.outbound_webhooks()
+        .install(
+            Arc::clone(&dispatcher),
+            rx,
+            Arc::clone(host.approval_values()),
+        )
+        .unwrap();
     dispatcher
         .create_subscription(CreateSubscription {
             name: Some("routines".into()),

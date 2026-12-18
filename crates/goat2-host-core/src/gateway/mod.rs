@@ -4,7 +4,6 @@
 // outbox live there, and `crate::gateway::...` and `goat2_host::gateway::...` keep resolving.
 // This file stays in the facade because `production` and its routes take a whole `Host`.
 pub use goat2_host_gateway::gateway::*;
-pub mod outbound;
 
 use crate::core::Host;
 use axum::{

@@ -841,15 +841,16 @@ fn note_routine_fired(
     } else {
         "manual"
     };
-    host.publish_routine_fired(crate::gateway::outbound_webhooks::RoutineFiring {
-        task_id: &outcome.scheduled_task_id,
-        task_name: title,
-        firing_id: &outcome.firing_id,
-        thread_id: &outcome.thread_id,
-        run_id: outcome.run_id.as_deref(),
-        dispatch_status: &outcome.dispatch_status,
-        trigger,
-    });
+    host.outbound_webhooks()
+        .routine_fired(crate::gateway::outbound_webhooks::RoutineFiring {
+            task_id: &outcome.scheduled_task_id,
+            task_name: title,
+            firing_id: &outcome.firing_id,
+            thread_id: &outcome.thread_id,
+            run_id: outcome.run_id.as_deref(),
+            dispatch_status: &outcome.dispatch_status,
+            trigger,
+        });
 }
 
 pub(crate) fn resolve_gate_context(

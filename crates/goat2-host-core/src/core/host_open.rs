@@ -457,7 +457,6 @@ impl Host {
         let host = Self {
             inner: Arc::new(Inner {
                 doorbell: OnceLock::new(),
-                outbound_webhooks: OnceLock::new(),
                 forge: host_forge::ForgeState::new(
                     &opts.data_dir,
                     checkpoints,

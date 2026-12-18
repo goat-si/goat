@@ -30,7 +30,9 @@ use tokio::sync::mpsc;
 use super::webhooks::{WebhookSecret, compute_webhook_signature};
 
 pub mod dispatcher;
+mod http;
 pub mod net_guard;
+mod slot;
 pub mod store;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -42,7 +44,9 @@ pub use dispatcher::{
     CreateSubscription, CreatedSubscription, DispatcherConfig, OutboundWebhookDispatcher,
     OutboundWebhookError,
 };
+pub use http::router;
 pub use net_guard::{NetGuard, NetGuardError, PinnedTarget};
+pub use slot::{OUTBOUND_WEBHOOKS_DB, OutboundWebhooks};
 pub use store::{
     AttemptOutcome, AttemptRecord, DeliveryRecord, DeliveryStatus, NextStep, OutboundWebhookStore,
     SubscriptionRecord, SubscriptionSecrets,

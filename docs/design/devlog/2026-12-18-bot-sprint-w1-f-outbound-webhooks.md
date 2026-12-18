@@ -36,8 +36,8 @@ Lane W1-F decisions, made from the brief and the code above:
    |---|---|---|
    | Core | `crates/goat2-host-gateway/src/gateway/outbound_webhooks.rs`, `outbound_webhooks/dispatcher.rs`, `outbound_webhooks/net_guard.rs` | Event kinds and envelope, payload builders, bus, HMAC signing, backoff, worker, SSRF guard |
    | Store / contracts | `outbound_webhooks/store.rs` | Subscriptions, deliveries and attempts in `<data dir>/outbound_webhooks.sqlite` (gateway's hardened `0o600` opener); URL and secret in the host secret store |
-   | Event bus / config | `crates/goat2-host-core/src/gateway/outbound.rs`, one line each in `core/mod.rs` (+1 doc line), `core/host_open.rs`, `core/host_publish.rs`, `gateway/mod.rs`; `runner/dispatch.rs` in the scheduler; 6 lines in `crates/goat2-host/src/server.rs` | Publish-path tap, board effect listener, scheduler hook, install at host start, authenticated routes |
-   | Tests | `outbound_webhooks/tests.rs`, `store_tests.rs`, `net_guard.rs` tests, `crates/goat2-host-core/src/gateway/outbound_tests.rs`, `crates/goat2-host-scheduler/src/outbound_webhook_tests.rs` | Unit and end-to-end against a loopback receiver |
+   | Event bus / config | `outbound_webhooks/slot.rs` (the per-host `OutboundWebhooks`: production start, publish-path, routine and board feeds, shutdown) and `outbound_webhooks/http.rs` (routes) in goat2-host-gateway; `crates/goat2-host-ports/src/board/outbound_alerts.rs` (board effect listener); in host-core the slot is a field of `McpState` next to the board runtime (`core/host_mcp.rs`, with `Host::outbound_webhooks` and `Host::start_outbound_webhooks`) plus one line each in `core/host_publish.rs` and `core/host_lifecycle.rs`; `runner/dispatch.rs` in the scheduler; 2 lines in `crates/goat2-host/src/server.rs` | Publish-path tap, board effect listener, scheduler hook, start at host start, authenticated routes |
+   | Tests | `outbound_webhooks/tests.rs`, `store_tests.rs`, `net_guard.rs` tests, `outbound_webhooks/http_tests.rs`, `crates/goat2-host-core/src/core/outbound_webhooks_tests.rs`, `crates/goat2-host-scheduler/src/outbound_webhook_tests.rs` | Unit and end-to-end against a loopback receiver |
 
 2. **Events.** `run.completed` / `run.failed` come from `run.finished` lines with that outcome
    (interrupted and unknown runs send nothing). `approval.requested` comes from `request.opened` with
@@ -88,14 +88,14 @@ Lane W1-F decisions, made from the brief and the code above:
 11. **Ownership.** No inbound ingress file was touched. The gateway store files got visibility-only
     changes (`pub(super)` to `pub(in crate::gateway)` on three SQLite helpers plus one re-export)
     so the delivery log reuses the hardened opener. `crates/goat2-host-core/src/gateway/mod.rs`
-    gets exactly one line (`pub mod outbound;`); `crates/goat2-host-gateway/src/lib.rs` one line.
+    is unchanged; `crates/goat2-host-gateway/src/lib.rs` gets one line.
 12. **Delegation.** The SSRF guard was written by a Grok 4.7 subagent and the SQLite store by a Kimi
     3.1 subagent against fixed signatures; both were reviewed and re-tested in the full crate run.
 13. Host start fails if the delivery log cannot be opened, the same as the inbound gateway store.
 14. **Worker lifecycle** (C-gate round 1, P1). The dispatcher owns two tasks: one persists
     published events as they arrive (so persistence and fan-out never wait behind network
     attempts), one attempts due deliveries. `Host::shutdown` calls
-    `crate::gateway::outbound::shutdown` after engines and merges stopped: the bus turns publishers
+    `OutboundWebhooks::shutdown` after engines and merges stopped: the bus turns publishers
     away, accepted events are persisted, running attempts are aborted and awaited, and both tasks are
     joined (5 s budget each, then aborted). Aborted attempts stay in flight and the next start sends
     them again (at-least-once; receivers dedupe on `x-goat-delivery`).
@@ -106,6 +106,15 @@ Lane W1-F decisions, made from the brief and the code above:
     write fails is handed back for another attempt after the base backoff instead of staying in
     flight; `routine.fired` carries `trigger` `schedule`, `manual` or `webhook`; the queue
     cap refuses an event whose whole fan-out would pass it.
+
+17. **Ratchets** (PR #6369 verifier, 2026-12-18). The first layout put the host glue and routes in
+    host-core (`host-core-src-lines` +290, one new `Inner` field) and 6 lines in `server.rs`.
+    The routes, production start and every feed moved into goat2-host-gateway, the board listener
+    into goat2-host-ports, and the slot into the existing `McpState`. Measured with the ratchet
+    script's own functions (`measurePartHotW4`, `measureHostFacadeLines`): host-core 91 481 /
+    91 495, `Inner` fields 50 / 50, goat2-host 14 336 / 14 339. Both GET routes are classified
+    `Wire::NoStore` in `crates/goat2-host-ws/tests/route_wire_classification.rs` and every API
+    response carries `Cache-Control: no-store`.
 
 ## Active Branches/SHAs
 

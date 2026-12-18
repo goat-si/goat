@@ -578,11 +578,7 @@ async fn start_inner(
 
     let (gateway_router, gateway_store) =
         crate::gateway::production(&host, ui_token.clone()).map_err(|e| format!("gateway: {e}"))?;
-    // Outbound webhooks (B-07): signed callbacks for run, approval, routine and board events.
-    let outbound_router = crate::gateway::outbound::router(
-        crate::gateway::outbound::install(&host).map_err(|e| format!("outbound webhooks: {e}"))?,
-        ui_token.clone(),
-    );
+    let outbound_router = host.start_outbound_webhooks(ui_token.clone())?;
     // Test remotes and the mesh debug routes (debug builds only, logged; R-D S10). Real remotes come from the mesh
     // in a later slice.
     let test_remotes = crate::remote_links::test_remotes_from_env()?;
