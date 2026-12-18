@@ -228,3 +228,119 @@ fn persistence_controls_require_operate_on_the_owning_host() {
         assert!(!temporary_web_frame_allowed(&frame));
     }
 }
+
+#[test]
+fn gate_script_waits_and_team_routines_stay_local_ui_only_on_phone_sockets() {
+    for payload in [
+        serde_json::json!({
+            "type": "update_scheduled_task",
+            "reqId": "r1",
+            "clientRequestId": "c1",
+            "scheduledTaskId": "sched_1",
+            "enabled": true,
+            "gateScript": "exit 0",
+        }),
+        serde_json::json!({
+            "type": "update_scheduled_task",
+            "reqId": "r2",
+            "clientRequestId": "c2",
+            "scheduledTaskId": "sched_1",
+            "enabled": true,
+            "gateTimeoutMs": 5000,
+        }),
+        serde_json::json!({
+            "type": "list_bot_waits",
+            "reqId": "r3",
+            "clientRequestId": "c3",
+            "botId": "goat",
+        }),
+        serde_json::json!({
+            "type": "cancel_bot_wait",
+            "reqId": "r4",
+            "clientRequestId": "c4",
+            "waitId": "wait_1",
+        }),
+        serde_json::json!({
+            "type": "list_team_routines",
+            "reqId": "r5",
+            "clientRequestId": "c5",
+        }),
+    ] {
+        let frame: ClientFrame = serde_json::from_value(payload).expect("decode frame");
+        assert_eq!(phone_frame_policy(&frame), PhoneFramePolicy::LocalUiOnly);
+        assert!(!phone_frame_allowed(&frame));
+    }
+}
+
+#[test]
+fn nonlocal_scheduled_task_responses_strip_gate_script_and_timeout() {
+    let routine_canary = "ROUTINE_GATE_CANARY_9918";
+    let step_canary = "STEP_GATE_CANARY_7742";
+    let inline_json_prompt = format!(
+        "goat-team-routine/v1\n{{\"id\":\"ops\",\"name\":\"Ops\",\"gateScript\":\"{routine_canary}\",\"schedule\":{{\"type\":\"interval\",\"everyMs\":600000}},\"steps\":[{{\"id\":\"s1\",\"prompt\":\"check\",\"gateScript\":\"{step_canary}\"}}]}}"
+    );
+    let inline_toml_prompt = format!(
+        "goat-team-routine/v1\nid = \"ops-toml\"\ngateScript = \"{routine_canary}\"\n[[steps]]\nid = \"s1\"\ngateScript = \"{step_canary}\"\n"
+    );
+    let base_task = |id: &str, prompt: String| goat2_contracts::ScheduledTaskView {
+        routine_mode: None,
+        scheduled_task_id: id.into(),
+        title: "Gated routine".into(),
+        prompt,
+        enabled: true,
+        project_id: "default".into(),
+        bound_thread_id: None,
+        fresh_session: false,
+        schedule: goat2_contracts::ScheduledTaskSchedule::Interval { every_ms: 600_000 },
+        notification_policy: goat2_contracts::ScheduledTaskNotificationPolicy::AllRuns,
+        next_run_at: None,
+        last_run_status: goat2_contracts::ScheduledTaskLastRunStatus::Never,
+        last_run: None,
+        recent_runs: Vec::new(),
+        recent_runs_incomplete: false,
+        last_run_error: None,
+        run_count: 0,
+        last_run_at: None,
+        webhook_url: None,
+        webhook_url_unavailable_reason: None,
+        webhook_signature: None,
+        webhook_signature_secret_ref: None,
+        gate_script: Some("TOP_LEVEL_GATE_CANARY_1122".into()),
+        gate_timeout_ms: Some(15_000),
+    };
+    let task_json = base_task("sched_gate_1", inline_json_prompt);
+    let task_toml = base_task("sched_gate_2", inline_toml_prompt);
+    let mut value = goat2_contracts::CommandValue {
+        scheduled_tasks: Some(vec![task_json.clone(), task_toml]),
+        scheduled_task: Some(Box::new(task_json.clone())),
+        scheduled_task_run: Some(Box::new(goat2_contracts::ScheduledTaskRunResult {
+            scheduled_task_id: "sched_gate_1".into(),
+            firing_id: "fire_1".into(),
+            thread_id: "t1".into(),
+            link: None,
+            run_id: None,
+            dispatch_status: "accepted".into(),
+            task: task_json,
+        })),
+        ..goat2_contracts::CommandValue::default()
+    };
+
+    goat2_host_ports::scheduled_tasks::edit::strip_nonlocal_scheduled_task_fields(&mut value);
+
+    for task in value.scheduled_tasks.as_ref().unwrap() {
+        assert_eq!(task.gate_script, None);
+        assert_eq!(task.gate_timeout_ms, None);
+        assert!(!task.prompt.contains("goat-team-routine/v1"));
+    }
+    let single = value.scheduled_task.as_deref().unwrap();
+    assert_eq!(single.gate_script, None);
+    assert_eq!(single.gate_timeout_ms, None);
+    let run_task = &value.scheduled_task_run.as_deref().unwrap().task;
+    assert_eq!(run_task.gate_script, None);
+    assert_eq!(run_task.gate_timeout_ms, None);
+
+    let serialized = serde_json::to_string(&value).expect("serialize stripped response");
+    assert!(!serialized.contains("TOP_LEVEL_GATE_CANARY_1122"));
+    assert!(!serialized.contains(routine_canary));
+    assert!(!serialized.contains(step_canary));
+}

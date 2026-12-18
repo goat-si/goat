@@ -13,6 +13,7 @@ import {
 } from "./projects/styles.tsx";
 import { getRoutinesCopy } from "./routines/copy.ts";
 import { createHostRoutinesStore } from "./routines/hostAdapter.ts";
+import { GateScriptSection } from "./routines/GateScriptSection.tsx";
 import { RoutineCreatePanel } from "./routines/RoutineCreatePanel.tsx";
 import { RoutineCreationCard, type RoutineCreationCardProps } from "./routines/RoutineCreationCard.tsx";
 import {
@@ -20,6 +21,7 @@ import {
   type RoutinesGlobalSettingsMainProps,
 } from "./routines/RoutinesGlobalSettingsMain.tsx";
 import { RoutineRowCard } from "./routines/RoutineRowCard.tsx";
+import { TeamRoutinesPanel } from "./routines/TeamRoutinesPanel.tsx";
 import { getRoutineStarterTemplates } from "./routines/starterTemplates.ts";
 import {
   useRoutinesController,
@@ -174,6 +176,7 @@ function RoutinesSettingsView({
   const copy = getRoutinesCopy(locale);
   const searchId = useId();
   const [defaultsOpen, setDefaultsOpen] = useState(false);
+  const [surfaceTab, setSurfaceTab] = useState<"routines" | "team">("routines");
 
   const {
     loadState,
@@ -278,6 +281,35 @@ function RoutinesSettingsView({
             )}
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            {!showingSingleDetail ? (
+              <div
+                role="tablist"
+                aria-label={copy.pageTitle}
+                data-routines-surface-tabs=""
+                style={SEGMENT_TRACK}
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={surfaceTab === "routines"}
+                  data-routines-surface-tab="routines"
+                  onClick={() => setSurfaceTab("routines")}
+                  style={segmentButtonStyle(surfaceTab === "routines")}
+                >
+                  {webT("settings.routines.team.viewTabSingle")}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={surfaceTab === "team"}
+                  data-routines-surface-tab="team"
+                  onClick={() => setSurfaceTab("team")}
+                  style={segmentButtonStyle(surfaceTab === "team")}
+                >
+                  {webT("settings.routines.team.viewTabTeam")}
+                </button>
+              </div>
+            ) : null}
             <button
               type="button"
               aria-expanded={defaultsOpen}
@@ -287,7 +319,7 @@ function RoutinesSettingsView({
             >
               {copy.globalDefaultsTitle}
             </button>
-            {canCreate && (!sidebarManaged || createOpen) ? (
+            {surfaceTab === "routines" && canCreate && (!sidebarManaged || createOpen) ? (
               <button
                 type="button"
                 data-routine-btn={createOpen ? "secondary" : "primary"}
@@ -330,6 +362,18 @@ function RoutinesSettingsView({
           </div>
         ) : null}
 
+        {surfaceTab === "team" && !showingSingleDetail && !createOpen ? (
+          <TeamRoutinesPanel
+            routines={routines}
+            bots={bots}
+            locale={locale}
+            onCreateScheduledRoutine={handleCreateRoutine}
+            onToggleEnabled={handleToggleEnabled}
+            onRunNow={handleRunNow}
+            onDeleteScheduledRoutine={handleDelete}
+          />
+        ) : (
+          <>
         {createOpen && canCreate ? (
           <RoutineCreatePanel
             key={`${draftBotThreadId ?? ""}:${selectedTemplate?.id ?? ""}`}
@@ -581,11 +625,22 @@ function RoutinesSettingsView({
                     onDelete={handleDelete}
                     bots={bots}
                     onChangeBot={handleChangeBot}
+                    preCheckSlot={
+                      <GateScriptSection
+                        mode="routine"
+                        routineId={routine.id}
+                        gateScript={routine.gateScript}
+                        gateTimeoutMs={routine.gateTimeoutMs}
+                        onSave={handleChangeBot}
+                      />
+                    }
                     {...(onOpenThread ? { onOpenThread } : {})}
                   />
                 ))}
               </div>
             )}
+          </>
+        )}
           </>
         )}
       </div>

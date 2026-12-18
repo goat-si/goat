@@ -157,6 +157,28 @@ pub trait BotRuntime: Send + Sync + 'static {
     ) -> SurfaceResult;
     fn list_waits(&self, host: &Host, caller: &Caller, args: BotListWaitsArgs) -> SurfaceResult;
     fn cancel_wait(&self, host: &Host, caller: &Caller, args: BotCancelWaitArgs) -> SurfaceResult;
+    #[allow(clippy::result_large_err)] // reason: wire command error envelope
+    fn list_waits_for_ui(
+        &self,
+        _: &Host,
+        _: Option<&BotId>,
+    ) -> Result<goat2_contracts::BotWaitsSnapshot, crate::api::CommandError> {
+        Err(crate::api::command_error(
+            crate::api::Reason::NotAvailable,
+            "bots are not enabled on this host",
+        ))
+    }
+    #[allow(clippy::result_large_err)] // reason: wire command error envelope
+    fn cancel_wait_for_ui(
+        &self,
+        _: &Host,
+        _: &str,
+    ) -> Result<goat2_contracts::BotWaitCancelResult, crate::api::CommandError> {
+        Err(crate::api::command_error(
+            crate::api::Reason::NotAvailable,
+            "bots are not enabled on this host",
+        ))
+    }
 
     // The work ledger and its watchdog (crate::bot::{work_ledger, watchdog}).
     fn serves_rows(&self, host: &Host) -> bool;

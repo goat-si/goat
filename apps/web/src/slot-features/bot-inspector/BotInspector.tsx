@@ -31,6 +31,7 @@ import { BotOverviewBody } from "./BotOverviewBody.tsx";
 import { HostBotOverviewComputers } from "../../bot-home/BotOverviewComputers.tsx";
 import { HostPoolPrimaryCard } from "./PoolPrimaryCard.tsx";
 import { ProactiveInspectorSection } from "./ProactiveInspectorSection.tsx";
+import { HostActiveWaitsPanel } from "./ActiveWaitsPanel.tsx";
 import { HostBotOverviewRoutines } from "./BotOverviewRoutines.tsx";
 import { BotOverviewTasks } from "./BotOverviewTasks.tsx";
 import { useBoardHandoffs } from "./boardHandoffs.ts";
@@ -425,6 +426,9 @@ export function BotInspector({
               ) : null}
               {!remoteMachine ? (
                 <HostBotOverviewRoutines botThreadId={bot.threadId} onOpenRoutines={onOpenRoutines} onRoutineCount={setRoutineCount} />
+              ) : null}
+              {!remoteMachine ? (
+                <HostActiveWaitsPanel botId={bot.botId} onOpenThread={onOpenTask} />
               ) : null}
               {bot.role === "main" && !remoteMachine ? <ProactiveInspectorSection /> : null}
               <div data-inspector-section="computers" style={{ display: "flex", flexDirection: "column" }}>

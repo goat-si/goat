@@ -205,3 +205,34 @@ fn clone_file_backup_creates_durable_copy_and_refuses_symlinks() {
         .collect();
     assert!(leftover_tmps.is_empty(), "leftover tmps: {leftover_tmps:?}");
 }
+
+#[cfg(windows)]
+#[test]
+fn windows_pin_regular_dir_blocks_rename_and_junctions_while_held() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("team-routines");
+    fs::create_dir(&dir).unwrap();
+    let file = dir.join("ops.toml");
+    fs::write(&file, "ok").unwrap();
+
+    let guard = pin_regular_dir(&dir).unwrap();
+    assert!(fs::rename(&dir, root.path().join("moved")).is_err());
+    assert_eq!(read_confined_utf8_file(&dir, "ops.toml", 64).unwrap(), "ok");
+    drop(guard);
+    fs::rename(&dir, root.path().join("moved")).unwrap();
+
+    let target = root.path().join("junction-target");
+    fs::create_dir(&target).unwrap();
+    let junction = root.path().join("junction-dir");
+    let out = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&junction)
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "mklink /J failed");
+    assert_eq!(
+        pin_regular_dir(&junction).unwrap_err().kind(),
+        io::ErrorKind::InvalidInput
+    );
+}

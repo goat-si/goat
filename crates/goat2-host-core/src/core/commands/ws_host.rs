@@ -438,10 +438,13 @@ impl WsHost for Host {
         } else {
             authorize_phone_workspace_change(self, &command).await
         };
-        let result = match authorization {
+        let mut result = match authorization {
             Ok(()) => handle_for_connection(self, conn_id, Some(conn_alive), command, true).await,
             Err(error) => Err(error),
         };
+        if let Ok(value) = result.as_mut() {
+            goat2_host_ports::scheduled_tasks::edit::strip_nonlocal_scheduled_task_fields(value);
+        }
         crate::send_trace::finish_command(self.inner.diagnostics.as_ref(), &result);
         result
     }

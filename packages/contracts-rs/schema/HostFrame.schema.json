@@ -3532,6 +3532,57 @@
       ],
       "type": "object"
     },
+    "BotPendingWakeItem": {
+      "description": "One triggered wait wake awaiting delivery to its bot or worker thread.",
+      "properties": {
+        "attempts": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "firedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "type": "string"
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "waitId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "waitId",
+        "botId",
+        "threadId",
+        "kind",
+        "reason",
+        "target",
+        "attempts"
+      ],
+      "type": "object"
+    },
     "BotProfile": {
       "description": "`bots/<botId>.json` and the `bot_changed` payload.",
       "properties": {
@@ -3821,6 +3872,128 @@
         "unknown"
       ],
       "type": "string"
+    },
+    "BotWaitCancelResult": {
+      "description": "Result of `cancel_bot_wait`.",
+      "properties": {
+        "cancelled": {
+          "type": "boolean"
+        },
+        "waitId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "waitId",
+        "cancelled"
+      ],
+      "type": "object"
+    },
+    "BotWaitItem": {
+      "description": "One active `bot.wait_until` watch stored by the host.",
+      "properties": {
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "expiresAt": {
+          "type": "string"
+        },
+        "firedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "firedReason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "type": "string"
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lastError": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "nextPollAt": {
+          "type": "string"
+        },
+        "sawText": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "state": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "waitId": {
+          "type": "string"
+        },
+        "workerThreadId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "waitId",
+        "botId",
+        "threadId",
+        "kind",
+        "target",
+        "state",
+        "createdAt",
+        "expiresAt",
+        "nextPollAt"
+      ],
+      "type": "object"
+    },
+    "BotWaitsSnapshot": {
+      "description": "Result of `list_bot_waits`.",
+      "properties": {
+        "pendingWakes": {
+          "items": {
+            "$ref": "#/$defs/BotPendingWakeItem"
+          },
+          "type": "array"
+        },
+        "waits": {
+          "items": {
+            "$ref": "#/$defs/BotWaitItem"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "waits",
+        "pendingWakes"
+      ],
+      "type": "object"
     },
     "BotWorkDeliverables": {
       "description": "[BotWorkRow::deliverables]: how many of the work's deliverables are done.",
@@ -6314,6 +6487,14 @@
             "null"
           ]
         },
+        "botWaitCancelled": {
+          "$ref": "#/$defs/BotWaitCancelResult",
+          "description": "Result of `cancel_bot_wait`."
+        },
+        "botWaits": {
+          "$ref": "#/$defs/BotWaitsSnapshot",
+          "description": "Result of `list_bot_waits`."
+        },
         "botWork": {
           "description": "Result of `list_bot_work`.",
           "items": {
@@ -7199,6 +7380,10 @@
         "tailnetPeers": {
           "$ref": "#/$defs/TailnetPeerList",
           "description": "Result of `tailnet_peers_list`."
+        },
+        "teamRoutines": {
+          "$ref": "#/$defs/TeamRoutinesListResult",
+          "description": "Result of `list_team_routines`."
         },
         "terminal": {
           "anyOf": [
@@ -26803,6 +26988,21 @@
         "freshSession": {
           "type": "boolean"
         },
+        "gateScript": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gateTimeoutMs": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "lastRun": {
           "anyOf": [
             {
@@ -32456,6 +32656,168 @@
         "label",
         "isGit",
         "primary"
+      ],
+      "type": "object"
+    },
+    "TeamRoutineParseIssue": {
+      "description": "Non-fatal parse or validation issue for a file in `<dataDir>/team-routines/`.",
+      "properties": {
+        "error": {
+          "type": "string"
+        },
+        "file": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "file",
+        "error"
+      ],
+      "type": "object"
+    },
+    "TeamRoutineStepFailurePolicy": {
+      "description": "How a team routine reacts when an individual step fails.",
+      "enum": [
+        "abort",
+        "skip_dependents",
+        "continue"
+      ],
+      "type": "string"
+    },
+    "TeamRoutineStepView": {
+      "description": "Public wire representation of one step inside a declarative team routine.",
+      "properties": {
+        "botId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dependsOn": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "gateScript": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gateTimeoutMs": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "onFailure": {
+          "$ref": "#/$defs/TeamRoutineStepFailurePolicy"
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "timeoutMs": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "prompt",
+        "onFailure"
+      ],
+      "type": "object"
+    },
+    "TeamRoutineView": {
+      "description": "Public wire representation of a declarative multi-bot team routine spec from `<dataDir>/team-routines/`.",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "gateScript": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gateTimeoutMs": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "maxParallelSteps": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "schedule": {
+          "$ref": "#/$defs/ScheduledTaskSchedule"
+        },
+        "sourceFile": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "steps": {
+          "items": {
+            "$ref": "#/$defs/TeamRoutineStepView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "enabled",
+        "schedule",
+        "maxParallelSteps",
+        "steps"
+      ],
+      "type": "object"
+    },
+    "TeamRoutinesListResult": {
+      "description": "Result of `list_team_routines`.",
+      "properties": {
+        "issues": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/TeamRoutineParseIssue"
+          },
+          "type": "array"
+        },
+        "routines": {
+          "items": {
+            "$ref": "#/$defs/TeamRoutineView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "routines"
       ],
       "type": "object"
     },

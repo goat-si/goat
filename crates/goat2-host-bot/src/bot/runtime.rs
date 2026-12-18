@@ -443,6 +443,22 @@ impl BotRuntime for BotService {
         waits::cancel_wait(host, caller, args)
     }
 
+    fn list_waits_for_ui(
+        &self,
+        host: &Host,
+        bot_id: Option<&BotId>,
+    ) -> Result<goat2_contracts::BotWaitsSnapshot, crate::api::CommandError> {
+        waits::list_waits_for_ui(host, bot_id)
+    }
+
+    fn cancel_wait_for_ui(
+        &self,
+        host: &Host,
+        wait_id: &str,
+    ) -> Result<goat2_contracts::BotWaitCancelResult, crate::api::CommandError> {
+        waits::cancel_wait_for_ui(host, wait_id)
+    }
+
     fn serves_rows(&self, host: &Host) -> bool {
         watchdog::serves_rows(host)
     }
