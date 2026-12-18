@@ -87,6 +87,15 @@ impl Grant for FakeGrant {
     fn has_client_scope(&self) -> bool {
         self.has_scope("client")
     }
+    fn jti(&self) -> &str {
+        ""
+    }
+    fn cap_bytes(&self) -> u64 {
+        0
+    }
+    fn effective_rate_bytes_per_sec(&self) -> f64 {
+        0.0
+    }
 }
 
 /// Go's `EntitlementVerifier` reduced to a token table: each token maps to a grant or a refusal.

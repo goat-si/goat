@@ -71,6 +71,15 @@ impl Grant for TestGrant {
     fn has_client_scope(&self) -> bool {
         self.scope == "client" || self.scope == "uplink"
     }
+    fn jti(&self) -> &str {
+        ""
+    }
+    fn cap_bytes(&self) -> u64 {
+        0
+    }
+    fn effective_rate_bytes_per_sec(&self) -> f64 {
+        0.0
+    }
 }
 
 #[derive(Default)]

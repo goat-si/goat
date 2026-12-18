@@ -109,6 +109,10 @@ pub struct PushProviderError(pub String);
 
 /// Delivers to one platform (`PushProvider`). `send` must be safe for concurrent use; dropping its future
 /// cancels the request (Go's `ctx`), and the service bounds it with its send timeout.
+///
+/// Go returns an outcome and an error together; here `Ok(Delivered)` and `Ok(TokenGone)` are the gateway's
+/// answers (the token-gone text is dropped, as Go's service drops it, `push.go:979`), and every failure is `Err`
+/// with its text, which the service counts as [`PushOutcome::Failed`]. Providers never return `Ok(Failed)`.
 pub trait PushProvider: Send + Sync + 'static {
     fn send<'a>(
         &'a self,

@@ -39,6 +39,15 @@ impl Grant for G {
     fn has_client_scope(&self) -> bool {
         false
     }
+    fn jti(&self) -> &str {
+        ""
+    }
+    fn cap_bytes(&self) -> u64 {
+        0
+    }
+    fn effective_rate_bytes_per_sec(&self) -> f64 {
+        0.0
+    }
 }
 
 /// A gate that reports the accounts in `revoked` as revoked; nothing else is used by the registry.

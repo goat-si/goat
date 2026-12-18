@@ -44,6 +44,14 @@ pub trait Grant: Send + Sync + 'static {
     fn has_uplink_scope(&self) -> bool;
     /// `HasClientScope`.
     fn has_client_scope(&self) -> bool;
+    /// `JTI`, empty when the token has none: revocation by jti kicks account-room members through it.
+    fn jti(&self) -> &str;
+    /// `CapBytes`: a per-entitlement metered cap; above 0 an account room attaches the account's meter even when the
+    /// relay does not meter (`accountroom.go:208`).
+    fn cap_bytes(&self) -> u64;
+    /// `EffectiveRateBytesPerSec`: above 0 an account room attaches a quota bucket even when the relay enforces no
+    /// quota (`accountroom.go:225`).
+    fn effective_rate_bytes_per_sec(&self) -> f64;
 }
 
 /// Why a presented entitlement token was refused (Go's `ErrEntitlementRevoked` against every other error).

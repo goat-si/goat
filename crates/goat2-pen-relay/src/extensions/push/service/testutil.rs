@@ -210,6 +210,15 @@ impl Grant for FakeGrant {
         .iter()
         .any(|s| self.has_scope(s))
     }
+    fn jti(&self) -> &str {
+        ""
+    }
+    fn cap_bytes(&self) -> u64 {
+        0
+    }
+    fn effective_rate_bytes_per_sec(&self) -> f64 {
+        0.0
+    }
 }
 
 /// An entitlement verifier over tokens the test mints.
