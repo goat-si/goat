@@ -15,7 +15,7 @@ import * as Option from "effect/Option";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 const mocks = vi.hoisted(() => {
   const files = new Map<string, Uint8Array>();
@@ -244,8 +244,18 @@ vi.mock("expo/fetch", () => ({ fetch: vi.fn() }));
 vi.mock("react-native-svg", () => ({ parse: vi.fn(), SvgAst: () => null }));
 vi.mock("react-native", () => ({
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
-  Pressable: ({ children, onPress, accessibilityLabel }: { children?: ReactNode; onPress?: () => void; accessibilityLabel?: string }) => (
-    <button aria-label={accessibilityLabel} onClick={onPress}>
+  Pressable: ({
+    children,
+    onPress,
+    accessibilityLabel,
+    disabled,
+  }: {
+    children?: ReactNode;
+    onPress?: () => void;
+    accessibilityLabel?: string;
+    disabled?: boolean;
+  }) => (
+    <button aria-label={accessibilityLabel} disabled={disabled} onClick={onPress}>
       {children}
     </button>
   ),
@@ -271,6 +281,7 @@ vi.mock("../../state/mediaActions", () => ({
 import { setPenHttpMediaNativeForTests, type PenHttpMediaNative } from "../../connection/penHttpMediaBackend";
 import { resetPenMediaCacheForTests } from "../../connection/penHttpTunnel";
 import { penServicesLaunch, resetPenServicesSwitchForTests } from "../../lib/penServicesSwitch";
+import { loadCrypto, loadFileSystem } from "../../native/lazyNativeModules";
 import { createMemoryKvBackend } from "../../persistence/hot-shell-store";
 import { useRefreshAssetUrl } from "../../state/assets";
 import { MessageAttachmentImage } from "./MessageAttachmentImage";
@@ -352,6 +363,31 @@ function ThreadMediaHarness() {
   );
 }
 
+async function flushReactMicrotasks(turns = 6): Promise<void> {
+  await act(async () => {
+    for (let i = 0; i < turns; i += 1) {
+      await Promise.resolve();
+    }
+  });
+}
+
+async function waitForAct(assertion: () => void): Promise<void> {
+  await vi.waitFor(async () => {
+    await flushReactMicrotasks(2);
+    assertion();
+  });
+}
+
+beforeAll(async () => {
+  // Preload lazy dynamic imports outside per-test waitFor budgets so cold Vite/Babel transforms
+  // under CI load never stall the first test's 1 s waitFor window.
+  await Promise.all([
+    import("../../persistence/namespaced-secure-store"),
+    loadFileSystem(),
+    loadCrypto(),
+  ]);
+});
+
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   setPenHttpMediaNativeForTests(fakeHttpMedia());
@@ -416,6 +452,8 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   registry.dispose();
+  resetPenMediaCacheForTests();
+  resetPenServicesSwitchForTests();
 });
 
 /**
@@ -461,7 +499,7 @@ describe("mobile thread media remount over Pen", () => {
 
     // 1. First entry into thread.
     await act(async () => root.render(<ThreadMediaHarness />));
-    await vi.waitFor(() => {
+    await waitForAct(() => {
       const attImg = container.querySelector('[data-testid="att-image"] img');
       const mdImg = container.querySelector('[data-testid="md-image"] img');
       const attVid = container.querySelector('[data-testid="att-video"] video');
@@ -484,7 +522,7 @@ describe("mobile thread media remount over Pen", () => {
 
     // 3. Re-enter the same thread (remount).
     await act(async () => root.render(<ThreadMediaHarness />));
-    await vi.waitFor(() => {
+    await waitForAct(() => {
       const attImg = container.querySelector('[data-testid="att-image"] img');
       const mdImg = container.querySelector('[data-testid="md-image"] img');
       const attVid = container.querySelector('[data-testid="att-video"] video');
@@ -534,47 +572,56 @@ describe("mobile thread media remount over Pen", () => {
       };
     });
 
-    // 1. Mount and wait for Pen downloads to start (still in flight).
-    await act(async () => root.render(<ThreadMediaHarness />));
-    await vi.waitFor(() => expect(pending.size).toBeGreaterThanOrEqual(2));
+    try {
+      // 1. Mount and wait for Pen downloads to start (still in flight).
+      await act(async () => root.render(<ThreadMediaHarness />));
+      await waitForAct(() => expect(pending.size).toBeGreaterThanOrEqual(2));
 
-    // 2. Unmount mid-download (user leaves thread).
-    await act(async () => root.render(null));
+      // 2. Unmount mid-download (user leaves thread).
+      await act(async () => root.render(null));
 
-    // 3. Remount while downloads are still in flight (user re-enters thread).
-    await act(async () => root.render(<ThreadMediaHarness />));
+      // 3. Remount while downloads are still in flight (user re-enters thread).
+      await act(async () => root.render(<ThreadMediaHarness />));
 
-    // Must not render broken pen.invalid URLs or 0-byte partial files while still downloading.
-    expect(container.querySelector('[data-broken-pen-url="true"]')).toBeNull();
+      // Must not render broken pen.invalid URLs or 0-byte partial files while still downloading.
+      expect(container.querySelector('[data-broken-pen-url="true"]')).toBeNull();
 
-    // 4. Finish the in-flight Pen downloads (and any queued slot after concurrency cap 2).
-    while (pending.size > 0 || mocks.fetchToSink.mock.calls.length < 3) {
-      await act(async () => {
-        for (const [path, entry] of pending) {
-          pending.delete(path);
-          entry.resolve();
-        }
-        await Promise.resolve();
+      // 4. Finish the in-flight Pen downloads (and any queued slot after concurrency cap 2).
+      await vi.waitFor(async () => {
+        await act(async () => {
+          for (const [path, entry] of pending) {
+            pending.delete(path);
+            entry.resolve();
+          }
+          await Promise.resolve();
+        });
+        expect(mocks.fetchToSink).toHaveBeenCalledTimes(3);
+        expect(pending.size).toBe(0);
       });
-    }
 
-    await vi.waitFor(() => {
-      expect(container.querySelector('[data-testid="att-image"] img')?.getAttribute("data-rendered")).toBe("true");
-      expect(container.querySelector('[data-testid="md-image"] img')?.getAttribute("data-rendered")).toBe("true");
-      expect(container.querySelector('[data-testid="att-video"] video')?.getAttribute("data-rendered")).toBe("true");
-    });
+      await waitForAct(() => {
+        expect(container.querySelector('[data-testid="att-image"] img')?.getAttribute("data-rendered")).toBe("true");
+        expect(container.querySelector('[data-testid="md-image"] img')?.getAttribute("data-rendered")).toBe("true");
+        expect(container.querySelector('[data-testid="att-video"] video')?.getAttribute("data-rendered")).toBe("true");
+      });
 
-    // Every resolved cached file must have non-zero bytes and no duplicate downloads.
-    const uris = [
-      container.querySelector('[data-testid="att-image"] img')?.getAttribute("src"),
-      container.querySelector('[data-testid="md-image"] img')?.getAttribute("src"),
-      container.querySelector('[data-testid="att-video"] video')?.getAttribute("data-uri"),
-    ];
-    for (const uri of uris) {
-      expect(uri).toMatch(/^file:\/\/\/cache\/goat-pen-media-cache\//);
-      expect(mocks.files.get(uri!)?.byteLength).toBe(4);
+      // Every resolved cached file must have non-zero bytes and no duplicate downloads.
+      const uris = [
+        container.querySelector('[data-testid="att-image"] img')?.getAttribute("src"),
+        container.querySelector('[data-testid="md-image"] img')?.getAttribute("src"),
+        container.querySelector('[data-testid="att-video"] video')?.getAttribute("data-uri"),
+      ];
+      for (const uri of uris) {
+        expect(uri).toMatch(/^file:\/\/\/cache\/goat-pen-media-cache\//);
+        expect(mocks.files.get(uri!)?.byteLength).toBe(4);
+      }
+      expect(mocks.fetchToSink).toHaveBeenCalledTimes(3);
+    } finally {
+      for (const [path, entry] of pending) {
+        pending.delete(path);
+        entry.resolve();
+      }
     }
-    expect(mocks.fetchToSink).toHaveBeenCalledTimes(3);
   });
 
   it("re-downloads when cached media files are purged while backgrounded and remounted", async () => {
@@ -589,8 +636,9 @@ describe("mobile thread media remount over Pen", () => {
     });
 
     await act(async () => root.render(<ThreadMediaHarness />));
-    await vi.waitFor(() => {
+    await waitForAct(() => {
       expect(container.querySelector('[data-testid="att-image"] img')?.getAttribute("data-rendered")).toBe("true");
+      expect(container.querySelector('[data-testid="md-image"] img')?.getAttribute("data-rendered")).toBe("true");
       expect(container.querySelector('[data-testid="att-video"] video')?.getAttribute("data-rendered")).toBe("true");
     });
     expect(mocks.fetchToSink).toHaveBeenCalledTimes(3);
@@ -601,7 +649,7 @@ describe("mobile thread media remount over Pen", () => {
 
     // Re-enter thread: must detect purged files and re-download cleanly.
     await act(async () => root.render(<ThreadMediaHarness />));
-    await vi.waitFor(() => {
+    await waitForAct(() => {
       expect(container.querySelector('[data-testid="att-image"] img')?.getAttribute("data-rendered")).toBe("true");
       expect(container.querySelector('[data-testid="md-image"] img')?.getAttribute("data-rendered")).toBe("true");
       expect(container.querySelector('[data-testid="att-video"] video')?.getAttribute("data-rendered")).toBe("true");
@@ -670,8 +718,10 @@ describe("mobile thread media remount over Pen", () => {
     });
 
     await act(async () => root.render(<ThreadMediaHarness />));
-    await vi.waitFor(() => {
+    await waitForAct(() => {
       expect(container.querySelector('[data-testid="att-image"] img')?.getAttribute("data-rendered")).toBe("true");
+      expect(container.querySelector('[data-testid="md-image"] img')?.getAttribute("data-rendered")).toBe("true");
+      expect(container.querySelector('[data-testid="att-video"] video')?.getAttribute("data-rendered")).toBe("true");
     });
 
     const attImgSrc = container.querySelector('[data-testid="att-image"] img')?.getAttribute("src");
@@ -680,7 +730,7 @@ describe("mobile thread media remount over Pen", () => {
   });
 
   it("keeps direct pen.invalid video URLs loading (not unavailable) while tunneling and reuses cache on remount", async () => {
-    let release!: () => void;
+    let release: (() => void) | undefined;
     mocks.fetchToSink.mockImplementation(async (opts: { sinkPath: string }) => {
       await new Promise<void>((resolve) => {
         release = () => {
@@ -711,36 +761,40 @@ describe("mobile thread media remount over Pen", () => {
       );
     }
 
-    await act(async () => root.render(<DirectVideoHarness />));
-    await vi.waitFor(() => expect(mocks.fetchToSink).toHaveBeenCalledTimes(1));
+    try {
+      await act(async () => root.render(<DirectVideoHarness />));
+      await waitForAct(() => expect(mocks.fetchToSink).toHaveBeenCalledTimes(1));
 
-    // While tunneling over Pen, must not report unavailable or leak pen.invalid.
-    const loadingVideo = container.querySelector('[data-testid="direct-video"] video');
-    expect(loadingVideo?.getAttribute("data-unavailable")).toBe("false");
-    expect(loadingVideo?.getAttribute("data-broken-pen-url")).toBe("false");
+      // While tunneling over Pen, must not report unavailable or leak pen.invalid.
+      const loadingVideo = container.querySelector('[data-testid="direct-video"] video');
+      expect(loadingVideo?.getAttribute("data-unavailable")).toBe("false");
+      expect(loadingVideo?.getAttribute("data-broken-pen-url")).toBe("false");
 
-    await act(async () => {
-      release();
-      await Promise.resolve();
-    });
+      await act(async () => {
+        release?.();
+        await Promise.resolve();
+      });
 
-    await vi.waitFor(() => {
-      expect(
-        container.querySelector('[data-testid="direct-video"] video')?.getAttribute("data-rendered"),
-      ).toBe("true");
-    });
-    const cachedUri = container
-      .querySelector('[data-testid="direct-video"] video')
-      ?.getAttribute("data-uri");
-    expect(cachedUri).toMatch(/^file:\/\/\/cache\/goat-pen-media-cache\/.+\.mp4$/);
+      await waitForAct(() => {
+        expect(
+          container.querySelector('[data-testid="direct-video"] video')?.getAttribute("data-rendered"),
+        ).toBe("true");
+      });
+      const cachedUri = container
+        .querySelector('[data-testid="direct-video"] video')
+        ?.getAttribute("data-uri");
+      expect(cachedUri).toMatch(/^file:\/\/\/cache\/goat-pen-media-cache\/.+\.mp4$/);
 
-    // Unmount and remount: immediate cached file:// hit without refetching.
-    await act(async () => root.render(null));
-    await act(async () => root.render(<DirectVideoHarness />));
-    const remountedVideo = container.querySelector('[data-testid="direct-video"] video');
-    expect(remountedVideo?.getAttribute("data-rendered")).toBe("true");
-    expect(remountedVideo?.getAttribute("data-uri")).toBe(cachedUri);
-    expect(mocks.fetchToSink).toHaveBeenCalledTimes(1);
+      // Unmount and remount: immediate cached file:// hit without refetching.
+      await act(async () => root.render(null));
+      await act(async () => root.render(<DirectVideoHarness />));
+      const remountedVideo = container.querySelector('[data-testid="direct-video"] video');
+      expect(remountedVideo?.getAttribute("data-rendered")).toBe("true");
+      expect(remountedVideo?.getAttribute("data-uri")).toBe(cachedUri);
+      expect(mocks.fetchToSink).toHaveBeenCalledTimes(1);
+    } finally {
+      release?.();
+    }
   });
 
   it("caps automatic Pen re-sign retries to 1 per resource on persistent 404 and resets on explicit Retry", async () => {
@@ -763,7 +817,7 @@ describe("mobile thread media remount over Pen", () => {
 
     let failMode: "all" | "none" | "tok-4-only" = "all";
     mocks.fetchToSink.mockImplementation(async (opts: { sinkPath: string; path: string }) => {
-      await new Promise((resolve) => setTimeout(resolve, 5));
+      await Promise.resolve();
       if (failMode === "all" || (failMode === "tok-4-only" && opts.path.includes("tok-persist-4"))) {
         return { status: 404, headers: {}, contentType: "application/json", bytesWritten: 0 };
       }
@@ -787,10 +841,12 @@ describe("mobile thread media remount over Pen", () => {
     }
 
     await act(async () => root.render(<SingleAttachmentImageHarness />));
-    // Give any runaway auto-retry loop enough time to manifest (as in the reviewer's probe).
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 80));
+    await waitForAct(() => {
+      expect(container.textContent).toContain("Image unavailable");
+      expect(container.querySelector<HTMLButtonElement>('button[aria-label="Retry image"]')).not.toBeNull();
     });
+    // Flush extra async turns so any runaway auto-retry loop would manifest immediately.
+    await flushReactMicrotasks(12);
 
     // Must stop at 2 mints / 2 downloads (initial + 1 automatic re-sign), not loop infinitely.
     expect(mintGeneration).toBe(2);
@@ -802,8 +858,15 @@ describe("mobile thread media remount over Pen", () => {
     // Explicit user Retry while host still returns 404: performs 1 retry, no runaway loop.
     await act(async () => {
       retryButton!.click();
-      await new Promise((resolve) => setTimeout(resolve, 60));
     });
+    await waitForAct(() => {
+      expect(mocks.fetchToSink).toHaveBeenCalledTimes(3);
+      expect(container.textContent).toContain("Image unavailable");
+      expect(container.querySelector<HTMLButtonElement>('button[aria-label="Retry image"]')?.disabled).toBe(
+        false,
+      );
+    });
+    await flushReactMicrotasks(12);
     expect(mintGeneration).toBe(3);
     expect(mocks.fetchToSink).toHaveBeenCalledTimes(3);
     expect(container.textContent).toContain("Image unavailable");
@@ -815,7 +878,7 @@ describe("mobile thread media remount over Pen", () => {
     await act(async () => {
       retryButton2!.click();
     });
-    await vi.waitFor(() => {
+    await waitForAct(() => {
       expect(container.querySelector('[data-testid="single-img"] img')?.getAttribute("data-rendered")).toBe("true");
     });
     expect(mintGeneration).toBe(4);
@@ -827,7 +890,7 @@ describe("mobile thread media remount over Pen", () => {
     mocks.files.clear();
     failMode = "tok-4-only";
     await act(async () => root.render(<SingleAttachmentImageHarness />));
-    await vi.waitFor(() => {
+    await waitForAct(() => {
       expect(container.querySelector('[data-testid="single-img"] img')?.getAttribute("data-rendered")).toBe("true");
     });
     expect(mintGeneration).toBe(5);
@@ -1003,19 +1066,18 @@ describe("mobile thread media remount over Pen", () => {
       await act(async () => root.render(<VideosBeforeImageHarness />));
 
       // Image MUST render immediately while both videos are still unresolved.
-      await vi.waitFor(() => {
+      await waitForAct(() => {
         expect(
           container.querySelector('[data-testid="fast-image"] img')?.getAttribute("data-rendered"),
         ).toBe("true");
       });
       expect(videoResolvers.size).toBe(1);
     } finally {
-      await act(async () => {
-        for (const resolve of videoResolvers.values()) resolve();
-        await Promise.resolve();
-      });
-      await vi.waitFor(() => {
-        for (const resolve of videoResolvers.values()) resolve();
+      await vi.waitFor(async () => {
+        await act(async () => {
+          for (const resolve of videoResolvers.values()) resolve();
+          await Promise.resolve();
+        });
         expect(
           container.querySelector('[data-testid="vid-2"] video')?.getAttribute("data-rendered"),
         ).toBe("true");
@@ -1051,7 +1113,7 @@ describe("mobile thread media remount over Pen", () => {
     }
 
     await act(async () => root.render(<StreamingVideoHarness />));
-    await vi.waitFor(() => {
+    await waitForAct(() => {
       const video = container.querySelector('[data-testid="streaming-video"] video');
       expect(video?.getAttribute("data-rendered")).toBe("true");
       expect(video?.getAttribute("data-uri")).toBe(

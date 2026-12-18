@@ -229,6 +229,10 @@ struct Outgoing {
 /// Checked by the socket writer right before it writes a flushed frame: false drops the frame.
 pub type WriteGate = Arc<dyn Fn() -> bool + Send + Sync>;
 
+// DATA also has a byte window; this count bounds OPEN/CLOSE frames when the socket stalls.
+// Synchronous senders cannot wait (the reader sends CLOSE), so overflow ends the link with 4408.
+const OUTGOING_FRAME_LIMIT: usize = 1024;
+
 /// A running WebSocket: one writer task and one reader task. Every frame (OPEN, DATA, CLOSE, the socket's close) goes
 /// through one FIFO, so a session's CLOSE never overtakes its OPEN or DATA; session data waits for room in a 1 MiB
 /// window that a finished write frees. Control text (pong, acknowledgements, a probe's ping) is coalesced and sent
@@ -236,9 +240,10 @@ pub type WriteGate = Arc<dyn Fn() -> bool + Send + Sync>;
 /// Cancelling `stop` ends both tasks after the writer flushed a queued close (bounded).
 #[derive(Clone)]
 pub(crate) struct Link {
-    fifo: mpsc::UnboundedSender<Outgoing>,
+    fifo: mpsc::Sender<Outgoing>,
     window: Arc<Semaphore>,
     ctrl: Arc<Ctrl>,
+    write_fail: Arc<OnceLock<u16>>,
     pub(crate) stop: Cancel,
 }
 
@@ -260,7 +265,7 @@ impl Link {
         mut on_event: impl FnMut(LinkEvent) -> bool + Send + 'static,
     ) -> Link {
         let (mut sink, mut stream) = ws.split();
-        let (fifo, mut fifo_rx) = mpsc::unbounded_channel::<Outgoing>();
+        let (fifo, mut fifo_rx) = mpsc::channel::<Outgoing>(OUTGOING_FRAME_LIMIT);
         let window = Arc::new(Semaphore::new(WRITE_WINDOW));
         let ctrl = Arc::new(Ctrl {
             state: Mutex::new(CtrlState::default()),
@@ -349,12 +354,13 @@ impl Link {
             stop_w.cancel();
         });
         let (stop_r, ctrl_r) = (stop.clone(), Arc::clone(&ctrl));
+        let reader_fail = Arc::clone(&write_fail);
         tokio::spawn(async move {
             let mut acks = RelayAckTracker::default();
             let code = loop {
                 let next = tokio::select! {
                     biased;
-                    _ = stop_r.canceled() => break *write_fail.get().unwrap_or(&close_code::NORMAL),
+                    _ = stop_r.canceled() => break *reader_fail.get().unwrap_or(&close_code::NORMAL),
                     n = tokio::time::timeout(silence, stream.next()) => n,
                 };
                 let item = match next {
@@ -402,6 +408,7 @@ impl Link {
             fifo,
             window,
             ctrl,
+            write_fail,
             stop,
         }
     }
@@ -442,33 +449,48 @@ impl Link {
             _ = self.stop.canceled() => return Err(()),
             p = Arc::clone(&self.window).acquire_many_owned(permits) => p.map_err(|_| ())?,
         };
-        self.fifo
-            .send(Outgoing {
+        tokio::select! {
+            biased;
+            _ = self.stop.canceled() => Err(()),
+            result = self.fifo.send(Outgoing {
                 msg,
                 _permit: Some(permit),
                 done,
                 gate,
-            })
-            .map_err(|_| ())
+            }) => result.map_err(|_| ()),
+        }
     }
 
-    /// Queues one frame in order without waiting (OPEN and CLOSE frames, which are small and must never be skipped).
+    fn try_queue_frame(&self, outgoing: Outgoing) -> bool {
+        if self.stop.is_canceled() {
+            return false;
+        }
+        match self.fifo.try_send(outgoing) {
+            Ok(()) => true,
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                let _ = self.write_fail.set(close_code::TIMEOUT);
+                self.stop.cancel();
+                false
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => false,
+        }
+    }
+
+    /// Queues one frame in order without waiting; if full, ends the link rather than skipping a frame.
     pub(crate) fn send_frame(&self, msg: Message) -> bool {
-        self.fifo
-            .send(Outgoing {
-                msg,
-                _permit: None,
-                done: None,
-                gate: None,
-            })
-            .is_ok()
+        self.try_queue_frame(Outgoing {
+            msg,
+            _permit: None,
+            done: None,
+            gate: None,
+        })
     }
 
     /// [Self::send_frame] that also reports when the frame was written (true) or the socket ended first (false or a
-    /// closed receiver). The frame is never skipped, even when nobody waits for the report.
+    /// closed receiver). Overflow ends the link, even when nobody waits for the report.
     pub(crate) fn send_frame_reported(&self, msg: Message) -> tokio::sync::oneshot::Receiver<bool> {
         let (tx, rx) = tokio::sync::oneshot::channel();
-        let _ = self.fifo.send(Outgoing {
+        let _ = self.try_queue_frame(Outgoing {
             msg,
             _permit: None,
             done: Some(tx),
@@ -512,6 +534,39 @@ impl Link {
 mod tests {
     use super::*;
     use futures_util::FutureExt;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn stalled_writer_bounds_frames_and_ends_link_with_timeout() {
+        let (ws, _seen) = peer().await;
+        let (ended_tx, ended_rx) = tokio::sync::oneshot::channel();
+        let mut ended_tx = Some(ended_tx);
+        let link = Link::start(ws, &TunnelConfig::default(), move |event| {
+            if let LinkEvent::End(code) = event {
+                let _ = ended_tx.take().unwrap().send(code);
+            }
+            true
+        });
+        // The current-thread writer cannot run while this loop fills its FIFO.
+        for sid in 1..=OUTGOING_FRAME_LIMIT as u32 / 2 {
+            assert!(link.send_frame(Message::Binary(MuxFrame::open(sid).encode().into())));
+            assert!(link.send_frame(Message::Binary(
+                MuxFrame::close(sid, close_code::NORMAL).encode().into()
+            )));
+        }
+        assert_eq!(link.fifo.capacity(), 0);
+        let close = link.send_frame_reported(Message::Binary(
+            MuxFrame::close(1, close_code::NORMAL).encode().into(),
+        ));
+        assert!(close.await.is_err());
+        assert!(!link.send_frame(Message::Binary(MuxFrame::open(1).encode().into())));
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), ended_rx)
+                .await
+                .unwrap()
+                .unwrap(),
+            close_code::TIMEOUT
+        );
+    }
 
     /// A loopback WebSocket peer that reports every binary message it reads.
     async fn peer() -> (Ws, mpsc::UnboundedReceiver<Vec<u8>>) {

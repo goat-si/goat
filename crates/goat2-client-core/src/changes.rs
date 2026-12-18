@@ -158,6 +158,12 @@ impl ChangeQueue {
         self.pending.len()
     }
 
+    /// Releases the capacity a burst left behind; the queued changes stay as they are.
+    pub(crate) fn shrink_to_fit(&mut self) {
+        self.pending.shrink_to_fit();
+        self.open_text.shrink_to_fit();
+    }
+
     /// Queue a change under the next revision.
     pub(crate) fn push(&mut self, change: Change) {
         self.revision += 1;
