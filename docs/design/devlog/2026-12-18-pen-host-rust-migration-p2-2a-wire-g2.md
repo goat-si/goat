@@ -153,20 +153,31 @@ alike; G2 asks the direct path to win within five fresh attempts.
 
 ## Verification Proofs
 
-On `goat/6ed5ad53` (macOS arm64, Go oracle and relay built from this checkout):
+On `goat/6ed5ad53` (macOS arm64 lane machine, 16 cores; Go oracle and relay built from this checkout):
 
-- `cargo test --locked -p goat2-pen-node -p goat2-pen-cli` -> exit 0, three full runs in a row: 37 test targets, 232
-  tests, 0 failed (G2: `g2_mesh` 3, `g2_paths` 3, `g2_d7a` 3, `g2_daemon` 10, `g2_services` 9, `g2_clientops` 4).
-- Repeat proof: 10 rounds, each running all six G2 test binaries at once (`RUST_TEST_THREADS=4`; six times the
-  concurrency of `cargo test`) on an idle 16-core lane machine: 60 of 60 runs passed on `<head>`. Earlier
-  rounds found the three issues fixed above (the push hold, the close order, two timing-dependent test setups).
-- `cargo clippy --locked -p goat2-pen-node -p goat2-pen-cli --all-targets -- -D warnings` and
-  `cargo fmt --all -- --check` -> exit 0.
+- `cargo test --locked -p goat2-pen-node -p goat2-pen-cli` -> exit 0, three full runs in a row on `e71d8115d2`: 38 test
+  targets, 235 tests, 0 failed (G2: `g2_mesh` 3, `g2_paths` 3, `g2_d7a` 4, `g2_daemon` 11, `g2_services` 9,
+  `g2_clientops` 4; node `wiring_lifecycle` 1, `runtime::closes` unit 1).
+- Repeat proof on `e71d8115d2`: 10 rounds, each running all six G2 test binaries at once (`RUST_TEST_THREADS=4`, six
+  times the concurrency of `cargo test`) -> 60 of 60 runs passed. Earlier rounds on earlier heads found what is fixed
+  above: the push hold (decision 3), the close order (decision 7), two timing-dependent test setups (an invite now waits
+  for the inviter's uplink; the expired-invite founder keeps its uplink as Go's test founder), the CLI path race under
+  load (`direct_path`) and the D7a result codes.
+- Failing-before proofs: decision 3 (go-rust `leave` reported "no member took the leave"), decision 7 (2 of 36 revokes
+  under load ended 4404; 0 of 72 after), decision 10 (both cancellation tests fail with the cancel removed), outgoing
+  metering and `wiring_lifecycle` (each fails with its fix removed).
+- `cargo clippy --locked -p goat2-pen-node -p goat2-pen-cli --all-targets -- -D warnings`, `cargo fmt --all -- --check`,
+  `git diff --check origin/goat2...HEAD` -> exit 0. `node scripts/check-discipline.ts origin/goat2 HEAD` -> 0 findings.
 - `python3 scripts/check-layers.py --manifests` and `cargo metadata --format-version 1 --no-deps --locked | python3
   scripts/check-layers.py` -> `ok, 73 crates, 0 without a layer, 0 layer violations`. `pnpm check:ratchets` -> exit 0,
   `rust-file-lines-over-1000` 133 / 134 (the base's count; largest new production file `wiring/dial.rs`).
-- NOT RUN: native Windows runs of `goat2-pen-node`'s lib tests (added to `Windows Pen tests`; dispatched with
-  `lane=windows` on the branch, result in the PR).
+- Windows, `gh workflow run ci.yml --ref goat/6ed5ad53 -f lane=windows`: run 50252012205 on `c0751488a2` failed only
+  Windows cross-lint on `verbs/pipe.rs`'s Unix-only `READER_CHECK_EVERY` (present on the base too); run 50256910497 on
+  `ad7570c37a` after the fix -> success: Windows cross-lint, Windows unit tests and Windows Pen tests, whose cargo test
+  now includes `-p goat2-pen-node` (its lib tests natively: 48 passed). Later commits change only `#[cfg(unix)]`
+  tests, the session close (`sessions/secure.rs`), the shared-state hold (`wiring/mod.rs`) and this entry.
+- NOT RUN: native Windows on the final head (the PR's `ci:rust-test`/`ci:rust-full` labels and the `lane=windows`
+  route cover it).
 - NOT RUN: G2's "wake after a forced clock jump" at process level (it needs the machine's clock moved; P2-C's
   `p2c_links` wake test covers it on a manual clock), and "two GOAT Dev hosts, one with `GOAT_PEN_IMPL=rust`, start a
   thread on each other over Pen" (host-level, outside this lane's crates).
