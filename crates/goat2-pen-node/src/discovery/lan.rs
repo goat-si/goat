@@ -145,7 +145,13 @@ impl Direct {
         });
         let got = tokio::select! {
             g = futures_util::future::join_all(probes) => g,
-            () = run.cancelled() => return out,
+            () = run.cancelled() => {
+                // A probe the run's end cut short proved nothing: it counts as failed and is not kept.
+                for &i in &todo {
+                    out[i] = Some("the probe was cancelled".into());
+                }
+                return out;
+            }
         };
         for (&i, r) in todo.iter().zip(got) {
             out[i] = r.err();
@@ -254,7 +260,7 @@ impl Direct {
         };
         let (me, core) = (Arc::clone(self), Arc::clone(core));
         let period = self.opts.lan_check_every;
-        tokio::spawn(async move {
+        self.spawn(async move {
             me.lan_check_step(&core, &stop, generation).await;
             let mut tick = Every::new(period);
             while tick.next(&stop).await {
@@ -319,10 +325,16 @@ impl Direct {
             add(&mut out, s);
         }
         out.sort();
-        let run = self.lock().run.clone().unwrap_or_default();
+        let Some(run) = self.lock().run.clone() else {
+            return Vec::new();
+        };
         let (lan, _) = self
             .verified_lan(core, &run, &listeners, MAX_LAN_PROBES)
             .await;
+        if run.is_cancelled() || self.reachable() != listeners {
+            // The listeners changed (or the run ended) while probing: the verdicts are about sockets that are gone.
+            return Vec::new();
+        }
         for ap in lan {
             add(&mut out, directaddrs::canonical(ap));
         }

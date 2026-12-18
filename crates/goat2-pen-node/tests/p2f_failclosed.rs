@@ -148,6 +148,7 @@ async fn a_slow_tailscale_call_holds_no_lock_and_brings_nothing_back_after_fail_
         .port();
     let config = Arc::new(Mutex::new(json!({})));
     let entered = Arc::new(AtomicBool::new(false));
+    let added = Arc::new(AtomicBool::new(false));
     let gate = Arc::new(Notify::new());
     let mut o = opts();
     o.windows = true;
@@ -159,9 +160,19 @@ async fn a_slow_tailscale_call_holds_no_lock_and_brings_nothing_back_after_fail_
             "100.101.102.103".parse().unwrap(),
         )]
     }));
-    let (c, e, g) = (Arc::clone(&config), Arc::clone(&entered), Arc::clone(&gate));
+    let (c, e, g, bg) = (
+        Arc::clone(&config),
+        Arc::clone(&entered),
+        Arc::clone(&gate),
+        Arc::clone(&added),
+    );
     o.tailscale = Some(Arc::new(move |args: Vec<String>| {
-        let (c, e, g) = (Arc::clone(&c), Arc::clone(&e), Arc::clone(&g));
+        let (c, e, g, bg) = (
+            Arc::clone(&c),
+            Arc::clone(&e),
+            Arc::clone(&g),
+            Arc::clone(&bg),
+        );
         Box::pin(async move {
             let a: Vec<&str> = args.iter().map(String::as_str).collect();
             match a.as_slice() {
@@ -173,6 +184,7 @@ async fn a_slow_tailscale_call_holds_no_lock_and_brings_nothing_back_after_fail_
                     Ok(serde_json::to_vec(&*c.lock().unwrap()).unwrap())
                 }
                 ["serve", "--bg", tcp, to] => {
+                    bg.store(true, Ordering::SeqCst);
                     let p = tcp.strip_prefix("--tcp=").unwrap().to_owned();
                     c.lock().unwrap()["TCP"] =
                         json!({p: {"TCPForward": to.strip_prefix("tcp://").unwrap()}});
@@ -210,22 +222,168 @@ async fn a_slow_tailscale_call_holds_no_lock_and_brings_nothing_back_after_fail_
     gate.notify_one();
     let answer = tokio::time::timeout(WAIT, pending).await.unwrap().unwrap();
     let answer: Value = serde_json::from_slice(&answer).unwrap();
-    assert_ne!(
-        answer["direct"],
-        json!(format!("100.101.102.103:{port}")),
-        "{answer}"
+    // the run ended while Tailscale was asked: no route is added after it, nothing listens, nothing is fronted
+    assert_eq!(answer["direct"], "off", "{answer}");
+    assert!(
+        !added.load(Ordering::SeqCst),
+        "a route was added after the node failed closed"
     );
-    // the route the late call added went again, and nothing listens
+    assert!(
+        config.lock().unwrap()["TCP"]
+            .as_object()
+            .is_none_or(serde_json::Map::is_empty)
+    );
+    assert!(!s.path(SERVE_OWNER_FILE).exists());
+    assert!(refused(backend));
+    assert_eq!(r.core.direct().get().state, "off");
+    r.core.stop(StopReason::Signal);
+    tokio::time::timeout(WAIT, r.task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}
+
+async fn revoke_self(s: &Scratch, core: &Arc<goat2_pen_node::Core>) {
+    let me = s.id.sign_pub_b64();
+    let at = core.now_ms();
+    core.commit_mesh(|mf| {
+        mf.set
+            .append(
+                &s.id,
+                TYPE_REVOKE,
+                at,
+                &RecordFields {
+                    subjects: Some(vec![me.clone()]),
+                    ..RecordFields::default()
+                },
+            )
+            .map_err(|e| e.to_string())
+    })
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leaving_stops_mdns_and_every_lane_op() {
+    use goat2_pen_discovery::mdns::{
+        Discovery, DiscoveryOptions as MdnsOptions, MemoryBus, Record,
+    };
+    let bus = MemoryBus::new();
+    let mut o = opts();
+    o.mdns = MdnsMode::Memory(Arc::clone(&bus));
+    o.mdns_browse_every = Duration::from_millis(100);
+    o.mdns_browse_window = Duration::from_millis(50);
+    o.interfaces = Some(Arc::new(|| {
+        vec![IfaceAddr::new("en0", 1500, "192.168.50.2".parse().unwrap())]
+    }));
+    o.probe = Some(Arc::new(|_| Box::pin(async { Ok(()) })));
+    let s = scratch(&[]);
+    let lane = DiscoveryLane::new(o);
+    let (r, ap) = listening(&s, &lane, Duration::from_secs(3600)).await;
+    let mesh = r.core.view().mesh_id.clone();
+    let node = r.core.keys().node_id.clone();
+    let peer = Discovery::start(
+        Arc::new(bus.join("peer")),
+        Record {
+            instance: "peer".into(),
+            node_id: "peer".into(),
+            mesh_id: mesh.clone(),
+            port: 7000,
+            addresses: vec!["192.168.50.3".parse().unwrap()],
+            ttl: 120,
+            ..Record::default()
+        },
+        MdnsOptions {
+            browse_every: Duration::from_millis(100),
+            browse_window: Duration::from_millis(50),
+            ..MdnsOptions::default()
+        },
+    )
+    .await
+    .unwrap();
+    until(|| peer.peers("peer", &mesh).iter().any(|p| p.node_id == node)).await;
+
+    revoke_self(&s, &r.core).await;
+    // the whole discovery run stops with the revoke, before any daemon stop: listener, mDNS (its goodbye), ops
+    until(|| refused(ap)).await;
+    until(|| !peer.peers("peer", &mesh).iter().any(|p| p.node_id == node)).await;
+    assert_eq!(r.core.direct().get().state, "off");
+    let again = call_verified(&s.sock(), b"{\"op\":\"direct.set\",\"mode\":\"lan\"}\n").await;
+    assert_eq!(
+        again,
+        b"{\"error\":\"direct.set while the daemon is not running\"}\n"
+    );
+    assert!(refused(ap));
+    let _ = peer.stop().await;
+    r.core.stop(StopReason::Left);
+    tokio::time::timeout(WAIT, r.task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leaving_removes_the_tailscale_serve_route() {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let config = Arc::new(Mutex::new(json!({})));
+    let mut o = opts();
+    o.windows = true;
+    o.direct_lan = format!(":{port}");
+    o.interfaces = Some(Arc::new(|| {
+        vec![IfaceAddr::new(
+            "Tailscale",
+            1280,
+            "100.101.102.103".parse().unwrap(),
+        )]
+    }));
+    let c = Arc::clone(&config);
+    o.tailscale = Some(Arc::new(move |args: Vec<String>| {
+        let c = Arc::clone(&c);
+        Box::pin(async move {
+            let a: Vec<&str> = args.iter().map(String::as_str).collect();
+            let mut cfg = c.lock().unwrap();
+            match a.as_slice() {
+                ["serve", "status", "--json"] => Ok(serde_json::to_vec(&*cfg).unwrap()),
+                ["serve", "--bg", tcp, to] => {
+                    let p = tcp.strip_prefix("--tcp=").unwrap().to_owned();
+                    cfg["TCP"] = json!({p: {"TCPForward": to.strip_prefix("tcp://").unwrap()}});
+                    Ok(Vec::new())
+                }
+                ["serve", _, "off"] => {
+                    cfg["TCP"] = json!({});
+                    Ok(Vec::new())
+                }
+                _ => Err(format!("unexpected {a:?}")),
+            }
+        })
+    }));
+    let s = scratch(&[]);
+    let lane = DiscoveryLane::new(o);
+    let r = start(&s, s.options(), &[&lane]).await;
+    let tn: Value = serde_json::from_slice(
+        &call_verified(&s.sock(), b"{\"op\":\"direct.set\",\"mode\":\"tailnet\"}\n").await,
+    )
+    .unwrap();
+    assert_eq!(tn["direct"], json!(format!("100.101.102.103:{port}")));
+    assert!(s.path(SERVE_OWNER_FILE).exists());
+
+    revoke_self(&s, &r.core).await;
+    // the route this node added goes with the revoke, before any daemon stop
     until(|| {
         config.lock().unwrap()["TCP"]
             .as_object()
             .is_some_and(serde_json::Map::is_empty)
     })
     .await;
-    assert!(!s.path(SERVE_OWNER_FILE).exists());
-    assert!(refused(backend));
+    until(|| !s.path(SERVE_OWNER_FILE).exists()).await;
     assert_eq!(r.core.direct().get().state, "off");
-    r.core.stop(StopReason::Signal);
+    assert!(refused(format!("127.0.0.1:{port}").parse().unwrap()));
+    r.core.stop(StopReason::Left);
     tokio::time::timeout(WAIT, r.task)
         .await
         .unwrap()

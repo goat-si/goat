@@ -77,6 +77,11 @@ pub fn port_of(addr: &str) -> Option<&str> {
         .filter(|p| !p.is_empty())
 }
 
+/// Whether opening `addr` needs no name lookup: every interface (`:port`) or an IP literal.
+pub fn is_literal(addr: &str) -> bool {
+    split_host_port(addr).is_none_or(|(h, _)| h.is_empty() || h.parse::<IpAddr>().is_ok())
+}
+
 fn os_text(e: &io::Error) -> String {
     let s = e.to_string();
     let s = s.split(" (os error").next().unwrap_or(&s).to_owned();
@@ -170,6 +175,39 @@ pub fn bind(addr: &str) -> io::Result<std::net::TcpListener> {
 }
 
 impl Direct {
+    /// Opens a listener on an address that may name a host: the lookup runs here (never under a core lock), then
+    /// [`Direct::open`] on its first address, as Go's `net.Listen` takes the first one.
+    pub(crate) async fn open_named(
+        self: &Arc<Self>,
+        core: &Arc<Core>,
+        run: &Cancel,
+        addr: &str,
+        private_only: bool,
+    ) -> bool {
+        if is_literal(addr) {
+            return self.open(core, run, addr, private_only);
+        }
+        let found = tokio::select! {
+            r = tokio::net::lookup_host(addr) => r.map(|mut a| a.next()),
+            () = run.cancelled() => return false,
+        };
+        match found {
+            Ok(Some(sa)) => self.open(core, run, &sa.to_string(), private_only),
+            Ok(None) => {
+                self.lock().fail(
+                    &format!("listen tcp {addr}: no such host"),
+                    ERR_LISTEN_FAILED,
+                );
+                false
+            }
+            Err(e) => {
+                self.lock()
+                    .fail(&format!("listen tcp {addr}: {e}"), ERR_LISTEN_FAILED);
+                false
+            }
+        }
+    }
+
     /// `openDirectLocked` (`op` held): adds a listener on `addr`, admitted by the gate, or records why it could not.
     pub(crate) fn open(
         self: &Arc<Self>,

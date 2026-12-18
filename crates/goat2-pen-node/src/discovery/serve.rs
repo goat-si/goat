@@ -18,7 +18,9 @@ use std::time::Duration;
 
 use goat2_pen_net::clock::Cancel;
 use goat2_pen_proto::strictjson::{Fields, Value};
-use serde_json::Value as J;
+use serde::Deserialize;
+use serde::de::IgnoredAny;
+use std::collections::HashMap;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 
 use super::direct::Direct;
@@ -63,54 +65,127 @@ fn host_port_on(key: &str, port: u16) -> bool {
     split_host_port(key).is_some_and(|(_, p)| p == port.to_string())
 }
 
-fn obj(v: Option<&J>) -> Vec<(&String, &J)> {
-    v.and_then(J::as_object)
-        .map(|m| m.iter().collect())
-        .unwrap_or_default()
+/// One TCP port's handler (`ipn.TCPPortHandler`); every field Go reads, typed as Go decodes it.
+#[derive(Debug, Default, Deserialize)]
+struct TcpHandler {
+    #[serde(rename = "HTTPS", default)]
+    https: Option<bool>,
+    #[serde(rename = "HTTP", default)]
+    http: Option<bool>,
+    #[serde(rename = "TCPForward", default)]
+    tcp_forward: Option<String>,
+    #[serde(rename = "TerminateTLS", default)]
+    terminate_tls: Option<String>,
+    #[serde(rename = "ProxyProtocol", default)]
+    proxy_protocol: Option<i64>,
 }
 
-/// `portState` over `tailscale serve status --json` (`ipn.ServeConfig`).
-pub(crate) fn port_state(c: &J, port: u16, target: &str) -> PortState {
-    if c.is_null() {
-        return PortState::Free;
+type Handlers = Option<HashMap<String, Option<TcpHandler>>>;
+type WebHandlers = Option<HashMap<String, IgnoredAny>>;
+
+/// One Tailscale Service's handlers (`ipn.ServiceConfig`).
+#[derive(Debug, Default, Deserialize)]
+struct ServiceConfig {
+    #[serde(rename = "TCP", default)]
+    tcp: Handlers,
+    #[serde(rename = "Web", default)]
+    web: WebHandlers,
+}
+
+/// The part of `tailscale serve status --json` (`ipn.ServeConfig`) that decides whether a port is free. A member of
+/// the wrong type refuses the whole answer, as Go's typed decode does, so a malformed status never reads as free.
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct ServeConfig {
+    #[serde(rename = "TCP", default)]
+    tcp: Handlers,
+    #[serde(rename = "Web", default)]
+    web: WebHandlers,
+    #[serde(rename = "AllowFunnel", default)]
+    allow_funnel: Option<HashMap<String, Option<bool>>>,
+    #[serde(rename = "Foreground", default)]
+    foreground: Option<HashMap<String, Option<ServeConfig>>>,
+    #[serde(rename = "Services", default)]
+    services: Option<HashMap<String, Option<ServiceConfig>>>,
+}
+
+fn web_on(web: &WebHandlers, port: u16) -> bool {
+    web.iter().flatten().any(|(k, _)| host_port_on(k, port))
+}
+
+/// Whether every value Go decodes into a struct is an object (or null): serde would also take an array for a struct,
+/// Go's decode refuses it.
+fn shape_ok(v: &serde_json::Value) -> bool {
+    use serde_json::Value as J;
+    // A map whose values decode into a struct: every value an object (checked further by `deep`) or null. Any other
+    // type for the map itself is left to the typed decode, which refuses it.
+    fn structs(m: Option<&J>, deep: fn(&J) -> bool) -> bool {
+        m.and_then(J::as_object)
+            .is_none_or(|o| o.values().all(|x| x.is_null() || x.is_object() && deep(x)))
     }
+    fn handler(_: &J) -> bool {
+        true
+    }
+    fn service(s: &J) -> bool {
+        structs(s.get("TCP"), handler)
+    }
+    match v {
+        J::Null => true,
+        J::Object(_) => {
+            structs(v.get("TCP"), handler)
+                && structs(v.get("Foreground"), shape_ok)
+                && structs(v.get("Services"), service)
+        }
+        _ => false,
+    }
+}
+
+/// Decodes `tailscale serve status --json` as Go's typed `json.Unmarshal` does; none for anything else.
+pub(crate) fn parse_serve_status(out: &[u8]) -> Option<ServeConfig> {
+    let v: serde_json::Value = serde_json::from_slice(out).ok()?;
+    if !shape_ok(&v) {
+        return None;
+    }
+    serde_json::from_value::<Option<ServeConfig>>(v)
+        .ok()
+        .map(Option::unwrap_or_default)
+}
+
+/// `portState`: free, exactly GOAT's forward to `target`, or taken by anything else.
+pub(crate) fn port_state(c: &ServeConfig, port: u16, target: &str) -> PortState {
     let p = port.to_string();
-    for (_, svc) in obj(c.get("Services")) {
-        if obj(svc.get("TCP")).iter().any(|(k, _)| **k == p)
-            || obj(svc.get("Web"))
-                .iter()
-                .any(|(k, _)| host_port_on(k, port))
-        {
+    for svc in c.services.iter().flatten().filter_map(|(_, s)| s.as_ref()) {
+        if svc.tcp.as_ref().is_some_and(|t| t.contains_key(&p)) || web_on(&svc.web, port) {
             return PortState::Taken;
         }
     }
-    if obj(c.get("Foreground"))
+    if c.foreground
         .iter()
-        .any(|(_, fg)| port_state(fg, port, "") != PortState::Free)
-        || obj(c.get("Web")).iter().any(|(k, _)| host_port_on(k, port))
-        || obj(c.get("AllowFunnel"))
+        .flatten()
+        .filter_map(|(_, fg)| fg.as_ref())
+        .any(|fg| port_state(fg, port, "") != PortState::Free)
+        || web_on(&c.web, port)
+        || c.allow_funnel
             .iter()
-            .any(|(k, on)| on.as_bool() == Some(true) && host_port_on(k, port))
+            .flatten()
+            .any(|(k, on)| *on == Some(true) && host_port_on(k, port))
     {
         return PortState::Taken;
     }
     let Some(h) = c
-        .get("TCP")
+        .tcp
+        .as_ref()
         .and_then(|t| t.get(&p))
-        .filter(|h| !h.is_null())
+        .and_then(Option::as_ref)
     else {
         return PortState::Free;
     };
-    let b = |k: &str| h.get(k).and_then(J::as_bool).unwrap_or(false);
-    let s = |k: &str| h.get(k).and_then(J::as_str).unwrap_or("");
-    let proxy = h.get("ProxyProtocol").and_then(J::as_i64).unwrap_or(0);
-    if !target.is_empty()
-        && !b("HTTPS")
-        && !b("HTTP")
-        && s("TCPForward") == target
-        && s("TerminateTLS").is_empty()
-        && proxy == 0
-    {
+    let goat = !target.is_empty()
+        && !h.https.unwrap_or(false)
+        && !h.http.unwrap_or(false)
+        && h.tcp_forward.as_deref() == Some(target)
+        && h.terminate_tls.as_deref().unwrap_or("").is_empty()
+        && h.proxy_protocol.unwrap_or(0) == 0;
+    if goat {
         PortState::Goat
     } else {
         PortState::Taken
@@ -211,27 +286,31 @@ async fn run_tailscale(args: Vec<String>) -> Result<Vec<u8>, String> {
 }
 
 impl Direct {
-    async fn tailscale(&self, args: &[&str]) -> Result<Vec<u8>, String> {
+    /// One CLI call, bounded; it ends early when `stop` (the run) ends. Removals pass none: they run after the stop.
+    async fn tailscale(&self, args: &[&str], stop: Option<&Cancel>) -> Result<Vec<u8>, String> {
         let args: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
         let call = match &self.opts.tailscale {
             Some(f) => f(args),
             None => Box::pin(run_tailscale(args)),
         };
-        tokio::time::timeout(SERVE_COMMAND_TIMEOUT, call)
-            .await
-            .unwrap_or_else(|_| Err("signal: killed (timed out)".into()))
+        let never = Cancel::new();
+        let stop = stop.unwrap_or(&never);
+        tokio::select! {
+            r = tokio::time::timeout(SERVE_COMMAND_TIMEOUT, call) => {
+                r.unwrap_or_else(|_| Err("signal: killed (timed out)".into()))
+            }
+            () = stop.cancelled() => Err("the run ended".into()),
+        }
     }
 
     /// `serveStatus`.
-    async fn serve_status(&self) -> Result<J, String> {
-        let out = self.tailscale(&["serve", "status", "--json"]).await?;
+    async fn serve_status(&self, stop: Option<&Cancel>) -> Result<ServeConfig, String> {
+        let out = self.tailscale(&["serve", "status", "--json"], stop).await?;
         if out.iter().all(u8::is_ascii_whitespace) {
-            return Ok(J::Null);
+            return Ok(ServeConfig::default());
         }
-        match serde_json::from_slice::<J>(&out) {
-            Ok(v) if v.is_object() || v.is_null() => Ok(v),
-            _ => Err("tailscale serve status printed something GOAT cannot read".into()),
-        }
+        parse_serve_status(&out)
+            .ok_or_else(|| "tailscale serve status printed something GOAT cannot read".into())
     }
 
     /// `servesOwned`: the routes the file names (none when it is missing or does not read).
@@ -292,7 +371,7 @@ impl Direct {
 
     /// `settleServeOwned`: `o` stays named only while Tailscale holds exactly that route (or cannot be read).
     async fn settle_serve_owned(&self, core: &Core, o: &ServeOwner) {
-        if let Ok(cfg) = self.serve_status().await
+        if let Ok(cfg) = self.serve_status(None).await
             && port_state(&cfg, o.port, &o.target) != PortState::Goat
         {
             Self::forget_serve_owned(core, o);
@@ -300,8 +379,8 @@ impl Direct {
     }
 
     /// `dropServeOwned`: removes the route `o` names while Tailscale still holds exactly it, then forgets `o`.
-    async fn drop_serve_owned(&self, core: &Core, o: &ServeOwner) {
-        let cfg = match self.serve_status().await {
+    async fn drop_serve_owned(&self, core: &Core, o: &ServeOwner, stop: Option<&Cancel>) {
+        let cfg = match self.serve_status(stop).await {
             Ok(c) => c,
             Err(e) => {
                 core.log(&format!(
@@ -313,7 +392,7 @@ impl Direct {
         };
         if port_state(&cfg, o.port, &o.target) == PortState::Goat {
             let flag = format!("--tcp={}", o.port);
-            if let Err(e) = self.tailscale(&["serve", &flag, "off"]).await {
+            if let Err(e) = self.tailscale(&["serve", &flag, "off"], None).await {
                 core.log(&format!(
                     "serve: cannot remove the tailscale serve route on port {}: {e}",
                     o.port
@@ -329,8 +408,14 @@ impl Direct {
     }
 
     /// `takeServeRoute`: GOAT's route in front of the loopback backend on `port`, under protect-existing,
-    /// reject-new.
-    async fn take_serve_route(&self, core: &Core, port: u16) -> Result<ServeRoute, String> {
+    /// reject-new. The run's end is checked before every change; once a change is made the call finishes it.
+    async fn take_serve_route(
+        &self,
+        core: &Core,
+        run: &Cancel,
+        port: u16,
+    ) -> Result<ServeRoute, String> {
+        let ended = || err_serve_unavailable("the run ended");
         let target = format!("127.0.0.1:{port}");
         let this = ServeOwner {
             port,
@@ -338,11 +423,11 @@ impl Direct {
         };
         for old in Self::serves_owned(core) {
             if old != this {
-                self.drop_serve_owned(core, &old).await;
+                self.drop_serve_owned(core, &old, Some(run)).await;
             }
         }
         let cfg = self
-            .serve_status()
+            .serve_status(Some(run))
             .await
             .map_err(|e| err_serve_unavailable(&e))?;
         match port_state(&cfg, port, &target) {
@@ -360,6 +445,9 @@ impl Direct {
             }
             PortState::Free => {}
         }
+        if run.is_cancelled() || self.ended() {
+            return Err(ended());
+        }
         let mut routes = Self::serves_owned(core);
         if !routes.contains(&this) {
             routes.push(this.clone());
@@ -368,12 +456,16 @@ impl Direct {
         }
         let flag = format!("--tcp={port}");
         let to = format!("tcp://{target}");
-        if let Err(e) = self.tailscale(&["serve", "--bg", &flag, &to]).await {
+        if run.is_cancelled() || self.ended() {
+            Self::forget_serve_owned(core, &this);
+            return Err(ended());
+        }
+        if let Err(e) = self.tailscale(&["serve", "--bg", &flag, &to], None).await {
             self.settle_serve_owned(core, &this).await;
             return Err(err_serve_unavailable(&e));
         }
         let cfg = self
-            .serve_status()
+            .serve_status(None)
             .await
             .map_err(|e| err_serve_unavailable(&e))?;
         match port_state(&cfg, port, &target) {
@@ -402,9 +494,11 @@ impl Direct {
                 port: route.port,
                 target: route.target,
             };
-            let _ =
-                tokio::time::timeout(2 * SERVE_COMMAND_TIMEOUT, self.drop_serve_owned(core, &o))
-                    .await;
+            let _ = tokio::time::timeout(
+                2 * SERVE_COMMAND_TIMEOUT,
+                self.drop_serve_owned(core, &o, None),
+            )
+            .await;
         }
     }
 
@@ -421,14 +515,14 @@ impl Direct {
     }
 
     /// `dropStaleServe`: the routes an earlier run added and did not remove.
-    pub(crate) async fn drop_stale_serve(&self, core: &Core) {
+    pub(crate) async fn drop_stale_serve(&self, core: &Core, run: &Cancel) {
         let owned = Self::serves_owned(core);
         if owned.is_empty() {
             return;
         }
         let all = async {
             for o in &owned {
-                self.drop_serve_owned(core, o).await;
+                self.drop_serve_owned(core, o, Some(run)).await;
             }
         };
         let _ = tokio::time::timeout(2 * SERVE_COMMAND_TIMEOUT, all).await;
@@ -449,7 +543,7 @@ impl Direct {
         };
         let mut changed = false;
         if !running {
-            if !self.open(core, run, &format!("127.0.0.1:{port}"), true) {
+            if run.is_cancelled() || !self.open(core, run, &format!("127.0.0.1:{port}"), true) {
                 return false;
             }
             changed = true;
@@ -457,40 +551,54 @@ impl Direct {
         let Some(backend) = self.backend().first().copied() else {
             return changed;
         };
-        if route.is_none() {
-            match self.take_serve_route(core, backend.port()).await {
-                Ok(r) if run.is_cancelled() || self.lock().stopping => {
-                    // The run ended (shutdown or fail-closed) while Tailscale was asked: nothing may front a
-                    // listener that is gone, so the route this call added goes again.
-                    self.release_route(core, r).await;
-                    return true;
-                }
-                Ok(r) => {
-                    core.log(&format!(
-                        "direct: tailscale serve forwards TCP port {} to {}",
-                        r.port, r.target
-                    ));
-                    let mut st = self.lock();
-                    st.serve = Some(r);
-                    st.serve_checked = Some((core.settings().now)());
-                }
+        let now = (core.settings().now)();
+        let taken = match route {
+            Some(_) => None,
+            None => match self.take_serve_route(core, run, backend.port()).await {
+                Ok(r) => Some(r),
                 Err(e) => {
                     core.log(&format!("direct: {e}"));
                     self.close_direct(core).await;
                     let mut st = self.lock();
-                    st.fail(&e, "");
-                    st.serve_checked = Some((core.settings().now)());
+                    // A run that ended reports nothing: the stop already set the board.
+                    if !run.is_cancelled() && !st.stopping {
+                        st.fail(&e, "");
+                    }
+                    st.serve_checked = Some(now);
                     return true;
                 }
+            },
+        };
+        // Checked and installed under one lock with the stop, which takes the route it finds: a route that comes
+        // back after the run ended (shutdown, fail-closed, a revoke of this node) is never installed, and goes again.
+        let late = {
+            let mut st = self.lock();
+            if st.stopping || run.is_cancelled() {
+                Some(taken)
+            } else {
+                if let Some(r) = taken {
+                    core.log(&format!(
+                        "direct: tailscale serve forwards TCP port {} to {}",
+                        r.port, r.target
+                    ));
+                    st.serve = Some(r);
+                    st.serve_checked = Some(now);
+                }
+                st.front = want.to_vec();
+                st.tailnet = want.to_vec();
+                if want.is_empty() {
+                    st.fail(ERR_NO_TAILNET, ERR_CODE_NO_TAILNET);
+                } else {
+                    st.fail("", "");
+                }
+                None
             }
-        }
-        let mut st = self.lock();
-        st.front = want.to_vec();
-        st.tailnet = want.to_vec();
-        if want.is_empty() {
-            st.fail(ERR_NO_TAILNET, ERR_CODE_NO_TAILNET);
-        } else {
-            st.fail("", "");
+        };
+        if let Some(taken) = late {
+            if let Some(r) = taken {
+                self.release_route(core, r).await;
+            }
+            return true;
         }
         changed || before != want
     }
@@ -514,7 +622,7 @@ impl Direct {
         let Some(route) = route else {
             return false;
         };
-        match self.serve_status().await {
+        match self.serve_status(Some(run)).await {
             Ok(cfg) if port_state(&cfg, route.port, &route.target) != PortState::Goat => {}
             _ => return false,
         }
@@ -580,63 +688,55 @@ impl Direct {
 mod tests {
     use super::*;
 
+    fn cfg(s: &str) -> ServeConfig {
+        parse_serve_status(s.as_bytes()).unwrap()
+    }
+
     #[test]
     fn port_states_protect_what_goat_did_not_add() {
         let t = "127.0.0.1:47021";
-        let cfg = |s: &str| serde_json::from_str::<J>(s).unwrap();
-        assert_eq!(port_state(&J::Null, 47021, t), PortState::Free);
-        assert_eq!(port_state(&cfg("{}"), 47021, t), PortState::Free);
+        let st = |s: &str| port_state(&cfg(s), 47021, t);
+        assert_eq!(st("null"), PortState::Free);
+        assert_eq!(st("{}"), PortState::Free);
+        assert_eq!(st(r#"{"TCP":{"47021":null}}"#), PortState::Free);
         assert_eq!(
-            port_state(
-                &cfg(r#"{"TCP":{"47021":{"TCPForward":"127.0.0.1:47021"}}}"#),
-                47021,
-                t
-            ),
+            st(r#"{"TCP":{"47021":{"TCPForward":"127.0.0.1:47021","Extra":1}}}"#),
             PortState::Goat
         );
         assert_eq!(
-            port_state(
-                &cfg(r#"{"TCP":{"47021":{"TCPForward":"127.0.0.1:47021","ProxyProtocol":1}}}"#),
-                47021,
-                t
-            ),
+            st(r#"{"TCP":{"47021":{"TCPForward":"127.0.0.1:47021","ProxyProtocol":1}}}"#),
+            PortState::Taken
+        );
+        assert_eq!(st(r#"{"TCP":{"47021":{"HTTPS":true}}}"#), PortState::Taken);
+        assert_eq!(st(r#"{"Web":{"host.ts.net:47021":{}}}"#), PortState::Taken);
+        assert_eq!(
+            st(r#"{"AllowFunnel":{"host.ts.net:47021":true}}"#),
             PortState::Taken
         );
         assert_eq!(
-            port_state(&cfg(r#"{"TCP":{"47021":{"HTTPS":true}}}"#), 47021, t),
+            st(r#"{"Foreground":{"x":{"TCP":{"47021":{}}}}}"#),
             PortState::Taken
         );
+        assert_eq!(st(r#"{"Foreground":{"x":null}}"#), PortState::Free);
         assert_eq!(
-            port_state(&cfg(r#"{"Web":{"host.ts.net:47021":{}}}"#), 47021, t),
+            st(r#"{"Services":{"svc:a":{"TCP":{"47021":null}}}}"#),
             PortState::Taken
         );
-        assert_eq!(
-            port_state(
-                &cfg(r#"{"AllowFunnel":{"host.ts.net:47021":true}}"#),
-                47021,
-                t
-            ),
-            PortState::Taken
-        );
-        assert_eq!(
-            port_state(
-                &cfg(r#"{"Foreground":{"x":{"TCP":{"47021":{}}}}}"#),
-                47021,
-                t
-            ),
-            PortState::Taken
-        );
-        assert_eq!(
-            port_state(
-                &cfg(r#"{"Services":{"svc:a":{"TCP":{"47021":{}}}}}"#),
-                47021,
-                t
-            ),
-            PortState::Taken
-        );
-        assert_eq!(
-            port_state(&cfg(r#"{"TCP":{"443":{"HTTPS":true}}}"#), 47021, t),
-            PortState::Free
-        );
+        assert_eq!(st(r#"{"TCP":{"443":{"HTTPS":true}}}"#), PortState::Free);
+    }
+
+    #[test]
+    fn a_malformed_status_is_refused_not_read_as_free() {
+        for bad in [
+            r#"{"TCP":{"47021":{"HTTPS":"yes"}}}"#,
+            r#"{"TCP":[]}"#,
+            r#"{"TCP":{"47021":[]}}"#,
+            r#"{"Services":{"svc:a":{"TCP":{"47021":[]}}}}"#,
+            r#"{"Foreground":{"x":[]}}"#,
+            r#"{"AllowFunnel":{"h:47021":1}}"#,
+            r#"[]"#,
+        ] {
+            assert!(parse_serve_status(bad.as_bytes()).is_none(), "{bad}");
+        }
     }
 }

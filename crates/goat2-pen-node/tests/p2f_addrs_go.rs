@@ -112,7 +112,9 @@ fn go_daemon(s: &Scratch, done: impl Fn() -> bool) {
             Ok(())
         });
     }
-    let mut child = cmd.spawn().unwrap();
+    let child = cmd.spawn().unwrap();
+    // killed and reaped if any step below fails, so a failing test leaves no Go daemon behind
+    let mut guard = KillOnDrop(Some(child));
     // SAFETY: the parent's write end closes so EOF comes when the child is gone; r is owned by the File.
     unsafe { libc::close(w) };
     let ready = unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(r) };
@@ -136,6 +138,7 @@ fn go_daemon(s: &Scratch, done: impl Fn() -> bool) {
         std::thread::sleep(Duration::from_millis(20));
     }
     go_out(s, &["down"]);
+    let mut child = guard.0.take().unwrap();
     let (etx, erx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = etx.send(child.wait());
@@ -232,4 +235,16 @@ async fn the_signed_addrs_record_crosses_between_rust_and_go() {
         }
     );
     assert_eq!(go_lists(&s, &node), (Value::from(vec![addr2]), n2));
+}
+
+/// A child killed and reaped when dropped (a failed assertion or deadline in the test).
+struct KillOnDrop(Option<std::process::Child>);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        if let Some(mut c) = self.0.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
 }

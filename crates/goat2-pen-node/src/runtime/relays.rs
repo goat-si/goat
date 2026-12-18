@@ -48,6 +48,11 @@ struct Board {
     halted: String,
     /// Raised by every open, hold and halt: a driver report carrying an older generation is a retired slot's.
     generation: u64,
+    /// `relayReachedUp` / `relayLastUp` (Go `setUplinkStateLocked`, `daemon.go:1012-1025`): a configured slot
+    /// reached "up" during this run, and when a configured relay was last usable (it reached or left "up"). Latched at
+    /// the transition, so an up that drops between two looks of the LAN advice (P2-F) still counts.
+    reached_up: bool,
+    last_up: Option<std::time::Instant>,
 }
 
 /// The board.
@@ -129,11 +134,28 @@ impl RelayBoard {
         }
         match b.slots.iter_mut().find(|s| s.url == url) {
             Some(s) => {
+                let was_up = s.uplink == "up";
+                // Only a configured relay counts (learned and fallback ones do not), as Go's `slotConfigured`.
+                let usable = s.source.is_empty();
                 s.uplink = state.to_owned();
+                if usable && (state == "up" || was_up) {
+                    b.reached_up |= state == "up";
+                    b.last_up = Some(std::time::Instant::now());
+                }
                 true
             }
             None => false,
         }
+    }
+
+    /// Whether a configured relay uplink reached "up" during this run (latched at the transition).
+    pub fn reached_up(&self) -> bool {
+        self.lock().reached_up
+    }
+
+    /// When a configured relay was last usable (reached or left "up"); none when never this run.
+    pub fn last_up(&self) -> Option<std::time::Instant> {
+        self.lock().last_up
     }
 
     /// Records one slot's round trip (P2-C); Go shows at least 1 ms. Ignored for another generation.
@@ -291,5 +313,41 @@ mod tests {
         assert_eq!(b.uplink_state(), "up");
         assert_eq!(b.states(&[])[0].rtt_ms, 1);
         assert_eq!(RelayBoard::default().uplink_state(), "stopped");
+    }
+
+    #[test]
+    fn an_up_pulse_is_latched_at_the_transition() {
+        let b = RelayBoard::default();
+        let g = b
+            .open(vec![
+                Slot {
+                    url: "c".into(),
+                    uplink: "connecting".into(),
+                    ..Slot::default()
+                },
+                Slot {
+                    url: "l".into(),
+                    source: SOURCE_LEARNED.into(),
+                    uplink: "connecting".into(),
+                    ..Slot::default()
+                },
+            ])
+            .unwrap();
+        assert!(b.set_uplink("l", g, "up"));
+        assert!(!b.reached_up(), "a learned relay never counts");
+        assert!(b.last_up().is_none());
+        assert!(b.set_uplink("l", g, "connecting"));
+        assert!(b.set_uplink("c", g, "up"));
+        let at_up = b.last_up().unwrap();
+        assert!(b.set_uplink("c", g, "connecting"));
+        // the pulse is gone from the slots but not from the latch; leaving up moves the last usable time
+        assert_ne!(b.uplink_state(), "up");
+        assert!(b.reached_up());
+        assert!(b.last_up().unwrap() >= at_up);
+        b.halt(halt::STOPPED);
+        assert!(
+            b.reached_up(),
+            "a halt does not clear it (only a deletion hold does, P2-G)"
+        );
     }
 }

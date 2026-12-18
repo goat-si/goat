@@ -25,7 +25,6 @@ use super::direct::{Direct, Every};
 use super::options::MdnsMode;
 use super::rules::{dialable, direct_urls, lan_addrs, mdns_private_addr, tailnet_bind_ips};
 use crate::runtime::Core;
-use crate::runtime::direct::MODE_TAILNET;
 
 /// The mDNS runtime on its transport.
 enum Run {
@@ -137,12 +136,14 @@ impl Direct {
         self.mdns.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    /// `startMDNSOnce`: starts mDNS unless it runs, the run ended, or this is Windows (or mDNS is off).
+    /// `startMDNSOnce`: starts mDNS unless it runs, the run ended, or this is Windows (or mDNS is off). Its callers
+    /// decide the mode: the startup only in lan mode, `direct.set` after a lan listener opened.
     pub(crate) async fn start_mdns_once(self: &Arc<Self>, core: &Arc<Core>, run: &Cancel) {
-        if self.opts.windows || self.running_mdns().is_some() || run.is_cancelled() {
+        if self.opts.windows || self.running_mdns().is_some() || run.is_cancelled() || self.ended()
+        {
             return;
         }
-        if self.direct_addr().is_none() || self.mode() == MODE_TAILNET {
+        if self.direct_addr().is_none() {
             return;
         }
         let rec = self.mdns_record(core);
@@ -198,7 +199,7 @@ impl Direct {
         // Interface addresses change without the signed addrs record changing: re-read them every browse cycle.
         let (me, core) = (Arc::clone(self), Arc::clone(core));
         let period = self.opts.mdns_browse_every + self.opts.mdns_browse_window;
-        tokio::spawn(async move {
+        self.spawn(async move {
             let mut tick = Every::new(period);
             while tick.next(&m.stop).await {
                 me.set_mdns_record(&core, &m, false).await;

@@ -19,7 +19,7 @@
 //! [`Core::admit`]: crate::runtime::Core::admit
 
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, SystemTime};
 
@@ -37,6 +37,7 @@ use super::rules::{IfaceAddr, unmap};
 use super::serve::ServeRoute;
 use crate::runtime::Core;
 use crate::runtime::direct::{DirectRequest, DirectStatus, MODE_LAN, MODE_OFF, MODE_TAILNET};
+use crate::runtime::hub::{Live, LiveKey};
 use crate::runtime::ports::DirectDriver;
 
 /// This node's keys as the listeners, the probe and the addrs record need them.
@@ -122,6 +123,9 @@ pub(crate) struct State {
     pub lan_gen: u64,
     /// The run (Go's `runCtx`): set at the start, taken at the stop; every listener and watcher is its child.
     pub run: Option<Cancel>,
+    /// The run's registration with the admission gate: the fail-closed state, a revoke of this node (its own leave)
+    /// and the shutdown stop the whole discovery run through it.
+    pub run_key: Option<LiveKey>,
     /// Set by the first `direct.set`: from then on mDNS follows the listener.
     pub controlled: bool,
     pub stopping: bool,
@@ -224,6 +228,10 @@ pub struct Direct {
     pub(crate) accept: Arc<AcceptQueue>,
     /// Background work the lane task waits for when the daemon stops (a serve route's removal).
     pub(crate) pending: Mutex<Vec<JoinHandle<()>>>,
+    /// Set by the stop before anything else: no signing, opening or spawning after it.
+    pub(crate) ended: AtomicBool,
+    /// True once the stop handed every piece of its cleanup to `pending` (the drain's fence).
+    stopped: watch::Sender<bool>,
 }
 
 impl std::fmt::Debug for Direct {
@@ -247,6 +255,8 @@ impl Direct {
             addrs_dirty: AtomicBool::new(false),
             accept,
             pending: Mutex::new(Vec::new()),
+            ended: AtomicBool::new(false),
+            stopped: watch::channel(false).0,
         }
     }
 
@@ -327,16 +337,34 @@ impl Direct {
         p.push(h);
     }
 
-    /// Waits until every listener and the background work the stop left are gone (the lane task's drain).
-    pub(crate) async fn drain(&self) {
-        let listeners: Vec<Arc<Bound>> = self.lock().listeners.clone();
-        for l in listeners {
-            l.wait_done().await;
+    /// Whether the run ended (stop, fail-closed, a revoke of this node).
+    pub(crate) fn ended(&self) -> bool {
+        self.ended.load(Ordering::SeqCst)
+    }
+
+    /// Spawns lane work the drain waits for; nothing is spawned once the run ended.
+    pub(crate) fn spawn(&self, f: impl std::future::Future<Output = ()> + Send + 'static) {
+        if !self.ended() {
+            self.keep_pending(tokio::spawn(f));
         }
-        let pending: Vec<JoinHandle<()>> =
-            std::mem::take(&mut *self.pending.lock().unwrap_or_else(|e| e.into_inner()));
-        for h in pending {
-            let _ = h.await;
+    }
+
+    /// The lane task's drain once the daemon stops: waits for the driver's stop (P2-A always calls it at shutdown),
+    /// then for an operation under way (its Tailscale calls end with the run), then for every listener, watcher, mDNS
+    /// shutdown, signer and route removal the run left, until none is left.
+    pub(crate) async fn drain(&self) {
+        let mut stopped = self.stopped.subscribe();
+        let _ = stopped.wait_for(|s| *s).await;
+        drop(self.op.lock().await);
+        loop {
+            let pending: Vec<JoinHandle<()>> =
+                std::mem::take(&mut *self.pending.lock().unwrap_or_else(|e| e.into_inner()));
+            if pending.is_empty() {
+                return;
+            }
+            for h in pending {
+                let _ = h.await;
+            }
         }
     }
 
@@ -350,11 +378,37 @@ impl Direct {
             if st.stopping {
                 return;
             }
-            st.run = Some(run.clone());
             st.mode = MODE_OFF;
+        }
+        // The whole run registers with the gate: a revoke of this node (its leave) stops discovery as the fail-closed
+        // state and the shutdown do.
+        let self_key = self.keys().sign_pub.clone();
+        let (me, weak) = (Arc::clone(self), Arc::downgrade(core));
+        let admitted = core.admit(Live {
+            keep: Box::new(move |v| !v.revoked.contains_key(&self_key)),
+            close: Box::new(move |_| {
+                if let Some(core) = weak.upgrade() {
+                    me.stop(&core);
+                }
+            }),
+        });
+        let key = match admitted {
+            Ok(k) => k,
+            Err(e) => {
+                core.log(&format!("direct: not started: {e}"));
+                self.lock().stopping = true;
+                self.ended.store(true, Ordering::SeqCst);
+                return;
+            }
+        };
+        {
+            let mut st = self.lock();
+            st.run = Some(run.clone());
+            st.run_key = Some(key);
         }
         let guard = Arc::clone(&self.op).try_lock_owned().ok();
         let mut opened = false;
+        let mut deferred = false;
         if let (
             Some(_),
             DirectRequest::Listen {
@@ -373,20 +427,32 @@ impl Direct {
                     super::listener::ERR_RELAY_ONLY,
                     super::listener::ERR_WINDOWS_RELAY_ONLY,
                 );
-            } else {
+            } else if super::listener::is_literal(addr) {
                 opened = self.open(core, &run, addr, *private_peers_only);
+            } else {
+                // A name needs a lookup, which must not run under the link lifecycle lock: the task opens it.
+                deferred = true;
             }
         }
         self.report(core);
         let (me, core, req) = (Arc::clone(self), Arc::clone(core), req.clone());
-        let h = tokio::spawn(async move {
+        self.spawn(async move {
             let _op = match guard {
                 Some(g) => g,
                 None => Arc::clone(&me.op).lock_owned().await,
             };
+            let opened = match (&req, deferred) {
+                (
+                    DirectRequest::Listen {
+                        addr,
+                        private_peers_only,
+                    },
+                    true,
+                ) => me.open_named(&core, &run, addr, *private_peers_only).await,
+                _ => opened,
+            };
             me.startup(&core, &run, &req, opened).await;
         });
-        self.keep_pending(h);
     }
 
     async fn startup(
@@ -401,7 +467,7 @@ impl Direct {
         }
         let tailnet = matches!(req, DirectRequest::Tailnet);
         if !tailnet || !self.opts.windows {
-            self.drop_stale_serve(core).await;
+            self.drop_stale_serve(core, run).await;
         }
         match req {
             DirectRequest::Tailnet => {
@@ -425,7 +491,8 @@ impl Direct {
     /// cancels it (every listener, watcher and probe with it), stops mDNS and leaves the serve route's removal to a
     /// task the lane's drain waits for.
     pub(crate) fn stop(self: &Arc<Self>, core: &Arc<Core>) {
-        let (run, lan_stop, tailnet_stop, route, listeners) = {
+        self.ended.store(true, Ordering::SeqCst);
+        let (run, lan_stop, tailnet_stop, route, listeners, key) = {
             let mut st = self.lock();
             st.stopping = true;
             st.lan_gen += 1;
@@ -439,8 +506,12 @@ impl Direct {
                 st.tailnet_stop.take(),
                 st.serve.take(),
                 std::mem::take(&mut st.listeners),
+                st.run_key.take(),
             )
         };
+        if let Some(k) = key {
+            core.release(k);
+        }
         for c in [run, lan_stop, tailnet_stop].into_iter().flatten() {
             c.cancel();
         }
@@ -450,18 +521,23 @@ impl Direct {
         self.stop_mdns();
         if let Some(route) = route.filter(|r| r.owned) {
             let (me, core) = (Arc::clone(self), Arc::clone(core));
-            let h = tokio::spawn(async move { me.release_route(&core, route).await });
-            self.keep_pending(h);
+            // Bounded by the daemon's drain, so the removal finishes before the run returns.
+            let bound = core
+                .settings()
+                .limits
+                .drain
+                .saturating_sub(Duration::from_secs(1));
+            let bound = bound.max(Duration::from_secs(1));
+            self.keep_pending(tokio::spawn(async move {
+                let _ = tokio::time::timeout(bound, me.release_route(&core, route)).await;
+            }));
         }
         self.report(core);
         // The drain waits for the closed listeners too.
-        let waits: Vec<JoinHandle<()>> = listeners
-            .into_iter()
-            .map(|l| tokio::spawn(async move { l.wait_done().await }))
-            .collect();
-        for h in waits {
-            self.keep_pending(h);
+        for l in listeners {
+            self.keep_pending(tokio::spawn(async move { l.wait_done().await }));
         }
+        self.stopped.send_replace(true);
     }
 }
 

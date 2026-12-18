@@ -7,8 +7,9 @@
 //!
 //! Deletion holds (P2-G) keep every uplink down; until P2-G a Rust node never holds one, so none counts here.
 //!
-//! Owner: lane P2-F (discovery). Ports `pen/internal/daemon/lanadvice.go`; the latch of an uplink that was up
-//! (`relayReachedUp`, `relayLastUp`) is kept from the relay board's states, read on every link change and tick.
+//! Owner: lane P2-F (discovery). Ports `pen/internal/daemon/lanadvice.go`. The latch of a configured uplink that was
+//! up (`relayReachedUp`, `relayLastUp`) is the relay board's, set at each transition (`RelayBoard::reached_up`,
+//! `RelayBoard::last_up`), so an up that drops between two looks still counts.
 //!
 //! [`Core::meant_to_be_reached`]: crate::runtime::Core::meant_to_be_reached
 
@@ -17,35 +18,18 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::broadcast::error::RecvError;
 
-use crate::runtime::{Core, Event};
+use crate::runtime::Core;
 
-/// The latch: whether a configured uplink was up during this run, and when one last was.
-#[derive(Debug, Default)]
-struct Latch {
-    reached_up: bool,
-    last_up: Option<Instant>,
-}
-
-impl Latch {
-    fn look(&mut self, core: &Core) -> bool {
-        let configured = core.config().relay_list();
-        let up = core
-            .relays()
-            .states(&configured)
-            .iter()
-            .any(|s| s.uplink == "up");
-        if up {
-            self.reached_up = true;
-            self.last_up = Some(Instant::now());
-        }
-        up
+/// `relayUsableLocked`: a configured uplink up now, or usable within `window`.
+fn usable(core: &Core, window: Duration) -> bool {
+    let r = core.relays();
+    if r.last_up().is_some_and(|t| t.elapsed() < window) {
+        return true;
     }
-
-    /// `relayUsableLocked`: up now or within `window`.
-    fn usable(&mut self, core: &Core, window: Duration) -> bool {
-        let up = self.look(core);
-        up || self.last_up.is_some_and(|t| t.elapsed() < window)
-    }
+    let configured = core.config().relay_list();
+    r.states(&configured)
+        .iter()
+        .any(|s| s.source.is_empty() && s.uplink == "up")
 }
 
 /// `lanAdviceLocked`: "" while undecided.
@@ -61,7 +45,8 @@ fn decide(reached_up: bool, window_over: bool, reached: bool) -> &'static str {
     }
 }
 
-/// `lanAdviceLoop` until `stop`: decides, publishes, then follows.
+/// `lanAdviceLoop` until the daemon stops: decides, publishes, then follows; it looks on every tick and every bus
+/// event (a link change among them).
 pub(crate) async fn advice_loop(core: Arc<Core>, window: Duration) {
     let mut stop = core.stop_signal();
     let mut events = core.bus().subscribe();
@@ -69,14 +54,12 @@ pub(crate) async fn advice_loop(core: Arc<Core>, window: Duration) {
     let start = Instant::now();
     let mut t = tokio::time::interval(every);
     t.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut latch = Latch::default();
     let mut decided = false;
     loop {
         if !decided {
-            latch.look(&core);
             let window_over = start.elapsed() >= window;
             let reached = window_over && core.meant_to_be_reached();
-            let advice = decide(latch.reached_up, window_over, reached);
+            let advice = decide(core.relays().reached_up(), window_over, reached);
             if !advice.is_empty() {
                 core.set_lan_advice(advice);
                 core.log(&format!(
@@ -86,7 +69,7 @@ pub(crate) async fn advice_loop(core: Arc<Core>, window: Duration) {
             }
         } else {
             let reached = core.meant_to_be_reached();
-            let advice = if !latch.usable(&core, window) && reached {
+            let advice = if !usable(&core, window) && reached {
                 "lan"
             } else {
                 "off"
@@ -100,10 +83,8 @@ pub(crate) async fn advice_loop(core: Arc<Core>, window: Duration) {
         }
         tokio::select! {
             _ = t.tick() => {}
-            e = events.recv() => match e {
-                Ok(Event::LinkChanged) | Err(RecvError::Lagged(_)) => {}
-                Ok(_) => {}
-                Err(RecvError::Closed) => return,
+            e = events.recv() => if let Err(RecvError::Closed) = e {
+                return;
             },
             _ = stop.stopped() => return,
         }

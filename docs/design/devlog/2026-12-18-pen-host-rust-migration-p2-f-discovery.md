@@ -31,8 +31,10 @@ Baseline: `goat2` at `ac4529f02a` (#6300, P2-A), 2026-12-18.
 
 ## Plan
 
-Files: `crates/goat2-pen-node/src/discovery/**`, `crates/goat2-pen-node/tests/p2f_*.rs`, this entry, and (authorized
-by the coordinator for the wildcard listen, see Decisions) one line in `scripts/lib/os-side-effect-allowlist.ts`.
+Files: `crates/goat2-pen-node/src/discovery/**`, `crates/goat2-pen-node/tests/p2f_*.rs`, this entry, and three
+changes outside the lane's folder that the coordinator authorized (Decisions 6 and 8): one line in
+`scripts/lib/os-side-effect-allowlist.ts`, the uplink latch in `crates/goat2-pen-node/src/runtime/relays.rs` and the
+close of connections still in HTTP in `crates/goat2-pen-net/src/direct.rs`.
 
 | File | Ports |
 |---|---|
@@ -50,10 +52,14 @@ by the coordinator for the wildcard listen, see Decisions) one line in `scripts/
 
 ## Decisions
 
-1. **Admission.** Every listener registers with `Core::admit` with `keep = !view.revoked[self]` and `close =
-   cancel its life`. The fail-closed state, this node's own `leave` (a self-revoke) and the shutdown therefore end it
-   under the hub lock before the bus announces anything; a listener opened after the transition is refused by the gate
-   and by the lane's `stopping` flag, both checked under a lock.
+1. **Admission.** The whole discovery run registers with `Core::admit` when it starts (`keep = !view.revoked[self]`,
+   `close = stop the run`), and so does every listener (`close = cancel its life`). The gate removes them under the hub
+   lock, in the same step that publishes the fail-closed state, a view that revokes this node (its own `leave`) or the
+   shutdown, so nothing registers after it; it calls their close right after that lock is released and before the bus
+   announces the change. The run's stop cancels every listener, watcher, probe and the mDNS task and removes the serve
+   route; each socket is gone once its server task observed the cancel (the tests assert the refusal). A listener or
+   route that would open after the transition is refused by the gate and by the lane's `stopping` flag, both checked
+   under a lock.
 2. **No lock across a network wait.** The lane keeps Go's two locks: `mu` (`std::sync`, never across `.await`) and
    `op` (async, held across listener closes and Tailscale CLI calls). Neither is a core lock; `mu` is taken after the
    link lifecycle lock and before the direct board, never with the hub. A test holds a Tailscale call open and shows
@@ -63,9 +69,11 @@ by the coordinator for the wildcard listen, see Decisions) one line in `scripts/
    tailnet listeners, a stale serve route, the watchers and mDNS. `stop` (shutdown, fail-closed) never blocks: it marks
    the run ended, cancels it (listeners, watchers, probes, mDNS) and leaves the serve route's removal and the
    listeners' last sockets to tasks the lane's drain awaits before the daemon returns.
-4. **A Tailscale call that ends after the run ended takes nothing back.** If the run ended while `tailscale serve`
-   was being asked, the route that call added is removed again and nothing fronts the closed backend (found by the
-   red-first check below).
+4. **A Tailscale call that ends after the run ended takes nothing back.** Every read of `tailscale serve` ends with the
+   run, the run's end is checked before each change (record, `--bg`), a change once made is finished (its status read
+   and its record), and the route is installed under `mu` together with the stop's check, so a route that comes back
+   after the run ended is never installed and is removed again. Typed decoding of `serve status` refuses a member of
+   the wrong type, as Go's does, so a malformed answer never reads as a free port.
 5. **Seams.** The integrator wires `DiscoveryLane::with_accept(opts, queue)` to P2-D's accept queue and
    `DiscoveryOptions::forget_relay_winner` to P2-D's winner cache; `DiscoveryOptions::from_env` reads
    `GOAT2_PEN_DIRECT_ADDRS`. Tests replace the interface list, default route, self-probe, Tailscale CLI, mDNS
@@ -74,6 +82,23 @@ by the coordinator for the wildcard listen, see Decisions) one line in `scripts/
    wildcard. The wildcard direct listener is the feature itself (Go's `:47021`), so the coordinator approved one
    `os-side-effect-apis` entry for `discovery/listener.rs` (`maxMatches: 2`) rather than hiding the constant. The
    Tailscale child spawns inside `spawn_guard::spawn_locked` with a scrubbed environment and `CREATE_NO_WINDOW`.
+7. **Stop fence and drain.** `stop` sets `ended` first (no spawn, open or signature after it), hands every piece of
+   its cleanup to the lane's pending set and then raises a fence; the lane task waits for the fence, for an operation
+   under way (its Tailscale calls end with the run), then for every tracked task until none is left. The serve route's
+   removal at the stop is bounded by the daemon's drain (5 s) minus one second.
+8. **Signed addrs at the append.** The signer re-checks, under the mesh writer, that the run has not ended, that the
+   set is still the mesh the list was made for and that this node is still a member: a signer queued behind a revoke
+   of this node (its leave) or behind the shutdown signs nothing.
+9. **LAN advice latch.** Go latches `relayReachedUp` / `relayLastUp` at each uplink transition (`daemon.go:1012-1025`).
+   The relay board now keeps both, set in `set_uplink` for configured relays (authorized change to P2-A's
+   `runtime/relays.rs`), and the advice reads them, so an up that dropped before the advice looked still counts.
+10. **Connections still in HTTP end with the listener.** `goat2-pen-net`'s `DirectServer` now runs each connection
+   still in HTTP as one of its tasks: the end of the server's life closes it and `wait` returns only after it, as Go's
+   `srv.Close` does (authorized change to P1-D's `direct.rs`).
+11. **Smaller Go parity fixes.** A listen address that names a host is looked up in the startup task, never under
+   the link lifecycle lock; mDNS starts after lan mode is in force (a switch from tailnet included); a probe the run's
+   end cut short counts as failed and candidates are dropped when the listeners changed meanwhile; the unknown-mode
+   error quotes as Go's `%q` (`goat2_pen_proto::control::go_quote`).
 
 Wire: `direct.set` answers Go's `DirectSetResult` and Go's error texts; `status` advertises `direct.set/1` and
 `direct.mode/1` (and `direct.serve/1` on Windows) once the lane is installed (D9).
@@ -82,47 +107,53 @@ Wire: `direct.set` answers Go's `DirectSetResult` and Go's error texts; `status`
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat/3c65411c` | P2-F thread | `discovery/`, `tests/p2f_*.rs`, this entry, one allowlist line | see PR (2026-12-18) |
+| `goat/3c65411c` | P2-F thread | `discovery/`, `tests/p2f_*.rs`, this entry; authorized: one allowlist line, `runtime/relays.rs` latch, `goat2-pen-net` `direct.rs` close | see PR (2026-12-18) |
 
 ## Verification Proofs
 
-On `goat/3c65411c`, base `ac4529f02a` (macOS arm64, Go 1.26.4 oracle built from this checkout):
+On `goat/3c65411c`, base `ac4529f02a` (macOS arm64, Go 1.26.4 oracle built from this checkout).
 
-- `cargo test --locked -p goat2-pen-node`: exit 0 (lib 24 incl. the lane's unit tests: address rules, budget,
-  status projection, port states, listen errors, addrs file, advice; `switch` 5, `lanes` 6, `failclosed` 7 unchanged;
-  `p2f_direct` 2, `p2f_failclosed` 4, `p2f_candidates` 1, `p2f_addrs_go` 1).
+- `cargo test --locked -p goat2-pen-node -p goat2-pen-net`: exit 0. Node lib 27 (the lane's units: address rules,
+  budget, status projection, typed serve status and malformed answers, listen errors, addrs file, the append check,
+  advice; the board latch); `switch` 5, `lanes` 6, `failclosed` 7 unchanged; `p2f_direct` 2, `p2f_failclosed` 6,
+  `p2f_candidates` 1, `p2f_advice` 1, `p2f_addrs_go` 1. Net lib 33 (one new), its integration suites unchanged.
 - `p2f_direct`: lan / off / lan again / legacy `{"lan":true}` / unknown mode / tailnet with no Tailscale address,
   each answer compared to Go's JSON, each listener checked over TCP (`/v1/node` answers this node; refused after off);
   unverified `direct.set` refused `impl_unverified`; the snapshot stream follows. Windows rules: lan is
   `windows_relay_only`; tailnet adds GOAT's route to a fake Tailscale CLI, names it in `tailscale-serve.json`, removes
   both on off; a port someone else serves is left untouched and nothing listens.
-- `p2f_failclosed`: `signout.pending` fails the node closed and the listener is refused at once, board `off`, and
-  `direct.set` is refused; a self-revoke commit closes it; `stop` returns only after the socket is gone; a Tailscale
-  call blocked mid-`direct.set` leaves `status` and `commit_mesh` answering, and after the node fails closed the late
-  route is removed again and nothing listens. Red first: with the guard of Decision 4 disabled this test fails at
-  `p2f_failclosed.rs:175` (the answer showed `100.101.102.103:<port>`).
+- `p2f_failclosed`: `signout.pending` fails the node closed, the listener is refused, the board is `off` and
+  `direct.set` is refused; a self-revoke stops the whole run before any daemon stop (listener, mDNS goodbye heard by a
+  peer, `direct.set` answers Go's `direct.set while the daemon is not running`, the owned serve route and its record
+  removed); `stop` returns only after the socket is gone; a Tailscale read blocked mid-`direct.set` leaves `status`
+  and `commit_mesh` answering, and once the node failed closed no `--bg` is ever sent and nothing listens. Red first
+  (round 1): with the late-route guard disabled the blocked-call test failed at its answer check.
 - `p2f_candidates`: wildcard listener reported through the listen seam; failed self-probes give `lan_unreachable`
   naming `192.168.77.5`; after a fresh listener the candidates are `[100.100.5.6:p, 192.168.77.5:p]` (`docker0` and the
   failed `en1` left out), the addrs answer decodes to them plus the relay list, the view and `addrs.json` hold the
   signed Tailscale address, mDNS admits the same-mesh peer only, `direct_urls_for_member` appends its mDNS endpoint,
-  the peer hears this node's record (port, LAN address, Tailscale address), and off withdraws everything (an empty
-  record with a higher counter).
+  the peer hears this node's record, and off withdraws everything (an empty record with a higher counter).
+- `p2f_advice`: a link driver whose uplink goes up and back to connecting inside its start, before any task runs, on
+  a node meant to be reached with a 10-minute window: the first advice is `off` at once.
 - `p2f_addrs_go`: Rust signs `127.0.0.1:p`; Go's offline `ls --json` (which verifies every record on load) lists it
-  with the same `addrsN`; the Go daemon (direct off, ready descriptor first) withdraws it at `n+1` and records that in
-  `addrs.json`; Rust loads Go's record and file and signs its next list at `n+2`; Go lists it again.
-- `cargo clippy --locked -p goat2-pen-node --all-targets -- -D warnings`, `cargo fmt --all --check`,
+  with the same `addrsN`; the Go daemon (direct off, ready descriptor first, killed and reaped if a step fails)
+  withdraws it at `n+1` and records that in `addrs.json`; Rust loads Go's record and file and signs its next list at
+  `n+2`; Go lists it again.
+- `goat2-pen-net` `direct::tests::the_end_of_life_closes_connections_still_in_http`: half a request, then the end of
+  life: `wait` returns and the client reads EOF within 2 s. Red first: with the old detached handler it failed (no EOF
+  before the 10 s pending timeout).
+- `cargo clippy --locked -p goat2-pen-node -p goat2-pen-net --all-targets -- -D warnings`, `cargo fmt --all --check`,
   `cargo metadata --format-version 1 --no-deps | python3 scripts/check-layers.py` and `--manifests`,
-  `pnpm check:ratchets` (exit 0; `rust-file-lines-over-1000` 133/134 as on the base, every new file under 650 lines),
+  `pnpm check:ratchets` (exit 0; `rust-file-lines-over-1000` 133/134 as on the base, every new file under 750 lines),
   `node scripts/check-discipline.ts` (0 findings), `git diff --check`: clean.
-- 30 consecutive runs of `p2f_direct`, `p2f_failclosed` and `p2f_candidates`: no failure (one race in the test's
-  own read of `addrs.json` was fixed by waiting for the file, which Go also writes after the commit).
+- Review: Astra (`gpt-6.3-astra`, high) round 1 on `b25a7b225b`: CHANGES REQUESTED, 6 P1, 4 P2, 2 P3; every item is
+  addressed above (Decisions 1, 4, 7 to 11; the devlog's closure wording corrected). Round 2: see the PR.
 
 NOT RUN: Windows build and tests locally (`ring` needs the MSVC headers for a cross check here); the Windows-only
-paths (`GetAdaptersAddresses`, `CREATE_NO_WINDOW`) need `lane=windows` CI.
+paths (`GetAdaptersAddresses`, `CREATE_NO_WINDOW`) are covered by `lane=windows` CI.
 NOT RUN: the 50-run load proof of the Go-child test (`p2f_addrs_go`) on an idle lane machine; it waits for the
 child's ready line before any deadline.
-NOT RUN: live multicast mDNS from the daemon (the lane runs `goat2-pen-discovery`'s transport, whose live test is
-P1-E's).
+NOT RUN: live multicast mDNS from the daemon and a real Tailscale CLI (P1-E's live test covers the transport).
 
 ## Open Gaps
 

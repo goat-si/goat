@@ -24,6 +24,7 @@ use goat2_pen_net::clock::Cancel;
 use goat2_pen_proto::mesh::record::{RecordFields, TYPE_ADDRS, valid_addr};
 use goat2_pen_proto::mesh::view::Member;
 use goat2_pen_proto::strictjson::{Fields, Value};
+use goat2_pen_store::mesh_file::MeshFile;
 
 use super::direct::Direct;
 use super::rules::serving;
@@ -81,6 +82,22 @@ fn published<'a>(me: &'a Member, rec: Option<&'a SignedAddrs>) -> (&'a [String],
         Some(r) if r.n > me.addrs_n => (&r.addrs, r.n),
         _ => (me.addrs.as_deref().unwrap_or(&[]), me.addrs_n),
     }
+}
+
+/// The check at the append itself, under the mesh writer: the set is still the mesh the list was made for, this node
+/// is still a member of it (a revoke, its own leave included, may have committed since the list was read), and the
+/// run has not ended (stop, fail-closed, shutdown).
+pub(crate) fn may_sign(mf: &mut MeshFile, mesh: &str, me: &str, ended: bool) -> Result<(), String> {
+    if ended {
+        return Err("addrs: the run ended; nothing is signed".into());
+    }
+    if mf.set.mesh_id != mesh {
+        return Err("addrs: the mesh changed; the next check signs in the new one".into());
+    }
+    if !mf.set.view().members.contains_key(me) {
+        return Err("addrs: this node is no longer a member of its mesh".into());
+    }
+    Ok(())
 }
 
 impl Direct {
@@ -194,9 +211,8 @@ impl Direct {
             return false;
         };
         let res = core.commit_mesh(|mf| {
-            if mf.set.mesh_id != mesh {
-                return Err("addrs: the mesh changed; the next check signs in the new one".into());
-            }
+            let ended = self.ended() || core.bus().stop_reason().is_some();
+            may_sign(mf, &mesh, &keys.sign_pub, ended)?;
             mf.set
                 .append(&id, TYPE_ADDRS, at, &fields)
                 .map_err(|e| e.to_string())
@@ -244,7 +260,7 @@ impl Direct {
             return;
         }
         let (me, core, run) = (Arc::clone(self), Arc::clone(core), run.clone());
-        tokio::spawn(async move {
+        self.spawn(async move {
             loop {
                 me.addrs_dirty.store(false, Ordering::SeqCst);
                 if run.is_cancelled() {
@@ -310,5 +326,38 @@ mod tests {
         assert_eq!(published(&me, Some(&rec)), (&[][..], 4));
         let older = SignedAddrs { n: 2, ..rec };
         assert_eq!(published(&me, Some(&older)).1, 3);
+    }
+
+    /// A signer that read the view before a revoke of this node committed is refused at the append, under the
+    /// writer: the list never lands after the leave, whatever order the two took the writer in.
+    #[test]
+    fn the_append_rechecks_membership_mesh_and_run() {
+        use goat2_pen_proto::mesh::record::{EPOCH_SHARED, TYPE_REVOKE};
+        use goat2_pen_proto::wire::ChannelTag;
+        let dir = tempfile::tempdir().unwrap();
+        let home = goat2_pen_store::Home::open_dir_with(
+            ChannelTag::Release,
+            &dir.path().join("pen"),
+            Some(dir.path()),
+        )
+        .unwrap();
+        let (id, _) = home.ensure_identity().unwrap();
+        let mut mf = MeshFile::found(&home, EPOCH_SHARED, &id, "n", 1_700_000_000_000).unwrap();
+        let mesh = mf.set.mesh_id.clone();
+        let me = id.sign_pub_b64();
+        assert_eq!(may_sign(&mut mf, &mesh, &me, false), Ok(()));
+        assert!(may_sign(&mut mf, &mesh, &me, true).is_err());
+        assert!(may_sign(&mut mf, "another", &me, false).is_err());
+        let revoke = RecordFields {
+            subjects: Some(vec![me.clone()]),
+            ..RecordFields::default()
+        };
+        mf.set
+            .append(&id, TYPE_REVOKE, 1_700_000_000_001, &revoke)
+            .unwrap();
+        assert_eq!(
+            may_sign(&mut mf, &mesh, &me, false),
+            Err("addrs: this node is no longer a member of its mesh".into())
+        );
     }
 }

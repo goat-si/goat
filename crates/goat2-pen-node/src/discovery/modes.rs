@@ -12,6 +12,7 @@ use std::time::{Duration, SystemTime};
 
 use goat2_pen_net::clock::Cancel;
 use goat2_pen_proto::control::answers::DirectSetResult;
+use goat2_pen_proto::control::go_quote;
 
 use super::direct::{Direct, Every};
 use super::listener::{
@@ -32,14 +33,9 @@ pub fn parse_direct_mode(mode: &str, lan: bool) -> Result<&'static str, String> 
         MODE_LAN => Ok(MODE_LAN),
         other => Err(format!(
             "direct.set: unknown mode {} (off, tailnet or lan)",
-            go_quote(other)
+            go_quote(other.as_bytes())
         )),
     }
-}
-
-/// Go's `%q` for the text of an error.
-fn go_quote(s: &str) -> String {
-    serde_json::to_string(s).unwrap_or_default()
 }
 
 /// The tailnet watcher's debounce (`tailnetWatch`).
@@ -151,7 +147,7 @@ impl Direct {
         };
         let (me, core) = (Arc::clone(self), Arc::clone(core));
         let period = self.opts.tailnet_every;
-        tokio::spawn(async move {
+        self.spawn(async move {
             let mut w = TailnetWatch::default();
             let mut tick = Every::new(period);
             while tick.next(&stop).await {
@@ -283,6 +279,7 @@ impl Direct {
         }
         let before = self.backend().len();
         self.lock().controlled = true;
+        let mut start_mdns = false;
         match mode {
             MODE_LAN => {
                 self.stop_tailnet_watch();
@@ -293,8 +290,8 @@ impl Direct {
                     if relay_only(&addr, self.opts.windows) {
                         self.stop_mdns();
                         self.lock().fail(ERR_RELAY_ONLY, ERR_WINDOWS_RELAY_ONLY);
-                    } else if self.open(core, &run, &addr, private_only) {
-                        self.start_mdns_once(core, &run).await;
+                    } else if self.open_named(core, &run, &addr, private_only).await {
+                        start_mdns = true;
                     } else {
                         self.stop_mdns();
                     }
@@ -319,6 +316,10 @@ impl Direct {
             }
         }
         self.lock().mode = mode;
+        if start_mdns {
+            // After the mode is in force (a switch from tailnet included); Go's `startMDNSOnce` after the open.
+            self.start_mdns_once(core, &run).await;
+        }
         if mode == MODE_LAN && !self.backend().is_empty() {
             self.start_lan_watch(core, &run);
             self.start_lan_tailnet(core, &run);
