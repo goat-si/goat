@@ -400,4 +400,18 @@ describe("an answered request.ask keeps its draft visible (#6296)", () => {
   it("folds the draft when the question was dismissed", () => {
     expect(shownTexts(rows(draftTurn("cancel")))).toEqual(["Tell me what to change."]);
   });
+
+  it("keeps the draft in a replay the host folded after the next turn", () => {
+    const nextTurn = [
+      accepted(10, "i2", "make it shorter"),
+      started(11, "r2", ["i2"]),
+      finalReply(12, "r2", "a-shorter", "Shortened."),
+      finished(13, "r2"),
+    ];
+    const answered = fakeFoldSettledTurns([...draftTurn("answered"), ...nextTurn]);
+    expect(answered.foldedTurns.map((turn) => turn.runId)).toEqual(["r1"]);
+    expect(shownTexts(rows(answered.lines))).toEqual([draft, "Tell me what to change.", "Shortened."]);
+    const dismissed = fakeFoldSettledTurns([...draftTurn("cancel"), ...nextTurn]);
+    expect(shownTexts(rows(dismissed.lines))).toEqual(["Tell me what to change.", "Shortened."]);
+  });
 });

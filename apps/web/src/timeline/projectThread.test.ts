@@ -40,6 +40,26 @@ describe("fork history projection cache", () => {
     expect(cache.inheritedProjection([...segments], true)).not.toBe(inherited);
     expect(cache.inheritedProjection(segments, false)).toBeNull();
   });
+
+  // #6296: a fork keeps the parent's answered questions, so the draft such a question was about stays out of the fold.
+  it("carries the parent's answered request ids into the fork's projection", () => {
+    const cache = createForkHistoryProjection();
+    const lines = [
+      accepted(1, "i", "draft a reply"),
+      started(2, "r", ["i"]),
+      line(3, at(3), { type: "item.completed", runId: "r", engineLocator: null, item: item("t", "r", "item_req-ask", at(3), { type: "user_input_request", requestId: "req-ask", questions: [{ id: "review", header: "Draft", question: "Does this draft work?", options: [{ label: "Looks good", description: "Send it" }, { label: "I have edits", description: "Change it" }] }] }) }),
+      line(3, at(3), { type: "request.opened", requestId: "req-ask", runId: null, itemId: "item_req-ask", kind: "question", origin: "agent", summary: "Does this draft work?" }),
+      line(4, at(4), { type: "request.resolved", requestId: "req-ask", outcome: "answered", answers: { review: "I have edits" } }),
+      finished(5, "r"),
+    ];
+    const segments = [{ threadId: "parent", epoch: "e", through: 5, lines, contextLines: [] }];
+    const childLines = [started(1, "child-run", [])];
+    const childProjected = project(childLines);
+    const composed = cache.combine(cache.inheritedProjection(segments, true), cache.childProjection(true, "child", childLines, childProjected, {}, undefined));
+    expect(composed?.answeredRequestIds.has("req-ask")).toBe(true);
+    expect(cache.project(childProjected, composed, "child").answeredRequestIds.has("req-ask")).toBe(true);
+    expect(childProjected.answeredRequestIds.has("req-ask")).toBe(false);
+  });
 });
 
 describe("projectGoat2Thread", () => {

@@ -324,17 +324,21 @@ export function composeGoat2History(sources: ReadonlyArray<Pick<Goat2ThreadInput
   addresses: Map<string, HistoryAddress>;
   runs: Map<string, { sourceThreadId: string; originalRunId: string }>;
   decorationKeys: Map<string, string>;
+  /** Every source's answered request ids (#6296). Items keep their own request id, so a question inherited by a fork matches. */
+  answeredRequestIds: Set<string>;
 } {
   const visibleTurnItems: OrchestrationV2ProjectedTurnItem[] = [];
   const addresses = new Map<string, HistoryAddress>();
   const runs = new Map<string, { sourceThreadId: string; originalRunId: string }>();
   const decorationKeys = new Map<string, string>();
+  const answeredRequestIds = new Set<string>();
   for (const source of sources) {
     const bySeq = new Map<number, LogLine>();
     for (const line of source.contextLines ?? []) bySeq.set(line.seq, line);
     for (const line of source.lines) bySeq.set(line.seq, line);
     const lines = [...bySeq.values()].sort((a, b) => a.seq - b.seq);
     const projected = source.projected ?? projectGoat2Lines(source.threadId, lines);
+    for (const id of projected.answeredRequestIds) answeredRequestIds.add(id);
     const qualify = (id: string) => qualifyHistoryId(source.threadId, id);
     const owners = new ItemIdOwners();
     const originalItems = new Map<string, { itemId: string; runId: string | null; messageId?: string }>();
@@ -361,7 +365,7 @@ export function composeGoat2History(sources: ReadonlyArray<Pick<Goat2ThreadInput
       visibleTurnItems.push({ ...row, position: visibleTurnItems.length, visibility: source.inherited ? "inherited" : row.visibility, sourceItemId: id, item: qualified } as OrchestrationV2ProjectedTurnItem);
     }
   }
-  return { visibleTurnItems, addresses, runs, decorationKeys };
+  return { visibleTurnItems, addresses, runs, decorationKeys, answeredRequestIds };
 }
 
 /**
