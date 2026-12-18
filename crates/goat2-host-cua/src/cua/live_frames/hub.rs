@@ -162,6 +162,8 @@ struct HubState {
     last_helper_unavailable: HashMap<String, PreviewFrameNoPicture>,
     started_at: Instant,
     needs_retry: bool,
+    /// The last picture fanned out per target key (see [`delivery::DeliveredFrame`]).
+    last_delivered: HashMap<String, delivery::DeliveredFrame>,
 }
 
 /// Maximum time allowed for a capture source to stop after its last viewer leaves.
