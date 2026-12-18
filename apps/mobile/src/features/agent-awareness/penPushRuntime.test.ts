@@ -4,8 +4,8 @@ const mocks = vi.hoisted(() => ({
   getPermissionsAsync: vi.fn(async () => ({ granted: false, status: "undetermined", canAskAgain: true })),
   requestPermissionsAsync: vi.fn(async () => ({ granted: true, status: "granted", canAskAgain: true })),
   getDevicePushTokenAsync: vi.fn(async () => ({ type: "android", data: "fcm-token" })),
-  registerPushDevice: vi.fn(async () => ({ deviceId: "d", statusCode: 201, registered: true, registeredAtMs: 1 })),
-  unregisterPushDevice: vi.fn(async () => undefined),
+  registerPushDevice: vi.fn(async (_options: Record<string, unknown>) => ({ deviceId: "d", statusCode: 201, registered: true, registeredAtMs: 1 })),
+  unregisterPushDevice: vi.fn(async (_options: Record<string, unknown>) => undefined),
   store: new Map<string, string>(),
 }));
 

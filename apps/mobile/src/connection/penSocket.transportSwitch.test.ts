@@ -18,7 +18,7 @@ const goTrap = vi.hoisted(() => {
 });
 function rustAdapter(overrides: Record<string, unknown> = {}) {
   return {
-    openSocket: vi.fn(async () => "rs-sock-1"),
+    openSocket: vi.fn(async (_options: { readonly nodeId: string }) => "rs-sock-1"),
     cancelOpen: vi.fn(async () => undefined),
     sendText: vi.fn(async () => undefined),
     closeSocket: vi.fn(async () => undefined),
@@ -76,7 +76,7 @@ describe("PenSocket on the Rust transport only (mobile Pen L3-A)", () => {
       nodeId: "node-pair", noisePub: "pub", relays: ["wss://relay.example"], loadNoiseKey: async () => "priv", purpose: "pairing",
     });
     await vi.waitFor(() => expect(adapter.openSocket).toHaveBeenCalledTimes(2));
-    expect(adapter.openSocket.mock.calls.map(([options]) => (options as { nodeId: string }).nodeId).sort()).toEqual(["node-pair", "node-rust"]);
+    expect(adapter.openSocket.mock.calls.map(([options]) => options.nodeId).sort()).toEqual(["node-pair", "node-rust"]);
     expect(kv.getStringSync(PEN_TRANSPORT_STORAGE_KEY)).toBeNull();
     machine.close();
     pairing.close();

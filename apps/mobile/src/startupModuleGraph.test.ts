@@ -589,4 +589,3 @@ describe.each(["ios", "android"] as const)("%s production module graph without G
     expect(GO_PEN_NATIVE_LOOKUP.test('requireOptionalNativeModule("GoatPenRs")')).toBe(false);
   });
 });
-

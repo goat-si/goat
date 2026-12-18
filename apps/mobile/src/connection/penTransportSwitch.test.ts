@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { createMemoryKvBackend, resetHotShellStoreForTests, type HotShellKvStore } from "../persistence/hot-shell-store";
 import {
   PEN_TRANSPORT_CRASH_LIMIT,
@@ -111,7 +111,7 @@ describe("penTransportSwitch", () => {
   it("refuses the claim when the marker cannot be written, so a crash cannot go uncounted", () => {
     const kv = createMemoryKvBackend();
     penTransportLaunch({ kv, isDurable: () => true });
-    kv.setStringSync = () => { throw new Error("busy"); };
+    vi.spyOn(kv, "setStringSync").mockImplementation(() => { throw new Error("busy"); });
     expect(armPenHintInit()).toBe("failed");
   });
 
@@ -120,11 +120,10 @@ describe("penTransportSwitch", () => {
     penTransportLaunch({ kv, isDurable: () => true });
     const loaded = armPenHintInit();
     if (typeof loaded !== "function") throw new Error("expected a disarm");
-    const write = kv.setStringSync.bind(kv);
-    kv.setStringSync = () => { throw new Error("busy"); };
+    const refuse = vi.spyOn(kv, "setStringSync").mockImplementation(() => { throw new Error("busy"); });
     loaded();
     expect(record(kv)).toMatchObject({ hintInitPending: true });
-    kv.setStringSync = write;
+    refuse.mockRestore();
     notifyPenTransportAppBackgrounded();
     expect(record(kv)).toEqual(FRESH);
     notifyPenTransportAppForegrounded();
