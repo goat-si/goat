@@ -518,8 +518,14 @@ impl Account {
         let Some(m) = self.hooks.membership() else {
             return Err(LoginErr::Other(MEMBERSHIP_ABSENT.into()));
         };
-        // The outgoing join barrier, then T2 and T4 again under the admission lock right before the replacement.
+        // The outgoing join barrier with its drain of account admissions under way (bounded by the flight's ctx, as
+        // account_join.go:806 and outgoing.go:16-33), then T2 and T4 again under the admission lock right before the
+        // replacement.
         let end = m.begin_outgoing_join().await.map_err(LoginErr::Other)?;
+        if self.drain_account_admissions(Some(ctx)).await.is_err() {
+            drop(end);
+            return Err(LoginErr::Canceled);
+        }
         let admit = m.admit.lock().await;
         if let Err(e) = self.check_join_not_aborted(ctx, flow.join_gen) {
             drop(admit);

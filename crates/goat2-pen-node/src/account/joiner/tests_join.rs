@@ -407,3 +407,35 @@ async fn a_cancel_while_the_save_waits_for_acct_save_refuses_the_write() {
         assert_eq!(Lanes.local_account(&n.acct), None, "guarded={guarded}");
     }
 }
+
+/// The account join's barrier drains the account admissions under way (account_join.go:806, outgoing.go:16-33): it
+/// waits while one runs, ends once none does, and its flight's cancel ends the wait with `context canceled`.
+#[tokio::test]
+async fn the_join_barrier_drains_account_admissions_and_its_cancel_ends_the_wait() {
+    let n = node(Fake::new(), None, |_| {});
+    let admissions = &n.acct.shared().admissions;
+    admissions.store(1, Ordering::SeqCst);
+    let ctx = Cancel::new();
+    let wait = n.acct.drain_account_admissions(Some(&ctx));
+    tokio::pin!(wait);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut wait)
+            .await
+            .is_err(),
+        "an admission under way holds the join"
+    );
+    admissions.store(0, Ordering::SeqCst);
+    tokio::time::timeout(Duration::from_secs(10), wait)
+        .await
+        .expect("the drain ends once no admission runs")
+        .unwrap();
+
+    admissions.store(1, Ordering::SeqCst);
+    let ctx = Cancel::new();
+    let started = std::time::Instant::now();
+    let wait = n.acct.drain_account_admissions(Some(&ctx));
+    ctx.cancel();
+    assert!(wait.await.is_err(), "the flight's cancel ends the wait");
+    assert!(started.elapsed() < Duration::from_secs(2));
+    admissions.store(0, Ordering::SeqCst);
+}

@@ -9,8 +9,6 @@
 //! Owner: lane P2-G (account), part `codes`.
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
-use std::time::Duration;
 
 use goat2_pen_net::clock::Cancel;
 use goat2_pen_net::conn::{Link, close_code};
@@ -37,14 +35,11 @@ use crate::runtime::{Core, Live, LiveKey};
 use crate::sessions::Secure;
 use crate::sessions::race::{Initiator, Target};
 
-/// `beginOutgoingJoin`'s poll of account admissions under way (`outgoing.go:25-32`).
-const ADMISSIONS_POLL: Duration = Duration::from_millis(20);
-
 /// The refusal of a second outgoing join (`codejoin.go:480-482`).
 pub(crate) const ERR_JOINING: &str = "another code join or invite join is running on this node";
 
-/// `beginOutgoingJoin`: P2-B's guard (ended when the returned guard drops, Go's `clear`), then the wait for account
-/// admissions under way (Go waits them out too).
+/// `beginOutgoingJoin`: P2-B's guard (ended when the returned guard drops, Go's `clear`), then the lane's shared wait
+/// for account admissions under way ([`Account::drain_account_admissions`]).
 async fn begin_outgoing_join<'a>(
     acct: &Account,
     m: &'a Membership,
@@ -56,13 +51,9 @@ async fn begin_outgoing_join<'a>(
             e
         }
     })?;
-    let mut stop = acct.core.stop_signal();
-    while acct.shared().admissions.load(Ordering::SeqCst) != 0 {
-        tokio::select! {
-            () = tokio::time::sleep(ADMISSIONS_POLL) => {}
-            _ = stop.stopped() => return Err("context canceled".into()),
-        }
-    }
+    acct.drain_account_admissions(None)
+        .await
+        .map_err(|_| "context canceled".to_owned())?;
     Ok(end)
 }
 

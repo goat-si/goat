@@ -162,7 +162,45 @@ impl Account {
             .deleting
             .load(std::sync::atomic::Ordering::SeqCst)
     }
+
+    /// The account half of Go's `beginOutgoingJoin` (outgoing.go:25-32), shared by the code join and the account
+    /// join (account_join.go:806): after P2-B's barrier, waits for the account admissions and approvals under way
+    /// (`accountAdmissions`) to finish, polling every 20 ms, until `cancel` ends or the daemon stops (Go's
+    /// `ctx.Done()`, an error the caller maps to `context canceled`).
+    pub(crate) async fn drain_account_admissions(
+        &self,
+        cancel: Option<&goat2_pen_net::clock::Cancel>,
+    ) -> Result<(), DrainCanceled> {
+        let mut stop = self.core.stop_signal();
+        let cancelled = async {
+            match cancel {
+                Some(c) => c.cancelled().await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::pin!(cancelled);
+        while self
+            .shared
+            .admissions
+            .load(std::sync::atomic::Ordering::SeqCst)
+            != 0
+        {
+            tokio::select! {
+                () = tokio::time::sleep(ADMISSIONS_POLL) => {}
+                () = &mut cancelled => return Err(DrainCanceled),
+                _ = stop.stopped() => return Err(DrainCanceled),
+            }
+        }
+        Ok(())
+    }
 }
+
+/// `beginOutgoingJoin`'s poll of account admissions under way (`outgoing.go:25-32`).
+pub(crate) const ADMISSIONS_POLL: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// The drain of [`Account::drain_account_admissions`] ended by its context (Go's `ctx.Err()`, `context canceled`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DrainCanceled;
 
 /// The account lane (see the module docs).
 pub struct AccountLane {
