@@ -1,0 +1,361 @@
+{
+  "baselineCommit": "a89b76534ac",
+  "guards": {
+    "sqlite-wal-missing-pragmas": [
+      {
+        "file": "apps/mobile/src/persistence/hot-shell-store.ts",
+        "count": 2,
+        "reason": "Pre-existing baseline (SQLite WAL open site missing PRAGMA journal_size_limit; SQLite WAL open site missing PRAGMA auto_vacuum)"
+      },
+      {
+        "file": "apps/mobile/src/persistence/mobile-database.ts",
+        "count": 2,
+        "reason": "Pre-existing baseline (SQLite WAL open site missing PRAGMA journal_size_limit; SQLite WAL open site missing PRAGMA auto_vacuum)"
+      },
+      {
+        "file": "crates/goat2-client-cache/src/connection.rs",
+        "count": 1,
+        "reason": "Pre-existing baseline (SQLite WAL open site missing PRAGMA auto_vacuum)"
+      },
+      {
+        "file": "crates/goat2-host-bot/src/bot/proactive/store.rs",
+        "count": 1,
+        "reason": "Pre-existing baseline (SQLite WAL open site missing PRAGMA journal_size_limit)"
+      },
+      {
+        "file": "crates/goat2-host-engines/src/providers/usage_ledger/ledger_db.rs",
+        "count": 2,
+        "reason": "Pre-existing baseline (SQLite WAL open site missing PRAGMA journal_size_limit; SQLite WAL open site missing PRAGMA auto_vacuum)"
+      },
+      {
+        "file": "crates/goat2-host-memory/src/memory/bot_notes/index.rs",
+        "count": 1,
+        "reason": "Pre-existing baseline (SQLite WAL open site missing PRAGMA journal_size_limit)"
+      },
+      {
+        "file": "crates/goat2-host-mesh/src/offline_trust/store.rs",
+        "count": 2,
+        "reason": "Pre-existing baseline (SQLite WAL open site missing PRAGMA journal_size_limit; SQLite WAL open site missing PRAGMA auto_vacuum)"
+      },
+      {
+        "file": "crates/goat2-host-ports/src/mcp/keys.rs",
+        "count": 1,
+        "reason": "Pre-existing baseline (SQLite WAL open site missing PRAGMA journal_size_limit)"
+      },
+      {
+        "file": "crates/goat2-host-ports/src/scheduled_tasks/store.rs",
+        "count": 1,
+        "reason": "Pre-existing baseline (SQLite WAL open site missing PRAGMA journal_size_limit)"
+      },
+      {
+        "file": "crates/goat2-host-screen/src/screen/site_notes.rs",
+        "count": 2,
+        "reason": "Pre-existing baseline (SQLite WAL open site missing PRAGMA journal_size_limit; SQLite WAL open site missing PRAGMA auto_vacuum)"
+      },
+      {
+        "file": "crates/goat2-host-search/src/search/mod.rs",
+        "count": 1,
+        "reason": "Pre-existing baseline (SQLite WAL open site missing PRAGMA journal_size_limit)"
+      },
+      {
+        "file": "crates/goat2-memory/src/index.rs",
+        "count": 1,
+        "reason": "Pre-existing baseline (SQLite WAL open site missing PRAGMA journal_size_limit)"
+      },
+      {
+        "file": "crates/goat2-memory/src/sync_db/state.rs",
+        "count": 1,
+        "reason": "Pre-existing baseline (SQLite WAL open site missing PRAGMA journal_size_limit)"
+      },
+      {
+        "file": "crates/goat2-thread-store/src/limit_auto_resume.rs",
+        "count": 2,
+        "reason": "Pre-existing baseline (SQLite WAL open site missing PRAGMA journal_size_limit; SQLite WAL open site missing PRAGMA auto_vacuum)"
+      },
+      {
+        "file": "crates/goat2-thread-store/src/remote_card_cache.rs",
+        "count": 2,
+        "reason": "Pre-existing baseline (SQLite WAL open site missing PRAGMA journal_size_limit; SQLite WAL open site missing PRAGMA auto_vacuum)"
+      }
+    ],
+    "sqlite-length-cast-blob": [
+      {
+        "file": "apps/mobile/src/persistence/mobile-database.ts",
+        "count": 4,
+        "reason": "Pre-existing baseline (Use octet_length(...) instead of LENGTH(CAST(payload AS BLOB)))"
+      },
+      {
+        "file": "crates/goat2-host-screen/src/screen/journal/steps.rs",
+        "count": 1,
+        "reason": "Pre-existing baseline (Use octet_length(...) instead of length(CAST(key AS BLOB)))"
+      },
+      {
+        "file": "crates/goat2-host-store/src/artifacts/kv.rs",
+        "count": 2,
+        "reason": "Pre-existing baseline (Use octet_length(...) instead of length(CAST(key AS BLOB)); Use octet_length(...) instead of length(CAST(value AS BLOB)))"
+      },
+      {
+        "file": "crates/goat2-memory/src/external.rs",
+        "count": 1,
+        "reason": "Pre-existing baseline (Use octet_length(...) instead of LENGTH(CAST(content AS BLOB)))"
+      }
+    ],
+    "mobile-unbounded-keepalive-atom": [
+      {
+        "file": "apps/mobile/src/features/goat-bot/keptPerComputerStore.ts",
+        "count": 5,
+        "reason": "Pre-existing baseline (Unbounded Atom.keepAlive inside Atom.family retains every key for the mobile session)"
+      },
+      {
+        "file": "apps/mobile/src/native/ProjectChipIconImages.tsx",
+        "count": 1,
+        "reason": "Pre-existing baseline (Unbounded Atom.keepAlive inside Atom.family retains every key for the mobile session)"
+      },
+      {
+        "file": "apps/mobile/src/state/composerDraftSelection.ts",
+        "count": 1,
+        "reason": "Pre-existing baseline (Unbounded Atom.keepAlive inside Atom.family retains every key for the mobile session)"
+      },
+      {
+        "file": "apps/mobile/src/state/review.ts",
+        "count": 1,
+        "reason": "Pre-existing baseline (Unbounded Atom.keepAlive inside Atom.family retains every key for the mobile session)"
+      },
+      {
+        "file": "apps/mobile/src/state/reviewTurnDiffs.ts",
+        "count": 1,
+        "reason": "Pre-existing baseline (Unbounded Atom.keepAlive inside Atom.family retains every key for the mobile session)"
+      },
+      {
+        "file": "apps/mobile/src/state/threads.ts",
+        "count": 2,
+        "reason": "Pre-existing baseline (Unbounded Atom.keepAlive inside Atom.family retains every key for the mobile session)"
+      }
+    ],
+    "sort-comparator-date-parse": [
+      {
+        "file": "apps/mobile/src/features/agent-awareness/localAgentActivity.ts",
+        "count": 1,
+        "reason": "Pre-existing baseline (Date.parse() inside .sort() comparator (pre-parse timestamps before sorting))"
+      },
+      {
+        "file": "apps/mobile/src/features/board/boardPresentation.ts",
+        "count": 1,
+        "reason": "Pre-existing baseline (Date.parse() inside .sort() comparator (pre-parse timestamps before sorting))"
+      },
+      {
+        "file": "apps/mobile/src/features/pull-requests/pullRequestStack.ts",
+        "count": 2,
+        "reason": "Pre-existing baseline (Date.parse() inside .sort() comparator (pre-parse timestamps before sorting))"
+      },
+      {
+        "file": "apps/mobile/src/features/terminal/NewTerminalSheet.tsx",
+        "count": 1,
+        "reason": "Pre-existing baseline (Date.parse() inside .sort() comparator (pre-parse timestamps before sorting))"
+      },
+      {
+        "file": "apps/mobile/src/features/threads/threadListV2.ts",
+        "count": 1,
+        "reason": "Pre-existing baseline (Date.parse() inside .sort() comparator (pre-parse timestamps before sorting))"
+      },
+      {
+        "file": "apps/web/src/agents/V1AgentsDetailsSection.tsx",
+        "count": 1,
+        "reason": "Pre-existing baseline (Date.parse() inside .sort() comparator (pre-parse timestamps before sorting))"
+      },
+      {
+        "file": "apps/web/src/board/boardPresentation.ts",
+        "count": 1,
+        "reason": "Pre-existing baseline (Date.parse() inside .sort() comparator (pre-parse timestamps before sorting))"
+      },
+      {
+        "file": "apps/web/src/components/pullRequest/pullRequestDetail.logic.ts",
+        "count": 3,
+        "reason": "Pre-existing baseline (Date.parse() inside .toSorted() comparator (pre-parse timestamps before sorting); Date.parse() inside .sort() comparator (pre-parse timestamps before sorting))"
+      },
+      {
+        "file": "apps/web/src/forge/pullRequestsScreen.logic.ts",
+        "count": 1,
+        "reason": "Pre-existing baseline (Date.parse() inside .sort() comparator (pre-parse timestamps before sorting))"
+      },
+      {
+        "file": "apps/web/src/host/fake-host/commands-forge.ts",
+        "count": 1,
+        "reason": "Pre-existing baseline (Date.parse() inside .sort() comparator (pre-parse timestamps before sorting))"
+      },
+      {
+        "file": "apps/web/src/sidebar/sidebarPartitionCache.ts",
+        "count": 2,
+        "reason": "Pre-existing baseline (Date.parse() inside .toSorted() comparator (pre-parse timestamps before sorting))"
+      },
+      {
+        "file": "apps/web/src/sidebar/ThreadSidebarGroupedViews.tsx",
+        "count": 1,
+        "reason": "Pre-existing baseline (Date.parse() inside .toSorted() comparator (pre-parse timestamps before sorting))"
+      },
+      {
+        "file": "apps/web/src/sidebar/ThreadSidebarProjectsView.tsx",
+        "count": 1,
+        "reason": "Pre-existing baseline (Date.parse() inside .sort() comparator (pre-parse timestamps before sorting))"
+      },
+      {
+        "file": "apps/web/src/ui-state/shortcuts.ts",
+        "count": 4,
+        "reason": "Pre-existing baseline (Date.parse() inside .sort() comparator (pre-parse timestamps before sorting))"
+      },
+      {
+        "file": "packages/client-runtime/src/goat2/shellProjection.ts",
+        "count": 1,
+        "reason": "Pre-existing baseline (Date.parse() inside .sort() comparator (pre-parse timestamps before sorting))"
+      },
+      {
+        "file": "packages/client-runtime/src/goatBot/activitySteps.ts",
+        "count": 2,
+        "reason": "Pre-existing baseline (Date.parse() inside .sort() comparator (pre-parse timestamps before sorting))"
+      },
+      {
+        "file": "packages/client-runtime/src/goatBot/botWork.ts",
+        "count": 2,
+        "reason": "Pre-existing baseline (Date.parse() inside .sort() comparator (pre-parse timestamps before sorting))"
+      },
+      {
+        "file": "packages/client-runtime/src/state/pullRequestActionCache.ts",
+        "count": 1,
+        "reason": "Pre-existing baseline (Date.parse() inside .sort() comparator (pre-parse timestamps before sorting))"
+      }
+    ],
+    "sync-callback-cards-scan": [
+      {
+        "file": "apps/web/src/desktop/trayMenuFeed.ts",
+        "count": 1,
+        "reason": "Pre-existing baseline (Object.values(cards) scan inside high-frequency sync callback (subscribe))"
+      },
+      {
+        "file": "apps/web/src/features/board/boardClient.ts",
+        "count": 1,
+        "reason": "Pre-existing baseline (Object.values(cards) scan inside high-frequency sync callback (useSyncExternalStore))"
+      },
+      {
+        "file": "apps/web/src/inbox/InboxBridge.tsx",
+        "count": 1,
+        "reason": "Pre-existing baseline (Object.values(cards) scan inside high-frequency sync callback (useHostSelector))"
+      },
+      {
+        "file": "apps/web/src/preview-sessions/useComputerUseSessions.ts",
+        "count": 2,
+        "reason": "Pre-existing baseline (Object.values(cards) scan inside high-frequency sync callback (useSyncExternalStore))"
+      },
+      {
+        "file": "apps/web/src/requests/inboxCountFeed.ts",
+        "count": 1,
+        "reason": "Pre-existing baseline (Object.values(cards) scan inside high-frequency sync callback (useHostSelector))"
+      },
+      {
+        "file": "apps/web/src/rightPanel/V1ThreadRightPanel.tsx",
+        "count": 1,
+        "reason": "Pre-existing baseline (Object.values(cards) scan inside high-frequency sync callback (useSyncExternalStore))"
+      },
+      {
+        "file": "apps/web/src/sidebar/sidebarPartitionCache.ts",
+        "count": 1,
+        "reason": "Pre-existing baseline (Object.values(cards) scan inside incremental delta function (shellsDelta))"
+      },
+      {
+        "file": "apps/web/src/state/decisionInbox.ts",
+        "count": 1,
+        "reason": "Pre-existing baseline (Object.values(cards) scan inside high-frequency sync callback (Atom.make))"
+      },
+      {
+        "file": "apps/web/src/state/pullRequests.ts",
+        "count": 1,
+        "reason": "Pre-existing baseline (Object.values(cards) scan inside high-frequency sync callback (Atom.make))"
+      },
+      {
+        "file": "apps/web/src/threads/useReadBaselines.ts",
+        "count": 1,
+        "reason": "Pre-existing baseline (Object.values(cards) scan inside high-frequency sync callback (subscribe))"
+      },
+      {
+        "file": "apps/web/src/timeline/childSubagentRows.ts",
+        "count": 1,
+        "reason": "Pre-existing baseline (Object.values(cards) scan inside high-frequency sync callback (useSyncExternalStore))"
+      },
+      {
+        "file": "apps/web/src/voice/liveVoiceContext.ts",
+        "count": 1,
+        "reason": "Pre-existing baseline (Object.values(cards) scan inside incremental delta function (buildLiveVoiceContextDelta))"
+      },
+      {
+        "file": "apps/web/src/voice/LiveVoiceWorkspaceHost.tsx",
+        "count": 1,
+        "reason": "Pre-existing baseline (Object.values(cards) scan inside high-frequency sync callback (subscribe))"
+      }
+    ],
+    "uniffi-strong-self-listener": [
+      {
+        "file": "apps/mobile/modules/goat-pen-rs/android/src/main/java/expo/modules/goatpenrs/GoatClientCoreBridge.kt",
+        "count": 2,
+        "reason": "Pre-existing baseline (Strong Kotlin UniFFI listener retain cycle (.subscribeActivity(this); wrap in a weak proxy; Strong Kotlin UniFFI listener retain cycle (.subscribe(this); wrap in a weak proxy)"
+      },
+      {
+        "file": "apps/mobile/modules/goat-pen-rs/ios/GoatClientCoreBridge.swift",
+        "count": 2,
+        "reason": "Pre-existing baseline (Strong Swift UniFFI listener retain cycle (.subscribeActivity(listener: self); wrap in a weak proxy; Strong Swift UniFFI listener retain cycle (.subscribe(listener: self); wrap in a weak proxy)"
+      }
+    ],
+    "rpc-protocol-racefirst-pull": [
+      {
+        "file": "packages/client-runtime/src/rpc/protocol.ts",
+        "count": 1,
+        "reason": "Pre-existing baseline (Avoid Effect.raceFirst on per-frame reader.pull in RPC protocol)"
+      }
+    ],
+    "mobile-unpaused-setinterval": [
+      {
+        "file": "apps/mobile/src/components/ui/useSecretReveal.ts",
+        "count": 1,
+        "reason": "Pre-existing baseline (Unpaused setInterval in mobile code; use useForegroundInterval/useFocusedForegroundInterval or pause on AppState background)"
+      },
+      {
+        "file": "apps/mobile/src/features/goat-bot/useMobileBotRoster.ts",
+        "count": 1,
+        "reason": "Pre-existing baseline (Unpaused setInterval in mobile code; use useForegroundInterval/useFocusedForegroundInterval or pause on AppState background)"
+      },
+      {
+        "file": "apps/mobile/src/features/media-gen/MobileMediaGenCard.tsx",
+        "count": 1,
+        "reason": "Pre-existing baseline (Unpaused setInterval in mobile code; use useForegroundInterval/useFocusedForegroundInterval or pause on AppState background)"
+      },
+      {
+        "file": "apps/mobile/src/features/media-gen/MobileMediaStudioScreen.tsx",
+        "count": 2,
+        "reason": "Pre-existing baseline (Unpaused setInterval in mobile code; use useForegroundInterval/useFocusedForegroundInterval or pause on AppState background)"
+      },
+      {
+        "file": "apps/mobile/src/features/qr-approval/QrApprovalSheet.tsx",
+        "count": 1,
+        "reason": "Pre-existing baseline (Unpaused setInterval in mobile code; use useForegroundInterval/useFocusedForegroundInterval or pause on AppState background)"
+      },
+      {
+        "file": "apps/mobile/src/features/settings/ActiveWebSessionsSection.tsx",
+        "count": 1,
+        "reason": "Pre-existing baseline (Unpaused setInterval in mobile code; use useForegroundInterval/useFocusedForegroundInterval or pause on AppState background)"
+      },
+      {
+        "file": "apps/mobile/src/features/settings/appearance/HostAppearanceBridge.tsx",
+        "count": 1,
+        "reason": "Pre-existing baseline (Unpaused setInterval in mobile code; use useForegroundInterval/useFocusedForegroundInterval or pause on AppState background)"
+      },
+      {
+        "file": "apps/mobile/src/features/voice-input/LiveDock.tsx",
+        "count": 1,
+        "reason": "Pre-existing baseline (Unpaused setInterval in mobile code; use useForegroundInterval/useFocusedForegroundInterval or pause on AppState background)"
+      },
+      {
+        "file": "apps/mobile/src/features/voice-input/VoiceInputProvider.tsx",
+        "count": 1,
+        "reason": "Pre-existing baseline (Unpaused setInterval in mobile code; use useForegroundInterval/useFocusedForegroundInterval or pause on AppState background)"
+      }
+    ]
+  }
+}
