@@ -2,6 +2,6 @@
 //! Activity payloads).
 //!
 //! Disjoint lane ownership: `M1-H2` owns `crates/goat2-client-ffi/src/notifications_ffi.rs`.
-//! Re-exported at the crate root via `pub use notifications_ffi::*;` in `lib.rs`.
+//! Registered via `pub mod` in `lib.rs` (UniFFI exports items directly without root glob re-exports).
 
 pub use goat2_client_core::notifications::NotificationError;

@@ -3,9 +3,9 @@ use goat2_client_cache::kv::KvEntry;
 use goat2_client_cache::legacy_import::{CleanupManifest, MigrationPhase, MigrationReport};
 use goat2_client_cache::shell_cards::{ShellCardQuery, ShellCardRecord};
 use goat2_client_cache::{
-    CONVERSATION_SCHEMA_VERSION, CacheConfig, CacheError, ClientCache, QuiesceOutcome,
-    SHELL_STORE_FILENAME, SchemaHook, SiblingStoreLayout, configure_sibling_wal_connection,
-    ensure_sibling_schema,
+    CONVERSATION_SCHEMA_VERSION, CacheConfig, CacheError, ClientCache, MAX_SIBLING_SCHEMA_VERSION,
+    QuiesceOutcome, SHELL_STORE_FILENAME, SchemaHook, SiblingStoreLayout,
+    configure_sibling_wal_connection, ensure_sibling_schema,
 };
 use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OpenFlags};
@@ -38,20 +38,40 @@ fn sibling_store_layout_derives_sibling_path_and_rejects_invalid_paths() {
         dir.path().join(SHELL_STORE_FILENAME)
     );
 
-    // Reject empty and root paths without a filename.
-    assert!(matches!(
-        SiblingStoreLayout::from_conversations_path(""),
-        Err(CacheError::InvalidInput(_))
-    ));
-    assert!(matches!(
-        SiblingStoreLayout::from_conversations_path("/"),
-        Err(CacheError::InvalidInput(_))
-    ));
-    // Reject aliasing conversations.sqlite onto shell-store.sqlite.
-    assert!(matches!(
-        SiblingStoreLayout::from_conversations_path(dir.path().join(SHELL_STORE_FILENAME)),
-        Err(CacheError::InvalidInput(_))
-    ));
+    // Reject empty, root, trailing-separator directory, and dot-component paths.
+    for invalid in [
+        "",
+        "/",
+        "/tmp/dir/",
+        "/tmp/conversations.sqlite/",
+        "dir\\conversations.sqlite\\",
+        ".",
+        "..",
+        "/tmp/dir/.",
+        "/tmp/dir/..",
+    ] {
+        assert!(
+            matches!(
+                SiblingStoreLayout::from_conversations_path(invalid),
+                Err(CacheError::InvalidInput(_))
+            ),
+            "expected invalid path rejection for {invalid:?}"
+        );
+    }
+    // Reject aliasing conversations.sqlite onto shell-store.sqlite (including case variants for APFS/NTFS).
+    for alias in [
+        SHELL_STORE_FILENAME,
+        "SHELL-STORE.SQLITE",
+        "Shell-Store.sqlite",
+    ] {
+        assert!(
+            matches!(
+                SiblingStoreLayout::from_conversations_path(dir.path().join(alias)),
+                Err(CacheError::InvalidInput(_))
+            ),
+            "expected alias rejection for {alias:?}"
+        );
+    }
 }
 
 #[test]
@@ -109,11 +129,25 @@ fn ensure_sibling_schema_handles_fresh_reopen_and_unsupported_versions() {
     let db_path = dir.path().join(SHELL_STORE_FILENAME);
     let conn = Connection::open(&db_path).expect("open");
 
-    // Non-positive schema version is rejected.
-    assert!(matches!(
-        ensure_sibling_schema(&conn, &TestShellSchema { version: 0 }),
-        Err(CacheError::InvalidInput(_))
-    ));
+    // Non-positive and > i32::MAX schema versions are rejected (SQLite user_version is signed 32-bit).
+    for invalid_version in [-1_i64, 0, MAX_SIBLING_SCHEMA_VERSION + 1] {
+        assert!(
+            matches!(
+                ensure_sibling_schema(
+                    &conn,
+                    &TestShellSchema {
+                        version: invalid_version
+                    }
+                ),
+                Err(CacheError::InvalidInput(_))
+            ),
+            "expected invalid version rejection for {invalid_version}"
+        );
+    }
+    let version_after_reject: i64 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .expect("user_version");
+    assert_eq!(version_after_reject, 0);
 
     // Fresh DB initializes to v1.
     assert_eq!(
@@ -133,7 +167,7 @@ fn ensure_sibling_schema_handles_fresh_reopen_and_unsupported_versions() {
 }
 
 #[test]
-fn sibling_store_keeps_conversations_db_pinned_to_v1_and_quiesces_cleanly() {
+fn sibling_store_keeps_conversations_db_pinned_to_v1_while_conversation_cache_quiesces() {
     let dir = tempfile::tempdir().expect("tempdir");
     let layout =
         SiblingStoreLayout::from_conversations_path(dir.path().join("conversations.sqlite"))
@@ -145,11 +179,13 @@ fn sibling_store_keeps_conversations_db_pinned_to_v1_and_quiesces_cleanly() {
     configure_sibling_wal_connection(&sibling, false, &CacheConfig::default())
         .expect("configure sibling");
     ensure_sibling_schema(&sibling, &TestShellSchema { version: 2 }).expect("init sibling v2");
-    drop(sibling);
 
+    // Conversation cache quiesces independently while sibling store is open; M1-C wires the
+    // sibling store's own suspension lifecycle into NativeSuspension so both close to 0 handles.
     let report = cache.quiesce_and_close(1, 200);
     assert_eq!(report.outcome, QuiesceOutcome::Closed);
     assert_eq!(cache.open_connection_count(), 0);
+    drop(sibling);
 
     // Verify conversations.sqlite stayed strictly at schema version 1 for v1 RN rollback safety.
     let conv_conn = Connection::open(layout.conversations_path()).expect("reopen conversations");

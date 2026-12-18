@@ -1,7 +1,7 @@
 //! UniFFI megazord seam for `M1-H1` (MVP deep links, push registration, preferences & diagnostics).
 //!
 //! Disjoint lane ownership: `M1-H1` owns `crates/goat2-client-ffi/src/core_platform_ffi.rs`.
-//! Re-exported at the crate root via `pub use core_platform_ffi::*;` in `lib.rs`.
+//! Registered via `pub mod` in `lib.rs` (UniFFI exports items directly without root glob re-exports).
 
 pub use goat2_client_core::diagnostics::DiagnosticsError;
 pub use goat2_client_core::links::DeepLinkError;

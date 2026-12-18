@@ -2,7 +2,7 @@
 //! Media Studio, and Browser/Device Live View).
 //!
 //! Disjoint lane ownership: `M1-G2` owns `crates/goat2-client-ffi/src/domains_parity_ffi.rs`.
-//! Re-exported at the crate root via `pub use domains_parity_ffi::*;` in `lib.rs`.
+//! Registered via `pub mod` in `lib.rs` (UniFFI exports items directly without root glob re-exports).
 
 pub use goat2_client_core::domains::files::FilesDomainError;
 pub use goat2_client_core::domains::git_write::GitWriteDomainError;

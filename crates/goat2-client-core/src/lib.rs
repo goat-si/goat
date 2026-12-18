@@ -48,7 +48,8 @@ pub use batcher::{BatcherStats, CoalescedBatch, CoalescedFrameBatcher};
 pub use changes::{CHANGE_OVERHEAD_BYTES, Change, ChangeBatch};
 pub use contracts::{
     AppLifecyclePhase, ClientSurface, CoreContractError, DEFAULT_DRAIN_BATCH_BYTES,
-    RpcErrorPayload, RpcRequestSpec, RpcResponseEnvelope, SecretStore, SecretStoreError,
+    DpopPublicKeyJwk, DpopSigner, DpopSignerError, ES256_COMPACT_SIGNATURE_LEN, RpcErrorPayload,
+    RpcRequestSpec, RpcResponseEnvelope, SecretStore, SecretStoreError,
 };
 pub use cursor::{ThreadCursor, Utf16Text, utf16_len};
 pub use fleet_projector::{FleetChange, FleetCounts, FleetDeltaProjector, FleetMachineEntry};

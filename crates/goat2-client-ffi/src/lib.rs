@@ -28,6 +28,7 @@ pub mod composer_outbox_ffi;
 pub mod core_platform_ffi;
 pub mod domains_mvp_ffi;
 pub mod domains_parity_ffi;
+pub mod dpop_signer_ffi;
 mod engine;
 mod error;
 mod fleet_ffi;
@@ -69,19 +70,14 @@ pub use cache::{
     ConversationCacheError, ConversationCacheStats, DEFAULT_DRAIN_BUDGET_MS, MAX_CACHE_READERS,
     MAX_DRAIN_BUDGET_MS, default_conversation_cache_config,
 };
-pub use cache_shell_ffi::*;
-pub use cloud_auth_ffi::*;
-pub use composer_outbox_ffi::*;
-pub use core_platform_ffi::*;
-pub use domains_mvp_ffi::*;
-pub use domains_parity_ffi::*;
+pub use dpop_signer_ffi::{
+    DpopSignerBridge, DpopSignerBridgeAdapter, FfiDpopPublicJwk, FfiDpopSignerError,
+};
 pub use engine::ClientCoreEngine;
 pub use error::ClientCoreError;
 pub use fleet_ffi::*;
 pub use indexes::{CardIndexes, child_list_key};
 pub use listener::{ActivityListener, ChangeListener, ListenerError};
-pub use markdown_ffi::*;
-pub use notifications_ffi::*;
 pub use pen_outbox_ffi::*;
 pub use pen_sleep_ffi::*;
 pub use pen_transport_ffi::*;
@@ -103,11 +99,7 @@ pub use row_batch_ffi::{
     MAX_REMOVE_IDS_PER_OP, MAX_ROW_BATCH_BYTES, MAX_ROW_BATCH_OPS, MAX_ROW_BATCH_ROWS,
     RowProjectorError, RowProjectorHandle, feed_is_http_url, row_batch_limits,
 };
-pub use rpc_ffi::*;
-pub use secret_store_ffi::*;
-pub use supervisor_ffi::*;
-pub use thread_session_ffi::*;
-pub use workspace_ffi::*;
+pub use secret_store_ffi::{FfiSecretStoreError, SecretStoreBridge, SecretStoreBridgeAdapter};
 
 /// The default limits (see [EngineConfig]).
 #[uniffi::export]

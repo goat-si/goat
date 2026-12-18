@@ -8,7 +8,7 @@
 //! `SQLITE_FCNTL_PERSIST_WAL=1`, `journal_mode=WAL`, `locking_mode=NORMAL`).
 
 use std::ffi::{c_int, c_void};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use rusqlite::config::DbConfig;
 use rusqlite::{Connection, Transaction, TransactionBehavior, ffi};
@@ -21,6 +21,9 @@ pub const SHELL_STORE_FILENAME: &str = "shell-store.sqlite";
 
 /// Schema version of `conversations.sqlite` preserved for v1 RN rollback compatibility.
 pub const CONVERSATION_SCHEMA_VERSION: i64 = 1;
+
+/// Maximum `PRAGMA user_version` accepted by SQLite's signed 32-bit header slot (`i32::MAX`).
+pub const MAX_SIBLING_SCHEMA_VERSION: i64 = i32::MAX as i64;
 
 const _: () = assert!(
     CONVERSATION_SCHEMA_VERSION == crate::store::SCHEMA_VERSION,
@@ -38,13 +41,31 @@ pub struct SiblingStoreLayout {
 impl SiblingStoreLayout {
     /// Derives the sibling `shell-store.sqlite` path next to `conversations_path`.
     ///
-    /// Rejects empty paths, directory-only paths without a filename, and paths that already point
-    /// at `shell-store.sqlite` (which would alias both databases onto one file).
+    /// Rejects empty paths, directory paths (including trailing slashes and `.`/`..` endings), and
+    /// paths whose filename case-insensitively aliases `shell-store.sqlite` (protecting
+    /// case-insensitive filesystems such as APFS and NTFS).
     pub fn from_conversations_path(path: impl Into<PathBuf>) -> Result<Self, CacheError> {
         let conversations_path = path.into();
-        let Some(file_name) = conversations_path.file_name().and_then(|n| n.to_str()) else {
+        let raw = conversations_path.to_string_lossy();
+        if raw.is_empty()
+            || raw == "."
+            || raw.ends_with('/')
+            || raw.ends_with('\\')
+            || raw.ends_with("/.")
+            || raw.ends_with("\\.")
+        {
             return Err(CacheError::InvalidInput(
-                "conversations database path must name a file".into(),
+                "conversations database path must name a file, not a directory".into(),
+            ));
+        }
+        let Some(Component::Normal(file_os)) = conversations_path.components().next_back() else {
+            return Err(CacheError::InvalidInput(
+                "conversations database path must end in a normal filename".into(),
+            ));
+        };
+        let Some(file_name) = file_os.to_str() else {
+            return Err(CacheError::InvalidInput(
+                "conversations database filename must be valid UTF-8".into(),
             ));
         };
         if file_name.is_empty() {
@@ -52,7 +73,7 @@ impl SiblingStoreLayout {
                 "conversations database filename cannot be empty".into(),
             ));
         }
-        if file_name == SHELL_STORE_FILENAME {
+        if file_name.eq_ignore_ascii_case(SHELL_STORE_FILENAME) {
             return Err(CacheError::InvalidInput(format!(
                 "conversations database path must not alias {SHELL_STORE_FILENAME}"
             )));
@@ -151,12 +172,13 @@ pub trait SchemaHook: Send + Sync {
 ///
 /// Matches `store::ensure_schema` locking semantics: an already-initialized database only runs a
 /// read `PRAGMA user_version` check and takes no write lock; a fresh database (`user_version == 0`)
-/// initializes inside a single `BEGIN IMMEDIATE` transaction with double-checked version validation.
+/// initializes inside a single `BEGIN IMMEDIATE` transaction with double-checked version validation
+/// and read-back verification against SQLite's signed 32-bit `user_version` slot (`1..=i32::MAX`).
 pub fn ensure_sibling_schema(conn: &Connection, hook: &dyn SchemaHook) -> Result<i64, CacheError> {
     let target = hook.schema_version();
-    if target <= 0 {
+    if !(1..=MAX_SIBLING_SCHEMA_VERSION).contains(&target) {
         return Err(CacheError::InvalidInput(format!(
-            "sibling schema version must be positive (got {target})"
+            "sibling schema version must be in 1..={MAX_SIBLING_SCHEMA_VERSION} (got {target})"
         )));
     }
     let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -169,8 +191,13 @@ pub fn ensure_sibling_schema(conn: &Connection, hook: &dyn SchemaHook) -> Result
                 0 => {
                     hook.apply_schema(&tx)?;
                     tx.pragma_update(None, "user_version", target)?;
+                    let persisted: i64 =
+                        tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+                    if persisted != target {
+                        return Err(CacheError::UnsupportedSchema(persisted));
+                    }
                     tx.commit()?;
-                    Ok(target)
+                    Ok(persisted)
                 }
                 v if v == target => {
                     tx.commit()?;

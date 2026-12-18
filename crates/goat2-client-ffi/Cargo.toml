@@ -46,7 +46,10 @@ tokio-tungstenite.workspace = true
 # state (src/pen_sleep_ffi.rs, L2-C-wire), and the outbox group's decoded keys, data keys and payloads
 # (src/pen_outbox_ffi.rs, L2-D-wire).
 base64.workspace = true
+# M1-B DPoP proof hashing (SHA-256 ath/jkt) and CSPRNG jti nonces; already in Cargo.lock via goat2-mobile-transport.
+getrandom = "0.4"
 hyper = { version = "1.13", default-features = false }
+sha2.workspace = true
 url.workspace = true
 zeroize.workspace = true
 # Raw host frames (src/raw_ingress.rs): one pass that keeps unread fields as raw spans.
@@ -66,8 +69,6 @@ rusqlite.workspace = true
 # service, and its nonces.
 goat2-mobile-transport = { path = "../goat2-mobile-transport", default-features = false, features = ["manual-clock"] }
 hmac.workspace = true
-sha2.workspace = true
-getrandom = "0.4"
 # tests/pen_outbox_ffi.rs: seals hand-made outbox states (sequence boundaries) as the core does.
 aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc"] }
 

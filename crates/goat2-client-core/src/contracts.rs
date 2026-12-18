@@ -50,6 +50,55 @@ pub trait SecretStore: Send + Sync {
     fn delete_secret(&self, key: &str) -> Result<(), SecretStoreError>;
 }
 
+/// Fixed length in bytes of a compact raw IEEE P1363 P-256 (`r || s`) ES256 signature (RFC 7515).
+pub const ES256_COMPACT_SIGNATURE_LEN: usize = 64;
+
+/// Public P-256 JSON Web Key (`kty = "EC"`, `crv = "P-256"`) embedded in DPoP proof headers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DpopPublicKeyJwk {
+    pub kty: String,
+    pub crv: String,
+    pub x: String,
+    pub y: String,
+}
+
+/// Errors returned by platform or Rust ES256 DPoP signers.
+///
+/// Implementations must never include raw key material or signing inputs in error descriptions.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum DpopSignerError {
+    /// Device protected data or key material is currently locked.
+    #[error("DPoP signer is locked: {reason}")]
+    Locked { reason: String },
+    /// Signer backend is unavailable or key generation failed.
+    #[error("DPoP signer unavailable: {reason}")]
+    Unavailable { reason: String },
+    /// Public JWK failed EC P-256 contract validation.
+    #[error("invalid DPoP public key: {reason}")]
+    InvalidPublicKey { reason: String },
+    /// ES256 signature failed or did not produce a 64-byte compact raw IEEE P1363 signature.
+    #[error("DPoP signing failed: {reason}")]
+    SigningFailed { reason: String },
+    /// Unexpected callback error or panic across the FFI boundary.
+    #[error("DPoP signer bridge error: {reason}")]
+    Bridge { reason: String },
+}
+
+/// P-256 ES256 DPoP signing seam owned by `M1-0` and consumed by `M1-B` (`cloud_auth`).
+///
+/// Backed on iOS by `CryptoKit` (`P256.Signing.PrivateKey`) and on Android by `java.security`
+/// (`SHA256withECDSA` over `secp256r1` converted to compact 64-byte `r || s`) so `M1-B` can mint
+/// RFC 9449 DPoP proofs without introducing new external Rust crypto crates into `Cargo.lock`.
+pub trait DpopSigner: Send + Sync {
+    /// Return the active P-256 public JWK (`kty = "EC"`, `crv = "P-256"`, base64url `x`/`y`).
+    fn public_key_jwk(&self) -> Result<DpopPublicKeyJwk, DpopSignerError>;
+
+    /// Sign the UTF-8 JWS signing input (`<b64url(header)>.<b64url(payload)>`) with ES256
+    /// (SHA-256 + ECDSA P-256) and return the 64-byte compact raw `r || s` signature.
+    fn sign_es256(&self, signing_input: &[u8]) -> Result<Vec<u8>, DpopSignerError>;
+}
+
 /// Mobile app lifecycle state mirrored from OS delegates (`UIApplication` / `ProcessLifecycleOwner`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

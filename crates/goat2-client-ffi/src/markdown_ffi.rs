@@ -3,7 +3,7 @@
 //!
 //! Disjoint lane ownership: `M1-F` owns `crates/goat2-client-ffi/src/markdown_ffi.rs` (plus
 //! spill/progress extensions in `pen_http_media_ffi.rs` / `pen_http_media_ffi/**`).
-//! Re-exported at the crate root via `pub use markdown_ffi::*;` in `lib.rs`.
+//! Registered via `pub mod` in `lib.rs` (UniFFI exports items directly without root glob re-exports).
 //!
 //! Security invariant: `M1-F` exposes `goat2_client_markdown::classify_link` / `LinkTarget` as the
 //! single Rust link classifier across iOS and Android, enforcing blocking of `javascript:`,

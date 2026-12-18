@@ -8,7 +8,8 @@ use goat2_client_core::cloud_auth::{CloudAuthError, CloudSessionMeta, CloudSessi
 use goat2_client_core::composer::{ComposerDraft, ComposerDraftKey, ComposerError};
 use goat2_client_core::contracts::{
     AppLifecyclePhase, ClientSurface, CoreContractError, DEFAULT_DRAIN_BATCH_BYTES,
-    RpcErrorPayload, RpcRequestSpec, RpcResponseEnvelope, SecretStore, SecretStoreError,
+    DpopPublicKeyJwk, DpopSigner, DpopSignerError, ES256_COMPACT_SIGNATURE_LEN, RpcErrorPayload,
+    RpcRequestSpec, RpcResponseEnvelope, SecretStore, SecretStoreError,
 };
 use goat2_client_core::diagnostics::{DiagnosticSeverity, DiagnosticsError};
 use goat2_client_core::domains::diff_read::{DiffReadError, DiffScope};
@@ -66,11 +67,27 @@ impl SecretStore for InMemorySecretStore {
 #[test]
 fn m1_shared_constants_match_rfc_contracts() {
     assert_eq!(DEFAULT_DRAIN_BATCH_BYTES, 64 * 1024);
+    assert_eq!(ES256_COMPACT_SIGNATURE_LEN, 64);
     assert_eq!(MAX_ACTIVE_MOBILE_SOCKETS, 2);
     assert_eq!(DEFAULT_RPC_TIMEOUT_MS, 30_000);
     assert_eq!(WS_CLOSE_REVOKED, 4401);
     assert_eq!(DEFAULT_STREAM_COALESCE_MS, 48);
     assert_eq!(OFFSCREEN_BACKPRESSURE_MS, 250);
+
+    let jwk = DpopPublicKeyJwk {
+        kty: "EC".into(),
+        crv: "P-256".into(),
+        x: "x".into(),
+        y: "y".into(),
+    };
+    assert_eq!(
+        serde_json::from_str::<DpopPublicKeyJwk>(&serde_json::to_string(&jwk).unwrap()).unwrap(),
+        jwk
+    );
+    let _signer_type = std::any::type_name::<dyn DpopSigner>();
+    let _signer_err = DpopSignerError::Unavailable {
+        reason: "unavailable".into(),
+    };
 }
 
 #[test]
