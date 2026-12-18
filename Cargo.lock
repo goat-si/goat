@@ -2517,6 +2517,7 @@ dependencies = [
  "goat2-secret-redaction",
  "hmac 0.12.1",
  "rand 0.9.5",
+ "reqwest",
  "rusqlite",
  "serde",
  "serde_json",
@@ -2524,6 +2525,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "tracing",
  "url",
  "uuid",
 ]

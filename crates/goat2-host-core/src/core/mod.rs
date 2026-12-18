@@ -738,6 +738,8 @@ pub(crate) struct EngineLifecycleState {
 
 pub struct Inner {
     doorbell: OnceLock<crate::push::doorbell::Doorbell>,
+    /// Outbound webhook event bus (B-07), installed by [crate::gateway::outbound::install].
+    pub(crate) outbound_webhooks: OnceLock<crate::gateway::outbound_webhooks::OutboundEventBus>,
     pub(crate) opts: HostOptions,
     /// Read-state re-sends (mark_read) of this process, one entry per thread with the newest cardSeq
     /// at its latest mark ([Host::read_refreshed_since]). Never evicted, so a subscriber away for any
