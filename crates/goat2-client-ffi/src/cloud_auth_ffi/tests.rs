@@ -22,9 +22,19 @@ const SENTINEL_NONCE: &str = "SRV_NONCE_SECRET_991";
 
 pub(super) type HookFn = Box<dyn FnMut() + Send>;
 
+pub(super) fn shared_test_state_dir() -> String {
+    static DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| tempfile::tempdir().expect("test state dir"))
+        .path()
+        .to_str()
+        .expect("utf-8 tempdir")
+        .to_owned()
+}
+
 pub(super) fn test_config(ns: &str) -> crate::cloud_auth_ffi::FfiCloudAuthConfig {
     let mut cfg = default_cloud_auth_config();
     cfg.vault_namespace = ns.into();
+    cfg.state_dir_path = Some(shared_test_state_dir());
     cfg
 }
 

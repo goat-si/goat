@@ -165,16 +165,18 @@ impl From<CloudSessionMeta> for FfiCloudSessionMeta {
 /// Non-secret configuration for [`crate::cloud_auth_ffi::CloudAuthManagerHandle`].
 ///
 /// `vault_namespace` identifies the authoritative backing vault shared across handle instances
-/// (independent of per-call UniFFI foreign proxy allocations). `pending_wipe_marker_path` is an
-/// optional non-secret file path available even while platform Keychain/Keystore is locked, used
-/// to durably block cold-start restore if a prior sign-out/revocation wipe failed.
+/// (independent of per-call UniFFI foreign proxy allocations). `state_dir_path` is an optional
+/// stable absolute app-private directory available even while platform Keychain/Keystore is locked,
+/// used to store isolated per-namespace durable transaction and pending-wipe markers. When `None`,
+/// a stable absolute directory is resolved from `GOAT_CLOUD_AUTH_STATE_DIR`, `XDG_STATE_HOME`,
+/// `HOME`, or `LOCALAPPDATA`, failing closed if none is available (never falling back to temp dirs).
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiCloudAuthConfig {
     pub vault_namespace: String,
     pub allow_loopback_http: bool,
     pub refresh_skew_ms: u64,
     pub max_dpop_nonce_origins: u32,
-    pub pending_wipe_marker_path: Option<String>,
+    pub state_dir_path: Option<String>,
 }
 
 impl From<CloudAuthConfig> for FfiCloudAuthConfig {
@@ -184,7 +186,7 @@ impl From<CloudAuthConfig> for FfiCloudAuthConfig {
             allow_loopback_http: cfg.origin_policy.allow_loopback_http,
             refresh_skew_ms: cfg.refresh_skew_ms,
             max_dpop_nonce_origins: cfg.max_dpop_nonce_origins as u32,
-            pending_wipe_marker_path: None,
+            state_dir_path: None,
         }
     }
 }
