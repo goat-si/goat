@@ -1,17 +1,18 @@
 import type { EnvironmentId } from "@goat2/contracts";
 import { utf8ByteLength as sharedUtf8ByteLength } from "@goat2/client";
-
 import {
-  HOT_SHELL_EVICTION_CANDIDATES_SQL,
-  THREAD_BASELINE_INDEX_KEY,
-  planHotShellEviction,
-  type HotShellEvictionCandidate,
-} from "./hot-shell-eviction";
-import {
-  parseThreadBaselineIndex,
-  serializeThreadBaselineIndex,
-} from "../connection/thread-baseline-retention";
+  HOT_SHELL_AUTO_VACUUM_CONVERSION_MIN_FREE_BYTES,
+  HOT_SHELL_JOURNAL_SIZE_LIMIT_BYTES,
+  HOT_SHELL_KV_MAX_BYTES,
+  createSqliteSyncKvBackend,
+} from "./hotShellSqliteBackend";
 
+export {
+  HOT_SHELL_AUTO_VACUUM_CONVERSION_MIN_FREE_BYTES,
+  HOT_SHELL_JOURNAL_SIZE_LIMIT_BYTES,
+  HOT_SHELL_KV_MAX_BYTES,
+  createSqliteSyncKvBackend,
+};
 export { planHotShellEviction, type HotShellEvictionCandidate } from "./hot-shell-eviction";
 
 export const HOT_SHELL_SCHEMA_VERSION = 1 as const;
@@ -20,17 +21,6 @@ export const HOT_SHELL_MAX_MACHINES = 30;
 export const HOT_SHELL_MAX_CARDS = 50;
 export const HOT_SHELL_DATABASE_NAME = "goat-hot-shell.db";
 export const HOT_SHELL_SNAPSHOT_KEY = "hot-shell:v1";
-/** WAL bytes SQLite keeps after a checkpoint resets the log. */
-export const HOT_SHELL_JOURNAL_SIZE_LIMIT_BYTES = 2 * 1024 * 1024;
-/**
- * Key and value bytes of the whole store. Past it a trim evicts cache entries (never preferences,
- * drafts, cursors on their own or revocation records), least recently written first.
- */
-export const HOT_SHELL_KV_MAX_BYTES = 6 * 1024 * 1024;
-/** Free pages one trim returns to the file system. */
-const HOT_SHELL_INCREMENTAL_VACUUM_MAX_PAGES = 512;
-/** An older file without auto-vacuum is rebuilt (on request) once this much of it is free pages. */
-export const HOT_SHELL_AUTO_VACUUM_CONVERSION_MIN_FREE_BYTES = 1024 * 1024;
 
 export type CompactMachineStatus = "online" | "idle" | "sleeping" | "offline" | "error";
 export type CompactRouteKind = "direct" | "relayed" | "via-home" | "none";
@@ -90,6 +80,9 @@ export interface HotShellKvStore {
   readonly setStringSync: (key: string, value: string) => void;
   readonly deleteKeySync: (key: string) => void;
   readonly clearAllSync: () => void;
+  readonly getStringAsync?: (key: string) => Promise<string | null>;
+  readonly setStringAsync?: (key: string, value: string) => Promise<void>;
+  readonly deleteKeyAsync?: (key: string) => Promise<void>;
   readonly flushBatchSync?: (
     entries: ReadonlyArray<readonly [key: string, value: string | null]>,
   ) => void;
@@ -118,9 +111,14 @@ export interface HotShellTrimResult {
 export interface SyncSqliteDatabaseLike {
   readonly execSync: (sql: string) => void;
   readonly getFirstSync: <T>(sql: string, ...params: ReadonlyArray<string | number>) => T | null;
-  readonly getAllSync?: <T>(sql: string, ...params: ReadonlyArray<string | number>) => Array<T>;
+  readonly getAllSync?: <T>(
+    sql: string,
+    ...params: ReadonlyArray<string | number>
+  ) => ReadonlyArray<T>;
   readonly runSync: (sql: string, ...params: ReadonlyArray<string | number>) => unknown;
   readonly runAsync?: (sql: string, ...params: ReadonlyArray<string | number>) => Promise<unknown>;
+  readonly closeSync?: () => void;
+  readonly closeAsync?: () => Promise<void>;
   readonly withTransactionAsync?: (task: () => Promise<void>) => Promise<void>;
   readonly withExclusiveTransactionAsync?: (
     task: (transaction: {
@@ -176,305 +174,11 @@ export function createMemoryKvBackend(): HotShellKvStore {
   };
 }
 
-export function createSqliteSyncKvBackend(database: SyncSqliteDatabaseLike): HotShellKvStore {
-  // auto_vacuum first: a new file takes it only before its first table.
-  database.execSync(
-    `PRAGMA auto_vacuum = INCREMENTAL;
-     PRAGMA journal_mode = WAL;
-     PRAGMA synchronous = NORMAL;
-     PRAGMA busy_timeout = 5000;
-     PRAGMA temp_store = MEMORY;
-     PRAGMA journal_size_limit = ${HOT_SHELL_JOURNAL_SIZE_LIMIT_BYTES};
-     PRAGMA cache_size = -2000;
-     CREATE TABLE IF NOT EXISTS hot_shell_kv (
-       key TEXT PRIMARY KEY NOT NULL,
-       value TEXT NOT NULL,
-       updated_at INTEGER NOT NULL
-     ) WITHOUT ROWID;`,
-  );
+let legacyExpoDbHandle: SyncSqliteDatabaseLike | null = null;
 
-  // Retire the old launch preferences without parsing them or taking a write lock on clean installs.
-  // Cleanup must never make an otherwise usable database fall back to in-memory storage.
-  const retiredKey = "goat.mobile.part12.v1";
-  try {
-    if (database.getFirstSync("SELECT 1 FROM hot_shell_kv WHERE key = ?", retiredKey) !== null) {
-      database.runSync("DELETE FROM hot_shell_kv WHERE key = ?", retiredKey);
-    }
-  } catch {
-    console.warn("Could not remove retired mobile preferences. Will retry on the next open.");
-  }
-
-  const upsertSql = `INSERT INTO hot_shell_kv (key, value, updated_at)
-         VALUES (?, ?, ?)
-         ON CONFLICT (key) DO UPDATE SET
-           value = excluded.value,
-           updated_at = excluded.updated_at`;
-
-  const runAsync = database.runAsync;
-  const maxUpsertsPerStatement = 300;
-  const maxDeletesPerStatement = 500;
-  const maxReadCacheEntries = 256;
-  const maxReadCacheValueBytes = 4096;
-  const maxReadCacheTotalBytes = 256 * 1024;
-  const readCache = new Map<string, { readonly value: string | null; readonly bytes: number }>();
-  let readCacheTotalBytes = 0;
-  let cacheEpoch = 0;
-  const keyVersion = new Map<string, number>();
-
-  const maxKeyVersionEntries = 1024;
-  let nextKeyVersion = 0;
-  const bumpKey = (key: string): number => {
-    const next = (nextKeyVersion += 1);
-    if (keyVersion.has(key)) {
-      keyVersion.delete(key);
-    } else if (keyVersion.size >= maxKeyVersionEntries) {
-      const oldest = keyVersion.keys().next();
-      if (!oldest.done) keyVersion.delete(oldest.value);
-    }
-    keyVersion.set(key, next);
-    return next;
-  };
-
-  const cacheEvict = (key: string) => {
-    const existing = readCache.get(key);
-    if (existing !== undefined) {
-      readCache.delete(key);
-      readCacheTotalBytes -= existing.bytes;
-    }
-  };
-
-  const cacheSet = (key: string, value: string | null) => {
-    cacheEvict(key);
-    // UTF-8 byte length is always >= JS UTF-16 code unit length, so oversized payloads
-    // short-circuit in O(1) without scanning megabytes in JS.
-    if (value !== null && value.length > maxReadCacheValueBytes) return;
-    const bytes = value === null ? 0 : utf8ByteLength(value);
-    if (bytes > maxReadCacheValueBytes) return;
-    while (
-      readCache.size >= maxReadCacheEntries ||
-      (readCache.size > 0 && readCacheTotalBytes + bytes > maxReadCacheTotalBytes)
-    ) {
-      const oldest = readCache.keys().next();
-      if (oldest.done) break;
-      cacheEvict(oldest.value);
-    }
-    readCache.set(key, { value, bytes });
-    readCacheTotalBytes += bytes;
-  };
-
-  const flushBatchSync = (
-    entries: ReadonlyArray<readonly [key: string, value: string | null]>,
-  ) => {
-    if (entries.length === 0) return;
-    const deduped = new Map<string, string | null>();
-    for (const [key, value] of entries) {
-      deduped.set(key, value);
-    }
-    const upserts: Array<readonly [string, string]> = [];
-    const deletes: Array<string> = [];
-    for (const [key, value] of deduped) {
-      bumpKey(key);
-      cacheEvict(key);
-      if (value === null) deletes.push(key);
-      else upserts.push([key, value]);
-    }
-    const now = Date.now();
-    for (let i = 0; i < upserts.length; i += maxUpsertsPerStatement) {
-      const chunk = upserts.slice(i, i + maxUpsertsPerStatement);
-      const placeholders = chunk.map(() => "(?, ?, ?)").join(", ");
-      const params: Array<string | number> = [];
-      for (const [key, value] of chunk) {
-        params.push(key, value, now);
-      }
-      database.runSync(
-        `INSERT INTO hot_shell_kv (key, value, updated_at)
-         VALUES ${placeholders}
-         ON CONFLICT (key) DO UPDATE SET
-           value = excluded.value,
-           updated_at = excluded.updated_at`,
-        ...params,
-      );
-      for (const [key, value] of chunk) {
-        cacheSet(key, value);
-      }
-    }
-    for (let i = 0; i < deletes.length; i += maxDeletesPerStatement) {
-      const chunk = deletes.slice(i, i + maxDeletesPerStatement);
-      const placeholders = chunk.map(() => "?").join(", ");
-      database.runSync(
-        `DELETE FROM hot_shell_kv WHERE key IN (${placeholders})`,
-        ...chunk,
-      );
-      for (const key of chunk) {
-        cacheSet(key, null);
-      }
-    }
-  };
-
-  const getAllSync = database.getAllSync;
-  const trimSync = (options?: HotShellTrimOptions): HotShellTrimResult => {
-    const maxBytes = options?.maxBytes ?? HOT_SHELL_KV_MAX_BYTES;
-    // octet_length reads record headers only; no value is copied into JS.
-    const total =
-      database.getFirstSync<{ readonly bytes: number }>(
-        "SELECT COALESCE(SUM(octet_length(key) + octet_length(value)), 0) AS bytes FROM hot_shell_kv",
-      )?.bytes ?? 0;
-    let evictedKeys: Array<string> = [];
-    if (total > maxBytes && typeof getAllSync === "function") {
-      const candidates = getAllSync.call(
-        database,
-        HOT_SHELL_EVICTION_CANDIDATES_SQL,
-      ) as Array<HotShellEvictionCandidate>;
-      const plan = planHotShellEviction(candidates, total - maxBytes);
-      evictedKeys = plan.keys;
-      // Delete first, shorten the baseline index only after: a failed delete must leave every stored
-      // baseline listed, because unpairing finds a machine's baselines through that index.
-      flushBatchSync(plan.keys.map((key) => [key, null]));
-      if (plan.threadKeys.length > 0) {
-        const gone = new Set(plan.threadKeys);
-        const rawIndex = database.getFirstSync<{ readonly value: string }>(
-          "SELECT value FROM hot_shell_kv WHERE key = ?",
-          THREAD_BASELINE_INDEX_KEY,
-        )?.value;
-        if (rawIndex !== undefined) {
-          const index = parseThreadBaselineIndex(rawIndex, 0);
-          flushBatchSync([
-            [
-              THREAD_BASELINE_INDEX_KEY,
-              serializeThreadBaselineIndex(index.filter((entry) => !gone.has(entry.key))),
-            ],
-          ]);
-        }
-      }
-    }
-    const pages = database.getFirstSync<{
-      readonly autoVacuum: number;
-      readonly freePages: number;
-      readonly pageSize: number;
-    }>(
-      `SELECT (SELECT auto_vacuum FROM pragma_auto_vacuum) AS autoVacuum,
-              (SELECT freelist_count FROM pragma_freelist_count) AS freePages,
-              (SELECT page_size FROM pragma_page_size) AS pageSize`,
-    );
-    if (pages?.autoVacuum === 2) {
-      database.execSync(`PRAGMA incremental_vacuum(${HOT_SHELL_INCREMENTAL_VACUUM_MAX_PAGES});`);
-    } else if (
-      options?.convertAutoVacuum === true &&
-      pages !== null &&
-      pages.freePages * pages.pageSize >= HOT_SHELL_AUTO_VACUUM_CONVERSION_MIN_FREE_BYTES
-    ) {
-      // A file from before this version has no auto-vacuum: one VACUUM applies the mode set on open.
-      database.execSync("PRAGMA auto_vacuum = INCREMENTAL; VACUUM;");
-    }
-    database.execSync("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA shrink_memory;");
-    return { bytesBefore: total, evictedKeys };
-  };
-
-  return {
-    trimSync,
-    getStringSync: (key) => {
-      const cached = readCache.get(key);
-      if (cached !== undefined) {
-        return cached.value;
-      }
-      const row = database.getFirstSync<{ readonly value: string }>(
-        "SELECT value FROM hot_shell_kv WHERE key = ?",
-        key,
-      );
-      const value = row?.value ?? null;
-      cacheSet(key, value);
-      return value;
-    },
-    setStringSync: (key, value) => {
-      bumpKey(key);
-      cacheEvict(key);
-      database.runSync(upsertSql, key, value, Date.now());
-      cacheSet(key, value);
-    },
-    deleteKeySync: (key) => {
-      bumpKey(key);
-      cacheEvict(key);
-      database.runSync("DELETE FROM hot_shell_kv WHERE key = ?", key);
-      cacheSet(key, null);
-    },
-    clearAllSync: () => {
-      cacheEpoch += 1;
-      keyVersion.clear();
-      database.runSync("DELETE FROM hot_shell_kv");
-      readCache.clear();
-      readCacheTotalBytes = 0;
-    },
-    flushBatchSync,
-    ...(typeof runAsync === "function"
-      ? {
-          // Run single-statement multi-row upserts/deletes directly on the configured connection
-          // so WAL + synchronous=NORMAL + busy_timeout=5000 stay in effect (expo-sqlite's
-          // withExclusiveTransactionAsync opens a fresh connection without those pragmas).
-          flushBatchAsync: async (
-            entries: ReadonlyArray<readonly [key: string, value: string | null]>,
-          ) => {
-            if (entries.length === 0) return;
-            const startEpoch = cacheEpoch;
-            const deduped = new Map<string, string | null>();
-            for (const [key, value] of entries) {
-              deduped.set(key, value);
-            }
-            const expectedVersions = new Map<string, number>();
-            const upserts: Array<readonly [string, string]> = [];
-            const deletes: Array<string> = [];
-            for (const [key, value] of deduped) {
-              expectedVersions.set(key, bumpKey(key));
-              if (value === null) deletes.push(key);
-              else upserts.push([key, value]);
-            }
-            const now = Date.now();
-            for (let i = 0; i < upserts.length; i += maxUpsertsPerStatement) {
-              if (cacheEpoch !== startEpoch) return;
-              const chunk = upserts.slice(i, i + maxUpsertsPerStatement);
-              const placeholders = chunk.map(() => "(?, ?, ?)").join(", ");
-              const params: Array<string | number> = [];
-              for (const [key, value] of chunk) {
-                params.push(key, value, now);
-              }
-              await runAsync.call(
-                database,
-                `INSERT INTO hot_shell_kv (key, value, updated_at)
-                 VALUES ${placeholders}
-                 ON CONFLICT (key) DO UPDATE SET
-                   value = excluded.value,
-                   updated_at = excluded.updated_at`,
-                ...params,
-              );
-              if (cacheEpoch !== startEpoch) return;
-              for (const [key, value] of chunk) {
-                if (keyVersion.get(key) === expectedVersions.get(key)) {
-                  cacheSet(key, value);
-                }
-              }
-            }
-            for (let i = 0; i < deletes.length; i += maxDeletesPerStatement) {
-              if (cacheEpoch !== startEpoch) return;
-              const chunk = deletes.slice(i, i + maxDeletesPerStatement);
-              const placeholders = chunk.map(() => "?").join(", ");
-              await runAsync.call(
-                database,
-                `DELETE FROM hot_shell_kv WHERE key IN (${placeholders})`,
-                ...chunk,
-              );
-              if (cacheEpoch !== startEpoch) return;
-              for (const key of chunk) {
-                if (keyVersion.get(key) === expectedVersions.get(key)) {
-                  cacheSet(key, null);
-                }
-              }
-            }
-          },
-        }
-      : {}),
-  };
-}
-
-function tryOpenExpoSqliteSyncBackend(): HotShellKvStore | null {
+/** Opens `goat-hot-shell.db` via `expo-sqlite` when linked (returns null in Node/Web/tests). */
+export function tryOpenLegacyHotShellSqliteDatabase(): SyncSqliteDatabaseLike | null {
+  if (legacyExpoDbHandle !== null) return legacyExpoDbHandle;
   if (typeof require !== "function") return null;
   try {
     // Load expo-sqlite lazily so Node/Vitest environments fall back cleanly without native bindings.
@@ -483,8 +187,41 @@ function tryOpenExpoSqliteSyncBackend(): HotShellKvStore | null {
     };
     if (typeof sqliteModule.openDatabaseSync !== "function") return null;
     const db = sqliteModule.openDatabaseSync(HOT_SHELL_DATABASE_NAME);
+    legacyExpoDbHandle = db;
+    return db;
+  } catch {
+    return null;
+  }
+}
+
+/** Returns the legacy `expo-sqlite` handle if this launch already opened it, without opening a new one. */
+export function getOpenedLegacyHotShellSqliteHandle(): SyncSqliteDatabaseLike | null {
+  return legacyExpoDbHandle;
+}
+
+/** Closes any opened legacy `goat-hot-shell.db` handle so zero `expo-sqlite` file locks survive. */
+export function closeLegacyHotShellSqliteHandle(): void {
+  const db = legacyExpoDbHandle;
+  legacyExpoDbHandle = null;
+  if (db === null) return;
+  try {
+    if (typeof db.closeSync === "function") {
+      db.closeSync();
+    } else if (typeof db.closeAsync === "function") {
+      void db.closeAsync().catch(() => undefined);
+    }
+  } catch {
+    // Best-effort close on already-closed or test-mock handles.
+  }
+}
+
+function tryOpenExpoSqliteSyncBackend(): HotShellKvStore | null {
+  const db = tryOpenLegacyHotShellSqliteDatabase();
+  if (db === null) return null;
+  try {
     return createSqliteSyncKvBackend(db);
   } catch {
+    closeLegacyHotShellSqliteHandle();
     return null;
   }
 }
@@ -702,6 +439,27 @@ export function createHotShellStore(kv?: HotShellKvStore): HotShellStore {
 
 let singletonStore: HotShellStore | null = null;
 let singletonDurable = false;
+let rustHotShellActive = false;
+let rustHotShellBootstrapFn: (() => Promise<boolean>) | null = null;
+let rustHotShellBootstrapPromise: Promise<boolean> | null = null;
+
+export interface HotShellMigrationOverlay {
+  clearedAll: boolean;
+  readonly writes: Map<string, string | null>;
+}
+
+let activeMigrationOverlay: HotShellMigrationOverlay | null = null;
+
+function recordOverlayWrite(key: string, value: string | null): void {
+  if (activeMigrationOverlay === null) return;
+  activeMigrationOverlay.writes.set(key, value);
+}
+
+function recordOverlayClear(): void {
+  if (activeMigrationOverlay === null) return;
+  activeMigrationOverlay.clearedAll = true;
+  activeMigrationOverlay.writes.clear();
+}
 
 function getDefaultHotShellStore(): HotShellStore {
   if (singletonStore === null) {
@@ -713,20 +471,98 @@ function getDefaultHotShellStore(): HotShellStore {
 }
 
 /**
- * Returns true when the default hot-shell KV store is backed by durable synchronous SQLite
- * (`expo-sqlite`) rather than the ephemeral in-memory fallback.
+ * Returns true when the default hot-shell KV store is backed by durable storage
+ * (unified Rust `goat2-client-cache` or legacy synchronous `expo-sqlite`) rather than
+ * the ephemeral in-memory fallback.
  */
 export function isDurableHotShellStorageAvailable(): boolean {
   getDefaultHotShellStore();
   return singletonDurable;
 }
 
+/** Returns true once steady-state `defaultHotShellKvStore` reads/writes are routed to Rust `goat2-client-cache`. */
+export function isRustHotShellBackendActive(): boolean {
+  return rustHotShellActive;
+}
+
+/** Registers the single-flight Rust hot-shell bootstrap (called once by `runtime.ts`). */
+export function registerRustHotShellBootstrap(bootstrap: () => Promise<boolean>): void {
+  rustHotShellBootstrapFn = bootstrap;
+  rustHotShellBootstrapPromise = null;
+}
+
+/**
+ * Awaits the single-flight Rust hot-shell migration/hydration when registered (returns `false`
+ * immediately in unit-test or unlinked environments with no native Rust shell store).
+ */
+export function waitForRustHotShellReady(): Promise<boolean> {
+  if (rustHotShellActive) return Promise.resolve(true);
+  if (rustHotShellBootstrapFn === null) return Promise.resolve(false);
+  if (rustHotShellBootstrapPromise !== null) return rustHotShellBootstrapPromise;
+  const run = rustHotShellBootstrapFn()
+    .then((ready) => {
+      if (!ready && rustHotShellBootstrapPromise === run) {
+        rustHotShellBootstrapPromise = null;
+      }
+      return ready;
+    })
+    .catch(() => {
+      if (rustHotShellBootstrapPromise === run) {
+        rustHotShellBootstrapPromise = null;
+      }
+      return false;
+    });
+  rustHotShellBootstrapPromise = run;
+  return run;
+}
+
 export const defaultHotShellKvStore: HotShellKvStore = {
   getStringSync: (key) => getDefaultHotShellStore().kv.getStringSync(key),
-  setStringSync: (key, value) => getDefaultHotShellStore().kv.setStringSync(key, value),
-  deleteKeySync: (key) => getDefaultHotShellStore().kv.deleteKeySync(key),
-  clearAllSync: () => getDefaultHotShellStore().kv.clearAllSync(),
+  setStringSync: (key, value) => {
+    recordOverlayWrite(key, value);
+    getDefaultHotShellStore().kv.setStringSync(key, value);
+  },
+  deleteKeySync: (key) => {
+    recordOverlayWrite(key, null);
+    getDefaultHotShellStore().kv.deleteKeySync(key);
+  },
+  clearAllSync: () => {
+    recordOverlayClear();
+    getDefaultHotShellStore().kv.clearAllSync();
+  },
+  getStringAsync: async (key) => {
+    const kv = getDefaultHotShellStore().kv;
+    if (kv.getStringAsync !== undefined) return kv.getStringAsync(key);
+    return kv.getStringSync(key);
+  },
+  setStringAsync: async (key, value) => {
+    recordOverlayWrite(key, value);
+    const kv = getDefaultHotShellStore().kv;
+    if (kv.setStringAsync !== undefined) {
+      await kv.setStringAsync(key, value);
+      return;
+    }
+    if (kv.flushBatchAsync !== undefined) {
+      await kv.flushBatchAsync([[key, value]]);
+      return;
+    }
+    kv.setStringSync(key, value);
+  },
+  deleteKeyAsync: async (key) => {
+    recordOverlayWrite(key, null);
+    const kv = getDefaultHotShellStore().kv;
+    if (kv.deleteKeyAsync !== undefined) {
+      await kv.deleteKeyAsync(key);
+      return;
+    }
+    if (kv.flushBatchAsync !== undefined) {
+      await kv.flushBatchAsync([[key, null]]);
+      return;
+    }
+    kv.deleteKeySync(key);
+  },
   flushBatchSync: (entries) => {
+    for (const [key, value] of entries) recordOverlayWrite(key, value);
     const kv = getDefaultHotShellStore().kv;
     if (kv.flushBatchSync !== undefined) {
       kv.flushBatchSync(entries);
@@ -738,6 +574,7 @@ export const defaultHotShellKvStore: HotShellKvStore = {
     }
   },
   flushBatchAsync: async (entries) => {
+    for (const [key, value] of entries) recordOverlayWrite(key, value);
     const kv = getDefaultHotShellStore().kv;
     if (kv.flushBatchAsync !== undefined) {
       await kv.flushBatchAsync(entries);
@@ -931,6 +768,11 @@ export function resetHotShellStoreForTests(
   kv?: HotShellKvStore,
   options?: { readonly durable?: boolean },
 ): HotShellStore {
+  closeLegacyHotShellSqliteHandle();
+  activeMigrationOverlay = null;
+  rustHotShellActive = false;
+  rustHotShellBootstrapFn = null;
+  rustHotShellBootstrapPromise = null;
   singletonDurable = options?.durable ?? false;
   singletonStore = createHotShellStore(kv ?? createMemoryKvBackend());
   cancelPendingComposerDraftTimer();
@@ -945,16 +787,66 @@ export function resetHotShellStoreForTests(
   return singletonStore;
 }
 
+/** Begins recording concurrent writes hitting `defaultHotShellKvStore` during async legacy migration/hydration. */
+export function beginRustHotShellMigrationOverlay(): HotShellMigrationOverlay {
+  const overlay: HotShellMigrationOverlay = { clearedAll: false, writes: new Map() };
+  activeMigrationOverlay = overlay;
+  return overlay;
+}
+
+/** Cancels an active migration overlay if migration was deferred or failed before swap. */
+export function cancelRustHotShellMigrationOverlay(overlay: HotShellMigrationOverlay): void {
+  if (activeMigrationOverlay === overlay) {
+    activeMigrationOverlay = null;
+  }
+}
+
+/**
+ * Atomically installs a hydrated Rust-backed KV adapter as the default hot-shell store, replays
+ * any concurrent writes captured during async migration/hydration, and closes any legacy
+ * `expo-sqlite` handle so zero `expo-sqlite` locks remain open.
+ */
+export function completeRustHotShellBackendInstall(
+  kv: HotShellKvStore,
+  overlay: HotShellMigrationOverlay,
+  options?: { readonly durable?: boolean },
+): HotShellStore {
+  if (activeMigrationOverlay === overlay) {
+    activeMigrationOverlay = null;
+  }
+  singletonDurable = options?.durable ?? true;
+  rustHotShellActive = true;
+  singletonStore = createHotShellStore(kv);
+  if (overlay.clearedAll) {
+    kv.clearAllSync();
+  }
+  if (overlay.writes.size > 0) {
+    const entries = [...overlay.writes.entries()];
+    if (kv.flushBatchSync !== undefined) {
+      kv.flushBatchSync(entries);
+    } else {
+      for (const [key, value] of entries) {
+        if (value === null) kv.deleteKeySync(key);
+        else kv.setStringSync(key, value);
+      }
+    }
+  }
+  closeLegacyHotShellSqliteHandle();
+  return singletonStore;
+}
+
 /**
  * Installs a Rust-backed KV adapter as the default hot-shell store. Defaults `durable` to `false`
- * unless the caller guarantees synchronous on-disk durability so callers relying on synchronous
- * durability (`isDurableHotShellStorageAvailable()`) are never misled by async write-behind queues.
+ * unless the caller guarantees durability (`completeRustHotShellBackendInstall` sets `true` once
+ * legacy migration + hydration have committed to Rust `goat2-client-cache`).
  */
 export function installRustHotShellKvBackend(
   kv: HotShellKvStore,
   options?: { readonly durable?: boolean },
 ): HotShellStore {
   singletonDurable = options?.durable ?? false;
+  rustHotShellActive = options?.durable ?? false;
   singletonStore = createHotShellStore(kv);
+  closeLegacyHotShellSqliteHandle();
   return singletonStore;
 }

@@ -27,6 +27,7 @@ import {
 import {
   RUST_SHELL_DEFAULT_PAGE_LIMIT,
   RUST_SHELL_ENV_KEYS_PREFIX,
+  RUST_SHELL_LEGACY_MIGRATION_SENTINEL_KEY,
   RUST_SHELL_MAX_CARDS_PER_TX,
   RUST_SHELL_MAX_PAGE_LIMIT,
   type RustCardQueryCursor,
@@ -824,7 +825,10 @@ export function createActiveRustShellStore(
   };
   return {
     native,
-    kvAdapter: createRustShellKvAdapter(native, options),
+    kvAdapter: createRustShellKvAdapter(native, {
+      ...options,
+      preserveKeysOnClear: [RUST_SHELL_LEGACY_MIGRATION_SENTINEL_KEY],
+    }),
     cardSync: createRustShellCardSync(native, {
       ...(options?.nowMs !== undefined ? { nowMs: options.nowMs } : {}),
       ...(options?.onError !== undefined ? { onError: options.onError } : {}),

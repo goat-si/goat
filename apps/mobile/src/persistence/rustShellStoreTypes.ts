@@ -9,6 +9,7 @@ export const RUST_SHELL_MAX_CARDS_PER_TX = 512;
 export const RUST_SHELL_MAX_KV_OPS_PER_TX = 500;
 export const RUST_SHELL_MAX_KV_BATCH_BYTES = 4 * 1024 * 1024;
 export const RUST_SHELL_ENV_KEYS_PREFIX = "goat2:shell-env-keys:";
+export const RUST_SHELL_LEGACY_MIGRATION_SENTINEL_KEY = "goat2:legacy-hot-shell-migrated:v1";
 
 export interface RustShellKvEntry {
   readonly key: string;

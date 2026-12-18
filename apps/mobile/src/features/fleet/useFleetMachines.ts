@@ -39,6 +39,11 @@ import type {
   HotShellSnapshot,
 } from "../../persistence/hot-shell-store";
 import { foregroundResumeCoordinator } from "../../state/foreground-resume-coordinator";
+import {
+  applyRustShellMachineCountsToSummaries,
+  useRustShellMachineCounts,
+  type RustShellMachineCountsSummary,
+} from "../../state/queries";
 import { MAX_LIVE_MACHINES } from "../../state/steadyShells";
 import * as ThreadsState from "../../state/threads";
 import { useAtomValueWhileVisible } from "../../state/use-visible-atom-value";
@@ -740,6 +745,7 @@ interface DeriveFleetMachineSummariesInput {
   readonly offlineEnvironmentIds?: ReadonlySet<string>;
   readonly liveMachineIds: ReadonlyArray<EnvironmentId>;
   readonly hotShellSnapshot: HotShellSnapshot | null;
+  readonly rustMachineCounts: RustShellMachineCountsSummary;
 }
 
 function deriveFleetMachineSummaries(
@@ -770,7 +776,11 @@ function deriveFleetMachineSummaries(
     return !remote || !input.known.has(remote.environmentId) || members.has(row.environmentId);
   });
   const liveMachineIdSet = new Set<string>(input.liveMachineIds.map(String));
-  return applyHotShellSummariesToNonLiveMachines(baseSummaries, {
+  const withRustCounts = applyRustShellMachineCountsToSummaries(baseSummaries, {
+    liveMachineIds: liveMachineIdSet,
+    rustMachineCounts: input.rustMachineCounts,
+  });
+  return applyHotShellSummariesToNonLiveMachines(withRustCounts, {
     liveMachineIds: liveMachineIdSet,
     hotShellSnapshot: input.hotShellSnapshot,
   });
@@ -913,6 +923,7 @@ export function useFleetMachines(
     visible && options?.environments === undefined,
   );
   const source = useFleetActivitySource(visible);
+  const rustMachineCounts = useRustShellMachineCounts(visible);
   const reactiveHotShellSnapshot = useAtomValueWhileVisible(
     resolveHotShellSnapshotAtom(),
     visible && options?.hotShellSnapshot === undefined,
@@ -952,6 +963,7 @@ export function useFleetMachines(
         offlineEnvironmentIds,
         liveMachineIds,
         hotShellSnapshot,
+        rustMachineCounts,
       }),
     [
       active,
@@ -966,6 +978,7 @@ export function useFleetMachines(
       offlineEnvironmentIds,
       liveMachineIds,
       hotShellSnapshot,
+      rustMachineCounts,
     ],
   );
 }

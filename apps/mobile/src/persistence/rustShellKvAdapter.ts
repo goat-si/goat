@@ -27,8 +27,14 @@ export interface RustShellKvAdapter {
   readonly kv: HotShellKvStore;
   /** Reads from L0 cache first and falls through to Rust `getKv` for evicted or oversized entries. */
   readonly getStringAsync: (key: string) => Promise<string | null>;
+  /** Durably writes one KV entry through Rust `kv_entries` and awaits commit (throws `RustShellDeferredError` on deferral). */
+  readonly setStringAsync: (key: string, value: string, essential?: boolean) => Promise<void>;
+  /** Durably deletes one KV entry through Rust `kv_entries` and awaits commit (throws `RustShellDeferredError` on deferral). */
+  readonly deleteKeyAsync: (key: string, essential?: boolean) => Promise<void>;
   /** Paginated hydration of all live KV entries matching `prefix` into the bounded L0 cache. */
   readonly hydratePrefix: (prefix?: string, pageLimit?: number) => Promise<number>;
+  /** Hydrates specific priority keys via `getKvBatch` into the bounded L0 cache without clobbering newer writes. */
+  readonly hydrateKeys: (keys: ReadonlyArray<string>) => Promise<number>;
   /** Clears all KV entries durably in Rust `kv_entries` and invalidates the L0 cache. */
   readonly clearAllAsync: () => Promise<RustShellSaveOutcome>;
   /** Flushes any pending KV writes that were deferred during background transitions. */
@@ -37,6 +43,11 @@ export interface RustShellKvAdapter {
   readonly evictMemoryCache: () => void;
   readonly drainInFlight: () => Promise<void>;
   readonly invalidateForGlobalClear: () => void;
+  /** Evicts only disposable cache keys matching `prefixes` or `exactKeys`, keeping durable metadata/latches intact. */
+  readonly invalidateCacheKeys: (
+    prefixes: ReadonlyArray<string>,
+    exactKeys: ReadonlyArray<string>,
+  ) => void;
   readonly pendingCount: () => number;
 }
 
@@ -57,6 +68,7 @@ export function createRustShellKvAdapter(
   options?: {
     readonly nowMs?: () => number;
     readonly isEssential?: () => boolean;
+    readonly preserveKeysOnClear?: ReadonlyArray<string>;
     readonly onClear?: () => void;
     readonly onError?: (op: string, cause: unknown) => void;
   },
@@ -219,6 +231,7 @@ export function createRustShellKvAdapter(
 
   const flushEntriesAsync = async (
     entries: ReadonlyArray<readonly [key: string, value: string | null]>,
+    essentialOverride?: boolean,
   ): Promise<void> => {
     if (entries.length === 0) return;
     const startEpoch = clearEpoch;
@@ -226,18 +239,57 @@ export function createRustShellKvAdapter(
     for (const [key, value] of entries) {
       deduped.set(key, enqueue(key, value));
     }
-    await flushBatchChunks([...deduped.entries()], startEpoch, isEssential());
+    await flushBatchChunks([...deduped.entries()], startEpoch, essentialOverride ?? isEssential());
   };
 
+  const setStringAsync = (key: string, value: string, essential = true): Promise<void> =>
+    flushEntriesAsync([[key, value]], essential);
+
+  const deleteKeyAsync = (key: string, essential = true): Promise<void> =>
+    flushEntriesAsync([[key, null]], essential);
+
   const clearAllAsync = (): Promise<RustShellSaveOutcome> => {
-    clearEpoch += 1;
+    const preserveKeys = options?.preserveKeysOnClear ?? [];
+    const startEpoch = (clearEpoch += 1);
     keyVersion.clear();
     evictedVersionFloor = 0;
     cache.clear();
     cacheTotalBytes = 0;
     pending.clear();
     options?.onClear?.();
-    return serializeKvWrite(() => native.clearAllKv(true));
+    return serializeKvWrite(async () => {
+      const preserved =
+        preserveKeys.length > 0 ? await native.getKvBatch(preserveKeys, nowMs()) : [];
+      const outcome = await native.clearAllKv(true);
+      if (outcome.status === "saved" && preserved.length > 0) {
+        const restoreOutcome = await native.syncShellDelta([], [], preserved, [], true);
+        if (restoreOutcome.status === "saved" && clearEpoch === startEpoch) {
+          for (const entry of preserved) {
+            if (!pending.has(entry.key)) {
+              cacheSet(entry.key, entry.value, entry.expiresAtMs ?? null);
+            }
+          }
+        }
+        return restoreOutcome;
+      }
+      return outcome;
+    });
+  };
+
+  const getStringAsync = async (key: string): Promise<string | null> => {
+    const pendingSlot = pending.get(key);
+    if (pendingSlot !== undefined) return pendingSlot.value;
+    const cached = kv.getStringSync(key);
+    if (cached !== null) return cached;
+    const startEpoch = clearEpoch;
+    const startWriteVersion = nextKeyVersion;
+    const entry = await native.getKv(key, nowMs());
+    if (entry === null) return null;
+    const latestVersion = keyVersion.get(key) ?? evictedVersionFloor;
+    if (clearEpoch === startEpoch && !pending.has(key) && latestVersion <= startWriteVersion) {
+      cacheSet(entry.key, entry.value, entry.expiresAtMs ?? null);
+    }
+    return entry.value;
   };
 
   const kv: HotShellKvStore = {
@@ -266,26 +318,17 @@ export function createRustShellKvAdapter(
     flushBatchSync: (entries) => {
       void flushEntriesAsync(entries).catch((cause: unknown) => options?.onError?.("kvBatch", cause));
     },
-    flushBatchAsync: flushEntriesAsync,
+    flushBatchAsync: (entries) => flushEntriesAsync(entries),
+    getStringAsync,
+    setStringAsync: (key, value) => setStringAsync(key, value, true),
+    deleteKeyAsync: (key) => deleteKeyAsync(key, true),
   };
 
   return {
     kv,
-    getStringAsync: async (key) => {
-      const pendingSlot = pending.get(key);
-      if (pendingSlot !== undefined) return pendingSlot.value;
-      const cached = kv.getStringSync(key);
-      if (cached !== null) return cached;
-      const startEpoch = clearEpoch;
-      const startWriteVersion = nextKeyVersion;
-      const entry = await native.getKv(key, nowMs());
-      if (entry === null) return null;
-      const latestVersion = keyVersion.get(key) ?? evictedVersionFloor;
-      if (clearEpoch === startEpoch && !pending.has(key) && latestVersion <= startWriteVersion) {
-        cacheSet(entry.key, entry.value, entry.expiresAtMs ?? null);
-      }
-      return entry.value;
-    },
+    getStringAsync,
+    setStringAsync,
+    deleteKeyAsync,
     hydratePrefix: async (prefix = "", pageLimit = 512) => {
       const startEpoch = clearEpoch;
       const limit = Math.max(1, Math.min(1024, Math.floor(pageLimit)));
@@ -306,6 +349,22 @@ export function createRustShellKvAdapter(
         const last = rows[rows.length - 1];
         if (last === undefined) break;
         afterKey = last.key;
+      }
+      return loaded;
+    },
+    hydrateKeys: async (keys) => {
+      if (keys.length === 0) return 0;
+      const startEpoch = clearEpoch;
+      const snapshotWriteVersion = nextKeyVersion;
+      const rows = await native.getKvBatch(keys, nowMs());
+      if (clearEpoch !== startEpoch) return 0;
+      let loaded = 0;
+      for (const row of rows) {
+        if (pending.has(row.key)) continue;
+        const latestVersion = keyVersion.get(row.key) ?? evictedVersionFloor;
+        if (latestVersion > snapshotWriteVersion) continue;
+        cacheSet(row.key, row.value, row.expiresAtMs ?? null);
+        loaded += 1;
       }
       return loaded;
     },
@@ -330,6 +389,23 @@ export function createRustShellKvAdapter(
       cache.clear();
       cacheTotalBytes = 0;
       pending.clear();
+    },
+    invalidateCacheKeys: (prefixes, exactKeys) => {
+      const exactSet = new Set(exactKeys);
+      const matches = (key: string) =>
+        exactSet.has(key) || prefixes.some((prefix) => key.startsWith(prefix));
+      for (const key of [...cache.keys()]) {
+        if (matches(key)) {
+          bumpKey(key);
+          cacheEvict(key);
+        }
+      }
+      for (const key of [...pending.keys()]) {
+        if (matches(key)) {
+          bumpKey(key);
+          pending.delete(key);
+        }
+      }
     },
     pendingCount: () => pending.size,
   };

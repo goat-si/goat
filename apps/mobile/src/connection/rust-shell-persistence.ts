@@ -10,6 +10,15 @@
 import type { Goat2ShellCursorPersistence } from "@goat2/client-runtime/connection";
 import { resumeCacheBlocked, resumeEpoch } from "./resumeCacheRetirement";
 import {
+  HOT_SHELL_SNAPSHOT_KEY,
+  isRustHotShellBackendActive,
+  type SyncSqliteDatabaseLike,
+} from "../persistence/hot-shell-store";
+import {
+  migrateLegacyHotShellToRust,
+  type LegacyHotShellMigrationResult,
+} from "../persistence/legacyHotShellMigration";
+import {
   RustShellDeferredError,
   createActiveRustShellStore,
   createRustShellCardSync,
@@ -18,6 +27,7 @@ import {
   setActiveRustShellStore,
   type ActiveRustShellStore,
   type RustShellStoreNative,
+  type RustShellTrimReport,
 } from "../persistence/rustShellStore";
 import {
   createShellColdIndexMemo,
@@ -32,19 +42,34 @@ export type PersistedRustShellBaseline = NonNullable<
   Parameters<NonNullable<Goat2ShellCursorPersistence["saveBaseline"]>>[1]
 >;
 
+export const DISPOSABLE_CACHE_KV_PREFIXES: ReadonlyArray<string> = [
+  "goat2:shell-",
+  "goat2:thread-",
+  "goat2:conversation-cache-",
+];
+
+export const DISPOSABLE_CACHE_KV_KEYS: ReadonlyArray<string> = [HOT_SHELL_SNAPSHOT_KEY];
+
 export interface SelectRustShellPersistenceOptions<C> {
   readonly resolveNative?: () => Promise<RustShellStoreNative | null>;
   readonly fallback: Goat2ShellCursorPersistence;
   readonly kv: ShellColdIndexKv;
   readonly validateCursor: (raw: unknown) => C | null;
   readonly appState: () => string;
+  /** Optional custom legacy DB opener for one-time `goat-hot-shell.db` import tests. */
+  readonly openLegacyDb?: () => SyncSqliteDatabaseLike | null;
+  /** Skip auto-installing `store.kvAdapter.kv` as global `defaultHotShellKvStore` (default true). */
+  readonly migrateLegacyKv?: boolean;
   readonly onSelected?: (store: ActiveRustShellStore) => void;
+  readonly onLegacyMigrated?: (result: LegacyHotShellMigrationResult) => void;
   readonly onError?: (operation: string, cause: unknown) => void;
 }
 
 const preActivationPendingClears = new Set<string>();
 const inFlightEnvironmentClears = new Map<string, number>();
 let globalClearGeneration = 0;
+let pendingLegacyMigrationRetry: (() => Promise<LegacyHotShellMigrationResult | null>) | null = null;
+let inFlightLegacyMigration: Promise<LegacyHotShellMigrationResult | null> | null = null;
 
 function beginInFlightClear(environmentId: string): void {
   inFlightEnvironmentClears.set(
@@ -84,13 +109,50 @@ export async function selectRustShellPersistence<C extends PersistedRustShellBas
   }
   if (native === null) return options.fallback;
 
-  const store = createActiveRustShellStore(native, {
-    isEssential: () => options.appState() !== "active",
-    onError: (op, cause) => options.onError?.(op, cause),
-  });
-  setActiveRustShellStore(store);
-  options.onSelected?.(store);
-  void native.start().catch((cause: unknown) => options.onError?.("start", cause));
+  const existingActive = getActiveRustShellStore();
+  const store =
+    existingActive !== null && existingActive.native === native
+      ? existingActive
+      : createActiveRustShellStore(native, {
+          isEssential: () => options.appState() !== "active",
+          onError: (op, cause) => options.onError?.(op, cause),
+        });
+  if (existingActive !== store) {
+    setActiveRustShellStore(store);
+    options.onSelected?.(store);
+  }
+  await native.start().catch((cause: unknown) => options.onError?.("start", cause));
+
+  if (options.migrateLegacyKv !== false && !isRustHotShellBackendActive()) {
+    const runMigration = async (): Promise<LegacyHotShellMigrationResult | null> => {
+      if (isRustHotShellBackendActive()) return null;
+      const result = await migrateLegacyHotShellToRust({
+        native: store.native,
+        kvAdapter: store.kvAdapter,
+        ...(options.openLegacyDb !== undefined ? { openLegacyDb: options.openLegacyDb } : {}),
+      });
+      options.onLegacyMigrated?.(result);
+      if (result.status === "deferred") {
+        pendingLegacyMigrationRetry = runMigration;
+      } else if (pendingLegacyMigrationRetry === runMigration) {
+        pendingLegacyMigrationRetry = null;
+      }
+      return result;
+    };
+    const migrationPromise = runMigration().catch((cause: unknown) => {
+      pendingLegacyMigrationRetry = runMigration;
+      options.onError?.("legacyMigration", cause);
+      return null;
+    });
+    inFlightLegacyMigration = migrationPromise;
+    try {
+      await migrationPromise;
+    } finally {
+      if (inFlightLegacyMigration === migrationPromise) {
+        inFlightLegacyMigration = null;
+      }
+    }
+  }
 
   const memo = createShellColdIndexMemo();
   const isBlocked = (environmentId: string) =>
@@ -269,9 +331,43 @@ export async function clearActiveRustShellEnvironment(
 }
 
 /**
- * Invalidates all pending/tracked Rust shell state during a global cache clear so no queued save
- * can resurrect rows after `clearAll`, and returns a promise that drains in-flight shell writes
- * before the caller runs `native.clear()`.
+ * Retries a deferred one-time legacy `goat-hot-shell.db` migration once the app returns to foreground.
+ */
+export async function retryPendingLegacyHotShellMigration(): Promise<LegacyHotShellMigrationResult | null> {
+  if (isRustHotShellBackendActive()) {
+    pendingLegacyMigrationRetry = null;
+    return null;
+  }
+  if (inFlightLegacyMigration !== null) return inFlightLegacyMigration;
+  const retry = pendingLegacyMigrationRetry;
+  if (retry === null) return null;
+  const promise = retry().catch(() => null);
+  inFlightLegacyMigration = promise;
+  try {
+    return await promise;
+  } finally {
+    if (inFlightLegacyMigration === promise) {
+      inFlightLegacyMigration = null;
+    }
+  }
+}
+
+/**
+ * Releases JS L0 KV memory cache and trims Rust SQLite WAL/readers without leaking SQLite locks
+ * or losing committed KV/card rows.
+ */
+export async function trimActiveRustShellMemory(): Promise<RustShellTrimReport | null> {
+  const active = getActiveRustShellStore();
+  if (active === null) return null;
+  active.kvAdapter.evictMemoryCache();
+  return active.query.trimMemory();
+}
+
+/**
+ * Invalidates disposable cache state (`shell_cards` + disposable KV cache prefixes) during a global
+ * cache clear so no queued cache write can resurrect rows after clear, while keeping durable user
+ * metadata (`goat.catalog.metadata.v2`), crash-latches, retirement markers, and the legacy migration
+ * sentinel intact.
  */
 export function invalidateActiveRustShellOnGlobalClear(): Promise<void> {
   globalClearGeneration += 1;
@@ -279,7 +375,7 @@ export function invalidateActiveRustShellOnGlobalClear(): Promise<void> {
   const active = getActiveRustShellStore();
   if (active === null) return Promise.resolve();
   active.cardSync.invalidateForGlobalClear();
-  active.kvAdapter.invalidateForGlobalClear();
+  active.kvAdapter.invalidateCacheKeys(DISPOSABLE_CACHE_KV_PREFIXES, DISPOSABLE_CACHE_KV_KEYS);
   return Promise.allSettled([
     active.cardSync.drainInFlight(),
     active.kvAdapter.drainInFlight(),
@@ -293,9 +389,14 @@ export function invalidateActiveRustShellOnGlobalClear(): Promise<void> {
  * call time so an operation submitted before a clear/retirement can never resurrect stale data
  * once lazy activation finishes.
  */
+export type LazyLaunchRustShellPersistence = Goat2ShellCursorPersistence & {
+  /** Ensures lazy native launch selection + one-time legacy KV migration have settled. */
+  readonly ensureRustHotShellReady: () => Promise<boolean>;
+};
+
 export function createLazyLaunchRustShellPersistence<C extends PersistedRustShellBaseline["cursor"]>(
   options: SelectRustShellPersistenceOptions<C>,
-): Goat2ShellCursorPersistence {
+): LazyLaunchRustShellPersistence {
   let resolved: Goat2ShellCursorPersistence | Promise<Goat2ShellCursorPersistence> | null = null;
   const forLaunch = () => {
     if (resolved !== null) return resolved;
@@ -313,6 +414,13 @@ export function createLazyLaunchRustShellPersistence<C extends PersistedRustShel
     isEnvironmentClearPending(environmentId, getActiveRustShellStore());
 
   return {
+    ensureRustHotShellReady: async () => {
+      await forLaunch();
+      if (!isRustHotShellBackendActive()) {
+        await retryPendingLegacyHotShellMigration();
+      }
+      return isRustHotShellBackendActive();
+    },
     loadCursor: (environmentId) => {
       const owner = resumeEpoch(environmentId);
       const clearGen = globalClearGeneration;

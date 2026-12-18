@@ -6,7 +6,12 @@ import type { ThreadPriorityHolds } from "@goat2/client-runtime/state/thread-lis
 import { useEffect, useId, useMemo, useState, useSyncExternalStore } from "react";
 
 import { scopedProjectKey } from "../../lib/scopedEntities";
+import {
+  getActiveRustShellStore,
+  subscribeActiveRustShellStore,
+} from "../../persistence/rustShellStore";
 import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../../state/olderSettledShelf";
+import { useRustShellThreadListQuery } from "../../state/queries";
 import { launchSubagentRowsAtom } from "../../state/threads";
 import type { PendingNewTask } from "../../state/use-pending-new-tasks";
 import { hiddenGoatBotThreadKeysAtom } from "./goatBotThreadVisibility";
@@ -100,6 +105,9 @@ function observeInbox(
   return threadListInboxReturns.observe(threads);
 }
 
+const EMPTY_THREAD_BY_KEY: ReadonlyMap<string, EnvironmentThreadShell> = new Map();
+const isRustShellStoreActive = () => getActiveRustShellStore() !== null;
+
 /**
  * Home's and the thread sidebar's thread list. Its result is one value a screen only reads:
  * built inline, the list's inputs stayed open to mutation across the screen's other hooks, so
@@ -177,11 +185,33 @@ export function useThreadListV2(input: {
     visibleCount: input.searchQuery.trim().length === 0 ? input.settledLimit : 0,
   });
   const { isListed, unloadedCount } = olderSettledShelf;
+  const rustActive = useSyncExternalStore(subscribeActiveRustShellStore, isRustShellStoreActive);
+  const threadByKey = useMemo(() => {
+    if (!rustActive) return EMPTY_THREAD_BY_KEY;
+    const map = new Map<string, EnvironmentThreadShell>();
+    for (const thread of threads) {
+      map.set(`${thread.environmentId}:${thread.id}`, thread);
+    }
+    return map;
+  }, [rustActive, threads]);
+  const rustCardQuery = useRustShellThreadListQuery({
+    environmentId: input.environmentId,
+    projectRefs: input.projectRefs,
+    searchQuery: input.searchQuery,
+    limit: Math.max(50, Number.isFinite(input.settledLimit) ? input.settledLimit + 50 : 256),
+    threadByKey,
+  });
+  const rustPage = rustCardQuery.page;
   const layout = useMemo(
     () =>
       buildThreadListV2Items({
         pendingOrder: input.pendingOrder,
-        threads: threads.filter((thread) => thread.archivedAt === null),
+        threads:
+          rustPage !== null
+            ? rustPage.pageThreads
+            : threads.filter((thread) => thread.archivedAt === null),
+        rustCardQuery: rustPage,
+        threadByKey,
         environmentId: input.environmentId,
         projectRefs: input.projectRefs,
         searchQuery: input.searchQuery,
@@ -249,6 +279,8 @@ export function useThreadListV2(input: {
       isListed,
       unloadedCount,
       scopes,
+      rustPage,
+      threadByKey,
     ],
   );
   // oxlint-disable-next-line goat/react-effect-budget -- synchronize retained priority rows after rendering

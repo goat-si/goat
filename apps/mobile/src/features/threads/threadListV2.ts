@@ -38,6 +38,7 @@ import type { EnvironmentId, ProjectId, SnoozePresetSetting } from "@goat2/contr
 import { isSideChatThread } from "@goat2/contracts";
 
 import type { SafeGTFn } from "../../i18n/safeGT";
+import type { RustThreadListQueryPage } from "../../state/rustShellQueries";
 import type { ThreadListProvider } from "../../state/thread-list-environments";
 import { projectThreadWindow } from "./projectThreadWindow";
 import { threadMachineKey } from "../fleet/threadMachine";
@@ -429,8 +430,18 @@ export function buildThreadListV2Items(input: {
   readonly priorityReleases?: ReadonlySet<string>;
   /** True when `threads` are already paged and sorted by Rust `query_cards` (skips O(N log N) JS re-sort). */
   readonly preserveRustCardOrder?: boolean;
+  /**
+   * Paged, filtered, and FTS5-searched result from Rust `CardIndexes` / `query_cards`. When present,
+   * thread-list filtering, search, and chronological ordering run strictly in O(page) without scanning
+   * the full `threads` array; JS full-array scanning is kept only as a fallback when native Rust is absent.
+   */
+  readonly rustCardQuery?: RustThreadListQueryPage | null;
+  /** Optional O(1) lookup map (`${environmentId}:${threadId}` -> shell) for content-only search hits. */
+  readonly threadByKey?: ReadonlyMap<string, EnvironmentThreadShell>;
 }): ThreadListV2Layout {
   const now = input.now;
+  const rustQuery = input.rustCardQuery ?? null;
+  const useRustPage = rustQuery !== null && rustQuery.scopeFiltered;
   const lifecycle = {
     now,
     settlementEnvironmentIds: input.settlementEnvironmentIds,
@@ -448,6 +459,7 @@ export function buildThreadListV2Items(input: {
           input.pendingOrder,
           getThreadListV2OrderedSection({
             ...input,
+            ...(useRustPage ? { threads: rustQuery.pageThreads } : {}),
             section: input.pendingOrder.section,
             pendingOrder: null,
             excludedThreadKeys:
@@ -478,20 +490,46 @@ export function buildThreadListV2Items(input: {
     (thread.lineage.relationshipToParent !== "subagent" || thread.source.botWorkKind === "coding") &&
     !isSideChatThread(thread) &&
     hiddenBotThreadKeys?.has(`${thread.environmentId}:${thread.id}`) !== true;
-  const scopedThreads = input.threads.filter(
-    (thread) =>
-      listable(thread) &&
-      (input.environmentId === null || threadMachineKey(thread) === input.environmentId) &&
-      (projectKeys === null ||
-        projectKeys.has(`${thread.environmentId}:${thread.projectId}`) ||
-        (query.length === 0 &&
-          (isActiveThreadWork(thread) ||
-            queuedThreadKeys?.has(`${thread.environmentId}:${thread.id}`) === true))),
-  );
+  const inScope = (thread: EnvironmentThreadShell) =>
+    listable(thread) &&
+    (input.environmentId === null || threadMachineKey(thread) === input.environmentId) &&
+    (projectKeys === null ||
+      projectKeys.has(`${thread.environmentId}:${thread.projectId}`) ||
+      (query.length === 0 &&
+        (isActiveThreadWork(thread) ||
+          queuedThreadKeys?.has(`${thread.environmentId}:${thread.id}`) === true)));
+
+  let scopedThreads: EnvironmentThreadShell[];
+  let rustSearchMatches: EnvironmentThreadShell[] | null = null;
+  if (useRustPage) {
+    // O(page): Rust `query_cards` + FTS5 already filtered & sorted this page; never scan `input.threads`.
+    const rustListed = rustQuery.pageThreads.filter(listable);
+    scopedThreads = [...rustListed];
+    if (query.length > 0 && rustQuery.searchFiltered) {
+      rustSearchMatches = rustListed;
+      if (input.matchedThreadKeys && input.matchedThreadKeys.size > 0 && input.threadByKey) {
+        const seen = new Set(
+          scopedThreads.map((thread) =>
+            threadSearchMatchKey({ environmentId: thread.environmentId, threadId: thread.id }),
+          ),
+        );
+        for (const matchKey of input.matchedThreadKeys) {
+          if (seen.has(matchKey)) continue;
+          const contentThread = input.threadByKey.get(matchKey);
+          if (contentThread !== undefined && inScope(contentThread)) {
+            seen.add(matchKey);
+            scopedThreads.push(contentThread);
+          }
+        }
+      }
+    }
+  } else {
+    scopedThreads = input.threads.filter(inScope);
+  }
   // Launched threads go where their launcher's row goes: a coordinator on this machine folds the threads it launched
   // on other machines (another machine key) or in another folder, so its group counts every child and every running one.
   const launchedJoins =
-    query.length > 0 || (input.environmentId === null && projectKeys === null)
+    useRustPage || query.length > 0 || (input.environmentId === null && projectKeys === null)
       ? new Set<string>()
       : launchedThreadsOfListed(input.threads.filter(listable), scopedThreads);
   const listedThreads =
@@ -500,14 +538,17 @@ export function buildThreadListV2Items(input: {
       : [...scopedThreads, ...input.threads.filter((thread) => launchedJoins.has(`${thread.environmentId}:${thread.id}`))];
   // The same matches as the command palette, typo fallback included. Only
   // listed threads are ranked: a hidden exact match must not turn typos off.
+  // When Rust FTS5 already matched and ordered `rustSearchMatches`, skip the O(N) JS ranking scan.
   const rankedMatches =
     query.length > 0
-      ? rankSearchItems(listedThreads, (thread, options) =>
-          scoreThreadSearch(query, threadSearchSubject(thread, null), nowMs, {
-            ...options,
-            picks: false,
-          }),
-        ).map(({ item }) => item)
+      ? rustSearchMatches !== null
+        ? rustSearchMatches
+        : rankSearchItems(listedThreads, (thread, options) =>
+            scoreThreadSearch(query, threadSearchSubject(thread, null), nowMs, {
+              ...options,
+              picks: false,
+            }),
+          ).map(({ item }) => item)
       : null;
   const matchingThreads = rankedMatches === null ? null : new Set(rankedMatches);
   // Threads listed only because their messages match; only their rows show
@@ -614,7 +655,10 @@ export function buildThreadListV2Items(input: {
   const orderedActive = workingShelfEnabled
     ? sortInboxThreadsByReturn(active, input.inboxReturnAt)
     : applyPendingThreadOrder(
-        sortThreadsForListV2(active, input.preserveRustCardOrder === true),
+        sortThreadsForListV2(
+          active,
+          input.preserveRustCardOrder === true || rustQuery?.ordered === true,
+        ),
         "active",
         pending,
       );
