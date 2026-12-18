@@ -25,33 +25,32 @@ const probes = vi.hoisted(() => ({
   appStateListeners: new Set<(state: string) => void>(),
 }));
 
-vi.mock("expo", () => ({
-  requireOptionalNativeModule: () => null,
-}));
-
-vi.mock("@goat/mobile-pen-native", () => ({
-  openSocket: vi.fn((opts: { nodeId: string }) => {
-    probes.openSocketCalls.push({ nodeId: opts.nodeId });
-    return new Promise<string>(() => {});
-  }),
-  cancelOpen: vi.fn(async () => {}),
-  sendText: vi.fn(async () => {}),
-  closeSocket: vi.fn(async () => {}),
-  onSocketMessage: vi.fn(() => ({ remove() {} })),
-  onTransportActivity: vi.fn(() => ({ remove() {} })),
-  onSocketClose: vi.fn(() => ({ remove() {} })),
-  allowedRelays: vi.fn(async () => {
+// Mobile Pen L3-A: the first dial runs on the Rust transport (GoatPenRs); the open never settles here.
+const rustBoot = vi.hoisted(() => ({
+  penTransportAvailable: () => true,
+  addListener: () => ({ remove() {} }),
+  penOpenSocket: (options: { nodeId: string }) => {
+    probes.openSocketCalls.push({ nodeId: options.nodeId });
+    return true;
+  },
+  penCancelOpen: () => true,
+  penSendText: () => true,
+  penOfferSchemaBinary: () => true,
+  penSendSchemaBinary: () => true,
+  penCloseSocket: () => true,
+  penSocketPath: () => "direct",
+  penForgetRelayWinners: () => undefined,
+  penForgetNodeRelayWinner: () => undefined,
+  penForgetDirectAddrs: () => undefined,
+  penClearDirectAddrs: () => undefined,
+  penCompiledRelays: () => {
     probes.relayReads += 1;
     return ["wss://relay.example"];
-  }),
-  addNetworkPathListener: vi.fn(() => ({ remove() {} })),
-  addBackgroundQuiesceListener: vi.fn(() => ({ remove() {} })),
-  addLanCandidateListener: vi.fn(() => ({ remove() {} })),
-  networkPathSummary: vi.fn(async () => null),
-  localTailnet: vi.fn(async () => null),
-  forgetRelayWinners: vi.fn(async () => {}),
-  socketPath: vi.fn(async () => "direct"),
-  lanCandidates: vi.fn(() => []),
+  },
+}));
+
+vi.mock("expo", () => ({
+  requireOptionalNativeModule: (name: string) => (name === "GoatPenRs" ? rustBoot : null),
 }));
 
 vi.mock("expo-crypto", () => ({
