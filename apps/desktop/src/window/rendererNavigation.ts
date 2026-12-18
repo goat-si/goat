@@ -60,8 +60,17 @@ export function createMainWindowNavigationGuard(deps: {
   readonly isAppUrl: (url: string) => boolean;
   readonly openExternal: (url: string) => unknown;
   readonly log: (message: string) => void;
-}): (kind: "navigate" | "redirect") => (event: { preventDefault(): void }, url: string) => void {
+}): (
+  kind: "navigate" | "redirect",
+) => (event: { preventDefault(): void; readonly isMainFrame?: boolean }, url: string) => void {
   return (kind) => (event, url) => {
+    if (event.isMainFrame === false) {
+      if (!deps.isAppUrl(url)) {
+        event.preventDefault();
+        deps.log("stopped a subframe navigation away from the app; nothing was opened");
+      }
+      return;
+    }
     if (deps.isAppUrl(url)) return;
     event.preventDefault();
     if (kind === "navigate") {

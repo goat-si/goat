@@ -3,7 +3,10 @@
 // session without ever granting file:// access, with per-grant realpath confinement and
 // strict per-type CSP headers.
 import { randomBytes } from "node:crypto";
-import { readFile as fsReadFile, realpath as fsRealpath, stat as fsStat } from "node:fs/promises";
+import { rawFs } from "../updates/rawFs.ts";
+const fsReadFile = rawFs.readFile.bind(rawFs);
+const fsRealpath = rawFs.realpath.bind(rawFs);
+const fsStat = rawFs.stat.bind(rawFs);
 import { homedir } from "node:os";
 import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { LOCAL_PREVIEW_SCHEME, LOCAL_PREVIEW_TOKEN_PATTERN } from "./localPreviewScheme.ts";

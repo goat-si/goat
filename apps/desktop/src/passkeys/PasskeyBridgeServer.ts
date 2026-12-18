@@ -2,8 +2,9 @@ import { desktopText } from "../i18n/desktopText.ts";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, lstatSync, mkdirSync, unlinkSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import type * as PasskeyPolicy from "./policy.ts";
+import { isVerifiedPrivateUnixDir, verifyUnixSocketAncestorChain } from "./unixSocketAncestors.ts";
 import {
   isValidAssertionResponse,
   isValidRegistrationResponse,
@@ -38,6 +39,7 @@ export const MAX_UNIX_SOCKET_PATH_BYTES = 96;
 export function resolvePasskeySocketPath(options: {
   readonly socketPath?: string;
   readonly runtimeDir?: string;
+  readonly env?: Readonly<Record<string, string | undefined>>;
 }): string | null {
   if (options.socketPath !== undefined) {
     const byteLength = Buffer.byteLength(options.socketPath, "utf8");
@@ -55,8 +57,23 @@ export function resolvePasskeySocketPath(options: {
   if (Buffer.byteLength(candidate, "utf8") <= MAX_UNIX_SOCKET_PATH_BYTES) {
     return candidate;
   }
+  const env = options.env ?? process.env;
   const uid = typeof process.getuid === "function" ? process.getuid() : 0;
   const hash = createHash("sha256").update(options.runtimeDir, "utf8").digest("hex").slice(0, 8);
+  const xdgRuntimeDir = env["XDG_RUNTIME_DIR"];
+  if (typeof xdgRuntimeDir === "string" && xdgRuntimeDir.length > 0 && isVerifiedPrivateUnixDir(xdgRuntimeDir)) {
+    const xdgCandidate = join(xdgRuntimeDir, `g2pk-${hash}.sock`);
+    if (Buffer.byteLength(xdgCandidate, "utf8") <= MAX_UNIX_SOCKET_PATH_BYTES) {
+      return xdgCandidate;
+    }
+  }
+  const tmpDir = env["TMPDIR"];
+  if (typeof tmpDir === "string" && tmpDir.length > 0 && isAbsolute(tmpDir)) {
+    const tmpCandidate = join(tmpDir, `g2pk-${uid}-${hash}`, "pk.sock");
+    if (Buffer.byteLength(tmpCandidate, "utf8") <= MAX_UNIX_SOCKET_PATH_BYTES) {
+      return tmpCandidate;
+    }
+  }
   return join("/tmp", `g2pk-${uid}-${hash}`, "pk.sock");
 }
 
@@ -329,7 +346,9 @@ export class PasskeyBridgeServer {
     const socketPath = this.#socketPath;
 
     const dir = dirname(socketPath);
+    verifyUnixSocketAncestorChain(dir, { checkLeaf: false });
     mkdirSync(dir, { recursive: true, mode: 0o700 });
+    verifyUnixSocketAncestorChain(dir, { checkLeaf: true });
     const dirStat = lstatSync(dir);
     if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) {
       throw new Error("Passkey bridge socket directory must be a real directory");

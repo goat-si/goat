@@ -361,6 +361,10 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
     if (reveal !== undefined && typeof reveal !== "boolean") {
       throw new Error("Invalid reveal flag.");
     }
+    const userGesture = record["userGesture"];
+    if (userGesture !== undefined && typeof userGesture !== "boolean") {
+      throw new Error("Invalid userGesture flag.");
+    }
     await b.externalLauncher().openInEditor({
       path: rawPath,
       editor,
@@ -368,6 +372,7 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
       ...(col !== undefined ? { col } : {}),
       ...(projectRoot !== undefined ? { projectRoot } : {}),
       ...(reveal !== undefined ? { reveal } : {}),
+      ...(userGesture !== undefined ? { userGesture } : {}),
     });
   };
 
@@ -569,9 +574,14 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
       }),
     );
     for (const channel of [IPC_CHANNELS.NOTIFICATION_SHOW, IPC_CHANNELS.NOTIFICATION_CLOSE, IPC_CHANNELS.NOTIFICATION_DISMISS, IPC_CHANNELS.NOTIFICATION_STATUS, IPC_CHANNELS.OPEN_NOTIFICATION_SETTINGS]) {
-      ipcMain.handle(channel, async (event, payload) => (await loaded, listeners.get(channel)?.(event as never, payload)));
+      ipcMain.handle(channel, async (event, payload) => {
+        if (!b.trustedInvoke(event)) return undefined;
+        await loaded;
+        return listeners.get(channel)?.(event as never, payload);
+      });
     }
     ipcMain.on(IPC_CHANNELS.NOTIFICATION_CLICK_READY, (event) => {
+      if (!b.trustedInvoke(event)) return;
       void loaded.then(() => listeners.get(IPC_CHANNELS.NOTIFICATION_CLICK_READY)?.(event as never));
     });
     return loaded;

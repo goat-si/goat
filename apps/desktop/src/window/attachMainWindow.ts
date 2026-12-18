@@ -8,6 +8,7 @@ import {
 import { createMainWindowNavigationGuard } from "./rendererNavigation.ts";
 import { MAIN_WINDOW_BOUNDS_PERSIST_DEBOUNCE_MS } from "./rendererLoadPolicy.ts";
 import { DOC_VIEWER_PARTITION } from "../security/docViewerScheme.ts";
+import { isAllowedGuestAttachUrl } from "../preview/guestUrlPolicy.ts";
 
 type Subsystems = typeof import("../mainSubsystems.ts");
 
@@ -109,11 +110,18 @@ export function attachPreviewWebviews(
       event.preventDefault();
       return;
     }
+    if (!isAllowedGuestAttachUrl(params.src, { allowLocalPreview: true })) {
+      log(`refused <webview> with disallowed src scheme`);
+      event.preventDefault();
+      return;
+    }
     webPreferences.preload = guestPreload;
     webPreferences.sandbox = true;
     webPreferences.nodeIntegration = false;
     webPreferences.nodeIntegrationInSubFrames = false;
     webPreferences.contextIsolation = true;
+    webPreferences.webSecurity = true;
+    webPreferences.allowRunningInsecureContent = false;
     webPreferences.disableHtmlFullscreenWindowResize = true;
     // A drop must never navigate the tab around the automation port's navigate() (review on c29c7e5).
     webPreferences.navigateOnDragDrop = false;
@@ -146,8 +154,20 @@ export function attachMainWindowNavigation(
   const { isAppUrl, openExternalIfSafe, log } = deps;
   windowExternalOpeners.set(win, openExternalIfSafe);
   win.on("page-title-updated", (event) => event.preventDefault());
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    void openExternalIfSafe(url);
+  win.webContents.setWindowOpenHandler((details) => {
+    const topUrl = typeof win.webContents.getURL === "function" ? win.webContents.getURL() : undefined;
+    const isTopOrigin = topUrl === undefined || topUrl === "" || isAppUrl(topUrl);
+    const hasUserDisposition =
+      details.disposition === undefined ||
+      details.disposition === "foreground-tab" ||
+      details.disposition === "background-tab" ||
+      details.disposition === "new-window" ||
+      details.disposition === "default";
+    if (isTopOrigin && hasUserDisposition) {
+      void openExternalIfSafe(details.url);
+    } else {
+      log("stopped untrusted window.open outside app origin; nothing was opened");
+    }
     return { action: "deny" };
   });
   const guard = createMainWindowNavigationGuard({ isAppUrl, openExternal: openExternalIfSafe, log });
