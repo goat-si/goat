@@ -440,6 +440,8 @@ function WorkspaceRootBody(props: {
               enabled.length,
               usesCustomHeader,
               demoEnabled,
+              // The leading item's initial: header factories compare by source, so a rename needs this.
+              demoEnabled ? demo.accountName : "G",
               nativeTitle,
             ]}
             options={{

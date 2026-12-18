@@ -200,7 +200,8 @@ it("centers a smaller avatar in a square frame for the native iOS header", () =>
     );
     expect(classes).not.toContain("items-start");
     expect(classes.some((name) => name.startsWith("android:"))).toBe(false);
-    // 36 + 2 x 4 keeps the 44pt touch target the frame no longer draws.
+    // 36 + 2 x 4 asks for a 44pt target. The native bar item wraps the 36pt frame, so whether the
+    // outer 4pt reach the button is a device fact: the PR's iPad simulator check taps it.
     expect(button.dataset.hitSlop).toBe("4");
     const circle = button.firstElementChild!;
     expect([...circle.classList]).toEqual(

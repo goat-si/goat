@@ -312,6 +312,8 @@ describe("WorkspaceRootScreen iOS native header account avatar", () => {
       expect(element.props.variant).toBe("nativeHeader");
       expect(element.props.label).toBe("G");
       expect(typeof element.props.onPress).toBe("function");
+      // The initial is part of optionsVersion, so a renamed demo account refreshes the item.
+      expect(state.nativeOptions?.optionsVersion).toContain("G");
     } finally {
       await act(async () => root.unmount());
     }
