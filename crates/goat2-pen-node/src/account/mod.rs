@@ -1,13 +1,40 @@
 //! Accounts (Phase 2b): login and `login-bind`, entitlement refresh, `lock`, pending requests and approvals,
 //! QR join, code join and its rendezvous, bound invites, vouch, forgets, sign-out, delete, and the refusal of a remote
-//! caller's self-lockout. Replaces the D7a refusal of account state with real handling.
+//! caller's self-lockout. Replaces the D7a refusal of account state with real handling once the P2-2b integrator
+//! installs the lane and lifts D7a.
 //!
 //! Ports: `pen/internal/daemon/account.go`, `account_join.go`, `account_qr.go`, `boundinvite.go`, `codejoin.go`,
 //! `codejoin_relay.go`, `entitlement_refresh.go`, `forgets.go`, `lockout.go`, `login_flight.go`, `pending.go`,
-//! `signout.go`, `vouch.go`, `wallsleep.go`, and the `shared.go` symbols P2-A delegates, `ApproveQuestion`, `NormalizeFingerprint` and
-//! `MatchPending`.
+//! `signout.go`, `vouch.go`, `wallsleep.go`, the `shared.go` symbols P2-A delegates (`ApproveQuestion`,
+//! `NormalizeFingerprint`, `MatchPending`), `pen/internal/mesh/{account,bound,invitestatus}.go` and the login service
+//! client `pen/internal/login/client.go`.
 //!
-//! Owner: lane P2-G (account, Phase 2b).
-//! Scaffolded by P2-0; the scope and gate are in `docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md` ("Phase 2").
-//! The lane adds its files in this folder and declares them here; `lib.rs` and `Cargo.toml` belong to the P2-A
-//! integrator.
+//! Layout (one folder per part, so the parts are built in disjoint files):
+//!
+//! - [`client`]: the login service's HTTP client (device flow, register, vouch, forget, entitlement refresh, early
+//!   access, account deletion).
+//! - `local`: this node's account state on disk (`account_state.json`, `entitlement.token`, `delete_intent.json`,
+//!   the signed-out and deletion-hold markers, `signout.pending`), the entitlement the uplinks present and its refresh,
+//!   `account.status`, `entitlement.set`, `account.early_access.redeem`, `account.logout` and sign-out.
+//! - `admission`: the kind 0x04 account protocol (`mesh/account.go`), the pending book, the member's admission desk,
+//!   approvals and denials, QR inspect and approve, `login-bind` / `account-unbind`, forgets.
+//! - `joiner`: the joining node's side: `account.login` (device flow), login flights, the account join controller,
+//!   `account.join.cancel`, `account.join.qr.refresh`, vouch, `account.delete`.
+//! - `codes`: bound invites (`invite` with `subject` / `mintId` / `expiresAt`, `invite.cancel`, `invite.status`,
+//!   `invite.ack`) and code join with its rendezvous (`join.code*`).
+//!
+//! How it attaches: see [`AccountLane`]. `lock` stays P2-B's op (`membership/ops.rs`); lifting its D7a refusal of
+//! `lock on` is the integrator's.
+//!
+//! Owner: lane P2-G (account, Phase 2b). Devlog:
+//! `docs/design/devlog/2026-12-18-pen-host-rust-migration-p2-g-account.md`.
+
+mod admission;
+pub mod client;
+mod codes;
+mod joiner;
+mod local;
+mod node;
+pub mod ports;
+
+pub use node::{Account, AccountLane, AccountOptions, Hooks, Shared};
