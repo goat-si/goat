@@ -4366,10 +4366,15 @@ fn upstream_detail_is_a_code_and_fixed_diagnostics_only() {
         "{developer}"
     );
     assert!(developer.contains("Settings > Privacy & Security > Developer Mode"));
+    assert_eq!(detail("tunnel_error").as_deref(), Some("tunnel_error"));
+    // A specific diagnostic wins over the generic transport code it arrives with.
     assert_eq!(
-        detail("tunnel_error").as_deref(),
-        Some("tunnel_error: The secure tunnel to the device could not be opened.")
+        detail("transport_error: tunnel could not start").as_deref(),
+        Some("transport_error: The secure tunnel to the device could not be opened.")
     );
+    // Only known codes are shown: a leading device identifier or unknown word is not.
+    assert_eq!(detail("deadbeefcafe0123456789abcdef0000: not found"), None);
+    assert_eq!(detail("weird_vendor_code: something"), None);
     assert_eq!(
         detail("screenshot unavailable"),
         None,
@@ -4401,10 +4406,16 @@ fn upstream_detail_is_a_code_and_fixed_diagnostics_only() {
             assert!(!out.contains(leaked), "{leaked} leaked from {raw:?}: {out}");
         }
     }
+    // A path is neither a code nor evidence: only the message's own words decide.
+    assert_eq!(detail("/var/run/usbmuxd: refused"), None);
     assert_eq!(
-        detail("/var/run/usbmuxd: refused").as_deref(),
-        Some("usbmuxd is not reachable on this computer."),
-        "a path is not a code"
+        detail("usbmuxd: connect failed").as_deref(),
+        Some("usbmuxd is not reachable on this computer.")
+    );
+    assert_eq!(
+        detail("transport_error: io failed on /var/run/usbmuxd").as_deref(),
+        Some("transport_error"),
+        "the socket path does not make it a usbmuxd problem"
     );
     // Bounded: only the first 4 KiB is read, and a diagnostic past it is not seen.
     let huge = format!("io_error: {}developer mode", "x:".repeat(4 * 1024 * 1024));

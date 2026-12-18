@@ -286,8 +286,8 @@ impl PhysicalIosError {
         }
     }
 
-    /// What a person or agent may read about an upstream failure: the device side's error code and a
-    /// fixed sentence for a diagnostic it recognizes (for example Developer Mode off), never the
+    /// What a person or agent may read about an upstream failure: a known device-side error code and
+    /// a fixed sentence for a diagnostic it recognizes (for example Developer Mode off), never the
     /// device's own text, which can carry paths, names, addresses or credentials. `None` for every
     /// other error and for an upstream message with neither.
     pub fn public_detail(&self) -> Option<String> {
@@ -301,18 +301,41 @@ impl PhysicalIosError {
 /// How much of an upstream message [`PhysicalIosError::public_detail`] reads (a daemon answer may
 /// be megabytes); the rest is ignored.
 const UPSTREAM_DETAIL_SCAN_BYTES: usize = 4096;
-/// Longest error code taken from an upstream message.
-const UPSTREAM_CODE_MAX_CHARS: usize = 64;
 
-/// Diagnostics recognized in an upstream message (lowercase needles), each with the fixed public
-/// sentence that replaces it. The first matching row wins. Nothing from the message itself is
-/// ever repeated: only these sentences and the message's leading error code.
+/// Device-side error codes that may lead an upstream message (`<code>: <message>`) and are shown
+/// as they are. Any other leading word is dropped: it may be a device identifier or other text.
+const UPSTREAM_PUBLIC_CODES: &[&str] = &[
+    "transport_error",
+    "command_failed",
+    "method_not_found",
+    "unimplemented",
+    "internal_error",
+    "io_error",
+    "timeout",
+    "not_supported",
+    "unexpected_driver_fault",
+    "readiness_read_failed",
+    "readiness_timed_out",
+    "exited_before_ready",
+    "killed_before_ready",
+    "ready_without_socket",
+    "stale_observation",
+    "foreground_app_unknown",
+    "foreground_changed",
+    "window_not_ready",
+    "screenshot_consent",
+    "tunnel_error",
+    "pairing_failed",
+    "mount_failed",
+];
+
+/// Diagnostics recognized in an upstream message (lowercase needles, matched on the message
+/// without its leading code and without path-like words), each with the fixed public sentence
+/// that replaces it. The first matching row wins, so the generic connection row comes last.
+/// Nothing from the message itself is ever repeated.
 const UPSTREAM_DIAGNOSTICS: &[(&[&str], &str)] = &[
     (
-        &[
-            "developer mode",
-            "kamdmobileimagemounterdiskimagerestricted",
-        ],
+        &["developer mode", "kamdmobileimagemounterdiskimagerestricted"],
         "Developer Mode is off on the device. Turn it on in Settings > Privacy & Security > Developer Mode, restart the device and confirm.",
     ),
     (
@@ -327,18 +350,6 @@ const UPSTREAM_DIAGNOSTICS: &[(&[&str], &str)] = &[
         &["image mounter", "disk image"],
         "The developer disk image could not be mounted on the device.",
     ),
-    // Before the rows below: a transport failure often names the socket path or tunnel it used.
-    (
-        &[
-            "socket",
-            "transport",
-            "connection reset",
-            "connection refused",
-            "broken pipe",
-            "disconnected",
-        ],
-        "The connection to the device failed.",
-    ),
     (
         &["tunnel"],
         "The secure tunnel to the device could not be opened.",
@@ -352,30 +363,52 @@ const UPSTREAM_DIAGNOSTICS: &[(&[&str], &str)] = &[
         &["not supported", "unsupported"],
         "The device's iOS version does not support this operation.",
     ),
+    (
+        &[
+            "socket",
+            "transport",
+            "connection reset",
+            "connection refused",
+            "broken pipe",
+            "disconnected",
+        ],
+        "The connection to the device failed.",
+    ),
 ];
 
 /// The public detail of one upstream message (see [`PhysicalIosError::public_detail`]): its
-/// leading error code when that is a plain identifier (`transport_error` in
-/// `transport_error: ...`), and the fixed sentence of the first diagnostic it mentions. Only the
-/// first [`UPSTREAM_DETAIL_SCAN_BYTES`] are read. `None` when neither is found.
+/// leading error code when that code is one of [`UPSTREAM_PUBLIC_CODES`], and the fixed sentence of
+/// the first diagnostic the rest of the message mentions (words naming a path are ignored, so a
+/// socket path cannot decide the diagnosis). Only the first [`UPSTREAM_DETAIL_SCAN_BYTES`] are
+/// read. `None` when neither is found.
 pub(crate) fn upstream_public_detail(raw: &str) -> Option<String> {
     let mut end = raw.len().min(UPSTREAM_DETAIL_SCAN_BYTES);
     while !raw.is_char_boundary(end) {
         end -= 1;
     }
     let scanned = &raw[..end];
-    let head = scanned.split(':').next().unwrap_or("").trim();
-    let code = (!head.is_empty()
-        && head.len() <= UPSTREAM_CODE_MAX_CHARS
-        && head.starts_with(|c: char| c.is_ascii_lowercase())
-        && head
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'))
-    .then_some(head);
-    let lower = scanned.to_ascii_lowercase();
+    let (code, body) = match scanned.split_once(':') {
+        Some((head, rest)) => match UPSTREAM_PUBLIC_CODES.iter().find(|c| **c == head.trim()) {
+            Some(code) => (Some(*code), rest),
+            None => (None, scanned),
+        },
+        None => (
+            UPSTREAM_PUBLIC_CODES
+                .iter()
+                .find(|c| **c == scanned.trim())
+                .copied(),
+            "",
+        ),
+    };
+    let words: Vec<String> = body
+        .split_whitespace()
+        .filter(|word| !word.contains(['/', '\\']))
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let haystack = words.join(" ");
     let sentence = UPSTREAM_DIAGNOSTICS
         .iter()
-        .find(|(needles, _)| needles.iter().any(|needle| lower.contains(needle)))
+        .find(|(needles, _)| needles.iter().any(|needle| haystack.contains(needle)))
         .map(|(_, sentence)| *sentence);
     match (code, sentence) {
         (Some(code), Some(sentence)) => Some(format!("{code}: {sentence}")),

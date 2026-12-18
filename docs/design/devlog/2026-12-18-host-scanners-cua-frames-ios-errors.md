@@ -47,9 +47,11 @@
   fires after a successful observe would mislead just as `control_disabled` did.
 - #6351, upstream detail (after two review rounds that found leaks in word-level sanitizing):
   `PhysicalIosError::public_detail` never repeats device text. For `upstream_error` it returns the message's leading
-  error code, when that is a plain lowercase identifier (`transport_error`), and a fixed sentence from a static table
-  of recognized diagnostics: Developer Mode off, not paired, locked, disk image, connection failed, tunnel, usbmuxd,
-  timeout, unsupported. Only the first 4 KiB of the message is read. Example: "Device operation failed:
+  error code only when it is one of a fixed list of known codes (`transport_error`, `method_not_found`, ...), and a
+  fixed sentence from a static table of recognized diagnostics: Developer Mode off, not paired, locked, disk image,
+  tunnel, usbmuxd, timeout, unsupported, and last the generic connection failure. The table is matched on the
+  message after the code, with path-like words removed, so a socket path cannot decide the diagnosis. Only the first
+  4 KiB of the message is read. Example: "Device operation failed:
   transport_error: The connection to the device failed." The observe receipt now carries `detail.reason` into
   `upstream_error` (it kept only the code), so the diagnostics see the device's words. The local HTTP error body gains an
   additive `detail` field. `public_message` is unchanged. Wiring this touched files next to the two named in the
