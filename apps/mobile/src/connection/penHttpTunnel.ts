@@ -1518,10 +1518,13 @@ function trimMediaCacheDirectory(
     pool.totalBytes += file.bytes;
   }
   for (const [key, entry] of tracked) pool.entries.set(key, entry);
-  // A file a view may still show or play stays, even over the caps: the newest one (which can be
-  // larger than a whole cap) and any used in the last few minutes. The next trim or fetch catches up.
+  // A file a view may still show or play stays, even over the caps: the newest one this launch
+  // used (which can be larger than a whole cap) and any used in the last few minutes. A file only
+  // found on disk has no viewer. The next trim or fetch catches up.
   let newestKey: string | null = null;
-  for (const key of pool.entries.keys()) newestKey = key;
+  for (const key of pool.entries.keys()) {
+    if (!key.startsWith(DISK_ENTRY_KEY_PREFIX)) newestKey = key;
+  }
   const recentSince = Date.now() - PEN_MEDIA_RECENT_USE_MS;
   return (
     deleted +

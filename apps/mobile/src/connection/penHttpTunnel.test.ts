@@ -1912,4 +1912,11 @@ describe("Pen media disk trim keeps what a view may still use", () => {
     expect((await trimPenMediaDiskCache({ now: NOW })).trackedBytes).toBe(0);
     expect(peekPenAssetCache(penTarget, "/api/assets/grown.png")).toBeNull();
   });
+
+  it("does not keep an over-cap file of an earlier launch that this launch never used", async () => {
+    setPenMediaCacheLimitsForTests({ video: { maxBytes: 6 } });
+    mocks.files.set("file:///cache/goat-pen-media-cache/videos/old-long.mp4", new Uint8Array(10));
+
+    expect(await trimPenMediaDiskCache()).toEqual({ deletedFiles: 1, trackedBytes: 0 });
+  });
 });

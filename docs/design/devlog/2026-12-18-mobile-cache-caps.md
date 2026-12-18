@@ -102,6 +102,12 @@ drafts lost thumbnails that pointed into picker caches; the disk trim could dele
 still on screen; backgrounding latched the lower WebView cap. Fix forward (P2): inline previews keep
 the image bytes in both `previewUri` and `dataUrl` of persisted drafts, as camera shots already did.
 
+Round 2 (same reviewer, continued) on `5e9d63d22c`: 0 P0, 0 P1. One P2 fixed before the pull request:
+the newest-file exemption now applies only to a file this launch used, so an over-cap file only found
+on disk is still trimmed. Other P2/P3, fix forward: a materialized strip thumbnail older than 24 h can
+be swept while it is mounted (remount rewrites it); browser uploads use the document picker outside
+the composer's import counter; a component-level test of the strip's preview choice.
+
 ## Verification Proofs
 
 On the working tree over `63f13bd116`:
@@ -109,7 +115,7 @@ On the working tree over `63f13bd116`:
 - `pnpm exec vp test run --project unit --project react` on `useUiRuntimeMemoryWarningGc.test.ts`,
   `memoryWarningEviction.test.ts`, `composerImages*`, `penHttpTunnel*`, `features/sharing`,
   `composerImageFit*`, `features/review`, the two goat-bot attachment suites: 24 files, 279 tests
-  passed after the review fixes.
+  passed after the review fixes; `penHttpTunnel*` 97 tests after the round 2 fix.
 - The 6 tests added for the review fixes fail on `6fbdcfce92` and pass after them.
 - Fail first: with the production files reverted to `63f13bd116` and the new tests kept, the same run
   failed 24 tests (the 6 Pen media tests, the 8 composer temp file tests, the 8 trim hook and
