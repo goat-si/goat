@@ -237,11 +237,24 @@ describe("Tokens & cost for All machines", () => {
     const status = host.querySelector('[data-usage-fleet-ledger-status="loading"]');
     expect(status?.textContent).toContain("Reading other machines");
     // The status qualifies the numbers below it, so it stays above them while the machine list moves to the bottom.
-    const chart = host.querySelector("[data-usage-daily-chart]");
-    expect(chart).not.toBeNull();
-    expect(status!.compareDocumentPosition(chart!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const overview = host.querySelector('section[aria-label="Usage overview"]');
+    expect(overview).not.toBeNull();
+    expect(status!.compareDocumentPosition(overview!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(host.querySelector("[data-usage-fleet-machines]")).toBeNull();
   });
+
+  it.each(["loading", "unsupported", "failed"] as const)(
+    "says the fleet is %s even when this host's ledger is empty, so an empty page never reads as fleet-wide",
+    (status) => {
+      const host = mount(ledger(0), scope({ scopedLedger: scoped({ status }) }));
+      const note = host.querySelector(`[data-usage-fleet-ledger-status="${status}"]`);
+      expect(note).not.toBeNull();
+      expect(note?.textContent?.trim().length).toBeGreaterThan(0);
+      expect(host.textContent).toContain("No CLI");
+      expect(host.querySelector('section[aria-label="Usage overview"]')).toBeNull();
+      expect(host.querySelector("[data-usage-fleet-machines]")).toBeNull();
+    },
+  );
 });
 
 describe("Tokens & cost charts", () => {
