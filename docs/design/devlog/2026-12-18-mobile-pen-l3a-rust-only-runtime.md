@@ -34,7 +34,7 @@ After Phase 2 every Pen surface has a Rust path, but the production runtime stil
    prebuild left. \`link-state.cjs\` is not edited (lane X-1 owns a line there): its \`auto\`/\`off\` modes stay readable
    but the plugin and the release scripts no longer act on them. \`scripts/android-build.sh\` and
    \`scripts/lib/mobile-goat-pen-rs.ts\` (\`planGoatPenRs\`) always build or link and fail when the host cannot build
-   (no skip). The release gates (\`Verify Rust client core\`, \`verifyGoatClientCore\`) stay.
+   (no skip); `scripts/mobile-dev-client.ts` builds the Rust artifacts before an iOS prebuild the same way. The release gates (\`Verify Rust client core\`, \`verifyGoatClientCore\`) stay.
 2. **No Go at runtime, no JS loader for Go.** \`loadPenNative\`, \`native/lazy/penNative.ts\` and \`native/penGoGuard.ts\`
    (with \`EXPO_PUBLIC_GOAT_PEN_GO_BLOCKED\` and its \`app.config.ts\` refusal) are deleted, so no production module can
    reach \`@goat/mobile-pen-native\` at runtime. Type-only imports of its types stay (erased at build; L3-B moves them).
@@ -52,7 +52,7 @@ After Phase 2 every Pen surface has a Rust path, but the production runtime stil
    nothing to roll back to; their stored entries are kept untouched in every write). Activation IDs, tickets, \`stale\`
    results, retirement on background and reload, and the lifecycle events stay exactly as they are (the wire facades
    depend on them). Changes: (a) a Rust activation starts in the background as well (an in-memory activation, retired at
-   the next background edge, as a foreground one is); (b) during a reload a begin is \`disabled\` (\`reloading\`); (c)
+   the next background edge, as a foreground one is); account rooms keep their own foreground rule (decision 6); (b) during a reload a begin is \`disabled\` (\`reloading\`); (c)
    \`fatal\` retires the current activation (lifecycle \`retired\`/\`fatal\`, counted) and latches nothing: the next begin
    opens a new activation; (d) a missing native class mid-run is \`fatal\`. **\`outbox\` keeps its current policy
    exactly**: fallback \`disabled\`, Rust only when its record entry says \`configured: "rust"\`, with the pending marker,
@@ -65,6 +65,13 @@ After Phase 2 every Pen surface has a Rust path, but the production runtime stil
    the hint file (Rust uses memory-only hints, \`directHintCache: false\`) instead of selecting Go. A latch recorded by an
    older build is honored the same way. \`pendingActivation\` is never set again and is cleared in every write, so a
    downgrade does not count a crash that did not happen. Key and wire shape unchanged (downgrade-readable).
+   **Durable forgets without an owner.** A launch that does not own the file (latched, storage failure, damaged record,
+   a failed claim) cannot delete from it, so every forget or clear it runs (unpair, the fenced sign-out forget, clear
+   caches) forgets the running Rust transport's memory and durably records `hintPurgePending` in the same record before
+   it reports success; when that write fails it rejects (`hintsForgotten` stays false). The next launch that claims the
+   file queues `directHintsClear()` on the serial native queue right after the claim, ahead of any dial's read, and
+   clears the flag once it succeeds (a failure keeps it for the next launch). A full clear is safe for the fenced
+   forget too: nothing writes the file between the request and that claim, because only a claiming launch writes it.
 6. **Facades.** Each Go branch becomes the fail-closed rejection: pairing (\`routed\` and \`onHandle\` take only Rust; the
    room backend is \`rust | none\`; Go identity read, Go Apple exchange, Go relays and Go slot freeing removed; a fatal
    room failure restarts only on the next active/network edge, not immediately, so a failing Rust room cannot spin),
@@ -82,7 +89,14 @@ After Phase 2 every Pen surface has a Rust path, but the production runtime stil
    byte-for-byte in behavior and with the same Keychain services/accounts, Android Keystore aliases and preference names,
    into a new Go-free Expo module \`GoatApprovalSigning\` in \`goat-native-controls\` (\`Ed25519.kt\` copied there). The
    GoatPen copy stays until L3-B deletes the module; \`biometricGate.ts\` uses the new module only.
-9. **No UI change.** No Settings or Labs control chooses Go or Rust (\`SettingsAboutRouteScreen.test.tsx\` already asserts
+9. **Native startup makes no Go call.** GoatPen's startup hooks (iOS `GoatPenStartupSubscriber`, Android
+   `GoatPenStartupPackage`) preload Go's relay list when the link flag is missing or (Android) its lookup throws. Since
+   goat-pen-rs is required, `PenRelayStartup.shouldPreloadGoRelays` / `shouldPreloadGoRelays` answer false for every
+   input (a two-line change in `modules/goat-pen`, which this lane otherwise leaves alone and L3-B deletes); their Swift
+   and JVM tests change with them. JS keeps a native check: on every foreground return and network change
+   `platform.ts` reads `GoatPenShell.goNativeEntries()` and logs `[pen-go-use] native=<n> [...]` when it is not empty (or
+   unreadable), so a device run shows any Go entry the native side made.
+10. **No UI change.** No Settings or Labs control chooses Go or Rust (\`SettingsAboutRouteScreen.test.tsx\` already asserts
    it); nothing to remove there.
 
 ## Tests (failure first where behavior changes)
@@ -117,3 +131,14 @@ Release Hermes simulator run, the device pairing/thread/media/speech runs (coord
 \`.github/workflows/**\`, \`apps/mobile/modules/goat-pen/**\`, \`apps/mobile/modules/goat-pen-rs/scripts/link-state.cjs\`
 (lane X-1); no Rust crate is changed.
 
+
+## Review log
+
+- 2026-12-18 Astra 6.3 (high, default tier) plan review round 1 at 8383022a9d: FAIL, 0 P0 / 3 P1 / 6 P2 / 1 P3. P1s
+  fixed in the decisions above: (1) GoatPen's native startup hooks still preloaded Go's relay list on a missing or
+  unreadable link flag (decision 9); (2) forgets in a launch without the hint file reported success without reaching
+  the file (decision 5, durable purge); (3) background activation let an account room restart that crossed a background
+  edge dial in the background (decision 6, room eligibility checked before dispatch). P2s taken: plugin and self-update
+  tests, the dev-client Rust step, OTA wording and per-capability fail-closed checks, the Biometric dependency and JS
+  validation, the speech send semantics documented, and the package types moved now so L3-B is deletion only. P3: plugin
+  tests run in the mobile Vitest project.
