@@ -8,13 +8,15 @@
 //!
 //! Owner: lane P2-E (services).
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
+use futures_util::future::BoxFuture;
 use goat2_pen_proto::control::holder::HolderClient;
 use tokio::sync::Semaphore;
 
 use super::book::Book;
+use super::clients_port::ClientEvents;
 use super::opener::SessionOpener;
 use super::{dial, register};
 use crate::control::{OpCall, OpFuture};
@@ -65,8 +67,9 @@ pub fn clamp_max_deliveries(v: usize) -> usize {
     }
 }
 
-/// The direct candidates a service invite answers (P2-F's `directCandidates`); none without a direct listener.
-pub type DirectCandidates = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
+/// The direct candidates a service invite answers (P2-F's `directCandidates`, `clientops.go:478-483`, read before the
+/// book's lock: it probes the LAN); none without a direct listener.
+pub type DirectCandidates = Arc<dyn Fn(Arc<Core>) -> BoxFuture<'static, Vec<String>> + Send + Sync>;
 
 /// The relays `service.dial` races (P2-C's `relayPlan`): the mesh relays (configured, then learned) and the fallback
 /// relays (`servicedial.go:177-178`).
@@ -91,6 +94,8 @@ pub struct Services {
     pub(crate) opener: Option<Arc<dyn SessionOpener>>,
     pub(crate) direct_candidates: Option<DirectCandidates>,
     pub(crate) relay_plan: Option<RelayPlanFn>,
+    /// Lane P2-H's hook ([`Services::set_client_events`]).
+    pub(crate) events: OnceLock<Weak<dyn ClientEvents>>,
 }
 
 impl std::fmt::Debug for Services {
@@ -113,6 +118,7 @@ impl Services {
             opener: cfg.opener,
             direct_candidates: cfg.direct_candidates,
             relay_plan: cfg.relay_plan,
+            events: OnceLock::new(),
         }
     }
 

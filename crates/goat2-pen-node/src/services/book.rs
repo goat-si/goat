@@ -7,6 +7,7 @@
 //! and `phoneReachable` / `hasSoloBlocker` of `reach.go:35-71`.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use goat2_pen_proto::control::holder::{CLIENTS_SERVICE, HolderClient};
@@ -28,11 +29,10 @@ pub(crate) type Abort = Arc<super::gate::Gate<()>>;
 pub(crate) type Replaced = (Arc<Reg>, Vec<Abort>);
 
 /// A live service invite (`serviceInvite`); a replacement never revives it.
-#[expect(
-    dead_code,
-    reason = "the PSK and the budget are read by lane P2-H's pairing admission (clients.go), which lands after this lane"
-)]
 pub(crate) struct Invite {
+    /// This invite's handle (Go compares the `*serviceInvite`, `clients.go:323`): never reused, also when a later
+    /// invite takes the same id.
+    pub instance: u64,
     pub id: String,
     pub psk: Zeroizing<[u8; 32]>,
     pub expires_ms: i64,
@@ -76,7 +76,10 @@ struct BookState {
 
 /// The book.
 #[derive(Default)]
-pub(crate) struct Book(Mutex<BookState>);
+pub(crate) struct Book {
+    st: Mutex<BookState>,
+    instances: AtomicU64,
+}
 
 /// The refusal of a ninth name.
 pub(crate) fn too_many_services() -> String {
@@ -104,7 +107,71 @@ fn end_locked(st: &mut BookState, reg: &Arc<Reg>) -> Vec<Abort> {
 
 impl Book {
     fn lock(&self) -> MutexGuard<'_, BookState> {
-        lock(&self.0)
+        lock(&self.st)
+    }
+
+    /// A fresh invite handle.
+    pub fn next_instance(&self) -> u64 {
+        self.instances.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// The current registration with id `id`, if any.
+    pub fn by_id(&self, id: &str) -> Option<Arc<Reg>> {
+        self.lock().by_name.values().find(|r| r.id == id).cloned()
+    }
+
+    /// Whether registration `id` is current (held by its name and not ended).
+    pub fn current_id(&self, id: &str) -> bool {
+        let st = self.lock();
+        st.by_name
+            .values()
+            .find(|r| r.id == id)
+            .is_some_and(|r| !lock(&r.st).ended)
+    }
+
+    /// `listedAnywhere` (`clients.go:287-297`): some registration lists `key`.
+    pub fn listed_anywhere(&self, key: &str) -> bool {
+        let st = self.lock();
+        st.by_name
+            .values()
+            .any(|r| lock(&r.st).clients.contains_key(key))
+    }
+
+    /// `clearServiceInvites` (`account.go:2364-2376`): every registration's invite is dropped (its PSK wiped on drop);
+    /// how many there were.
+    pub fn clear_invites(&self) -> usize {
+        let st = self.lock();
+        st.by_name
+            .values()
+            .filter(|r| lock(&r.st).invite.take().is_some())
+            .count()
+    }
+
+    /// The book half of `revokeAllServiceClientsWithIDs` (`account.go:2383-2407`): every registration forgets its list
+    /// and invite; one that listed clients raises its generation and counts it vouched (so a revoked phone reads
+    /// `unlisted`, and no `clients` line is pushed to its holder). The clients revoked and their ids.
+    pub fn revoke_all_clients(&self) -> (usize, Vec<String>) {
+        let st = self.lock();
+        let (mut revoked, mut ids) = (0, Vec::new());
+        for r in st.by_name.values() {
+            let mut rs = lock(&r.st);
+            let had = !rs.clients.is_empty();
+            revoked += rs.clients.len();
+            ids.extend(
+                rs.clients
+                    .values()
+                    .filter(|c| !c.id.is_empty())
+                    .map(|c| c.id.clone()),
+            );
+            rs.clients.clear();
+            rs.clients_by_id.clear();
+            rs.invite = None;
+            if had {
+                rs.generation += 1;
+                rs.vouched = rs.generation;
+            }
+        }
+        (revoked, ids)
     }
 
     /// Makes `reg` current for its name; the registration it replaced (already ended) and that one's deliveries.
