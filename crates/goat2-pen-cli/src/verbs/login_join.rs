@@ -12,11 +12,53 @@ use goat2_pen_node::account::{
 };
 use goat2_pen_proto::identity::fingerprint;
 use goat2_pen_proto::mesh::set::RecordSet;
+use goat2_pen_proto::tokens::invite::valid_relay_list;
+use goat2_pen_store::Home;
+use goat2_pen_store::config::Config;
 use goat2_pen_store::mesh_file::{MESH_FILE, MeshFile};
 use serde_json::json;
 
+use super::super::common::{default_name, valid_name};
 use super::super::revoke::{CallError, call, fingerprint_of};
 use super::{Failure, LoginRun, confirm, no_members, now_ms, safe};
+use crate::pq_flag::quote;
+
+/// Go's `startConfig` (`cli/startconfig.go`) as `login` calls it (`defaultRelays` false): `--relay` (when given)
+/// and `--name` applied to config.json in one change under the state lock. `up` (lane P2-A) keeps its own copy.
+pub(super) fn start_config(home: &Home, relays: &[String], name: &str) -> Result<Config, String> {
+    let list: Vec<String> = relays
+        .iter()
+        .map(|u| u.trim_end_matches('/').to_owned())
+        .collect();
+    if !list.is_empty() {
+        valid_relay_list(&list).map_err(|e| e.to_string())?;
+    }
+    let mut bad = None;
+    let mut out = Config::default();
+    home.update_config(|c| {
+        let mut next = c.clone();
+        if !list.is_empty() {
+            next.set_relays(&list);
+        }
+        if !name.is_empty() {
+            next.name = name.to_owned();
+        }
+        if next.name.is_empty() {
+            next.name = default_name();
+        }
+        if valid_name(&next.name) {
+            *c = next;
+        } else {
+            bad = Some(format!(
+                "invalid name {} (1-32 of a-z 0-9 - _ ., starting with a letter or digit)",
+                quote(&next.name)
+            ));
+        }
+        out = c.clone();
+    })
+    .map_err(|e| e.to_string())?;
+    bad.map_or(Ok(out), Err)
+}
 
 impl LoginRun<'_> {
     fn join_ctx(&self) -> JoinCtx<'_> {

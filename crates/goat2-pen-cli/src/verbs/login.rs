@@ -45,7 +45,7 @@ use serde_json::{Value, json};
 use super::Invocation;
 use super::common::{Flags, open_state, sanitize as safe};
 use super::revoke::{CallError, call, str_of};
-use super::up::start_config;
+use join::start_config;
 use crate::channel::Channel;
 use crate::pq_flag::quote;
 
@@ -293,7 +293,7 @@ pub(super) async fn run_with(
         Ok((id, _)) => Arc::new(id),
         Err(e) => return fail(err, &e),
     };
-    let cfg = match start_config(&home, &f.get_multi("relay"), &f.get_str("name"), false) {
+    let cfg = match start_config(&home, &f.get_multi("relay"), &f.get_str("name")) {
         Ok(c) => c,
         Err(e) => return fail(err, &e),
     };
@@ -746,7 +746,7 @@ impl LoginRun<'_> {
     /// refusal (see the module docs).
     fn up_running(&self) -> Result<(), String> {
         let ch = self.setup.channel;
-        let cfg = start_config(&self.home, &[], "", false)?;
+        let cfg = start_config(&self.home, &[], "")?;
         goat2_pen_node::runtime::check_config(&cfg).map_err(|e| e.to_string())?;
         let s = match call(&self.home, &json!({"op": "status"}), Some(PROBE_TIMEOUT)) {
             Ok(s) => s,
