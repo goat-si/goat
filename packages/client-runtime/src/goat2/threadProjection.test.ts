@@ -1,5 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
+import * as Schema from "effect/Schema";
+import { OrchestrationV2ThreadProjection } from "@goat2/contracts";
 import { COMMAND_OUTPUT_TAIL_UTF16, type LogLine, type ThreadCard, type TurnItem } from "@goat2/contracts-rs";
 import * as DateTime from "effect/DateTime";
 import { derivePendingThreadRequests } from "../state/threadRequests.ts";
@@ -31,6 +33,35 @@ import {
   projectTurnItem,
 } from "./threadProjection.ts";
 
+const decoderSpy = vi.hoisted(() => ({
+  syncCompileCount: 0,
+  optionCompileCount: 0,
+  decodeTurnItemOptionCalls: 0,
+}));
+vi.mock("effect/Schema", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("effect/Schema")>();
+  return {
+    ...actual,
+    decodeUnknownSync: ((...args: Parameters<typeof actual.decodeUnknownSync>) => {
+      decoderSpy.syncCompileCount += 1;
+      return actual.decodeUnknownSync(...args);
+    }) as typeof actual.decodeUnknownSync,
+    decodeUnknownOption: ((...args: Parameters<typeof actual.decodeUnknownOption>) => {
+      decoderSpy.optionCompileCount += 1;
+      return actual.decodeUnknownOption(...args);
+    }) as typeof actual.decodeUnknownOption,
+  };
+});
+vi.mock("./threadProjectionDetails.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./threadProjectionDetails.ts")>();
+  return {
+    ...actual,
+    decodeTurnItemOption: ((...args: Parameters<typeof actual.decodeTurnItemOption>) => {
+      decoderSpy.decodeTurnItemOptionCalls += 1;
+      return actual.decodeTurnItemOption(...args);
+    }) as typeof actual.decodeTurnItemOption,
+  };
+});
 const planSwitch = vi.hoisted(() => ({ on: false }));
 vi.mock("@goat2/client/plan-mode-switch", () => ({
   get GOAT2_PLAN_MODE_ENABLED() {
@@ -2794,5 +2825,110 @@ describe("branched threads on paired mobile read path (threadProjection)", () =>
       { expand: true, beforeSeq: 8 },
     );
     expect(projectGoat2Thread(backfilled).messages.map((m) => m.text)).toEqual(["promptA", "replyA"]);
+  });
+
+  it("constructs synthetic and streaming turn items structurally without redundant decodeTurnItemOption calls", () => {
+    const threadId = "t-structural";
+    let state = applyThreadEvents(emptyThreadState(threadId), threadId, [
+      makeLine(1, {
+        type: "thread.created",
+        kind: "human",
+        title: "Structural projection",
+        projectId: "proj-1",
+        botId: null,
+        parent: null,
+        engine: {
+          providerInstanceId: "codex",
+          modelSelection: { instanceId: "codex", model: "gpt-5" },
+          runtimeMode: "full-access",
+          cwd: "/workspace/app",
+        },
+        followUpMode: "steer",
+      } as unknown as Extract<LogLine, { type: "thread.created" }>),
+      makeLine(2, {
+        type: "input.accepted",
+        inputId: "in-1",
+        from: { kind: "user" },
+        mode: "turn",
+        text: "Hello world",
+        clientRequestId: "c-1",
+        attachments: [],
+        startsRun: true,
+      } as unknown as Extract<LogLine, { type: "input.accepted" }>),
+      makeLine(3, {
+        type: "run.started",
+        runId: "run-1",
+        inputIds: ["in-1"],
+        generation: 1,
+        engineRef: null,
+      } as unknown as Extract<LogLine, { type: "run.started" }>),
+      makeLine(4, {
+        type: "run.finished",
+        runId: "run-1",
+        outcome: "interrupted",
+      } as unknown as Extract<LogLine, { type: "run.finished" }>),
+      makeLine(5, {
+        type: "session.cleared",
+        reason: "user_clear",
+      } as unknown as Extract<LogLine, { type: "session.cleared" }>),
+      makeLine(6, {
+        type: "run.started",
+        runId: "run-2",
+        inputIds: [],
+        generation: 2,
+        engineRef: null,
+      } as unknown as Extract<LogLine, { type: "run.started" }>),
+    ]);
+    state = applyTextAppend(state, {
+      type: "text_append",
+      subId: "s",
+      threadId,
+      itemId: "stream-ans",
+      offset: 0,
+      streamKind: "assistant_text",
+      text: "Streaming answer...",
+    }).state;
+    state = applyTextAppend(state, {
+      type: "text_append",
+      subId: "s",
+      threadId,
+      itemId: "stream-cmd",
+      offset: 0,
+      streamKind: "command_output",
+      text: "stdout line\n",
+    }).state;
+
+    const decodeTurnItemBefore = decoderSpy.decodeTurnItemOptionCalls;
+    const syncBefore = decoderSpy.syncCompileCount;
+    const optionBefore = decoderSpy.optionCompileCount;
+
+    const projection = projectGoat2Thread(state);
+    expect(decoderSpy.decodeTurnItemOptionCalls - decodeTurnItemBefore).toBe(0);
+    expect(decoderSpy.syncCompileCount - syncBefore).toBe(0);
+    expect(decoderSpy.optionCompileCount - optionBefore).toBe(0);
+
+    expect(projection.turnItems.map((i) => i.type)).toEqual([
+      "user_message",
+      "run_interrupt_result",
+      "system_notice",
+      "assistant_message",
+      "command_execution",
+    ]);
+
+    const encoded = Schema.encodeSync(OrchestrationV2ThreadProjection)(projection);
+    expect(Schema.decodeUnknownSync(OrchestrationV2ThreadProjection)(encoded)).toEqual(projection);
+
+    // Non-string streaming payloads are dropped cleanly instead of producing malformed items
+    const malformedProjection = projectGoat2Thread({
+      ...state,
+      streaming: { ...state.streaming, "bad-stream": null as unknown as string },
+      toolOutput: {
+        ...state.toolOutput,
+        "bad-tool": { kind: "command_output", text: 123 as unknown as string },
+      },
+    });
+    expect(malformedProjection.turnItems.map((i) => i.id)).toEqual(
+      projection.turnItems.map((i) => i.id),
+    );
   });
 });
