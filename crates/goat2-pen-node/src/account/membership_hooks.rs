@@ -1,11 +1,13 @@
 //! The account lane as lane P2-B's account hooks ([`AccountHooks`]): the account steps Go runs inside the daemon's
-//! `replaceMesh`, `leave` and `revoke`, through the account's own functions (`acct_save` and
+//! `replaceMesh`, `leave` and `revoke` and the deletion guard of invites, joins and adopts
+//! (`isAccountDeleting`), through the account's own functions (`acct_save` and
 //! `bump_acct_gen_locked`, the clients lane's [`super::ports::ClientHooks`], the pending book, the login client's
 //! `Forget` and `notify_push_revoke_for_devices`). The integrator hands [`Account::membership_hooks`] to
 //! `Membership::set_account_hooks`.
 //!
 //! Owner: lane P2-G (account). Ports `pen/internal/daemon/ops.go:60-63` (`revoke`), `:118-137` (`leave`) and
-//! `:313-332` (`replaceMesh`).
+//! `:313-332` (`replaceMesh`), and `account.go:100-102` (`isAccountDeleting`) as `control.go:733`, `accept.go:311`
+//! and `ops.go:191`, `:239` ask it.
 
 use std::sync::{Arc, Weak};
 use std::time::{Duration, UNIX_EPOCH};
@@ -23,6 +25,11 @@ pub(crate) const LEAVE_STEP_TIMEOUT: Duration = Duration::from_secs(10);
 struct MembershipHooks(Weak<Account>);
 
 impl AccountHooks for MembershipHooks {
+    fn deleting(&self) -> bool {
+        // an account dropped with its daemon runs no deletion
+        self.0.upgrade().is_some_and(|a| a.is_account_deleting())
+    }
+
     fn replace_mesh<'a>(
         &'a self,
         commit: Box<dyn FnOnce() -> Result<(), String> + 'a>,
@@ -61,8 +68,12 @@ impl Account {
     /// `replaceMesh`'s account fence (`ops.go:300-332`): under `acctSave`, `commit` publishes the new mesh, then (when
     /// it succeeded) bump `acctGen`, clear the phone account admissions, clear the account room key and revoke every
     /// temporary web session (the clients lane's `revoke_all_temp_web` also closes the temporary web clients, Go's
-    /// `closeTempWebClients(nil)`); then, outside the lock, clear the pending book. Failures of the steps are logged
-    /// with Go's texts. Lock order as Go's (`acctSave -> meshMu`): no commit closure takes `acct_save`.
+    /// `closeTempWebClients(nil)`), and close (4401) every browser admitted by an account assertion
+    /// (`closeAccountVerifiedClients`, `clients.go:647-652`): an account-verified browser was admitted for the old
+    /// mesh's account, and Go leaves it open across a replacement (`ops.go:312-323`; the clients lane's account epoch
+    /// stops only handshakes not yet registered), so this port closes it with the old mesh. Then, outside the lock,
+    /// clear the pending book. Failures of the steps are logged with Go's texts. Lock order as Go's
+    /// (`acctSave -> meshMu`): no commit closure takes `acct_save`.
     pub(crate) fn replace_mesh_fenced(
         &self,
         commit: Box<dyn FnOnce() -> Result<(), String> + '_>,
@@ -82,6 +93,7 @@ impl Account {
                     self.core
                         .log(&format!("replaceMesh revoke temp web sessions: {e}"));
                 }
+                c.close_account_verified_clients();
             }
         }
         if let Err(e) = self.pending_clear_all() {

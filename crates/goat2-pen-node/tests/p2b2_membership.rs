@@ -1,297 +1,25 @@
 //! P2-2b, membership and the account lane wired together (P2-G hand-offs 1, 8 and 9 and the account steps of P2-B's
-//! operations), through the real control socket: nodes run in this process with the membership and account lanes
-//! installed the way the wiring installs them (the membership handle set on the account lane before its install, then
-//! the account's admission drain and membership hooks set on the membership), and an in-memory dialer stands in for
-//! P2-D's sessions (a pipe per session, served by the other node's membership).
+//! operations), through the real control socket, on the fixtures of `p2b2_support.rs`.
 //!
 //! Covered: an invite join waits for an account admission under way, and the daemon's stop (the join op's context, as
 //! in Go) ends that wait with "context canceled"; bound invites made, read, waited on and cancelled through the
-//! membership port on P2-B's live invite book; the account fence of a join's mesh replacement; the push revocation of
-//! a revoked node and of a leaving node; `lock on` and off on a daemon that honours account state.
+//! membership port on P2-B's live invite book; the account fence of a join's and an adopt's mesh replacement (closing
+//! the account-verified browsers too, review round 1 finding D); the push revocation of a revoked node and of a leaving
+//! node; `lock on` and off on a daemon that honours account state.
 #![cfg(unix)]
 
-mod common;
+#[path = "p2b2_support.rs"]
+mod support;
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
-use common::*;
-use futures_util::future::BoxFuture;
-use goat2_pen_net::conn::{LinkError, pipe};
-use goat2_pen_node::account::ports::ClientHooks;
-use goat2_pen_node::account::{Account, AccountLane, AccountOptions, PushRevoker};
-use goat2_pen_node::membership::{
-    ERR_CONTEXT_CANCELED, MemberDialer, Membership, MembershipLane, MembershipOptions, MeshLink,
-    NO_DIALER,
-};
-use goat2_pen_node::runtime::ports::{AccountGate, LinkDriver, RelayPlan, RelayStartDecision};
-use goat2_pen_node::runtime::{Daemon, StopReason};
-use goat2_pen_node::{Core, Install, Lane};
-use goat2_pen_proto::identity::{PenIdentity, node_id};
-use goat2_pen_proto::mesh::b64;
-use goat2_pen_proto::noise::invite_id;
-use goat2_pen_proto::tokens::invite::InviteToken;
-use goat2_pen_proto::wire::close_code;
-use serde_json::{Value, json};
-
-const RELAY: &str = "wss://relay-a.example";
-
-/// Uplinks that do nothing.
-struct NoLinks;
-impl LinkDriver for NoLinks {
-    fn start(&self, _: &Arc<Core>, _: &RelayPlan) {}
-    fn stop(&self, _: &Arc<Core>, _: &str) {}
-}
-impl Lane for NoLinks {
-    fn name(&self) -> &'static str {
-        "nolinks"
-    }
-    fn install(&self, at: &mut Install<'_>) -> Result<(), String> {
-        at.links(Arc::new(NoLinks))
-    }
-}
-
-/// The runtime's account gate for a daemon that honours account state without the account lane: uplinks open.
-struct OpenGate;
-impl AccountGate for OpenGate {
-    fn relay_start(&self, _: &Core) -> RelayStartDecision {
-        RelayStartDecision::Open
-    }
-    fn reconcile_uplinks(&self) {}
-    fn honour_sign_out(&self) -> BoxFuture<'static, ()> {
-        Box::pin(async {})
-    }
-}
-impl Lane for OpenGate {
-    fn name(&self) -> &'static str {
-        "opengate"
-    }
-    fn install(&self, at: &mut Install<'_>) -> Result<(), String> {
-        at.accounts(Arc::new(OpenGate))
-    }
-}
-
-/// The nodes of one test, by node id.
-#[derive(Default)]
-struct Net {
-    nodes: Mutex<HashMap<String, Arc<Membership>>>,
-}
-
-impl Net {
-    fn get(&self, id: &str) -> Result<Arc<Membership>, LinkError> {
-        self.nodes
-            .lock()
-            .unwrap()
-            .get(id)
-            .cloned()
-            .ok_or(LinkError::closed(close_code::OFFLINE))
-    }
-}
-
-fn noise_of(core: &Core) -> [u8; 32] {
-    b64::decode_key(&core.keys().noise_pub).unwrap()
-}
-
-/// P2-D's role over pipes: the other node's membership serves the stream.
-struct PipeDialer(Arc<Net>);
-
-impl MemberDialer for PipeDialer {
-    fn open_mesh<'a>(
-        &'a self,
-        core: &'a Arc<Core>,
-        m: &'a goat2_pen_proto::mesh::view::Member,
-    ) -> BoxFuture<'a, Result<(MeshLink, String), LinkError>> {
-        Box::pin(async move {
-            let peer = self.0.get(&m.node_id)?;
-            let me = noise_of(core);
-            let (x, y) = pipe();
-            tokio::spawn(async move {
-                let y: MeshLink = y;
-                peer.serve_mesh(y.as_ref(), &me, None).await;
-            });
-            Ok((x as MeshLink, RELAY.to_owned()))
-        })
-    }
-
-    fn open_join<'a>(
-        &'a self,
-        core: &'a Arc<Core>,
-        _id: &'a PenIdentity,
-        tok: &'a InviteToken,
-        _name: &'a str,
-    ) -> BoxFuture<'a, Result<MeshLink, LinkError>> {
-        Box::pin(async move {
-            let peer = self.0.get(&node_id(&tok.sign_pub))?;
-            let me = noise_of(core);
-            let invite = invite_id(core.channel(), tok.secret.as_slice());
-            peer.join_psk(&invite, &me)
-                .ok_or(LinkError::closed(close_code::NOT_ADMITTED))?;
-            let (x, y) = pipe();
-            tokio::spawn(async move {
-                let y: MeshLink = y;
-                peer.serve_join(y.as_ref(), &me, &invite).await;
-            });
-            Ok(x as MeshLink)
-        })
-    }
-}
-
-/// P2-H's clients, counting what the account fence asks of them.
-#[derive(Default)]
-struct Clients {
-    phone_admits: AtomicUsize,
-    room_keys: AtomicUsize,
-    temp_web: AtomicUsize,
-}
-
-impl ClientHooks for Clients {
-    fn clear_phone_admits(&self) {
-        self.phone_admits.fetch_add(1, Ordering::SeqCst);
-    }
-    fn clear_room_keys(&self) -> Result<(), String> {
-        self.room_keys.fetch_add(1, Ordering::SeqCst);
-        Ok(())
-    }
-    fn revoke_all_temp_web(&self, _now_ms: i64) -> Result<usize, String> {
-        self.temp_web.fetch_add(1, Ordering::SeqCst);
-        Ok(0)
-    }
-}
-
-/// The push revocations a node asked for (device ids per call).
-type Revoked = Arc<Mutex<Vec<Vec<String>>>>;
-
-#[derive(Default)]
-struct Setup {
-    account: bool,
-    net: Option<Arc<Net>>,
-    clients: Option<Arc<Clients>>,
-    revoked: Option<Revoked>,
-    honour: bool,
-}
-
-struct Node {
-    s: Scratch,
-    m: MembershipLane,
-    a: Option<AccountLane>,
-    run: Running,
-}
-
-impl Node {
-    fn mem(&self) -> Arc<Membership> {
-        self.m.node().unwrap()
-    }
-    fn acct(&self) -> Arc<Account> {
-        self.a.as_ref().unwrap().node().unwrap()
-    }
-    async fn ask(&self, req: Value) -> Value {
-        let line = format!(
-            "{req}
-"
-        );
-        serde_json::from_slice(&call_verified(&self.s.sock(), line.as_bytes()).await).unwrap()
-    }
-    async fn token(&self) -> String {
-        let r = self.ask(json!({"op": "invite", "ttlMs": 60000})).await;
-        r["token"]
-            .as_str()
-            .unwrap_or_else(|| panic!("{r}"))
-            .to_owned()
-    }
-}
-
-/// A node with the lanes of `setup`, wired as the integrator wires them, running until its ready callback.
-async fn node(setup: Setup) -> Node {
-    let s = scratch(&[RELAY]);
-    let m = MembershipLane::new(MembershipOptions {
-        dialer: setup
-            .net
-            .as_ref()
-            .map(|n| Arc::new(PipeDialer(Arc::clone(n))) as Arc<dyn MemberDialer>),
-        push_timeout: Duration::from_secs(5),
-        ..MembershipOptions::default()
-    });
-    let mut aopts = AccountOptions::default();
-    if let Some(log) = &setup.revoked {
-        let log = Arc::clone(log);
-        aopts.local.on_push_revoke = Some(PushRevoker(Arc::new(move |_ctx, _acct, ids| {
-            log.lock().unwrap().push(ids);
-            Box::pin(async { Ok(()) })
-        })));
-    }
-    let a = setup.account.then(|| AccountLane::new(aopts));
-    let mut opts = s.options();
-    opts.honour_accounts = setup.honour;
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    opts.ready = Some(Box::new(move || {
-        let _ = tx.send(());
-    }));
-    let mut d = Daemon::new(opts).unwrap();
-    d.install(&m).unwrap();
-    d.install(&NoLinks).unwrap();
-    let mem = m.node().unwrap();
-    if let Some(a) = &a {
-        a.hooks().set_membership(Arc::clone(&mem)).unwrap();
-        if let Some(c) = &setup.clients {
-            a.hooks()
-                .set_clients(Arc::clone(c) as Arc<dyn ClientHooks>)
-                .unwrap();
-        }
-        d.install(a).unwrap();
-        let acct = a.node().unwrap();
-        mem.set_admission_drain(acct.admission_drain()).unwrap();
-        mem.set_account_hooks(acct.membership_hooks()).unwrap();
-    }
-    if setup.honour {
-        d.install(&OpenGate).unwrap();
-    }
-    let core = Arc::clone(d.core());
-    let task = tokio::spawn(async move {
-        d.run(std::future::pending())
-            .await
-            .map_err(|e| e.to_string())
-    });
-    tokio::time::timeout(WAIT, rx).await.unwrap().unwrap();
-    if let Some(n) = &setup.net {
-        n.nodes
-            .lock()
-            .unwrap()
-            .insert(core.keys().node_id.clone(), mem);
-    }
-    Node {
-        s,
-        m,
-        a,
-        run: Running { core, task },
-    }
-}
-
-/// A `join` op sent on its own connection; its answer line when it comes.
-fn join_in_background(n: &Node, token: &str) -> tokio::task::JoinHandle<Value> {
-    let sock = n.s.sock();
-    let line = format!(
-        "{}
-",
-        json!({"op": "join", "token": token})
-    );
-    tokio::spawn(async move {
-        let mut c = Client::verified(&sock).await;
-        c.send(line.as_bytes()).await;
-        c.json().await
-    })
-}
-
-/// A quiet window in which `h` must not finish (the join is still waiting).
-async fn still_waiting<T>(h: &tokio::task::JoinHandle<T>) {
-    // discipline-allow: test-fixed-sleep quiet window of a negative check (the join must still wait), after ready
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(
-        !h.is_finished(),
-        "the join did not wait for the account admission"
-    );
-}
+use goat2_pen_node::membership::{ERR_CONTEXT_CANCELED, NO_DIALER};
+use goat2_pen_node::runtime::StopReason;
+use goat2_pen_proto::identity::PenIdentity;
+use serde_json::json;
+use support::common::*;
+use support::*;
 
 /// Hand-off 9 (`ops.go:208-220`, `outgoing.go:16-33`): an invite join started while an account admission is counted
 /// waits for it (then goes on to the dial, which fails without P2-D here); a second one, waiting the same way, ends
@@ -310,7 +38,7 @@ async fn an_invite_join_waits_for_account_admissions_and_its_cancel_ends_the_wai
     admissions.fetch_add(1, Ordering::SeqCst);
     let first = join_in_background(&n, &token);
     until(|| n.mem().joining_out()).await;
-    still_waiting(&first).await;
+    still_waiting(&first, "the join (an account admission is counted)").await;
     admissions.fetch_sub(1, Ordering::SeqCst);
     let r = tokio::time::timeout(WAIT, first).await.unwrap().unwrap();
     assert_eq!(r, json!({"error": NO_DIALER}));
@@ -319,7 +47,7 @@ async fn an_invite_join_waits_for_account_admissions_and_its_cancel_ends_the_wai
     admissions.fetch_add(1, Ordering::SeqCst);
     let second = join_in_background(&n, &token);
     until(|| n.mem().joining_out()).await;
-    still_waiting(&second).await;
+    still_waiting(&second, "the join (an account admission is counted)").await;
     n.run.core.stop(StopReason::Signal);
     let r = tokio::time::timeout(WAIT, second).await.unwrap().unwrap();
     assert_eq!(r, json!({"error": ERR_CONTEXT_CANCELED}));
@@ -327,7 +55,11 @@ async fn an_invite_join_waits_for_account_admissions_and_its_cancel_ends_the_wai
         !n.mem().joining_out(),
         "the joining-out flag outlived the cancel"
     );
-    let _ = tokio::time::timeout(WAIT, n.run.task).await;
+    let stopped = tokio::time::timeout(WAIT, n.run.task)
+        .await
+        .expect("the daemon did not stop")
+        .expect("the daemon task failed");
+    assert_eq!(stopped, Ok(StopReason::Signal));
 }
 
 /// Hand-off 1: with the membership port connected the bound lines are served on P2-B's live invite book: the invite is
@@ -382,7 +114,9 @@ async fn a_bound_invite_runs_on_the_live_book_through_the_membership_port() {
 }
 
 /// `replaceMesh`'s account fence (`ops.go:313-332`): a join that replaced the mesh bumped the account generation once,
-/// cleared the phone admissions and the room key and revoked the temporary web sessions.
+/// cleared the phone admissions and the room key, revoked the temporary web sessions and closed the account-verified
+/// browsers (review finding D: those were admitted for the old mesh); an adopt's replacement does all of it again.
+/// Fails without the `close_account_verified_clients` call in `Account::replace_mesh_fenced` (the fourth count stays 0).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_join_replacement_runs_the_account_fence() {
     goat2_pen_node::account::client::forbid_default_url_for_tests();
@@ -404,18 +138,19 @@ async fn a_join_replacement_runs_the_account_fence() {
     let token = inviter.token().await;
     let ls = joiner.ask(json!({"op": "join", "token": token})).await;
     assert_eq!(ls["members"].as_array().map(Vec::len), Some(2), "{ls}");
-    assert_eq!(
-        joiner.acct().shared().acct_gen.load(Ordering::SeqCst),
-        gen0 + 1
+    assert_eq!(joiner.acct_gen(), gen0 + 1);
+    assert_eq!(clients.counts(), (1, 1, 1, 1));
+
+    // the joined set again, as goat2-pen login leaves it: adopting it replaces the mesh through the same fence
+    std::fs::copy(joiner.s.path("mesh.json"), joiner.s.path("joined.json")).unwrap();
+    let ls = joiner.ask(json!({"op": "adopt"})).await;
+    assert_eq!(ls["members"].as_array().map(Vec::len), Some(2), "{ls}");
+    assert!(
+        joiner.file("joined.json").is_none(),
+        "adopt keeps joined.json"
     );
-    assert_eq!(
-        (
-            clients.phone_admits.load(Ordering::SeqCst),
-            clients.room_keys.load(Ordering::SeqCst),
-            clients.temp_web.load(Ordering::SeqCst)
-        ),
-        (1, 1, 1)
-    );
+    assert_eq!(joiner.acct_gen(), gen0 + 2);
+    assert_eq!(clients.counts(), (2, 2, 2, 2));
 }
 
 /// `revoke` (`ops.go:60-63`) revokes the push devices of the revoked node; `leave` (`ops.go:126-137`) those of

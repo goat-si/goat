@@ -28,7 +28,7 @@ use tokio::time::Instant;
 
 use super::book::InviteBook;
 use super::commands::download_relay_of;
-use super::{AccountHooks, MemberDialer, MembershipOptions, RelayHooks};
+use super::{ACCOUNT_DELETING, AccountHooks, MemberDialer, MembershipOptions, RelayHooks};
 use crate::account::AdmissionDrain;
 use crate::runtime::Core;
 
@@ -158,6 +158,19 @@ impl Membership {
     /// The account steps (none without the account lane).
     pub(crate) fn account_hooks(&self) -> Option<&Arc<dyn AccountHooks>> {
         self.account.get()
+    }
+
+    /// `isAccountDeleting` (`account.go:100-102`) through the account hooks; false without the account lane.
+    pub fn account_deleting(&self) -> bool {
+        self.account_hooks().is_some_and(|h| h.deleting())
+    }
+
+    /// [`ACCOUNT_DELETING`] while an account deletion runs (`control.go:733-735`, `ops.go:191-193`, `:239-241`).
+    pub(crate) fn not_deleting(&self) -> Result<(), String> {
+        if self.account_deleting() {
+            return Err(ACCOUNT_DELETING.into());
+        }
+        Ok(())
     }
 
     /// The live invite book (replaced with the mesh).

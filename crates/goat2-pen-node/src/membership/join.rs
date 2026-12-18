@@ -215,14 +215,17 @@ impl Membership {
     }
 
     /// `serveJoin`: the inviter's side of an admitted `join` stream for invite `invite` from the joiner whose Noise
-    /// key is `remote`. The waiter of the invite hears the outcome; the link is closed.
+    /// key is `remote`. The waiter of the invite hears the outcome; the link is closed. Refused (4401) while an account
+    /// deletion runs (`accept.go:311-314`) or this node joins out, checked before and again after the wait for the
+    /// admission lock, and once more in the commit that would burn the invite.
     pub async fn serve_join(self: &Arc<Self>, link: &dyn Link, remote: &[u8; 32], invite: &str) {
-        if self.joining_out() {
+        let refused = |m: &Membership| m.account_deleting() || m.joining_out();
+        if refused(self) {
             link.close(close_code::NOT_ADMITTED).await;
             return;
         }
         let _admit = self.admit.lock().await;
-        if self.joining_out() {
+        if refused(self) {
             link.close(close_code::NOT_ADMITTED).await;
             return;
         }
@@ -321,6 +324,10 @@ impl Membership {
             if !mf.set.is_member(&self.id) {
                 return Err(NOT_MEMBER.to_owned());
             }
+            // a deletion that began while the card was read burns nothing and admits nobody
+            if self.account_deleting() {
+                return Err(BURN.to_owned());
+            }
             book.burn(invite, now, &cb, || core.now_ms())
                 .map_err(|_| BURN.to_owned())?;
             burned = true;
@@ -389,8 +396,11 @@ impl Membership {
         Ok(member)
     }
 
-    /// The `join` op: replaces a solo mesh with the one `token` invites to (`ops.go:189-232`).
+    /// The `join` op: replaces a solo mesh with the one `token` invites to (`ops.go:189-232`). Refused with
+    /// [`super::ACCOUNT_DELETING`] while an account deletion runs (`ops.go:191-193`), checked first and again after the
+    /// wait for account admissions and after the wait for the admission lock, so nothing is replaced once one began.
     pub(crate) async fn join(self: &Arc<Self>, token: &str, name: &str) -> Result<(), String> {
+        self.not_deleting()?;
         let tok = InviteToken::parse(self.core.channel(), token).map_err(|e| e.to_string())?;
         let v = self.core.view();
         if v.members.len() > 1 {
@@ -410,6 +420,7 @@ impl Membership {
         // The join op runs under the daemon's run context in Go (control.go:393-394): only the daemon's stop cancels
         // its wait for account admissions.
         let _end = self.begin_outgoing_join(None).await?;
+        self.not_deleting()?;
         // D7a: the node may have failed closed while the join waited for admissions under way
         self.not_failed_closed()?;
         let now = self.core.view();
@@ -455,6 +466,7 @@ impl Membership {
         link.close(close_code::NORMAL).await;
         let joined = check_joined(self, &mesh_id, &recs)?;
         let _admit = self.admit.lock().await;
+        self.not_deleting()?;
         let cur = self.core.view();
         if cur.mesh_id != start || cur.members.len() > 1 {
             return Err(
@@ -465,9 +477,12 @@ impl Membership {
         self.replace(joined, Some(tok.relays.clone()), &name)
     }
 
-    /// The `adopt` op: replaces a solo mesh with the set `goat2-pen login` joined (`joined.json`).
+    /// The `adopt` op: replaces a solo mesh with the set `goat2-pen login` joined (`joined.json`). Refused with
+    /// [`super::ACCOUNT_DELETING`] while an account deletion runs (`ops.go:239-241`), checked first and again after the
+    /// wait for the admission lock.
     pub(crate) async fn adopt(self: &Arc<Self>) -> Result<(), String> {
         const JOINING: &str = "this node is joining another mesh; adopt after that ends";
+        self.not_deleting()?;
         if self.joining_out() {
             return Err(JOINING.into());
         }
@@ -479,6 +494,7 @@ impl Membership {
             return Err("the joined mesh does not make this node a member".into());
         };
         let check = |m: &Membership| {
+            m.not_deleting()?;
             let cur = m.core.view();
             if cur.mesh_id != store.set.mesh_id && cur.members.len() > 1 {
                 return Err(already_in_mesh(cur.members.len()));

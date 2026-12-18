@@ -16,8 +16,9 @@
 //!
 //! The account lane (P2-G) attaches after both are installed: [`Membership::set_admission_drain`] (the wait for
 //! account admissions every outgoing join owes) and [`Membership::set_account_hooks`] ([`AccountHooks`], the account
-//! steps of a mesh replacement, a leave and a revoke). Its bound invites run on the live book through the account
-//! lane's port (`account/codes/port.rs`).
+//! steps of a mesh replacement, a leave and a revoke, and whether an account deletion runs: while one does, plain
+//! invites, served joins, joins and adopts are refused, [`ACCOUNT_DELETING`]). Its bound invites run on the live book
+//! through the account lane's port (`account/codes/port.rs`).
 //!
 //! The other direction: after the lane is installed, [`MembershipLane::node`] gives the [`Membership`] the sessions
 //! lane calls for an admitted stream: [`Membership::serve_mesh`] (stream `mesh`), [`Membership::join_psk`] (the
@@ -48,7 +49,7 @@ mod sync;
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
-pub use account::AccountHooks;
+pub use account::{ACCOUNT_DELETING, AccountHooks};
 pub use book::{EndHook, Ended, ExpiryState, InviteBook, Signals};
 pub use invite::{DEFAULT_TTL_MS, NO_RELAYS};
 pub use join::{JoinError, NOT_MEMBER_REASON, already_in_mesh, join_error};

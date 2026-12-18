@@ -40,13 +40,15 @@ impl Membership {
         Ok(relays)
     }
 
-    /// `createInviteNotify`: a plain invite in `book`, its reply and the invite's id.
+    /// `createInviteNotify`: a plain invite in `book`, its reply and the invite's id. Refused with
+    /// [`super::ACCOUNT_DELETING`] while an account deletion runs, before anything is written (`control.go:733-735`).
     pub(crate) fn create_invite(
         &self,
         book: &InviteBook,
         ttl_ms: i64,
         sig: Option<Signals>,
     ) -> Result<(InviteReply, String), String> {
+        self.not_deleting()?;
         let relays = self.invite_relays()?;
         let ttl = if ttl_ms <= 0 { DEFAULT_TTL_MS } else { ttl_ms };
         let inv = book.create(ttl, self.core.now_ms(), sig)?;

@@ -6,19 +6,34 @@
 //! weakly so the membership lane never keeps it alive.
 //!
 //! Owner: lane P2-B (membership). Ports the account steps of `pen/internal/daemon/ops.go` (`revoke` at `:60-63`,
-//! `leave` at `:118-137`, `replaceMesh` at `:313-332`).
+//! `leave` at `:118-137`, `replaceMesh` at `:313-332`) and the deletion guards of `createInviteNotify`
+//! (`control.go:733-735`), `serveJoin` (`accept.go:311-314`), `join` (`ops.go:191-193`) and `adopt`
+//! (`ops.go:239-241`).
 
 use futures_util::future::BoxFuture;
 
+/// The refusal of a plain invite, a join and an adopt while an account deletion runs (Go's
+/// `errors.New("account deletion is in progress")`, `control.go:734`, `ops.go:192`, `ops.go:240`).
+pub const ACCOUNT_DELETING: &str = "account deletion is in progress";
+
 /// The account steps of membership operations (see the module docs).
 pub trait AccountHooks: Send + Sync {
+    /// `isAccountDeleting` (`account.go:100-102`): whether an account deletion runs on this node. While it does, no
+    /// plain invite is made, no join is served (4401), and neither `join` nor `adopt` replaces the mesh: the
+    /// deletion has cancelled the live invites and must not see the mesh change under it. The default (no account
+    /// state) answers false.
+    fn deleting(&self) -> bool {
+        false
+    }
+
     /// `replaceMesh`'s account fence (`ops.go:300-332`) around `commit`, the replacement's commit of the new mesh
     /// (which saves and publishes it): Go publishes the new store under `acctSave` and, in the same hold, bumps
     /// `acctGen`, clears the phone account admissions, clears the account room key and revokes every temporary web
     /// session, so no room key commit or phone admission sees the new mesh with the old mesh's room key or generation.
     /// The implementation takes `acctSave`, runs `commit`, and only when it succeeded runs those steps before it lets
-    /// go; then it closes the temporary web clients and clears the pending book. Failures of the steps are logged,
-    /// never returned (the mesh is already replaced); `commit`'s error is returned as it is. Called with no
+    /// go, closing in the same hold every browser admitted by an account assertion under the old mesh (Go leaves those
+    /// open, `ops.go:312-323`; this port closes them, 4401); then it clears the pending book. Failures of the steps are
+    /// logged, never returned (the mesh is already replaced); `commit`'s error is returned as it is. Called with no
     /// membership lock held except the admission lock the replacement runs under. The default runs `commit` alone.
     fn replace_mesh<'a>(
         &'a self,
