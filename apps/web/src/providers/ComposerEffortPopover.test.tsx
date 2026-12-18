@@ -85,11 +85,14 @@ describe("compact effort popover (v23)", () => {
     expect(optionsCorner.querySelector("[data-effort-corner-dot]")).not.toBeNull();
     act(() => speedCorner.click());
     const speedCard = document.querySelector<HTMLElement>('[data-effort-subcard="speed"]')!;
+    // The sub-card takes focus on its chosen row.
+    expect(document.activeElement).toBe(speedCard.querySelector('[data-choice-row="default"]'));
     expect([...speedCard.querySelectorAll("[data-choice-row]")].map((b) => b.getAttribute("data-choice-row"))).toEqual(["default", "fast", "ultrafast"]);
     expect(speedCard.querySelector('[data-choice-row="default"]')?.getAttribute("aria-checked")).toBe("true");
     act(() => speedCard.querySelector<HTMLButtonElement>('[data-choice-row="ultrafast"]')!.click());
     expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ options: expect.arrayContaining([{ id: "serviceTier", value: "ultrafast" }]) }));
     expect(document.querySelector('[data-effort-subcard="speed"]')).toBeNull();
+    expect(document.activeElement).toBe(speedCorner);
     act(() => optionsCorner.click());
     const optionsCard = document.querySelector<HTMLElement>('[data-effort-subcard="options"]')!;
     expect(optionsCard.querySelector('[data-extra-option="contextWindow"] [data-choice-row="1m"]')?.getAttribute("aria-checked")).toBe("true");
@@ -97,5 +100,33 @@ describe("compact effort popover (v23)", () => {
     act(() => { optionsCard.dispatchEvent(keyDownEvent("Escape")); });
     expect(document.querySelector('[data-effort-subcard="options"]')).toBeNull();
     expect(document.querySelector("[data-effort-layer]")).not.toBeNull();
+    expect(document.activeElement).toBe(optionsCorner);
+  });
+
+  it("locks Persistent while a model change is applying", () => {
+    const toggle = vi.fn();
+    render(<ProvidersProvider port={makePort(entries)}><ModelChip selection={initialSelection} onChange={vi.fn()} label="Thread"
+      persistence={{ enabled: false, supported: true, disabled: false, toggle }} /></ProvidersProvider>);
+    act(() => document.querySelector<HTMLButtonElement>("[data-model-effort]")!.click());
+    expect(document.querySelector<HTMLButtonElement>('[data-effort-layer] [data-persistence-toggle]')?.disabled).toBe(false);
+    cleanup?.();
+    render(<ProvidersProvider port={makePort(entries)}><ModelChip selection={initialSelection} onChange={vi.fn()} label="Thread" applying
+      persistence={{ enabled: false, supported: true, disabled: false, toggle }} /></ProvidersProvider>);
+    act(() => document.querySelector<HTMLButtonElement>("[data-model-chip-trigger]")!.click());
+    const fader = document.querySelector<HTMLButtonElement>('[data-effort-column] [data-persistence-toggle]')!;
+    expect(fader.disabled).toBe(true);
+    act(() => fader.click());
+    expect(toggle).not.toHaveBeenCalled();
+  });
+
+  it("shows the chosen step's description under the slider", () => {
+    const altered = structuredClone(entries);
+    const model = altered.find((entry) => entry.instanceId === "codex")!.probe.models.find((item) => item.slug === initialSelection.model)!;
+    const reasoning = model.capabilities!.optionDescriptors!.find((d) => d.id === "reasoningEffort")!;
+    if (reasoning.type !== "select") throw new Error("expected select descriptor");
+    reasoning.options = reasoning.options.map((o) => o.id === "high" ? { ...o, description: "Deeper analysis" } : o);
+    render(<ProvidersProvider port={makePort(altered)}><ModelChip selection={initialSelection} onChange={vi.fn()} label="Thread" /></ProvidersProvider>);
+    act(() => document.querySelector<HTMLButtonElement>("[data-model-effort]")!.click());
+    expect(document.querySelector("[data-effort-description]")?.textContent).toBe("Deeper analysis");
   });
 });

@@ -305,6 +305,8 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
   const effortText = translateTrait(effort ?? "", t);
   // v23 rail: one phrase "⚡ <logo> <model> <effort>"; Persistent shows only ∞ in the effort slot.
   const persistent = persistence?.supported === true && persistence.enabled;
+  // While a model change waits for the host, Persistence would be built from the selection before it (C-Gate P2): lock it.
+  const persistenceChoice = persistence && applying ? { ...persistence, disabled: true } : persistence;
   const hasComposerEffort = composer && selected !== null && (effort !== null || persistent);
   const speedLabel = speed ? translateTrait(speed.choices[speed.index]?.label ?? "", t) : "";
   const frame = composer
@@ -347,7 +349,7 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
             </button>
           </HintTooltip>
           {effortOpen && onChange ? <AnchoredPopup anchor={effortRef} popupRef={effortPopupRef} placement={{ side: "top", align: "end", gap: 8 }} zIndex={30} data-effort-popup="">
-            <ComposerEffortPopover persistence={deferredSelection ? undefined : persistence} selection={selection} model={model} modelName={short} disabled={off || applying === true}
+            <ComposerEffortPopover persistence={deferredSelection ? undefined : persistenceChoice} selection={selection} model={model} modelName={short} disabled={off || applying === true}
               sliderRef={focusEffortControl} onPick={handlePick} onOpenPicker={() => { setEffortOpen(false); setOpen(true); }} />
           </AnchoredPopup> : null}
         </>
@@ -425,7 +427,7 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
       {open && onChange ? (
         <AnchoredPopup anchor={ref} popupRef={popupRef} placement={placement} zIndex={30} data-model-chip-popup="">
           <ModelPicker
-            persistence={deferredSelection ? undefined : persistence}
+            persistence={deferredSelection ? undefined : persistenceChoice}
             entries={entries}
             loaded={listed !== null}
             remote={entriesOverride !== undefined}

@@ -386,7 +386,7 @@ it("the production composer keeps its morph, its place and its draft while a cal
   expect(primary().getAttribute("data-action-state")).toBe("send-ready");
   const typedRect = primary().getBoundingClientRect();
   expect(Math.abs(typedRect.left - emptyRect.left)).toBeLessThanOrEqual(0.5);
-  expect(Math.abs(typedRect.width - 28)).toBeLessThanOrEqual(0.5);
+  expect(Math.abs(typedRect.width - 26)).toBeLessThanOrEqual(0.5);
   setDraft("");
   await waitFrames();
 

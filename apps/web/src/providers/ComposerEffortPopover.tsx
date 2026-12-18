@@ -3,7 +3,7 @@
 // picker) in the middle, the options corner (context window, agent, cyber access, other switches) top-right, and the
 // horizontal effort slider with the circular Persistent (∞) button beside it. The speed and options corners each open a
 // sub-card that floats above the card. Every change goes out through onPick as a selection the host already accepts.
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { persistenceEnabled, withPersistence } from "@goat2/client/persistence";
 import { useWebT } from "../i18n/index.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
@@ -43,6 +43,11 @@ export function ComposerEffortPopover({ persistence, selection: given, model, mo
 }) {
   const t = useWebT();
   const [sub, setSub] = useState<Sub>(null);
+  const speedCorner = useRef<HTMLButtonElement>(null);
+  const optionsCorner = useRef<HTMLButtonElement>(null);
+  // A sub-card takes focus on its chosen row when it opens and gives it back to its corner when it closes.
+  const closeSub = () => { const corner = sub === "speed" ? speedCorner.current : optionsCorner.current; setSub(null); corner?.focus(); };
+  const focusChosen = (card: HTMLDivElement | null) => { card?.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus({ preventScroll: true }); };
   const selection = persisted(given, model);
   const track = resolveEffortTrack(selection, model);
   const speed = resolveSpeed(selection, model);
@@ -59,17 +64,17 @@ export function ComposerEffortPopover({ persistence, selection: given, model, mo
   return (
     <div data-effort-stack="" onKeyDown={(e) => {
       // Escape closes an open sub-card first; the next Escape closes the popover (ModelChip's escape tier).
-      if (e.key === "Escape" && sub !== null && !isImeComposingEvent(e)) { e.preventDefault(); e.stopPropagation(); setSub(null); }
+      if (e.key === "Escape" && sub !== null && !isImeComposingEvent(e)) { e.preventDefault(); e.stopPropagation(); closeSub(); }
     }}>
       {sub === "speed" && speed ? (
-        <div data-effort-subcard="speed">
+        <div data-effort-subcard="speed" ref={focusChosen}>
           <ChoiceList label={t("providers.modelChip.speed")} index={speed.index} disabled={disabled}
             choices={speed.choices.map((c) => ({ key: c.key, label: c.label, description: c.description, glyph: <span data-choice-glyph={c.level}><SpeedGlyph level={c.level} size={12} /></span> }))}
-            onDone={() => setSub(null)} onPick={(key) => onPick(applySpeed(selection, model, key))} />
+            onDone={closeSub} onPick={(key) => onPick(applySpeed(selection, model, key))} />
         </div>
       ) : null}
       {sub === "options" && options.length > 0 ? (
-        <div data-effort-subcard="options" role="group" aria-label={t("modelChip.options")}>
+        <div data-effort-subcard="options" role="group" aria-label={t("modelChip.options")} ref={focusChosen}>
           {options.map((o) => (
             <div key={o.id} data-extra-option={o.id}>
               <ChoiceList label={o.label} heading={o.label} index={o.index} disabled={disabled}
@@ -83,7 +88,7 @@ export function ComposerEffortPopover({ persistence, selection: given, model, mo
         <div data-effort-head="">
           {speed ? (
             <HintTooltip label={t("providers.modelChip.speed") + ": " + speedLabel}>
-              <button type="button" data-effort-corner="speed" data-on={level !== "standard" ? "" : undefined} aria-haspopup="menu" aria-expanded={sub === "speed"}
+              <button ref={speedCorner} type="button" data-effort-corner="speed" data-on={level !== "standard" ? "" : undefined} aria-haspopup="menu" aria-expanded={sub === "speed"}
                 aria-label={t("providers.modelChip.speed") + ": " + speedLabel} disabled={disabled} onClick={() => toggle("speed")}>
                 <SpeedGlyph level={level} size={14} />
               </button>
@@ -97,7 +102,7 @@ export function ComposerEffortPopover({ persistence, selection: given, model, mo
           </div>
           {options.length > 0 ? (
             <HintTooltip label={t("modelChip.options")}>
-              <button type="button" data-effort-corner="options" aria-haspopup="true" aria-expanded={sub === "options"}
+              <button ref={optionsCorner} type="button" data-effort-corner="options" aria-haspopup="true" aria-expanded={sub === "options"}
                 aria-label={t("modelChip.options")} disabled={disabled} onClick={() => toggle("options")}>
                 <OptionsGlyph size={14} />
                 {hasNonDefaultOption(options) ? <span data-effort-corner-dot="" aria-hidden="true" /> : null}
@@ -115,6 +120,7 @@ export function ComposerEffortPopover({ persistence, selection: given, model, mo
             {persistence ? <PersistentButton choice={persistence} size="popover" /> : null}
           </div>
         ) : null}
+        {!persistent && step?.description ? <div data-effort-description="">{step.description}</div> : null}
       </div>
     </div>
   );

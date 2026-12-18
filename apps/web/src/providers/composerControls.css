@@ -451,6 +451,14 @@ html.dark [data-effort-slider-thumb] {
   gap: 8px;
 }
 
+[data-effort-description] {
+  color: var(--fg-muted);
+  font-size: 12px;
+  line-height: 1.4;
+  margin-top: -3px;
+  text-align: center;
+}
+
 [data-effort-slider-spacer] {
   flex: 1 1 auto;
 }
