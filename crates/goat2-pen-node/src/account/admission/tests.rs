@@ -2,6 +2,7 @@
 //! nothing here starts a host or reads a live data home.
 
 mod books;
+mod cross_joiner;
 mod decisions;
 mod fixture;
 mod go_interop;

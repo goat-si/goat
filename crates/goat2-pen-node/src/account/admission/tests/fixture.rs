@@ -85,6 +85,10 @@ pub(super) struct Setup {
     pub bound: bool,
     pub unlocked: bool,
     pub opts: super::super::Options,
+    /// The clock's start, Unix ms (the records are signed shortly before it).
+    pub at: i64,
+    /// The account binding (none: the fixture's login key 9 and `SUB`).
+    pub binding: Option<MeshAccount>,
 }
 
 impl Default for Setup {
@@ -93,6 +97,8 @@ impl Default for Setup {
             bound: true,
             unlocked: true,
             opts: super::super::Options::default(),
+            at: T0,
+            binding: None,
         }
     }
 }
@@ -110,26 +116,30 @@ impl Fx {
         )
         .unwrap();
         let a = ident(1);
-        let mut set = MeshFile::found(&home, 1, &a, "node-a", T0 - 10_000)
+        let mut set = MeshFile::found(&home, 1, &a, "node-a", s.at - 10_000)
             .unwrap()
             .set;
         if s.bound {
             set.append(
                 &a,
                 TYPE_ACCOUNT,
-                T0 - 9_000,
+                s.at - 9_000,
                 &RecordFields {
-                    bind: Some(binding_of(&ident(9), SUB)),
+                    bind: Some(
+                        s.binding
+                            .clone()
+                            .unwrap_or_else(|| binding_of(&ident(9), SUB)),
+                    ),
                     ..RecordFields::default()
                 },
             )
             .unwrap();
         }
         if s.unlocked {
-            set.append(&a, TYPE_LOCK, T0 - 8_000, &RecordFields::default())
+            set.append(&a, TYPE_LOCK, s.at - 8_000, &RecordFields::default())
                 .unwrap();
         }
-        let clock = Arc::new(AtomicI64::new(T0));
+        let clock = Arc::new(AtomicI64::new(s.at));
         let log = Arc::new(Mutex::new(Vec::new()));
         let mut o = Options::new(home.clone());
         let c = Arc::clone(&clock);
