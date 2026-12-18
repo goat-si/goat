@@ -1550,7 +1550,7 @@ async fn a_failed_reply_read_is_collected_again() {
     bridge
         .collect_replies(sink.as_ref(), &ThreadId::new(tid.clone()))
         .await;
-    assert_eq!(bridge.dirty_threads(), [tid.clone()]);
+    assert_eq!(bridge.dirty_threads(), std::slice::from_ref(&tid));
     sink.fail_reads.store(false, Ordering::SeqCst);
     for dirty in bridge.dirty_threads() {
         bridge
@@ -2334,4 +2334,268 @@ async fn a_failed_token_write_is_reported_and_keeps_the_previous_token() {
             .as_deref(),
         Some(TOKEN)
     );
+}
+
+/// A bearer token store that fails on demand and otherwise keeps files like the real one.
+struct FlakySecrets {
+    inner: crate::secrets::store::FileSecretStore,
+    fail_get: AtomicBool,
+    /// Writes still allowed; every further write fails (leaving the old value, as the contract says).
+    sets_left: AtomicUsize,
+    removes: AtomicUsize,
+}
+
+impl FlakySecrets {
+    fn open(data_dir: &Path) -> Arc<Self> {
+        Arc::new(Self {
+            inner: crate::secrets::store::FileSecretStore::open(
+                data_dir.join("channels/sidecars/secrets"),
+            )
+            .unwrap(),
+            fail_get: AtomicBool::new(false),
+            sets_left: AtomicUsize::new(usize::MAX),
+            removes: AtomicUsize::new(0),
+        })
+    }
+
+    fn injected() -> std::io::Error {
+        std::io::Error::other("injected store failure")
+    }
+}
+
+impl crate::secrets::store::SecretStore for FlakySecrets {
+    fn directory(&self) -> Option<&Path> {
+        self.inner.directory()
+    }
+    fn get(&self, name: &str) -> Result<Option<Vec<u8>>, crate::secrets::StoreError> {
+        if self.fail_get.load(Ordering::SeqCst) {
+            return Err(crate::secrets::StoreError::Read(Self::injected()));
+        }
+        self.inner.get(name)
+    }
+    fn set(&self, name: &str, value: &[u8]) -> Result<(), crate::secrets::StoreError> {
+        let allowed = self
+            .sets_left
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok();
+        if !allowed {
+            return Err(crate::secrets::StoreError::Persist(Self::injected()));
+        }
+        self.inner.set(name, value)
+    }
+    fn create(&self, name: &str, value: &[u8]) -> Result<(), crate::secrets::StoreError> {
+        self.inner.create(name, value)
+    }
+    fn remove(&self, name: &str) -> Result<(), crate::secrets::StoreError> {
+        self.removes.fetch_add(1, Ordering::SeqCst);
+        self.inner.remove(name)
+    }
+    fn remove_present(&self, name: &str) -> Result<bool, crate::secrets::StoreError> {
+        self.removes.fetch_add(1, Ordering::SeqCst);
+        self.inner.remove_present(name)
+    }
+    fn consume_lock(&self) -> Arc<Mutex<()>> {
+        self.inner.consume_lock()
+    }
+    fn names(&self) -> Result<Vec<String>, crate::secrets::StoreError> {
+        self.inner.names()
+    }
+}
+
+/// A bridge on the directory over the given token store, with one saved slot and its token.
+fn bridge_over(
+    dir: &Path,
+    m: &SidecarSlotManifest,
+    secrets: &Arc<FlakySecrets>,
+) -> Arc<SidecarBridge> {
+    let store: Arc<dyn crate::secrets::store::SecretStore> = secrets.clone();
+    let bridge = SidecarBridge::open_with_secrets(dir, Some(tune), store).unwrap();
+    bridge.manifests.save(m).unwrap();
+    secrets
+        .inner
+        .set(
+            &bearer_secret_name(&m.slot_id),
+            &bound_token(&m.base_url, TOKEN),
+        )
+        .unwrap();
+    bridge
+        .db
+        .ensure_endpoint(&m.slot_id, &m.base_url, 0)
+        .unwrap();
+    bridge
+}
+
+fn rotate_input(m: &SidecarSlotManifest, display_name: &str, token: &str) -> SidecarSlotInput {
+    SidecarSlotInput {
+        slot_id: m.slot_id.clone(),
+        display_name: display_name.into(),
+        base_url: m.base_url.clone(),
+        enabled: m.enabled,
+        target_bot_id: m.target_bot_id.clone(),
+        effective_runtime_mode: None,
+        allowed_sender_ids: None,
+        open_dm: None,
+        allow_attachments: None,
+        backpressure_policy: None,
+        events_path: None,
+        health_path: None,
+        outbound_path: None,
+        shutdown_path: None,
+        bearer_token: Some(SecretPlaintext::new(token)),
+    }
+}
+
+fn stored_token(secrets: &FlakySecrets, m: &SidecarSlotManifest) -> Option<String> {
+    let bytes = secrets
+        .inner
+        .get(&bearer_secret_name(&m.slot_id))
+        .unwrap()?;
+    let bound: BoundToken = serde_json::from_slice(&bytes).unwrap();
+    Some(bound.token)
+}
+
+fn slot_launched(bridge: &SidecarBridge, slot_id: &str) -> bool {
+    bridge.launches.lock().unwrap().contains_key(slot_id)
+}
+
+#[tokio::test]
+async fn an_unreadable_token_store_fails_the_save_before_anything_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let m = manifest("relay", EP);
+    let secrets = FlakySecrets::open(dir.path());
+    let bridge = bridge_over(dir.path(), &m, &secrets);
+    bridge.start_slot(&m).await.unwrap();
+    secrets.fail_get.store(true, Ordering::SeqCst);
+    // The write fails too: a failed read must never be taken for "no previous token".
+    secrets.sets_left.store(0, Ordering::SeqCst);
+    let saved = bridge
+        .upsert_slot(rotate_input(
+            &m,
+            "Relay 2",
+            "sc_tok_rotated_while_unreadable",
+        ))
+        .await;
+    assert!(
+        matches!(saved, Err(UnifiedChannelError::Internal(_))),
+        "{saved:?}"
+    );
+    assert_eq!(secrets.removes.load(Ordering::SeqCst), 0);
+    assert_eq!(stored_token(&secrets, &m).as_deref(), Some(TOKEN));
+    assert_eq!(bridge.manifests.load("relay").unwrap().as_ref(), Some(&m));
+    assert!(
+        slot_launched(&bridge, "relay"),
+        "the running slot was never stopped"
+    );
+    // Keeping the stored token with an unreadable store is refused the same way.
+    let mut keep = rotate_input(&m, "Relay 3", "unused");
+    keep.bearer_token = None;
+    assert!(matches!(
+        bridge.upsert_slot(keep).await,
+        Err(UnifiedChannelError::Internal(_))
+    ));
+    assert_eq!(secrets.removes.load(Ordering::SeqCst), 0);
+    bridge.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_failed_token_write_never_touches_the_previous_token_and_restarts_the_slot() {
+    let dir = tempfile::tempdir().unwrap();
+    let m = manifest("relay", EP);
+    let secrets = FlakySecrets::open(dir.path());
+    let bridge = bridge_over(dir.path(), &m, &secrets);
+    bridge.start_slot(&m).await.unwrap();
+    secrets.sets_left.store(0, Ordering::SeqCst);
+    let saved = bridge
+        .upsert_slot(rotate_input(&m, "Relay 2", "sc_tok_rotated_but_unwritable"))
+        .await;
+    assert!(
+        matches!(saved, Err(UnifiedChannelError::Internal(_))),
+        "{saved:?}"
+    );
+    assert_eq!(secrets.removes.load(Ordering::SeqCst), 0);
+    assert_eq!(stored_token(&secrets, &m).as_deref(), Some(TOKEN));
+    assert!(
+        slot_launched(&bridge, "relay"),
+        "the previous generation runs again"
+    );
+    bridge.shutdown().await;
+}
+
+/// Makes the manifest directory read-only; false when this user writes into it anyway.
+#[cfg(unix)]
+fn lock_manifest_dir(dir: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let manifests = dir.join("sidecars");
+    std::fs::set_permissions(&manifests, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let probe = manifests.join("probe");
+    let writable = std::fs::write(&probe, b"x").is_ok();
+    let _ = std::fs::remove_file(&probe);
+    !writable
+}
+
+#[cfg(unix)]
+fn unlock_manifest_dir(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(dir.join("sidecars"), std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_manifest_save_puts_the_previous_token_back_and_restarts_the_slot() {
+    let dir = tempfile::tempdir().unwrap();
+    let m = manifest("relay", EP);
+    let secrets = FlakySecrets::open(dir.path());
+    let bridge = bridge_over(dir.path(), &m, &secrets);
+    bridge.start_slot(&m).await.unwrap();
+    if lock_manifest_dir(dir.path()) {
+        let saved = bridge
+            .upsert_slot(rotate_input(
+                &m,
+                "Relay 2",
+                "sc_tok_rotated_manifest_unwritable",
+            ))
+            .await;
+        assert!(
+            matches!(saved, Err(UnifiedChannelError::Internal(_))),
+            "{saved:?}"
+        );
+        assert_eq!(stored_token(&secrets, &m).as_deref(), Some(TOKEN));
+        assert!(
+            slot_launched(&bridge, "relay"),
+            "the previous generation runs again"
+        );
+    }
+    unlock_manifest_dir(dir.path());
+    bridge.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_token_that_cannot_be_put_back_leaves_the_slot_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let m = manifest("relay", EP);
+    let secrets = FlakySecrets::open(dir.path());
+    let bridge = bridge_over(dir.path(), &m, &secrets);
+    bridge.start_slot(&m).await.unwrap();
+    if lock_manifest_dir(dir.path()) {
+        // The new token is written; putting the previous one back fails.
+        secrets.sets_left.store(1, Ordering::SeqCst);
+        let saved = bridge
+            .upsert_slot(rotate_input(&m, "Relay 2", "sc_tok_rotated_not_restorable"))
+            .await;
+        let Err(UnifiedChannelError::Internal(reason)) = saved else {
+            panic!("{saved:?}")
+        };
+        assert!(reason.contains("could not be restored"), "{reason}");
+        assert!(
+            !slot_launched(&bridge, "relay") && bridge.registry.get("relay").is_none(),
+            "the previous settings never run with a token that was not entered for them"
+        );
+        assert_eq!(
+            stored_token(&secrets, &m).as_deref(),
+            Some("sc_tok_rotated_not_restorable")
+        );
+    }
+    unlock_manifest_dir(dir.path());
+    bridge.shutdown().await;
 }

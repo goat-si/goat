@@ -678,11 +678,9 @@ impl BridgeHttpClient {
             h.get("bindingVersion").and_then(Value::as_u64),
         );
         match plat {
-            ChannelPlatform::Sidecar => {
-                return Err(BridgeError::InvalidRequest(
-                    "Sidecar slots never use the channels bridge".into(),
-                ));
-            }
+            ChannelPlatform::Sidecar => Err(BridgeError::InvalidRequest(
+                "Sidecar slots never use the channels bridge".into(),
+            )),
             ChannelPlatform::Slack => {
                 let exp_in = h
                     .get("expiresIn")

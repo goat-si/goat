@@ -182,17 +182,27 @@ impl SidecarBridge {
         data_dir: &Path,
         slot_tuning: Option<fn(&mut SidecarSlotConfig)>,
     ) -> Result<Arc<Self>, String> {
-        let manifests = SidecarManifestStore::open(data_dir.join("sidecars"))?;
         let base = data_dir.join("channels").join("sidecars");
         let secrets = FileSecretStore::open(base.join("secrets"))
             .map_err(|e| format!("sidecar secrets: {e}"))?;
+        Self::open_with_secrets(data_dir, slot_tuning, Arc::new(secrets))
+    }
+
+    /// As [SidecarBridge::open_with], with the bearer token store given.
+    pub(crate) fn open_with_secrets(
+        data_dir: &Path,
+        slot_tuning: Option<fn(&mut SidecarSlotConfig)>,
+        secrets: Arc<dyn SecretStore>,
+    ) -> Result<Arc<Self>, String> {
+        let manifests = SidecarManifestStore::open(data_dir.join("sidecars"))?;
+        let base = data_dir.join("channels").join("sidecars");
         let db = SidecarStateDb::open(&base.join("sidecar_state.sqlite"), now_ms())?;
         let (shutdown_tx, _) = watch::channel(false);
         let (ready, _) = watch::channel(true);
         Ok(Arc::new(Self {
             data_dir: data_dir.to_path_buf(),
             manifests,
-            secrets: Arc::new(secrets),
+            secrets,
             db: Arc::new(db),
             registry: SidecarRegistry::new(),
             app_sink: RwLock::new(Arc::new(NoopSidecarAppEventSink)),
@@ -668,8 +678,11 @@ impl SidecarBridge {
     /// Creates or updates a slot. The running generation is stopped first (no `POST /shutdown`),
     /// so nothing it still queued is admitted under the new settings. The token must be entered
     /// again for a new slot, a replaced unreadable manifest and a new base URL; it is stored
-    /// bound to that URL. A failed save restores the previous token and generation; any partial
-    /// write fails closed (a token bound to another URL is never used).
+    /// bound to that URL. A token store that cannot be read fails the save before anything
+    /// changes. A failed token write leaves the previous token in place (the store's contract)
+    /// and restarts the previous generation. A manifest that cannot be saved after the token
+    /// write puts the previous token back, and the previous generation restarts only when that
+    /// succeeded; otherwise the slot stays stopped (a token bound to another URL is never used).
     pub async fn upsert_slot(
         self: &Arc<Self>,
         input: SidecarSlotInput,
@@ -696,25 +709,33 @@ impl SidecarBridge {
             ),
             None => None,
         };
-        // Only a token bound to the unchanged, readable endpoint is kept.
-        let keeps_token = existing
-            .as_ref()
-            .filter(|e| e.base_url == merged.base_url)
-            .is_some_and(|e| self.load_token(e).ok().flatten().is_some());
-        if new_token.is_none() && !keeps_token {
-            return Err(UnifiedChannelError::InvalidRequest(
-                "Enter the bearer token (a new slot, or a new base URL, needs it again)".into(),
-            ));
-        }
-        self.stop_slot(&slot_id, false).await;
         let name = bearer_secret_name(&slot_id);
-        let previous_token = self.secrets.get(&name).ok().flatten();
-        let restore_previous = |this: &Self| {
-            let _ = match &previous_token {
-                Some(bytes) => this.secrets.set(&name, bytes),
-                None => this.secrets.remove(&name),
-            };
+        let store_error =
+            |e: String| UnifiedChannelError::Internal(format!("sidecar bearer token: {e}"));
+        // Read before anything changes, so a failed read is never taken for an absent token.
+        // With a new token: what to put back if the manifest cannot be saved after it.
+        let previous_token = match &new_token {
+            Some(_) => Some(
+                self.secrets
+                    .get(&name)
+                    .map_err(|e| store_error(e.to_string()))?,
+            ),
+            None => {
+                // Only a token bound to the unchanged, readable endpoint is kept.
+                let kept = match existing.as_ref().filter(|e| e.base_url == merged.base_url) {
+                    Some(e) => self.load_token(e).map_err(UnifiedChannelError::Internal)?,
+                    None => None,
+                };
+                if kept.is_none() {
+                    return Err(UnifiedChannelError::InvalidRequest(
+                        "Enter the bearer token (a new slot, or a new base URL, needs it again)"
+                            .into(),
+                    ));
+                }
+                None
+            }
         };
+        self.stop_slot(&slot_id, false).await;
         if let Some(token) = &new_token {
             let written = serde_json::to_vec(&BoundToken {
                 base_url: merged.base_url.clone(),
@@ -727,12 +748,8 @@ impl SidecarBridge {
                     .map_err(|e| format!("sidecar bearer token: {e}"))
             });
             if let Err(err) = written {
-                restore_previous(self);
-                if let Some(old) = existing.as_ref().filter(|e| e.enabled)
-                    && let Err(restart) = self.start_slot(old).await
-                {
-                    tracing::warn!(slot_id = %slot_id, err = %restart, "previous sidecar slot did not restart");
-                }
+                // Nothing to put back: a failed write leaves the previous token in place.
+                self.restart_previous(&slot_id, existing.as_ref()).await;
                 return Err(UnifiedChannelError::Internal(err));
             }
         }
@@ -746,12 +763,19 @@ impl SidecarBridge {
             _ => Err(err),
         });
         if let Err(err) = saved {
-            restore_previous(self);
-            if let Some(old) = existing.as_ref().filter(|e| e.enabled)
-                && let Err(restart) = self.start_slot(old).await
-            {
-                tracing::warn!(slot_id = %slot_id, err = %restart, "previous sidecar slot did not restart");
+            let restored = match &previous_token {
+                None => Ok(()),
+                Some(Some(bytes)) => self.secrets.set(&name, bytes),
+                Some(None) => self.secrets.remove(&name),
+            };
+            if let Err(restore) = restored {
+                // The new token may still be stored: the slot stays stopped until it is saved again.
+                tracing::warn!(slot_id = %slot_id, err = %restore.kind(), "previous sidecar bearer token was not restored");
+                return Err(UnifiedChannelError::Internal(format!(
+                    "{err}; the previous bearer token could not be restored, so the slot stays stopped until it is saved again"
+                )));
             }
+            self.restart_previous(&slot_id, existing.as_ref()).await;
             return Err(UnifiedChannelError::Internal(err));
         }
         if merged.enabled {
@@ -762,6 +786,19 @@ impl SidecarBridge {
         Ok(BotChannelResult::SidecarSlot {
             slot: self.view(&merged),
         })
+    }
+
+    /// After a failed save: the previous generation starts again when its settings had it on.
+    async fn restart_previous(
+        self: &Arc<Self>,
+        slot_id: &str,
+        previous: Option<&SidecarSlotManifest>,
+    ) {
+        if let Some(old) = previous.filter(|e| e.enabled)
+            && let Err(restart) = self.start_slot(old).await
+        {
+            tracing::warn!(slot_id = %slot_id, err = %restart, "previous sidecar slot did not restart");
+        }
     }
 
     /// Reopens the event stream from the committed cursor without `POST /shutdown`. A slot that

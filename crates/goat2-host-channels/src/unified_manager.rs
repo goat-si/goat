@@ -849,7 +849,7 @@ impl UnifiedBotChannelsManager {
     ) -> Result<(ChannelConnectionConfig, Vec<ChannelLinkedUserView>), UnifiedChannelError> {
         let nf = || UnifiedChannelError::NotFound(cid.to_owned());
         match plat {
-            ChannelPlatform::Sidecar => return Err(sidecar_connection_op_error()),
+            ChannelPlatform::Sidecar => Err(sidecar_connection_op_error()),
             ChannelPlatform::Slack => self.slack_connection_with_links(cid),
             ChannelPlatform::Discord => self
                 .discord
