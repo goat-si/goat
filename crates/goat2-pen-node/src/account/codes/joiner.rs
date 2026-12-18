@@ -341,7 +341,14 @@ async fn adopt(j: &Joining<'_>) -> Result<(), String> {
         );
     }
     let mut lines = Lines::new(Arc::clone(&j.link));
-    let gate = || core.fail_closed();
+    let gate = || {
+        core.fail_closed()
+            .map(|r| format!("this node failed closed: {r}"))
+            .or_else(|| {
+                (j.acct.is_account_deleting() || j.acct.deletion_epoch() != j.since)
+                    .then(|| crate::membership::ACCOUNT_DELETING.to_owned())
+            })
+    };
     let (mesh_id, recs) = join(
         &mut lines,
         &j.acct.codes.identity,

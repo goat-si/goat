@@ -22,6 +22,9 @@
 mod book;
 mod bound;
 #[cfg(all(test, unix))]
+#[path = "tests/deletion_host.rs"]
+mod deletion_host_tests;
+#[cfg(all(test, unix))]
 mod go_tests;
 #[cfg(test)]
 #[path = "tests/harness.rs"]

@@ -258,6 +258,19 @@ async fn a_code_join_confirmed_before_a_deletion_is_refused_after_it() {
         (v.mesh_id.as_str(), v.members.len()),
         (start_mesh.as_str(), 1)
     );
+    // review round 3: the joiner sent no card, so the other machine signed no admit for it
+    let va = an.core.view();
+    assert_eq!(
+        va.members.len(),
+        1,
+        "the host admitted a joiner that refused"
+    );
+    assert!(
+        !va.members
+            .values()
+            .any(|m| m.node_id == bn.core.keys().node_id),
+        "the joiner is a member of the host's mesh"
+    );
     assert!(!bn.m.joining_out());
     an.stop().await;
     bn.stop().await;

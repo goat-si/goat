@@ -179,6 +179,12 @@ impl Membership {
         Ok(())
     }
 
+    /// An account deletion runs, or one began since the caller read the deletion count `since` (a replacement
+    /// started before it would be refused at the account fence).
+    pub(crate) fn deleting_since(&self, since: u64) -> bool {
+        self.account_deleting() || self.deletion_epoch() != since
+    }
+
     /// The live invite book (replaced with the mesh).
     pub fn book(&self) -> Arc<InviteBook> {
         Arc::clone(&lock(&self.book))

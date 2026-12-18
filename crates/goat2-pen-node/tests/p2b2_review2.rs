@@ -144,6 +144,62 @@ async fn a_deletion_that_ends_while_a_token_join_is_outstanding_leaves_the_pre_j
     assert!(!joiner.mem().joining_out());
 }
 
+/// Review round 3: a deletion that completes while a token join waits for the inviter's offer ends the join before
+/// its card goes out (the card is what lets the inviter sign the admit, `mesh/join.go:215-219`): the join answers
+/// "account deletion is in progress", the inviter's mesh does not gain the joiner and its invite is not burned.
+/// Fails without the deletion check at the card (the inviter admits a node that then refuses the replacement).
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_deletion_before_the_card_sends_no_card() {
+    goat2_pen_node::account::client::forbid_default_url_for_tests();
+    let net = Arc::new(Net::default());
+    let inviter = node(Setup {
+        net: Some(Arc::clone(&net)),
+        ..Setup::default()
+    })
+    .await;
+    let joiner = node(Setup {
+        account: true,
+        net: Some(Arc::clone(&net)),
+        ..Setup::default()
+    })
+    .await;
+    let token = inviter.token().await;
+    let start = joiner.run.core.view().mesh_id.clone();
+    // the joiner's join waits once the inviter's offer is in, until `release`
+    let (reached_tx, reached_offer) = tokio::sync::oneshot::channel::<()>();
+    let reached_tx = Mutex::new(Some(reached_tx));
+    let release = Arc::new(tokio::sync::Notify::new());
+    let hold = Arc::clone(&release);
+    *net.tap.lock().unwrap() = Some(Arc::new(move |t: &str| {
+        if t != "offer" {
+            return Box::pin(async {});
+        }
+        if let Some(tx) = reached_tx.lock().unwrap().take() {
+            let _ = tx.send(());
+        }
+        let hold = Arc::clone(&hold);
+        Box::pin(async move { hold.notified().await })
+    }));
+    let joining = join_in_background(&joiner, &token);
+    tokio::time::timeout(WAIT, reached_offer)
+        .await
+        .unwrap()
+        .unwrap();
+    delete_account(&joiner).await;
+    release.notify_one();
+    let r = tokio::time::timeout(WAIT, joining).await.unwrap().unwrap();
+    *net.tap.lock().unwrap() = None;
+    assert_eq!(r, json!({"error": ACCOUNT_DELETING}));
+    let v = joiner.run.core.view();
+    assert_eq!((v.mesh_id.as_str(), v.members.len()), (start.as_str(), 1));
+    let vi = inviter.run.core.view();
+    assert_eq!(vi.members.len(), 1, "the inviter admitted the joiner");
+    assert!(
+        inviter.mem().book().any_live(inviter.run.core.now_ms()),
+        "the invite was burned"
+    );
+}
+
 /// P1-b: a plain invite whose maker passed the deletion check and was held in relay selection while a whole account
 /// deletion (its `CancelAllLive` sweep included) ran is refused with "account deletion is in progress" when it would
 /// be published: offers.json gets no entry and no invite is live. Once the deletion ended, a new invite is made. Fails

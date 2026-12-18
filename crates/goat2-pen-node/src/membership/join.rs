@@ -74,14 +74,16 @@ fn nonce() -> Result<String, String> {
     Ok(b64::encode(&b))
 }
 
-/// `mesh.Join`: the joiner's side after a confirmed kind 0x03 session; the mesh id and the records sent.
+/// `mesh.Join`: the joiner's side after a confirmed kind 0x03 session; the mesh id and the records sent. `stop` is
+/// asked right before the card goes out (the card is what lets the inviter sign the admit, `mesh/join.go:215-219`):
+/// its answer, when it has one, ends the join with that text and no card is sent.
 pub(crate) async fn join_session(
     link: &dyn Link,
     id: &goat2_pen_proto::identity::PenIdentity,
     ch: goat2_pen_proto::wire::ChannelTag,
     name: &str,
     deadline: Instant,
-    failed_closed: &(dyn Fn() -> Option<String> + Sync),
+    stop: &(dyn Fn() -> Option<String> + Sync),
 ) -> Result<(String, Vec<Record>), JoinError> {
     let mut c = Lines::new(link, deadline);
     let m = c.read().await?;
@@ -97,10 +99,11 @@ pub(crate) async fn join_session(
     }
     let card = Card::make(id, ch, &m.mesh, &m.inviter, &m.nonce, name)
         .map_err(|e| SessionError::other(e.0))?;
-    // D7a: a node that failed closed meanwhile sends no card, so the inviter burns nothing
-    if let Some(r) = failed_closed() {
+    // D7a: a node that failed closed meanwhile sends no card, so the inviter burns nothing; nor does a node whose
+    // account deletion began since the join started (its replacement would be refused after the inviter admitted it)
+    if let Some(why) = stop() {
         link.close(close_code::NORMAL).await;
-        return Err(SessionError::other(format!("this node failed closed: {r}")).into());
+        return Err(SessionError::other(why).into());
     }
     c.write(&Msg {
         t: "card".into(),
@@ -454,7 +457,15 @@ impl Membership {
         let _registered = Registered(&self.core, key);
         let deadline = Instant::now() + MESH_SESSION_TIMEOUT;
         let core = Arc::clone(&self.core);
-        let gate = move || core.fail_closed();
+        let me = Arc::clone(self);
+        let gate = move || {
+            core.fail_closed()
+                .map(|r| format!("this node failed closed: {r}"))
+                .or_else(|| {
+                    me.deleting_since(since)
+                        .then(|| super::ACCOUNT_DELETING.to_owned())
+                })
+        };
         let joined = join_session(
             link.as_ref(),
             &self.id,
