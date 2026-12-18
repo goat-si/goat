@@ -96,6 +96,36 @@ Integration of the four parts (2026-12-18, base `b6a46195`, integration commits 
 | local pending QR clear | admission `pending_clear_qr_challenges` |
 | local `mesh_join_status` / `set_mesh_join_status` | joiner `account_join_status` / `set_account_join_status` |
 
+Review round 1 (2026-12-18, base `38ce71692f`):
+
+- Account deletion, step 6 (finding 2). The cascade stops the relay uplinks through local's `Account::stop_uplinks`
+  (board halted as `account-deleted`, relays published, P2-C's driver stopped, under the link lifecycle lock), as Go's
+  `stopUplinks` and `publishRelaysLocked` under `relaysMu` (`account.go:2324-2329`, `daemon.go:1097-1108`). It no
+  longer calls the core's shutdown helper (`runtime/reach.rs` `stop_uplinks`), which also stops the direct listener.
+- The account half of `viewChanged` (finding 3, `daemon.go:1327-1339`). Admission's view feed now calls
+  `Account::account_view_changed(old, new, signins)` once per published view, in publication order, outside every lock.
+  A lost binding (`old` bound, `new` not) runs `AccountLogout`, then `forgetRevoked`, then the entitlement refresh
+  poke. The logout is fenced. Local counts every applied sign-in under `acct_save` (`signin_gen`, bumped by
+  `set_local_account_state*`, `set_entitlement_token` with a token and `sync_local_account_from_binding`); the feed
+  reads the count before the view, and the logout runs only while the count is unchanged and the view is still unbound,
+  both checked under `acct_save`. So an old unbinding event cannot clear a later sign-in. The vouch poke of
+  `viewChanged` already runs in the vouch loop. The other steps of Go's `viewChanged` (`closeOwned`, the owner
+  lineage reconcile, `roomKeyMemberRevoked`, `writeKnownHosts`, `pokeReach`) belong to other lanes.
+- The entitlement refresh follows Links' wake from sleep (finding 3, `wake.go:36`). When the links handle is set
+  before install (the wiring order in `account/node.rs`), local's task subscribes to `Links::wakes` and pokes the
+  refresh on each wake, beside the refresh loop.
+- The relay start policy (finding 9). `Account::allow_relay_uplinks` already matched `account.go:956-968` (strict
+  mode: the entitlement alone; zero-relay off: open; a refusing entitlement: closed; else signed in or meant to be
+  reached). The disagreement with the core is in who decides: the core's `Core::allow_relay_uplinks`
+  (`runtime/reach.rs:59-64`) is the signed-out policy only and answers false under strict mode even for an allowing
+  entitlement. The account side of Go's `startUplinks` (`daemon.go:824-852`) is now `Account::relay_start()` ->
+  `RelayStart::{Anonymous, AccountDeleted, Open}`, in Go's order: the gate first, then `deletionHolds`. Hand-off 7
+  says how the core routes through it.
+- Invite secrets (finding 8). The store's `Invite.secret` is a plain `Vec` (`goat2-pen-store`, not this lane), so
+  part `codes` wipes every copy it owns with `zeroize`: entries a transition removes or replaces in its `next` book,
+  entries it looks up (`book::Owned`), the invite a create hands back (`Owned`), status copies (no secret). The book's
+  own copies follow the contract in `account/codes/port.rs` (hand-off 8).
+
 Integrator hand-offs (ports to other lanes, each answering Go's empty-state answer while that lane is absent):
 
 1. P2-B membership: implement `codes::port::{BoundBook, MembershipPort}` on `InviteBook` / `Membership` (code in
@@ -113,14 +143,67 @@ Integrator hand-offs (ports to other lanes, each answering Go's empty-state answ
    the phone account admissions (`phone_account_admit.go:336,380,399`, `clients.go:152`).
 6. P2-A / CLI: install the lane in `up`, hand over the hooks, run `sign_out_loop` with `SIGN_OUT_EVERY`, build
    `LocalOptions::on_push_revoke` with `new_http_push_revoker` from `GOAT2_PEN_PUSH_URL`, and lift D7a.
+7. P2-A runtime: route the core's start policy through the account lane (finding 9, `daemon.go:824-852`). Add a port
+   `runtime::ports::RelayGate { fn relay_start(&self, core: &Core) -> RelayStartDecision }` (a runtime enum with
+   `Anonymous`, `AccountDeleted`, `Open`) to `Ports`, set through `Install`; the account lane installs an adapter
+   that maps `Account::relay_start()` one to one. In `Core::start_uplinks` (`runtime/reach.rs`), under the link
+   lifecycle lock and with the gate port present, replace `if !self.allow_relay_uplinks()` by a match on the port's
+   answer: `Anonymous` -> no slots, `relays().hold("anonymous")` only when no halt reason is set (Go's
+   `if d.halted == ""`), publish, stop P2-C's driver; `AccountDeleted` -> no slots, `relays().halt("account-deleted")`
+   whatever the halt reason was (Go assigns it), publish, stop the driver; `Open` -> today's open path. Use the same
+   answer in `uplinks_unsupported` (`Open` only) and `gate_changed` (held as anonymous vs not `Open`). Without the
+   port, `Core::allow_relay_uplinks` stays the signed-out policy. The terminal halts (`stopped`, `left`,
+   fail-closed) keep winning as today. Proof to add: a strict-mode node with an allowing entitlement opens its uplinks,
+   and a running deletion's hold halts them as `account-deleted` after a recheck.
+8. P2-B membership and the store: the invite secret contract (finding 8, `mesh/invites.go:458-493`). P2-B's
+   `commitLocked` (the `BoundBook` implementation of hand-off 1) wipes a transition's `next` book with
+   `codes::book::wipe_offers` when its write fails, and wipes the book it replaced the same way when it succeeds;
+   `goat2-pen-store`'s `Offers::settle` should zeroize the secret of each entry it settles (or `Invite.secret`
+   becomes `Zeroizing<Vec<u8>>`). `account/codes/testport.rs` does the first two and is the reference.
 
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
 | `goat/06d2301c` | P2-G thread | `account/`, account verbs, `tests/p2g_*`, this entry | integration verified at `79f10ed302` (2026-12-18), local only |
+| `goat/06d2301c` | P2-G review round 1 | the round-1 fixes below | `6beb18da4e` and this entry (2026-12-18), local only |
+
+### Review round 1: finding -> fix -> test
+
+| # | Finding | Fix (commit) | Test |
+|---|---|---|---|
+| 0 | `up.rs`'s `start_config` made `pub(super)` | `up.rs` back to its base; login's own `start_config` in `login_join.rs` (`defaultRelays` false) (`4592316f42`, `3e52c17434`) | CLI `login_tests` (all) |
+| 1 | live cancel turned into a bool under `acct_save` | `set_local_account_state_checked` reads an `Ended` check under the lock; the joiner seams and `bind_account_and_apply` carry the flight's `&Cancel` (`b192c27315`) | `joiner::tests_join::a_cancel_while_the_save_waits_for_acct_save_refuses_the_write` (production `Lanes` seams) |
+| 2 | deletion stopped direct discovery | `Account::stop_uplinks("account-deleted")` (`47669b886b`) | `joiner::tests_delete::a_deletion_stops_the_relay_uplinks_only` |
+| 3 | view hook only forgot revoked members; refresh slept on a new binding | `account_view_changed` (fenced logout, forget, refresh poke); `poke_on_wakes` (`56f393f376`) | `local::tests_view::{a_lost_binding_signs_out_and_pokes_the_refresh, an_old_unbinding_event_keeps_a_later_sign_in, a_wake_from_sleep_pokes_the_refresh}` |
+| 4 | account join skipped the admissions drain | `Account::drain_account_admissions(cancel)` shared by the code join and the account join barrier (`688fe35de5`) | `joiner::tests_join::the_join_barrier_drains_account_admissions_and_its_cancel_ends_the_wait` |
+| 5 | cancel dropped after the dial | the exchange races `r.cancel` (`JoinFail::Canceled`), the link closes on every exit (`10074538b2`) | `joiner::tests_join::a_cancel_mid_exchange_ends_the_account_join_promptly` |
+| 6 | vouch timer reset by unrelated events | one deadline (`sleep_until`) across events (`346a30c97f`) | `joiner::tests_vouch::link_events_keep_the_vouch_deadline` (paused clock; fails on the old loop: 1 pass instead of 2) |
+| 7 | closes detached, reported before done | `Slots::close_all` async, awaited outside the lock; the seam returns a future (`39c35fefa8`) | `admission::tests::protocol::closing_every_account_session_completes_before_it_returns` |
+| 8 | invite secret copies dropped unwiped | wipe helpers, `Owned`, wiped removals and replacements; contract in `port.rs` (`ee440c2ae7`) | `codes::book_tests::cancelled_secrets_are_wiped_and_status_carries_none`, `a_transition_that_cannot_be_saved_changes_nothing` |
+| 9 | strict-mode gate disagreed with the core | `Account::relay_start` (gate, then the deletion hold) and hand-off 7 (`1763447cb1`) | `local::tests::the_relay_start_follows_the_gate_then_the_deletion_hold` |
+| 10 | pid-only kills; 46 MiB per run in per-PID folders | Go children kept as `Child` until reaped; oracle builds in one fixed folder under a build lock, renamed into place (`f41859cad4`, `518b9657b5`) | the `go_tests`, `p2g_admission_ops`, `p2g_*` and `p2g_login_diff` runs |
+| 11 | tests could fall back to the production login URL | `client::forbid_default_url_for_tests` (always on in this crate's unit tests) panics before a request to `DEFAULT_URL`'s host; P2-G test helpers switch it on (`518b9657b5`) | `client::tests::tests_never_reach_the_production_login_service` |
+
+The discipline check also named 9 lines from before this round (lane `#[allow(clippy::too_many_arguments)]` and
+three test sleeps): each has a `discipline-allow` reason now (`6beb18da4e`).
 
 ## Verification Proofs
+
+Review round 1, at `6beb18da4e` on the lane worktree (macOS, kache, `RUST_TEST_THREADS` default):
+
+- `cargo test --locked -p goat2-pen-node -p goat2-pen-cli --no-fail-fast`: 42 test binaries, 409 passed, 0 failed
+  (goat2-pen-node lib 224, goat2-pen-cli lib 48, every `p2g_*` binary ok).
+- `cargo clippy --locked -p goat2-pen-node -p goat2-pen-cli --all-targets -- -D warnings`: clean.
+- `cargo fmt --all -- --check`: clean. `git diff --check 38ce71692f HEAD`: clean.
+- `node scripts/check-discipline.ts f1705a93bb HEAD`: 0 findings.
+- Every Rust file changed since `f1705a93bb` is under 800 lines (largest `verbs/login.rs`, 796);
+  `verbs/up.rs` equals its base. No `.dSYM` under `target/debug/deps`.
+
+NOT RUN (round 1): `scripts/disk-preflight.sh` (about 500 GB free by `df`), the CI opt-in jobs, the Linux run, a
+second review round, the 50-run load proof (no new fake-child deadline test; the Go children keep waiting for their
+ready line before any deadline). The account join's call of the shared drain (finding 4) is proven through the drain
+itself: the join flow cannot reach that barrier in the unit kit without P2-B's membership port (hand-off 1).
 
 At `79f10ed302` on the lane worktree (macOS, kache, `RUST_TEST_THREADS` default):
 
