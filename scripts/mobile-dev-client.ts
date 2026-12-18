@@ -217,7 +217,7 @@ async function snapshot(ctx: Context): Promise<Snapshot> {
   const { opts, exec, repo } = ctx;
   const tools = missingTools(ctx);
   const xcodeVersion = opts.platform === "ios" ? (exec(["xcodebuild", "-version"]).stdout.trim().replace(/\s+/g, " ") || null) : null;
-  const inputs: FingerprintInputs = { platform: opts.platform, expoHash: expoFingerprint(repo, opts.platform, ctx.env, exec), xcodeVersion };
+  const inputs: FingerprintInputs = { platform: opts.platform, expoHash: expoFingerprint(repo, opts.platform, ctx.env, exec), penRsSourceHash: goatPenRsLinkState.sourceFingerprint(repo), xcodeVersion };
   const fingerprint = composeFingerprint(inputs);
   const paths = cachePaths(opts.home, opts.platform, fingerprint, repo);
   const meta = verifyCacheEntry(paths, opts.platform, fingerprint);
@@ -294,7 +294,7 @@ function report(ctx: Context, snap: Snapshot, extra: Record<string, unknown> = {
     schema: STATUS_SCHEMA,
     platform: opts.platform,
     fingerprint: snap.fingerprint,
-    inputs: { expo: snap.inputs.expoHash, xcode: snap.inputs.xcodeVersion },
+    inputs: { expo: snap.inputs.expoHash, penRs: snap.inputs.penRsSourceHash, xcode: snap.inputs.xcodeVersion },
     tools: { missing: snap.probe.missingTools },
     cache: { dir: snap.paths.dir, present: snap.probe.cachePresent, commit: snap.meta?.commit ?? null },
     device: { id: snap.device.id, name: snap.device.name ?? (opts.platform === "ios" ? opts.device : null), booted: snap.probe.deviceBooted, app: snap.probe.installed },

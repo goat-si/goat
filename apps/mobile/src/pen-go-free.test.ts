@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off - reads real source files on disk.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";
@@ -24,21 +25,21 @@ const GO_USE: ReadonlyArray<readonly [string, RegExp]> = [
 ];
 /** Text files that can hold an import, a lookup, a build step or Go code. */
 const SCANNED = /\.(?:[cm]?[jt]sx?|json|swift|kts?|gradle|podspec|rb|sh|pro|go|mod)$/;
-/** Generated or installed trees: the prebuild projects at the app root, packages, build output and vendored binaries. */
-const SKIPPED_DIRS = new Set(["node_modules", "build", ".expo", ".testflight", ".gradle", ".cxx", "Pods", "jniLibs", "bindings"]);
 
-function appSources(dir: string, top: boolean, out: Array<string> = []): Array<string> {
-  for (const entry of NodeFS.readdirSync(dir, { withFileTypes: true })) {
-    const path = NodePath.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      if (SKIPPED_DIRS.has(entry.name) || entry.name.endsWith(".xcframework")) continue;
-      if (top && (entry.name === "ios" || entry.name === "android")) continue;
-      appSources(path, false, out);
-    } else if (SCANNED.test(entry.name) && !GUARD_FILES.has(path)) {
-      out.push(path);
-    }
-  }
-  return out;
+/**
+ * Every file under apps/mobile git tracks or would add (tracked, plus untracked files no .gitignore covers), so generated
+ * output (prebuild projects, Rust artifacts, node_modules) is left out by the repository's own ignore rules and nothing a
+ * commit can carry is.
+ */
+function appSources(): Array<string> {
+  const listed = NodeChildProcess.execFileSync("git", ["ls-files", "-z", "-co", "--exclude-standard", "--", "."], {
+    cwd: MOBILE_ROOT,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  return [...new Set(listed.split("\0").filter(Boolean))]
+    .map((file) => NodePath.join(MOBILE_ROOT, file))
+    .filter((file) => SCANNED.test(file) && !GUARD_FILES.has(file) && NodeFS.existsSync(file));
 }
 
 function goUses(source: string): ReadonlyArray<string> {
@@ -46,7 +47,7 @@ function goUses(source: string): ReadonlyArray<string> {
 }
 
 describe("Go Pen deleted from the phone (mobile Pen L3-B)", () => {
-  const files = appSources(MOBILE_ROOT, true);
+  const files = appSources();
 
   it("has no Go module, no gomobile bindings and no dependency on the package", () => {
     expect(NodeFS.existsSync(NodePath.join(MOBILE_ROOT, "modules/goat-pen"))).toBe(false);

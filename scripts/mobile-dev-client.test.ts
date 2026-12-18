@@ -66,6 +66,7 @@ import {
   writeJsonAtomic,
 } from "./mobile-dev-client.ts";
 import { SIMULATOR_SIGNING_SETTINGS } from "./mobile-testflight.ts";
+import { goatPenRsLinkState } from "./lib/mobile-goat-pen-rs.ts";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const HOME = "/Users/dev";
@@ -219,7 +220,7 @@ test("treeHash covers every byte, name and symlink of an app bundle", () => {
 });
 
 test("the fingerprint moves with every native input and keeps the platform-specific parts apart", () => {
-  const base = { platform: "ios" as const, expoHash: "a".repeat(40), xcodeVersion: "Xcode 27.1 Build version 27A1" };
+  const base = { platform: "ios" as const, expoHash: "a".repeat(40), penRsSourceHash: "r".repeat(64), xcodeVersion: "Xcode 27.1 Build version 27A1" };
   const ios = composeFingerprint(base);
   assert.match(ios, /^[0-9a-f]{64}$/);
   assert.equal(composeFingerprint({ ...base }), ios);
@@ -228,8 +229,25 @@ test("the fingerprint moves with every native input and keeps the platform-speci
   const android = { ...base, platform: "android" as const };
   assert.notEqual(composeFingerprint(android), ios);
   assert.notEqual(composeFingerprint({ ...android, expoHash: "b".repeat(40) }), composeFingerprint(android));
+  // The goat-pen-rs sources (the relay lists the Rust library embeds included) move both keys: Expo's hash leaves the
+  // built Rust artifacts out.
+  assert.notEqual(composeFingerprint({ ...base, penRsSourceHash: "s".repeat(64) }), ios);
+  assert.notEqual(composeFingerprint({ ...android, penRsSourceHash: "s".repeat(64) }), composeFingerprint(android));
   // Android: lidge builds and a Mac installs, so no local toolchain is part of the key.
   assert.equal(composeFingerprint({ ...android, xcodeVersion: null }), composeFingerprint(android));
+});
+
+test("the goat-pen-rs source hash the fingerprint takes moves with the relay lists the Rust library embeds", () => {
+  const root = tempDir();
+  write(root, "pen/internal/relays/dev.txt", "https://relay-a.example\n");
+  write(root, "pen/internal/relays/release.txt", "https://relay-a.example\n");
+  const before = goatPenRsLinkState.sourceFingerprint(root);
+  assert.equal(goatPenRsLinkState.sourceFingerprint(root), before);
+  fs.appendFileSync(path.join(root, "pen/internal/relays/dev.txt"), "https://relay-b.example\n");
+  const relayEdit = goatPenRsLinkState.sourceFingerprint(root);
+  assert.notEqual(relayEdit, before);
+  write(root, "crates/goat2-mobile-transport/src/lib.rs", "// changed\n");
+  assert.notEqual(goatPenRsLinkState.sourceFingerprint(root), relayEdit);
 });
 
 test("the worktree's generated ios/ is reused only for this variant and fingerprint", () => {

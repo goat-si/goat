@@ -23,9 +23,8 @@ const UNLISTED = "ERR_PEN_REFUSED: ERR_PEN_UNLISTED:";
 const UNREGISTERED = "ERR_PEN_REFUSED: ERR_PEN_UNREGISTERED:";
 
 /**
- * The failure kind of a native open error (crates/goat2-client-ffi pen_pairing_ffi_errors.rs, goat2-mobile-transport
- * pen/client.rs)
- * or of a live session's close code; null for a normal close.
+ * The failure kind of a native open error (penTransportBridge.ts buildRustPenOpenError) or of a live session's close
+ * code; null for a normal close.
  */
 export function penFailureOf(error: unknown, closeCode?: number): DirectFailure | null {
   if (error === undefined || error === null) {

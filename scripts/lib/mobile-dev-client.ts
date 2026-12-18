@@ -236,12 +236,14 @@ export const realExec: Exec = (argv, opts = {}) => {
 export interface FingerprintInputs {
   readonly platform: Platform;
   readonly expoHash: string;
+  /** goat-pen-rs's source fingerprint (link-state.cjs sourceFingerprint: the Rust crates and the relay lists they embed). */
+  readonly penRsSourceHash: string;
   readonly xcodeVersion: string | null;
 }
 
 /**
- * iOS: the Xcode that builds the app is part of the key. Android: no local toolchain is part of the key (a Mac and lidge
- * must agree).
+ * Both platforms: the goat-pen-rs sources, since Expo leaves the built Rust artifacts out of its hash. iOS: the Xcode
+ * that builds the app is part of the key. Android: no local toolchain is part of the key (a Mac and lidge must agree).
  */
 export function composeFingerprint(inputs: FingerprintInputs): string {
   const key = {
@@ -249,6 +251,7 @@ export function composeFingerprint(inputs: FingerprintInputs): string {
     platform: inputs.platform,
     variant: VARIANT,
     expo: inputs.expoHash,
+    penRs: inputs.penRsSourceHash,
     xcode: inputs.platform === "ios" ? inputs.xcodeVersion : null,
   };
   return sha256(JSON.stringify(key));
