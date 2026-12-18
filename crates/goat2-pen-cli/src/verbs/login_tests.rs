@@ -276,6 +276,17 @@ impl FakeDaemon {
             .map(|v| str_of(v, "op").to_owned())
             .collect()
     }
+
+    /// [`FakeDaemon::ops`] once at least `n` connections were recorded (bounded): a connection the client closed after
+    /// the check line is recorded only when the fake reads its end, which can come after the client returned.
+    fn ops_after(&self, n: usize) -> Vec<String> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while self.reqs.lock().unwrap().len() < n && std::time::Instant::now() < deadline {
+            // discipline-allow: test-fixed-sleep bounded poll of a condition, never a sleep then read
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.ops()
+    }
 }
 
 impl Drop for FakeDaemon {
@@ -531,7 +542,7 @@ async fn a_go_daemon_is_refused_before_it_gets_a_request() {
     );
     assert_eq!(lines[1], "pen: goat2-pen up failed");
     assert_eq!(
-        fake.ops(),
+        fake.ops_after(1),
         [""],
         "the Go daemon got nothing after the check line"
     );
