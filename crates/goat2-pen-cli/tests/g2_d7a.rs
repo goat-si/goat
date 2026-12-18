@@ -510,11 +510,17 @@ fn after_the_batch(
         |v| revoked_ids(v).iter().any(|x| x == idc) && v.get("account").is_some(),
     );
     t.push(m.json("b's binding", &v["account"]));
-    t.push(m.apply(&format!(
+    // ls lists members by node id, and each run's ids are new: compare the masked names in a fixed order
+    let masked = |ids: Vec<String>| {
+        let mut out: Vec<String> = ids.iter().map(|x| m.apply(x)).collect();
+        out.sort();
+        out
+    };
+    t.push(format!(
         "b's members {:?}, revoked {:?}",
-        member_ids(&v),
-        revoked_ids(&v)
-    )));
+        masked(member_ids(&v)),
+        masked(revoked_ids(&v))
+    ));
     let s = b.op(&json!({"op": "status"}));
     t.push(format!(
         "b failed closed: {}",
