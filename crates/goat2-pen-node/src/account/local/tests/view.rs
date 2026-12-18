@@ -155,6 +155,7 @@ async fn a_wake_from_sleep_pokes_the_refresh() {
     tx.send_modify(|w| *w += 1);
     tokio::time::timeout(Duration::from_secs(10), async {
         while n.acct.local.cell.pokes() == pokes {
+            // discipline-allow: test-fixed-sleep bounded poll of the poke count (the outer timeout), never a sleep then read
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })

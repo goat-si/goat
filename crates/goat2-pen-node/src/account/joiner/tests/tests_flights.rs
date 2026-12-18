@@ -53,6 +53,7 @@ async fn until(what: &str, f: impl Fn() -> bool) {
             tokio::time::Instant::now() < end,
             "timed out waiting for {what}"
         );
+        // discipline-allow: test-fixed-sleep bounded poll of a condition (until), never a sleep then read
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
@@ -127,6 +128,7 @@ async fn concurrent_completions_share_the_real_failure() {
     })
     .await;
     let b = complete(&n.acct, start_of(&s, 600));
+    // discipline-allow: test-fixed-sleep lets the second completion join the gated poll; both end Denied whether it joined or polled itself
     tokio::time::sleep(Duration::from_millis(20)).await;
     n.fake.release_polls();
     assert_eq!(
@@ -199,6 +201,7 @@ async fn a_poll_answered_after_the_deadline_still_signs_in() {
     let short = complete(&n.acct, start_of(&s, 1));
     until("the poll", || n.fake.waits.load(Ordering::SeqCst) == 1).await;
     let long = complete(&n.acct, start_of(&s, 600));
+    // discipline-allow: test-fixed-sleep outlasts the short completion's 1 s deadline (the deadline under test) after the poll proved it started
     tokio::time::sleep(Duration::from_millis(1300)).await;
     n.fake.release_polls();
     assert!(
@@ -374,6 +377,7 @@ async fn a_sign_out_ends_a_polling_flight_and_its_waiters() {
     let leader = complete(&n.acct, start_of(&s, 600));
     until("the poll", || n.fake.waits.load(Ordering::SeqCst) == 1).await;
     let waiter = complete(&n.acct, start_of(&s, 600));
+    // discipline-allow: test-fixed-sleep lets the waiter join the polling flight; the fence ends a code started before the sign-out either way
     tokio::time::sleep(Duration::from_millis(20)).await;
     n.acct.forget_login_starts().unwrap();
     assert_eq!(done(leader).await.unwrap_err(), LoginErr::Forgotten);

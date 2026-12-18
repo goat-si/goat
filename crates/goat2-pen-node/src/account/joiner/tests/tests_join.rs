@@ -225,6 +225,7 @@ async fn an_offline_fleet_waits_and_a_cancel_ends_the_worker() {
             .account_join_status()
             .is_some_and(|s| s.state != "expired")
         {
+            // discipline-allow: test-fixed-sleep bounded poll of a condition (the outer timeout), never a sleep then read
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -358,14 +359,17 @@ async fn the_waiting_worker_retries_until_cancelled() {
     let first = dialer.dials.load(Ordering::SeqCst);
     tokio::time::timeout(Duration::from_secs(10), async {
         while dialer.dials.load(Ordering::SeqCst) < first + 3 {
+            // discipline-allow: test-fixed-sleep bounded poll of the dial count (the outer timeout), never a sleep then read
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
     .expect("the worker retries");
     n.acct.cancel_account_join();
+    // discipline-allow: test-fixed-sleep lets a dial already under way at the cancel finish before the count is read
     tokio::time::sleep(Duration::from_millis(60)).await;
     let after = dialer.dials.load(Ordering::SeqCst);
+    // discipline-allow: test-fixed-sleep the quiet window of a negative check: no dial may follow the cancel
     tokio::time::sleep(Duration::from_millis(120)).await;
     assert_eq!(
         dialer.dials.load(Ordering::SeqCst),
@@ -400,6 +404,7 @@ async fn a_cancel_while_the_save_waits_for_acct_save_refuses_the_write() {
         rx.recv().unwrap();
         // The writer is past its call and blocked on acct_save (a write that had not started yet would see the
         // cancel either way, so this wait only makes the regression visible).
+        // discipline-allow: test-fixed-sleep puts the writer on acct_save before the cancel; the write is refused either way (see the comment above)
         std::thread::sleep(Duration::from_millis(50));
         ctx.cancel();
         drop(save);
@@ -579,6 +584,7 @@ async fn a_cancel_mid_exchange_ends_the_account_join_promptly() {
         loop {
             tokio::select! {
                 _ = &mut join => panic!("the join ended before its cancel"),
+                // discipline-allow: test-fixed-sleep bounded poll of the held peer (the outer timeout), never a sleep then read
                 () = tokio::time::sleep(Duration::from_millis(5)) => {}
             }
             if let Some(p) = lock(&dialer.0).clone() {

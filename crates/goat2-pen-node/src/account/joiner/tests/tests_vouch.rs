@@ -213,6 +213,7 @@ async fn vouch_passes_never_overlap() {
     let a2 = Arc::clone(&n.acct);
     let p1 = tokio::spawn(async move { a1.vouch_members(false, "").await });
     let p2 = tokio::spawn(async move { a2.vouch_members(true, "").await });
+    // discipline-allow: test-fixed-sleep lets both passes reach the gate; the overlap bound and the journal hold however far they got
     tokio::time::sleep(Duration::from_millis(50)).await;
     n.fake.vouch_gate.as_ref().unwrap().send_replace(true);
     p1.await.unwrap();
@@ -301,6 +302,7 @@ async fn link_events_keep_the_vouch_deadline() {
         let stop = n.acct.core.bus().stop_signal();
         let task = tokio::spawn(async move { a.mesh_vouch_loop(stop).await });
         for _ in 0..4 {
+            // discipline-allow: test-fixed-sleep a paused clock: virtual time, no wall-clock wait
             tokio::time::sleep(Duration::from_secs(5 * 60)).await;
             if with_events {
                 n.acct
@@ -309,6 +311,7 @@ async fn link_events_keep_the_vouch_deadline() {
                     .emit(crate::runtime::bus::Event::LinkChanged);
             }
         }
+        // discipline-allow: test-fixed-sleep a paused clock: virtual time, no wall-clock wait
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert_eq!(
             n.acct.joiner.vouch_passes.load(Ordering::SeqCst),
