@@ -104,3 +104,89 @@ mod tests {
     }
 }
 
+
+/// `TestValidateCodeJoinAddress` (`codejoin_test.go:874-958`) and `TestValidateCodeJoinAddressTakesMagicDNSNames`.
+#[cfg(test)]
+mod go_table {
+    use super::*;
+
+    pub(crate) const BLOCKED: &[&str] = &[
+        "127.0.0.1:47021",
+        "127.1.2.3:80",
+        "[::1]:47021",
+        "0.0.0.0:47021",
+        "0.1.2.3:80",
+        "[::]:47021",
+        "169.254.169.254:80",
+        "169.254.0.1:47021",
+        "169.254.170.2:80",
+        "[fe80::1]:47021",
+        "[fe80::1%en0]:47021",
+        "224.0.0.1:47021",
+        "239.255.255.250:1900",
+        "[ff02::1]:47021",
+        "[ff01::1]:47021",
+        "255.255.255.255:47021",
+        "8.8.8.8:80",
+        "1.1.1.1:47021",
+        "93.184.216.34:47021",
+        "100.63.255.254:47021",
+        "100.128.0.1:47021",
+        "172.15.255.254:47021",
+        "172.32.0.1:47021",
+        "[2001:4860:4860::8888]:47021",
+        "[::ffff:127.0.0.1]:80",
+        "[::ffff:169.254.169.254]:80",
+        "[::ffff:10.0.0.1]:47021",
+        "[::ffff:8.8.8.8]:80",
+        "[fd00::1%en0]:47021",
+        "10.0.0.1:0",
+        "10.0.0.1",
+        "localhost:47021",
+        "example.com:47021",
+        "10.0.0.1:47021/path",
+        "user@10.0.0.1:47021",
+        "studio.tail1234.ts.net",
+        "studio.tail1234.ts.net:0",
+        "tail1234.ts.net:47021",
+        "studio.tail1234.ts.net.evil.com:47021",
+        "user@studio.tail1234.ts.net:47021",
+    ];
+
+    #[test]
+    fn go_allowed_and_blocked_tables() {
+        for a in [
+            "100.64.0.1:47021",
+            "100.100.1.2:47021",
+            "100.127.255.254:47021",
+            "10.0.0.1:47021",
+            "10.255.255.254:47022",
+            "172.16.0.1:47021",
+            "172.31.255.254:47021",
+            "192.168.1.20:47021",
+            "[fc00::1]:47021",
+            "[fd7a:115c:a1e0::1]:47021",
+        ] {
+            assert_eq!(address(a, false).as_deref(), Ok(a), "{a}");
+        }
+        for b in BLOCKED {
+            assert!(address(b, false).is_err(), "{b}");
+        }
+        for a in ["127.0.0.1:47021", "[::1]:47021"] {
+            assert!(address(a, true).is_ok(), "{a}");
+        }
+        for b in ["169.254.169.254:80", "[fe80::1]:47021", "0.0.0.0:47021", "8.8.8.8:80", "[::ffff:127.0.0.1]:80"] {
+            assert!(address(b, true).is_err(), "{b}");
+        }
+        for (i, want) in [
+            ("studio.tail1234.ts.net:47021", "studio.tail1234.ts.net:47021"),
+            ("Studio.Tail1234.TS.net.:47021", "studio.tail1234.ts.net:47021"),
+            ("win.box.tail1234.ts.net:47021", "win.box.tail1234.ts.net:47021"),
+        ] {
+            assert_eq!(address(i, false).as_deref(), Ok(want), "{i}");
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) use go_table::BLOCKED;

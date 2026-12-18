@@ -296,3 +296,40 @@ async fn offers_round_trip_go_rust_go() {
 
 
 
+
+/// `join.code`'s refusals (every address of Go's blocked table, a bad name or rendezvous), `join.code.watch`'s first
+/// line, `join.code.answer` of nothing and `join.code.relay` without relays, on Go and Rust.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn code_join_ops_answer_as_go_does() {
+    let g = tempfile::Builder::new().prefix("p2g-go-").tempdir_in("/tmp").unwrap();
+    let _go = GoChild::daemon(g.path(), &["--name", "node-a"]);
+    let s = open(g.path());
+    let rust = start(&s, Setup { sessions: true, strict: true, ..Setup::default() }).await;
+    let gsock = g.path().join("pen/control.sock");
+    let mut lines: Vec<String> = super::validate::BLOCKED
+        .iter()
+        .map(|a| format!("{{\"op\":\"join.code\",\"address\":\"{a}\"}}\n"))
+        .collect();
+    lines.extend(
+        [
+            "{\"op\":\"join.code\",\"address\":\"10.0.0.1:1\",\"name\":\"Bad Name\"}\n",
+            "{\"op\":\"join.code\",\"address\":\"10.0.0.1:1\",\"rendezvous\":\"has space\"}\n",
+            "{\"op\":\"join.code\",\"address\":\"\"}\n",
+            "{\"op\":\"join.code\"}\n",
+            "{\"op\":\"join.code.answer\",\"id\":\"nope\",\"accept\":true}\n",
+            "{\"op\":\"join.code.answer\"}\n",
+            "{\"op\":\"join.code.relay\",\"label\":\"\"}\n",
+            "{\"op\":\"join.code.relay\",\"label\":\"has space\"}\n",
+            "{\"op\":\"join.code.relay\",\"label\":\"tail1234.ts.net/100.101.1.2\"}\n",
+            "{\"op\":\"join.code.watch\"}\n",
+        ]
+        .map(str::to_owned),
+    );
+    for line in &lines {
+        let go = ask_go(&gsock, line.as_bytes());
+        let rs = call(&rust.sock, line.as_bytes()).await;
+        assert_eq!(String::from_utf8_lossy(&rs), String::from_utf8_lossy(&go), "line {line}");
+    }
+    rust.stop().await;
+}
+

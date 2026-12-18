@@ -126,6 +126,8 @@ pub(crate) struct Setup {
     pub(crate) sessions: bool,
     pub(crate) direct: bool,
     pub(crate) no_port: bool,
+    /// Loopback `join.code` targets refused, as in production.
+    pub(crate) strict: bool,
     pub(crate) codes: Option<super::Options>,
 }
 
@@ -149,7 +151,7 @@ pub(crate) async fn start(s: &Scratch, setup: Setup) -> Node {
     let book = ScratchBook::new(&s.home);
     book.follow(&m);
     let mut codes = setup.codes.unwrap_or_default();
-    codes.allow_loopback_code_join = true;
+    codes.allow_loopback_code_join = !setup.strict;
     if !setup.no_port {
         codes.port = Some(Arc::new(TestPort {
             book: Arc::clone(&book),
@@ -496,5 +498,7 @@ pub(crate) fn mask_str(b: &str, key: &str) -> String {
     out.push_str(rest);
     out
 }
+
+
 
 
