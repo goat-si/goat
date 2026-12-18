@@ -1,0 +1,357 @@
+// Single-snapshot span collection, sorted PEM boundary binary-search segmentation,
+// union span merge, and single-pass rendering for @goat2/secret-redaction.
+
+export type TextRule =
+  | {
+      id: string;
+      kind: "regex";
+      pattern: string;
+      flags: string;
+      keep: number[];
+      separator: string;
+      wrap?: string;
+      notFollowedBy?: string;
+      followedBy?: string;
+    }
+  | {
+      id: string;
+      kind: "named";
+      pattern: string;
+      flags: string;
+      nameGroup: number;
+      keep: number[];
+      wrap: string;
+      decodeName?: "percent-ascii" | "json-ascii";
+    }
+  | {
+      id: string;
+      kind: "luhn";
+      pattern: string;
+      flags: string;
+      keep: number[];
+      digitsGroup: number;
+      minDigits: number;
+      maxDigits: number;
+      issuerPrefix: string;
+      notFollowedBy?: string;
+    };
+
+export type CompiledRule = {
+  rule: TextRule;
+  regex: RegExp;
+  anchoredRegex: RegExp | null;
+  issuer: RegExp | null;
+  notFollowedBy: RegExp | null;
+  followedBy: RegExp | null;
+};
+
+export type MarkerFormat = { prefix: string; suffix: string };
+
+export type RedactSpan = {
+  start: number;
+  end: number;
+  priority: number;
+  format?: MarkerFormat;
+};
+
+export type SpanRange = { start: number; end: number };
+
+const PEM_RULE_IDS = new Set(["pem-private-key-block", "pem-private-key-header"]);
+
+const STRUCTURAL_RULE_IDS = new Set([
+  "header-line",
+  "json-secret-pair",
+  "query-secret-param",
+  "cli-secret-flag",
+  "url-userinfo",
+  "secret-assignment-quoted-double",
+  "secret-assignment-quoted-single",
+  "secret-assignment",
+  "credential-field-quoted",
+  "credential-field-quoted-name-bare-value",
+  "credential-field",
+]);
+
+const SKIP_ENCODED_REDACTED_IDS = new Set(["query-secret-param", "secret-assignment"]);
+
+const SKIP_EXACT_REDACTED_IDS = new Set([
+  "url-userinfo",
+  "secret-assignment-quoted-double",
+  "secret-assignment-quoted-single",
+]);
+
+export function isPemRule(rule: TextRule): boolean {
+  return PEM_RULE_IDS.has(rule.id);
+}
+
+export function isStructuralRule(rule: TextRule): boolean {
+  return STRUCTURAL_RULE_IDS.has(rule.id);
+}
+
+function firstRangeEndingAfter(ranges: readonly SpanRange[], offset: number): number {
+  let lo = 0;
+  let hi = ranges.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    const range = ranges[mid];
+    if (range && range.end <= offset) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/** Binary-search check: whether `[start, end)` is completely contained inside a sorted disjoint PEM block. */
+export function pemBlockContaining(pemBlocks: readonly SpanRange[], start: number, end: number): boolean {
+  if (pemBlocks.length === 0) return false;
+  const block = pemBlocks[firstRangeEndingAfter(pemBlocks, start)];
+  return block !== undefined && block.start <= start && end <= block.end;
+}
+
+/** Binary-search check: whether `[start, end)` overlaps any sorted disjoint range in `ranges`. */
+export function overlapsAnyRange(ranges: readonly SpanRange[], start: number, end: number): boolean {
+  if (ranges.length === 0 || start >= end) return false;
+  const range = ranges[firstRangeEndingAfter(ranges, start)];
+  return range !== undefined && range.start < end;
+}
+
+/** Partitions `[0, textLength)` into sorted non-empty segments outside `pemBlocks`. */
+export function nonPemSegments(textLength: number, pemBlocks: readonly SpanRange[]): SpanRange[] {
+  if (pemBlocks.length === 0) {
+    return textLength === 0 ? [] : [{ start: 0, end: textLength }];
+  }
+  const segments: SpanRange[] = [];
+  let cursor = 0;
+  for (const block of pemBlocks) {
+    if (cursor < block.start) segments.push({ start: cursor, end: block.start });
+    if (block.end > cursor) cursor = block.end;
+  }
+  if (cursor < textLength) segments.push({ start: cursor, end: textLength });
+  return segments;
+}
+
+/**
+ * Sorts candidate spans by `(start ASC, priority ASC, end DESC)` and union-merges overlapping spans
+ * in a single linear pass. Adjacent non-overlapping spans (`next.start === last.end`) stay separate.
+ */
+export function mergeSpans(spans: RedactSpan[]): RedactSpan[] {
+  if (spans.length <= 1) return spans;
+  spans.sort((a, b) => a.start - b.start || a.priority - b.priority || b.end - a.end);
+  const merged: RedactSpan[] = [];
+  for (const span of spans) {
+    const last = merged[merged.length - 1];
+    if (last) {
+      if (last.start < last.end && span.start < last.end) {
+        if (span.end > last.end) last.end = span.end;
+        if (!last.format && span.format && span.start === last.start) last.format = span.format;
+        continue;
+      }
+      if (last.start === last.end && span.start === last.start) {
+        last.end = span.end;
+        if (!last.format && span.format) last.format = span.format;
+        continue;
+      }
+    }
+    merged.push(span);
+  }
+  return merged;
+}
+
+export interface SnapshotHelpers {
+  replacement: string;
+  secretName: RegExp;
+  decodeName(raw: string, how: "percent-ascii" | "json-ascii" | undefined): string;
+  collectCardsInSlice(slice: string, baseOffset: number, compiled: CompiledRule, priority: number, out: RedactSpan[]): void;
+}
+
+function buildCredentialSpan(
+  slice: string,
+  baseOffset: number,
+  compiled: CompiledRule,
+  match: RegExpExecArray,
+  priority: number,
+  helpers: SnapshotHelpers,
+): RedactSpan | null {
+  const { rule, notFollowedBy, followedBy } = compiled;
+  if (rule.kind === "luhn") return null;
+
+  const wholeStart = match.index;
+  const end = wholeStart + match[0].length;
+  if (notFollowedBy) {
+    notFollowedBy.lastIndex = end;
+    if (notFollowedBy.test(slice)) return null;
+  }
+  if (followedBy) {
+    followedBy.lastIndex = end;
+    if (!followedBy.test(slice)) return null;
+  }
+  if (rule.kind === "named") {
+    const decoded = helpers.decodeName(match[rule.nameGroup] ?? "", rule.decodeName);
+    if (!helpers.secretName.test(decoded)) return null;
+  }
+
+  // The keep captures cover the contiguous prefix of the match.
+  const start = rule.keep.reduce((offset, group) => offset + (match[group]?.length ?? 0), wholeStart);
+  const value = slice.slice(start, end);
+  if (SKIP_ENCODED_REDACTED_IDS.has(rule.id)) {
+    if (value === helpers.replacement || value.toUpperCase() === "%5BREDACTED%5D") return null;
+  } else if (SKIP_EXACT_REDACTED_IDS.has(rule.id)) {
+    if (value === helpers.replacement) return null;
+  }
+
+  const wrap = rule.wrap ?? "";
+  const prefix = (rule.kind === "regex" ? rule.separator : "") + wrap;
+  if (prefix.length > 0 || wrap.length > 0) {
+    return {
+      start: baseOffset + start,
+      end: baseOffset + end,
+      priority,
+      format: { prefix, suffix: wrap },
+    };
+  }
+  return { start: baseOffset + start, end: baseOffset + end, priority };
+}
+
+function collectCredentialSpansInSlice(
+  slice: string,
+  baseOffset: number,
+  compiled: CompiledRule,
+  priority: number,
+  helpers: SnapshotHelpers,
+  pemBlocks: readonly SpanRange[],
+  out: RedactSpan[],
+): void {
+  const { regex } = compiled;
+  regex.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(slice)) !== null) {
+    const span = buildCredentialSpan(slice, baseOffset, compiled, match, priority, helpers);
+    if (span && (pemBlocks.length === 0 || !pemBlockContaining(pemBlocks, span.start, span.end))) {
+      out.push(span);
+    }
+    if (match[0].length === 0) regex.lastIndex++;
+  }
+}
+
+function collectBoundaryStartSpan(
+  tail: string,
+  baseOffset: number,
+  compiled: CompiledRule,
+  priority: number,
+  helpers: SnapshotHelpers,
+  out: RedactSpan[],
+): void {
+  const { anchoredRegex } = compiled;
+  if (!anchoredRegex) return;
+  anchoredRegex.lastIndex = 0;
+  const match = anchoredRegex.exec(tail);
+  if (!match) return;
+  const span = buildCredentialSpan(tail, baseOffset, compiled, match, priority, helpers);
+  if (span) out.push(span);
+}
+
+function renderSpans(
+  snapshot: string,
+  spans: readonly RedactSpan[],
+  replacement: string,
+): { text: string; markers: SpanRange[] } {
+  const parts: string[] = [];
+  const markers: SpanRange[] = [];
+  let emitted = 0;
+  let outputLength = 0;
+  for (const span of spans) {
+    const before = snapshot.slice(emitted, span.start);
+    parts.push(before);
+    outputLength += before.length;
+    const markerStart = outputLength;
+    const marker = (span.format?.prefix ?? "") + replacement + (span.format?.suffix ?? "");
+    parts.push(marker);
+    outputLength += marker.length;
+    markers.push({ start: markerStart, end: outputLength });
+    emitted = span.end;
+  }
+  parts.push(snapshot.slice(emitted));
+  return { text: parts.join(""), markers };
+}
+
+/**
+ * Single-snapshot redaction engine matching `crates/goat2-secret-redaction/src/spans.rs`:
+ * 1. Collects and union-merges sorted PEM block boundaries from the immutable snapshot.
+ * 2. Segments non-PEM regions via binary-search-friendly sorted boundaries.
+ * 3. Collects all credential & card candidate spans against the immutable snapshot.
+ * 4. Union-merges overlapping spans in O(M log M) and renders once.
+ * 5. Checks post-render exposed card boundaries (excluding rendered marker intervals).
+ */
+export function redactSnapshot(
+  snapshot: string,
+  first: readonly CompiledRule[],
+  base: readonly CompiledRule[],
+  helpers: SnapshotHelpers,
+): string {
+  if (snapshot.length === 0) return snapshot;
+  const allRules: Array<{ priority: number; compiled: CompiledRule }> = [];
+  let priorityIndex = 0;
+  for (const compiled of first) allRules.push({ priority: priorityIndex++, compiled });
+  for (const compiled of base) allRules.push({ priority: priorityIndex++, compiled });
+
+  // 1. Collect PEM spans first and merge them into sorted disjoint boundaries.
+  const pemCandidates: RedactSpan[] = [];
+  for (const { priority, compiled } of allRules) {
+    if (isPemRule(compiled.rule)) {
+      collectCredentialSpansInSlice(snapshot, 0, compiled, priority, helpers, [], pemCandidates);
+    }
+  }
+  const mergedPems = mergeSpans(pemCandidates);
+  const pemBlocks: SpanRange[] = [];
+  for (const span of mergedPems) {
+    if (span.start < span.end) pemBlocks.push({ start: span.start, end: span.end });
+  }
+  const segments = nonPemSegments(snapshot.length, pemBlocks);
+
+  // 2. Collect all candidate spans against the immutable snapshot.
+  const candidates: RedactSpan[] = [...mergedPems];
+  for (const { priority, compiled } of allRules) {
+    if (isPemRule(compiled.rule)) continue;
+    if (compiled.rule.kind === "luhn") {
+      for (const seg of segments) {
+        const slice = seg.start === 0 && seg.end === snapshot.length ? snapshot : snapshot.slice(seg.start, seg.end);
+        helpers.collectCardsInSlice(slice, seg.start, compiled, priority, candidates);
+      }
+      continue;
+    }
+    if (isStructuralRule(compiled.rule)) {
+      collectCredentialSpansInSlice(snapshot, 0, compiled, priority, helpers, pemBlocks, candidates);
+      if (pemBlocks.length > 0) {
+        for (const seg of segments) {
+          if (seg.start > 0) {
+            const tail = snapshot.slice(seg.start);
+            collectBoundaryStartSpan(tail, seg.start, compiled, priority, helpers, candidates);
+          }
+        }
+      }
+    } else {
+      for (const seg of segments) {
+        const slice = seg.start === 0 && seg.end === snapshot.length ? snapshot : snapshot.slice(seg.start, seg.end);
+        collectCredentialSpansInSlice(slice, seg.start, compiled, priority, helpers, [], candidates);
+      }
+    }
+  }
+
+  // 3. Union-merge overlapping spans and render once.
+  const merged = mergeSpans(candidates);
+  if (merged.length === 0) return snapshot;
+  const rendered = renderSpans(snapshot, merged, helpers.replacement);
+
+  // 4. A credential replacement can expose a new card boundary (e.g. after an AWS key).
+  const postCards: RedactSpan[] = [];
+  for (let idx = 0; idx < base.length; idx++) {
+    const compiled = base[idx];
+    if (compiled && compiled.rule.kind === "luhn") {
+      helpers.collectCardsInSlice(rendered.text, 0, compiled, idx, postCards);
+    }
+  }
+  const exposedCards = mergeSpans(
+    postCards.filter((card) => !overlapsAnyRange(rendered.markers, card.start, card.end)),
+  );
+  if (exposedCards.length === 0) return rendered.text;
+  return renderSpans(rendered.text, exposedCards, helpers.replacement).text;
+}
