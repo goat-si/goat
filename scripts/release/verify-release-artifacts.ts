@@ -550,13 +550,16 @@ export async function verifyPlatformArtifacts(
   if (present.has(cliName)) {
     const cliPath = join(dir, cliName);
     let safeToExtract = false;
+    let validatedByNodeZip = false;
     if (platform === "linux") {
       const structure = await rt.verifyTarArchiveStructure(cliPath, cliName, cliStem, runner);
       problems.push(...structure.problems);
       safeToExtract = structure.ok;
       if (structure.ok) checks.push(`${cliName}: tar entry types and paths`);
     } else {
-      safeToExtract = await inspectWindowsZip({ cliPath, cliName, cliStem, runner, problems, checks });
+      const zipInspect = await inspectWindowsZip({ cliPath, cliName, cliStem, runner, problems, checks });
+      safeToExtract = zipInspect.safeToExtract;
+      validatedByNodeZip = zipInspect.validatedByNode;
     }
 
     if (safeToExtract) {
@@ -571,7 +574,9 @@ export async function verifyPlatformArtifacts(
             extractOk = true;
           }
         } else {
-          extractOk = await extractWindowsZip({ cliPath, cliName, tempExtract, runner, problems, checks });
+          extractOk = await extractWindowsZip({
+            cliPath, cliName, cliStem, tempExtract, validatedByNode: validatedByNodeZip, runner, problems, checks,
+          });
         }
         if (extractOk) {
           const escapes = await rt.findSymlinkEscapes(tempExtract);

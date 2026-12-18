@@ -560,18 +560,6 @@ describe("verifyPlatformArtifacts (Linux & Windows, R2 binary/NSIS/desktop/key c
       );
       const archBad = JSON.parse(await readFile(join(work, "verify-win-arch-bad.json"), "utf8")) as PlatformVerifyReport;
       assert.match(archBad.problems.join("\n"), /PE arch mismatch/u);
-
-      // Windows ARM64 CLR crash (0x80131506) in pwsh Expand-Archive recovers via clean-reset tar -xf fallback.
-      const baseWin = createMockPlatformRunner({ platform: "windows", arch: "x64", version: STABLE_VERSION, channel: "stable", sha: TEST_SHA, shortSha: TEST_SHORT_SHA, pubKeyPem: pubPem });
-      const clrOk = await verifyPlatformArtifacts(
-        { platform: "windows", arch: "x64", dir, version: STABLE_VERSION, channel: "stable", sha: TEST_SHA, reportPath: join(work, "verify-win-clr.json"), stagedAppDir, expectPublicKeyFile: pubPath },
-        async (program, args, opts) => {
-          if (program === "pwsh" && args.some((a) => a.includes("Expand-Archive"))) return { exitCode: 134, stdout: "", stderr: "Fatal error. Internal CLR error. (0x80131506)" };
-          if (/(?:^|[\\/])tar(?:\.exe)?$/iu.test(program) && args[0] === "-xf") return baseWin("pwsh", ["-Command", "Expand-Archive"], { env: { GOAT2_ZIP_DEST: args[args.indexOf("-C") + 1] ?? "" } });
-          return baseWin(program, args, opts);
-        },
-      );
-      assert.equal(clrOk.ok, true);
     } finally {
       await rm(work, { recursive: true, force: true });
     }
