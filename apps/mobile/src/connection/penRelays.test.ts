@@ -6,10 +6,19 @@ import {
   dialPenRelays,
   isPenPairingQrPayload,
   loadPenRelays,
+  resetPenRelaysForTests,
 } from "./penRelays";
 
-const native = vi.hoisted(() => ({ allowedRelays: vi.fn(async () => ["wss://relay.example"]) }));
-vi.mock("@goat/mobile-pen-native", () => native);
+const rust = vi.hoisted(() => ({
+  adapter: null as null | { compiledRelays: () => readonly string[] | null },
+  resolves: 0,
+}));
+vi.mock("./penTransportBridge", () => ({
+  resolveRustPenAdapter: async () => {
+    rust.resolves += 1;
+    return rust.adapter;
+  },
+}));
 
 const qr = encodePairQr({
   nodeId: "aaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -33,10 +42,24 @@ describe("mobile Pen relay allowlist", () => {
       .toThrow("a relay is not one this app dials");
   });
 
-  it("loads the native allowlist once and filters later offers", async () => {
+  it("fails closed without the Rust transport or its relay export, and reads again on the next call (L3-A)", async () => {
+    resetPenRelaysForTests();
+    rust.adapter = null;
+    await expect(loadPenRelays()).rejects.toMatchObject({ code: "ERR_PEN_RS_UNAVAILABLE" });
+    rust.adapter = { compiledRelays: () => null };
+    await expect(loadPenRelays()).rejects.toMatchObject({ code: "ERR_PEN_RS_UNAVAILABLE" });
+    rust.adapter = { compiledRelays: () => { throw new Error("Rust Pen relay list is unusable"); } };
+    await expect(loadPenRelays()).rejects.toThrow("unusable");
+    resetPenRelaysForTests();
+  });
+
+  it("loads Rust's compiled allowlist once and filters later offers", async () => {
+    resetPenRelaysForTests();
+    rust.resolves = 0;
+    rust.adapter = { compiledRelays: vi.fn(() => ["wss://relay.example"]) };
     const compiled = await loadPenRelays();
     await loadPenRelays();
-    expect(native.allowedRelays).toHaveBeenCalledOnce();
+    expect(rust.resolves).toBe(1);
     expect(allowedPenRelays(compiled, ["wss://evil.example", "wss://relay.example"])).toEqual(["wss://relay.example"]);
     expect(() => allowedPenRelays(compiled, ["wss://evil.example"])).toThrow("no allowed Pen relays");
     // a machine paired from a version 2 QR may have no relay this app dials, only direct addresses
