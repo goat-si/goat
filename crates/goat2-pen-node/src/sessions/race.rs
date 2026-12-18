@@ -4,7 +4,8 @@
 //!
 //! The initiator offers the hybrid exchange unless this node's PQ policy is `off` and always offers the 65536 rekey
 //! interval, as Go's `defaultOpts`. A refusal the node explains ends the race with that reason; message 2 that does not
-//! verify (a stripped offer under `require` included) closes the link 4400; no message 2 within 10 s closes it 4408.
+//! verify (a stripped offer under `require` included) closes the link 4400; message 1 not sent and message 2 not
+//! received within 10 s close it 4408.
 //! Control streams (mesh, join, account, pairing, addrs and the `goat2` / `goat2-raft` services) are dialed as
 //! control sessions (`?channel=control`).
 //!
@@ -25,6 +26,7 @@ use goat2_pen_proto::noise::{
 use goat2_pen_proto::responder::HANDSHAKE_TIMEOUT;
 use goat2_pen_proto::wire::ChannelTag;
 
+use super::secure::Cut;
 use super::secure::Secure;
 
 /// The service streams a relay carries as control (contract "Relay metering").
@@ -55,6 +57,7 @@ pub struct Target {
 /// An initiator handshake whose message 2 verified, waiting for its key confirmation (Go `session.Pending`).
 pub struct Initiated {
     conn: BoxConn,
+    cut: Arc<Cut>,
     pending: PendingInitiatorSession,
     payload: SessionPayload,
 }
@@ -84,7 +87,7 @@ impl Pending for Initiated {
                 self.conn.send(r).await.map_err(StartError::Link)?;
             }
             self.conn.set_queue_limit(MAX_QUEUED);
-            Ok(Secure::new(self.conn, session, self.payload, true, counted))
+            Ok(Secure::new(self.cut, session, self.payload, true, counted))
         })
     }
 
@@ -130,8 +133,12 @@ impl Initiator {
                 return Err(StartError::Other(e.to_string()));
             }
         };
-        conn.send(&m1).await.map_err(StartError::Link)?;
-        let m2 = match tokio::time::timeout(HANDSHAKE_TIMEOUT, conn.recv()).await {
+        let exchanged = tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
+            conn.send(&m1).await?;
+            conn.recv().await
+        })
+        .await;
+        let m2 = match exchanged {
             Ok(Ok(m)) => m,
             Ok(Err(e)) => return Err(StartError::Link(e)),
             Err(_) => {
@@ -141,6 +148,7 @@ impl Initiator {
         };
         match hs.read_message2(&m2) {
             Ok(pending) => Ok(Initiated {
+                cut: Cut::new(conn.clone()),
                 conn,
                 pending,
                 payload,

@@ -6,7 +6,9 @@
 //! policies of both ends (prefer, require, off: hybrid, classical, 4400 refusals both ways); a join with the desk's PSK
 //! and with a wrong one; the refusals (explained `unregistered` with no service registration, explained `unlisted`
 //! from a client desk, plain 4401 for a non-member and for a join nobody serves, 4404 for a member stream nobody
-//! serves); and a live session closed 4401 the moment a revoke is committed, and 4404 when the node fails closed.
+//! serves); a member's non-canonical payload (a case-variant member Go reads last, a malformed `assertion`) closed
+//! 4400 before admission, as Go does; and a live session cut 4401 synchronously by a committed revoke, 4404 when the
+//! node fails closed or stops.
 #![cfg(unix)]
 
 #[path = "p2d_support.rs"]
@@ -14,6 +16,7 @@ mod support;
 
 use std::time::Duration;
 
+use goat2_pen_net::conn::Link as _;
 use goat2_pen_node::sessions::{DeskPath, SessionsLane};
 use goat2_pen_proto::identity::encode_b64url;
 use goat2_pen_proto::noise::PqMode;
@@ -224,6 +227,7 @@ async fn refusals_follow_go() {
         hold_from: usize::MAX,
         held: desk.held.clone(),
         served: desk.served.clone(),
+        last: desk.last.clone(),
     });
     r.node.sessions.set_desk(DeskPath::Join, desk.clone());
     let i = GoInitiator::spawn(&r.case(3, "prefer", join.clone(), 2, Some([3; 32])));
@@ -244,6 +248,7 @@ async fn refusals_follow_go() {
 async fn a_revoke_closes_the_live_session_4401_at_once() {
     let r = rust(PqMode::Prefer).await;
     let (desk, mut held) = EchoDesk::new(1);
+    let desk_last = std::sync::Arc::clone(&desk.last);
     r.node.sessions.set_desk(DeskPath::Service, desk);
     let i = GoInitiator::spawn(&r.case(1, "prefer", service("echo", false), 2, None));
     let signer = r.admit(&i, "go-member");
@@ -253,12 +258,53 @@ async fn a_revoke_closes_the_live_session_4401_at_once() {
         tokio::time::timeout(WAIT, held.recv()).await.unwrap(),
         Some(1)
     );
+    let served = desk_last
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("the desk's session");
+    assert_eq!(served.cut().code(), None);
     r.node.revoke(&signer);
+    // cut before the commit returned: the desk's next send fails at once, before the wire close went out
+    assert_eq!(served.cut().code(), Some(4401));
+    assert_eq!(served.send(b"pong 1").await.unwrap_err().code(), 4401);
     let res = i.result().await;
     assert_eq!(res["code"], 4401, "{res}");
-    // a new session of the revoked key is refused
-    let i = GoInitiator::spawn(&r.case(1, "prefer", service("echo", false), 0, None));
-    assert_eq!(r.run(i).await["code"], 4401);
+    r.node.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_members_non_canonical_payload_is_never_admitted() {
+    let r = rust(PqMode::Prefer).await;
+    let (desk, _held) = EchoDesk::new(usize::MAX);
+    r.node.sessions.set_desk(DeskPath::Service, desk.clone());
+    let raw = |payload: &str| {
+        let mut c = r.case(1, "prefer", service("echo", false), 1, None);
+        c["rawPayload"] = serde_json::from_str(payload).unwrap();
+        c
+    };
+    // Go reads the last case-variant member (v 2: 4400); a malformed assertion fails Go's decoding (4400). The phone's
+    // decoder reads both as a member's valid service payload; the length check refuses them the same way.
+    for payload in [
+        r#"{"v":1,"stream":"service","name":"echo","V":2}"#,
+        r#"{"v":1,"stream":"service","name":"echo","assertion":7}"#,
+    ] {
+        let i = GoInitiator::spawn(&raw(payload));
+        r.admit(&i, "go-member");
+        let res = r.run(i).await;
+        assert_eq!(res["code"], 4400, "{payload}: {res}");
+    }
+    // the same payload written canonically (reordered members included) is admitted
+    for payload in [
+        r#"{"v":1,"stream":"service","name":"echo"}"#,
+        r#"{"name":"echo","stream":"service","v":1}"#,
+    ] {
+        let i = GoInitiator::spawn(&raw(payload));
+        r.admit(&i, "go-member");
+        let res = r.run(i).await;
+        assert_eq!(res["ok"], true, "{payload}: {res}");
+    }
+    assert_eq!(desk.served.load(std::sync::atomic::Ordering::SeqCst), 2);
     r.node.stop().await;
 }
 

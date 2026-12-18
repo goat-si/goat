@@ -2,10 +2,11 @@
 //! handshake with Go's admission order, the session meter, and the dispatch of the confirmed session to TCP (here) or
 //! to the desk of the lane that serves its path.
 //!
-//! The link is held at the gate from the moment it is accepted, so a node that fails closed or stops closes it even
+//! The link is held at the gate from the moment it is accepted, so a node that fails closed or stops cuts it even
 //! mid-handshake, and a link accepted after that is closed before message 1 is read. A member's session then holds its
-//! own place, which a view that drops the peer closes with 4401: the peer may also have been revoked between message 1
-//! and its confirmation, and is then closed 4401 at once (`accept.go:194-200`).
+//! own place, which a view that drops the peer cuts with 4401: the peer may also have been revoked between message 1
+//! and its confirmation, and is then closed 4401 at once (`accept.go:194-200`). Nothing is admitted from a message 1
+//! whose payload is not canonical (`respond::canonical`): it closes 4400.
 //!
 //! Owner: lane P2-D (sessions). Ports `pen/internal/daemon/accept.go:33-236`.
 
@@ -20,11 +21,11 @@ use goat2_pen_proto::responder::{Admit, Message1, ResponderPolicy};
 
 use super::Sessions;
 use super::desk::{Desk, DeskPath, Offer, Served, Ticket, default_decision};
-use super::live::{Held, gate_link, hold_member};
+use super::live::{gate_link, hold_member, refused_code};
 use super::respond::respond;
-use super::secure::Secure;
+use super::secure::{Cut, Secure};
 use super::tcp::serve_tcp;
-use crate::runtime::{AdmitError, Core};
+use crate::runtime::Core;
 
 /// What an admitted session goes on to.
 enum Plan {
@@ -40,8 +41,33 @@ enum Plan {
 
 const REFUSE: Admit = Admit::Refuse { code: 0 };
 
-/// The admission decision after message 1, in Go's order (`route` is `handleOpen`'s closure and `Daemon.admit`).
-fn decide(sx: &Sessions, core: &Arc<Core>, conn: &BoxConn, m1: &Message1) -> (Admit, Option<Plan>) {
+/// The admission decision after message 1, in Go's order (`route` is `handleOpen`'s closure and `Daemon.admit`); a
+/// non-canonical payload is never admitted.
+fn decide(
+    sx: &Sessions,
+    core: &Arc<Core>,
+    conn: &BoxConn,
+    m1: &Message1,
+    canonical: bool,
+) -> (Admit, Option<Plan>) {
+    match decide_route(sx, core, conn, m1, canonical) {
+        (Admit::Accept { .. }, _) if !canonical => (
+            Admit::Refuse {
+                code: close_code::CRYPTO,
+            },
+            None,
+        ),
+        d => d,
+    }
+}
+
+fn decide_route(
+    sx: &Sessions,
+    core: &Arc<Core>,
+    conn: &BoxConn,
+    m1: &Message1,
+    canonical: bool,
+) -> (Admit, Option<Plan>) {
     let view = core.view();
     let key = encode_b64url(m1.remote_static());
     let member = view.member_by_noise(&key);
@@ -49,13 +75,11 @@ fn decide(sx: &Sessions, core: &Arc<Core>, conn: &BoxConn, m1: &Message1) -> (Ad
     let facts = Facts {
         rendezvous: false,
         member: member.is_some(),
-        member_revoked: match (member, &signals) {
-            (Some(m), Some(s)) => s.member_revoked(&m.node_id),
-            _ => false,
-        },
+        member_revoked: member
+            .is_some_and(|m| signals.iter().any(|s| s.member_revoked(&m.node_id))),
         listed_anywhere: m1.kind() == KIND_ACCOUNT
-            && signals.as_ref().is_some_and(|s| s.listed_anywhere(&key)),
-        joining_out: signals.as_ref().is_some_and(|s| s.joining_out()),
+            && signals.iter().any(|s| s.listed_anywhere(&key)),
+        joining_out: signals.iter().any(|s| s.joining_out()),
     };
     let route = route(m1.kind(), m1.payload(), facts);
     if let Route::Member(MemberStream::Tcp { port }) = route {
@@ -70,6 +94,7 @@ fn decide(sx: &Sessions, core: &Arc<Core>, conn: &BoxConn, m1: &Message1) -> (Ad
         payload: m1.payload(),
         route: &route,
         conn,
+        canonical,
     };
     match sx.desk(path) {
         Some(desk) => {
@@ -93,30 +118,27 @@ async fn hold(
     core: &Arc<Core>,
     session: &Arc<Secure>,
     deferred: &Arc<AtomicBool>,
-) -> Option<Held> {
+) -> bool {
     match hold_member(core, session, false, deferred) {
-        Ok(h) => {
+        Ok(()) => {
             let relay = session.relay();
             core.mark_seen(&session.remote_b64(), true, &relay);
-            if let Some(s) = sx.signals() {
+            for s in sx.signals() {
                 s.member_session_on(&relay);
             }
-            Some(h)
+            true
         }
         Err(e) => {
-            let code = match e {
-                AdmitError::NotMember => close_code::NOT_ADMITTED,
-                AdmitError::FailClosed(_) | AdmitError::Stopping => close_code::OFFLINE,
-            };
-            session.close(code).await;
-            None
+            session.close(refused_code(&e)).await;
+            false
         }
     }
 }
 
 /// Serves one accepted link.
 pub(crate) async fn handle_open(sx: Arc<Sessions>, core: Arc<Core>, conn: BoxConn) {
-    let (Some(id), Ok(gate)) = (sx.identity(), gate_link(&core, &conn)) else {
+    let cut = Cut::new(conn.clone());
+    let (Some(id), Ok(gate)) = (sx.identity(), gate_link(&core, &cut)) else {
         conn.close(close_code::OFFLINE).await;
         return;
     };
@@ -126,8 +148,8 @@ pub(crate) async fn handle_open(sx: Arc<Sessions>, core: Arc<Core>, conn: BoxCon
         pq: core.settings().pq_mode,
     };
     let mut plan = None;
-    let res = respond(&conn, &policy, &id, |m1| {
-        let (admit, p) = decide(&sx, &core, &conn, m1);
+    let res = respond(&cut, &conn, &policy, &id, |m1, canonical| {
+        let (admit, p) = decide(&sx, &core, &conn, m1, canonical);
         plan = p;
         admit
     })
@@ -146,20 +168,18 @@ pub(crate) async fn handle_open(sx: Arc<Sessions>, core: Arc<Core>, conn: BoxCon
     let deferred = Arc::new(AtomicBool::new(false));
     match plan {
         Plan::Tcp { port } => {
-            let Some(_held) = hold(&sx, &core, &session, &deferred).await else {
+            if !hold(&sx, &core, &session, &deferred).await {
                 return;
-            };
+            }
             drop(gate);
             serve_tcp(&core, sx.traffic(), session, port, &relay).await;
         }
         Plan::Desk { path, desk, ticket } => {
-            let mut _held = None;
             let mut _gate = Some(gate);
             if path.member() {
-                let Some(h) = hold(&sx, &core, &session, &deferred).await else {
+                if !hold(&sx, &core, &session, &deferred).await {
                     return;
-                };
-                _held = Some(h);
+                }
                 _gate = None;
             }
             let served = Served {

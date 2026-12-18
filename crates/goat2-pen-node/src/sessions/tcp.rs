@@ -2,7 +2,8 @@
 //! records into it, counting the stream bytes into the traffic window as they pass (`serveTCP`, `meterAccepted`).
 //!
 //! A port nobody listens on closes the session 4404. When the peer's stream stops short of its FIN, the local socket is
-//! reset (linger 0) so the service reads a reset, not a clean end; a stream delivered up to its FIN ends normally.
+//! reset (linger 0, and the write half is forgotten so no FIN goes out before the reset) so the service reads a reset,
+//! not a clean end; a stream delivered up to its FIN ends normally.
 //!
 //! Owner: lane P2-D (sessions). Ports `pen/internal/daemon/accept.go:249-264` and `traffic.go:105-113`.
 
@@ -71,6 +72,9 @@ pub(crate) async fn serve_tcp(
     if let Err(e) = res
         && !e.delivered
     {
+        // Dropping the write half would shut it down (a FIN) before the reset; forget it, so the read half's drop
+        // closes the socket once, with the reset.
         let _ = socket2::SockRef::from(rd.as_ref()).set_linger(Some(Duration::ZERO));
+        wr.forget();
     }
 }

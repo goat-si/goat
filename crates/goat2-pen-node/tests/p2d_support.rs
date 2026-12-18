@@ -23,7 +23,7 @@ use goat2_pen_net::socket::NetEnv;
 use goat2_pen_net::uplink::{AcceptQueue, Uplink, UplinkOptions};
 use goat2_pen_node::runtime::ports::{LinkDriver, RelayPlan};
 use goat2_pen_node::runtime::{Core, Daemon, Install, Lane, Options, StopReason};
-use goat2_pen_node::sessions::{Decision, Desk, Offer, Served, Sessions, SessionsLane};
+use goat2_pen_node::sessions::{Decision, Desk, Offer, Secure, Served, Sessions, SessionsLane};
 use goat2_pen_proto::identity::{PenIdentity, decode_key_32};
 use goat2_pen_proto::mesh::b64;
 use goat2_pen_proto::mesh::record::{self, Card, CardBody, RecordFields, TYPE_ADMIT, TYPE_REVOKE};
@@ -283,6 +283,8 @@ pub fn options(s: &Scratch, pq: PqMode) -> (Options, Arc<Mutex<Vec<String>>>) {
     let sink = Arc::clone(&log);
     o.log = Arc::new(move |l: &str| sink.lock().unwrap().push(l.to_owned()));
     o.pq_mode = pq;
+    // a signout.pending request fails the node closed within 20 ms (P2-A's loop), so tests can reach that state
+    o.signout_every = Duration::from_millis(20);
     (o, log)
 }
 
@@ -349,7 +351,10 @@ impl Node {
 
     pub async fn stop(self) {
         self.core.stop(StopReason::Signal);
-        let _ = tokio::time::timeout(WAIT, self.task).await;
+        let ended = tokio::time::timeout(WAIT, self.task)
+            .await
+            .expect("daemon stopped in time");
+        assert_eq!(ended.expect("daemon task"), Ok(StopReason::Signal));
     }
 }
 
@@ -514,6 +519,8 @@ pub struct EchoDesk {
     pub hold_from: usize,
     pub held: mpsc::UnboundedSender<usize>,
     pub served: Arc<AtomicUsize>,
+    /// The last session it served.
+    pub last: Arc<Mutex<Option<Arc<Secure>>>>,
 }
 
 impl EchoDesk {
@@ -526,6 +533,7 @@ impl EchoDesk {
                 hold_from,
                 held: tx,
                 served: Arc::new(AtomicUsize::new(0)),
+                last: Arc::new(Mutex::new(None)),
             }),
             rx,
         )
@@ -545,6 +553,7 @@ impl Desk for EchoDesk {
 
     fn serve(&self, _core: Arc<Core>, served: Served) -> BoxFuture<'static, ()> {
         self.served.fetch_add(1, Ordering::SeqCst);
+        *self.last.lock().unwrap() = Some(Arc::clone(&served.session));
         let (hold_from, held) = (self.hold_from, self.held.clone());
         Box::pin(async move {
             let s = served.session;

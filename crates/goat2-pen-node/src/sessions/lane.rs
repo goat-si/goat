@@ -22,12 +22,12 @@ use tokio::task::JoinSet;
 
 use super::accept::handle_open;
 use super::desk::{Desk, DeskPath, Signals};
-use super::live::{Held, close_code_of, hold_member};
+use super::live::{gate_dial, hold_member, refused_code};
 use super::meter::MeterBook;
 use super::race::{Initiator, Target, control_stream};
 use super::secure::Secure;
 use super::traffic::TrafficBook;
-use crate::runtime::{AdmitError, CloseWhy, Core, Install, Lane, StopSignal, TaskFuture};
+use crate::runtime::{Core, Install, Lane, StopSignal, TaskFuture};
 
 /// How long the accept loop waits, once the daemon stops, for its sessions to end (the gate already closed them).
 pub const SESSION_DRAIN: Duration = Duration::from_secs(5);
@@ -53,7 +53,8 @@ impl Paths {
     }
 }
 
-/// An outgoing session that won its race.
+/// An outgoing session that won its race. The session keeps its own place at the admission gate while a handle to it
+/// lives: a view that drops the member or this node cuts it 4401, the fail-closed state and the shutdown 4404.
 #[derive(Debug)]
 pub struct Opened {
     pub session: Arc<Secure>,
@@ -61,8 +62,6 @@ pub struct Opened {
     pub label: String,
     /// The URL that won (a direct candidate's own URL).
     pub url: String,
-    /// Its place at the admission gate: a view that drops the member or this node closes it 4401.
-    pub held: Held,
 }
 
 /// What the sessions lane shares with the others.
@@ -70,7 +69,7 @@ pub struct Sessions {
     accept: Arc<AcceptQueue>,
     identity: OnceLock<Arc<PenIdentity>>,
     desks: RwLock<HashMap<DeskPath, Arc<dyn Desk>>>,
-    signals: RwLock<Option<Arc<dyn Signals>>>,
+    signals: RwLock<Vec<Arc<dyn Signals>>>,
     meters: Arc<MeterBook>,
     traffic: Arc<TrafficBook>,
     winners: RelayWinnerCache,
@@ -90,7 +89,7 @@ impl Sessions {
             accept: AcceptQueue::new(),
             identity: OnceLock::new(),
             desks: RwLock::new(HashMap::new()),
-            signals: RwLock::new(None),
+            signals: RwLock::new(Vec::new()),
             meters: Arc::new(MeterBook::default()),
             traffic: Arc::new(TrafficBook::new(env.clock.clone())),
             winners: RelayWinnerCache::new(),
@@ -113,9 +112,12 @@ impl Sessions {
             .insert(path, desk);
     }
 
-    /// Reads admission's signals from `s`.
-    pub fn set_signals(&self, s: Arc<dyn Signals>) {
-        *self.signals.write().unwrap_or_else(|e| e.into_inner()) = Some(s);
+    /// Adds `s` to the signals admission reads (each lane adds its own).
+    pub fn add_signals(&self, s: Arc<dyn Signals>) {
+        self.signals
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(s);
     }
 
     /// Races over `dialer` instead of the network (tests, and a lane that wraps the relay dial).
@@ -131,7 +133,7 @@ impl Sessions {
             .cloned()
     }
 
-    pub(crate) fn signals(&self) -> Option<Arc<dyn Signals>> {
+    pub(crate) fn signals(&self) -> Vec<Arc<dyn Signals>> {
         self.signals
             .read()
             .unwrap_or_else(|e| e.into_inner())
@@ -158,7 +160,9 @@ impl Sessions {
     }
 
     /// Opens a kind 0x01 session with `payload` to `target` by racing `paths` (Go `openMemberPathsFallback`), and
-    /// holds it at the admission gate as a dialed session. `owner` cancels the race.
+    /// holds it at the admission gate as a dialed session. The race itself is held at the gate before its first dial:
+    /// a node that failed closed or stops never dials, and one that fails closed (or drops the member) mid-race cancels
+    /// it. `owner` cancels the race too.
     pub async fn open_member(
         &self,
         core: &Arc<Core>,
@@ -172,6 +176,10 @@ impl Sessions {
                 "the sessions lane is not installed".into(),
             )));
         };
+        let race_cancel = owner.child();
+        let peer = goat2_pen_proto::identity::encode_b64url(&target.noise_pub);
+        let gate = gate_dial(core, &peer, &race_cancel)
+            .map_err(|e| RaceError::Start(StartError::Link(LinkError::closed(refused_code(&e)))))?;
         let dialer = self
             .dialer
             .read()
@@ -200,25 +208,22 @@ impl Sessions {
                 &paths.fallback,
                 &target.node_id,
                 initiator.start_fn(target.clone(), payload),
-                owner,
+                &race_cancel,
             )
             .await?;
         let session = Arc::new(secure);
         let deferred = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        match hold_member(core, &session, true, &deferred) {
-            Ok(held) => Ok(Opened {
+        // The race's hold is released only once the session holds its own place, so no sweep falls between them.
+        let held = hold_member(core, &session, true, &deferred);
+        drop(gate);
+        match held {
+            Ok(()) => Ok(Opened {
                 session,
                 label,
                 url,
-                held,
             }),
             Err(e) => {
-                let why = match e {
-                    AdmitError::NotMember => CloseWhy::NotMember,
-                    AdmitError::FailClosed(r) => CloseWhy::FailClosed(r),
-                    AdmitError::Stopping => CloseWhy::Shutdown,
-                };
-                let code = close_code_of(&why);
+                let code = refused_code(&e);
                 session.close(code).await;
                 Err(RaceError::Start(StartError::Link(LinkError::closed(code))))
             }
@@ -289,7 +294,7 @@ impl Lane for SessionsLane {
             .load_identity()
             .map_err(|e| format!("sessions: identity: {e}"))?
             .ok_or_else(|| "sessions: no identity in this state directory".to_owned())?;
-        if id.node_id() != core.keys().node_id {
+        if id.node_id() != core.keys().node_id || id.noise_pub_b64() != core.keys().noise_pub {
             return Err("sessions: identity.json changed since the daemon loaded it".into());
         }
         if self.0.identity.set(Arc::new(id)).is_err() {

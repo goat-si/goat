@@ -30,7 +30,7 @@ Baseline: `goat2` at `ac4529f02a` (#6300, P2-A), 2026-12-18.
 
 Files (the lane's scope only): `crates/goat2-pen-node/src/sessions/**`, `crates/goat2-pen-node/tests/p2d_*.rs`, this
 entry. No manifest, lock, `lib.rs`, runtime, control, CLI, Go or workflow change. Every file well under 850 lines
-(largest production file `lane.rs`, 307).
+(largest production file `secure.rs`, 335).
 
 - `secure.rs`: `Secure`, a `Link` over a `Conn`: sends serialized from encryption to the link's send (Go's `sendMu`),
   receives serialized and cancel safe, a record that fails to decrypt closes 4400, counters as Go's.
@@ -51,28 +51,47 @@ entry. No manifest, lock, `lib.rs`, runtime, control, CLI, Go or workflow change
 
 ## Decisions
 
-1. **Every link and session is held at the gate, not only announced.** An accepted link registers with `Core::admit`
-   before message 1 is read (kept by every view), so the D7a fail-closed state and the shutdown close it even
-   mid-handshake, and a link that arrives after either is closed 4404 before any read. A confirmed member session
+1. **Every link and session is held at the gate, and the gate cuts them synchronously.** An accepted link registers
+   with `Core::admit` before message 1 is read (kept by every view), so the D7a fail-closed state and the shutdown end it
+   even mid-handshake, and a link that arrives after either is closed 4404 before any read. A confirmed member session
    registers its own place (Go's `register`): kept while the view has the peer, or while a desk deferred it (Go's
-   `live.deferred` for a sync that carries the peer's own revoke); a dialed one also while this node is a member. A
-   registration refused because the peer stopped being a member between message 1 and the confirmation closes 4401. The
-   gate's close runs on a spawned task after P2-A releases its lock; no core lock is held across an `.await` (admission
-   reads an `Arc<View>`).
+   `live.deferred`); a dialed one also while this node is a member. A registration refused because the peer stopped
+   being a member between message 1 and the confirmation closes 4401. The gate's close is a `Cut`: it ends the
+   session's local I/O before the commit, the fail-closed transition or the stop returns (every send and receive,
+   a desk's included, fails with the cut's code from then on), and the wire close follows on the runtime the session was
+   made on. Close callbacks hold only the cut and the link; the session keeps its own place (`Secure::attach`) and
+   releases it when its last handle drops, so a caller cannot keep a session while dropping its registration, and a
+   session dropped without a close closes its link 1000. No core lock is held across an `.await`.
 2. **Close codes.** A view that drops the session: 4401 (Go). Fail-closed and shutdown: 4404, since the peer is still a
    member and must not read a revocation (Go has no fail-closed state; on shutdown its peers see the uplink go, 4404).
-3. **Other lanes serve their paths through desks.** P2-B registers `Mesh` and `Join` (the invite's PSK) and
-   `Signals::joining_out`; P2-E `Service` and `listed_anywhere`; P2-H `Client`, `AccountPhone`, `AccountRoomKey`,
-   `ServicePair` and `member_revoked`; P2-G `Account` and `CodeJoin`; P2-F `Addrs`; P2-C `member_session_on` and
-   `TrafficBook::set_paths`. Without a desk the answer is Go's for a node with nothing there: 4401 for joins and every
-   non-member path, the explained `unregistered` for a non-member asking for `goat2` (`clients.go:172-177`), and 4404
-   before message 2 for a member stream nobody serves yet (mesh, service, account room key), so the member never reads a
-   refusal as a revocation (Go always serves these; the deviation ends when the desks are installed).
+3. **Other lanes serve their paths through desks.** P2-B registers `Mesh` and `Join` (the invite's PSK) and a
+   `Signals` with `joining_out`; P2-E `Service` and `listed_anywhere`; P2-H `Client`, `AccountPhone`,
+   `AccountRoomKey`, `ServicePair` and `member_revoked`; P2-G `Account` and `CodeJoin`; P2-F `Addrs`; P2-C
+   `member_session_on` and `TrafficBook::set_paths`. Signals compose (each lane adds its own; any `true` counts).
+   Without a desk the answer is Go's for a node with nothing there: 4401 for joins and every non-member path, the
+   explained `unregistered` for a non-member asking for `goat2` (`clients.go:172-177`), and 4404 before message 2 for a
+   member stream nobody serves yet (mesh, service, account room key), so the member never reads a refusal as a
+   revocation (Go always serves these; the deviation ends when the desks are installed).
 4. **One accept queue.** `Sessions::accept_queue()` is Go's `d.accept`: P2-C passes it to `Uplink::new_into`, P2-F to
-   `DirectOptions::accept`. The accept loop drains its handlers for up to 5 s after the stop (the gate already closed
+   `DirectOptions::accept`. The accept loop drains its handlers for up to 5 s after the stop (the gate already cut
    them), then aborts the rest.
 5. **Session meter order.** Live sessions are listed in the order they confirmed (Go iterates a map, so its order is
    random), then the closed ones oldest first, as Go.
+6. **Nothing is admitted from a non-canonical message 1 (P1-A-D3).** The proto responder decodes the payload with the
+   phone's `SessionPayload` (exact names; `assertion` and `tempWebGrant` dropped), Go with `encoding/json`. Every payload
+   this decoder accepts and Go closes (a case-variant member Go reads last, such as `V`; an `assertion` or
+   `tempWebGrant` Go cannot decode; a repeated member) carries bytes the parsed payload does not account for. The
+   payload line's length is known from message 1's length (overhead 97 bytes), so `respond::canonical` compares it
+   with the parsed payload written back as the phone (`serde_json`) or Go (`json.Marshal`, which also escapes `<`, `>`,
+   `&`, U+2028 and U+2029) writes it; an admission of a non-canonical payload becomes a 4400 refusal before message 2,
+   where Go closes 4400. Refusals keep their own code. Every Go, phone and web initiator writes canonical payloads.
+7. **An outgoing race is held at the gate before its first dial.** `Sessions::open_member` registers the race (kept
+   while the member and this node are members) and runs it under a child of the caller's cancel that the gate's close
+   cancels; a node that failed closed or stops is refused before any dial (4404), and one that fails closed mid-race
+   ends the race (`RaceError::Canceled`). The race's place is released only after the session holds its own.
+8. **Handshake bounds and poisoning.** The responder's 10 s deadline bounds message 2's send as well as the receives;
+   the initiator bounds message 1's send and message 2's receive. A send abandoned after its record took a nonce cuts
+   the session 4400 (the peer could never decrypt the next record).
 
 ## Active Branches/SHAs
 
@@ -82,32 +101,40 @@ entry. No manifest, lock, `lib.rs`, runtime, control, CLI, Go or workflow change
 
 ## Verification Proofs
 
-On `goat/204e8d29`, base `ac4529f02a` (Linux x86_64, Go 1.27.4 fixtures built from this checkout):
+On `goat/204e8d29`, base `ac4529f02a` (Linux x86_64, 16 cores, Go 1.27.4 fixtures built from this checkout):
 
-- `cargo test --locked -p goat2-pen-node` -> exit 0: lib 9 (P2-D's `traffic` report parser and `race::control_stream`
-  included), `failclosed` 7, `lanes` 6, `switch` 5 (P2-A's, unchanged), `p2d_go_initiator` 6, `p2d_go_relay` 3.
+- `cargo test --locked -p goat2-pen-node` -> exit 0: lib 10 (P2-D's `traffic` report parser, `race::control_stream` and
+  `respond::canonical` included), `failclosed` 7, `lanes` 6, `switch` 5 (P2-A's, unchanged), `p2d_go_initiator` 7,
+  `p2d_go_relay` 5.
 - `p2d_go_initiator` (Go's own initiator, `session.InitiateHandshake` + `Confirm`, against `Daemon::install(&SessionsLane)`):
   a member's session served through a desk, three pings and pongs, metered under Go's own handshake hash with Go's
   counts (rx 5 records / 1106 bytes: KEM ciphertext, confirmation, pings; tx 3 / 18), peer marked seen; the 3 x 3 PQ
   matrix (prefer and require on both ends hybrid, `off` on either end classical, Rust `require` vs Go `off` refused 4400
   before admission, Go `require` vs Rust `off` a PQ-required bad message 2); refusals: explained `unregistered`, plain
   4401 without the ask, 4401 for a non-member `tcp` and an unserved join, 4404 for an unserved member `mesh`, a client
-  desk's explained `unlisted`, a join desk's PSK admitting the joiner (hybrid) and a wrong PSK failing message 2; a live
-  session closed 4401 by a committed revoke and the revoked key refused next; `signout.pending` failing the node closed
-  closes the live session 4404 and refuses the next link before message 1; the daemon stop closes a live session 4404
-  and flushes its meter.
+  desk's explained `unlisted`, a join desk's PSK admitting the joiner (hybrid) and a wrong PSK failing message 2; a
+  member's payload with `"V":2` or `"assertion":7` closed 4400 and the same payload canonical (and reordered) admitted;
+  a committed revoke cuts the desk's live session before `commit_mesh` returns (its next send fails 4401 at once) and Go
+  reads 4401; `signout.pending` failing the node closed closes the live session 4404 and refuses the next link before
+  message 1; the daemon stop closes a live session 4404 and flushes its meter.
 - `p2d_go_relay` (two Go `relay serve --plain` children; node A uplinked to one by a test driver standing in for P2-C):
   node B's race over `[relay where A is offline, A's relay]` wins on A's relay, hybrid, and a TCP stream reaches A's
   loopback echo and back; A's `status` (control socket) shows the closed session with B's node id and the handshake
-  hash, and A's `ls` shows 9 bytes each way under B and the relay URL with `trafficSince`; a revoke committed on A
-  closes B's live relay session 4401 and B's next race is refused 4401; Go's `goat2-pen pipe` from a third (Go) home
-  reaches A through the Go relay, echo byte-equal, exit 0, metered on A as a hybrid session with 14 bytes each way.
-- Mutation: with the member hold's membership check removed (`keep` always true) the revoke test fails on its 30 s
-  bound; restored, it passes.
+  hash, and A's `ls` shows 9 bytes each way under B and the relay URL with `trafficSince`; a revoke committed on A closes
+  B's live relay session 4401 (through a clone of the session after its `Opened` was dropped) and B's next race is
+  refused 4401; a stream that ends with FIN gives A's service a clean end, one cut before its FIN a connection reset;
+  B's race in progress ends (`Canceled`) when B fails closed, and B's next race is refused 4404 with no dial; Go's
+  `goat2-pen pipe` from a third (Go) home reaches A through the Go relay, echo byte-equal, exit 0, metered on A as a
+  hybrid session with 14 bytes each way.
+- Mutations, each restored after: the member hold's membership check removed fails the revoke test; `wr.forget()`
+  removed fails the reset test (a clean end instead of a reset); the race's gate hold removed fails the fail-closed race
+  test; the canonical check ignored fails the non-canonical test.
+- Load: both P2-D test binaries 50 times each with `RUST_TEST_THREADS=4` and a busy loop on each of the 16 cores ->
+  0 failures (every Go child and daemon proves it started before a deadline is armed).
 - `cargo clippy --locked -p goat2-pen-node --all-targets -- -D warnings` -> exit 0; `cargo fmt --all --check` -> exit 0;
   `cargo metadata --format-version 1 --no-deps | python3 scripts/check-layers.py` and `--manifests` -> `ok, 73 crates,
   0 without a layer, 0 layer violations`; `pnpm check:ratchets` -> exit 0, `rust-file-lines-over-1000` 133 / 134 (the
-  base's count; no P2-D file is near 1000 lines), `crate-layer-violations` 0 / 0; `node scripts/check-discipline.ts
+  base's count; the largest P2-D file is 335 lines), `crate-layer-violations` 0 / 0; `node scripts/check-discipline.ts
   ac4529f02a HEAD` -> 0 findings; `git diff --check` clean.
 - NOT RUN: native Windows and macOS (the new tests are `cfg(unix)`, as P2-A's; the Windows Pen job does not list
   `goat2-pen-node`, P2-A Open Gap 4); a Go daemon (`goat2-pen up`) as the peer, which needs P2-B's sync for membership
@@ -115,7 +142,22 @@ On `goat/204e8d29`, base `ac4529f02a` (Linux x86_64, Go 1.27.4 fixtures built fr
 
 ## Review
 
-Pending: Codex `gpt-6.3-astra` (high, default tier) on `c25e3c0d2e`.
+Round 1, Codex `gpt-6.3-astra` (high, default tier), on `c25e3c0d2e`: CHANGES REQUESTED, 5 P1 and 7 P2, all taken:
+
+- P1: admission used the decoder P1-A blocked for nodes. Decision 6 (canonical length check, 4400) and its test.
+- P1: the gate's close only scheduled the wire close (dropped without a runtime), so I/O and desk dispatch could follow
+  a revoke. Decision 1's `Cut`: synchronous local cut, runtime captured at registration; test asserts the cut before
+  `commit_mesh` returns.
+- P1: an outgoing race was held only after confirmation. Decision 7 and its test.
+- P1: `Opened` carried the hold beside the session. The session keeps its own place (Decision 1); the revoke test uses
+  a clone after dropping `Opened`.
+- P1: dropping Tokio's `OwnedWriteHalf` shuts it down (a FIN) before the linger-0 reset. The abort path forgets the
+  write half; the reset-vs-clean-end test.
+- P2: a cancelled send poisoned silently (now cuts 4400); handshake sends outside the deadline (now bounded); signals
+  replaced each other (now compose); the install compared only the signing-derived node id (now the Noise key too);
+  the "revoked key refused next" claim with a fresh fixture key (dropped; the relay test proves it with B's key); the
+  stop helper ignored the daemon task's result (now asserted); the pipe test's blocking wait owned the kill guard (now
+  only the pipes move to the blocking thread).
 
 ## Open Gaps
 
@@ -124,9 +166,9 @@ Pending: Codex `gpt-6.3-astra` (high, default tier) on `c25e3c0d2e`.
    of Decision 3, and P2-B serves `traffic.report` with `TrafficBook::report`.
 2. Code-join rendezvous links (`rendezvousConn`, `accept.go:116-119`) need P2-G to mark them; until then no such link
    reaches the queue and `Facts::rendezvous` stays false.
-3. P1-A-D3 still holds: message 1's payload is decoded by the phone's `SessionPayload` (exact names, no `assertion` or
-   `tempWebGrant`). For P2-D's paths a non-canonical payload from a non-Go initiator either closes 4400 where Go would
-   admit, or is read by exact name where Go reads the last case-variant member; every Go, phone and web initiator writes
-   canonical payloads. P2-H's client admission needs the `SessionPayload` change first.
+3. P1-A-D3's other direction stays: a non-canonical payload this decoder refuses (4400) where Go would admit (a
+   case-variant `stream`, a repeated member, a port outside u16) is refused here; no Go, phone or web initiator writes
+   one. P2-H's client admission needs the `SessionPayload` change (`assertion`, `tempWebGrant`) first, since Decision 6
+   refuses every payload that carries them.
 4. The handshake deadline runs on tokio's clock, not `goat2-pen-net`'s injectable one; Go's test-only `HandshakeContext`,
    `ClientConfirmed` and `ClientEnded` hooks are not ported.

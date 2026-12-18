@@ -15,9 +15,10 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use futures_util::future::BoxFuture;
 use goat2_pen_net::clock::Cancel;
-use goat2_pen_net::conn::Link;
-use goat2_pen_net::pathrace::runtime::RaceError;
+use goat2_pen_net::conn::{BoxConn, Link, LinkError};
+use goat2_pen_net::pathrace::runtime::{PathDialer, RaceError};
 use goat2_pen_node::sessions::{Paths, Secure, SessionsLane, Target};
 use goat2_pen_proto::noise::{PqMode, SessionPayload};
 use goat2_pen_proto::stream::StreamRecord;
@@ -217,6 +218,166 @@ async fn the_race_reaches_a_over_the_relay_that_answers_and_a_meters_the_stream(
     m.stop().await;
 }
 
+/// What a loopback service read from one connection: its bytes, then how the stream ended.
+async fn reader_server() -> (
+    u16,
+    tokio::sync::mpsc::UnboundedReceiver<(Vec<u8>, std::io::ErrorKind)>,
+) {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = l.accept().await {
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                let mut got = Vec::new();
+                let mut buf = [0u8; 1024];
+                let end = loop {
+                    match s.read(&mut buf).await {
+                        // a clean end reads as UnexpectedEof here
+                        Ok(0) => break std::io::ErrorKind::UnexpectedEof,
+                        Ok(n) => got.extend_from_slice(&buf[..n]),
+                        Err(e) => break e.kind(),
+                    }
+                };
+                let _ = tx.send((got, end));
+            });
+        }
+    });
+    (port, rx)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stream_cut_before_its_fin_resets_the_service_and_a_finished_one_ends_cleanly() {
+    let m = mesh().await;
+    let (port, mut ends) = reader_server().await;
+    let paths = Paths {
+        relays: vec![m.relay.url.clone()],
+        ..Paths::default()
+    };
+    let (target, cancel) = (m.target_a(), Cancel::new());
+    let open = || {
+        m.b.sessions.open_member(
+            &m.b.core,
+            &target,
+            SessionPayload::tcp(port),
+            &paths,
+            &cancel,
+        )
+    };
+    // DATA then FIN: the service reads the bytes and a clean end
+    let s = open().await.unwrap().session;
+    s.send(&StreamRecord::Data(b"abc".to_vec()).encode().unwrap())
+        .await
+        .unwrap();
+    s.send(&StreamRecord::Fin.encode().unwrap()).await.unwrap();
+    let (got, end) = tokio::time::timeout(WAIT, ends.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (got.as_slice(), end),
+        (&b"abc"[..], std::io::ErrorKind::UnexpectedEof)
+    );
+    s.close(1000).await;
+    // DATA then a close with no FIN: the service reads the bytes and a reset, never a clean end
+    let s = open().await.unwrap().session;
+    s.send(&StreamRecord::Data(b"xyz".to_vec()).encode().unwrap())
+        .await
+        .unwrap();
+    s.close(4404).await;
+    let (got, end) = tokio::time::timeout(WAIT, ends.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(end, std::io::ErrorKind::ConnectionReset, "read {got:?}");
+    m.stop().await;
+}
+
+/// A dialer that counts its dials and never connects (each dial waits until the race drops it).
+struct StuckDialer(
+    Arc<std::sync::atomic::AtomicUsize>,
+    Arc<tokio::sync::Notify>,
+);
+
+impl PathDialer for StuckDialer {
+    fn dial_relay(
+        &self,
+        _url: String,
+        _node: String,
+    ) -> BoxFuture<'static, Result<BoxConn, LinkError>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        self.1.notify_one();
+        Box::pin(std::future::pending())
+    }
+
+    fn dial_direct(
+        &self,
+        url: String,
+        node: String,
+    ) -> BoxFuture<'static, Result<BoxConn, LinkError>> {
+        self.dial_relay(url, node)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_that_fails_closed_ends_its_race_and_never_dials_again() {
+    let m = mesh().await;
+    let dials = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let dialed = Arc::new(tokio::sync::Notify::new());
+    m.b.sessions.set_dialer(Arc::new(StuckDialer(
+        Arc::clone(&dials),
+        Arc::clone(&dialed),
+    )));
+    let paths = Paths {
+        relays: vec![m.relay.url.clone()],
+        ..Paths::default()
+    };
+    let (sx, core, target) = (m.b.sessions.clone(), m.b.core.clone(), m.target_a());
+    let race = {
+        let paths = paths.clone();
+        tokio::spawn(async move {
+            sx.open_member(
+                &core,
+                &target,
+                SessionPayload::tcp(22),
+                &paths,
+                &Cancel::new(),
+            )
+            .await
+        })
+    };
+    tokio::time::timeout(WAIT, dialed.notified()).await.unwrap();
+    // the race is dialing; failing closed ends it through its place at the gate
+    std::fs::write(m.b.s.home.path("signout.pending"), b"1\n").unwrap();
+    let err = tokio::time::timeout(WAIT, race)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert!(matches!(err, RaceError::Canceled), "{err}");
+    assert!(m.b.core.fail_closed().is_some());
+    // a failed-closed node never dials: refused at the gate, 4404
+    let before = dials.load(Ordering::SeqCst);
+    let err =
+        m.b.sessions
+            .open_member(
+                &m.b.core,
+                &m.target_a(),
+                SessionPayload::tcp(22),
+                &paths,
+                &Cancel::new(),
+            )
+            .await
+            .unwrap_err();
+    assert!(
+        matches!(&err, RaceError::Start(e) if e.code() == 4404),
+        "{err}"
+    );
+    assert_eq!(dials.load(Ordering::SeqCst), before);
+    m.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_revoke_on_a_closes_bs_live_relay_session_4401() {
     let m = mesh().await;
@@ -248,12 +409,12 @@ async fn a_revoke_on_a_closes_bs_live_relay_session_4401() {
         .await
         .unwrap()
         .unwrap();
+    // the gate place lives with the session itself: a clone outlives the Opened that carried it
+    let session = Arc::clone(&opened.session);
+    drop(opened);
     m.a.revoke(&m.b.s.id.sign_pub_b64());
     let err = loop {
-        match tokio::time::timeout(WAIT, opened.session.recv())
-            .await
-            .unwrap()
-        {
+        match tokio::time::timeout(WAIT, session.recv()).await.unwrap() {
             Ok(_) => {}
             Err(e) => break e,
         }
@@ -299,6 +460,8 @@ async fn go_pipe_reaches_a_through_the_go_relay() {
     let mut stdin = child.0.stdin.take().unwrap();
     let mut stdout = child.0.stdout.take().unwrap();
     let mut stderr = child.0.stderr.take().unwrap();
+    // Only the pipes go to the blocking thread; the kill guard stays here, so a timeout below kills the child and the
+    // reads end.
     let out = tokio::task::spawn_blocking(move || {
         stdin.write_all(b"hello from go\n").unwrap();
         drop(stdin);
@@ -306,10 +469,16 @@ async fn go_pipe_reaches_a_through_the_go_relay() {
         let _ = stdout.read_to_end(&mut out);
         let mut err = String::new();
         let _ = stderr.read_to_string(&mut err);
-        let status = child.0.wait().unwrap();
-        (out, err, status)
+        (out, err)
     });
-    let (out, err, status) = tokio::time::timeout(WAIT, out).await.unwrap().unwrap();
+    let (out, err) = tokio::time::timeout(WAIT, out).await.unwrap().unwrap();
+    let mut status = None;
+    until("the pipe exited", || {
+        status = child.0.try_wait().unwrap();
+        status.is_some()
+    })
+    .await;
+    let status = status.unwrap();
     assert!(status.success(), "pipe failed: {err}");
     assert_eq!(out, b"hello from go\n", "{err}");
     let a = m.a.sessions.clone();

@@ -93,6 +93,9 @@ pub struct Offer<'a> {
     pub route: &'a Route,
     /// The link (its relay, its direct key).
     pub conn: &'a BoxConn,
+    /// Whether message 1's payload is exactly the parsed payload written back (`respond::canonical`). A desk's
+    /// admission of a non-canonical payload is turned into a 4400 refusal.
+    pub canonical: bool,
 }
 
 /// A desk's admission decision.
@@ -138,7 +141,8 @@ pub trait Desk: Send + Sync {
     fn serve(&self, core: Arc<Core>, served: Served) -> BoxFuture<'static, ()>;
 }
 
-/// What admission reads from other lanes' state. Every default is Go's answer with that state empty.
+/// What admission reads from other lanes' state. Every default is Go's answer with that state empty. Several lanes
+/// add their own; admission asks all of them (any `true` counts).
 pub trait Signals: Send + Sync {
     /// The revocation cache names this member (`revocations.IsRevoked`, P2-H).
     fn member_revoked(&self, _node_id: &str) -> bool {
