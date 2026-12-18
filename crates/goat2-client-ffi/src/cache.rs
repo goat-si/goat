@@ -434,6 +434,28 @@ pub struct ConversationCacheStats {
     pub tx_p99_micros: u64,
     pub tx_max_micros: u64,
     pub close_failures: u32,
+    /// Size of the persisted `-wal` file (0 before the file was opened by this cache).
+    pub wal_bytes: u64,
+    /// Checkpoints a reader kept from completing. A count that keeps growing means a read transaction stays open.
+    pub incomplete_checkpoints: u64,
+    /// TRUNCATE checkpoints that cut the `-wal` file to zero bytes (past `journal_size_limit_bytes`, on
+    /// `did_enter_background` and on `trim_memory`).
+    pub wal_truncations: u64,
+}
+
+/// What `ConversationCache::trim_memory` did.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct CacheTrimReport {
+    /// The cache was open and was trimmed. False when it was never opened, is closed, or the app is in the background
+    /// (a trim never opens the file).
+    pub ran: bool,
+    /// Idle reader connections closed.
+    pub closed_readers: u32,
+    pub checkpoint: Option<CacheCheckpoint>,
+    /// Free pages handed back to the file system.
+    pub vacuumed_pages: u64,
+    pub wal_bytes_before: u64,
+    pub wal_bytes_after: u64,
 }
 
 /// Why a conversation cache call did not do its work. `Paused`, `Suspended`, `StaleGeneration`, `Interrupted`
@@ -780,6 +802,9 @@ impl ConversationCache {
                     tx_p99_micros: stats.tx_p99_micros,
                     tx_max_micros: stats.tx_max_micros,
                     close_failures: stats.close_failures,
+                    wal_bytes: stats.wal_bytes,
+                    incomplete_checkpoints: stats.incomplete_checkpoints,
+                    wal_truncations: stats.wal_truncations,
                 }
             }
             None => ConversationCacheStats {
@@ -794,6 +819,35 @@ impl ConversationCache {
                 tx_p99_micros: 0,
                 tx_max_micros: 0,
                 close_failures: 0,
+                wal_bytes: 0,
+                incomplete_checkpoints: 0,
+                wal_truncations: 0,
+            },
+        }
+    }
+
+    /// Memory pressure (iOS memory warning, Android onTrimMemory): closes idle readers, frees pages, truncates the
+    /// `-wal` file to zero bytes when no other process holds WAL frames, and releases SQLite's spare heap. Never opens
+    /// the file and never throws; waits for queued writes ahead of it, so call it from the cache's work queue.
+    pub fn trim_memory(&self) -> CacheTrimReport {
+        let cache = lock(&self.state).cache.clone();
+        let report = cache.map(|cache| cache.trim_memory());
+        match report {
+            Some(report) => CacheTrimReport {
+                ran: report.ran,
+                closed_readers: report.closed_readers,
+                checkpoint: report.checkpoint.map(CacheCheckpoint::from),
+                vacuumed_pages: report.vacuumed_pages,
+                wal_bytes_before: report.wal_bytes_before,
+                wal_bytes_after: report.wal_bytes_after,
+            },
+            None => CacheTrimReport {
+                ran: false,
+                closed_readers: 0,
+                checkpoint: None,
+                vacuumed_pages: 0,
+                wal_bytes_before: 0,
+                wal_bytes_after: 0,
             },
         }
     }
