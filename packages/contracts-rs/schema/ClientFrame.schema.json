@@ -4396,6 +4396,33 @@
       ],
       "type": "string"
     },
+    "ModelFavoriteChange": {
+      "description": "One star (`favorite: true`) or unstar (`false`) in `update_settings.setModelFavorites` (v1\n`setModelFavorites`, packages/shared/src/serverSettings.ts:416-431): a star adds the model at the\nend unless it is already listed, an unstar removes it.",
+      "properties": {
+        "favorite": {
+          "description": "Whether the model is starred after this change.",
+          "type": "boolean"
+        },
+        "model": {
+          "description": "See [ModelFavorite::model].",
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "provider": {
+          "description": "See [ModelFavorite::provider].",
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "model",
+        "favorite"
+      ],
+      "type": "object"
+    },
     "ModelSelection": {
       "description": "v1 `ModelSelection`: provider instance, model and model options.",
       "properties": {
@@ -10893,6 +10920,14 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "setModelFavorites": {
+          "description": "Stars and unstars models in [crate::HostSettings::model_favorites] (goat-si/goat#6330;\nv1 `setModelFavorites`), applied in order: at most [crate::MAX_MODEL_FAVORITES] changes,\neach naming a valid provider instance id and model id. Absent leaves the list; null is\ninvalid. A person's setting; a paired phone may send it alone with `settings:write`.",
+          "items": {
+            "$ref": "#/$defs/ModelFavoriteChange"
+          },
+          "maxItems": 256,
+          "type": "array"
         },
         "showAgentCursor": {
           "description": "Sets [crate::HostSettings::show_agent_cursor]. Absent leaves it; null is invalid.",

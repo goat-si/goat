@@ -24,6 +24,7 @@ import {
   GitPreparePullRequestThreadInput,
   GlobalSkillsRpcError,
   MESSAGE_NAMED_BUILTIN_SKILLS,
+  ModelFavorite,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   ServerConfig,
   ServerProviderSkill,
@@ -93,7 +94,11 @@ import { registerGoat2RemoteLiveAccessMethods } from "./remoteLiveAccessMethods.
 import { registerGoat2ScheduledTaskMethods } from "./scheduledTasksMethods.ts";
 import { registerGoat2SlackChannelMethods } from "./slackChannelMethods.ts";
 import { registerGoat2UnifiedBotChannelMethods } from "./unifiedBotChannelMethods.ts";
-import { executionSettingsFromFrame, registerGoat2NotificationsMethods } from "./notificationsMethods.ts";
+import {
+  executionSettingsFromFrame,
+  registerGoat2NotificationsMethods,
+  updateGoat2ModelFavorites,
+} from "./notificationsMethods.ts";
 import { registerGoat2Methods } from "./shellMethod.ts";
 import { subscribeGoat2ProviderUpdates } from "./providersConfig.ts";
 import { registerGoat2SearchMethods } from "./searchMethods.ts";
@@ -515,6 +520,7 @@ export function searchGoat2Memory(
 }
 
 const decodeServerSettings = Schema.decodeUnknownSync(ServerSettings);
+const decodeModelFavorite = Schema.decodeUnknownOption(ModelFavorite);
 const decodeCuaHostStatus = Schema.decodeUnknownSync(CuaHostStatus);
 const decodeComputerUseApp = Schema.decodeUnknownSync(ComputerUseApp);
 const decodeServerProviderSkill = Schema.decodeUnknownSync(ServerProviderSkill);
@@ -777,6 +783,7 @@ function rescanGoat2GlobalSkills(
 
 interface Goat2ServerSettingsInput {
   readonly defaultExecutionMachine?: string;
+  readonly favorites?: ReadonlyArray<typeof ModelFavorite.Encoded>;
   readonly enableCua: boolean;
   readonly cuaStrictInputGuards: boolean;
   readonly finalConfirm: boolean;
@@ -793,6 +800,15 @@ function toV1ServerSettingsInput(hostSettings: HostSettings): Goat2ServerSetting
   return {
     ...(hostSettings.defaultExecutionMachine !== undefined
       ? { defaultExecutionMachine: hostSettings.defaultExecutionMachine }
+      : {}),
+    // #6330: a host that keeps stars always sends the list; without it v1 reads null (not kept).
+    // An entry v1 would refuse is left out so it cannot fail the whole settings decode.
+    ...(hostSettings.modelFavorites !== undefined
+      ? {
+          favorites: hostSettings.modelFavorites.filter((favorite) =>
+            Option.isSome(decodeModelFavorite(favorite)),
+          ),
+        }
       : {}),
     enableCua: hostSettings.computerUseEnabled ?? true,
     cuaStrictInputGuards: hostSettings.cuaStrictInputGuards ?? true,
@@ -835,6 +851,14 @@ export const registerGoat2ComputerUseMethods = () => ({
 
 export const registerGoat2SkillsMethods = () => ({
   [GLOBAL_SKILLS_WS_METHODS.globalRescan]: (wire: Wire) => rescanGoat2GlobalSkills(wire),
+});
+
+/** #6330: the one host setting a phone saves through server.updateSettings is its model picker stars. */
+export const registerGoat2ModelFavoritesMethods = () => ({
+  [WS_METHODS.serverUpdateSettings]: (wire: Wire, input: unknown) =>
+    updateGoat2ModelFavorites(wire, input, (settings) =>
+      decodeServerSettings(toV1ServerSettingsInput(settings)),
+    ),
 });
 
 /** Commands used by the mobile artifact library; missing payloads are protocol errors. */
@@ -934,6 +958,7 @@ export const goat2Methods: Record<
   registerGoat2DeviceMethods(),
   registerGoat2LiveViewMethods(),
   registerGoat2SkillsMethods(),
+  registerGoat2ModelFavoritesMethods(),
   registerGoat2MemoryLibraryMethods(),
   registerGoat2ArtifactMethods(),
   registerGoat2UsageMethods(),

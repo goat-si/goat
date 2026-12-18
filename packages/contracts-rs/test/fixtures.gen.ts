@@ -9668,6 +9668,7 @@ export const host_frame__settings = {
     "memoryEpisodicRetention": "90d",
     "memorySemanticEnabled": true,
     "memorySyncEnabled": true,
+    "modelFavorites": [],
     "newWorktreesStartFromOrigin": true,
     "notifications": {
       "awayAfterSecs": 60,
@@ -10468,6 +10469,12 @@ export const host_settings_file__example = {
     "memoryEpisodicRetention": "90d",
     "memorySemanticEnabled": true,
     "memorySyncEnabled": true,
+    "modelFavorites": [
+      {
+        "model": "gpt-6-luna",
+        "provider": "codex"
+      }
+    ],
     "newWorktreesStartFromOrigin": false,
     "notifications": {
       "awayAfterSecs": 60,
@@ -10625,6 +10632,7 @@ export const host_settings_file__future_values = {
     "memoryEpisodicRetention": "90d",
     "memorySemanticEnabled": true,
     "memorySyncEnabled": true,
+    "modelFavorites": [],
     "newWorktreesStartFromOrigin": false,
     "notifications": {
       "awayAfterSecs": 60,

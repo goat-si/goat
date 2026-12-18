@@ -145,6 +145,46 @@ fn proactive_privileged_actions_and_settings_require_settings_write() {
     assert!(!phone_frame_allowed(&remote_update));
 }
 
+/// goat-si/goat#6330: a paired phone stars models with settings:write; the stars never carry another
+/// host setting along, and another machine's list stays desktop-only.
+#[test]
+fn model_favorites_are_a_phone_setting_under_settings_write() {
+    let decode = |extra: serde_json::Value| -> ClientFrame {
+        let mut frame = serde_json::json!({
+            "type": "update_settings",
+            "reqId": "req-f",
+            "clientRequestId": "cid-f",
+            "setModelFavorites": [{ "provider": "codex", "model": "gpt-6-luna", "favorite": true }],
+        });
+        frame
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        serde_json::from_value(frame).expect("decode setModelFavorites update_settings")
+    };
+    let stars = decode(serde_json::json!({}));
+    assert_eq!(
+        phone_frame_policy(&stars),
+        PhoneFramePolicy::Scope("settings:write")
+    );
+    assert!(phone_frame_allowed_for_scopes(&stars, &["settings:write"]));
+    assert!(!phone_frame_allowed_for_scopes(
+        &stars,
+        &["orchestration:read", "orchestration:operate"]
+    ));
+    for extra in [
+        serde_json::json!({ "providerOrder": ["codex"] }),
+        serde_json::json!({ "computerUseEnabled": false }),
+        serde_json::json!({ "machine": { "nodeId": "peer-device-1", "name": "Peer Mac" } }),
+    ] {
+        assert_eq!(
+            phone_frame_policy(&decode(extra.clone())),
+            PhoneFramePolicy::LocalUiOnly,
+            "{extra}"
+        );
+    }
+}
+
 #[test]
 fn codex_hooks_phone_policy_blocks_remote_pivot_and_mutations() {
     let local_list: ClientFrame = serde_json::from_value(serde_json::json!({

@@ -95,6 +95,7 @@ const defaults = {
   tailscaleProxyRouting: false,
   cliProxyEnabled: false,
   providerOrder: [],
+  modelFavorites: [],
   remoteLiveAccess: { devices: "control", desktop: "control", browser: "control" },
   pullRequestWatchPolicy: {
     checksFailed: "react",
