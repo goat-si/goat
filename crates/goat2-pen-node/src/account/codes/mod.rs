@@ -35,6 +35,8 @@ mod go_tests;
 #[cfg(test)]
 mod harness;
 #[cfg(test)]
+mod node_tests;
+#[cfg(test)]
 mod testport;
 mod validate;
 
