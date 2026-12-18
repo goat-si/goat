@@ -30,6 +30,7 @@ import {
 } from "../surfaces.shell.ts";
 import type { HostClient } from "../host/client.ts";
 import type { BotRowData } from "../host/store.ts";
+import { botThreadKey } from "../host/cardSelectors.ts";
 import { SETTINGS_GENERAL_PATH } from "../settings/SettingsMode.tsx";
 import { runWithThreadConfirmation, type ConfirmDialogFn, type ThreadConfirmationSettings } from "../threads/threadConfirmations.ts";
 import { remoteActionDetail } from "../host/remoteAction.ts";
@@ -51,6 +52,7 @@ import {
 import type { UiState } from "./uiState.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { botNavigationIds, stepBotId } from "./botNavigation.ts";
+import { runBotTabCommand } from "./botTabCommands.ts";
 import { innerSidebarJumpItems, railSlotElement, visibleSpaceRows } from "./sidebarJump.ts";
 
 export interface ModelPickerToggleRequest {
@@ -175,6 +177,17 @@ function pinnedOrderKeysFromCards(cards: Readonly<Record<string, ThreadCard>>): 
   return keys;
 }
 
+/** Cmd/Ctrl+W in the bot view (rightPanel.close): the right panel's peeked thread, then the sheet, then the panel. */
+function closeBotRightPanel(cur: DailyShortcutStateSnapshot, deps: DailyShortcutDispatchDeps, event: DispatchableKeyboardEvent): boolean {
+  const botPanelOpen = cur.rightPanelOpen ?? cur.ui.panelOpen;
+  if (cur.ui.mode !== "bots" || !botPanelOpen) return false;
+  event.preventDefault();
+  if (cur.ui.panelThreadId) deps.setUi({ panelThreadId: null });
+  else if (cur.rightPanelOverlayOpen && deps.closeRightPanelOverlay) deps.closeRightPanelOverlay();
+  else deps.setUi({ panelOpen: false });
+  return true;
+}
+
 /** The first visible match, preferring one inside the `scope` that holds the focused element (GOAT 1 openControl). */
 function findVisibleButton(doc: Document | null | undefined, selector: string, scope: string): HTMLButtonElement | null {
   if (!doc) return null;
@@ -212,11 +225,13 @@ export function dispatchDailyShortcut(
   // Plain typing never reaches the DOM context reads below (Perf-R4).
   if (!mayMatchDailyShortcutEvent(event, lookup, deps.platform)) return false;
   const cur = deps.state;
+  // The bot view's chat is the shown bot's session thread or chat tab (#6310). Cards are keyed by machine-scoped key,
+  // so a bot on the Hub (another machine) is looked up by that key, never by its bare thread id.
   const activeThreadId =
     cur.ui.mode === "threads"
       ? cur.ui.threadId
       : cur.ui.mode === "bots"
-        ? (cur.bot?.threadId ?? null)
+        ? (cur.bot ? botThreadKey(cur.bot) : null)
         : null;
   const activeCard = activeThreadId ? (cur.cards[activeThreadId] ?? null) : null;
   const doc = deps.doc ?? (typeof document !== "undefined" ? document : null);
@@ -313,15 +328,20 @@ export function dispatchDailyShortcut(
         }
         return false;
       }
-      const botPanelOpen = cur.rightPanelOpen ?? cur.ui.panelOpen;
-      if (cur.ui.mode === "bots" && botPanelOpen) {
+      return closeBotRightPanel(cur, deps, event);
+    }
+
+    case "bot_tab": {
+      // #6310: the shown bot's tab bar acts on its active tab. The first chat never closes, so the default Cmd/Ctrl+W
+      // there keeps closing the right panel as before (a person's own botTab.close chord never does); any other command
+      // with nothing to act on leaves the key alone.
+      if (cur.ui.mode !== "bots") return false;
+      if (runBotTabCommand(action.command)) {
         event.preventDefault();
-        if (cur.ui.panelThreadId) deps.setUi({ panelThreadId: null });
-        else if (cur.rightPanelOverlayOpen && deps.closeRightPanelOverlay) deps.closeRightPanelOverlay();
-        else deps.setUi({ panelOpen: false });
         return true;
       }
-      return false;
+      const defaultClose = action.command === "close" && (lookup.isDefaultCommandBinding?.("botTab.close") ?? false);
+      return defaultClose ? closeBotRightPanel(cur, deps, event) : false;
     }
 
     case "stop_turn":

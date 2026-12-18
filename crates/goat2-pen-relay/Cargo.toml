@@ -1,0 +1,71 @@
+[package]
+name = "goat2-pen-relay"
+version = "0.0.0"
+description = "The Pen relay server of the Rust Pen host (docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md, Phase 3): transport, budgets, rooms, v2 tunnels, entitlement policy, accounting, TLS serving and the account-room and push extensions."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+# Layer 3, beside goat2-pen-node. Never a goat2-host* dependency (D10) and never quinn. The relay ports
+# pen/internal/relayserver, which imports only ident, strictjson and wire from Pen; all three are in goat2-pen-proto.
+[package.metadata.goat2]
+layer = 3
+
+# Every dependency lanes P3-A to P3-D need is declared here by P3-0, so Cargo.lock changes once. Each is already in
+# Cargo.lock at this version. ACME (instant-acme, TLS-ALPN-01) and an HTTP/2 client for APNs (h2, through hyper's
+# http2 feature) are new crates: P3-D brings them with the C4 new-dependency review.
+[dependencies]
+goat2-pen-proto.workspace = true
+# Compact JWS segments: entitlements, revocation and owner-lineage JWTs, push provider tokens (encoding/base64).
+base64.workspace = true
+bytes = "1"
+# Traffic log stamps (RFC3339 UTC), the meter's UTC month and day, push TTLs.
+chrono.workspace = true
+# Entitlement and Ed25519 JWT signatures, the account-room challenge (crypto/ed25519).
+ed25519-dalek = { version = "2.2", default-features = false, features = ["fast", "zeroize"] }
+futures-util.workspace = true
+# The revocation stream epoch and push collapse ids (encoding/hex).
+hex = "0.4"
+# HS256 revocation JWTs (crypto/hmac) and SHA-256 digests (push dedupe, ticket keys).
+hmac.workspace = true
+sha2.workspace = true
+# The public and admin listeners (server) and the push provider and OAuth token clients (client), over the stack
+# goat2-pen-net already uses.
+http-body-util = "0.1.5"
+hyper = { version = "1.13", default-features = false, features = ["client", "server", "http1"] }
+hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"] }
+# TrustProxyCIDRs (net/netip prefixes).
+ipnet = "2"
+# Challenges, WS tickets, stream epochs.
+rand.workspace = true
+# ES256 provider tokens for APNs and RS256 OAuth assertions for FCM (crypto/ecdsa, crypto/rsa).
+ring.workspace = true
+# tls12: Go's crypto/tls server accepts TLS 1.2 clients, so the relay must too (as in goat2-pen-net).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging", "tls12"] }
+# PEM certificates and keys for --tls-cert/--tls-key and the push provider keys (encoding/pem, crypto/x509).
+rustls-pki-types = "1.16"
+serde.workspace = true
+serde_json.workspace = true
+# SocketBuffer: fixed kernel send and receive buffers on every accepted connection (listen.go).
+socket2 = { version = "0.6", features = ["all"] }
+# Constant-time comparisons of admin and stream tokens (crypto/subtle).
+subtle = "2.6"
+thiserror.workspace = true
+tokio.workspace = true
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+# Server-side WebSockets over hyper upgrades with explicit message limits; no TLS feature (TLS is tokio-rustls).
+tokio-tungstenite.workspace = true
+tracing.workspace = true
+url.workspace = true
+# Roots for the push providers' HTTPS endpoints.
+webpki-roots = "0.26"
+zeroize.workspace = true
+
+[dev-dependencies]
+# Meter state and traffic log files on scratch directories.
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

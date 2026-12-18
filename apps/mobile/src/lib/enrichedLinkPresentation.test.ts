@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import type { ComposerContextId, EnvironmentId, ThreadId } from "@goat2/contracts";
 import {
+  enrichedLinkPillMaxWidth,
   enrichedLinkVariantPattern,
   enrichedSkillDisplayName,
   enrichedSkillLinkRegex,
@@ -10,6 +11,13 @@ import {
 } from "./enrichedLinkPresentation";
 
 describe("Enriched link presentation", () => {
+  it("caps link pills below the window width, at web's 24rem at most", () => {
+    expect(enrichedLinkPillMaxWidth(375)).toBe(225);
+    expect(enrichedLinkPillMaxWidth(1366)).toBe(384);
+    // Unknown width: native falls back to the text width.
+    expect(enrichedLinkPillMaxWidth(0)).toBe(0);
+    expect(enrichedLinkPillMaxWidth(Number.NaN)).toBe(0);
+  });
   it("finds thread chips with angle-bracketed destinations", () => {
     const here = "env-here" as EnvironmentId;
     expect(threadChipTargets(here, "[A](<goat-thread://v1/thread_a>)")).toEqual([

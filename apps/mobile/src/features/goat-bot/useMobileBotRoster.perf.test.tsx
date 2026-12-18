@@ -1073,6 +1073,7 @@ describe("mobile bot roster first-open performance and #6039 live path", () => {
 });
 
 it("shows mapped live cards on cold open and on timeout, without allowing partial membership to act", async () => {
+  vi.useFakeTimers();
   const registry = AtomRegistry.make();
   const owner = { clusterId: "c", nodeId: env, generation: "1", rosterRevision: "1",
     roster: { "a/goat": "main", "a/echo": "echo" } };
@@ -1100,16 +1101,33 @@ it("shows mapped live cards on cold open and on timeout, without allowing partia
     expect(grid.listedBots).toBeNull();
     expect(grid.isRosterCurrent()).toBe(false);
     expect(management.bots).toEqual([]);
-    await act(async () => registry.set(query, AsyncResult.failure(Cause.fail(
+    const timeout = () => act(async () => registry.set(query, AsyncResult.failure(Cause.fail(
       Object.assign(new Error("Could not deliver the channel message."), { rosterProblem: "timeout" }),
     ))));
+    // Three reads in all: each failure before the last leaves the kept rows refreshing, not failed.
+    for (const delay of [2_000, 4_000]) {
+      await timeout();
+      expect(grid.bots.map(row => row.profile?.name)).toEqual(["GOAT"]);
+      expect(grid.error).toBeNull();
+      expect(grid.loadingBots).toBe(true);
+      await act(async () => vi.advanceTimersByTimeAsync(delay));
+      // The retry re-read the real query: under way, still no failure.
+      expect(registry.get(query).waiting).toBe(true);
+      expect(grid.error).toBeNull();
+      expect(grid.canRetryBots).toBe(false);
+    }
+    await timeout();
     expect(grid.bots.map(row => row.profile?.name)).toEqual(["GOAT"]);
+    expect(grid.loadingBots).toBe(false);
     expect(grid.error).toBe("Bots did not answer in time.");
     expect(grid.canRetryBots).toBe(true);
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect(registry.get(query).waiting).toBe(false);
     await act(async () => refuseConnection(registry, env));
     expect(grid.bots).toEqual([]);
   } finally {
     await act(async () => root.unmount());
     registry.dispose();
+    vi.useRealTimers();
   }
 });

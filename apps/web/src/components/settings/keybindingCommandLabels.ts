@@ -12,6 +12,12 @@ type NamedCommand = Exclude<
 const NAMED_COMMAND_LABELS: Record<NamedCommand, string> = {
   "bot.previous": msg("Bot: Previous"),
   "bot.next": msg("Bot: Next"),
+  "botTab.new": msg("Bot Chat: New Tab"),
+  "botTab.close": msg("Bot Chat: Close Tab"),
+  "botTab.rename": msg("Bot Chat: Rename Tab"),
+  "botTab.next": msg("Bot Chat: Next Tab"),
+  "botTab.previous": msg("Bot Chat: Previous Tab"),
+  "botTab.reopen": msg("Bot Chat: Reopen Closed Tab"),
   "thread.rename": msg("Thread: Rename"),
   "thread.stop": msg("Thread: Stop"),
   "thread.steerQueuedMessage": msg("Queue: Send First Queued Message"),

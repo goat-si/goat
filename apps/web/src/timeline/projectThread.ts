@@ -27,7 +27,8 @@ import { askAnswer } from "../host/askAnswer.ts";
 import { upgradeLegacyContextMessage } from "@goat2/shared/composerContextLegacy";
 import { extractCapabilityContextForDisplay } from "../composer/composerCapabilityContext.ts";
 import { userMessageIdForRequest } from "./outboxTimeline.tsx";
-import { couldBeBotNoReplyPlaceholderPrefix, createBotNotifyDeduper, createBotResultWatermarks, isBotNoReplyPlaceholder, type BotResultWatermarkSeed } from "../host/botNotifyDedup.ts";
+import { createBotNotifyDeduper, createBotResultWatermarks, type BotResultWatermarkSeed } from "../host/botNotifyDedup.ts";
+import { couldBeSuppressedBotAssistantReplyPrefix, isSuppressedBotAssistantReply, sanitizeBotAssistantText } from "../bot-home/botReplySanitizer.ts";
 import {
   createComputerUseHistoryTracker,
   cuaHistoryEntryAttachmentId,
@@ -534,7 +535,8 @@ export function projectGoat2Lines(
       prior.entry["message"] = message;
       prior.entry["updatedAt"] = at;
     } else {
-      place({ ...base(threadId, `input:${inputId}`, runId, at, "completed", ordinal++), type: "system_notice", message, severity: "info" } as Encoded);
+      const noticeId = notice.kind === "answer" ? `decision-answer:${inputId}` : `input:${inputId}`;
+      place({ ...base(threadId, noticeId, runId, at, "completed", ordinal++), type: "system_notice", message, severity: "info" } as Encoded);
     }
     return true;
   };
@@ -755,9 +757,13 @@ export function projectGoat2Lines(
         if (isKnownTurnItem(item) && item.type === "assistant_message" && botThread) {
           // After the run's delivered result: the model closing its turn, never a bubble (botNotifyDedup.ts).
           if (resultWatermarks.hides(line.runId)) break;
-          // A whole-reply placeholder ("NO_REPLY", "No response.") says nothing for the person: no bubble.
-          if (!item.streaming && isBotNoReplyPlaceholder(item.text)) break;
-          if (!item.streaming && !notifyDeduper.acceptAssistantMessage(line.runId, item.text)) break;
+          // A whole-reply placeholder ("NO_REPLY", "No response.", or NO_REPLY + leaked prompt XML) says nothing for the person: no bubble.
+          if (!item.streaming && isSuppressedBotAssistantReply(item.text)) break;
+          const sanitizedText = sanitizeBotAssistantText(item.text);
+          if (!item.streaming && !notifyDeduper.acceptAssistantMessage(line.runId, sanitizedText)) break;
+          const sanitizedItem = sanitizedText === item.text ? item : { ...item, text: sanitizedText };
+          place(keyed(fromTurnItem(sanitizedItem), owners, line.runId, owners.claim(item.id, line.runId)));
+          break;
         }
         place(keyed(fromTurnItem(item), owners, line.runId, owners.claim(item.id, line.runId)));
         break;
@@ -769,14 +775,16 @@ export function projectGoat2Lines(
           place({ ...base(threadId, `notify:${line.seq}`, line.runId, line.at, "completed", ordinal++), type: "system_notice", message: line.text, severity: "info" } as Encoded);
           break;
         }
-        if (!botThread || (line.kind === "result" && isBotNoReplyPlaceholder(line.text))) break;
-        if (!notifyDeduper.acceptUserNotified(line.runId, line.kind, line.text)) break;
+        if (!botThread || ((line.kind === "result" || line.kind === "ack") && isSuppressedBotAssistantReply(line.text))) break;
+        const sanitizedText = sanitizeBotAssistantText(line.text);
+        if (!sanitizedText.trim()) break;
+        if (!notifyDeduper.acceptUserNotified(line.runId, line.kind, sanitizedText)) break;
         const id = `notify:${line.seq}`;
         place({
           ...base(threadId, id, line.runId, line.at, "completed", ordinal++),
           type: "assistant_message",
           messageId: id,
-          text: line.text,
+          text: sanitizedText,
           streaming: false,
           // Person-facing `user.notified` bubbles are explicit replies, never folded into v1's turn-fold.
           phase: "final_answer",
@@ -893,14 +901,20 @@ export function withStreaming(projected: ProjectedLines, input: Pick<Goat2Thread
   const { activeRunId, activeRunStartedAt } = projected;
   // Bot threads: the live run already delivered its result, so its assistant text is turn-closing chatter.
   const hidesLiveText = activeRunId !== null && projected.postResultRunIds?.has(activeRunId) === true;
-  const hidesLivePlaceholder = (text: string) => projected.botThread === true && couldBeBotNoReplyPlaceholderPrefix(text);
+  const hidesLivePlaceholder = (text: string) => projected.botThread === true && couldBeSuppressedBotAssistantReplyPrefix(text);
   let ordinal = projected.nextOrdinal;
   const owners = projected.itemOwners;
   const order: Encoded[] = running
     .filter(shownAsRow)
     .filter((item) => !(item.type === "assistant_message" && item.runId !== null && projected.postResultRunIds?.has(item.runId) === true))
     .filter((item) => !(item.type === "assistant_message" && hidesLivePlaceholder(input.streaming[item.id] ?? item.text)))
-    .map((item) => ({ ...keyed(fromTurnItem(item), owners, item.runId, owners.key(item.id, item.runId)), ordinal: ordinal++ }));
+    .map((item) => {
+      const normalized =
+        projected.botThread === true && item.type === "assistant_message"
+          ? { ...item, text: sanitizeBotAssistantText(item.text) }
+          : item;
+      return { ...keyed(fromTurnItem(normalized), owners, item.runId, owners.key(item.id, item.runId)), ordinal: ordinal++ };
+    });
   for (const [itemId, text] of entries) {
     const kind = input.streamKinds?.[itemId] ?? "assistant_text";
     if (kind === "assistant_text" && (hidesLiveText || hidesLivePlaceholder(text))) continue;
@@ -909,10 +923,12 @@ export function withStreaming(projected: ProjectedLines, input: Pick<Goat2Thread
     const key = owners.key(itemId, activeRunId);
     const head = base(threadId, key, activeRunId, at, "running", ordinal++);
     switch (kind) {
-      case "assistant_text":
+      case "assistant_text": {
+        const displayText = projected.botThread === true ? sanitizeBotAssistantText(text) : text;
         // Same message id as the finished item (engines finish under the streamed item's id), so the row keeps its key.
-        order.push({ ...head, type: "assistant_message", messageId: key, text, streaming: true });
+        order.push({ ...head, type: "assistant_message", messageId: key, text: displayText, streaming: true });
         break;
+      }
       case "reasoning_text":
       case "reasoning_summary_text":
         order.push({ ...head, type: "reasoning", text, streaming: true });

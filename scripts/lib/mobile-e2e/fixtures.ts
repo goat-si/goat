@@ -88,6 +88,11 @@ export const SEED_THREADS: ReadonlyArray<SeedThread> = [
     prompt: "[seed:visual] Show this week's pairing success rate as a live visual named Report.",
   },
   { key: "board", title: "Release readiness", prompt: "[seed:board] Review release readiness." },
+  {
+    key: "links",
+    title: "Lane results with thread links",
+    prompt: "[seed:links] Summarize what each lane changed and link each lane's thread.",
+  },
 ];
 
 export const SEED_BOT_NAME = "GOAT Bot";
@@ -152,6 +157,26 @@ export function replayScript(screenshot: Buffer = mockScreenshotPng()): ReplaySc
         steps: [
           // A bare title= in the fence info string (GOAT 1's grammar): the visual's header reads "Report" on web and phone.
           { text: "Pairing succeeded on 49 of 50 tries this week.\n\n```live-html title=Report\n<div style=\"font:600 15px system-ui;padding:12px\">Pairing success <b>98%</b> (49 of 50)</div>\n```\n" },
+        ],
+      },
+      {
+        // Thread links inside parentheses, short and long, Korean and English (IMG_3446). The launch gives the turn a
+        // thread card, so the RN list draws this thread and its links as pills, as for a coordinator turn.
+        match: "[seed:links]",
+        steps: [
+          tool("k1", "mcp__goat__goat_thread_launch", "other",
+            { title: "Fix mobile first-screen bot load timeout, premature failure flash and missing retry", prompt: "Fix the first-screen bot load." },
+            JSON.stringify({ threadId: "thr_seed_first_screen", title: "Fix mobile first-screen bot load timeout, premature failure flash and missing retry" })),
+          {
+            text: [
+              "## Lane results",
+              "",
+              "- 모바일",
+              "  - 모바일 첫 화면 봇 로딩 끊김·실패 깜빡임 ([Fix mobile first-screen bot load timeout, premature failure flash and missing retry](goat-thread://v1/thr_seed_first_screen)): 호스트 타임아웃은 그대로 두고 다시 시도 버튼을 살렸습니다.",
+              "  - Settings rows ([Settings copy](goat-thread://v1/thr_seed_settings_copy)): the short title stays inline with its parentheses.",
+              "- Pen direct dial backoff ([Pen direct dial retries back off from 250 ms to 4 s under load on every machine](goat-thread://v1/thr_seed_pen_backoff)), 50/50 runs green.",
+            ].join("\n"),
+          },
         ],
       },
       {

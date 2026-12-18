@@ -7,6 +7,7 @@ import {
   setDefaultGoat2ShellCursorPersistence,
   retireGoat2ThreadCursor,
   setDefaultGoat2ThreadCursorPersistence,
+  setGoat2BotRosterListWaitMs,
   setHydrationSchedulingEnabled,
   type Goat2ShellCursorPersistence,
   type Goat2ThreadCursorPersistence,
@@ -97,6 +98,12 @@ import * as ConnectionPlatform from "./platform";
 import { forkLayerInScope, withBootConnectivityCoalescing } from "./runtime-boot";
 
 export const MOBILE_PING_INTERVAL = "45 seconds" as const;
+/**
+ * One bot roster read's budget. A cold card catch-up through a Pen relay on cellular can take several
+ * seconds; the runtime's three-second default failed the Bots tab's first reads while that catch-up
+ * was still arriving. Five times the default, inside one connection setup attempt (15 to 45 s).
+ */
+export const MOBILE_BOT_ROSTER_WAIT_MS = 15_000;
 export {
   MAX_ACTIVE_MOBILE_SOCKETS,
   MOBILE_HYBRID_SOCKET_CAP_ENABLED,
@@ -669,6 +676,7 @@ export function clearMobileResumeData(environmentId: string) {
 
 registerAppBackgroundFlushHook(flushGoat2PendingPersistence);
 setDefaultGoat2ShellCursorPersistence(mobileGoat2ShellCursorPersistence);
+setGoat2BotRosterListWaitMs(MOBILE_BOT_ROSTER_WAIT_MS);
 /** The KV path's encoding and per-thread cap, shared with the conversation cache. */
 const mobileThreadBaselineCodec: ThreadBaselineCodec<PersistedThreadBaseline> = {
   encode: (baseline) => {

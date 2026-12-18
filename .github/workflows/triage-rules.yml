@@ -1,0 +1,30 @@
+name: Triage rules
+
+# Unit tests for the issue triage and PR labeler rules, on PRs that change them. The live workflows run the
+# default branch's copy, so a rule change is proven here before it lands.
+
+on:
+  pull_request:
+    paths:
+      - '.github/scripts/triage-*'
+      - '.github/scripts/issue-triage*'
+      - '.github/scripts/pr-labeler*'
+      - '.github/scripts/label-sync*'
+      - '.github/workflows/issue-triage.yml'
+      - '.github/workflows/pr-labeler.yml'
+      - '.github/workflows/triage-rules.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Triage rule tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Run the rule tests
+        run: node --test .github/scripts/triage-labels.test.cjs .github/scripts/issue-triage.test.cjs .github/scripts/pr-labeler.test.cjs .github/scripts/triage-backfill.test.cjs
