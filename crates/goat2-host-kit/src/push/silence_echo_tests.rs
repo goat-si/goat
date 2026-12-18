@@ -214,7 +214,9 @@ fn shared_rust_ts_parity_vectors() {
     }
     // Where a live stream starts showing a reply that opens with a placeholder and a leaked echo
     // before its answer (TypeScript: stripLeadingNoReplyEcho).
-    let cases = vectors["answerAfterEcho"].as_array().expect("answerAfterEcho");
+    let cases = vectors["answerAfterEcho"]
+        .as_array()
+        .expect("answerAfterEcho");
     assert!(cases.len() > 10);
     for case in cases {
         let text = case[0].as_str().expect("text");
