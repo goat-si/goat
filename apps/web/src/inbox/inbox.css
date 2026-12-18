@@ -441,7 +441,7 @@
   padding: 10px 12px;
   border-radius: 10px;
   border: 0;
-  background-color: var(--surface-code-well, #F5F6F8);
+  background-color: var(--surface-code-well);
   text-align: left;
   cursor: pointer;
   color: var(--goat2-ink, #111215);
@@ -449,8 +449,14 @@
 }
 
 .goat2-inbox-option:hover:not(:disabled) {
-  background-color: var(--surface-row-hover, #EAECF0);
+  background-color: var(--surface-row-hover);
   transition-duration: 0ms;
+}
+
+/* A tag inside an option (InboxDecisionCard's "Recommended") is a tonal label: no third border inside option + card. */
+.goat2-inbox-option [data-inbox-recommended] {
+  border-color: transparent;
+  background-color: var(--surface-row-hover);
 }
 
 .goat2-inbox-option:focus-visible {

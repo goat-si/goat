@@ -17,6 +17,7 @@ import { FAINT, INK, LINE, MUTED, Toggle, text } from "../providers/ui.tsx";
 import { syncHostAgentCursorSettings } from "../surfaces.ts";
 import { useCuaCopy, type CuaLocale } from "../surfaces.ts";
 import type { HostSettingsUpdatePatch, ScopedHostSettingsSaveOutcome } from "./scopedHostSettings.ts";
+import "./computerUseCursorCard.css";
 
 export type CursorSettingsFeedStatus = "loading" | "live" | "unavailable";
 
