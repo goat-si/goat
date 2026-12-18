@@ -18,21 +18,22 @@ function isThin(item: AnswerItem): boolean {
 }
 
 /** The question requests whose item keeps the message before it: still open, or answered (replay_fold.rs QuestionRequests). */
-function questionKeepsContext(lines: readonly LogLine[]): (itemId: string, requestId: string) => boolean {
+function questionKeepsContext(lines: readonly LogLine[]): (runId: string, itemId: string, requestId: string) => boolean {
+  // By the request's run (empty for a thread-level request) and item, as the web's runId/itemId key.
   const requestByItem = new Map<string, string>();
   const open = new Set<string>();
   const answered = new Set<string>();
   for (const line of lines) {
     if (line.type === "request.opened") {
-      if (line.itemId != null) requestByItem.set(line.itemId, line.requestId);
+      if (line.itemId != null) requestByItem.set(`${line.runId ?? ""}/${line.itemId}`, line.requestId);
       open.add(line.requestId);
     } else if (line.type === "request.resolved") {
       open.delete(line.requestId);
       if (line.outcome === "answered") answered.add(line.requestId);
     }
   }
-  return (itemId, requestId) =>
-    [requestId, requestByItem.get(itemId)].some((id) => id !== undefined && (answered.has(id) || open.has(id)));
+  return (runId, itemId, requestId) =>
+    [requestId, requestByItem.get(`${runId}/${itemId}`)].some((id) => id !== undefined && (answered.has(id) || open.has(id)));
 }
 
 /** The replay with settled turns folded, and one digest per turn that omitted lines. */
@@ -69,16 +70,15 @@ export function fakeFoldSettledTurns(lines: readonly LogLine[]): { readonly line
       }
     }
     // The nearest assistant message before a question still open or answered; the walk stops at an earlier question,
-    // a user message and a steer into the run.
+    // a user message and a steer the engine accepted into the run.
     for (let index = start; index < end; index += 1) {
       const line = lines[index];
       if (line?.type !== "item.completed" || line.runId !== runId || line.item.type !== "user_input_request") continue;
-      if (!keepsContext(line.item.id, (line.item as { requestId: string }).requestId)) continue;
+      if (!keepsContext(runId, line.item.id, (line.item as { requestId: string }).requestId)) continue;
       for (let previous = index - 1; previous > start; previous -= 1) {
         const candidate = lines[previous];
         if (candidate === undefined) break;
-        if (candidate.type === "input.steering" && candidate.runId === runId) break;
-        if (candidate.type === "input.delivered" && candidate.runId === runId && candidate.as === "steer") break;
+        if (candidate.type === "input.delivered" && candidate.runId === runId && candidate.as === "steer" && candidate.outcome === "accepted") break;
         if (candidate.type !== "item.completed" || candidate.runId !== runId) continue;
         if (candidate.item.type === "user_input_request" || candidate.item.type === "user_message") break;
         if (candidate.item.type === "assistant_message") {

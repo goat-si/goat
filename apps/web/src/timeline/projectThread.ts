@@ -338,8 +338,16 @@ export function composeGoat2History(sources: ReadonlyArray<Pick<Goat2ThreadInput
     for (const line of source.lines) bySeq.set(line.seq, line);
     const lines = [...bySeq.values()].sort((a, b) => a.seq - b.seq);
     const projected = source.projected ?? projectGoat2Lines(source.threadId, lines);
-    for (const id of projected.answeredRequestIds) answeredRequestIds.add(id);
     const qualify = (id: string) => qualifyHistoryId(source.threadId, id);
+    // A request id stays as the item's own; a `runId/itemId` key takes the qualified run and item the composed item has.
+    for (const id of projected.answeredRequestIds) {
+      answeredRequestIds.add(id);
+      const slash = id.indexOf("/");
+      if (slash > 0) {
+        const runId = id.slice(0, slash);
+        answeredRequestIds.add(`${qualify(runId)}/${qualifyHistoryItemId(source.threadId, id.slice(slash + 1), runId)}`);
+      }
+    }
     const owners = new ItemIdOwners();
     const originalItems = new Map<string, { itemId: string; runId: string | null; messageId?: string }>();
     for (const line of lines) {

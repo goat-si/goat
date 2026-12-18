@@ -41,6 +41,12 @@ Follow-up to #6048 / PR #6052, which kept it readable only while the question wa
   questions.
 - The same review found a P2: a fork kept only its own answered ids. `composeGoat2History` now collects every
   source's answered request ids, and the fork projection passes them on (`forkHistoryProjection.ts`).
+- Review round 2 reported 0 P0 and 0 P1. Its P2 and P3 findings are fixed here:
+  - the host fold (and its TS copy) keys the item-to-request fallback by run and item, so a reused item id in a later
+    run cannot take over an earlier answer;
+  - only a steer the engine accepted splits the walk, since the timeline shows no declined or refused steer;
+  - fork composition also adds the qualified form of each `runId/itemId` answered key;
+  - the fork test uses unique sequence numbers and checks the rendered draft.
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
@@ -59,12 +65,14 @@ On the PR head, from `apps/web` / `apps/mobile`:
 - `pnpm lint:oxlint`: exit 0. `pnpm check:ratchets`: exit 0, every ratchet PASS, no baseline lowered.
 - `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings. `git diff --check origin/goat2...HEAD`: clean.
 
-- Host: `cargo test -p goat2-host-ws --lib replay_fold`: 11 passed. The 2 new keep tests failed before the host
-  change. `cargo fmt -p goat2-host-ws --check` is clean, and `cargo clippy -p goat2-host-ws --all-targets -- -D warnings`
+- Host: `cargo test -p goat2-host-ws --lib replay_fold`: 13 passed. The 2 round-1 keep tests failed before the host
+  change. The 2 round-2 tests (declined or refused steer, reused item id) failed on the round-1 fold.
+  `cargo fmt -p goat2-host-ws --check` is clean, and `cargo clippy -p goat2-host-ws --all-targets -- -D warnings`
   reports no warnings.
 - Web replay and fork: the new `turnFolds.test.ts` replay test fails without the `fakeFold.ts` change, and the new
-  `projectThread.test.ts` fork test fails without the `forkHistoryProjection.ts` change. Both pass with them. Web
-  `src/timeline`, `MessagesTimeline` and `src/host/fake-host` tests: 72 files, 527 tests passed.
+  `projectThread.test.ts` fork test fails without the `forkHistoryProjection.ts` change, and its qualified-key case
+  fails without the qualified keys in `composeGoat2History`. All pass with them.
+- Web `src/timeline`, `MessagesTimeline` and `src/host/fake-host` tests: 72 files, 528 tests passed.
 
 NOT RUN: mobile simulator run, before and after screenshots, `cargo test --workspace`.
 
@@ -75,5 +83,5 @@ NOT RUN: mobile simulator run, before and after screenshots, `cargo test --works
   as web does.
 - A `decision` ask writes no `user_input_request` item on web, so there is nothing to anchor the draft to. That is
   unchanged from #6052.
-- Fork threads: an inherited answered question matches by its request id. The `runId/itemId` fallback key is still
-  not qualified for inherited items (as in #6052), and open questions inherited from a parent still fold.
+- Fork threads: an inherited answered question matches by its request id or by its qualified run and item. Open
+  questions inherited from a parent still fold, as in #6052.

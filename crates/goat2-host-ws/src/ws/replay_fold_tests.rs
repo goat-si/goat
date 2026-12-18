@@ -584,3 +584,84 @@ fn fold_charge_frees_only_lines_the_fold_leaves_out() {
     assert_eq!(charge.charge(&line(reasoning()), 100), 100);
     assert_eq!(charge.pending_bytes(), 0);
 }
+
+#[test]
+fn only_an_accepted_steer_between_the_draft_and_the_question_folds_the_draft() {
+    for (outcome, draft_stays) in [("declined", true), ("refused", true), ("accepted", false)] {
+        let mut seq = 0;
+        let mut lines = asked_turn(&mut seq, "run_1", "answered");
+        let question = lines
+            .iter()
+            .position(|(line, _)| matches!(&line.event, LogEvent::ItemCompleted(c) if c.item.id.as_str() == "item_req-ask"))
+            .unwrap();
+        let steer = event(
+            json!({"type": "input.delivered", "inputId": "steer-1", "runId": "run_1", "as": "steer", "outcome": outcome}),
+        );
+        lines.insert(question, line(lines[question].0.seq, T0, steer));
+        lines.extend(settled_turn(&mut seq, "run_2", &"Long answer. ".repeat(40)));
+        let kept = types(&fold_settled_turns(lines).0);
+        assert_eq!(
+            kept.contains(&"item:draft".to_owned()),
+            draft_stays,
+            "{outcome}: {kept:?}"
+        );
+    }
+}
+
+/// An engine question whose item request id differs from the host request that names the item.
+fn engine_question_turn(
+    seq: &mut u64,
+    run: &str,
+    item_request: &str,
+    host_request: &str,
+    outcome: &str,
+) -> Vec<(LogLine, usize)> {
+    let events = vec![
+        started(run),
+        item(
+            run,
+            "ticket",
+            json!({"type": "command_execution", "input": "ls", "exitCode": 0}),
+        ),
+        item(
+            run,
+            &format!("draft-{run}"),
+            phased("Draft for this run.", "commentary"),
+        ),
+        item(
+            run,
+            "q",
+            json!({"type": "user_input_request", "requestId": item_request, "questions": [{
+                "id": "review", "header": "Draft", "question": "Does this draft work?",
+                "options": [{"label": "Yes", "description": "Send it"}, {"label": "No", "description": "Change it"}]
+            }]}),
+        ),
+        event(
+            json!({"type": "request.opened", "requestId": host_request, "runId": run, "itemId": "q", "kind": "question", "summary": "Does this draft work?"}),
+        ),
+        event(json!({"type": "request.resolved", "requestId": host_request, "outcome": outcome})),
+        item(run, "final", phased("Done.", "final_answer")),
+        finished(run),
+        checkpoint(),
+    ];
+    events
+        .into_iter()
+        .map(|event| {
+            *seq += 1;
+            line(*seq, T0, event)
+        })
+        .collect()
+}
+
+#[test]
+fn a_reused_item_id_in_a_later_run_does_not_take_over_an_earlier_answer() {
+    let mut seq = 0;
+    let mut lines = engine_question_turn(&mut seq, "run_1", "native-1", "host-1", "answered");
+    lines.extend(engine_question_turn(
+        &mut seq, "run_2", "native-2", "host-2", "cancel",
+    ));
+    lines.extend(settled_turn(&mut seq, "run_3", &"Long answer. ".repeat(40)));
+    let kept = types(&fold_settled_turns(lines).0);
+    assert!(kept.contains(&"item:draft-run_1".to_owned()), "{kept:?}");
+    assert!(!kept.contains(&"item:draft-run_2".to_owned()), "{kept:?}");
+}

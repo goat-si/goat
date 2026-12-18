@@ -14,8 +14,8 @@
 use std::collections::{HashMap, HashSet};
 
 use goat2_contracts::{
-    AssistantMessagePhase, DeliveredAs, FoldedTurnDigest, LogEvent, LogLine, RequestOutcome, RunId,
-    TurnItemBody, is_substantive_assistant_reply_text,
+    AssistantMessagePhase, DeliveredAs, DeliveryOutcome, FoldedTurnDigest, LogEvent, LogLine,
+    RequestOutcome, RunId, TurnItemBody, is_substantive_assistant_reply_text,
 };
 
 /// A turn's answer shorter than this many characters, with no heading, code, table or list, is
@@ -68,9 +68,10 @@ pub fn fold_settled_turns(
 /// answeredQuestionContextIds). The fold keeps that message here so the clients have it.
 #[derive(Default)]
 struct QuestionRequests {
-    /// The request a `request.opened` names for an item (a host request id can differ from the
-    /// engine item's own request id).
-    request_by_item: HashMap<String, String>,
+    /// The request a `request.opened` names for an item, keyed by the request's run (empty for a
+    /// thread-level request) and the item id, as the web's `runId/itemId` key (a host request id
+    /// can differ from the engine item's own request id, and item ids can repeat across runs).
+    request_by_item: HashMap<(String, String), String>,
     open: HashSet<String>,
     answered: HashSet<String>,
 }
@@ -83,9 +84,10 @@ impl QuestionRequests {
                 LogEvent::RequestOpened(opened) => {
                     let id = opened.request_id.as_str().to_owned();
                     if let Some(item) = &opened.item_id {
+                        let run = opened.run_id.as_ref().map_or("", |run| run.as_str());
                         requests
                             .request_by_item
-                            .insert(item.as_str().to_owned(), id.clone());
+                            .insert((run.to_owned(), item.as_str().to_owned()), id.clone());
                     }
                     requests.open.insert(id);
                 }
@@ -103,20 +105,21 @@ impl QuestionRequests {
     }
 
     /// The question item keeps the message before it: its request is open or answered.
-    fn keeps_context(&self, item_id: &str, request_id: &str) -> bool {
-        [
-            Some(request_id),
-            self.request_by_item.get(item_id).map(String::as_str),
-        ]
-        .into_iter()
-        .flatten()
-        .any(|id| self.answered.contains(id) || self.open.contains(id))
+    fn keeps_context(&self, run: &RunId, item_id: &str, request_id: &str) -> bool {
+        let by_item = self
+            .request_by_item
+            .get(&(run.as_str().to_owned(), item_id.to_owned()));
+        [Some(request_id), by_item.map(String::as_str)]
+            .into_iter()
+            .flatten()
+            .any(|id| self.answered.contains(id) || self.open.contains(id))
     }
 }
 
 /// The message a question that keeps its context was about: the nearest assistant message of the
 /// turn's own run before each such question. The walk stops at an earlier question, a user message
-/// and a steer into the run, as the clients' walk does.
+/// and a steer the engine accepted into the run, as the clients' walk does (a declined or refused
+/// steer shows no message in the timeline, so it splits nothing).
 fn question_context(
     lines: &[(LogLine, usize)],
     start: usize,
@@ -133,7 +136,7 @@ fn question_context(
             continue;
         };
         if &completed.run_id != run
-            || !questions.keeps_context(completed.item.id.as_str(), request_id.as_str())
+            || !questions.keeps_context(run, completed.item.id.as_str(), request_id.as_str())
         {
             continue;
         }
@@ -149,9 +152,10 @@ fn question_context(
                     }
                     _ => {}
                 },
-                LogEvent::InputSteering(steering) if &steering.run_id == run => break,
                 LogEvent::InputDelivered(delivered)
-                    if &delivered.run_id == run && delivered.delivered_as == DeliveredAs::Steer =>
+                    if &delivered.run_id == run
+                        && delivered.delivered_as == DeliveredAs::Steer
+                        && delivered.outcome == DeliveryOutcome::Accepted =>
                 {
                     break;
                 }
