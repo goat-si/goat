@@ -1066,7 +1066,10 @@ mod tests {
             let conn = Arc::clone(&conn);
             tokio::spawn(async move { conn.write_frame(OP_BINARY, &[9; 100]).await })
         };
-        tokio::task::yield_now().await;
+        // Proceed once the DATA write holds the lock.
+        while conn.w.try_lock().is_ok() {
+            tokio::task::yield_now().await;
+        }
         let pong = conn.write_control(OP_PONG, b"p").await;
         assert_eq!(pong.unwrap_err().kind(), io::ErrorKind::TimedOut);
         assert!(

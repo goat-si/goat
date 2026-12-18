@@ -85,9 +85,12 @@ pub async fn read_loop(room: &Arc<Room>, k: &Arc<Sock>, rd: &mut WsReader, handl
                 room.peer_gone(k, code);
                 return;
             }
+            // The read failed (Go's `closeCode` of a read error is 1006). The close handshake still drains after this
+            // side's close: a reader that only lost its pong's turn at the write lock is alive, and Go's
+            // `waitCloseHandshake` reads it. A dead or aborted connection ends the drain at once.
             Read::Gone => {
                 room.peer_gone(k, 1006);
-                return;
+                handling = false;
             }
         }
     }
