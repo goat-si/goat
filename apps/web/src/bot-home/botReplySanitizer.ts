@@ -27,9 +27,8 @@ const PARTIAL_ENVELOPE_PREFIXES = [
   "<ADDITIONAL_METADATA>",
 ] as const;
 
-const INTERNAL_STREAM_PREFIXES = [
-  "user\n<USER_REQUEST>",
-  "user\r\n<USER_REQUEST>",
+const PARTIAL_INTERNAL_LINE_PREFIXES = [
+  "user",
   "<USER_REQUEST>",
   "<ADDITIONAL_METADATA>",
   "<remote_reports>",
@@ -248,12 +247,47 @@ function isStructuralInternalTag(
   return null;
 }
 
+function isPartialInternalLine(trimmedLine: string): boolean {
+  if (trimmedLine.length === 0) return true;
+  return PARTIAL_INTERNAL_LINE_PREFIXES.some((prefix) => prefix.startsWith(trimmedLine));
+}
+
+function consumeInternalTagBlock(
+  lines: readonly string[],
+  startIndex: number,
+  openTag: "<USER_REQUEST>" | "<ADDITIONAL_METADATA>" | "<remote_reports>",
+): { readonly nextIndex: number; readonly valid: boolean } {
+  const closeTag = INTERNAL_TAG_CLOSERS[openTag];
+  const firstTrimmed = lines[startIndex]?.trim() ?? "";
+  if (closeTag !== undefined) {
+    const inlineCloseIdx = firstTrimmed.indexOf(closeTag, openTag.length);
+    if (inlineCloseIdx >= 0) {
+      const trailing = firstTrimmed.slice(inlineCloseIdx + closeTag.length).trim();
+      return { nextIndex: startIndex + 1, valid: trailing.length === 0 };
+    }
+  }
+  let i = startIndex + 1;
+  while (i < lines.length) {
+    const candidate = lines[i]?.trim() ?? "";
+    i += 1;
+    if (closeTag !== undefined) {
+      const closeIdx = candidate.indexOf(closeTag);
+      if (closeIdx >= 0) {
+        const trailing = candidate.slice(closeIdx + closeTag.length).trim();
+        return { nextIndex: i, valid: trailing.length === 0 };
+      }
+    }
+  }
+  return { nextIndex: i, valid: true };
+}
+
 /**
  * True ONLY when the ENTIRE remaining text after a `NO_REPLY` marker consists solely of
  * structural internal blocks (`<USER_REQUEST>`, `<ADDITIONAL_METADATA>`, `<remote_reports>`)
  * or raw host/watchdog/cross-thread lines — never when real prose follows a closed block.
+ * When `streaming` is true, also holds unclosed inline tags and partial internal openers at EOF.
  */
-function isInternalTailOnly(tail: string): boolean {
+function isInternalTailOnly(tail: string, streaming = false): boolean {
   const trimmedTail = tail.trim();
   if (trimmedTail.length === 0) return true;
   const lines = tail.split(/\r?\n/);
@@ -266,54 +300,36 @@ function isInternalTailOnly(tail: string): boolean {
       continue;
     }
     if (trimmed === "user") {
+      if (i === lines.length - 1) return streaming || sawInternal;
       const nextLine = lines[i + 1]?.trim() ?? "";
       const nextTag = isStructuralInternalTag(nextLine, true);
       if (nextTag !== null) {
         sawInternal = true;
-        const closeTag = INTERNAL_TAG_CLOSERS[nextTag];
-        i += 2;
-        if (closeTag !== undefined && !nextLine.endsWith(closeTag)) {
-          while (i < lines.length) {
-            const candidate = lines[i]?.trim() ?? "";
-            i += 1;
-            if (candidate === closeTag || candidate.endsWith(closeTag)) break;
-          }
-        }
+        const consumed = consumeInternalTagBlock(lines, i + 1, nextTag);
+        if (!consumed.valid) return false;
+        i = consumed.nextIndex;
         continue;
       }
       if (RAW_INTERNAL_LINE_PREFIXES.some((p) => nextLine.startsWith(p))) {
         return true;
       }
-      if (sawInternal && i + 1 === lines.length - 1 && isPartialEnvelopeTail(nextLine)) {
-        return true;
-      }
-      if (sawInternal && i === lines.length - 1) {
+      if ((streaming || sawInternal) && i + 1 === lines.length - 1 && isPartialInternalLine(nextLine)) {
         return true;
       }
       return false;
     }
-    const openTag = isStructuralInternalTag(trimmed, sawInternal);
+    const openTag = isStructuralInternalTag(trimmed, streaming || sawInternal);
     if (openTag !== null) {
       sawInternal = true;
-      const closeTag = INTERNAL_TAG_CLOSERS[openTag];
-      if (closeTag !== undefined && trimmed.endsWith(closeTag)) {
-        i += 1;
-        continue;
-      }
-      i += 1;
-      while (i < lines.length) {
-        const candidate = lines[i]?.trim() ?? "";
-        i += 1;
-        if (closeTag !== undefined && (candidate === closeTag || candidate.endsWith(closeTag))) {
-          break;
-        }
-      }
+      const consumed = consumeInternalTagBlock(lines, i, openTag);
+      if (!consumed.valid) return false;
+      i = consumed.nextIndex;
       continue;
     }
     if (RAW_INTERNAL_LINE_PREFIXES.some((prefix) => trimmed.startsWith(prefix))) {
       return true;
     }
-    if (sawInternal && i === lines.length - 1 && isPartialEnvelopeTail(trimmed)) {
+    if ((streaming || sawInternal) && i === lines.length - 1 && isPartialInternalLine(trimmed)) {
       return true;
     }
     return false;
@@ -322,10 +338,7 @@ function isInternalTailOnly(tail: string): boolean {
 }
 
 function couldBeInternalTailPrefix(tail: string): boolean {
-  const trimmed = tail.trimStart();
-  if (trimmed.length === 0) return true;
-  if (isInternalTailOnly(tail)) return true;
-  return INTERNAL_STREAM_PREFIXES.some((prefix) => prefix.startsWith(trimmed));
+  return isInternalTailOnly(tail, true);
 }
 
 /**

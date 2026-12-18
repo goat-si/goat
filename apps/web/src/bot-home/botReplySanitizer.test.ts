@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { projectGoat2Thread } from "../timeline/projectThread.ts";
 import {
   couldBeSuppressedBotAssistantReplyPrefix,
   isSuppressedBotAssistantReply,
@@ -162,5 +163,43 @@ describe("botReplySanitizer (NO_REPLY + leaked prompt XML guard + Rust parity)",
     expect(sanitizeBotAssistantText(repeated)).toBe(repeated);
     expect(isSuppressedBotAssistantReply(repeated)).toBe(false);
     expect(performance.now() - start).toBeLessThan(150);
+  });
+
+  it("holds every single character prefix through projectGoat2Thread streaming for inline, chained, and user+watchdog silent leaks while releasing real prose", () => {
+    const silentLeaks = [
+      "NO_REPLY\n<USER_REQUEST>test content</USER_REQUEST>",
+      "NO_REPLY\n<remote_reports>test report</remote_reports>",
+      "NO_REPLY\nuser\n<USER_REQUEST>\n[GOAT watchdog: STALLED] example\n</USER_REQUEST>\n<remote_reports>chained report</remote_reports>",
+      "NO_REPLY\nuser\n[GOAT watchdog: SILENT_DEATH] Your worker stopped.",
+      "```\nNO_REPLY\n```\n<remote_reports>fenced report</remote_reports>",
+    ];
+    for (const full of silentLeaks) {
+      for (let len = 1; len <= full.length; len++) {
+        const prefix = full.slice(0, len);
+        const projected = projectGoat2Thread({
+          threadId: "t",
+          lines: [],
+          streaming: { live: prefix },
+          isBotThread: true,
+        });
+        const assistantTexts = projected.visibleTurnItems
+          .filter(({ item }) => item.type === "assistant_message")
+          .map(({ item }) => (item.type === "assistant_message" ? item.text : ""));
+        expect(assistantTexts, `leaked at len=${len} for ${JSON.stringify(prefix)}`).toEqual([]);
+      }
+    }
+
+    // Real user-facing prose after NO_REPLY still releases immediately.
+    const realProse = projectGoat2Thread({
+      threadId: "t",
+      lines: [],
+      streaming: { live: "NO_REPLY\n실제 답변입니다." },
+      isBotThread: true,
+    });
+    expect(
+      realProse.visibleTurnItems
+        .filter(({ item }) => item.type === "assistant_message")
+        .map(({ item }) => (item.type === "assistant_message" ? item.text : "")),
+    ).toEqual(["NO_REPLY\n실제 답변입니다."]);
   });
 });
