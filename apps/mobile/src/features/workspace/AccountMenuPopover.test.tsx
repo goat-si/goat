@@ -72,6 +72,7 @@ vi.mock("react-native", () => ({
     accessibilityLabel?: string;
     accessibilityRole?: string;
     accessibilityState?: { disabled?: boolean; selected?: boolean };
+    accessibilityValue?: { text?: string };
     disabled?: boolean;
     hitSlop?: number;
     onPress?: (event: { stopPropagation: () => void }) => void;
@@ -100,6 +101,7 @@ vi.mock("react-native", () => ({
         aria-label={props.accessibilityLabel}
         role={props.accessibilityRole}
         aria-disabled={props.accessibilityState?.disabled ? "true" : undefined}
+        data-accessibility-value={props.accessibilityValue?.text}
         disabled={props.disabled}
         onClick={(event) => {
           if (props.disabled) return;
@@ -347,6 +349,7 @@ describe("AccountMenuPopover", () => {
     const hostsButton = findButtonByLabelPrefix(host, "Paired hosts");
     expect(hostsButton).not.toBeNull();
     expect(hostsButton?.textContent).toContain("1");
+    expect(hostsButton?.getAttribute("data-accessibility-value")).toBe("1");
 
     unmount();
   });

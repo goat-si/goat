@@ -329,4 +329,152 @@ describe("OPT-19 / OPT-5 open P2: saved & route-expanded launch group 25-row ini
       registry.dispose();
     }
   });
+
+  it("emits zero-loaded launch markers when unsent > 0, triggers initial read, and re-arms on pager replacement without failure loops", async () => {
+    const requests1: ProjectCardRequest[] = [];
+    const pager1 = new ProjectCardPager(async (request): Promise<ProjectPageAnswer> => {
+      requests1.push(request);
+      throw new Error("transient disconnect");
+    }, () => undefined);
+    pager1.replace([
+      {
+        projectId: null,
+        parentThreadId: "launcher",
+        totalCount: 30,
+        remaining: 30,
+        before: "cursor-1",
+      },
+    ]);
+    mocks.pagers.set(ENV_ID, pager1);
+
+    const registry = AtomRegistry.make();
+    registry.set(
+      preferencesAtom,
+      AsyncResult.success({
+        threadListLaunchGroupsExpanded: { [`${ENV_ID}:launcher`]: true },
+      }),
+    );
+
+    const onlyParent = [makeShell("launcher")];
+    let latest: ReturnType<typeof usePagedThreadList> | undefined;
+    const envs = new Set([ENV_ID]);
+
+    function Probe(props: { readonly connected: readonly EnvironmentId[] }) {
+      const value = usePagedThreadList({
+        threads: onlyParent,
+        pendingTasks: [],
+        environmentId: null,
+        projectRefs: null,
+        searchQuery: "",
+        searchMatches: new Map(),
+        settlementEnvironmentIds: envs,
+        snoozeEnvironmentIds: envs,
+        pinReorderEnvironmentIds: envs,
+        activeReorderEnvironmentIds: envs,
+        queuedThreadKeys: new Set(),
+        connected: props.connected,
+        projectKey: null,
+        visible: true,
+        now: NOW,
+        pendingOrder: null,
+        shelfPreferencesLoaded: true,
+        workingShelfEnabled: false,
+        workingShelfExpanded: true,
+        snoozedShelfExpanded: true,
+        settledShelfExpanded: true,
+        selectedThreadKey: null,
+      });
+      useLayoutEffect(() => {
+        latest = value;
+      });
+      return null;
+    }
+
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const root = createRoot(document.createElement("div"));
+    try {
+      await act(async () =>
+        root.render(
+          <RegistryContext.Provider value={registry}>
+            <Probe connected={[ENV_ID]} />
+          </RegistryContext.Provider>,
+        ),
+      );
+
+      // Even with 0 local children, unsent = 30 emits both launch-group and launch-more markers and triggers one initial read.
+      expect(latest?.layout.launchMarkers).toEqual([
+        {
+          afterIndex: 0,
+          entry: expect.objectContaining({
+            kind: "launch-group",
+            parentKey: `${ENV_ID}:launcher`,
+            expanded: true,
+            loaded: 0,
+            label: "30 threads",
+          }),
+        },
+        {
+          afterIndex: 0,
+          entry: {
+            kind: "launch-more",
+            parentKey: `${ENV_ID}:launcher`,
+            depth: 0,
+            hidden: 30,
+          },
+        },
+      ]);
+      // Failed initial read does not loop on the same pager.
+      expect(requests1).toHaveLength(1);
+
+      // Simulate disconnect + reconnect with a fresh pager instance: initial read re-arms once cleanly.
+      const requests2: ProjectCardRequest[] = [];
+      const pager2 = new ProjectCardPager(async (request): Promise<ProjectPageAnswer> => {
+        requests2.push(request);
+        return {
+          cards: [],
+          pages: [
+            {
+              projectId: null,
+              parentThreadId: "launcher",
+              totalCount: 30,
+              remaining: 5,
+              before: "cursor-2",
+            },
+          ],
+        };
+      }, () => undefined);
+      pager2.replace([
+        {
+          projectId: null,
+          parentThreadId: "launcher",
+          totalCount: 30,
+          remaining: 30,
+          before: "cursor-1",
+        },
+      ]);
+      mocks.pagers.set(ENV_ID, pager2);
+
+      await act(async () =>
+        root.render(
+          <RegistryContext.Provider value={registry}>
+            <Probe connected={[]} />
+          </RegistryContext.Provider>,
+        ),
+      );
+      await act(async () =>
+        root.render(
+          <RegistryContext.Provider value={registry}>
+            <Probe connected={[ENV_ID]} />
+          </RegistryContext.Provider>,
+        ),
+      );
+
+      expect(requests2).toEqual([
+        { kind: "children", parentThreadId: "launcher", before: "cursor-1" },
+      ]);
+    } finally {
+      await act(async () => root.unmount());
+      registry.dispose();
+    }
+  });
 });

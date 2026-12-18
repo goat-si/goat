@@ -538,10 +538,21 @@ describe("OPT-19 real-iPhone QA VoiceOver & accessibility contracts", () => {
     });
     expect(onSelectThread).toHaveBeenCalledTimes(3);
 
-    // While the long-press menu is open, accessibility tap does not accidentally navigate behind it.
+    // While the long-press menu is open, neither outer MenuView nor inner RowPressable activation navigates behind it.
     act(() => {
       (mocks.lastMenuViewProps?.onOpenMenu as () => void)();
       (mocks.lastMenuViewProps?.onAccessibilityTap as () => void)();
+      (mocks.lastRowPressableProps?.onAccessibilityTap as () => void)();
+      (
+        mocks.lastMenuViewProps?.onAccessibilityAction as (event: {
+          nativeEvent: { actionName: string };
+        }) => void
+      )({ nativeEvent: { actionName: "activate" } });
+      (
+        mocks.lastRowPressableProps?.onAccessibilityAction as (event: {
+          nativeEvent: { actionName: string };
+        }) => void
+      )({ nativeEvent: { actionName: "activate" } });
     });
     expect(onSelectThread).toHaveBeenCalledTimes(3);
 

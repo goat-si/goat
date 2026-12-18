@@ -537,7 +537,7 @@ function ThreadNavigationSidebarPane(
         const thread = item.item.thread;
         const scopeKey = scopedProjectKey(thread.environmentId, thread.projectId);
         return (
-          <ThreadListV2Nested depth={item.item.depth ?? 0}>
+          <ThreadListV2Nested depth={item.item.depth ?? 0} rowKey={item.key}>
             <ThreadListV2Row
               onNewThreadOnBranch={props.onNewThreadOnBranch}
               thread={thread}

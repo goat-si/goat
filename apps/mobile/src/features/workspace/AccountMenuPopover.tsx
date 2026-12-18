@@ -64,10 +64,12 @@ interface AccountMenuRowProps {
 }
 
 function AccountMenuRow(props: AccountMenuRowProps) {
+  const hasBadge = props.badge !== undefined && props.badge !== null && props.badge !== 0;
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={props.label}
+      accessibilityValue={hasBadge ? { text: String(props.badge) } : undefined}
       onPress={props.onPress}
       className="min-h-[48px] flex-row items-center gap-3 px-4 py-3 active:bg-row-hover"
     >
@@ -87,7 +89,7 @@ function AccountMenuRow(props: AccountMenuRowProps) {
           {props.label}
         </Text>
       </View>
-      {props.badge !== undefined && props.badge !== null && props.badge !== 0 ? (
+      {hasBadge ? (
         <Text tabular className="font-goat-medium text-sm text-foreground-muted">
           {String(props.badge)}
         </Text>

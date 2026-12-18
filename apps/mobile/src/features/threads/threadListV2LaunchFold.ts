@@ -284,10 +284,10 @@ export function appendWithLaunchChildren<
   const mark = (entry: ThreadListV2LaunchMarker["entry"]) =>
     markers.push({ afterIndex: items.length - 1, entry });
   const parentKey = keyOf(item.thread);
-  const children = context.fold.childrenByParentKey.get(parentKey);
-  if (children === undefined || children.length === 0) return;
-  const expanded = context.isExpanded(parentKey);
+  const children = context.fold.childrenByParentKey.get(parentKey) ?? [];
   const unsent = context.unsent?.(parentKey) ?? 0;
+  if (children.length === 0 && unsent <= 0) return;
+  const expanded = context.isExpanded(parentKey);
   const loaded = summarizeLaunchGroup(
     children.map((child) => context.fold.stateByKey.get(keyOf(child)) ?? "finished"),
   );

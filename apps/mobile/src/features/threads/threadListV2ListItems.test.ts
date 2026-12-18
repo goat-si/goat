@@ -92,7 +92,20 @@ describe("thread list item dividers", () => {
         childItem("2m", "2026-12-18T12:01:00.000Z"),
       ),
     ).toBe(true);
-    // Top-level row (depth === 0) still updates on timeLabel changes.
+    // Snooze wake label minute drift on expanded launch child row also stays equal offscreen.
+    expect(
+      threadListV2ListItemsAreEqual(
+        { ...childItem("1m", ""), snoozeWakeLabelText: "Wakes in 29m" },
+        { ...childItem("1m", ""), snoozeWakeLabelText: "Wakes in 28m" },
+      ),
+    ).toBe(true);
+    // Top-level row (depth === 0) still updates on timeLabel and snoozeWakeLabelText changes.
     expect(threadListV2ListItemsAreEqual(rootItem("1m"), rootItem("2m"))).toBe(false);
+    expect(
+      threadListV2ListItemsAreEqual(
+        { ...rootItem("1m"), snoozeWakeLabelText: "Wakes in 29m" },
+        { ...rootItem("1m"), snoozeWakeLabelText: "Wakes in 28m" },
+      ),
+    ).toBe(false);
   });
 });

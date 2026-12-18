@@ -27,10 +27,11 @@ function mutedText(pane: "screen" | "sidebar" | undefined) {
 /** A thread folded under its launcher, one indent deeper per level. */
 export function ThreadListV2Nested(props: {
   readonly depth: number;
+  readonly rowKey?: string;
   readonly children: ReactNode;
 }) {
   return props.depth > 0 ? (
-    <ThreadListRowVisibility>
+    <ThreadListRowVisibility rowKey={props.rowKey}>
       <View style={{ paddingLeft: props.depth * LAUNCH_GROUP_INDENT }}>{props.children}</View>
     </ThreadListRowVisibility>
   ) : (

@@ -127,6 +127,7 @@ export function SettingsRouteScreen() {
 
 type SettingsListRow = ComponentProps<typeof SettingsRow> & {
   readonly id: string;
+  readonly searchTerms?: readonly string[];
   /** Rendered instead of a plain row when the row needs its own hooks (GOAT memory entries). */
   readonly element?: ReactNode;
 };
@@ -212,6 +213,7 @@ function machinesRow(
     id: "SettingsEnvironments",
     icon: "desktopcomputer",
     label: gt("Paired hosts"),
+    searchTerms: [gt("Machines")],
     value,
     valuePosition: "trailing",
     target: "SettingsEnvironments",
@@ -267,7 +269,7 @@ function SettingsList(props: {
         {sections.length ? (
           sections.map((section) => (
             <SettingsSection key={section.title ?? "tabs"} title={section.title}>
-              {section.rows.map(({ id, element, ...row }) =>
+              {section.rows.map(({ id, element, searchTerms: _searchTerms, ...row }) =>
                 element === undefined ? (
                   <SettingsRow key={id} {...row} />
                 ) : (

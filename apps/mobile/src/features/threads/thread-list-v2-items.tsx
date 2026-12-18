@@ -34,7 +34,7 @@ import {
   threadRuntimeIsActive,
 } from "@goat2/client-runtime/state/models";
 import { AuthOrchestrationOperateScope, type EnvironmentMachineKind } from "@goat2/contracts";
-import { canSnooze } from "@goat2/client-runtime/state/thread-settled";
+import { canSnooze, snoozeWakeLabel } from "@goat2/client-runtime/state/thread-settled";
 import type { MenuAction } from "@react-native-menu/menu";
 import { memo, useCallback, useMemo, useState, useSyncExternalStore, type ComponentProps } from "react";
 import {
@@ -496,12 +496,22 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   );
   const isExpandedChild = (props.depth ?? 0) > 0;
   const rowVisible = useThreadListRowVisible();
+  const snoozedUntil = thread.snoozedUntil;
   const childShowsRelativeTime =
     isExpandedChild && !pendingSync && !snoozedRow && (variant === "slim" || (!showsWoke && !statusLabel));
+  const childShowsSnoozeWakeLabel =
+    isExpandedChild && !pendingSync && snoozedRow && snoozedUntil != null;
   // Subscribe to the shared minute clock ONLY when an expanded launch child row is in the viewport.
   const childNowMinuteMs = useVisibleNowMinuteMs(
-    isExpandedChild && rowVisible && !pendingSync && (childShowsRelativeTime || props.snoozeSupported),
+    isExpandedChild &&
+      rowVisible &&
+      !pendingSync &&
+      (childShowsRelativeTime || childShowsSnoozeWakeLabel || props.snoozeSupported),
   );
+  const effectiveSnoozeWakeLabelText =
+    childShowsSnoozeWakeLabel && snoozedUntil != null
+      ? snoozeWakeLabel(snoozedUntil, { now: new Date(childNowMinuteMs).toISOString() })
+      : props.snoozeWakeLabelText;
   const isRegeneratingTitle = thread.titleRegeneration != null;
   const timeLabel = pendingSync
     ? "Waiting to sync"
@@ -540,7 +550,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
             : isUnread
               ? "Unread"
               : undefined)),
-    timeLabel: !pendingSync && snoozedRow ? (props.snoozeWakeLabelText ?? timeLabel) : timeLabel,
+    timeLabel: !pendingSync && snoozedRow ? (effectiveSnoozeWakeLabelText ?? timeLabel) : timeLabel,
   });
 
   const rowAccessibilityLabel = persistent
@@ -1347,8 +1357,8 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
               numberOfLines={1}
               style={{ fontFamily: MONO_FONT }}
             >
-              {!pendingSync && snoozedRow && props.snoozeWakeLabelText !== undefined
-                ? props.snoozeWakeLabelText
+              {!pendingSync && snoozedRow && effectiveSnoozeWakeLabelText !== undefined
+                ? effectiveSnoozeWakeLabelText
                 : timeLabel}
             </Text>
           </View>

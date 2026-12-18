@@ -297,4 +297,26 @@ describe("Settings root list", () => {
     expect(mocks.bottomInsets.at(-1)).toBe(98);
     mocks.compactTabs = false;
   });
+
+  it("matches the renamed Paired hosts row via localized former Machines query (e.g. Korean 기기)", async () => {
+    const { filterSettingsSections } = await import("./settings-search");
+    const koTranslate = catalogTranslate(ko);
+    const results = filterSettingsSections(
+      [
+        {
+          title: koTranslate("Connections"),
+          rows: [
+            {
+              id: "SettingsEnvironments",
+              label: koTranslate("Paired hosts"),
+              searchTerms: [koTranslate("Machines")],
+            },
+          ],
+        },
+      ],
+      "기기",
+    );
+    expect(results).toHaveLength(1);
+    expect(results[0]?.rows[0]?.id).toBe("SettingsEnvironments");
+  });
 });

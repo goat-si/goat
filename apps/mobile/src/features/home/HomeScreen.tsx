@@ -675,7 +675,7 @@ function HomeThreadList(props: HomeScreenProps) {
     }
     const thread = item.item.thread;
     return (
-      <ThreadListV2Nested depth={item.item.depth ?? 0}>
+      <ThreadListV2Nested depth={item.item.depth ?? 0} rowKey={item.key}>
         <ThreadListV2Row
           pane={primaryColumn ? "sidebar" : "screen"}
           selected={scopedThreadKey(thread.environmentId, thread.id) === selectedThreadKey}

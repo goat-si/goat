@@ -122,9 +122,49 @@ export function Menu(props: MenuProps) {
     >;
     const childOnPress = child.props.onPress;
     const childOnAccessibilityTap = child.props.onAccessibilityTap;
+    const childOnAccessibilityAction = child.props.onAccessibilityAction;
+    const invokeAccessibleActivation = (
+      tapHandler: (() => void) | undefined,
+      pressHandler: PressableProps["onPress"] | undefined,
+    ) => {
+      if (child.props.disabled) return;
+      const syntheticEvent = { nativeEvent: {}, persist: () => {} } as Parameters<
+        NonNullable<PressableProps["onPress"]>
+      >[0];
+      pressController.onPress(syntheticEvent, () => {
+        if (tapHandler !== undefined) {
+          tapHandler();
+          return;
+        }
+        pressHandler?.(syntheticEvent);
+      });
+    };
+    const wrapAccessibilityAction = (
+      handler: PressableProps["onAccessibilityAction"] | undefined,
+    ): PressableProps["onAccessibilityAction"] | undefined => {
+      if (handler === undefined) return undefined;
+      return (event) => {
+        if (event.nativeEvent.actionName === "activate") {
+          if (child.props.disabled) return;
+          const syntheticEvent = { nativeEvent: {}, persist: () => {} } as Parameters<
+            NonNullable<PressableProps["onPress"]>
+          >[0];
+          pressController.onPress(syntheticEvent, () => handler(event));
+          return;
+        }
+        handler(event);
+      };
+    };
+    const guardedChildTap =
+      childOnAccessibilityTap !== undefined
+        ? () => invokeAccessibleActivation(childOnAccessibilityTap, undefined)
+        : undefined;
+    const guardedChildAction = wrapAccessibilityAction(childOnAccessibilityAction);
     children = cloneElement(child, {
       onTouchStart: (event) => pressController.onTouchStart(event, child.props.onTouchStart),
       onPress: (event) => pressController.onPress(event, childOnPress),
+      ...(guardedChildTap !== undefined ? { onAccessibilityTap: guardedChildTap } : {}),
+      ...(guardedChildAction !== undefined ? { onAccessibilityAction: guardedChildAction } : {}),
     });
     // Native MenuView hosts a UIButton contentView that intercepts iOS VoiceOver focus on Fabric.
     // Mirror the wrapped row's accessibility semantics and activation onto MenuView so VoiceOver
@@ -132,26 +172,21 @@ export function Menu(props: MenuProps) {
     menuProps.accessibilityRole = props.accessibilityRole ?? child.props.accessibilityRole;
     menuProps.accessibilityLabel = props.accessibilityLabel ?? child.props.accessibilityLabel;
     menuProps.accessibilityHint = props.accessibilityHint ?? child.props.accessibilityHint;
-    menuProps.accessibilityState = props.accessibilityState ?? child.props.accessibilityState;
+    const baseAccessibilityState = props.accessibilityState ?? child.props.accessibilityState;
+    menuProps.accessibilityState =
+      child.props.disabled !== undefined && baseAccessibilityState?.disabled === undefined
+        ? { ...baseAccessibilityState, disabled: Boolean(child.props.disabled) }
+        : baseAccessibilityState;
     menuProps.accessibilityActions = props.accessibilityActions ?? child.props.accessibilityActions;
-    menuProps.onAccessibilityAction =
-      props.onAccessibilityAction ?? child.props.onAccessibilityAction;
+    menuProps.onAccessibilityAction = wrapAccessibilityAction(
+      props.onAccessibilityAction ?? childOnAccessibilityAction,
+    );
     if (props.onAccessibilityTap !== undefined) {
-      menuProps.onAccessibilityTap = props.onAccessibilityTap;
+      menuProps.onAccessibilityTap = () =>
+        invokeAccessibleActivation(props.onAccessibilityTap, undefined);
     } else if (childOnAccessibilityTap !== undefined || childOnPress !== undefined) {
-      menuProps.onAccessibilityTap = () => {
-        if (child.props.disabled) return;
-        const syntheticEvent = { nativeEvent: {}, persist: () => {} } as Parameters<
-          NonNullable<PressableProps["onPress"]>
-        >[0];
-        pressController.onPress(syntheticEvent, () => {
-          if (childOnAccessibilityTap !== undefined) {
-            childOnAccessibilityTap();
-            return;
-          }
-          childOnPress?.(syntheticEvent);
-        });
-      };
+      menuProps.onAccessibilityTap = () =>
+        invokeAccessibleActivation(childOnAccessibilityTap, childOnPress);
     }
     menuProps.onMenuInteractionStart = () =>
       pressController.onMenuInteractionStart(props.onMenuInteractionStart);

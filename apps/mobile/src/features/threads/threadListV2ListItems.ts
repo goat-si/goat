@@ -142,9 +142,9 @@ export function threadListV2ListItemsAreEqual(
         previous.item.wokeAt === item.item.wokeAt &&
         (previous.item.depth ?? 0) === depth &&
         (previous.item.lift ?? null) === (item.item.lift ?? null) &&
-        previous.snoozeWakeLabelText === item.snoozeWakeLabelText &&
         // Expanded launch child rows own their own visibility-gated minute clock so offscreen
-        // children skip re-renders on minute ticks.
+        // children skip re-renders on minute ticks (including snooze wake labels and preset times).
+        (expandedChild || previous.snoozeWakeLabelText === item.snoozeWakeLabelText) &&
         (expandedChild || previous.timeLabel === item.timeLabel) &&
         (expandedChild || previous.snoozePresetMinute === item.snoozePresetMinute) &&
         previous.showTrailingDivider === item.showTrailingDivider &&
