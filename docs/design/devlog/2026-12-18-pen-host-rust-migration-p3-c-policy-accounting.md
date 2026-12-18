@@ -140,6 +140,11 @@ confirmed (the reviewer also compared 343 more repeated-array combinations and 2
 - P2: the stream encodes snapshot lines one at a time as it sends them; the quota prune comment says what Go does; the
   parity harness bounds its wait for the catch-up's `synced` marker; devlog counts and the formatter name corrected.
 
+Round 2's reviewer declined a third round under the two-round cap (AGENTS.md "Review rules"). A fresh independent
+review, Codex `gpt-6.3-astra` (high, default tier), of the exact head `b905acaa`: APPROVE, 0 P0 and 0 P1 (it reran the unit,
+behaviour and parity tests, Go 1.26.11 included). Its P2 and P3 items fix forward (Open Gaps 4). Only this entry changed
+after that review.
+
 ## Open Gaps
 
 1. Wiring (P3-A): the core implements `SocketKicks`, builds `Policy`, `MeterBook`, `QuotaBook`, `Traffic` and
@@ -152,3 +157,9 @@ confirmed (the reviewer also compared 343 more repeated-array combinations and 2
    header bytes that are not UTF-8 are read as Go reads them where the result can differ
    (tokens, tickets, bearer schemes), and through `String::from_utf8_lossy` where it cannot (proxy headers, cursors).
 3. `p3c_go_parity` needs `go` on the test machine (as the other Pen oracle tests do) and fails, never skips, without it.
+4. Fix forward from the final review (P2 and P3, not blocking): keep `Content-Type` parameter values as bytes, so two
+   different non-UTF-8 quoted values of one parameter stay different (Go answers 415; `ws_ticket.rs`, Go
+   `mime/mediatype.go:185-187`); build stream snapshots without copying every string and sorting every key under both
+   locks, and off the tokio workers (`revocation.rs` `snapshot_since`, `revstream.rs`); let `MeterBook::sibling_rooms` take an
+   optional room and match the account handle the core captured (`meter.go:253-267`, `accountroom.go:396,404`); replace the
+   fixed sleep in `close_waits_for_a_summary_holding_taken_bytes` with an explicit check that the collector holds the lock.
