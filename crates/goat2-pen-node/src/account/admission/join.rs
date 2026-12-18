@@ -3,11 +3,6 @@
 //!
 //! Owner: lane P2-G (account), part `admission`. Ports `pen/internal/mesh/account.go:327-431` (`AccountOutcome`,
 //! `AccountJoin`, `RefreshAccountQR`, `SameKey`).
-#![cfg_attr(
-    not(test),
-    allow(dead_code, reason = "the joiner part calls these once connected")
-)]
-
 use goat2_pen_net::conn::Link;
 use goat2_pen_proto::identity::{PenIdentity, valid_node_id};
 use goat2_pen_proto::mesh::b64;

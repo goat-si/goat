@@ -264,10 +264,6 @@ impl PendingBook {
     }
 
     /// `denyKey`: a 24-hour denial of `sign_pub` without a queued request (a denied phone admission).
-    #[allow(
-        dead_code,
-        reason = "the local part's phone admissions call it once connected"
-    )]
     pub(crate) fn deny_key(&self, sign_pub: &str, now: i64) -> Result<(), String> {
         if sign_pub.is_empty() {
             return Ok(());
@@ -293,10 +289,6 @@ impl PendingBook {
     }
 
     /// `clearAll`: every request and denial goes; the number of requests there were.
-    #[allow(
-        dead_code,
-        reason = "the joiner's account deletion calls it once connected"
-    )]
     pub(crate) fn clear_all(&self) -> Result<usize, String> {
         let mut st = self.lock();
         let n = st.list().len();

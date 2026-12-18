@@ -22,8 +22,8 @@ use serde::ser::SerializeMap as _;
 
 use super::approve::ApproveResult;
 use super::pending::pending_view;
-use super::seams;
 use crate::account::Account;
+use crate::account::client::Ctx;
 use crate::control::status::base_status;
 use crate::control::{MemberJson, OpCall, OpFuture, OpHandler};
 use crate::runtime::Install;
@@ -165,7 +165,7 @@ async fn serve(acct: Arc<Account>, mut call: OpCall) {
 /// `login-bind` and `account-unbind`: a remote caller may not change this node's account; an unbind signs the node
 /// out afterwards.
 async fn login_bind(acct: &Arc<Account>, req: &Request) -> Result<Vec<u8>, String> {
-    seams::reject_remote_self_lockout(req)?;
+    crate::account::local::reject_remote_self_lockout(req)?;
     let unbind = req.op == "account-unbind";
     let binding = if unbind {
         None
@@ -179,7 +179,7 @@ async fn login_bind(acct: &Arc<Account>, req: &Request) -> Result<Vec<u8>, Strin
     };
     let results = acct.bind_account(binding).await?;
     if unbind {
-        seams::account_logout_context(acct).await?;
+        acct.account_logout_context(&Ctx::background()).await?;
     }
     Ok(encoder_line(&BindReply {
         results,

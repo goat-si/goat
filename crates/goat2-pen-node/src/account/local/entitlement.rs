@@ -19,8 +19,8 @@ use super::super::Account;
 use super::super::client::{Client, Ctx};
 use super::claims::{compute_entitlement_refresh_delay, entitlement_allows_relay};
 use super::state::{ACCOUNT_STATE_FILE, ENTITLEMENT_TOKEN_FILE, LocalAccountState};
-use super::wallsleep::{WallWait, go_duration, wait_until_wall, wall_sub};
 use super::status::valid_push_gateway_url;
+use super::wallsleep::{WallWait, go_duration, wait_until_wall, wall_sub};
 use crate::runtime::{StopSignal, options::LogSink};
 
 /// `defaultEntitlementRefreshMinBackoff`.

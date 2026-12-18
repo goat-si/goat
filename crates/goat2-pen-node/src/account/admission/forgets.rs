@@ -7,7 +7,7 @@
 //! `answered`, `forgetLoop`, `retryAfter`); the file format is `goat2_pen_store::forgets`'s.
 
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use futures_util::future::BoxFuture;
 use goat2_pen_store::dirs::Home;
@@ -15,6 +15,7 @@ use goat2_pen_store::forgets::{FORGETS_FILE, Forgets, PendingForget};
 use tokio::sync::Notify;
 
 use super::super::Account;
+use super::super::client::{Client, ClientError, Ctx};
 use crate::runtime::bus::StopSignal;
 
 /// The forget book (Go's `forgetBook`).
@@ -103,10 +104,6 @@ impl ForgetBook {
     }
 
     /// `clearAll`: every queued forget and notice goes; how many were queued.
-    #[allow(
-        dead_code,
-        reason = "the joiner's account deletion calls it once connected"
-    )]
     pub(crate) fn clear_all(&self) -> Result<usize, String> {
         let mut st = self.lock();
         let n = st.list.len();
@@ -124,12 +121,8 @@ impl ForgetBook {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ForgetError {
     /// The service answered something but 200 (the local part's client makes it).
-    #[allow(
-        dead_code,
-        reason = "the local part's login client answers it once connected"
-    )]
     Http { status: u16, body: String },
-    /// No answer (network, timeout, a part not connected yet).
+    /// No answer (network, timeout) or a malformed request.
     Other(String),
 }
 
@@ -169,10 +162,11 @@ pub(crate) trait LoginForget: Send + Sync {
     ) -> BoxFuture<'a, Result<(), ForgetError>>;
 }
 
-/// The forget of the local part's login client, through [`super::seams::login_forget`].
-pub(crate) struct SeamForget;
+/// The login client's `Forget` (`login.New(loginURL).Forget(ctx, d.id, nodeID, d.now())` under Go's 30 s context): a
+/// non-200 answer is [`ForgetError::Http`] with its status and body, anything else [`ForgetError::Other`].
+pub(crate) struct ClientForget;
 
-impl LoginForget for SeamForget {
+impl LoginForget for ClientForget {
     fn forget<'a>(
         &'a self,
         acct: &'a Account,
@@ -180,7 +174,20 @@ impl LoginForget for SeamForget {
         node_id: &'a str,
         now_ms: i64,
     ) -> BoxFuture<'a, Result<(), ForgetError>> {
-        Box::pin(super::seams::login_forget(acct, login_url, node_id, now_ms))
+        Box::pin(async move {
+            let ctx = Ctx::background().with_timeout(FORGET_TIMEOUT);
+            let now = UNIX_EPOCH + Duration::from_millis(u64::try_from(now_ms).unwrap_or(0));
+            Client::new(login_url)
+                .forget(&ctx, &acct.id, node_id, now)
+                .await
+                .map_err(|e| match e {
+                    ClientError::Http(h) => ForgetError::Http {
+                        status: h.status,
+                        body: h.body,
+                    },
+                    e => ForgetError::Other(e.to_string()),
+                })
+        })
     }
 }
 
@@ -192,8 +199,10 @@ const FORGET_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) async fn forget_loop(acct: Arc<Account>, mut stop: StopSignal) {
     let opts = &acct.opts.admission;
     let book = &acct.admission.forgets;
-    let forgetter: Arc<dyn LoginForget> =
-        opts.forget.clone().unwrap_or_else(|| Arc::new(SeamForget));
+    let forgetter: Arc<dyn LoginForget> = opts
+        .forget
+        .clone()
+        .unwrap_or_else(|| Arc::new(ClientForget));
     let mut wait = opts.forget_first_retry;
     loop {
         let mut left = 0usize;

@@ -5,7 +5,8 @@
 //! part) over `store` (the mesh they sign through and the line I/O); `assertion` (Go's login checks and the QR
 //! transcript); `pending` and `forgets` (the books and the forget loop); `desk` (the `account` session desk and its
 //! slots); `approve` (approve, deny, bind, forgetRevoked, and what other parts call); `qr` (`account_qr.go`); `ops` (the
-//! control ops); `seams` (every call into another part of the lane).
+//! control ops). Calls into the other parts of the lane go straight to their owners (`local`'s sign-in, sign-out and
+//! self-lockout refusal, the login client's `Forget`).
 //!
 //! What install attaches: the ops of [`ops::OPS`], the desk for [`DeskPath::Account`] on the sessions lane (when the
 //! integrator set it), and one task: the forget loop, the feed of view changes into `forgetRevoked` and the refresh of
@@ -37,7 +38,6 @@ mod ops;
 mod pending;
 mod protocol;
 mod qr;
-mod seams;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -65,7 +65,7 @@ pub struct Options {
     pub(crate) retry_after: Option<RetryAfter>,
     /// Go's `beforeAccountAdmit` test hook: runs before an approval's admit is signed.
     pub(crate) before_account_admit: Option<Arc<dyn Fn() + Send + Sync>>,
-    /// The login service's forget (tests; none is the local part's client through the seam).
+    /// The login service's forget (tests; none is the login client's, [`forgets::ClientForget`]).
     pub(crate) forget: Option<Arc<dyn LoginForget>>,
 }
 

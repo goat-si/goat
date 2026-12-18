@@ -160,7 +160,6 @@ pub(crate) fn ack(
 impl Account {
     /// `inviteBook().CancelAllLive(now)` (`invites.go:456-495`): cancels every live invite, bound or not, and ends
     /// the waits on them; the count. Account deletion and sign-out call it.
-    #[allow(dead_code)] // called by part joiner (account deletion) and part local (sign-out) once merged
     pub(crate) fn cancel_all_live(&self, now_ms: i64) -> Result<usize, String> {
         let book = seams::invite_book(self)?;
         run(book.as_ref(), &|| now_ms, |t| Ok(book::cancel_all_live(t)))

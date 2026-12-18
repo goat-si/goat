@@ -284,11 +284,9 @@ impl Account {
         Ok(self.push_all().await)
     }
 
-    /// The local part's `syncLocalAccountFromBinding` (void in Go): a seam error is logged.
+    /// The local part's `syncLocalAccountFromBinding`: this node's own bind is a sign-in.
     fn sync_local(&self, a: &MeshAccount) {
-        if let Err(e) = super::seams::sync_local_account_from_binding(self, a) {
-            self.core.log(&format!("account: {e}"));
-        }
+        self.sync_local_account_from_binding(Some(a));
     }
 
     /// `d.mesh().Append(d.id, typ, now, f)` through the single writer (Go returns a failed save as the error).
@@ -333,13 +331,9 @@ impl Account {
     }
 
     // What the other parts of the lane call (the joiner's vouch, leave and account deletion; the local part's
-    // sign-out and phone admissions). Unused until the lead connects those parts' seams to them.
+    // sign-out).
 
     /// `d.forgets.add(fs)`.
-    #[allow(
-        dead_code,
-        reason = "called by the joiner and local parts once connected"
-    )]
     pub(crate) fn forgets_add(&self, fs: &[PendingForget]) -> Result<(), String> {
         let res = self.admission.forgets.add(fs);
         self.refresh_ls_extras();
@@ -347,10 +341,6 @@ impl Account {
     }
 
     /// `d.forgets.clearAll()`.
-    #[allow(
-        dead_code,
-        reason = "called by the joiner and local parts once connected"
-    )]
     pub(crate) fn forgets_clear_all(&self) -> Result<usize, String> {
         let res = self.admission.forgets.clear_all();
         self.refresh_ls_extras();
@@ -358,10 +348,6 @@ impl Account {
     }
 
     /// `d.pending.clearAll()`.
-    #[allow(
-        dead_code,
-        reason = "called by the joiner and local parts once connected"
-    )]
     pub(crate) fn pending_clear_all(&self) -> Result<usize, String> {
         let res = self.admission.pending.clear_all();
         self.refresh_ls_extras();
@@ -369,19 +355,11 @@ impl Account {
     }
 
     /// `d.pending.clearQRChallenges()`.
-    #[allow(
-        dead_code,
-        reason = "called by the joiner and local parts once connected"
-    )]
     pub(crate) fn pending_clear_qr_challenges(&self) -> Result<(), String> {
         self.admission.pending.clear_qr_challenges()
     }
 
     /// `d.pending.denyKey(signPub, d.now())`.
-    #[allow(
-        dead_code,
-        reason = "called by the joiner and local parts once connected"
-    )]
     pub(crate) fn pending_deny_key(&self, sign_pub: &str) -> Result<(), String> {
         self.admission
             .pending
@@ -389,10 +367,6 @@ impl Account {
     }
 
     /// `d.pending.isDenied(signPub, d.now())`.
-    #[allow(
-        dead_code,
-        reason = "called by the joiner and local parts once connected"
-    )]
     pub(crate) fn pending_is_denied(&self, sign_pub: &str) -> bool {
         self.admission
             .pending

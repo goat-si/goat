@@ -328,7 +328,6 @@ impl CodeJoins {
 impl Account {
     /// `hasActiveCodeJoins` (`account_join.go:206-211`): a code join is reserved or under way on this node (the
     /// solo-mesh check of an account join refuses then, `active_code_join`).
-    #[allow(dead_code)] // called by part joiner (soloMeshBlocker) once merged
     pub(crate) fn has_active_code_joins(&self) -> bool {
         self.codes.joins.any()
     }
