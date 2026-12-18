@@ -261,9 +261,92 @@ function withoutAdaptation(source: string): string {
   // open does not push the rows under the reader down by the page's height.
   s = cut(s, "              // Find keeps the anchoring: an older page that find reads while it is open would\n              // otherwise push the rows under the reader down by the page's height.\n              maintainVisibleContentPosition={\n                citationPositioning ||\n", "              maintainVisibleContentPosition={\n                findActive ||\n                citationPositioning ||\n");
   // PRD Part 5-02 §2.5 A11 (2026-12-13): resting rows skip rendering off screen once laid out (timeline/rowVisibility.ts).
-  s = cut(s, 'import { armTimelineRowSkipping } from "../../timeline/rowVisibility";\n', "");
+  // Wave 5D (2026-12-18): disarm live rows on rowVisibility + bounded visual restore mask on real thread switches.
+  s = cut(s, 'import { armTimelineRowSkipping, disarmTimelineRowSkipping } from "../../timeline/rowVisibility";\n', "");
+  s = cut(s, "  useContext,\n  useEffect,\n  useLayoutEffect,\n", "  useContext,\n  useLayoutEffect,\n");
+  s = cut(s, "  const [restoreMaskExpired, setRestoreMaskExpired] = useState(false);\n", "");
+  s = cut(s, "    setPositionedThreadKey(null);\n    setRestoreMaskExpired(false);\n    setSettlingListIdentity(listIdentityKey);\n", "    setPositionedThreadKey(null);\n    setSettlingListIdentity(listIdentityKey);\n");
+  s = cut(
+    s,
+    `  // Bound the visual restore mask to real thread switches with rows so empty threads with
+  // history/footer controls and unchanged-transcript identity upgrades (e.g. BotChat) stay visible.
+  const firstRowId = rows[0]?.id ?? null;
+  const lastRowId = rows[rows.length - 1]?.id ?? null;
+  const [restoreMaskBounds, setRestoreMaskBounds] = useState<{
+    readonly identity: string;
+    readonly firstId: string | null;
+    readonly lastId: string | null;
+    readonly skipMaskForIdentity: string | null;
+  }>(() => ({
+    identity: listIdentityKey,
+    firstId: firstRowId,
+    lastId: lastRowId,
+    skipMaskForIdentity: null,
+  }));
+  let skipRestoreMask = restoreMaskBounds.skipMaskForIdentity === listIdentityKey;
+  if (restoreMaskBounds.identity !== listIdentityKey) {
+    const unchangedTranscript =
+      firstRowId !== null &&
+      firstRowId === restoreMaskBounds.firstId &&
+      lastRowId === restoreMaskBounds.lastId;
+    skipRestoreMask = unchangedTranscript;
+    setRestoreMaskBounds({
+      identity: listIdentityKey,
+      firstId: firstRowId,
+      lastId: lastRowId,
+      skipMaskForIdentity: unchangedTranscript ? listIdentityKey : null,
+    });
+  } else if (restoreMaskBounds.firstId !== firstRowId || restoreMaskBounds.lastId !== lastRowId) {
+    setRestoreMaskBounds({
+      identity: listIdentityKey,
+      firstId: firstRowId,
+      lastId: lastRowId,
+      skipMaskForIdentity: restoreMaskBounds.skipMaskForIdentity,
+    });
+  }
+  const needsRestoreMask =
+    restoreReady &&
+    citationRequest === null &&
+    !skipRestoreMask &&
+    (rememberedPosition?.atEnd === false || listOpenedOn !== listIdentityKey);
+  const effectiveMaskExpired = identityChanged ? false : restoreMaskExpired;
+  const maskingThreadRestore = needsRestoreMask && !effectiveMaskExpired;
+  useEffect(() => {
+    if (!needsRestoreMask) {
+      setRestoreMaskExpired(false);
+      return;
+    }
+    if (restoreMaskExpired) return;
+` +
+      // discipline-allow: test-fixed-sleep verbatim MessagesTimeline adaptation string, not a test sleep
+      "    const timer = setTimeout(() => setRestoreMaskExpired(true), 250);\n" +
+      `    return () => clearTimeout(timer);
+  }, [listIdentityKey, needsRestoreMask, restoreMaskExpired]);
+`,
+    "",
+  );
   s = cut(s, '            // A11 row skipping (timeline/rowVisibility.ts), off while find reads rows or a citation is placed.\n            data-timeline-row-skip={findActive || citationPositioning ? undefined : ""}\n', "");
-  s = cut(s, '        ref={armTimelineRowSkipping}\n        // Live rows keep rendering when off screen (timeline/rowVisibility.ts).\n        data-row-live={\n          (item.kind === "message" && item.message.streaming) ||\n          item.kind === "work-live" ||\n          item.kind === "working" ||\n          item.kind === "thinking" ||\n          item.id === fullscreenAppRowId\n            ? ""\n            : undefined\n        }\n', "");
+  s = cut(
+    s,
+    `  const isLiveTimelineRow = (item: MessagesTimelineRow) =>
+    (item.kind === "message" && item.message.streaming) ||
+    item.kind === "work-live" ||
+    item.kind === "working" ||
+    item.kind === "thinking" ||
+    item.id === fullscreenAppRowId;
+`,
+    "",
+  );
+  s = cut(
+    s,
+    `        ref={isLiveTimelineRow(item) ? disarmTimelineRowSkipping : armTimelineRowSkipping}
+        // Live rows keep rendering when off screen (timeline/rowVisibility.ts).
+        data-row-live={isLiveTimelineRow(item) ? "" : undefined}
+`,
+    "",
+  );
+  s = cut(s, '              aria-busy={maskingThreadRestore ? "true" : undefined}\n', "");
+  s = cut(s, '                maskingThreadRestore && "opacity-0",\n', "");
   // #6048: an open user-input request keeps the preceding explanation outside the work fold.
   s = cut(s, "const EMPTY_OPEN_REQUEST_IDS: ReadonlySet<string> = new Set();\n", "");
   s = cut(s, "  /** Request ids still open in the log, plus `runId/itemId` for each. A question keeps its preceding message only while its id is here. */\n  openRequestIds?: ReadonlySet<string> | undefined;\n", "");

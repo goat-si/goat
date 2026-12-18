@@ -11,7 +11,7 @@ import { useClientSettings } from "../../hooks/useSettings";
 import { useDeferredWorkLoading } from "./useDeferredWorkLoading";
 import { useHoverPrefetch } from "~/hooks/useHoverPrefetch";
 import type { HostFoldedTurn } from "../../timeline/messages-timeline/turnFolds";
-import { armTimelineRowSkipping } from "../../timeline/rowVisibility";
+import { armTimelineRowSkipping, disarmTimelineRowSkipping } from "../../timeline/rowVisibility";
 import { liveAnswerPreview, useTimelineDisplay } from "./MessagesTimeline.toolCallVisibility";
 import { AudioPreviewUnmountContext } from "../files/AudioPreview";
 import type { OpenThreadOptions } from "../../lib/sentFromNavigation";
@@ -52,6 +52,7 @@ import {
   memo,
   use,
   useContext,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -421,6 +422,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     listState.rememberedPosition?.atEnd === false || findOpen ? null : listIdentityKey,
   );
   const restoringThreadPosition = positionedThreadKey !== listIdentityKey;
+  const [restoreMaskExpired, setRestoreMaskExpired] = useState(false);
   const [findListReady, setFindListReady] = useState(false);
   // LegendList 3.3.5 opens at the end by retrying a scroll offset it measured before its first layout. Older
   // entries prepended in that window (the requests dock and the Inbox detail read older pages as a thread opens)
@@ -467,6 +469,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       findOpenAtOpening: findOpen,
     });
     setPositionedThreadKey(null);
+    setRestoreMaskExpired(false);
     setSettlingListIdentity(listIdentityKey);
     // A viewer pinned in another thread must not keep live follow off here,
     // nor when that thread comes back.
@@ -750,6 +753,58 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const viewportRef = useRef<TimelineViewport | null>(null);
   const navigateTimeline = () => viewportRef.current?.navigate({ releasesFollow: true });
   const restoreReady = restoringThreadPosition && rows.length > 0;
+  // Bound the visual restore mask to real thread switches with rows so empty threads with
+  // history/footer controls and unchanged-transcript identity upgrades (e.g. BotChat) stay visible.
+  const firstRowId = rows[0]?.id ?? null;
+  const lastRowId = rows[rows.length - 1]?.id ?? null;
+  const [restoreMaskBounds, setRestoreMaskBounds] = useState<{
+    readonly identity: string;
+    readonly firstId: string | null;
+    readonly lastId: string | null;
+    readonly skipMaskForIdentity: string | null;
+  }>(() => ({
+    identity: listIdentityKey,
+    firstId: firstRowId,
+    lastId: lastRowId,
+    skipMaskForIdentity: null,
+  }));
+  let skipRestoreMask = restoreMaskBounds.skipMaskForIdentity === listIdentityKey;
+  if (restoreMaskBounds.identity !== listIdentityKey) {
+    const unchangedTranscript =
+      firstRowId !== null &&
+      firstRowId === restoreMaskBounds.firstId &&
+      lastRowId === restoreMaskBounds.lastId;
+    skipRestoreMask = unchangedTranscript;
+    setRestoreMaskBounds({
+      identity: listIdentityKey,
+      firstId: firstRowId,
+      lastId: lastRowId,
+      skipMaskForIdentity: unchangedTranscript ? listIdentityKey : null,
+    });
+  } else if (restoreMaskBounds.firstId !== firstRowId || restoreMaskBounds.lastId !== lastRowId) {
+    setRestoreMaskBounds({
+      identity: listIdentityKey,
+      firstId: firstRowId,
+      lastId: lastRowId,
+      skipMaskForIdentity: restoreMaskBounds.skipMaskForIdentity,
+    });
+  }
+  const needsRestoreMask =
+    restoreReady &&
+    citationRequest === null &&
+    !skipRestoreMask &&
+    (rememberedPosition?.atEnd === false || listOpenedOn !== listIdentityKey);
+  const effectiveMaskExpired = identityChanged ? false : restoreMaskExpired;
+  const maskingThreadRestore = needsRestoreMask && !effectiveMaskExpired;
+  useEffect(() => {
+    if (!needsRestoreMask) {
+      setRestoreMaskExpired(false);
+      return;
+    }
+    if (restoreMaskExpired) return;
+    const timer = setTimeout(() => setRestoreMaskExpired(true), 250);
+    return () => clearTimeout(timer);
+  }, [listIdentityKey, needsRestoreMask, restoreMaskExpired]);
   // Z: syncs LegendList's scroll position with which thread it shows. The list
   // is not keyed per thread and reports no "new data" event, and the restore
   // must land before paint, after LegendList's own layout effects applied the
@@ -1406,21 +1461,19 @@ const ConversationTimeline = memo(function ConversationTimeline({
       return next;
     });
   });
+  const isLiveTimelineRow = (item: MessagesTimelineRow) =>
+    (item.kind === "message" && item.message.streaming) ||
+    item.kind === "work-live" ||
+    item.kind === "working" ||
+    item.kind === "thinking" ||
+    item.id === fullscreenAppRowId;
   const renderItem = ({ item }: { item: MessagesTimelineRow }) => (
     <TimelineRowCtx value={sharedState}>
       <div
         className="messages-timeline-row-frame"
-        ref={armTimelineRowSkipping}
+        ref={isLiveTimelineRow(item) ? disarmTimelineRowSkipping : armTimelineRowSkipping}
         // Live rows keep rendering when off screen (timeline/rowVisibility.ts).
-        data-row-live={
-          (item.kind === "message" && item.message.streaming) ||
-          item.kind === "work-live" ||
-          item.kind === "working" ||
-          item.kind === "thinking" ||
-          item.id === fullscreenAppRowId
-            ? ""
-            : undefined
-        }
+        data-row-live={isLiveTimelineRow(item) ? "" : undefined}
         onPlayCapture={(event) => onAudioPlaybackChange(item.id, event)}
         onPauseCapture={(event) => onAudioPlaybackChange(item.id, event)}
         onEndedCapture={(event) => onAudioPlaybackChange(item.id, event)}
@@ -1542,9 +1595,11 @@ const ConversationTimeline = memo(function ConversationTimeline({
               tabIndex={-1}
               data-workspace-focus-default
               data-timeline-ready={findListReady ? "true" : undefined}
+              aria-busy={maskingThreadRestore ? "true" : undefined}
               className={cn(
                 "messages-timeline-scroll scrollbar-gutter-both h-full min-h-0 overflow-x-hidden overscroll-y-contain [overflow-anchor:none]",
                 topFadeEnabled && "topbar-scroll-fade",
+                maskingThreadRestore && "opacity-0",
               )}
               ListHeaderComponent={listHeader}
               ListFooterComponent={timelineListFooter}

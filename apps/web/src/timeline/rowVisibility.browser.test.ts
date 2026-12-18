@@ -4,7 +4,7 @@
 // full-screen MCP apps, or rows under an open find.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
-import { armTimelineRowSkipping } from "./rowVisibility.ts";
+import { armTimelineRowSkipping, disarmTimelineRowSkipping } from "./rowVisibility.ts";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -146,5 +146,41 @@ describe("timeline row skipping", () => {
     // Thread find (and citation positioning) turn skipping off for the whole timeline.
     root.removeAttribute("data-timeline-row-skip");
     expect(getComputedStyle(plain).contentVisibility).toBe("visible");
+  });
+
+  it("defers arming a 0px row until it lays out at a non-zero height", async () => {
+    const { rows } = mountTimeline([0, 300, 300, 300, 300, 300, 300, 300, 300, 300]);
+    const zeroRow = rows[0] as HTMLElement;
+    const body = zeroRow.querySelector("p") as HTMLElement;
+    await afterRenderedFrame();
+    await afterRenderedFrame();
+    expect(armed(zeroRow)).toBe(false);
+    expect(getComputedStyle(zeroRow).contentVisibility).toBe("visible");
+
+    body.style.height = "240px";
+    await vi.waitFor(() => expect(armed(zeroRow)).toBe(true));
+    expect(zeroRow.getBoundingClientRect().height).toBe(240);
+  });
+
+  it("disarms live rows and ignores late observer callbacks after disarming", async () => {
+    const { rows } = mountTimeline([300, 300]);
+    const row = rows[0] as HTMLElement;
+    // Immediately disarm before the first IntersectionObserver callback fires.
+    const disarmCleanup = disarmTimelineRowSkipping(row);
+    if (disarmCleanup) cleanups.push(disarmCleanup);
+    await afterRenderedFrame();
+    await afterRenderedFrame();
+    expect(armed(row)).toBe(false);
+    expect(getComputedStyle(row).contentVisibility).toBe("visible");
+
+    // Finalizing re-arms only after an unskipped layout frame at the new finalized height.
+    const body = row.querySelector("p") as HTMLElement;
+    body.style.height = "460px";
+    const armCleanup = armTimelineRowSkipping(row);
+    if (armCleanup) cleanups.push(armCleanup);
+    expect(armed(row)).toBe(false);
+    expect(row.getBoundingClientRect().height).toBe(460);
+    await vi.waitFor(() => expect(armed(row)).toBe(true));
+    expect(row.getBoundingClientRect().height).toBe(460);
   });
 });

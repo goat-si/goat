@@ -1591,7 +1591,7 @@ index 40e87cda8c9bc79a889e5542f29af429a24b24d4..d48d7d1bd76822f3ffdb0e8919f20625
        recycleItems,
        refreshControl: refreshControlElement ? stylePaddingTopState > 0 ? React2.cloneElement(refreshControlElement, {
 diff --git a/react-native.web.js b/react-native.web.js
-index 914d2dafaafa001c9ab6791a0a0581659295e333..a292d989ee4cee876609fd41ca3ef96407e18aa5 100644
+index 914d2dafaafa001c9ab6791a0a0581659295e333..745db609f13bfa79ff9467075f0e21b1b6f28033 100644
 --- a/react-native.web.js
 +++ b/react-native.web.js
 @@ -2869,7 +2869,9 @@ function abortBootstrapInitialScroll(ctx) {
@@ -1605,16 +1605,208 @@ index 914d2dafaafa001c9ab6791a0a0581659295e333..a292d989ee4cee876609fd41ca3ef964
        target: initialScroll,
        waitForCompletionFrame: Platform.OS === "web"
      });
-@@ -4956,7 +4958,7 @@ function measureContainersInLayoutEffect(ctx, targetContainerIds = null) {
+@@ -4727,7 +4729,7 @@ function maybeUpdateAnchoredEndSpace(ctx) {
+ }
+ 
+ // src/core/updateItemSizes.ts
+-function runOrScheduleMVCPRecalculate(ctx) {
++function runOrScheduleMVCPRecalculate(ctx, immediate = false) {
+   var _a3;
+   const state = ctx.state;
+   if (state.userScrollAnchorReset !== void 0) {
+@@ -4736,7 +4738,7 @@ function runOrScheduleMVCPRecalculate(ctx) {
+       state.userScrollAnchorReset = void 0;
+     }
+   } else {
+-    if (!state.mvcpAnchorLock) {
++    if (!state.mvcpAnchorLock || immediate) {
+       state.scheduledWork.cancel("mvcpRecalculate");
+       calculateItemsInView(ctx, { doMVCP: true });
+     } else if (!state.scheduledWork.has("mvcpRecalculate")) {
+@@ -4776,12 +4778,12 @@ function mergeItemSizeUpdateResult(result, next) {
+   result.needsRecalculate || (result.needsRecalculate = next.needsRecalculate);
+   result.shouldMaintainScrollAtEnd || (result.shouldMaintainScrollAtEnd = next.shouldMaintainScrollAtEnd);
+ }
+-function flushItemSizeUpdates(ctx, result) {
++function flushItemSizeUpdates(ctx, result, immediate = false) {
+   var _a3;
+   const state = ctx.state;
+   if (result.needsRecalculate) {
+     state.scrollForNextCalculateItemsInView = void 0;
+-    runOrScheduleMVCPRecalculate(ctx);
++    runOrScheduleMVCPRecalculate(ctx, immediate);
+   } else if (result.didMeasureUserScrollAnchorResetItem && ((_a3 = state.userScrollAnchorReset) == null ? void 0 : _a3.keys.size) === 0) {
+     state.userScrollAnchorReset = void 0;
+   }
+@@ -4804,10 +4806,11 @@ function updateItemSizes(ctx, measurement) {
+     updateItemSizesBatch(ctx, [measurement]);
+   }
+ }
+-function updateItemSizesBatch(ctx, measurements) {
++function updateItemSizesBatch(ctx, measurements, immediate = false) {
+   var _a3;
+   const state = ctx.state;
+   const result = {};
++  let droppedUnowned = false;
+   for (const measurement of measurements) {
+     const ownsMeasuredItem = measurement.containerId === void 0 || peek$(ctx, `containerItemKey${measurement.containerId}`) === measurement.itemKey;
+     if (ownsMeasuredItem) {
+@@ -4816,9 +4819,14 @@ function updateItemSizesBatch(ctx, measurements) {
+       const metadata = measurement.containerId !== void 0 && index !== void 0 && itemData !== void 0 ? resolveContainerItemMetadata(state, measurement.containerId, index, itemData) : void 0;
+       const nextResult = applyItemSize(ctx, measurement.itemKey, measurement.size, metadata);
+       mergeItemSizeUpdateResult(result, nextResult);
++    } else {
++      droppedUnowned = true;
+     }
+   }
+-  flushItemSizeUpdates(ctx, result);
++  flushItemSizeUpdates(ctx, result, immediate);
++  if (droppedUnowned) {
++    scheduleContainerSizeReconcile(ctx);
++  }
+ }
+ function applyItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
+   var _a3, _b;
+@@ -4832,10 +4840,10 @@ function applyItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
+   } = state;
+   if (!data) return { didMeasureUserScrollAnchorResetItem };
+   const index = state.indexByKey.get(itemKey);
++  if (index === void 0) {
++    return { didMeasureUserScrollAnchorResetItem };
++  }
+   if (getFixedItemSize) {
+-    if (index === void 0) {
+-      return { didMeasureUserScrollAnchorResetItem };
+-    }
+     const itemData = state.props.data[index];
+     if (itemData === void 0) {
+       return { didMeasureUserScrollAnchorResetItem };
+@@ -4947,16 +4955,100 @@ function updateOneItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
+   return 0;
+ }
+ 
++function isContentVisibilityAutoSkipped(element) {
++  if (!element || typeof element.checkVisibility !== "function") {
++    return false;
++  }
++  if (!element.checkVisibility({ contentVisibilityAuto: true })) {
++    return true;
++  }
++  const frame = element.firstElementChild;
++  if (!frame || typeof frame.checkVisibility !== "function") {
++    return false;
++  }
++  if (!frame.checkVisibility({ contentVisibilityAuto: true })) {
++    return true;
++  }
++  const content = frame.firstElementChild;
++  if (content && typeof content.checkVisibility === "function" && !content.checkVisibility({ contentVisibilityAuto: true })) {
++    return typeof getComputedStyle === "function" && getComputedStyle(frame).contentVisibility === "auto";
++  }
++  return false;
++}
++function scheduleContainerSizeReconcile(ctx, retryCount = 0) {
++  const state = ctx.state;
++  if (!state || state.scheduledWork.has("reconcileContainerSizes")) {
++    return;
++  }
++  state.scheduledWork.frame(() => {
++    reconcileContainerSizes(ctx, retryCount);
++  }, "reconcileContainerSizes");
++}
++function reconcileContainerSizes(ctx, retryCount = 0) {
++  const state = ctx.state;
++  const data = state.props.data;
++  if (!data || data.length === 0) {
++    return;
++  }
++  const horizontal = !!state.props.horizontal;
++  const corrections = [];
++  let sawSkipped = false;
++  for (const [containerId, viewRef] of ctx.viewRefs) {
++    const itemKey = peek$(ctx, `containerItemKey${containerId}`);
++    const element = viewRef == null ? void 0 : viewRef.current;
++    if (itemKey === void 0 || !element || !element.isConnected) {
++      continue;
++    }
++    if (state.indexByKey.get(itemKey) === void 0) {
++      continue;
++    }
++    if (isContentVisibilityAutoSkipped(element)) {
++      sawSkipped = true;
++      continue;
++    }
++    const rect = measureContainerLayoutSize(element);
++    if (rect.height === 0 && rect.width === 0) {
++      continue;
++    }
++    const actualSize = roundSize(horizontal ? rect.width : rect.height);
++    const knownSize = state.sizesKnown.get(itemKey);
++    if (knownSize === void 0 || Math.abs(actualSize - knownSize) > 1) {
++      setContainerLayoutBaseline(element, rect);
++      corrections.push({
++        containerId,
++        itemKey,
++        size: rect
++      });
++    }
++  }
++  if (corrections.length > 0) {
++    updateItemSizesBatch(ctx, corrections, true);
++  }
++  if (sawSkipped && retryCount === 0) {
++    scheduleContainerSizeReconcile(ctx, 1);
++  }
++}
++
+ // src/core/measureContainersInLayoutEffect.ts
+ function measureContainersInLayoutEffect(ctx, targetContainerIds = null) {
+   const measurements = [];
+   const containerIds = targetContainerIds != null ? targetContainerIds : ctx.viewRefs.keys();
++  let sawSkipped = false;
+   for (const containerId of containerIds) {
+     const viewRef = ctx.viewRefs.get(containerId);
      const itemKey = peek$(ctx, `containerItemKey${containerId}`);
      const element = viewRef == null ? void 0 : viewRef.current;
      if (itemKey !== void 0 && element) {
 -      const rect = element.getBoundingClientRect();
++      if (isContentVisibilityAutoSkipped(element)) {
++        sawSkipped = true;
++        if (ctx.state.sizesKnown.has(itemKey)) {
++          continue;
++        }
++      }
 +      const rect = measureContainerLayoutSize(element);
++      if (rect.height === 0 && rect.width === 0) {
++        continue;
++      }
        setContainerLayoutBaseline(element, rect);
        measurements.push({
          containerId,
-@@ -5413,12 +5415,10 @@ function processContainerLayout({ containerId, ctx, rectangle, ref, state }) {
+@@ -4966,7 +5058,10 @@ function measureContainersInLayoutEffect(ctx, targetContainerIds = null) {
+     }
+   }
+   if (measurements.length > 0) {
+-    updateItemSizesBatch(ctx, measurements);
++    updateItemSizesBatch(ctx, measurements, true);
++  }
++  if (measurements.length > 0 || sawSkipped) {
++    scheduleContainerSizeReconcile(ctx);
+   }
+ }
+ var typedForwardRef = React3__namespace.forwardRef;
+@@ -5350,7 +5445,9 @@ function useOnLayoutSync({
+       } : (_a4 = target == null ? void 0 : target.getBoundingClientRect()) != null ? _a4 : entry.contentRect;
+       const previousRect = prevRect != null ? prevRect : getContainerLayoutBaseline(element);
+       const didSizeChange = previousRect === void 0 || rectObserved.width !== previousRect.width || rectObserved.height !== previousRect.height;
+-      prevRect = rectObserved;
++      if (rectObserved.height !== 0 || rectObserved.width !== 0) {
++        prevRect = rectObserved;
++      }
+       const shouldResyncLayout = !!(webLayoutResync == null ? void 0 : webLayoutResync());
+       if (didSizeChange || shouldResyncLayout) {
+         emit(toLayout(rectObserved), false);
+@@ -5413,13 +5510,24 @@ function processContainerLayout({ containerId, ctx, rectangle, ref, state }) {
    const shouldDeferWebShrinkLayoutUpdate = !isInMVCPActiveMode(listState) && previousSize !== void 0 && size + 1 < previousSize;
    if (shouldDeferWebShrinkLayoutUpdate) {
      scheduleWebShrinkMeasurement(state, () => {
@@ -1624,12 +1816,26 @@ index 914d2dafaafa001c9ab6791a0a0581659295e333..a292d989ee4cee876609fd41ca3ef964
 -        const rect = (_a4 = element == null ? void 0 : element.getBoundingClientRect) == null ? void 0 : _a4.call(element);
 -        if (rect) {
 -          layout = { height: rect.height, width: rect.width };
-+        if (element) {
-+          layout = measureContainerLayoutSize(element);
++        if (!element || !element.isConnected) {
++          return;
++        }
++        if (isContentVisibilityAutoSkipped(element)) {
++          if (layout.height === 0 && layout.width === 0) {
++            return;
++          }
++          applyLayout();
++          scheduleContainerSizeReconcile(ctx);
++          return;
++        }
++        const measured = measureContainerLayoutSize(element);
++        if (measured.height === 0 && measured.width === 0) {
++          return;
          }
++        layout = measured;
          applyLayout();
        }
-@@ -5432,6 +5432,17 @@ function processContainerLayout({ containerId, ctx, rectangle, ref, state }) {
+     });
+@@ -5432,6 +5540,17 @@ function processContainerLayout({ containerId, ctx, rectangle, ref, state }) {
      }
    }
  }
@@ -1647,7 +1853,29 @@ index 914d2dafaafa001c9ab6791a0a0581659295e333..a292d989ee4cee876609fd41ca3ef964
  function useContainerMeasurement({
    containerId,
    ctx,
-@@ -5651,6 +5662,18 @@ var ContainerSlot = typedMemo(function ContainerSlot2(props) {
+@@ -5472,6 +5591,21 @@ function useContainerMeasurement({
+       scheduleContainerLayout(ctx, containerId);
+     }
+   });
++  React3.useLayoutEffect(() => {
++    const element = ref.current;
++    if (!element || typeof element.addEventListener !== "function") {
++      return;
++    }
++    const onContentVisibilityChange = (event) => {
++      if (event && event.skipped === false) {
++        scheduleContainerSizeReconcile(ctx);
++      }
++    };
++    element.addEventListener("contentvisibilityautostatechange", onContentVisibilityChange, true);
++    return () => {
++      element.removeEventListener("contentvisibilityautostatechange", onContentVisibilityChange, true);
++    };
++  }, [ctx, itemKey, ref]);
+   const { onLayout } = useOnLayoutSync(
+     {
+       measureInLayoutEffect: !IsNewArchitecture,
+@@ -5651,6 +5785,18 @@ var ContainerSlot = typedMemo(function ContainerSlot2(props) {
  });
  
  // src/utils/reordering.ts
@@ -1666,7 +1894,7 @@ index 914d2dafaafa001c9ab6791a0a0581659295e333..a292d989ee4cee876609fd41ca3ef964
  function sortDOMElements(container, indexByElement) {
    const elements = Array.from(container.children);
    if (elements.length <= 1) return elements;
-@@ -5674,7 +5697,10 @@ function sortDOMElements(container, indexByElement) {
+@@ -5674,7 +5820,10 @@ function sortDOMElements(container, indexByElement) {
      targetPositions.set(item[0], index);
    });
    const currentPositions = elements.map((el) => targetPositions.get(el));
@@ -1678,7 +1906,7 @@ index 914d2dafaafa001c9ab6791a0a0581659295e333..a292d989ee4cee876609fd41ca3ef964
    const stableIndices = new Set(lis);
    for (let targetPos = 0; targetPos < items.length; targetPos++) {
      const element = items[targetPos][0];
-@@ -5690,13 +5716,30 @@ function sortDOMElements(container, indexByElement) {
+@@ -5690,13 +5839,30 @@ function sortDOMElements(container, indexByElement) {
          }
        }
        if (nextStableElement) {
@@ -1712,7 +1940,7 @@ index 914d2dafaafa001c9ab6791a0a0581659295e333..a292d989ee4cee876609fd41ca3ef964
    const n = arr.length;
    const tails = [];
 diff --git a/react-native.web.mjs b/react-native.web.mjs
-index 95465f2ab89ce41a10553f58af83618f7310e83c..9436a397f74c291cb40c88bde12bea83236469ce 100644
+index 95465f2ab89ce41a10553f58af83618f7310e83c..71df1ddfc144842ca8b3d3ba717c799ca15cd4fb 100644
 --- a/react-native.web.mjs
 +++ b/react-native.web.mjs
 @@ -2848,7 +2848,9 @@ function abortBootstrapInitialScroll(ctx) {
@@ -1726,16 +1954,208 @@ index 95465f2ab89ce41a10553f58af83618f7310e83c..9436a397f74c291cb40c88bde12bea83
        target: initialScroll,
        waitForCompletionFrame: Platform.OS === "web"
      });
-@@ -4935,7 +4937,7 @@ function measureContainersInLayoutEffect(ctx, targetContainerIds = null) {
+@@ -4706,7 +4708,7 @@ function maybeUpdateAnchoredEndSpace(ctx) {
+ }
+ 
+ // src/core/updateItemSizes.ts
+-function runOrScheduleMVCPRecalculate(ctx) {
++function runOrScheduleMVCPRecalculate(ctx, immediate = false) {
+   var _a3;
+   const state = ctx.state;
+   if (state.userScrollAnchorReset !== void 0) {
+@@ -4715,7 +4717,7 @@ function runOrScheduleMVCPRecalculate(ctx) {
+       state.userScrollAnchorReset = void 0;
+     }
+   } else {
+-    if (!state.mvcpAnchorLock) {
++    if (!state.mvcpAnchorLock || immediate) {
+       state.scheduledWork.cancel("mvcpRecalculate");
+       calculateItemsInView(ctx, { doMVCP: true });
+     } else if (!state.scheduledWork.has("mvcpRecalculate")) {
+@@ -4755,12 +4757,12 @@ function mergeItemSizeUpdateResult(result, next) {
+   result.needsRecalculate || (result.needsRecalculate = next.needsRecalculate);
+   result.shouldMaintainScrollAtEnd || (result.shouldMaintainScrollAtEnd = next.shouldMaintainScrollAtEnd);
+ }
+-function flushItemSizeUpdates(ctx, result) {
++function flushItemSizeUpdates(ctx, result, immediate = false) {
+   var _a3;
+   const state = ctx.state;
+   if (result.needsRecalculate) {
+     state.scrollForNextCalculateItemsInView = void 0;
+-    runOrScheduleMVCPRecalculate(ctx);
++    runOrScheduleMVCPRecalculate(ctx, immediate);
+   } else if (result.didMeasureUserScrollAnchorResetItem && ((_a3 = state.userScrollAnchorReset) == null ? void 0 : _a3.keys.size) === 0) {
+     state.userScrollAnchorReset = void 0;
+   }
+@@ -4783,10 +4785,11 @@ function updateItemSizes(ctx, measurement) {
+     updateItemSizesBatch(ctx, [measurement]);
+   }
+ }
+-function updateItemSizesBatch(ctx, measurements) {
++function updateItemSizesBatch(ctx, measurements, immediate = false) {
+   var _a3;
+   const state = ctx.state;
+   const result = {};
++  let droppedUnowned = false;
+   for (const measurement of measurements) {
+     const ownsMeasuredItem = measurement.containerId === void 0 || peek$(ctx, `containerItemKey${measurement.containerId}`) === measurement.itemKey;
+     if (ownsMeasuredItem) {
+@@ -4795,9 +4798,14 @@ function updateItemSizesBatch(ctx, measurements) {
+       const metadata = measurement.containerId !== void 0 && index !== void 0 && itemData !== void 0 ? resolveContainerItemMetadata(state, measurement.containerId, index, itemData) : void 0;
+       const nextResult = applyItemSize(ctx, measurement.itemKey, measurement.size, metadata);
+       mergeItemSizeUpdateResult(result, nextResult);
++    } else {
++      droppedUnowned = true;
+     }
+   }
+-  flushItemSizeUpdates(ctx, result);
++  flushItemSizeUpdates(ctx, result, immediate);
++  if (droppedUnowned) {
++    scheduleContainerSizeReconcile(ctx);
++  }
+ }
+ function applyItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
+   var _a3, _b;
+@@ -4811,10 +4819,10 @@ function applyItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
+   } = state;
+   if (!data) return { didMeasureUserScrollAnchorResetItem };
+   const index = state.indexByKey.get(itemKey);
++  if (index === void 0) {
++    return { didMeasureUserScrollAnchorResetItem };
++  }
+   if (getFixedItemSize) {
+-    if (index === void 0) {
+-      return { didMeasureUserScrollAnchorResetItem };
+-    }
+     const itemData = state.props.data[index];
+     if (itemData === void 0) {
+       return { didMeasureUserScrollAnchorResetItem };
+@@ -4926,16 +4934,100 @@ function updateOneItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
+   return 0;
+ }
+ 
++function isContentVisibilityAutoSkipped(element) {
++  if (!element || typeof element.checkVisibility !== "function") {
++    return false;
++  }
++  if (!element.checkVisibility({ contentVisibilityAuto: true })) {
++    return true;
++  }
++  const frame = element.firstElementChild;
++  if (!frame || typeof frame.checkVisibility !== "function") {
++    return false;
++  }
++  if (!frame.checkVisibility({ contentVisibilityAuto: true })) {
++    return true;
++  }
++  const content = frame.firstElementChild;
++  if (content && typeof content.checkVisibility === "function" && !content.checkVisibility({ contentVisibilityAuto: true })) {
++    return typeof getComputedStyle === "function" && getComputedStyle(frame).contentVisibility === "auto";
++  }
++  return false;
++}
++function scheduleContainerSizeReconcile(ctx, retryCount = 0) {
++  const state = ctx.state;
++  if (!state || state.scheduledWork.has("reconcileContainerSizes")) {
++    return;
++  }
++  state.scheduledWork.frame(() => {
++    reconcileContainerSizes(ctx, retryCount);
++  }, "reconcileContainerSizes");
++}
++function reconcileContainerSizes(ctx, retryCount = 0) {
++  const state = ctx.state;
++  const data = state.props.data;
++  if (!data || data.length === 0) {
++    return;
++  }
++  const horizontal = !!state.props.horizontal;
++  const corrections = [];
++  let sawSkipped = false;
++  for (const [containerId, viewRef] of ctx.viewRefs) {
++    const itemKey = peek$(ctx, `containerItemKey${containerId}`);
++    const element = viewRef == null ? void 0 : viewRef.current;
++    if (itemKey === void 0 || !element || !element.isConnected) {
++      continue;
++    }
++    if (state.indexByKey.get(itemKey) === void 0) {
++      continue;
++    }
++    if (isContentVisibilityAutoSkipped(element)) {
++      sawSkipped = true;
++      continue;
++    }
++    const rect = measureContainerLayoutSize(element);
++    if (rect.height === 0 && rect.width === 0) {
++      continue;
++    }
++    const actualSize = roundSize(horizontal ? rect.width : rect.height);
++    const knownSize = state.sizesKnown.get(itemKey);
++    if (knownSize === void 0 || Math.abs(actualSize - knownSize) > 1) {
++      setContainerLayoutBaseline(element, rect);
++      corrections.push({
++        containerId,
++        itemKey,
++        size: rect
++      });
++    }
++  }
++  if (corrections.length > 0) {
++    updateItemSizesBatch(ctx, corrections, true);
++  }
++  if (sawSkipped && retryCount === 0) {
++    scheduleContainerSizeReconcile(ctx, 1);
++  }
++}
++
+ // src/core/measureContainersInLayoutEffect.ts
+ function measureContainersInLayoutEffect(ctx, targetContainerIds = null) {
+   const measurements = [];
+   const containerIds = targetContainerIds != null ? targetContainerIds : ctx.viewRefs.keys();
++  let sawSkipped = false;
+   for (const containerId of containerIds) {
+     const viewRef = ctx.viewRefs.get(containerId);
      const itemKey = peek$(ctx, `containerItemKey${containerId}`);
      const element = viewRef == null ? void 0 : viewRef.current;
      if (itemKey !== void 0 && element) {
 -      const rect = element.getBoundingClientRect();
++      if (isContentVisibilityAutoSkipped(element)) {
++        sawSkipped = true;
++        if (ctx.state.sizesKnown.has(itemKey)) {
++          continue;
++        }
++      }
 +      const rect = measureContainerLayoutSize(element);
++      if (rect.height === 0 && rect.width === 0) {
++        continue;
++      }
        setContainerLayoutBaseline(element, rect);
        measurements.push({
          containerId,
-@@ -5392,12 +5394,10 @@ function processContainerLayout({ containerId, ctx, rectangle, ref, state }) {
+@@ -4945,7 +5037,10 @@ function measureContainersInLayoutEffect(ctx, targetContainerIds = null) {
+     }
+   }
+   if (measurements.length > 0) {
+-    updateItemSizesBatch(ctx, measurements);
++    updateItemSizesBatch(ctx, measurements, true);
++  }
++  if (measurements.length > 0 || sawSkipped) {
++    scheduleContainerSizeReconcile(ctx);
+   }
+ }
+ var typedForwardRef = React3.forwardRef;
+@@ -5329,7 +5424,9 @@ function useOnLayoutSync({
+       } : (_a4 = target == null ? void 0 : target.getBoundingClientRect()) != null ? _a4 : entry.contentRect;
+       const previousRect = prevRect != null ? prevRect : getContainerLayoutBaseline(element);
+       const didSizeChange = previousRect === void 0 || rectObserved.width !== previousRect.width || rectObserved.height !== previousRect.height;
+-      prevRect = rectObserved;
++      if (rectObserved.height !== 0 || rectObserved.width !== 0) {
++        prevRect = rectObserved;
++      }
+       const shouldResyncLayout = !!(webLayoutResync == null ? void 0 : webLayoutResync());
+       if (didSizeChange || shouldResyncLayout) {
+         emit(toLayout(rectObserved), false);
+@@ -5392,13 +5489,24 @@ function processContainerLayout({ containerId, ctx, rectangle, ref, state }) {
    const shouldDeferWebShrinkLayoutUpdate = !isInMVCPActiveMode(listState) && previousSize !== void 0 && size + 1 < previousSize;
    if (shouldDeferWebShrinkLayoutUpdate) {
      scheduleWebShrinkMeasurement(state, () => {
@@ -1745,12 +2165,26 @@ index 95465f2ab89ce41a10553f58af83618f7310e83c..9436a397f74c291cb40c88bde12bea83
 -        const rect = (_a4 = element == null ? void 0 : element.getBoundingClientRect) == null ? void 0 : _a4.call(element);
 -        if (rect) {
 -          layout = { height: rect.height, width: rect.width };
-+        if (element) {
-+          layout = measureContainerLayoutSize(element);
++        if (!element || !element.isConnected) {
++          return;
++        }
++        if (isContentVisibilityAutoSkipped(element)) {
++          if (layout.height === 0 && layout.width === 0) {
++            return;
++          }
++          applyLayout();
++          scheduleContainerSizeReconcile(ctx);
++          return;
++        }
++        const measured = measureContainerLayoutSize(element);
++        if (measured.height === 0 && measured.width === 0) {
++          return;
          }
++        layout = measured;
          applyLayout();
        }
-@@ -5411,6 +5411,17 @@ function processContainerLayout({ containerId, ctx, rectangle, ref, state }) {
+     });
+@@ -5411,6 +5519,17 @@ function processContainerLayout({ containerId, ctx, rectangle, ref, state }) {
      }
    }
  }
@@ -1768,7 +2202,29 @@ index 95465f2ab89ce41a10553f58af83618f7310e83c..9436a397f74c291cb40c88bde12bea83
  function useContainerMeasurement({
    containerId,
    ctx,
-@@ -5630,6 +5641,18 @@ var ContainerSlot = typedMemo(function ContainerSlot2(props) {
+@@ -5451,6 +5570,21 @@ function useContainerMeasurement({
+       scheduleContainerLayout(ctx, containerId);
+     }
+   });
++  useLayoutEffect(() => {
++    const element = ref.current;
++    if (!element || typeof element.addEventListener !== "function") {
++      return;
++    }
++    const onContentVisibilityChange = (event) => {
++      if (event && event.skipped === false) {
++        scheduleContainerSizeReconcile(ctx);
++      }
++    };
++    element.addEventListener("contentvisibilityautostatechange", onContentVisibilityChange, true);
++    return () => {
++      element.removeEventListener("contentvisibilityautostatechange", onContentVisibilityChange, true);
++    };
++  }, [ctx, itemKey, ref]);
+   const { onLayout } = useOnLayoutSync(
+     {
+       measureInLayoutEffect: !IsNewArchitecture,
+@@ -5630,6 +5764,18 @@ var ContainerSlot = typedMemo(function ContainerSlot2(props) {
  });
  
  // src/utils/reordering.ts
@@ -1787,7 +2243,7 @@ index 95465f2ab89ce41a10553f58af83618f7310e83c..9436a397f74c291cb40c88bde12bea83
  function sortDOMElements(container, indexByElement) {
    const elements = Array.from(container.children);
    if (elements.length <= 1) return elements;
-@@ -5653,7 +5676,10 @@ function sortDOMElements(container, indexByElement) {
+@@ -5653,7 +5799,10 @@ function sortDOMElements(container, indexByElement) {
      targetPositions.set(item[0], index);
    });
    const currentPositions = elements.map((el) => targetPositions.get(el));
@@ -1799,7 +2255,7 @@ index 95465f2ab89ce41a10553f58af83618f7310e83c..9436a397f74c291cb40c88bde12bea83
    const stableIndices = new Set(lis);
    for (let targetPos = 0; targetPos < items.length; targetPos++) {
      const element = items[targetPos][0];
-@@ -5669,13 +5695,30 @@ function sortDOMElements(container, indexByElement) {
+@@ -5669,13 +5818,30 @@ function sortDOMElements(container, indexByElement) {
          }
        }
        if (nextStableElement) {
@@ -1833,7 +2289,7 @@ index 95465f2ab89ce41a10553f58af83618f7310e83c..9436a397f74c291cb40c88bde12bea83
    const n = arr.length;
    const tails = [];
 diff --git a/react.js b/react.js
-index 914d2dafaafa001c9ab6791a0a0581659295e333..0bb4a9694258da8c990bebf33813cd499fe2bee3 100644
+index 914d2dafaafa001c9ab6791a0a0581659295e333..11b33143160939b8724616fa78e610548b14c168 100644
 --- a/react.js
 +++ b/react.js
 @@ -1908,6 +1908,10 @@ function updateScroll(ctx, newScroll, forceUpdate, options) {
@@ -1974,7 +2430,7 @@ index 914d2dafaafa001c9ab6791a0a0581659295e333..0bb4a9694258da8c990bebf33813cd49
      } else if (anchorIndex >= 0) {
        isReady = false;
      }
-@@ -4722,6 +4756,12 @@ function maybeUpdateAnchoredEndSpace(ctx) {
+@@ -4722,12 +4756,18 @@ function maybeUpdateAnchoredEndSpace(ctx) {
        updateScroll(ctx, state.scroll, true, { markHasScrolled: false });
      }
      (_b = anchoredEndSpace == null ? void 0 : anchoredEndSpace.onReady) == null ? void 0 : _b.call(anchoredEndSpace, { anchorIndex: nextAnchorIndex, anchorKey: nextAnchorKey, size: nextSize });
@@ -1987,17 +2443,196 @@ index 914d2dafaafa001c9ab6791a0a0581659295e333..0bb4a9694258da8c990bebf33813cd49
    }
    return nextSize;
  }
-@@ -4956,7 +4996,8 @@ function measureContainersInLayoutEffect(ctx, targetContainerIds = null) {
+ 
+ // src/core/updateItemSizes.ts
+-function runOrScheduleMVCPRecalculate(ctx) {
++function runOrScheduleMVCPRecalculate(ctx, immediate = false) {
+   var _a3;
+   const state = ctx.state;
+   if (state.userScrollAnchorReset !== void 0) {
+@@ -4736,7 +4776,7 @@ function runOrScheduleMVCPRecalculate(ctx) {
+       state.userScrollAnchorReset = void 0;
+     }
+   } else {
+-    if (!state.mvcpAnchorLock) {
++    if (!state.mvcpAnchorLock || immediate) {
+       state.scheduledWork.cancel("mvcpRecalculate");
+       calculateItemsInView(ctx, { doMVCP: true });
+     } else if (!state.scheduledWork.has("mvcpRecalculate")) {
+@@ -4776,12 +4816,12 @@ function mergeItemSizeUpdateResult(result, next) {
+   result.needsRecalculate || (result.needsRecalculate = next.needsRecalculate);
+   result.shouldMaintainScrollAtEnd || (result.shouldMaintainScrollAtEnd = next.shouldMaintainScrollAtEnd);
+ }
+-function flushItemSizeUpdates(ctx, result) {
++function flushItemSizeUpdates(ctx, result, immediate = false) {
+   var _a3;
+   const state = ctx.state;
+   if (result.needsRecalculate) {
+     state.scrollForNextCalculateItemsInView = void 0;
+-    runOrScheduleMVCPRecalculate(ctx);
++    runOrScheduleMVCPRecalculate(ctx, immediate);
+   } else if (result.didMeasureUserScrollAnchorResetItem && ((_a3 = state.userScrollAnchorReset) == null ? void 0 : _a3.keys.size) === 0) {
+     state.userScrollAnchorReset = void 0;
+   }
+@@ -4804,10 +4844,11 @@ function updateItemSizes(ctx, measurement) {
+     updateItemSizesBatch(ctx, [measurement]);
+   }
+ }
+-function updateItemSizesBatch(ctx, measurements) {
++function updateItemSizesBatch(ctx, measurements, immediate = false) {
+   var _a3;
+   const state = ctx.state;
+   const result = {};
++  let droppedUnowned = false;
+   for (const measurement of measurements) {
+     const ownsMeasuredItem = measurement.containerId === void 0 || peek$(ctx, `containerItemKey${measurement.containerId}`) === measurement.itemKey;
+     if (ownsMeasuredItem) {
+@@ -4816,9 +4857,14 @@ function updateItemSizesBatch(ctx, measurements) {
+       const metadata = measurement.containerId !== void 0 && index !== void 0 && itemData !== void 0 ? resolveContainerItemMetadata(state, measurement.containerId, index, itemData) : void 0;
+       const nextResult = applyItemSize(ctx, measurement.itemKey, measurement.size, metadata);
+       mergeItemSizeUpdateResult(result, nextResult);
++    } else {
++      droppedUnowned = true;
+     }
+   }
+-  flushItemSizeUpdates(ctx, result);
++  flushItemSizeUpdates(ctx, result, immediate);
++  if (droppedUnowned) {
++    scheduleContainerSizeReconcile(ctx);
++  }
+ }
+ function applyItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
+   var _a3, _b;
+@@ -4832,10 +4878,10 @@ function applyItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
+   } = state;
+   if (!data) return { didMeasureUserScrollAnchorResetItem };
+   const index = state.indexByKey.get(itemKey);
++  if (index === void 0) {
++    return { didMeasureUserScrollAnchorResetItem };
++  }
+   if (getFixedItemSize) {
+-    if (index === void 0) {
+-      return { didMeasureUserScrollAnchorResetItem };
+-    }
+     const itemData = state.props.data[index];
+     if (itemData === void 0) {
+       return { didMeasureUserScrollAnchorResetItem };
+@@ -4947,16 +4993,101 @@ function updateOneItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
+   return 0;
+ }
+ 
++function isContentVisibilityAutoSkipped(element) {
++  if (!element || typeof element.checkVisibility !== "function") {
++    return false;
++  }
++  if (!element.checkVisibility({ contentVisibilityAuto: true })) {
++    return true;
++  }
++  const frame = element.firstElementChild;
++  if (!frame || typeof frame.checkVisibility !== "function") {
++    return false;
++  }
++  if (!frame.checkVisibility({ contentVisibilityAuto: true })) {
++    return true;
++  }
++  const content = frame.firstElementChild;
++  if (content && typeof content.checkVisibility === "function" && !content.checkVisibility({ contentVisibilityAuto: true })) {
++    return typeof getComputedStyle === "function" && getComputedStyle(frame).contentVisibility === "auto";
++  }
++  return false;
++}
++function scheduleContainerSizeReconcile(ctx, retryCount = 0) {
++  const state = ctx.state;
++  if (!state || state.scheduledWork.has("reconcileContainerSizes")) {
++    return;
++  }
++  state.scheduledWork.frame(() => {
++    reconcileContainerSizes(ctx, retryCount);
++  }, "reconcileContainerSizes");
++}
++function reconcileContainerSizes(ctx, retryCount = 0) {
++  const state = ctx.state;
++  const data = state.props.data;
++  if (!data || data.length === 0) {
++    return;
++  }
++  const horizontal = !!state.props.horizontal;
++  const corrections = [];
++  let sawSkipped = false;
++  for (const [containerId, viewRef] of ctx.viewRefs) {
++    const itemKey = peek$(ctx, `containerItemKey${containerId}`);
++    const element = viewRef == null ? void 0 : viewRef.current;
++    if (itemKey === void 0 || !element || !element.isConnected) {
++      continue;
++    }
++    if (state.indexByKey.get(itemKey) === void 0) {
++      continue;
++    }
++    if (isContentVisibilityAutoSkipped(element)) {
++      sawSkipped = true;
++      continue;
++    }
++    const rect = { height: element.offsetHeight, width: element.offsetWidth };
++    if (rect.height === 0 && rect.width === 0) {
++      continue;
++    }
++    const actualSize = roundSize(horizontal ? rect.width : rect.height);
++    const knownSize = state.sizesKnown.get(itemKey);
++    if (knownSize === void 0 || Math.abs(actualSize - knownSize) > 1) {
++      setContainerLayoutBaseline(element, rect);
++      corrections.push({
++        containerId,
++        itemKey,
++        size: rect
++      });
++    }
++  }
++  if (corrections.length > 0) {
++    updateItemSizesBatch(ctx, corrections, true);
++  }
++  if (sawSkipped && retryCount === 0) {
++    scheduleContainerSizeReconcile(ctx, 1);
++  }
++}
++
+ // src/core/measureContainersInLayoutEffect.ts
+ function measureContainersInLayoutEffect(ctx, targetContainerIds = null) {
+   const measurements = [];
+   const containerIds = targetContainerIds != null ? targetContainerIds : ctx.viewRefs.keys();
++  let sawSkipped = false;
+   for (const containerId of containerIds) {
+     const viewRef = ctx.viewRefs.get(containerId);
      const itemKey = peek$(ctx, `containerItemKey${containerId}`);
      const element = viewRef == null ? void 0 : viewRef.current;
      if (itemKey !== void 0 && element) {
 -      const rect = element.getBoundingClientRect();
++      if (isContentVisibilityAutoSkipped(element)) {
++        sawSkipped = true;
++        if (ctx.state.sizesKnown.has(itemKey)) {
++          continue;
++        }
++      }
 +      // Unlike getBoundingClientRect, offset sizes ignore ancestor transforms (e.g. a popup's zoom-in), like ResizeObserver.
 +      const rect = { height: element.offsetHeight, width: element.offsetWidth };
++      if (rect.height === 0 && rect.width === 0) {
++        continue;
++      }
        setContainerLayoutBaseline(element, rect);
        measurements.push({
          containerId,
-@@ -4978,12 +5019,26 @@ var ContainerLayoutCoordinator = typedMemo(function ContainerLayoutCoordinatorCo
+@@ -4966,7 +5097,10 @@ function measureContainersInLayoutEffect(ctx, targetContainerIds = null) {
+     }
+   }
+   if (measurements.length > 0) {
+-    updateItemSizesBatch(ctx, measurements);
++    updateItemSizesBatch(ctx, measurements, true);
++  }
++  if (measurements.length > 0 || sawSkipped) {
++    scheduleContainerSizeReconcile(ctx);
+   }
+ }
+ var typedForwardRef = React3__namespace.forwardRef;
+@@ -4978,12 +5112,26 @@ var ContainerLayoutCoordinator = typedMemo(function ContainerLayoutCoordinatorCo
  }) {
    const ctx = useStateContext();
    const [containerLayoutEpoch] = useArr$(["containerLayoutEpoch"]);
@@ -2029,7 +2664,18 @@ index 914d2dafaafa001c9ab6791a0a0581659295e333..0bb4a9694258da8c990bebf33813cd49
      }
    }, [ctx, containerLayoutEpoch]);
    return children;
-@@ -5413,12 +5468,10 @@ function processContainerLayout({ containerId, ctx, rectangle, ref, state }) {
+@@ -5350,7 +5498,9 @@ function useOnLayoutSync({
+       } : (_a4 = target == null ? void 0 : target.getBoundingClientRect()) != null ? _a4 : entry.contentRect;
+       const previousRect = prevRect != null ? prevRect : getContainerLayoutBaseline(element);
+       const didSizeChange = previousRect === void 0 || rectObserved.width !== previousRect.width || rectObserved.height !== previousRect.height;
+-      prevRect = rectObserved;
++      if (rectObserved.height !== 0 || rectObserved.width !== 0) {
++        prevRect = rectObserved;
++      }
+       const shouldResyncLayout = !!(webLayoutResync == null ? void 0 : webLayoutResync());
+       if (didSizeChange || shouldResyncLayout) {
+         emit(toLayout(rectObserved), false);
+@@ -5413,13 +5563,24 @@ function processContainerLayout({ containerId, ctx, rectangle, ref, state }) {
    const shouldDeferWebShrinkLayoutUpdate = !isInMVCPActiveMode(listState) && previousSize !== void 0 && size + 1 < previousSize;
    if (shouldDeferWebShrinkLayoutUpdate) {
      scheduleWebShrinkMeasurement(state, () => {
@@ -2039,12 +2685,26 @@ index 914d2dafaafa001c9ab6791a0a0581659295e333..0bb4a9694258da8c990bebf33813cd49
 -        const rect = (_a4 = element == null ? void 0 : element.getBoundingClientRect) == null ? void 0 : _a4.call(element);
 -        if (rect) {
 -          layout = { height: rect.height, width: rect.width };
-+        if (element) {
-+          layout = measureContainerLayoutSize(element);
++        if (!element || !element.isConnected) {
++          return;
          }
++        if (isContentVisibilityAutoSkipped(element)) {
++          if (layout.height === 0 && layout.width === 0) {
++            return;
++          }
++          applyLayout();
++          scheduleContainerSizeReconcile(ctx);
++          return;
++        }
++        const measured = measureContainerLayoutSize(element);
++        if (measured.height === 0 && measured.width === 0) {
++          return;
++        }
++        layout = measured;
          applyLayout();
        }
-@@ -5432,6 +5485,17 @@ function processContainerLayout({ containerId, ctx, rectangle, ref, state }) {
+     });
+@@ -5432,6 +5593,17 @@ function processContainerLayout({ containerId, ctx, rectangle, ref, state }) {
      }
    }
  }
@@ -2062,7 +2722,29 @@ index 914d2dafaafa001c9ab6791a0a0581659295e333..0bb4a9694258da8c990bebf33813cd49
  function useContainerMeasurement({
    containerId,
    ctx,
-@@ -5651,6 +5715,18 @@ var ContainerSlot = typedMemo(function ContainerSlot2(props) {
+@@ -5472,6 +5644,21 @@ function useContainerMeasurement({
+       scheduleContainerLayout(ctx, containerId);
+     }
+   });
++  React3.useLayoutEffect(() => {
++    const element = ref.current;
++    if (!element || typeof element.addEventListener !== "function") {
++      return;
++    }
++    const onContentVisibilityChange = (event) => {
++      if (event && event.skipped === false) {
++        scheduleContainerSizeReconcile(ctx);
++      }
++    };
++    element.addEventListener("contentvisibilityautostatechange", onContentVisibilityChange, true);
++    return () => {
++      element.removeEventListener("contentvisibilityautostatechange", onContentVisibilityChange, true);
++    };
++  }, [ctx, itemKey, ref]);
+   const { onLayout } = useOnLayoutSync(
+     {
+       measureInLayoutEffect: !IsNewArchitecture,
+@@ -5651,6 +5838,18 @@ var ContainerSlot = typedMemo(function ContainerSlot2(props) {
  });
  
  // src/utils/reordering.ts
@@ -2081,7 +2763,7 @@ index 914d2dafaafa001c9ab6791a0a0581659295e333..0bb4a9694258da8c990bebf33813cd49
  function sortDOMElements(container, indexByElement) {
    const elements = Array.from(container.children);
    if (elements.length <= 1) return elements;
-@@ -5674,7 +5750,10 @@ function sortDOMElements(container, indexByElement) {
+@@ -5674,7 +5873,10 @@ function sortDOMElements(container, indexByElement) {
      targetPositions.set(item[0], index);
    });
    const currentPositions = elements.map((el) => targetPositions.get(el));
@@ -2093,7 +2775,7 @@ index 914d2dafaafa001c9ab6791a0a0581659295e333..0bb4a9694258da8c990bebf33813cd49
    const stableIndices = new Set(lis);
    for (let targetPos = 0; targetPos < items.length; targetPos++) {
      const element = items[targetPos][0];
-@@ -5690,13 +5769,30 @@ function sortDOMElements(container, indexByElement) {
+@@ -5690,13 +5892,30 @@ function sortDOMElements(container, indexByElement) {
          }
        }
        if (nextStableElement) {
@@ -2126,7 +2808,7 @@ index 914d2dafaafa001c9ab6791a0a0581659295e333..0bb4a9694258da8c990bebf33813cd49
  function findLIS(arr) {
    const n = arr.length;
    const tails = [];
-@@ -5734,37 +5830,55 @@ function findLIS(arr) {
+@@ -5734,37 +5953,55 @@ function findLIS(arr) {
  }
  
  // src/hooks/useDOMOrder.ts
@@ -2208,7 +2890,7 @@ index 914d2dafaafa001c9ab6791a0a0581659295e333..0bb4a9694258da8c990bebf33813cd49
  }
  function useFreshDataTransitionVisibility(readyToRender, transitionEpoch) {
    const [completedTransitionEpoch, setCompletedTransitionEpoch] = React3.useState(transitionEpoch);
-@@ -6446,8 +6560,8 @@ function ScrollAdjust() {
+@@ -6446,8 +6683,8 @@ function ScrollAdjust() {
                window.getComputedStyle(contentNode)[axis.paddingEndProp]
              );
              const temporaryPaddingEnd = `${(currentPaddingEnd || 0) + pad}px`;
@@ -2218,7 +2900,7 @@ index 914d2dafaafa001c9ab6791a0a0581659295e333..0bb4a9694258da8c990bebf33813cd49
              void contentNode.offsetHeight;
              scrollBy();
              if (resetPaddingRafRef.current !== void 0) {
-@@ -7122,10 +7236,16 @@ var ScrollAdjustHandler = class {
+@@ -7122,10 +7359,16 @@ var ScrollAdjustHandler = class {
        this.pendingAdjust = 0;
        if (pending !== 0) {
          let targetScroll;
@@ -2240,7 +2922,7 @@ index 914d2dafaafa001c9ab6791a0a0581659295e333..0bb4a9694258da8c990bebf33813cd49
            targetScroll = clampScrollOffset(this.ctx, state.scroll + pending);
          }
 diff --git a/react.mjs b/react.mjs
-index 95465f2ab89ce41a10553f58af83618f7310e83c..04bb74007dc63d6125e0f2ee312e3e3a898be45f 100644
+index 95465f2ab89ce41a10553f58af83618f7310e83c..1218ee77bccea1303c5aee7f22379d35e14a0b15 100644
 --- a/react.mjs
 +++ b/react.mjs
 @@ -1887,6 +1887,10 @@ function updateScroll(ctx, newScroll, forceUpdate, options) {
@@ -2381,7 +3063,7 @@ index 95465f2ab89ce41a10553f58af83618f7310e83c..04bb74007dc63d6125e0f2ee312e3e3a
      } else if (anchorIndex >= 0) {
        isReady = false;
      }
-@@ -4701,6 +4735,12 @@ function maybeUpdateAnchoredEndSpace(ctx) {
+@@ -4701,12 +4735,18 @@ function maybeUpdateAnchoredEndSpace(ctx) {
        updateScroll(ctx, state.scroll, true, { markHasScrolled: false });
      }
      (_b = anchoredEndSpace == null ? void 0 : anchoredEndSpace.onReady) == null ? void 0 : _b.call(anchoredEndSpace, { anchorIndex: nextAnchorIndex, anchorKey: nextAnchorKey, size: nextSize });
@@ -2394,17 +3076,196 @@ index 95465f2ab89ce41a10553f58af83618f7310e83c..04bb74007dc63d6125e0f2ee312e3e3a
    }
    return nextSize;
  }
-@@ -4935,7 +4975,8 @@ function measureContainersInLayoutEffect(ctx, targetContainerIds = null) {
+ 
+ // src/core/updateItemSizes.ts
+-function runOrScheduleMVCPRecalculate(ctx) {
++function runOrScheduleMVCPRecalculate(ctx, immediate = false) {
+   var _a3;
+   const state = ctx.state;
+   if (state.userScrollAnchorReset !== void 0) {
+@@ -4715,7 +4755,7 @@ function runOrScheduleMVCPRecalculate(ctx) {
+       state.userScrollAnchorReset = void 0;
+     }
+   } else {
+-    if (!state.mvcpAnchorLock) {
++    if (!state.mvcpAnchorLock || immediate) {
+       state.scheduledWork.cancel("mvcpRecalculate");
+       calculateItemsInView(ctx, { doMVCP: true });
+     } else if (!state.scheduledWork.has("mvcpRecalculate")) {
+@@ -4755,12 +4795,12 @@ function mergeItemSizeUpdateResult(result, next) {
+   result.needsRecalculate || (result.needsRecalculate = next.needsRecalculate);
+   result.shouldMaintainScrollAtEnd || (result.shouldMaintainScrollAtEnd = next.shouldMaintainScrollAtEnd);
+ }
+-function flushItemSizeUpdates(ctx, result) {
++function flushItemSizeUpdates(ctx, result, immediate = false) {
+   var _a3;
+   const state = ctx.state;
+   if (result.needsRecalculate) {
+     state.scrollForNextCalculateItemsInView = void 0;
+-    runOrScheduleMVCPRecalculate(ctx);
++    runOrScheduleMVCPRecalculate(ctx, immediate);
+   } else if (result.didMeasureUserScrollAnchorResetItem && ((_a3 = state.userScrollAnchorReset) == null ? void 0 : _a3.keys.size) === 0) {
+     state.userScrollAnchorReset = void 0;
+   }
+@@ -4783,10 +4823,11 @@ function updateItemSizes(ctx, measurement) {
+     updateItemSizesBatch(ctx, [measurement]);
+   }
+ }
+-function updateItemSizesBatch(ctx, measurements) {
++function updateItemSizesBatch(ctx, measurements, immediate = false) {
+   var _a3;
+   const state = ctx.state;
+   const result = {};
++  let droppedUnowned = false;
+   for (const measurement of measurements) {
+     const ownsMeasuredItem = measurement.containerId === void 0 || peek$(ctx, `containerItemKey${measurement.containerId}`) === measurement.itemKey;
+     if (ownsMeasuredItem) {
+@@ -4795,9 +4836,14 @@ function updateItemSizesBatch(ctx, measurements) {
+       const metadata = measurement.containerId !== void 0 && index !== void 0 && itemData !== void 0 ? resolveContainerItemMetadata(state, measurement.containerId, index, itemData) : void 0;
+       const nextResult = applyItemSize(ctx, measurement.itemKey, measurement.size, metadata);
+       mergeItemSizeUpdateResult(result, nextResult);
++    } else {
++      droppedUnowned = true;
+     }
+   }
+-  flushItemSizeUpdates(ctx, result);
++  flushItemSizeUpdates(ctx, result, immediate);
++  if (droppedUnowned) {
++    scheduleContainerSizeReconcile(ctx);
++  }
+ }
+ function applyItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
+   var _a3, _b;
+@@ -4811,10 +4857,10 @@ function applyItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
+   } = state;
+   if (!data) return { didMeasureUserScrollAnchorResetItem };
+   const index = state.indexByKey.get(itemKey);
++  if (index === void 0) {
++    return { didMeasureUserScrollAnchorResetItem };
++  }
+   if (getFixedItemSize) {
+-    if (index === void 0) {
+-      return { didMeasureUserScrollAnchorResetItem };
+-    }
+     const itemData = state.props.data[index];
+     if (itemData === void 0) {
+       return { didMeasureUserScrollAnchorResetItem };
+@@ -4926,16 +4972,101 @@ function updateOneItemSize(ctx, itemKey, sizeObj, resolvedMeasurementItem) {
+   return 0;
+ }
+ 
++function isContentVisibilityAutoSkipped(element) {
++  if (!element || typeof element.checkVisibility !== "function") {
++    return false;
++  }
++  if (!element.checkVisibility({ contentVisibilityAuto: true })) {
++    return true;
++  }
++  const frame = element.firstElementChild;
++  if (!frame || typeof frame.checkVisibility !== "function") {
++    return false;
++  }
++  if (!frame.checkVisibility({ contentVisibilityAuto: true })) {
++    return true;
++  }
++  const content = frame.firstElementChild;
++  if (content && typeof content.checkVisibility === "function" && !content.checkVisibility({ contentVisibilityAuto: true })) {
++    return typeof getComputedStyle === "function" && getComputedStyle(frame).contentVisibility === "auto";
++  }
++  return false;
++}
++function scheduleContainerSizeReconcile(ctx, retryCount = 0) {
++  const state = ctx.state;
++  if (!state || state.scheduledWork.has("reconcileContainerSizes")) {
++    return;
++  }
++  state.scheduledWork.frame(() => {
++    reconcileContainerSizes(ctx, retryCount);
++  }, "reconcileContainerSizes");
++}
++function reconcileContainerSizes(ctx, retryCount = 0) {
++  const state = ctx.state;
++  const data = state.props.data;
++  if (!data || data.length === 0) {
++    return;
++  }
++  const horizontal = !!state.props.horizontal;
++  const corrections = [];
++  let sawSkipped = false;
++  for (const [containerId, viewRef] of ctx.viewRefs) {
++    const itemKey = peek$(ctx, `containerItemKey${containerId}`);
++    const element = viewRef == null ? void 0 : viewRef.current;
++    if (itemKey === void 0 || !element || !element.isConnected) {
++      continue;
++    }
++    if (state.indexByKey.get(itemKey) === void 0) {
++      continue;
++    }
++    if (isContentVisibilityAutoSkipped(element)) {
++      sawSkipped = true;
++      continue;
++    }
++    const rect = { height: element.offsetHeight, width: element.offsetWidth };
++    if (rect.height === 0 && rect.width === 0) {
++      continue;
++    }
++    const actualSize = roundSize(horizontal ? rect.width : rect.height);
++    const knownSize = state.sizesKnown.get(itemKey);
++    if (knownSize === void 0 || Math.abs(actualSize - knownSize) > 1) {
++      setContainerLayoutBaseline(element, rect);
++      corrections.push({
++        containerId,
++        itemKey,
++        size: rect
++      });
++    }
++  }
++  if (corrections.length > 0) {
++    updateItemSizesBatch(ctx, corrections, true);
++  }
++  if (sawSkipped && retryCount === 0) {
++    scheduleContainerSizeReconcile(ctx, 1);
++  }
++}
++
+ // src/core/measureContainersInLayoutEffect.ts
+ function measureContainersInLayoutEffect(ctx, targetContainerIds = null) {
+   const measurements = [];
+   const containerIds = targetContainerIds != null ? targetContainerIds : ctx.viewRefs.keys();
++  let sawSkipped = false;
+   for (const containerId of containerIds) {
+     const viewRef = ctx.viewRefs.get(containerId);
      const itemKey = peek$(ctx, `containerItemKey${containerId}`);
      const element = viewRef == null ? void 0 : viewRef.current;
      if (itemKey !== void 0 && element) {
 -      const rect = element.getBoundingClientRect();
++      if (isContentVisibilityAutoSkipped(element)) {
++        sawSkipped = true;
++        if (ctx.state.sizesKnown.has(itemKey)) {
++          continue;
++        }
++      }
 +      // Unlike getBoundingClientRect, offset sizes ignore ancestor transforms (e.g. a popup's zoom-in), like ResizeObserver.
 +      const rect = { height: element.offsetHeight, width: element.offsetWidth };
++      if (rect.height === 0 && rect.width === 0) {
++        continue;
++      }
        setContainerLayoutBaseline(element, rect);
        measurements.push({
          containerId,
-@@ -4957,12 +4998,26 @@ var ContainerLayoutCoordinator = typedMemo(function ContainerLayoutCoordinatorCo
+@@ -4945,7 +5076,10 @@ function measureContainersInLayoutEffect(ctx, targetContainerIds = null) {
+     }
+   }
+   if (measurements.length > 0) {
+-    updateItemSizesBatch(ctx, measurements);
++    updateItemSizesBatch(ctx, measurements, true);
++  }
++  if (measurements.length > 0 || sawSkipped) {
++    scheduleContainerSizeReconcile(ctx);
+   }
+ }
+ var typedForwardRef = React3.forwardRef;
+@@ -4957,12 +5091,26 @@ var ContainerLayoutCoordinator = typedMemo(function ContainerLayoutCoordinatorCo
  }) {
    const ctx = useStateContext();
    const [containerLayoutEpoch] = useArr$(["containerLayoutEpoch"]);
@@ -2436,7 +3297,18 @@ index 95465f2ab89ce41a10553f58af83618f7310e83c..04bb74007dc63d6125e0f2ee312e3e3a
      }
    }, [ctx, containerLayoutEpoch]);
    return children;
-@@ -5392,12 +5447,10 @@ function processContainerLayout({ containerId, ctx, rectangle, ref, state }) {
+@@ -5329,7 +5477,9 @@ function useOnLayoutSync({
+       } : (_a4 = target == null ? void 0 : target.getBoundingClientRect()) != null ? _a4 : entry.contentRect;
+       const previousRect = prevRect != null ? prevRect : getContainerLayoutBaseline(element);
+       const didSizeChange = previousRect === void 0 || rectObserved.width !== previousRect.width || rectObserved.height !== previousRect.height;
+-      prevRect = rectObserved;
++      if (rectObserved.height !== 0 || rectObserved.width !== 0) {
++        prevRect = rectObserved;
++      }
+       const shouldResyncLayout = !!(webLayoutResync == null ? void 0 : webLayoutResync());
+       if (didSizeChange || shouldResyncLayout) {
+         emit(toLayout(rectObserved), false);
+@@ -5392,13 +5542,24 @@ function processContainerLayout({ containerId, ctx, rectangle, ref, state }) {
    const shouldDeferWebShrinkLayoutUpdate = !isInMVCPActiveMode(listState) && previousSize !== void 0 && size + 1 < previousSize;
    if (shouldDeferWebShrinkLayoutUpdate) {
      scheduleWebShrinkMeasurement(state, () => {
@@ -2446,12 +3318,26 @@ index 95465f2ab89ce41a10553f58af83618f7310e83c..04bb74007dc63d6125e0f2ee312e3e3a
 -        const rect = (_a4 = element == null ? void 0 : element.getBoundingClientRect) == null ? void 0 : _a4.call(element);
 -        if (rect) {
 -          layout = { height: rect.height, width: rect.width };
-+        if (element) {
-+          layout = measureContainerLayoutSize(element);
++        if (!element || !element.isConnected) {
++          return;
          }
++        if (isContentVisibilityAutoSkipped(element)) {
++          if (layout.height === 0 && layout.width === 0) {
++            return;
++          }
++          applyLayout();
++          scheduleContainerSizeReconcile(ctx);
++          return;
++        }
++        const measured = measureContainerLayoutSize(element);
++        if (measured.height === 0 && measured.width === 0) {
++          return;
++        }
++        layout = measured;
          applyLayout();
        }
-@@ -5411,6 +5464,17 @@ function processContainerLayout({ containerId, ctx, rectangle, ref, state }) {
+     });
+@@ -5411,6 +5572,17 @@ function processContainerLayout({ containerId, ctx, rectangle, ref, state }) {
      }
    }
  }
@@ -2469,7 +3355,29 @@ index 95465f2ab89ce41a10553f58af83618f7310e83c..04bb74007dc63d6125e0f2ee312e3e3a
  function useContainerMeasurement({
    containerId,
    ctx,
-@@ -5630,6 +5694,18 @@ var ContainerSlot = typedMemo(function ContainerSlot2(props) {
+@@ -5451,6 +5623,21 @@ function useContainerMeasurement({
+       scheduleContainerLayout(ctx, containerId);
+     }
+   });
++  useLayoutEffect(() => {
++    const element = ref.current;
++    if (!element || typeof element.addEventListener !== "function") {
++      return;
++    }
++    const onContentVisibilityChange = (event) => {
++      if (event && event.skipped === false) {
++        scheduleContainerSizeReconcile(ctx);
++      }
++    };
++    element.addEventListener("contentvisibilityautostatechange", onContentVisibilityChange, true);
++    return () => {
++      element.removeEventListener("contentvisibilityautostatechange", onContentVisibilityChange, true);
++    };
++  }, [ctx, itemKey, ref]);
+   const { onLayout } = useOnLayoutSync(
+     {
+       measureInLayoutEffect: !IsNewArchitecture,
+@@ -5630,6 +5817,18 @@ var ContainerSlot = typedMemo(function ContainerSlot2(props) {
  });
  
  // src/utils/reordering.ts
@@ -2488,7 +3396,7 @@ index 95465f2ab89ce41a10553f58af83618f7310e83c..04bb74007dc63d6125e0f2ee312e3e3a
  function sortDOMElements(container, indexByElement) {
    const elements = Array.from(container.children);
    if (elements.length <= 1) return elements;
-@@ -5653,7 +5729,10 @@ function sortDOMElements(container, indexByElement) {
+@@ -5653,7 +5852,10 @@ function sortDOMElements(container, indexByElement) {
      targetPositions.set(item[0], index);
    });
    const currentPositions = elements.map((el) => targetPositions.get(el));
@@ -2500,7 +3408,7 @@ index 95465f2ab89ce41a10553f58af83618f7310e83c..04bb74007dc63d6125e0f2ee312e3e3a
    const stableIndices = new Set(lis);
    for (let targetPos = 0; targetPos < items.length; targetPos++) {
      const element = items[targetPos][0];
-@@ -5669,13 +5748,30 @@ function sortDOMElements(container, indexByElement) {
+@@ -5669,13 +5871,30 @@ function sortDOMElements(container, indexByElement) {
          }
        }
        if (nextStableElement) {
@@ -2533,7 +3441,7 @@ index 95465f2ab89ce41a10553f58af83618f7310e83c..04bb74007dc63d6125e0f2ee312e3e3a
  function findLIS(arr) {
    const n = arr.length;
    const tails = [];
-@@ -5713,37 +5809,55 @@ function findLIS(arr) {
+@@ -5713,37 +5932,55 @@ function findLIS(arr) {
  }
  
  // src/hooks/useDOMOrder.ts
@@ -2615,7 +3523,7 @@ index 95465f2ab89ce41a10553f58af83618f7310e83c..04bb74007dc63d6125e0f2ee312e3e3a
  }
  function useFreshDataTransitionVisibility(readyToRender, transitionEpoch) {
    const [completedTransitionEpoch, setCompletedTransitionEpoch] = useState(transitionEpoch);
-@@ -6425,8 +6539,8 @@ function ScrollAdjust() {
+@@ -6425,8 +6662,8 @@ function ScrollAdjust() {
                window.getComputedStyle(contentNode)[axis.paddingEndProp]
              );
              const temporaryPaddingEnd = `${(currentPaddingEnd || 0) + pad}px`;
@@ -2625,7 +3533,7 @@ index 95465f2ab89ce41a10553f58af83618f7310e83c..04bb74007dc63d6125e0f2ee312e3e3a
              void contentNode.offsetHeight;
              scrollBy();
              if (resetPaddingRafRef.current !== void 0) {
-@@ -7101,10 +7215,16 @@ var ScrollAdjustHandler = class {
+@@ -7101,10 +7338,16 @@ var ScrollAdjustHandler = class {
        this.pendingAdjust = 0;
        if (pending !== 0) {
          let targetScroll;
