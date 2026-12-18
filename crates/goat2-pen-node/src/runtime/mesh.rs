@@ -3,10 +3,14 @@
 //! [`Core::commit_mesh`] runs the writer's change on a copy of the record set, judges the copy's freshly computed view
 //! with the D7a transition rule, saves it with the store's guard (which judges the union with what another process
 //! wrote to mesh.json under the state lock), and only then makes it the node's set and publishes its view. A D7a
-//! refusal, before or during the save, commits nothing and puts the node in the fail-closed state. A save that fails
-//! for any other reason (an unwritable folder, a full disk, mesh.json replaced) still commits the change in memory and
-//! publishes it, as Go does: received revocations must take effect even when they cannot be written. The failure is
-//! kept for `ls` (`saveError`), returned so the caller does not acknowledge the sync, and retried every minute.
+//! refusal, before or during the save, commits nothing and puts the node in the fail-closed state before the writer
+//! lock is released; a commit that finds the node failed closed (checked under the same lock) changes nothing. A save
+//! that fails for any other reason (an unwritable folder, a full disk, mesh.json replaced) still commits a merge in
+//! memory and publishes it, as Go does for synced records: received revocations must take effect even when they
+//! cannot be written. The failure is kept for `ls` (`saveError`), returned so the caller does not acknowledge the
+//! sync, and retried every minute. [`Core::replace_mesh`] is the other policy, for a join or an adopt that replaces
+//! the set: it takes effect only once saved, so a failed save leaves the old mesh, its view and its sessions as they
+//! were (`pen/internal/daemon/ops.go:279-289`).
 //!
 //! Owner: lane P2-A (runtime + control). Ports `pen/internal/daemon/daemon.go:1245-1340` (`onMerged`, `saveMesh`,
 //! `retrySave`, `viewChanged` for the parts P2-A serves) and the D7a transition check of the blueprint.
@@ -37,6 +41,9 @@ pub enum CommitError {
     /// The node was already failed closed; nothing was committed.
     #[error("this node failed closed: {0}")]
     FailedClosed(String),
+    /// [`Core::replace_mesh`] could not save; nothing changed.
+    #[error("{0}")]
+    Unsaved(String),
 }
 
 /// A commit that took effect.
@@ -54,44 +61,84 @@ enum Saved {
     Refused(Refusal),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Policy {
+    /// A merge: kept and published even when the save fails.
+    Keep,
+    /// A replacement: only a saved one takes effect.
+    RequireSaved,
+}
+
 impl Core {
-    /// Commits one change to the mesh (see the module docs). `change` runs under the writer's lock and must not block
-    /// on the network; it returns `Err` to abandon the change.
+    /// Commits one change that merges into the mesh (see the module docs). `change` runs under the writer's lock,
+    /// must not block on the network or call back into the core's writers, and returns `Err` to abandon the change.
     pub fn commit_mesh<R>(
         self: &Arc<Self>,
         change: impl FnOnce(&mut MeshFile) -> Result<R, String>,
     ) -> Result<Committed<R>, CommitError> {
+        self.commit(Policy::Keep, change)
+    }
+
+    /// Commits a change that replaces the mesh (a join by token, an adopt): as [`Core::commit_mesh`], but a save that
+    /// fails leaves everything as it was ([`CommitError::Unsaved`]).
+    pub fn replace_mesh<R>(
+        self: &Arc<Self>,
+        change: impl FnOnce(&mut MeshFile) -> Result<R, String>,
+    ) -> Result<Committed<R>, CommitError> {
+        self.commit(Policy::RequireSaved, change)
+    }
+
+    fn commit<R>(
+        self: &Arc<Self>,
+        policy: Policy,
+        change: impl FnOnce(&mut MeshFile) -> Result<R, String>,
+    ) -> Result<Committed<R>, CommitError> {
+        let w = self.mesh.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(r) = self.fail_closed() {
             return Err(CommitError::FailedClosed(r));
         }
-        let mut w = self.mesh.lock().unwrap_or_else(|e| e.into_inner());
         let mut cand = w.clone();
         let value = change(&mut cand).map_err(CommitError::Rejected)?;
         cand.set.self_key.clone_from(&self.keys().sign_pub);
         cand.set.invalidate();
-        if let Err(refusal) = check_view(&cand.set.compute_view()) {
-            drop(w);
-            self.enter_fail_closed(&refusal.to_string());
-            return Err(CommitError::Refused(refusal));
-        }
-        let save_error = match self.save_locked(&mut cand) {
-            Saved::Refused(refusal) => {
-                drop(w);
-                self.enter_fail_closed(&refusal.to_string());
-                return Err(CommitError::Refused(refusal));
-            }
-            Saved::Failed(e) => Some(e),
-            Saved::Ok => None,
+        let refusal = match check_view(&cand.set.compute_view()) {
+            Err(refusal) => refusal,
+            Ok(()) => match self.save_locked(&mut cand, policy == Policy::Keep) {
+                Saved::Refused(refusal) => refusal,
+                Saved::Failed(e) if policy == Policy::RequireSaved => {
+                    return Err(CommitError::Unsaved(e));
+                }
+                Saved::Failed(e) => {
+                    return Ok(self.install(w, cand, value, Some(e)));
+                }
+                Saved::Ok => return Ok(self.install(w, cand, value, None)),
+            },
         };
+        let reason = refusal.to_string();
+        let lives = self.close_admission(&reason);
+        drop(w);
+        if let Some(lives) = lives {
+            self.finish_fail_closed(&reason, lives);
+        }
+        Err(CommitError::Refused(refusal))
+    }
+
+    /// Makes `cand` the node's set and publishes its view once the writer lock is released (with a sequence taken
+    /// under it, so close callbacks never run under the lock and an older commit never overwrites a newer view).
+    fn install<R>(
+        &self,
+        mut w: std::sync::MutexGuard<'_, MeshFile>,
+        mut cand: MeshFile,
+        value: R,
+        save_error: Option<String>,
+    ) -> Committed<R> {
         let view = Arc::new(cand.set.view().clone());
         let records = cand.set.len();
         *w = cand;
-        // The sequence is taken under the writer's lock and the view is published after it is released, so close
-        // callbacks never run under it and an older commit can never overwrite a newer one's view.
         let seq = self.commit_seq.fetch_add(1, Ordering::SeqCst) + 1;
         drop(w);
         self.publish_view(view, records, seq);
-        Ok(Committed { value, save_error })
+        Committed { value, save_error }
     }
 
     /// `retrySave`: writes what an earlier save could not; a D7a refusal from mesh.json fails the node closed.
@@ -100,14 +147,19 @@ impl Core {
         if !w.unsaved() || self.fail_closed().is_some() {
             return;
         }
-        if let Saved::Refused(refusal) = self.save_locked(&mut w) {
+        if let Saved::Refused(refusal) = self.save_locked(&mut w, true) {
+            let reason = refusal.to_string();
+            let lives = self.close_admission(&reason);
             drop(w);
-            self.enter_fail_closed(&refusal.to_string());
+            if let Some(lives) = lives {
+                self.finish_fail_closed(&reason, lives);
+            }
         }
     }
 
-    /// `saveMesh` with the D7a guard; records the outcome for `ls`.
-    fn save_locked(&self, m: &mut MeshFile) -> Saved {
+    /// `saveMesh` with the D7a guard; `record` keeps the outcome for `ls` (a merge's, never a replacement's: Go's
+    /// replacement returns its error and leaves `saveErr` alone).
+    fn save_locked(&self, m: &mut MeshFile, record: bool) -> Saved {
         let refused: RefCell<Option<Refusal>> = RefCell::new(None);
         let guard = |v: &View| {
             check_view(v).map_err(|r| {
@@ -122,6 +174,12 @@ impl Core {
         let res = m.save_file(self.home(), MESH_FILE, Some(&guard));
         if let Some(r) = refused.into_inner() {
             return Saved::Refused(r);
+        }
+        if !record {
+            return match res {
+                Ok(()) => Saved::Ok,
+                Err(e) => Saved::Failed(e.to_string()),
+            };
         }
         let mut slot = self.save_error.lock().unwrap_or_else(|e| e.into_inner());
         let was = std::mem::take(&mut *slot);

@@ -72,6 +72,16 @@ pub enum AdmitError {
     Stopping,
 }
 
+/// Why a watch stream was not registered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WatchRefused {
+    /// The node failed closed (the reason).
+    FailClosed(String),
+    Stopping,
+    /// `watch.snapshot` already has its cap of watchers.
+    Full,
+}
+
 /// The state under the hub's lock.
 pub(crate) struct HubState {
     pub last_view: Arc<View>,
@@ -185,32 +195,79 @@ impl HubState {
         send_all(&mut self.snap_watchers, &line);
     }
 
-    /// A `watch` stream: its key and receiver (`backlog` lines before Go would close it).
-    pub fn add_view_watcher(&mut self, backlog: usize) -> (u64, mpsc::Receiver<Line>) {
+    fn watch_open(&self) -> Result<(), WatchRefused> {
+        match (&self.fail_closed, self.stopping) {
+            (Some(r), _) => Err(WatchRefused::FailClosed(r.clone())),
+            (None, true) => Err(WatchRefused::Stopping),
+            (None, false) => Ok(()),
+        }
+    }
+
+    /// A `watch` stream: its key and receiver (`backlog` lines before Go would close it). Refused under this lock
+    /// once the node failed closed or stops, so no stream outlives that transition.
+    pub fn add_view_watcher(
+        &mut self,
+        backlog: usize,
+    ) -> Result<(u64, mpsc::Receiver<Line>), WatchRefused> {
+        self.watch_open()?;
         let (tx, rx) = mpsc::channel(backlog.max(1));
         let k = self.key();
         self.view_watchers.insert(k, tx);
-        (k, rx)
+        Ok((k, rx))
     }
 
-    /// A `watch.snapshot` stream, or none when `cap` watchers already run.
+    /// A `watch.snapshot` stream, refused as [`HubState::add_view_watcher`] and when `cap` watchers already run.
     pub fn add_snap_watcher(
         &mut self,
         cap: usize,
         backlog: usize,
-    ) -> Option<(u64, mpsc::Receiver<Line>)> {
+    ) -> Result<(u64, mpsc::Receiver<Line>), WatchRefused> {
+        self.watch_open()?;
         if self.snap_watchers.len() >= cap {
-            return None;
+            return Err(WatchRefused::Full);
         }
         let (tx, rx) = mpsc::channel(backlog.max(1));
         let k = self.key();
         self.snap_watchers.insert(k, tx);
-        Some((k, rx))
+        Ok((k, rx))
     }
 
     /// Ends a watcher's registration (its stream ended).
     pub fn remove_watcher(&mut self, key: u64) {
         self.view_watchers.remove(&key);
         self.snap_watchers.remove(&key);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nothing_registers_after_the_fail_closed_transition() {
+        let hub = Hub::new(Arc::new(View::default()), 0);
+        let mut st = hub.lock();
+        assert!(st.add_view_watcher(1).is_ok());
+        st.fail_closed = Some("why".into());
+        assert!(st.take_all().is_empty());
+        assert_eq!(
+            st.add_view_watcher(1).unwrap_err(),
+            WatchRefused::FailClosed("why".into())
+        );
+        assert_eq!(
+            st.add_snap_watcher(8, 1).unwrap_err(),
+            WatchRefused::FailClosed("why".into())
+        );
+        let live = Live {
+            keep: Box::new(|_| true),
+            close: Box::new(|_| {}),
+        };
+        assert_eq!(
+            st.admit(live).unwrap_err(),
+            AdmitError::FailClosed("why".into())
+        );
+        st.fail_closed = None;
+        st.stopping = true;
+        assert_eq!(st.add_view_watcher(1).unwrap_err(), WatchRefused::Stopping);
     }
 }

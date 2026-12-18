@@ -17,7 +17,7 @@ use crate::control::registry::{OpHandler, Registry};
 
 use super::Core;
 use super::bus::StopSignal;
-use super::ports::{LinkDriver, ReachPolicy, SessionSource, TrafficSource};
+use super::ports::{DirectDriver, LinkDriver, ReachPolicy, SessionSource, TrafficSource};
 
 /// A lane's task future.
 pub type TaskFuture = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
@@ -76,6 +76,11 @@ impl Install<'_> {
     /// P2-C's uplinks.
     pub fn links(&mut self, driver: Arc<dyn LinkDriver>) -> Result<(), String> {
         self.ports(|p| once(&mut p.links, driver, "a link driver"))
+    }
+
+    /// P2-F's direct listener (replaces P2-A's `failed` report).
+    pub fn direct(&mut self, driver: Arc<dyn DirectDriver>) -> Result<(), String> {
+        self.ports(|p| once(&mut p.direct, driver, "a direct driver"))
     }
 
     /// P2-B's invite book (replaces the saved `offers.json` reading).

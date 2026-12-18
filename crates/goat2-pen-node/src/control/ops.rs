@@ -13,7 +13,9 @@ use goat2_pen_store::dirs::DOWN_MARKER;
 
 use super::conn::ControlConn;
 use super::registry::{OpCall, Registry};
+use super::server::fail_closed_line;
 use super::status;
+use crate::runtime::hub::WatchRefused;
 use crate::runtime::{Core, StopReason};
 
 /// The answer to `impl.yield` (P1-C: any answer without `error` is success).
@@ -74,14 +76,32 @@ impl Drop for Unwatch<'_> {
     }
 }
 
+/// Answers a refused watch registration.
+async fn refuse(conn: &mut ControlConn, why: WatchRefused) {
+    let line = match why {
+        WatchRefused::FailClosed(r) => fail_closed_line(&r),
+        WatchRefused::Full => error_line(TOO_MANY_SNAPSHOT_WATCHERS),
+        WatchRefused::Stopping => return,
+    };
+    let _ = conn.write(&line).await;
+}
+
 /// `controlWatch`: the current view at once, then one line per published view. On stop, what is queued is passed on.
-async fn watch(core: Arc<Core>, conn: ControlConn) {
+async fn watch(core: Arc<Core>, mut conn: ControlConn) {
     let backlog = core.settings().limits.watcher_backlog;
-    let (key, mut rx, first) = {
+    let added = {
         let mut st = core.hub.lock();
-        let (k, rx) = st.add_view_watcher(backlog);
-        let first = crate::runtime::watch_line_of(&st.last_view, core.now_ms());
-        (k, rx, first)
+        st.add_view_watcher(backlog).map(|(k, rx)| {
+            (
+                k,
+                rx,
+                crate::runtime::watch_line_of(&st.last_view, core.now_ms()),
+            )
+        })
+    };
+    let (key, mut rx, first) = match added {
+        Ok(a) => a,
+        Err(why) => return refuse(&mut conn, why).await,
     };
     let _unwatch = Unwatch(&core, key);
     // The parts keep the control slot until the stream ends.
@@ -118,9 +138,9 @@ async fn watch_snapshot(core: Arc<Core>, mut conn: ControlConn) {
         st.add_snap_watcher(limits.snapshot_watchers, limits.watcher_backlog)
             .map(|(k, rx)| (k, rx, core.snapshot_line(&st)))
     };
-    let Some((key, mut rx, first)) = added else {
-        let _ = conn.write(&error_line(TOO_MANY_SNAPSHOT_WATCHERS)).await;
-        return;
+    let (key, mut rx, first) = match added {
+        Ok(a) => a,
+        Err(why) => return refuse(&mut conn, why).await,
     };
     let _unwatch = Unwatch(&core, key);
     let mut parts = conn.into_parts();

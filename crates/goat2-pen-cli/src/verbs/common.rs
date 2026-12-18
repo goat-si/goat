@@ -415,7 +415,11 @@ fn connect(path: &Path) -> io::Result<Stream> {
 
 /// The deadline of the check (Go's control dial timeout, as P1-C).
 pub(super) const CHECK_DEADLINE: Duration = Duration::from_secs(2);
-const LINE_CAP: usize = 64 << 10;
+/// The check answer's cap (P1-C: a compact status is under 4 KiB; anything over 64 KiB is no Rust daemon).
+const CHECK_CAP: usize = 64 << 10;
+/// Answers after the check are bounded only by memory sanity, as Go's `json.Decoder` reads them (`ls` of a large
+/// mesh with host keys passes 64 KiB).
+const ANSWER_CAP: usize = 256 << 20;
 
 /// A control connection on which a Rust daemon answered the check.
 pub(super) struct Checked {
@@ -433,20 +437,25 @@ pub(super) enum Dialed {
     Rust(Checked),
 }
 
-/// One line (LF removed) from `buf` and then `stream`, at most 64 KiB with its LF, before `deadline`; bytes after
-/// the LF stay in `buf`. The receive timeout is set per read and a refusal to set it is ignored: macOS refuses
+/// One line (LF removed) from `buf` and then `stream`, at most `cap` bytes with its LF, before `deadline`; bytes
+/// after the LF stay in `buf`. The receive timeout is set per read and a refusal to set it is ignored: macOS refuses
 /// `SO_RCVTIMEO` once the peer closed, and the answer may already be waiting.
-fn read_line(stream: &mut Stream, buf: &mut Vec<u8>, deadline: Instant) -> io::Result<Vec<u8>> {
+fn read_line(
+    stream: &mut Stream,
+    buf: &mut Vec<u8>,
+    cap: usize,
+    deadline: Instant,
+) -> io::Result<Vec<u8>> {
     loop {
         if let Some(i) = buf.iter().position(|&b| b == b'\n') {
-            if i + 1 > LINE_CAP {
+            if i + 1 > cap {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, "line too long"));
             }
             let mut line: Vec<u8> = buf.drain(..=i).collect();
             line.pop();
             return Ok(line);
         }
-        if buf.len() >= LINE_CAP {
+        if buf.len() >= cap {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "line too long"));
         }
         let left = deadline
@@ -494,12 +503,13 @@ pub(super) fn dial_checked(home: &Home) -> Result<Dialed, String> {
         .write_all(b"{\"op\":\"status\",\"continue\":true}\n")
         .map_err(|e| bad(&e))?;
     let mut buf = Vec::new();
-    let line =
-        read_line(&mut stream, &mut buf, Instant::now() + CHECK_DEADLINE).map_err(|e| bad(&e))?;
-    // A Rust daemon answers the check and then waits for the request: anything after the line is not one.
-    if !buf.is_empty() {
-        return Err(bad(&"unexpected data after the status"));
-    }
+    let line = read_line(
+        &mut stream,
+        &mut buf,
+        CHECK_CAP,
+        Instant::now() + CHECK_DEADLINE,
+    )
+    .map_err(|e| bad(&e))?;
     let status = serde_json::from_slice::<serde_json::Value>(&line)
         .ok()
         .and_then(|v| v.as_object().cloned())
@@ -510,6 +520,11 @@ pub(super) fn dial_checked(home: &Home) -> Result<Dialed, String> {
             path.display(),
             goat2_pen_store::dirs::binary(home.channel())
         ));
+    }
+    // A Rust daemon answers the check and then waits for the request: bytes after the line, read with it or queued
+    // on the socket, or its end, are not one.
+    if !buf.is_empty() || more_waiting(&mut stream).map_err(|e| bad(&e))? {
+        return Err(bad(&"unexpected data after the status"));
     }
     Ok(Dialed::Rust(Checked {
         stream,
@@ -535,7 +550,21 @@ impl Checked {
     /// The next answer line, within `timeout` (none: wait).
     pub fn next(&mut self, timeout: Option<Duration>) -> Result<Vec<u8>, String> {
         let deadline = Instant::now() + timeout.unwrap_or(Duration::from_secs(365 * 24 * 3600));
-        read_line(&mut self.stream, &mut self.buf, deadline).map_err(|e| e.to_string())
+        read_line(&mut self.stream, &mut self.buf, ANSWER_CAP, deadline).map_err(|e| e.to_string())
+    }
+}
+
+/// Whether bytes, or the peer's end, are waiting on the socket right now (P1-C's check: a Rust daemon answers the
+/// check and then waits for the request, so anything more means it is not one).
+fn more_waiting(stream: &mut Stream) -> io::Result<bool> {
+    stream.set_nonblocking(true)?;
+    let mut one = [0u8; 1];
+    let r = stream.read(&mut one);
+    stream.set_nonblocking(false)?;
+    match r {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(false),
+        Err(e) => Err(e),
     }
 }
 

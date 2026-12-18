@@ -48,12 +48,16 @@ pub(crate) async fn serve(
             _ = stop.stopped() => break,
             Some(_) = handlers.join_next(), if !handlers.is_empty() => {}
             r = listener.accept() => match r {
-                Ok(io) => match Arc::clone(&slots).try_acquire_owned() {
-                    Ok(slot) => {
-                        let conn = ControlConn::new(io, slot, limits.write_timeout);
-                        handlers.spawn(handle(Arc::clone(&core), Arc::clone(&registry), conn));
-                    }
-                    Err(_) => drop(io),
+                Ok(pending) => match Arc::clone(&slots).try_acquire_owned() {
+                    Ok(slot) => match pending.into_io() {
+                        Ok(io) => {
+                            let conn = ControlConn::new(io, slot, limits.write_timeout);
+                            handlers.spawn(handle(Arc::clone(&core), Arc::clone(&registry), conn));
+                        }
+                        Err(e) => core.log(&format!("control socket: {e}")),
+                    },
+                    // over the cap: closed at once, before anything is built for it
+                    Err(_) => drop(pending),
                 },
                 Err(e) => {
                     core.log(&format!("control socket: accept: {e}"));

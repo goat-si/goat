@@ -3,9 +3,12 @@
 //! the ports and the dial pool.
 //!
 //! Lock rules. Only `std::sync` locks, and none is held across an `.await`: readers take an `Arc<View>` or a
-//! clone and release at once, so a network wait never holds a view lock. When two are nested the order is: mesh
-//! writer, hub, relay board, direct board. Ports and features are read by cloning out of their `RwLock`, and a port
-//! is always called with no core lock held.
+//! clone and release at once, so a network wait never holds a view lock. When locks nest the order is: link
+//! lifecycle, mesh writer, hub, relay board, direct board, config. The link lifecycle lock serializes uplink starts
+//! and stops with the board ([`super::ports::LinkDriver`] runs under it); the mesh writer serializes commits with the
+//! fail-closed transition. Ports and features are read by cloning out of their `RwLock`; apart from the link driver a
+//! port is called with no core lock held. Never enter the fail-closed state or stop uplinks from inside a commit
+//! closure or a driver call (the locks are not reentrant).
 //!
 //! Owner: lane P2-A (runtime + control). Ports the `Daemon` struct of `pen/internal/daemon/daemon.go:224-436` for
 //! the fields P2-A serves, `markSeen` (`:1224-1242`) and `Stop` (`:726-732`).
@@ -25,7 +28,7 @@ use goat2_pen_store::mesh_file::MeshFile;
 use tokio::sync::{Notify, Semaphore};
 
 use super::bus::{Bus, Event, StopReason, StopSignal};
-use super::direct::DirectBoard;
+use super::direct::{DirectBoard, DirectRequest};
 use super::hub::{AdmitError, Hub, HubState, Line, Live, LiveKey, Seen};
 use super::options::{Clock, ControlLimits, LogSink, Options};
 use super::ports::Ports;
@@ -77,7 +80,10 @@ pub struct Core {
     pub(crate) save_error: Mutex<String>,
     pub(crate) hub: Hub,
     relays: RelayBoard,
+    /// Serializes uplink starts and stops with the board (see the module docs).
+    links_mu: Mutex<()>,
     direct: DirectBoard,
+    direct_request: DirectRequest,
     bus: Bus,
     pub(crate) ports: RwLock<Ports>,
     features: RwLock<Vec<String>>,
@@ -121,7 +127,9 @@ impl Core {
             save_error: Mutex::new(String::new()),
             hub: Hub::new(view, records),
             relays: RelayBoard::default(),
+            links_mu: Mutex::new(()),
             direct: DirectBoard::default(),
+            direct_request: opts.direct.clone(),
             bus: Bus::default(),
             ports: RwLock::new(Ports::default()),
             features: RwLock::new(Vec::new()),
@@ -196,6 +204,15 @@ impl Core {
 
     pub fn direct(&self) -> &DirectBoard {
         &self.direct
+    }
+
+    /// What `GOAT2_PEN_DIRECT` asked for (P2-F's driver starts from it).
+    pub fn direct_request(&self) -> &DirectRequest {
+        &self.direct_request
+    }
+
+    pub(crate) fn links_lock(&self) -> std::sync::MutexGuard<'_, ()> {
+        lock(&self.links_mu)
     }
 
     pub fn bus(&self) -> &Bus {
@@ -315,24 +332,25 @@ impl Core {
         self.hub.lock().publish_snapshot(|s| self.snapshot_line(s));
     }
 
-    /// Sets one uplink's state (P2-C) and publishes it.
-    pub fn set_uplink(&self, url: &str, state: &str) {
-        if self.relays.set_uplink(url, state) {
+    /// Sets one uplink's state (P2-C, with its plan's generation) and publishes it.
+    pub fn set_uplink(&self, url: &str, generation: u64, state: &str) {
+        if self.relays.set_uplink(url, generation, state) {
             self.publish_relays();
         }
     }
 
     /// Records one uplink's round trip (P2-C); `status` shows it, the snapshot does not.
-    pub fn set_rtt(&self, url: &str, rtt_ms: i64, at_ms: i64) {
-        self.relays.set_rtt(url, rtt_ms, at_ms);
+    pub fn set_rtt(&self, url: &str, generation: u64, rtt_ms: i64, at_ms: i64) {
+        self.relays.set_rtt(url, generation, rtt_ms, at_ms);
     }
 
-    /// `publishRelaysLocked`: when the snapshot's relay list changed, publish it and announce `LinkChanged`.
+    /// `publishRelaysLocked`: when the snapshot's relay list changed, publish it and announce `LinkChanged`. The list
+    /// is read under the hub's lock, so a slower caller can never publish an older list over a newer one.
     pub fn publish_relays(&self) {
-        let configured = self.config().relay_list();
-        let states = self.relays.snapshot(&configured);
         {
             let mut st = self.hub.lock();
+            let configured = self.config().relay_list();
+            let states = self.relays.snapshot(&configured);
             if st.snap_relays == states {
                 return;
             }

@@ -228,7 +228,17 @@ pub fn ls(core: &Core) -> LsReply<MemberJson> {
         account: v.account.as_ref().map(account_of),
         locked: v.locked,
         pending: extras.pending,
-        unforgotten: extras.unforgotten,
+        unforgotten: extras
+            .unforgotten
+            .into_iter()
+            .map(|mut u| {
+                u.name = v
+                    .revoked_by_node_id(&u.node_id)
+                    .map(|m| m.name.clone())
+                    .unwrap_or_default();
+                u
+            })
+            .collect(),
         save_error: core.save_error(),
         records: i64::try_from(core.records()).unwrap_or(i64::MAX),
         host_keys_error: extras.host_keys_error,

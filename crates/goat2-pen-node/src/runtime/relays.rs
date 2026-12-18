@@ -46,6 +46,8 @@ pub struct Slot {
 struct Board {
     slots: Vec<Slot>,
     halted: String,
+    /// Raised by every open, hold and halt: a driver report carrying an older generation is a retired slot's.
+    generation: u64,
 }
 
 /// The board.
@@ -74,16 +76,17 @@ impl RelayBoard {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Replaces every slot and clears the halt (`startUplinks` with the gate open); false when a terminal halt or
-    /// the fail-closed state forbids it.
-    pub fn open(&self, slots: Vec<Slot>) -> bool {
+    /// Replaces every slot and clears the halt (`startUplinks` with the gate open); the new generation, or none when
+    /// a terminal halt or the fail-closed state forbids it.
+    pub fn open(&self, slots: Vec<Slot>) -> Option<u64> {
         let mut b = self.lock();
         if terminal(&b.halted) || b.halted == halt::FAIL_CLOSED {
-            return false;
+            return None;
         }
         b.slots = slots;
         b.halted.clear();
-        true
+        b.generation += 1;
+        Some(b.generation)
     }
 
     /// Drops every slot and halts with `why` (`startUplinks` with the gate closed). A terminal or fail-closed halt
@@ -91,6 +94,7 @@ impl RelayBoard {
     pub fn hold(&self, why: &str) {
         let mut b = self.lock();
         b.slots.clear();
+        b.generation += 1;
         if !terminal(&b.halted) && b.halted != halt::FAIL_CLOSED {
             b.halted = why.to_owned();
         }
@@ -100,6 +104,7 @@ impl RelayBoard {
     /// and the fail-closed state only by a terminal one.
     pub fn halt(&self, why: &str) {
         let mut b = self.lock();
+        b.generation += 1;
         if terminal(&b.halted) || (b.halted == halt::FAIL_CLOSED && !terminal(why)) {
             return;
         }
@@ -111,9 +116,17 @@ impl RelayBoard {
         self.lock().halted.clone()
     }
 
-    /// Sets one slot's state (P2-C); false when no slot serves `url`.
-    pub fn set_uplink(&self, url: &str, state: &str) -> bool {
+    /// The current generation.
+    pub fn generation(&self) -> u64 {
+        self.lock().generation
+    }
+
+    /// Sets one slot's state (P2-C); false when the slot is not of `generation` or no slot serves `url`.
+    pub fn set_uplink(&self, url: &str, generation: u64, state: &str) -> bool {
         let mut b = self.lock();
+        if b.generation != generation {
+            return false;
+        }
         match b.slots.iter_mut().find(|s| s.url == url) {
             Some(s) => {
                 s.uplink = state.to_owned();
@@ -123,9 +136,13 @@ impl RelayBoard {
         }
     }
 
-    /// Records one slot's round trip (P2-C); Go shows at least 1 ms.
-    pub fn set_rtt(&self, url: &str, rtt_ms: i64, at_ms: i64) {
-        if let Some(s) = self.lock().slots.iter_mut().find(|s| s.url == url) {
+    /// Records one slot's round trip (P2-C); Go shows at least 1 ms. Ignored for another generation.
+    pub fn set_rtt(&self, url: &str, generation: u64, rtt_ms: i64, at_ms: i64) {
+        let mut b = self.lock();
+        if b.generation != generation {
+            return;
+        }
+        if let Some(s) = b.slots.iter_mut().find(|s| s.url == url) {
             s.rtt_ms = rtt_ms.max(1);
             s.rtt_at = at_ms;
         }
@@ -238,7 +255,7 @@ mod tests {
         b.halt(halt::ANONYMOUS);
         b.hold(halt::ANONYMOUS);
         assert_eq!(b.halted(), halt::FAIL_CLOSED);
-        assert!(!b.open(vec![]));
+        assert!(b.open(vec![]).is_none());
         assert!(b.snapshot(&cfg()).is_empty(), "fail-closed lists no relay");
         b.halt(halt::STOPPED);
         b.halt(halt::FAIL_CLOSED);
@@ -248,23 +265,29 @@ mod tests {
     #[test]
     fn open_slots_rank_and_best_state() {
         let b = RelayBoard::default();
-        assert!(b.open(vec![
-            Slot {
-                url: "f".into(),
-                source: SOURCE_FALLBACK.into(),
-                uplink: "connecting".into(),
-                ..Slot::default()
-            },
-            Slot {
-                url: "c".into(),
-                uplink: "replaced".into(),
-                ..Slot::default()
-            },
-        ]));
+        let g = b
+            .open(vec![
+                Slot {
+                    url: "f".into(),
+                    source: SOURCE_FALLBACK.into(),
+                    uplink: "connecting".into(),
+                    ..Slot::default()
+                },
+                Slot {
+                    url: "c".into(),
+                    uplink: "replaced".into(),
+                    ..Slot::default()
+                },
+            ])
+            .unwrap();
         assert_eq!(b.uplink_state(), "connecting");
         assert_eq!(b.states(&[])[0].url, "c");
-        assert!(b.set_uplink("c", "up"));
-        b.set_rtt("c", 0, 5);
+        assert!(
+            !b.set_uplink("c", g - 1, "up"),
+            "a retired generation's report is ignored"
+        );
+        assert!(b.set_uplink("c", g, "up"));
+        b.set_rtt("c", g, 0, 5);
         assert_eq!(b.uplink_state(), "up");
         assert_eq!(b.states(&[])[0].rtt_ms, 1);
         assert_eq!(RelayBoard::default().uplink_state(), "stopped");

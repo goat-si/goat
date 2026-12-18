@@ -276,3 +276,116 @@ async fn shutdown_closes_admitted_handles() {
     );
     assert_eq!(*why.lock().unwrap(), Some(CloseWhy::Shutdown));
 }
+
+#[tokio::test]
+async fn a_replacement_that_cannot_be_saved_changes_nothing() {
+    let s = scratch(&[]);
+    let d = start(&s, s.options(), &[]).await;
+    let closed = Arc::new(AtomicUsize::new(0));
+    let n = Arc::clone(&closed);
+    d.core
+        .admit(Live {
+            keep: Box::new(|v| v.members.values().all(|m| m.name != "node-r")),
+            close: Box::new(move |_| {
+                n.fetch_add(1, Ordering::SeqCst);
+            }),
+        })
+        .unwrap();
+    let dir = s.home.dir().to_path_buf();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let r = d.core.replace_mesh(rename(&s, "node-r"));
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(matches!(r, Err(CommitError::Unsaved(_))), "{r:?}");
+    let names: Vec<String> = d
+        .core
+        .view()
+        .members
+        .values()
+        .map(|m| m.name.clone())
+        .collect();
+    assert_eq!(names, vec!["node-a".to_owned()], "the old view stays");
+    assert_eq!(
+        closed.load(Ordering::SeqCst),
+        0,
+        "sessions of the old view stay"
+    );
+    assert!(
+        d.core.save_error().is_empty(),
+        "a failed replacement is not the merge's saveError"
+    );
+    assert!(d.core.fail_closed().is_none());
+    assert_eq!(names_on_disk(&s), vec!["node-a".to_owned()]);
+    // saved, it takes effect
+    d.core.replace_mesh(rename(&s, "node-r")).unwrap();
+    assert_eq!(closed.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn fail_closed_waits_for_a_commit_in_progress() {
+    let s = scratch(&[]);
+    let d = start(&s, s.options(), &[]).await;
+    let core = Arc::clone(&d.core);
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let failing = Arc::clone(&core);
+    let committed = core.commit_mesh(|m| {
+        // another thread fails the node closed while this commit holds the writer
+        let t = std::thread::spawn(move || {
+            entered_tx.send(()).unwrap();
+            failing.enter_fail_closed("test");
+            done_tx.send(()).unwrap();
+        });
+        entered_rx.recv().unwrap();
+        assert!(
+            done_rx.recv_timeout(Duration::from_millis(200)).is_err(),
+            "the transition waits for the writer"
+        );
+        let f = RecordFields {
+            name: "node-w".into(),
+            subject: s.id.sign_pub_b64(),
+            ..RecordFields::default()
+        };
+        m.set
+            .append(&s.id, TYPE_NAME, 1_700_000_000_003, &f)
+            .map_err(|e| e.to_string())?;
+        Ok(t)
+    });
+    let t = committed.unwrap().value;
+    t.join().unwrap();
+    assert!(core.fail_closed().is_some());
+    let names: Vec<String> = core
+        .view()
+        .members
+        .values()
+        .map(|m| m.name.clone())
+        .collect();
+    assert_eq!(
+        names,
+        vec!["node-w".to_owned()],
+        "the commit before the transition is published"
+    );
+    assert!(matches!(
+        core.commit_mesh(rename(&s, "node-x")),
+        Err(CommitError::FailedClosed(_))
+    ));
+}
+
+#[tokio::test]
+async fn refused_forgets_show_in_ls() {
+    let s = scratch(&[]);
+    std::fs::write(
+        s.path("forgets.json"),
+        b"[{\"nodeId\":\"n1\",\"loginUrl\":\"https://l\",\"refused\":true},{\"nodeId\":\"n2\",\"loginUrl\":\"https://l\"},{\"nodeId\":\"n1\",\"loginUrl\":\"https://l\"}]\n",
+    )
+    .unwrap();
+    let _d = start(&s, s.options(), &[]).await;
+    let ls: serde_json::Value =
+        serde_json::from_slice(&call(&s.sock(), b"{\"op\":\"ls\"}\n").await).unwrap();
+    assert_eq!(
+        ls["unforgotten"],
+        serde_json::json!([
+            {"nodeId":"n1","name":"","loginUrl":"https://l"},
+            {"nodeId":"n1","name":"","loginUrl":"https://l"}
+        ])
+    );
+}

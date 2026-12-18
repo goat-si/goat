@@ -19,6 +19,9 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 const READY_WAIT: Duration = Duration::from_secs(30);
+/// A throwaway public host key (the fixture of Go's `hostkeys` record; public, no secret).
+const HOST_KEY: &str =
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDvFVxVXYPWzo/Ew8rzgbupTS+OFWE6v+l5BeRchtf06 t3\n";
 
 fn go() -> &'static Path {
     static GO: OnceLock<PathBuf> = OnceLock::new();
@@ -61,14 +64,28 @@ impl Home {
     fn sock(&self) -> PathBuf {
         self.pen().join("control.sock")
     }
+    /// A home whose Go daemon publishes a host key and a login user (Go's `hostkeys` record).
+    fn with_keys() -> Home {
+        let h = Home::new();
+        let keys = h.0.path().join("keys");
+        std::fs::create_dir_all(&keys).unwrap();
+        std::fs::write(keys.join("ssh_host_ed25519_key.pub"), HOST_KEY).unwrap();
+        h
+    }
     fn cmd(&self, bin: &Path) -> Command {
         let mut c = Command::new(bin);
+        let keys = self.0.path().join("keys");
+        let (glob, user) = if keys.exists() {
+            (keys.join("ssh_host_*_key.pub").into_os_string(), "t3user")
+        } else {
+            ("none".into(), "none")
+        };
         c.env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", self.0.path())
             .env("GOAT2_PEN_HOME", self.pen())
-            .env("GOAT2_PEN_HOSTKEYS", "none")
-            .env("GOAT2_PEN_SSH_USER", "none")
+            .env("GOAT2_PEN_HOSTKEYS", glob)
+            .env("GOAT2_PEN_SSH_USER", user)
             .env("GOAT2_PEN_SSH_DIR", self.0.path().join("ssh"))
             .env("GOAT2_PEN_RELAY_RECOVERY", "off")
             .env("GOAT2_PEN_DIRECT", "off");
@@ -167,7 +184,7 @@ impl Daemon {
     }
 }
 
-/// Request lines on one connection; one answer line each.
+/// Request lines on one connection; one answer line each (empty once the daemon closed, as Go does after a status).
 fn ask(sock: &Path, lines: &[&[u8]]) -> Vec<Vec<u8>> {
     let mut s = UnixStream::connect(sock).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
@@ -175,9 +192,10 @@ fn ask(sock: &Path, lines: &[&[u8]]) -> Vec<Vec<u8>> {
     lines
         .iter()
         .map(|l| {
-            s.write_all(l).unwrap();
             let mut out = Vec::new();
-            r.read_until(b'\n', &mut out).unwrap();
+            if s.write_all(l).is_ok() {
+                let _ = r.read_until(b'\n', &mut out);
+            }
             out
         })
         .collect()
@@ -217,6 +235,7 @@ fn strip_features(b: &[u8]) -> Vec<u8> {
 
 struct Transcript {
     status: Vec<u8>,
+    status_verified: Vec<u8>,
     ls: Vec<u8>,
     watch: Vec<u8>,
     snapshot: Vec<u8>,
@@ -242,6 +261,17 @@ fn transcript(home: &Home, cli: &Path, verified: bool) -> Transcript {
     };
     Transcript {
         status: mask(&one(b"{\"op\":\"status\"}\n"), "pid"),
+        status_verified: mask(
+            &ask(
+                &home.sock(),
+                &[
+                    b"{\"op\":\"status\",\"continue\":true}\n",
+                    b"{\"op\":\"status\"}\n",
+                ],
+            )
+            .remove(1),
+            "pid",
+        ),
         ls: one(b"{\"op\":\"ls\"}\n"),
         watch: mask(&one(b"{\"op\":\"watch\"}\n"), "at"),
         snapshot: one(b"{\"op\":\"watch.snapshot\"}\n"),
@@ -271,9 +301,27 @@ fn same(a: &Output, b: &Output, what: &str) {
 #[test]
 fn t3_go_and_rust_serve_the_same_home_alike() {
     let args = ["--name", "t3node", "--relay", "https://relay.example"];
-    let (a, b) = (Home::new(), Home::new());
+    let (a, b) = (Home::with_keys(), Home::with_keys());
+    // the node: founded by Go with an owner record, then Go's hostkeys record (host key and login user)
+    let mut seed = Daemon::start(&a, go(), &[&args[..], &["--owner", "T3 Owner"]].concat());
+    let deadline = std::time::Instant::now() + READY_WAIT;
+    while !String::from_utf8_lossy(&ask(&a.sock(), &[b"{\"op\":\"ls\"}\n"])[0])
+        .contains("\"hostKeys\"")
+    {
+        // discipline-allow: test-wall-clock bound of this poll for Go's own hostkeys record, after ready
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Go published no hostkeys record"
+        );
+        // discipline-allow: test-fixed-sleep bounded poll of a condition after ready, never a sleep then read
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(a.cli(go(), &["down"]).status.code(), Some(0));
+    assert_eq!(seed.wait(), Some(0));
     let mut godaemon = Daemon::start(&a, go(), &args);
     let g = transcript(&a, go(), false);
+    assert!(String::from_utf8_lossy(&g.status).contains("\"owner\":{\"ownerName\":\"T3 Owner\""));
+    assert!(String::from_utf8_lossy(&g.ls).contains("\"user\":\"t3user\""));
     // the Rust CLI drives no Go daemon
     let refused = a.cli(rust(), &["ls"]);
     assert_eq!(refused.status.code(), Some(1));
@@ -289,6 +337,10 @@ fn t3_go_and_rust_serve_the_same_home_alike() {
     assert_eq!(
         String::from_utf8_lossy(&strip_impl(&r.status)),
         String::from_utf8_lossy(&strip_features(&g.status))
+    );
+    assert_eq!(
+        r.status_verified, r.status,
+        "a verified connection gets the same status"
     );
     assert_eq!(
         String::from_utf8_lossy(&r.ls),

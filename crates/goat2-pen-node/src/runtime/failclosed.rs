@@ -13,29 +13,51 @@ use goat2_pen_store::account_state::SIGNOUT_PENDING_FILE;
 
 use super::Core;
 use super::bus::{Event, StopSignal};
-use super::hub::CloseWhy;
+use super::hub::{CloseWhy, Live};
 use super::relays::halt;
 
 /// The reason a pending sign-out gives.
 pub const SIGNOUT_REASON: &str = "signout.pending: a sign-out was requested; goat2-pen-rust cannot honour it yet, run the Go goat2-pen on this home";
 
 impl Core {
-    /// Enters the fail-closed state with `reason` (once; later calls change nothing).
+    /// Enters the fail-closed state with `reason` (once; later calls change nothing). It waits for a commit in
+    /// progress, so no commit publishes after it: commits check the state under the same writer lock.
     pub fn enter_fail_closed(self: &Arc<Self>, reason: &str) {
-        let lives = {
-            let mut st = self.hub.lock();
-            if st.fail_closed.is_some() {
-                return;
+        let writer = self.mesh.lock().unwrap_or_else(|e| e.into_inner());
+        let lives = self.close_admission(reason);
+        drop(writer);
+        if let Some(lives) = lives {
+            self.finish_fail_closed(reason, lives);
+        }
+    }
+
+    /// The part of the transition under the hub's lock (the caller holds the mesh writer): marks the node failed
+    /// closed, takes every admitted handle and ends every watcher, so nothing can register after it. None when the
+    /// node already failed closed.
+    pub(crate) fn close_admission(&self, reason: &str) -> Option<Vec<Live>> {
+        let mut st = self.hub.lock();
+        if st.fail_closed.is_some() {
+            return None;
+        }
+        st.fail_closed = Some(reason.to_owned());
+        Some(st.take_all())
+    }
+
+    /// The rest, with no core lock held: uplinks and the direct listener stop, the taken handles close, then the bus
+    /// announces it.
+    pub(crate) fn finish_fail_closed(self: &Arc<Self>, reason: &str, lives: Vec<Live>) {
+        {
+            let _links = self.links_lock();
+            self.relays().halt(halt::FAIL_CLOSED);
+            if let Some(links) = self.ports().links {
+                links.stop(self, halt::FAIL_CLOSED);
             }
-            st.fail_closed = Some(reason.to_owned());
-            st.take_all()
-        };
-        self.relays().halt(halt::FAIL_CLOSED);
+        }
+        if let Some(direct) = self.ports().direct {
+            direct.stop(self);
+        }
         for l in lives {
             (l.close)(CloseWhy::FailClosed(reason.to_owned()));
-        }
-        if let Some(links) = self.ports().links {
-            links.stop(self, halt::FAIL_CLOSED);
         }
         self.log(&format!(
             "failed closed: {reason}; only status, stop and impl.yield are served"

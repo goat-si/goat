@@ -277,7 +277,10 @@ async fn the_zero_relay_gate_and_the_link_driver() {
             .unwrap()
             .contains("\"uplink\":\"connecting\"")
     );
-    d.core.set_uplink("https://relay.example", "up");
+    let generation = links.plans.lock().unwrap()[0].generation;
+    d.core
+        .set_uplink("https://relay.example", generation - 1, "up");
+    d.core.set_uplink("https://relay.example", generation, "up");
     assert!(
         String::from_utf8(c.line().await)
             .unwrap()
@@ -298,5 +301,95 @@ async fn the_zero_relay_gate_and_the_link_driver() {
     assert!(
         links.stops.load(Ordering::SeqCst) >= 1,
         "the driver is stopped with the daemon"
+    );
+}
+
+/// A driver whose start waits for the test, and the order of what it was told.
+#[derive(Default)]
+struct Paused {
+    log: Mutex<Vec<&'static str>>,
+    entered: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    release: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+}
+
+impl LinkDriver for Paused {
+    fn start(&self, _core: &Arc<Core>, _plan: &RelayPlan) {
+        self.log.lock().unwrap().push("start");
+        if let Some(tx) = self.entered.lock().unwrap().take() {
+            let _ = tx.send(());
+            if let Some(rx) = self.release.lock().unwrap().take() {
+                let _ = rx.recv();
+            }
+        }
+    }
+    fn stop(&self, _core: &Arc<Core>, _why: &str) {
+        self.log.lock().unwrap().push("stop");
+    }
+}
+
+struct Flip(Arc<AtomicBool>);
+
+impl ReachPolicy for Flip {
+    fn meant_to_be_reached(&self, _core: &Core) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+struct PausedLane(Arc<Paused>, Arc<AtomicBool>);
+
+impl Lane for PausedLane {
+    fn name(&self) -> &'static str {
+        "paused"
+    }
+    fn install(&self, at: &mut Install<'_>) -> Result<(), String> {
+        at.reach(Arc::new(Flip(Arc::clone(&self.1))));
+        at.links(Arc::clone(&self.0) as Arc<dyn LinkDriver>)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_uplink_start_follows_a_fail_closed_stop() {
+    let s = scratch(&["https://relay.example"]);
+    let paused = Arc::new(Paused::default());
+    let reached = Arc::new(AtomicBool::new(false));
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    *paused.entered.lock().unwrap() = Some(entered_tx);
+    *paused.release.lock().unwrap() = Some(release_rx);
+    let lane = PausedLane(Arc::clone(&paused), Arc::clone(&reached));
+    let d = start(&s, s.options(), &[&lane]).await;
+    assert_eq!(
+        *paused.log.lock().unwrap(),
+        vec!["stop"],
+        "the gate starts closed"
+    );
+    // the gate opens: the reach loop starts the uplinks and the driver pauses inside start
+    reached.store(true, Ordering::SeqCst);
+    d.core.poke_reach();
+    tokio::task::spawn_blocking(move || entered_rx.recv_timeout(WAIT).unwrap())
+        .await
+        .unwrap();
+    // meanwhile the node fails closed: the transition waits for the start, then stops the driver
+    let core = Arc::clone(&d.core);
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        core.enter_fail_closed("test");
+        done_tx.send(()).unwrap();
+    });
+    assert!(
+        done_rx.recv_timeout(Duration::from_millis(200)).is_err(),
+        "the stop waits for the start"
+    );
+    release_tx.send(()).unwrap();
+    tokio::task::spawn_blocking(move || done_rx.recv_timeout(WAIT).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(*paused.log.lock().unwrap(), vec!["stop", "start", "stop"]);
+    assert_eq!(d.core.relays().uplink_state(), "fail-closed");
+    d.core.poke_reach();
+    assert_eq!(
+        *paused.log.lock().unwrap(),
+        vec!["stop", "start", "stop"],
+        "no start after the stop"
     );
 }

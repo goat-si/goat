@@ -223,6 +223,33 @@ and closed by the build (Decisions 1 to 5). Its P2 and P3 items were taken too: 
 modes through the real binary and checks no PQ marker is written; bound lines are gated before decoding; T3 seeds one
 home for both implementations and compares bytes; the deviations are listed above.
 
+Code review round 1, same reviewer, on `74e690ac5b`: CHANGES REQUESTED, 0 P0, 5 P1, 6 P2, 2 P3. All taken:
+
+- P1: `Daemon::new` judged one read of mesh.json and served another. It now judges the loaded set's own view, and
+  `run` repeats the D7a probe at the start boundary before `daemon.lock`.
+- P1: the fail-closed transition raced commits and watcher registration. It now takes the mesh writer (a commit checks
+  the state under it, and a refused commit closes admission before releasing it), and a watcher registers only under
+  the hub lock while the node is neither failed closed nor stopping (`WatchRefused`). Tests: a transition waits for a
+  commit in progress; nothing registers after it.
+- P1: a failed save of a join or adopt must leave the old mesh. `Core::replace_mesh` takes effect only once saved
+  (`CommitError::Unsaved`, no `saveError`); `commit_mesh` keeps Go's merge rule. Test: unwritable home, old view and
+  sessions kept.
+- P1: a relay start could follow a stop. Board changes and driver calls run under a link lifecycle lock, and every
+  plan carries a board generation that `set_uplink` / `set_rtt` check, so a retired slot's report is ignored. Test: a
+  driver paused in `start` while the node fails closed sees `stop` after `start` and no start after it.
+- P1: the Windows bridge could lose the `stop` / `impl.yield` answer and broke half-close. Shutdown now waits
+  (bounded) for every bridge thread still writing; the reading thread ends on the client's EOF or when the daemon
+  dropped its whole end, not on a half-close; a connection over the cap gets no bridge, and a bridge thread that cannot
+  start is an error. Native Windows execution is the C-2 job's (below).
+- P2: the CLI's 64 KiB cap now applies to the check answer only (an `ls` over 64 KiB passes; test); the CLI probes for
+  bytes queued behind the check answer as P1-C does (test with the LF on the 4096-byte read boundary: no `stop` sent);
+  relay snapshot capture and publication run under the hub lock; `forgets.json`'s refused entries show as
+  `unforgotten` (Go's `refusedList`, duplicates kept; test); P2-F gets a `DirectDriver` port and
+  `Core::direct_request`, with P2-A's `failed` report only when none is installed.
+- P3: the compact status size is checked at start; T3 now seeds an owner record and Go's own `hostkeys` record (host
+  key and login user, three records) and compares a verified `status` too. Revoked members, other members and an
+  account binding need P2-B's flows and are covered by G2.
+
 ## Open Gaps
 
 1. The integrator line for each later lane (`daemon.install(&lane)` in `goat2-pen-cli/src/verbs/up.rs`) lands with that

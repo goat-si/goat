@@ -85,39 +85,61 @@ impl Core {
 
     /// `startUplinks`: holds the gate as `anonymous` (listing the configured relays), or opens a slot per relay
     /// and starts P2-C's driver. With the gate open, relays and no driver the node fails closed (a start checks
-    /// [`Core::uplinks_unsupported`] first, so this happens only when the gate opens while running).
+    /// [`Core::uplinks_unsupported`] first, so this happens only when the gate opens while running). The board and
+    /// the driver change under the link lifecycle lock, so no start follows a stop that halted the board.
     pub(crate) fn start_uplinks(self: &Arc<Self>) {
-        if self.fail_closed().is_some() {
-            return;
-        }
-        let configured = self.config().relay_list();
-        let ports = self.ports();
-        if !self.allow_relay_uplinks() {
-            self.relays().hold(halt::ANONYMOUS);
-            self.publish_relays();
-            if let Some(links) = ports.links {
-                links.stop(self, halt::ANONYMOUS);
+        let unsupported = {
+            let _links = self.links_lock();
+            if self.fail_closed().is_some() {
+                return;
             }
-            return;
-        }
-        if let Some(why) = self.uplinks_unsupported() {
-            self.enter_fail_closed(&why);
-            return;
-        }
-        let slots = configured
-            .iter()
-            .map(|u| Slot {
-                url: u.clone(),
-                uplink: "connecting".into(),
-                ..Slot::default()
-            })
-            .collect();
-        if !self.relays().open(slots) {
-            return;
-        }
-        self.publish_relays();
-        if let Some(links) = ports.links {
-            links.start(self, &RelayPlan { configured });
+            let configured = self.config().relay_list();
+            let ports = self.ports();
+            if !self.allow_relay_uplinks() {
+                self.relays().hold(halt::ANONYMOUS);
+                self.publish_relays();
+                if let Some(links) = ports.links {
+                    links.stop(self, halt::ANONYMOUS);
+                }
+                return;
+            }
+            match self.uplinks_unsupported() {
+                Some(why) => why,
+                None => {
+                    let slots = configured
+                        .iter()
+                        .map(|u| Slot {
+                            url: u.clone(),
+                            uplink: "connecting".into(),
+                            ..Slot::default()
+                        })
+                        .collect();
+                    let Some(generation) = self.relays().open(slots) else {
+                        return;
+                    };
+                    self.publish_relays();
+                    if let Some(links) = ports.links {
+                        links.start(
+                            self,
+                            &RelayPlan {
+                                configured,
+                                generation,
+                            },
+                        );
+                    }
+                    return;
+                }
+            }
+        };
+        self.enter_fail_closed(&unsupported);
+    }
+
+    /// `stopUplinks` on shutdown: the board halts as `why` and the driver stops, under the lifecycle lock.
+    pub(crate) fn stop_uplinks(self: &Arc<Self>, why: &str) {
+        let _links = self.links_lock();
+        self.relays().halt(why);
+        if let Some(links) = self.ports().links {
+            links.stop(self, why);
         }
     }
 
