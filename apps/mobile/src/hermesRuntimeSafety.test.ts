@@ -484,7 +484,8 @@ describe("modules the mobile bundle can load", { timeout: 120_000 }, () => {
     const relative = [...shipped.files].map((file) => NodePath.relative(WORKSPACE_ROOT, file));
     expect(relative).toContain("apps/mobile/src/App.tsx");
     expect(relative).toContain("apps/mobile/src/i18n/safeGT.ts");
-    expect(relative.some((file) => file.startsWith("apps/mobile/modules/goat-pen/"))).toBe(true);
+    // Mobile Pen L3-A: the shipped bundle never reaches the Go-linked package (L3-B deletes it).
+    expect(relative.filter((file) => file.startsWith("apps/mobile/modules/goat-pen/"))).toEqual([]);
     expect(relative.some((file) => file.startsWith("packages/goat2-client/src/"))).toBe(true);
     expect(relative.some((file) => file.startsWith("packages/client-runtime/src/"))).toBe(true);
     expect(shipped.unresolved).toEqual([]);

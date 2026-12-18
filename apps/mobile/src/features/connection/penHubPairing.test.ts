@@ -3,6 +3,10 @@ import { describe, expect, it, vi } from "vite-plus/test";
 const stored = vi.hoisted(() => ({ list: vi.fn() }));
 vi.mock("../../connection/penPairingPlatform", () => ({ getMobilePenMachines: async () => ({ list: stored.list }) }));
 vi.mock("../../connection/penRelays", () => ({ decodeMobilePenPairQr: vi.fn(), loadPenRelays: async () => [] }));
+// The pairing relay list comes from the pairing group's Rust service (L2-A-wire; Rust only since L3-A).
+vi.mock("../../connection/penPairingServices", () => ({
+  penPairingServices: () => ({ loadPairingRelays: async () => ["https://relay.example"] }),
+}));
 
 import { EnvironmentId } from "@goat2/contracts";
 

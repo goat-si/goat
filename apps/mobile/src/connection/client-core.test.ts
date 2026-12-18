@@ -21,12 +21,19 @@ vi.mock("react-native", () => ({
   AppState: { currentState: "active", addEventListener: () => ({ remove: () => {} }) },
   Platform: { OS: "ios" },
 }));
-vi.mock("@goat/mobile-pen-native", () => penNative);
+// The socket double as the Rust transport adapter PenSocket dials through (mobile Pen L3-A: Rust only).
+vi.mock("./penTransportBridge", () => ({
+  resolveRustPenAdapter: async () => ({
+    ...penNative,
+    compiledRelays: () => ["wss://relay.example"],
+    socketPath: async () => "direct",
+    forgetNodeRelayWinner: async () => {},
+  }),
+}));
 vi.mock("../native/lazyNativeModules", () => ({
   loadExpo: async () => ({
     requireOptionalNativeModule: (name: string) => (name === "GoatPenRs" ? expoMock.module : null),
   }),
-  loadPenNative: async () => penNative,
 }));
 
 import {

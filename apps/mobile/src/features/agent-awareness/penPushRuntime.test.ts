@@ -33,12 +33,20 @@ vi.mock("../../persistence/namespaced-secure-store", () => ({
   nativeSecretStore: { getItemAsync: vi.fn(async () => "K".repeat(43)) },
 }));
 vi.mock("./registrationPayload", () => ({ resolveApsEnvironment: () => "production" }));
-vi.mock("@goat/mobile-pen-native", () => ({
-  registerPushDevice: mocks.registerPushDevice,
-  unregisterPushDevice: mocks.unregisterPushDevice,
+// Push runs on the pairing group's Rust service (GoatPenRs.Pairing; Rust only since mobile Pen L3-A).
+const pairing = vi.hoisted(() => ({
+  version: () => 1,
+  registerPushDevice: (options: Record<string, unknown>) => mocks.registerPushDevice(options),
+  unregisterPushDevice: (options: Record<string, unknown>) => mocks.unregisterPushDevice(options),
+}));
+vi.mock("expo", () => ({
+  requireOptionalNativeModule: (name: string) => (name === "GoatPenRs" ? { Pairing: pairing } : null),
 }));
 
+import { penServicesLaunch } from "../../lib/penServicesSwitch";
 import { notePenPushTarget, notePushChannelsReady } from "./penPushRuntime";
+
+penServicesLaunch({ native: () => ({ Pairing: pairing }), isForeground: () => true });
 
 describe("Pen push runtime on Android", () => {
   it("reads the token or asks for permission only after the push channels exist, even before the hook mounts", async () => {

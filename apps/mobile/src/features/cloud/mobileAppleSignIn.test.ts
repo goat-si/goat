@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from "vite-plus/test";
+import { penServicesLaunch } from "../../lib/penServicesSwitch";
 import { signInWithApple } from "./mobileAppleSignIn";
 
 const mocks = vi.hoisted(() => ({
@@ -11,14 +12,19 @@ vi.mock("expo-apple-authentication", () => ({
   AppleAuthenticationScope: { EMAIL: 1 },
   signInAsync: mocks.signIn,
 }));
+// The Apple exchange runs on the pairing group's Rust service (GoatPenRs.Pairing.signInWithApple; Rust only since L3-A).
+const pairing = vi.hoisted(() => ({
+  version: () => 1,
+  signInWithApple: (options: Record<string, string>) => mocks.nativeExchange(options),
+}));
 vi.mock("../../native/lazyNativeModules", () => ({
   loadCrypto: async () => ({ getRandomBytes: mocks.getRandomBytes }),
-  // The pairing group's routing (penPairingServices) finds GoatPenAppleSignIn through Expo; GoatPenRs is absent here.
   loadExpo: async () => ({
-    requireOptionalNativeModule: (name: string) => (name === "GoatPenAppleSignIn" ? { exchange: mocks.nativeExchange } : null),
+    requireOptionalNativeModule: (name: string) => (name === "GoatPenRs" ? { Pairing: pairing } : null),
   }),
-  loadPenNative: async () => { throw new Error("GoatPen is not loaded by Apple sign-in"); },
 }));
+
+penServicesLaunch({ native: () => ({ Pairing: pairing }), isForeground: () => true });
 
 beforeEach(() => {
   mocks.nativeExchange.mockReset();
