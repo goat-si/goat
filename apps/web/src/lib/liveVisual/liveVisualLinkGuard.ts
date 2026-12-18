@@ -1,12 +1,20 @@
+import type { ConfirmDialogOptions } from "@goat2/contracts";
 import { normalizeSafeExternalHttpUrl } from "@goat2/client/html-render";
-import { isEnvironmentUrlUnreachableError } from "~/browser/openEnvironmentUrl";
 import { toastManager } from "~/components/ui/toast";
-import { readLocalApi } from "~/localApi";
 
 const MAX_PROMPT_URL_CHARS = 240;
 
-export function reportLiveVisualOpenLinkFailure(cause: unknown, title: string): void {
-  if (isEnvironmentUrlUnreachableError(cause)) {
+type LiveVisualConfirmDialog = (
+  message: string,
+  options?: ConfirmDialogOptions,
+) => Promise<boolean>;
+
+export function reportLiveVisualOpenLinkFailure(
+  cause: unknown,
+  title: string,
+  isUnreachableError: (error: unknown) => error is { readonly message: string },
+): void {
+  if (isUnreachableError(cause)) {
     toastManager.add({
       type: "error",
       title,
@@ -61,11 +69,11 @@ export function formatExternalLinkConfirmMessage(
 export async function confirmLiveVisualExternalLink(
   safeHref: string,
   promptTitle: string,
+  confirmDialog: LiveVisualConfirmDialog | undefined,
 ): Promise<boolean> {
-  const localApi = readLocalApi();
-  if (!localApi) return false;
+  if (!confirmDialog) return false;
   try {
-    const confirmed = await localApi.dialogs.confirm(
+    const confirmed = await confirmDialog(
       formatExternalLinkConfirmMessage(promptTitle, safeHref),
       { initialFocus: "cancel" },
     );

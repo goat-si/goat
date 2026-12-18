@@ -29,22 +29,25 @@ import {
 import {
   goatVizVisibilityMessage,
   stepLiveVisualHeight,
-} from "./liveVisualShell";
+} from "~/lib/liveVisual/liveVisualShell";
 import {
   confirmLiveVisualExternalLink,
   currentHostOrigin,
   reportLiveVisualOpenLinkFailure,
   resolveSafeLiveVisualLink,
-} from "./liveVisualLinkGuard";
+} from "~/lib/liveVisual/liveVisualLinkGuard";
 import {
   createLiveVisualShellState,
   dispatchLiveVisualPatch,
   releaseLiveVisualTimersAndPort,
   stripExternalChartScripts,
   type LiveVisualShellState,
-} from "./liveVisualPatch";
+} from "~/lib/liveVisual/liveVisualPatch";
 import { memo, useEffect, useEffectEvent, useRef, useState } from "react";
-import { openEnvironmentUrlExternally } from "~/browser/openEnvironmentUrl";
+import {
+  isEnvironmentUrlUnreachableError,
+  openEnvironmentUrlExternally,
+} from "~/browser/openEnvironmentUrl";
 import { useOpenLink } from "~/browser/useOpenLink";
 import { useLiveVisualFollowUp } from "./liveVisualFollowUp";
 import { useHtmlRenderTheme } from "~/hooks/useHtmlRenderTheme";
@@ -242,13 +245,22 @@ export const LiveVisualFrame = memo(function LiveVisualFrame(props: LiveVisualFr
       if (safeHref === undefined || confirmingLinkRef.current) return;
       const requestVisualId = latestPropsRef.current.id;
       confirmingLinkRef.current = true;
-      void confirmLiveVisualExternalLink(safeHref, t("browser.permissions.openExternal"))
+      const localApi = readLocalApi();
+      void confirmLiveVisualExternalLink(
+        safeHref,
+        t("browser.permissions.openExternal"),
+        localApi ? (message, options) => localApi.dialogs.confirm(message, options) : undefined,
+      )
         .then((confirmed) => {
           if (!confirmed || !mountedRef.current || latestPropsRef.current.id !== requestVisualId) {
             return;
           }
           const reportFailure = (cause: unknown) =>
-            reportLiveVisualOpenLinkFailure(cause, t("chat.visualOpenFailed"));
+            reportLiveVisualOpenLinkFailure(
+              cause,
+              t("chat.visualOpenFailed"),
+              isEnvironmentUrlUnreachableError,
+            );
           if (modifiers.metaKey || modifiers.ctrlKey) {
             void (
               props.threadRef

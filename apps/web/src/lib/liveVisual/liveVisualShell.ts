@@ -18,7 +18,7 @@ import {
 } from "@goat2/client/html-render";
 import { EVENT_CODE_SHORTCUT_KEYS } from "@goat2/client/keybinding-shortcut";
 import { parseLiveVisualFenceMeta, SANDBOX_EGRESS_LOCKDOWN_SNIPPET } from "@goat2/client";
-import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "../../lib/themePaletteColors.ts";
+import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "../themePaletteColors.ts";
 
 const HOST_CONTEXT_CHANGED_METHOD = "ui/notifications/host-context-changed";
 const SIZE_CHANGED_METHOD = "ui/notifications/size-changed";

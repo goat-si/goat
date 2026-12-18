@@ -23,7 +23,7 @@ import {
   sanitizeInlineStyleText,
   stepLiveVisualHeight,
   trimIncompleteHtmlTail,
-} from "../liveVisualShell.ts";
+} from "~/lib/liveVisual/liveVisualShell.ts";
 
 class FakeMessagePort {
   private readonly listeners = new Map<string, Array<(event: { data: unknown }) => void>>();
