@@ -1,10 +1,49 @@
 import type { RunId } from "@goat2/contracts";
 import { useMemo, useState } from "react";
 
+import {
+  isSuppressedMobileAssistantMessage,
+  sanitizeMobileAssistantText,
+} from "../../../lib/mobileInternalTurnNotice";
 import { createThreadFeedCache, deriveThreadFeedPresentation } from "../../../lib/threadActivity";
-import { appendPendingThreadMessages } from "../pending-thread-feed";
+import { appendPendingThreadMessages, type PendingThreadFeedEntry } from "../pending-thread-feed";
 import type { ThreadFeedProps } from "./types";
 import { useStableFeedRows } from "./useStableFeedRows";
+
+function sanitizePresentedAssistantRows(
+  rows: ReadonlyArray<PendingThreadFeedEntry>,
+): ReadonlyArray<PendingThreadFeedEntry> {
+  let next: PendingThreadFeedEntry[] | null = null;
+  for (let index = 0; index < rows.length; index += 1) {
+    const row = rows[index]!;
+    if (row.type === "message" && row.message.role === "assistant") {
+      // Keep streaming rows mounted so live text subscribers (RN LiveAssistantMarkdownContent and
+      // native overlayLiveTexts) receive later tokens if the reply diverges from a NO_REPLY prefix.
+      if (row.message.streaming) {
+        if (next !== null) next.push(row);
+        continue;
+      }
+      const hasAttachments = (row.message.attachments ?? []).length > 0;
+      if (!hasAttachments && isSuppressedMobileAssistantMessage(row.message.text, false)) {
+        if (next === null) next = rows.slice(0, index);
+        continue;
+      }
+      const sanitized = sanitizeMobileAssistantText(row.message.text);
+      if (sanitized !== row.message.text) {
+        if (next === null) next = rows.slice(0, index);
+        if (sanitized.trim().length > 0 || hasAttachments) {
+          next.push({
+            ...row,
+            message: { ...row.message, text: sanitized },
+          });
+        }
+        continue;
+      }
+    }
+    if (next !== null) next.push(row);
+  }
+  return next ?? rows;
+}
 
 const EMPTY_WORK_GROUPS: ReadonlySet<string> = new Set();
 
@@ -40,22 +79,24 @@ export function useThreadFeedPresentation(
   }, [expandedWorkGroups]);
   const derived = useMemo(
     () =>
-      appendPendingThreadMessages(
-        deriveThreadFeedPresentation(
+      sanitizePresentedAssistantRows(
+        appendPendingThreadMessages(
+          deriveThreadFeedPresentation(
+            feed,
+            latestRun,
+            expandedTurnIds,
+            expandedWorkGroupIds,
+            activeWorkStartedAt,
+            runlessWorkActive,
+            feedCache,
+            {
+              toolCallVisibility,
+              revealedMessageId: jumpToMessageId,
+            },
+          ),
           feed,
-          latestRun,
-          expandedTurnIds,
-          expandedWorkGroupIds,
-          activeWorkStartedAt,
-          runlessWorkActive,
-          feedCache,
-          {
-            toolCallVisibility,
-            revealedMessageId: jumpToMessageId,
-          },
+          queuedMessages,
         ),
-        feed,
-        queuedMessages,
       ),
     [
       feed,
