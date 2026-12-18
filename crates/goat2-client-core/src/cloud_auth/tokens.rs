@@ -8,7 +8,7 @@ use crate::cloud_auth::validator::{validate_account_id, validate_token_material}
 use crate::contracts::{CoreContractError, SecretStore};
 use serde::{Deserialize, Serialize};
 use std::fmt;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 const TOKEN_BUNDLE_VERSION: u32 = 1;
 
@@ -114,27 +114,28 @@ struct PersistedTokenBundleRef<'a> {
     dpop_thumbprint: Option<&'a str>,
 }
 
-/// Owned deserialization target that scrubs secret buffers on drop even if validation fails early.
+/// Deserialization wrapper that holds secrets inside [`Zeroizing<String>`] from the moment serde
+/// constructs each field, so even partial deserialization failures scrub parsed token bytes on drop.
+struct ZeroizingStringField(Zeroizing<String>);
+
+impl<'de> Deserialize<'de> for ZeroizingStringField {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer).map(|s| Self(Zeroizing::new(s)))
+    }
+}
+
+/// Owned deserialization target using zeroizing secret fields.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PersistedTokenBundleOwned {
     v: u32,
     account_id: String,
-    access_token: String,
+    access_token: ZeroizingStringField,
     #[serde(default)]
-    refresh_token: Option<String>,
+    refresh_token: Option<ZeroizingStringField>,
     expires_at_ms: u64,
     #[serde(default)]
     dpop_thumbprint: Option<String>,
-}
-
-impl Drop for PersistedTokenBundleOwned {
-    fn drop(&mut self) {
-        self.access_token.zeroize();
-        if let Some(refresh) = self.refresh_token.as_mut() {
-            refresh.zeroize();
-        }
-    }
 }
 
 /// Stateless persistence adapter storing one atomic versioned bundle under
@@ -177,8 +178,8 @@ impl TokenVault {
         let Some(raw_tokens) = store.get_secret(CLOUD_TOKENS_SECRET_KEY)? else {
             return Ok(None);
         };
-        let mut bundle: PersistedTokenBundleOwned = serde_json::from_str(raw_tokens.as_str())
-            .map_err(|_| {
+        let bundle: PersistedTokenBundleOwned =
+            serde_json::from_str(raw_tokens.as_str()).map_err(|_| {
                 CloudAuthError::Contract(CoreContractError::InvalidJson {
                     context: "cloud_tokens".into(),
                     reason: "stored cloud token bundle is malformed".into(),
@@ -191,11 +192,11 @@ impl TokenVault {
             }));
         }
         let tokens = StoredCloudTokens {
-            account_id: std::mem::take(&mut bundle.account_id),
-            access_token: Zeroizing::new(std::mem::take(&mut bundle.access_token)),
-            refresh_token: bundle.refresh_token.take().map(Zeroizing::new),
+            account_id: bundle.account_id,
+            access_token: bundle.access_token.0,
+            refresh_token: bundle.refresh_token.map(|f| f.0),
             expires_at_ms: bundle.expires_at_ms,
-            dpop_thumbprint: bundle.dpop_thumbprint.take(),
+            dpop_thumbprint: bundle.dpop_thumbprint,
         };
         tokens.validate()?;
         Ok(Some(tokens))

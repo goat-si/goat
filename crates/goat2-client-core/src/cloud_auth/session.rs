@@ -121,8 +121,8 @@ impl CloudAuthSession {
         }
     }
 
-    pub fn config(&self) -> CloudAuthConfig {
-        self.config
+    pub fn config(&self) -> &CloudAuthConfig {
+        &self.config
     }
 
     pub fn session_generation(&self) -> u64 {
@@ -191,7 +191,10 @@ impl CloudAuthSession {
         self.reserve_op(VaultOpKind::Restore)
     }
 
-    /// Complete a reserved `restore` operation (either applying restored tokens or releasing on none/error).
+    /// Complete a reserved `restore` operation.
+    ///
+    /// When the backing store is empty (`tokens == None`), invalidates any stale in-memory
+    /// credentials and advances `session_generation` so callers never keep revoked/deleted tokens.
     pub fn finish_restore_op(
         &mut self,
         lease: VaultOpLease,
@@ -201,6 +204,13 @@ impl CloudAuthSession {
         self.verify_active_lease(lease)?;
         self.active_vault_op = None;
         let Some(tokens) = tokens else {
+            if self.tokens.is_some() || self.in_flight_refresh.is_some() {
+                self.bump_generation()?;
+                self.tokens = None;
+                self.in_flight_refresh = None;
+                self.refresh_committing = false;
+                self.clear_dpop_nonces();
+            }
             return Ok(None);
         };
         if self.session_generation != lease.observed_generation {
@@ -217,6 +227,18 @@ impl CloudAuthSession {
         let meta = tokens.to_meta(now_ms, self.config.refresh_skew_ms);
         self.tokens = Some(tokens);
         Ok(Some(meta))
+    }
+
+    /// Record a durable external pending-wipe marker (e.g. discovered on disk after a cold restart
+    /// while Keychain was previously locked), dropping any in-memory tokens and blocking restore.
+    pub fn latch_pending_wipe(&mut self, revoked: bool) -> Result<(), CloudAuthError> {
+        self.bump_generation()?;
+        self.in_flight_refresh = None;
+        self.refresh_committing = false;
+        self.tokens = None;
+        self.clear_dpop_nonces();
+        self.teardown = TeardownLatch::WipeFailed { revoked };
+        Ok(())
     }
 
     /// Release a reserved non-teardown vault op after an external I/O failure.

@@ -15,20 +15,26 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-const SENTINEL_ACCESS: &str = "goat_at_SENTINEL_FFI_ACCESS_5512";
-const SENTINEL_REFRESH: &str = "goat_rt_SENTINEL_FFI_REFRESH_6623";
-const SENTINEL_FOREIGN_ERR: &str = "FOREIGN_RAW_SECRET_991188";
+pub(super) const SENTINEL_ACCESS: &str = "goat_at_SENTINEL_FFI_ACCESS_5512";
+pub(super) const SENTINEL_REFRESH: &str = "goat_rt_SENTINEL_FFI_REFRESH_6623";
+pub(super) const SENTINEL_FOREIGN_ERR: &str = "FOREIGN_RAW_SECRET_991188";
 const SENTINEL_NONCE: &str = "SRV_NONCE_SECRET_991";
 
-type HookFn = Box<dyn FnMut() + Send>;
+pub(super) type HookFn = Box<dyn FnMut() + Send>;
+
+pub(super) fn test_config(ns: &str) -> crate::cloud_auth_ffi::FfiCloudAuthConfig {
+    let mut cfg = default_cloud_auth_config();
+    cfg.vault_namespace = ns.into();
+    cfg
+}
 
 #[derive(Default)]
-struct MockSecretBridge {
-    entries: Mutex<HashMap<String, String>>,
-    fail_with: Mutex<Option<FfiSecretStoreError>>,
-    should_panic: Mutex<bool>,
-    on_set: Mutex<Option<HookFn>>,
-    on_delete: Mutex<Option<HookFn>>,
+pub(super) struct MockSecretBridge {
+    pub(super) entries: Mutex<HashMap<String, String>>,
+    pub(super) fail_with: Mutex<Option<FfiSecretStoreError>>,
+    pub(super) should_panic: Mutex<bool>,
+    pub(super) on_set: Mutex<Option<HookFn>>,
+    pub(super) on_delete: Mutex<Option<HookFn>>,
 }
 
 impl SecretStoreBridge for MockSecretBridge {
@@ -71,12 +77,12 @@ impl SecretStoreBridge for MockSecretBridge {
     }
 }
 
-struct MockDpopBridge {
-    jwk: Mutex<FfiDpopPublicJwk>,
-    sig: Mutex<Vec<u8>>,
-    fail_with: Mutex<Option<FfiDpopSignerError>>,
-    should_panic: Mutex<bool>,
-    on_sign: Mutex<Option<HookFn>>,
+pub(super) struct MockDpopBridge {
+    pub(super) jwk: Mutex<FfiDpopPublicJwk>,
+    pub(super) sig: Mutex<Vec<u8>>,
+    pub(super) fail_with: Mutex<Option<FfiDpopSignerError>>,
+    pub(super) should_panic: Mutex<bool>,
+    pub(super) on_sign: Mutex<Option<HookFn>>,
 }
 
 impl Default for MockDpopBridge {
@@ -142,7 +148,7 @@ fn cloud_auth_manager_end_to_end_dpop_refresh_and_redaction() {
     let mgr = CloudAuthManagerHandle::new(
         Arc::clone(&store) as Arc<dyn SecretStoreBridge>,
         Arc::clone(&signer) as Arc<dyn DpopSignerBridge>,
-        default_cloud_auth_config(),
+        test_config("test.end_to_end"),
     )
     .unwrap();
 
@@ -255,7 +261,7 @@ fn cloud_auth_manager_end_to_end_dpop_refresh_and_redaction() {
     let mgr2 = CloudAuthManagerHandle::new(
         Arc::clone(&store) as Arc<dyn SecretStoreBridge>,
         Arc::clone(&signer) as Arc<dyn DpopSignerBridge>,
-        default_cloud_auth_config(),
+        test_config("test.end_to_end_fresh_restore"),
     )
     .unwrap();
     let restored = mgr2.restore_session(85_000).unwrap().expect("restored");
@@ -283,13 +289,13 @@ fn reentrant_restore_competing_sign_in_and_bound_dpop_staleness_all_fail_closed(
     let mgr_a = CloudAuthManagerHandle::new(
         Arc::clone(&store) as Arc<dyn SecretStoreBridge>,
         Arc::clone(&signer) as Arc<dyn DpopSignerBridge>,
-        default_cloud_auth_config(),
+        test_config("test.reentrant_same_ns"),
     )
     .unwrap();
     let mgr_b = CloudAuthManagerHandle::new(
         Arc::clone(&store) as Arc<dyn SecretStoreBridge>,
         Arc::clone(&signer) as Arc<dyn DpopSignerBridge>,
-        default_cloud_auth_config(),
+        test_config("test.reentrant_same_ns"),
     )
     .unwrap();
 
@@ -401,7 +407,7 @@ fn cloud_auth_manager_contains_foreign_panics_and_redacts_foreign_errors() {
     let mgr = CloudAuthManagerHandle::new(
         Arc::clone(&store) as Arc<dyn SecretStoreBridge>,
         Arc::clone(&signer) as Arc<dyn DpopSignerBridge>,
-        default_cloud_auth_config(),
+        test_config("test.panics_and_errors"),
     )
     .unwrap();
 

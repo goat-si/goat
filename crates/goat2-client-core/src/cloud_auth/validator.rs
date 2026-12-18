@@ -372,6 +372,7 @@ pub fn validate_oauth_callback(
     }
 
     let mut returned_state: Option<String> = None;
+    let mut seen_error = false;
     let mut returned_error = false;
     let mut handoff: Option<String> = None;
     let mut code: Option<String> = None;
@@ -388,11 +389,12 @@ pub fn validate_oauth_callback(
                 returned_state = Some(v.into_owned());
             }
             "error" => {
-                if returned_error {
+                if seen_error {
                     return Err(CloudAuthError::InvalidCallback {
                         reason: "duplicate OAuth error parameter".into(),
                     });
                 }
+                seen_error = true;
                 if !v.is_empty() {
                     returned_error = true;
                 }

@@ -367,10 +367,18 @@ fn oauth_callback_rejects_duplicate_params_and_session_debug_redacts_nonces() {
     assert_eq!(ok.code.as_str(), "handoff-xyz");
     assert!(!format!("{ok:?}").contains("handoff-xyz"));
 
-    // Duplicate `state` (first valid, second wrong) MUST be rejected!
+    // Duplicate `state` and duplicate empty `error` params MUST be rejected!
     assert!(matches!(
         validate_oauth_callback(
             "goat2://oauth/callback?state=abcdefghijklmnop12345678&state=wrong&handoff=x",
+            "goat2://oauth/callback",
+            expected_state,
+        ),
+        Err(CloudAuthError::InvalidCallback { .. })
+    ));
+    assert!(matches!(
+        validate_oauth_callback(
+            "goat2://oauth/callback?state=abcdefghijklmnop12345678&error=&error=&handoff=x",
             "goat2://oauth/callback",
             expected_state,
         ),

@@ -23,8 +23,8 @@ pub use tokens::{RefreshStartOutcome, RefreshTicket, StoredCloudTokens, TokenVau
 pub use types::{
     ALLOWED_OAUTH_SCHEMES, CLOUD_META_SECRET_KEY, CLOUD_TOKENS_SECRET_KEY, CloudAuthConfig,
     CloudAuthError, CloudSessionMeta, CloudSessionState, DEFAULT_MAX_DPOP_NONCE_ORIGINS,
-    DEFAULT_REFRESH_SKEW_MS, DPOP_JWT_ALG, DPOP_JWT_TYP, DpopProofRequest, MAX_DPOP_NONCE_BYTES,
-    MAX_TOKEN_BYTES, OriginPolicy, P256_COORDINATE_BYTES,
+    DEFAULT_REFRESH_SKEW_MS, DEFAULT_VAULT_NAMESPACE, DPOP_JWT_ALG, DPOP_JWT_TYP, DpopProofRequest,
+    MAX_DPOP_NONCE_BYTES, MAX_TOKEN_BYTES, OriginPolicy, P256_COORDINATE_BYTES,
 };
 pub use validator::{
     OAuthCallbackOutcome, base64url_decode_strict, base64url_encode, constant_time_eq,

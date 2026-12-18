@@ -108,6 +108,14 @@ fn host_ws_commands_preserve_idempotency_and_match_command_result() {
                 },
             };
             assert!(!host_err.to_string().contains("SENSITIVE_HOST_MSG"));
+            assert!(!format!("{host_err:?}").contains("SENSITIVE_HOST_MSG"));
+            let decoded = crate::rpc::decode_ingress_frame(
+                RpcWireProtocol::HostWs,
+                r#"{"type":"command_result","reqId":"rpc-2","ok":false,"error":{"code":"permission_denied","reason":"scope","message":"SENSITIVE_HOST_MSG","retryable":false}}"#,
+                4096,
+            )
+            .unwrap();
+            assert!(!format!("{decoded:?}").contains("SENSITIVE_HOST_MSG"));
         }
         other => panic!("expected error response, got {other:?}"),
     }

@@ -1,9 +1,11 @@
 //! Ingress routing and socket-teardown methods for [`crate::rpc::RpcMultiplexer`] (`M1-B`).
 
-use crate::rpc::codec::{DecodedIngressFrame, decode_ingress_frame, validate_identifier};
+use crate::rpc::codec::{
+    DecodedIngressFrame, decode_ingress_frame, expected_host_ws_reply_type, validate_identifier,
+};
 use crate::rpc::multiplexer::RpcMultiplexer;
 use crate::rpc::types::{
-    RpcCloseReport, RpcError, RpcFailedRequest, RpcInboundEvent, WS_CLOSE_REVOKED,
+    RpcCloseReport, RpcError, RpcFailedRequest, RpcInboundEvent, RpcWireProtocol, WS_CLOSE_REVOKED,
 };
 
 impl RpcMultiplexer {
@@ -38,7 +40,10 @@ impl RpcMultiplexer {
             raw_json,
             self.config.max_frame_bytes,
         )? {
-            DecodedIngressFrame::Response(envelope) => {
+            DecodedIngressFrame::Response {
+                frame_type,
+                envelope,
+            } => {
                 let Some(entry) = self.pending.get(&envelope.request_id) else {
                     return Ok(RpcInboundEvent::IgnoredUnknownId {
                         environment_id: environment_id.to_owned(),
@@ -57,6 +62,16 @@ impl RpcMultiplexer {
                         attachment_epoch,
                     });
                 }
+                if self.config.wire_protocol == RpcWireProtocol::HostWs
+                    && let Some(ref ft) = frame_type
+                    && ft != "command_result"
+                    && ft != "error"
+                    && expected_host_ws_reply_type(&entry.method) != Some(ft.as_str())
+                {
+                    return Err(RpcError::MalformedFrame {
+                        reason: "unexpected HostWs reply type for pending request".into(),
+                    });
+                }
                 let method = entry.method.clone();
                 self.pending.remove(&envelope.request_id);
                 Ok(RpcInboundEvent::Response {
@@ -65,6 +80,40 @@ impl RpcMultiplexer {
                     attachment_epoch,
                     method,
                     envelope,
+                })
+            }
+            DecodedIngressFrame::Progress {
+                request_id,
+                frame_type,
+                payload_json,
+            } => {
+                let Some(entry) = self.pending.get(&request_id) else {
+                    return Ok(RpcInboundEvent::IgnoredUnknownId {
+                        environment_id: environment_id.to_owned(),
+                        socket_id: socket_id.to_owned(),
+                        attachment_epoch,
+                        id: request_id,
+                    });
+                };
+                if entry.environment_id != environment_id
+                    || entry.socket_id != socket_id
+                    || entry.attachment_epoch != attachment_epoch
+                {
+                    return Ok(RpcInboundEvent::IgnoredStaleSocket {
+                        environment_id: environment_id.to_owned(),
+                        socket_id: socket_id.to_owned(),
+                        attachment_epoch,
+                    });
+                }
+                // Non-terminal progress: keep pending request active until terminal command_result/error.
+                Ok(RpcInboundEvent::RequestProgress {
+                    environment_id: environment_id.to_owned(),
+                    socket_id: socket_id.to_owned(),
+                    attachment_epoch,
+                    request_id,
+                    method: entry.method.clone(),
+                    frame_type,
+                    payload_json,
                 })
             }
             DecodedIngressFrame::StreamEvent {

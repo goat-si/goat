@@ -168,11 +168,14 @@ fn decode_response(
                 serde_json::to_string(result_val).map_err(|_| RpcError::MalformedFrame {
                     reason: "failed to serialize response result".into(),
                 })?;
-            Ok(DecodedIngressFrame::Response(RpcResponseEnvelope {
-                request_id: request_id.to_owned(),
-                result_json: Some(result_json),
-                error: None,
-            }))
+            Ok(DecodedIngressFrame::Response {
+                frame_type: None,
+                envelope: RpcResponseEnvelope {
+                    request_id: request_id.to_owned(),
+                    result_json: Some(result_json),
+                    error: None,
+                },
+            })
         }
         (None, Some(error_val)) => {
             let err_obj = error_val
@@ -201,15 +204,18 @@ fn decode_response(
                     )
                 }
             };
-            Ok(DecodedIngressFrame::Response(RpcResponseEnvelope {
-                request_id: request_id.to_owned(),
-                result_json: None,
-                error: Some(RpcErrorPayload {
-                    code,
-                    message: message.to_owned(),
-                    data_json,
-                }),
-            }))
+            Ok(DecodedIngressFrame::Response {
+                frame_type: None,
+                envelope: RpcResponseEnvelope {
+                    request_id: request_id.to_owned(),
+                    result_json: None,
+                    error: Some(RpcErrorPayload {
+                        code,
+                        message: message.to_owned(),
+                        data_json,
+                    }),
+                },
+            })
         }
     }
 }

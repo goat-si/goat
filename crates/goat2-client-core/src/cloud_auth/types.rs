@@ -33,6 +33,9 @@ pub const CLOUD_TOKENS_SECRET_KEY: &str = "goat.cloud.session.tokens.v1";
 /// Legacy secondary metadata key cleaned up during session wipe for backward compatibility.
 pub const CLOUD_META_SECRET_KEY: &str = "goat.cloud.session.meta.v1";
 
+/// Default logical vault namespace coordinating shared Cloud Auth session ownership.
+pub const DEFAULT_VAULT_NAMESPACE: &str = "goat.cloud.default";
+
 /// Allowlisted custom mobile OAuth callback schemes.
 pub const ALLOWED_OAUTH_SCHEMES: &[&str] = &["goat2", "goat2-dev", "goat2-preview"];
 
@@ -103,9 +106,10 @@ pub struct OriginPolicy {
 }
 
 /// Configuration for [`crate::cloud_auth::CloudAuthSession`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudAuthConfig {
+    pub vault_namespace: String,
     pub origin_policy: OriginPolicy,
     pub refresh_skew_ms: u64,
     pub max_dpop_nonce_origins: usize,
@@ -114,6 +118,7 @@ pub struct CloudAuthConfig {
 impl Default for CloudAuthConfig {
     fn default() -> Self {
         Self {
+            vault_namespace: DEFAULT_VAULT_NAMESPACE.to_owned(),
             origin_policy: OriginPolicy::default(),
             refresh_skew_ms: DEFAULT_REFRESH_SKEW_MS,
             max_dpop_nonce_origins: DEFAULT_MAX_DPOP_NONCE_ORIGINS,
@@ -122,8 +127,20 @@ impl Default for CloudAuthConfig {
 }
 
 impl CloudAuthConfig {
-    /// Validate configuration bounds, failing closed on zero capacity.
+    /// Validate configuration bounds, failing closed on invalid namespace or zero capacity.
     pub fn validate(&self) -> Result<(), CloudAuthError> {
+        if self.vault_namespace.is_empty()
+            || self.vault_namespace.len() > 128
+            || !self
+                .vault_namespace
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        {
+            return Err(CloudAuthError::Contract(CoreContractError::InvalidInput {
+                field: "vault_namespace".into(),
+                reason: "must be 1..=128 ASCII [A-Za-z0-9._-] characters".into(),
+            }));
+        }
         if self.max_dpop_nonce_origins == 0 || self.max_dpop_nonce_origins > 256 {
             return Err(CloudAuthError::Contract(CoreContractError::InvalidInput {
                 field: "max_dpop_nonce_origins".into(),

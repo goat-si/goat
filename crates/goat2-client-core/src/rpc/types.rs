@@ -29,15 +29,14 @@ pub const DEFAULT_MAX_ACTIVE_SUBSCRIPTIONS: usize = 512;
 /// Maximum UTF-8 byte length for logical identifiers (`environment_id`, `socket_id`, `method`, `scope_id`, `topic`).
 pub const MAX_RPC_IDENTIFIER_BYTES: usize = 256;
 
-/// Maximum UTF-8 byte length for a stream cursor token.
-pub const MAX_RPC_CURSOR_BYTES: usize = 512;
+/// Maximum UTF-8 byte length for a stream cursor (opaque string or canonical JSON cursor object).
+pub const MAX_RPC_CURSOR_BYTES: usize = 64 * 1024;
 
 /// Wire protocol spoken by a multiplexer instance.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RpcWireProtocol {
-    /// Native GOAT 2 host WebSocket protocol (`type`-tagged `ClientFrame` / `HostFrame` with
-    /// `reqId`, optional `clientRequestId`, `subId`, `command_result`, and `error`).
+    /// Native GOAT 2 host WebSocket protocol (`type`-tagged `ClientFrame` / `HostFrame`).
     #[default]
     HostWs,
     /// Explicit JSON-RPC 2.0 mode for external JSON-RPC endpoints.
@@ -55,8 +54,9 @@ pub struct StreamTopic {
 
 /// Typed error surface for `M1-B` host RPC operations.
 ///
-/// `Display` intentionally omits untrusted host error messages so sensitive text never leaks into logs.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+/// Both `Display` and `Debug` redact untrusted host error messages and `data_json` so sensitive
+/// payloads never leak into diagnostic logs.
+#[derive(Clone, PartialEq, Eq, Error)]
 pub enum RpcError {
     #[error("invalid RPC request `{field}`: {reason}")]
     InvalidRequest { field: String, reason: String },
@@ -79,6 +79,55 @@ pub enum RpcError {
     MalformedFrame { reason: String },
     #[error(transparent)]
     Contract(#[from] CoreContractError),
+}
+
+impl fmt::Debug for RpcError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidRequest { field, reason } => f
+                .debug_struct("InvalidRequest")
+                .field("field", field)
+                .field("reason", reason)
+                .finish(),
+            Self::Timeout {
+                request_id,
+                timeout_ms,
+            } => f
+                .debug_struct("Timeout")
+                .field("request_id", request_id)
+                .field("timeout_ms", timeout_ms)
+                .finish(),
+            Self::Cancelled { request_id } => f
+                .debug_struct("Cancelled")
+                .field("request_id", request_id)
+                .finish(),
+            Self::HostError { method, payload } => f
+                .debug_struct("HostError")
+                .field("method", method)
+                .field("code", &payload.code)
+                .field("message", &"[REDACTED]")
+                .field("has_data_json", &payload.data_json.is_some())
+                .finish(),
+            Self::Revoked { environment_id } => f
+                .debug_struct("Revoked")
+                .field("environment_id", environment_id)
+                .finish(),
+            Self::SocketNotAttached { environment_id } => f
+                .debug_struct("SocketNotAttached")
+                .field("environment_id", environment_id)
+                .finish(),
+            Self::PayloadTooLarge { bytes, limit } => f
+                .debug_struct("PayloadTooLarge")
+                .field("bytes", bytes)
+                .field("limit", limit)
+                .finish(),
+            Self::MalformedFrame { reason } => f
+                .debug_struct("MalformedFrame")
+                .field("reason", reason)
+                .finish(),
+            Self::Contract(err) => f.debug_tuple("Contract").field(err).finish(),
+        }
+    }
 }
 
 /// Bounded configuration for [`crate::rpc::RpcMultiplexer`].
@@ -178,13 +227,23 @@ impl fmt::Debug for RpcOutboundFrame {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RpcInboundEvent {
-    /// Settled response matching an in-flight request on the active socket attachment.
+    /// Terminal settled response matching an in-flight request on the active socket attachment.
     Response {
         environment_id: String,
         socket_id: String,
         attachment_epoch: u64,
         method: String,
         envelope: RpcResponseEnvelope,
+    },
+    /// Non-terminal correlated progress event (e.g. `git_action_progress`); pending request remains active.
+    RequestProgress {
+        environment_id: String,
+        socket_id: String,
+        attachment_epoch: u64,
+        request_id: String,
+        method: String,
+        frame_type: String,
+        payload_json: String,
     },
     /// Typed stream event routed to an active, socket-fenced subscription.
     SubscriptionEvent {
@@ -238,6 +297,24 @@ impl fmt::Debug for RpcInboundEvent {
                 .field("request_id", &envelope.request_id)
                 .field("has_result", &envelope.result_json.is_some())
                 .field("error_code", &envelope.error.as_ref().map(|e| e.code))
+                .finish(),
+            Self::RequestProgress {
+                environment_id,
+                socket_id,
+                attachment_epoch,
+                request_id,
+                method,
+                frame_type,
+                ..
+            } => f
+                .debug_struct("RequestProgress")
+                .field("environment_id", environment_id)
+                .field("socket_id", socket_id)
+                .field("attachment_epoch", attachment_epoch)
+                .field("request_id", request_id)
+                .field("method", method)
+                .field("frame_type", frame_type)
+                .field("payload_json", &"[REDACTED]")
                 .finish(),
             Self::SubscriptionEvent {
                 environment_id,

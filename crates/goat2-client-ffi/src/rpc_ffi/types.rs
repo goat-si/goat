@@ -218,6 +218,15 @@ pub enum FfiRpcInboundEvent {
         method: String,
         envelope: FfiRpcResponseEnvelope,
     },
+    RequestProgress {
+        environment_id: String,
+        socket_id: String,
+        attachment_epoch: u64,
+        request_id: String,
+        method: String,
+        frame_type: String,
+        payload_json: String,
+    },
     SubscriptionEvent {
         environment_id: String,
         socket_id: String,
@@ -264,6 +273,24 @@ impl fmt::Debug for FfiRpcInboundEvent {
                 .field("attachment_epoch", attachment_epoch)
                 .field("method", method)
                 .field("envelope", envelope)
+                .finish(),
+            Self::RequestProgress {
+                environment_id,
+                socket_id,
+                attachment_epoch,
+                request_id,
+                method,
+                frame_type,
+                ..
+            } => f
+                .debug_struct("RequestProgress")
+                .field("environment_id", environment_id)
+                .field("socket_id", socket_id)
+                .field("attachment_epoch", attachment_epoch)
+                .field("request_id", request_id)
+                .field("method", method)
+                .field("frame_type", frame_type)
+                .field("payload_json", &"[REDACTED]")
                 .finish(),
             Self::SubscriptionEvent {
                 environment_id,
@@ -340,6 +367,23 @@ impl From<RpcInboundEvent> for FfiRpcInboundEvent {
                 attachment_epoch,
                 method,
                 envelope: envelope.into(),
+            },
+            RpcInboundEvent::RequestProgress {
+                environment_id,
+                socket_id,
+                attachment_epoch,
+                request_id,
+                method,
+                frame_type,
+                payload_json,
+            } => Self::RequestProgress {
+                environment_id,
+                socket_id,
+                attachment_epoch,
+                request_id,
+                method,
+                frame_type,
+                payload_json,
             },
             RpcInboundEvent::SubscriptionEvent {
                 environment_id,

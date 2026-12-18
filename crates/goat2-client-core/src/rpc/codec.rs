@@ -1,17 +1,21 @@
-//! Strict bounded wire codec for GOAT 2 Host WS (`ClientFrame`/`HostFrame`) and explicit JSON-RPC 2.0 (`M1-B`).
+//! Strict bounded wire codec facade dispatching between GOAT 2 `HostWs` and explicit `JsonRpc2` (`M1-B`).
 //!
 //! All parsing enforces byte caps BEFORE deserializing JSON and never echoes untrusted payload
-//! bytes into error messages.
+//! bytes into error messages or `Debug` output.
 
-use crate::contracts::{RpcErrorPayload, RpcResponseEnvelope};
-use crate::rpc::jsonrpc2;
+use crate::contracts::RpcResponseEnvelope;
 use crate::rpc::types::{
     MAX_RPC_CURSOR_BYTES, MAX_RPC_IDENTIFIER_BYTES, RpcError, RpcWireProtocol,
 };
-use serde_json::{Map, Value};
+use crate::rpc::{host_ws, jsonrpc2};
+use serde_json::Value;
+use std::fmt;
 
 /// Wire frame type emitted on GOAT 2 host WS when unsubscribing a stream.
 pub const HOST_WS_UNSUBSCRIBE_TYPE: &str = "unsubscribe";
+
+/// Non-terminal correlated progress frame type emitted during `git_run_action`.
+pub const HOST_WS_GIT_ACTION_PROGRESS_TYPE: &str = "git_action_progress";
 
 /// JSON-RPC 2.0 wire methods used only when [`RpcWireProtocol::JsonRpc2`] is explicitly enabled.
 pub const STREAM_SUBSCRIBE_METHOD: &str = "stream.subscribe";
@@ -19,19 +23,90 @@ pub const STREAM_UNSUBSCRIBE_METHOD: &str = "stream.unsubscribe";
 pub const STREAM_EVENT_METHOD: &str = "stream.event";
 
 /// Decoded, validated host ingress frame before correlation/subscription routing.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `Debug` redacts payload/result/error bodies so application payloads never leak into logs.
+#[derive(Clone, PartialEq, Eq)]
 pub enum DecodedIngressFrame {
-    Response(RpcResponseEnvelope),
+    /// Terminal command/read reply (`command_result`, `error` with `reqId`, or typed read reply).
+    Response {
+        frame_type: Option<String>,
+        envelope: RpcResponseEnvelope,
+    },
+    /// Non-terminal correlated progress event (e.g. `git_action_progress`); does NOT settle request.
+    Progress {
+        request_id: String,
+        frame_type: String,
+        payload_json: String,
+    },
+    /// Typed stream event carrying `subId` and full unmodified JSON payload.
     StreamEvent {
         subscription_id: String,
         frame_type: String,
         cursor: Option<String>,
         payload_json: String,
     },
-    Notification {
-        method: String,
-        params_json: String,
-    },
+    /// Unscoped host notification.
+    Notification { method: String, params_json: String },
+}
+
+impl fmt::Debug for DecodedIngressFrame {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Response {
+                frame_type,
+                envelope,
+            } => f
+                .debug_struct("Response")
+                .field("frame_type", frame_type)
+                .field("request_id", &envelope.request_id)
+                .field("has_result", &envelope.result_json.is_some())
+                .field("error_code", &envelope.error.as_ref().map(|e| e.code))
+                .finish(),
+            Self::Progress {
+                request_id,
+                frame_type,
+                ..
+            } => f
+                .debug_struct("Progress")
+                .field("request_id", request_id)
+                .field("frame_type", frame_type)
+                .field("payload_json", &"[REDACTED]")
+                .finish(),
+            Self::StreamEvent {
+                subscription_id,
+                frame_type,
+                cursor,
+                ..
+            } => f
+                .debug_struct("StreamEvent")
+                .field("subscription_id", subscription_id)
+                .field("frame_type", frame_type)
+                .field("has_cursor", &cursor.is_some())
+                .field("payload_json", &"[REDACTED]")
+                .finish(),
+            Self::Notification { method, .. } => f
+                .debug_struct("Notification")
+                .field("method", method)
+                .field("params_json", &"[REDACTED]")
+                .finish(),
+        }
+    }
+}
+
+/// Expected typed non-`command_result` terminal HostFrame `type` for HostWs read methods.
+pub fn expected_host_ws_reply_type(method: &str) -> Option<&'static str> {
+    match method {
+        "read_page" => Some("page"),
+        "find_in_thread" => Some("thread_find_matches"),
+        "vcs_commits" => Some("vcs_commits"),
+        "vcs_diff" => Some("vcs_diff"),
+        "vcs_patch" => Some("vcs_patch"),
+        "vcs_diff_file_contents" => Some("vcs_diff_file_contents"),
+        "checkpoint_restore" => Some("checkpoint_restore"),
+        "checkpoint_redo" => Some("checkpoint_redo"),
+        "project_card_page" | "card_page" => Some("card_page"),
+        _ => None,
+    }
 }
 
 /// Validate a non-empty bounded identifier with no ASCII/Unicode control characters or surrounding whitespace.
@@ -63,7 +138,7 @@ pub fn validate_identifier(field: &str, value: &str) -> Result<(), RpcError> {
     Ok(())
 }
 
-/// Validate an optional stream cursor token.
+/// Validate an optional stream cursor (opaque string or serialized JSON cursor object).
 pub fn validate_cursor(cursor: Option<&str>) -> Result<(), RpcError> {
     if let Some(value) = cursor {
         if value.is_empty() {
@@ -94,7 +169,7 @@ fn has_control_char(value: &str) -> bool {
         .any(|c| c.is_control() || c == '\u{2028}' || c == '\u{2029}')
 }
 
-fn check_size(bytes: usize, max_bytes: usize) -> Result<(), RpcError> {
+pub(crate) fn check_size(bytes: usize, max_bytes: usize) -> Result<(), RpcError> {
     if bytes > max_bytes {
         return Err(RpcError::PayloadTooLarge {
             bytes: bytes as u64,
@@ -104,7 +179,7 @@ fn check_size(bytes: usize, max_bytes: usize) -> Result<(), RpcError> {
     Ok(())
 }
 
-fn safe_json_error_reason(error: &serde_json::Error) -> &'static str {
+pub(crate) fn safe_json_error_reason(error: &serde_json::Error) -> &'static str {
     match error.classify() {
         serde_json::error::Category::Io => "unreadable JSON input",
         serde_json::error::Category::Syntax => "malformed JSON syntax",
@@ -113,7 +188,7 @@ fn safe_json_error_reason(error: &serde_json::Error) -> &'static str {
     }
 }
 
-/// Encode an outbound request frame in either GOAT 2 `HostWs` (`ClientFrame`) or explicit `JsonRpc2` wire format.
+/// Encode an outbound request frame in either GOAT 2 `HostWs` or explicit `JsonRpc2` wire format.
 pub fn encode_request_frame(
     protocol: RpcWireProtocol,
     request_id: &str,
@@ -137,29 +212,7 @@ pub fn encode_request_frame(
 
     let frame = match protocol {
         RpcWireProtocol::HostWs => {
-            let mut obj = match params {
-                Value::Object(map) => map,
-                _ => {
-                    return Err(RpcError::InvalidRequest {
-                        field: "params_json".into(),
-                        reason: "HostWs request params must be a JSON object".into(),
-                    });
-                }
-            };
-            for reserved in ["type", "reqId", "clientRequestId", "subId"] {
-                if obj.contains_key(reserved) {
-                    return Err(RpcError::InvalidRequest {
-                        field: "params_json".into(),
-                        reason: "params must not override reserved wire envelope fields".into(),
-                    });
-                }
-            }
-            obj.insert("type".into(), Value::String(method.to_owned()));
-            obj.insert("reqId".into(), Value::String(request_id.to_owned()));
-            if let Some(cid) = client_request_id {
-                obj.insert("clientRequestId".into(), Value::String(cid.to_owned()));
-            }
-            Value::Object(obj)
+            host_ws::build_request_value(request_id, client_request_id, method, params)?
         }
         RpcWireProtocol::JsonRpc2 => jsonrpc2::build_request_value(request_id, method, params)?,
     };
@@ -186,41 +239,7 @@ pub fn encode_subscribe_frame(
 
     let frame = match protocol {
         RpcWireProtocol::HostWs => {
-            let mut obj = match params_json {
-                Some(raw) => {
-                    check_size(raw.len(), max_bytes)?;
-                    match serde_json::from_str::<Value>(raw).map_err(|err| {
-                        RpcError::InvalidRequest {
-                            field: "params_json".into(),
-                            reason: safe_json_error_reason(&err).into(),
-                        }
-                    })? {
-                        Value::Object(map) => map,
-                        _ => {
-                            return Err(RpcError::InvalidRequest {
-                                field: "params_json".into(),
-                                reason: "HostWs subscribe params must be a JSON object".into(),
-                            });
-                        }
-                    }
-                }
-                None => Map::with_capacity(3),
-            };
-            for reserved in ["type", "subId", "reqId"] {
-                if obj.contains_key(reserved) {
-                    return Err(RpcError::InvalidRequest {
-                        field: "params_json".into(),
-                        reason: "subscribe params must not override reserved wire fields".into(),
-                    });
-                }
-            }
-            obj.insert("type".into(), Value::String(topic.to_owned()));
-            obj.insert("subId".into(), Value::String(subscription_id.to_owned()));
-            if let Some(c) = cursor {
-                obj.entry("cursor".to_owned())
-                    .or_insert_with(|| Value::String(c.to_owned()));
-            }
-            Value::Object(obj)
+            host_ws::build_subscribe_value(subscription_id, topic, cursor, params_json, max_bytes)?
         }
         RpcWireProtocol::JsonRpc2 => {
             jsonrpc2::build_subscribe_value(subscription_id, topic, cursor)
@@ -234,7 +253,7 @@ pub fn encode_subscribe_frame(
     Ok(encoded)
 }
 
-/// Encode an outbound subscription teardown frame (`{ "type": "unsubscribe", "subId": ... }` on `HostWs`).
+/// Encode an outbound subscription teardown frame.
 pub fn encode_unsubscribe_frame(
     protocol: RpcWireProtocol,
     subscription_id: &str,
@@ -243,15 +262,7 @@ pub fn encode_unsubscribe_frame(
     validate_identifier("subscription_id", subscription_id)?;
 
     let frame = match protocol {
-        RpcWireProtocol::HostWs => {
-            let mut obj = Map::with_capacity(2);
-            obj.insert(
-                "type".into(),
-                Value::String(HOST_WS_UNSUBSCRIBE_TYPE.into()),
-            );
-            obj.insert("subId".into(), Value::String(subscription_id.to_owned()));
-            Value::Object(obj)
-        }
+        RpcWireProtocol::HostWs => host_ws::build_unsubscribe_value(subscription_id),
         RpcWireProtocol::JsonRpc2 => jsonrpc2::build_unsubscribe_value(subscription_id),
     };
 
@@ -283,203 +294,12 @@ pub fn decode_ingress_frame(
     })?;
 
     match protocol {
-        RpcWireProtocol::HostWs => decode_host_ws_frame(raw_json, obj),
+        RpcWireProtocol::HostWs => host_ws::decode_frame(raw_json, obj),
         RpcWireProtocol::JsonRpc2 => jsonrpc2::decode_frame(obj),
     }
 }
 
-fn decode_host_ws_frame(
-    raw_json: &str,
-    obj: &Map<String, Value>,
-) -> Result<DecodedIngressFrame, RpcError> {
-    let frame_type =
-        obj.get("type")
-            .and_then(Value::as_str)
-            .ok_or_else(|| RpcError::MalformedFrame {
-                reason: "HostWs frame requires a string `type` tag".into(),
-            })?;
-    validate_identifier("type", frame_type).map_err(|_| RpcError::MalformedFrame {
-        reason: "invalid HostWs `type` tag".into(),
-    })?;
-
-    match frame_type {
-        "command_result" => decode_host_command_result(obj),
-        "error" => decode_host_error_frame(raw_json, obj),
-        _ => {
-            if let Some(req_val) = obj.get("reqId") {
-                let req_id = req_val.as_str().ok_or_else(|| RpcError::MalformedFrame {
-                    reason: "HostWs `reqId` must be a string".into(),
-                })?;
-                validate_identifier("reqId", req_id).map_err(|_| RpcError::MalformedFrame {
-                    reason: "invalid HostWs `reqId`".into(),
-                })?;
-                return Ok(DecodedIngressFrame::Response(RpcResponseEnvelope {
-                    request_id: req_id.to_owned(),
-                    result_json: Some(raw_json.to_owned()),
-                    error: None,
-                }));
-            }
-            if let Some(sub_val) = obj.get("subId") {
-                let sub_id = sub_val.as_str().ok_or_else(|| RpcError::MalformedFrame {
-                    reason: "HostWs `subId` must be a string".into(),
-                })?;
-                validate_identifier("subId", sub_id).map_err(|_| RpcError::MalformedFrame {
-                    reason: "invalid HostWs `subId`".into(),
-                })?;
-                let cursor = extract_optional_cursor(obj.get("cursor"))?;
-                return Ok(DecodedIngressFrame::StreamEvent {
-                    subscription_id: sub_id.to_owned(),
-                    frame_type: frame_type.to_owned(),
-                    cursor,
-                    payload_json: raw_json.to_owned(),
-                });
-            }
-            Ok(DecodedIngressFrame::Notification {
-                method: frame_type.to_owned(),
-                params_json: raw_json.to_owned(),
-            })
-        }
-    }
-}
-
-fn decode_host_command_result(obj: &Map<String, Value>) -> Result<DecodedIngressFrame, RpcError> {
-    let req_id =
-        obj.get("reqId")
-            .and_then(Value::as_str)
-            .ok_or_else(|| RpcError::MalformedFrame {
-                reason: "`command_result` requires string `reqId`".into(),
-            })?;
-    validate_identifier("reqId", req_id).map_err(|_| RpcError::MalformedFrame {
-        reason: "invalid `command_result.reqId`".into(),
-    })?;
-    let ok = obj
-        .get("ok")
-        .and_then(Value::as_bool)
-        .ok_or_else(|| RpcError::MalformedFrame {
-            reason: "`command_result` requires boolean `ok`".into(),
-        })?;
-
-    if ok {
-        if obj.get("error").is_some_and(|v| !v.is_null()) {
-            return Err(RpcError::MalformedFrame {
-                reason: "`command_result` with `ok: true` must not carry `error`".into(),
-            });
-        }
-        let result_json = match obj.get("value") {
-            None | Some(Value::Null) => "{}".to_owned(),
-            Some(val) => serde_json::to_string(val).map_err(|_| RpcError::MalformedFrame {
-                reason: "failed to serialize `command_result.value`".into(),
-            })?,
-        };
-        Ok(DecodedIngressFrame::Response(RpcResponseEnvelope {
-            request_id: req_id.to_owned(),
-            result_json: Some(result_json),
-            error: None,
-        }))
-    } else {
-        if obj.get("value").is_some_and(|v| !v.is_null()) {
-            return Err(RpcError::MalformedFrame {
-                reason: "`command_result` with `ok: false` must not carry `value`".into(),
-            });
-        }
-        let err_val = obj.get("error").and_then(Value::as_object).ok_or_else(|| {
-            RpcError::MalformedFrame {
-                reason: "`command_result` with `ok: false` requires object `error`".into(),
-            }
-        })?;
-        let code_str = err_val.get("code").and_then(Value::as_str).ok_or_else(|| {
-            RpcError::MalformedFrame {
-                reason: "`command_result.error.code` must be a string".into(),
-            }
-        })?;
-        let message = err_val
-            .get("message")
-            .and_then(Value::as_str)
-            .ok_or_else(|| RpcError::MalformedFrame {
-                reason: "`command_result.error.message` must be a string".into(),
-            })?;
-        let data_json = serde_json::to_string(err_val).map_err(|_| RpcError::MalformedFrame {
-            reason: "failed to serialize `command_result.error`".into(),
-        })?;
-        Ok(DecodedIngressFrame::Response(RpcResponseEnvelope {
-            request_id: req_id.to_owned(),
-            result_json: None,
-            error: Some(RpcErrorPayload {
-                code: map_host_error_code(code_str),
-                message: message.to_owned(),
-                data_json: Some(data_json),
-            }),
-        }))
-    }
-}
-
-fn decode_host_error_frame(
-    raw_json: &str,
-    obj: &Map<String, Value>,
-) -> Result<DecodedIngressFrame, RpcError> {
-    let code_str =
-        obj.get("code")
-            .and_then(Value::as_str)
-            .ok_or_else(|| RpcError::MalformedFrame {
-                reason: "HostWs `error` frame requires string `code`".into(),
-            })?;
-    let message =
-        obj.get("message")
-            .and_then(Value::as_str)
-            .ok_or_else(|| RpcError::MalformedFrame {
-                reason: "HostWs `error` frame requires string `message`".into(),
-            })?;
-
-    if let Some(req_val) = obj.get("reqId").filter(|v| !v.is_null()) {
-        let req_id = req_val.as_str().ok_or_else(|| RpcError::MalformedFrame {
-            reason: "HostWs `error.reqId` must be a string".into(),
-        })?;
-        validate_identifier("reqId", req_id).map_err(|_| RpcError::MalformedFrame {
-            reason: "invalid HostWs `error.reqId`".into(),
-        })?;
-        return Ok(DecodedIngressFrame::Response(RpcResponseEnvelope {
-            request_id: req_id.to_owned(),
-            result_json: None,
-            error: Some(RpcErrorPayload {
-                code: map_host_error_code(code_str),
-                message: message.to_owned(),
-                data_json: Some(raw_json.to_owned()),
-            }),
-        }));
-    }
-
-    if let Some(sub_val) = obj.get("subId").filter(|v| !v.is_null()) {
-        let sub_id = sub_val.as_str().ok_or_else(|| RpcError::MalformedFrame {
-            reason: "HostWs `error.subId` must be a string".into(),
-        })?;
-        validate_identifier("subId", sub_id).map_err(|_| RpcError::MalformedFrame {
-            reason: "invalid HostWs `error.subId`".into(),
-        })?;
-        return Ok(DecodedIngressFrame::StreamEvent {
-            subscription_id: sub_id.to_owned(),
-            frame_type: "error".into(),
-            cursor: None,
-            payload_json: raw_json.to_owned(),
-        });
-    }
-
-    Ok(DecodedIngressFrame::Notification {
-        method: "error".into(),
-        params_json: raw_json.to_owned(),
-    })
-}
-
-fn map_host_error_code(code: &str) -> i64 {
-    match code {
-        "invalid_request" | "invalid_params" | "bad_frame" => -32602,
-        "not_found" => -32004,
-        "permission_denied" | "unauthorized" | "forbidden" => -32001,
-        "conflict" | "idempotency_conflict" => -32009,
-        "unavailable" | "not_available" | "payload_too_large" => -32003,
-        _ => -32000,
-    }
-}
-
+/// Extract a JSON-RPC 2.0 string cursor (`stream.event` only).
 pub(crate) fn extract_optional_cursor(value: Option<&Value>) -> Result<Option<String>, RpcError> {
     match value {
         None | Some(Value::Null) => Ok(None),
