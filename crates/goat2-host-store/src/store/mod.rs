@@ -32,6 +32,8 @@ mod cold_pass_tests;
 #[cfg(test)]
 mod tests;
 
+/// The store's thread status counts ([ThreadStore::card_status_counts]).
+pub use goat2_thread_store::CardStatusCounts;
 /// Fault hooks of lane A's store, for tests that drive the write gate through the host.
 #[cfg(any(test, feature = "test-support"))]
 pub use goat2_thread_store::Faults as StoreFaults;
@@ -186,6 +188,12 @@ pub trait ThreadStore: Send + Sync + 'static {
                 acc.saturating_add(card.open_asks)
                     .saturating_add(card.open_resends.unwrap_or(0))
             })
+    }
+    /// Unarchived threads by status, as a peer's host status reports them ([CardStatusCounts]).
+    /// A store that keeps them as cards change answers in O(1) without copying a card; this
+    /// default walks [Self::cards].
+    fn card_status_counts(&self) -> CardStatusCounts {
+        CardStatusCounts::of_cards(&self.cards())
     }
     /// Cards with `cardSeq` after the cursor; every card + a reset when the cursor is from
     /// another epoch, past the end or before a deletion.
@@ -459,14 +467,48 @@ pub trait ThreadStore: Send + Sync + 'static {
 
 /// [ThreadStore] over lane A's `goat2_thread_store::Store`.
 pub struct LaneAStore {
-    store: Store,
+    /// Shared with the store's compaction worker, which holds it weakly between compactions.
+    store: Arc<Store>,
     /// One write lock per thread, held across every append so [ThreadStore::append_if] checks
-    /// the card and appends as one step, and by delete. Entries are never removed, so every
-    /// writer of an id always meets the same lock (one small entry per thread ever seen in this
-    /// process). The fold comes from lane A's `Store::fold` and
+    /// the card and appends as one step, and by delete. An entry lives while a [WriteLock] for
+    /// it does (every writer of an id meets the same lock), and goes with the last one, so the
+    /// map holds only threads being written now. The fold comes from lane A's `Store::fold` and
     /// `Appended.fold` (kept in its card.json and slot), so no write re-reads a thread's log;
     /// the host's own fold cache, which replayed the log on a cold thread, is gone (P5-T).
-    writes: Mutex<HashMap<ThreadId, Arc<Mutex<()>>>>,
+    writes: WriteLocks,
+}
+
+type WriteLocks = Arc<Mutex<HashMap<ThreadId, Arc<Mutex<()>>>>>;
+
+/// One thread's write lock, from [LaneAStore::write_lock]. Lock it through `Deref`; dropping
+/// the last handle of an id (after its guard) removes the id's map entry. Handles are only made
+/// under the map lock, so the count checked there cannot grow meanwhile.
+pub(crate) struct WriteLock {
+    writes: WriteLocks,
+    id: ThreadId,
+    lock: Arc<Mutex<()>>,
+}
+
+impl std::ops::Deref for WriteLock {
+    type Target = Mutex<()>;
+
+    fn deref(&self) -> &Mutex<()> {
+        &self.lock
+    }
+}
+
+impl Drop for WriteLock {
+    fn drop(&mut self) {
+        let mut map = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
+        // The map's reference and this one: no other writer holds or waits for the lock.
+        if Arc::strong_count(&self.lock) == 2
+            && map
+                .get(&self.id)
+                .is_some_and(|held| Arc::ptr_eq(held, &self.lock))
+        {
+            map.remove(&self.id);
+        }
+    }
 }
 
 const PAGE: u32 = 512;
@@ -536,10 +578,14 @@ impl LaneAStore {
 
     fn open_with(data_dir: &Path, options: StoreOptions) -> StoreResult<(Self, StartupReport)> {
         let (store, report) = Store::open(data_dir, options)?;
+        let store = Arc::new(store);
+        // Compactions planned by appends run on the store's own worker thread, never on the
+        // async worker thread that appended.
+        store.start_background_compaction();
         Ok((
             Self {
                 store,
-                writes: Mutex::new(HashMap::new()),
+                writes: WriteLocks::default(),
             },
             report,
         ))
@@ -548,13 +594,28 @@ impl LaneAStore {
     /// The per-thread write lock. The map and the `()` guards hold no state a panicking writer
     /// could leave half-written, so a poisoned lock is recovered instead of failing every later
     /// write to the thread.
-    fn write_lock(&self, id: &ThreadId) -> Arc<Mutex<()>> {
-        self.writes
+    fn write_lock(&self, id: &ThreadId) -> WriteLock {
+        let lock = self
+            .writes
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .entry(id.clone())
             .or_default()
-            .clone()
+            .clone();
+        WriteLock {
+            writes: self.writes.clone(),
+            id: id.clone(),
+            lock,
+        }
+    }
+
+    /// Threads with a write lock entry now (tests: entries go with their last writer).
+    #[cfg(test)]
+    fn write_lock_entries(&self) -> usize {
+        self.writes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
     }
 
     /// Change the injected faults of lane A's store (tests of the write gate through the host).

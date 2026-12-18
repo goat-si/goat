@@ -150,7 +150,7 @@ impl Store {
                 index,
                 epoch,
                 next_card_seq: 1,
-                cards: HashMap::new(),
+                cards: Default::default(),
                 last_deletion_seq: 0,
                 subs: Vec::new(),
                 summaries: HashMap::new(),

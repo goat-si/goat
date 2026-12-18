@@ -329,6 +329,10 @@ impl ThreadStore for LaneAStore {
         self.store.index_complete()
     }
 
+    fn card_status_counts(&self) -> CardStatusCounts {
+        self.store.card_status_counts()
+    }
+
     fn flush(&self) -> StoreResult<()> {
         self.store.flush()
     }

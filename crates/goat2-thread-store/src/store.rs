@@ -24,6 +24,7 @@ use crate::log::{self, LOG_FILE, PendingRepair, Repair, Tail, TailError};
 use crate::segment;
 use crate::syncgroup::SyncGroup;
 
+mod card_counts;
 mod cold;
 mod compact;
 mod compact_queue;
@@ -40,6 +41,7 @@ mod rows;
 mod types;
 mod write;
 
+pub use card_counts::CardStatusCounts;
 pub use cold::{ColdPolicy, ColdReport};
 pub use file_identity::*;
 use types::injected;
@@ -209,7 +211,7 @@ struct Shared {
     index: Index,
     epoch: Epoch,
     next_card_seq: u64,
-    cards: HashMap<ThreadId, ThreadCard>,
+    cards: card_counts::CardSet,
     /// cardSeq of the latest deletion in this process (0: none). A cursor before it is reset.
     last_deletion_seq: u64,
     subs: Vec<SyncSender<CardUpdate>>,
