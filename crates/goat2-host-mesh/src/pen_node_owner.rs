@@ -195,7 +195,6 @@ pub async fn installed_service(
     }
 }
 
-/// Whether this process has not tried to roll back the service at `key` yet (and now has).
 /// Rollback attempts of this process: the service definition, and the failure its one try ended with (None: it went
 /// through, or is under way).
 fn rollbacks() -> std::sync::MutexGuard<'static, std::collections::BTreeMap<PathBuf, Option<String>>>
