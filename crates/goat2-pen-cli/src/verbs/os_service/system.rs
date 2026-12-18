@@ -177,6 +177,7 @@ impl Sys for System {
             DialAnswer::Rust(pid) => Answer::Rust(pid),
             DialAnswer::Go(e) => Answer::Go(e),
             DialAnswer::None => Answer::None,
+            DialAnswer::Unverified(e) => Answer::Unverified(e),
         }
     }
     fn call(

@@ -515,15 +515,18 @@ pub(super) enum DialAnswer {
     Rust(i64),
     /// A Go daemon answered; the text names it.
     Go(String),
-    /// Nothing listens, or nothing usable answered.
+    /// Nothing listens.
     None,
+    /// Something on the socket answered but did not pass the check (broken or late): not proof that nothing runs.
+    Unverified(String),
 }
 
 /// One implementation check on the node's control socket, the connection then closed without a request.
 pub(super) fn dial_answer(home: &Home) -> DialAnswer {
     match dial_checked_kind(home) {
         Ok(Dialed::Rust(c)) => DialAnswer::Rust(c.pid()),
-        Ok(Dialed::NotRunning) | Err(CheckFailure::Other(_)) => DialAnswer::None,
+        Ok(Dialed::NotRunning) => DialAnswer::None,
+        Err(CheckFailure::Other(e)) => DialAnswer::Unverified(e),
         Err(CheckFailure::Go(e)) => DialAnswer::Go(e),
     }
 }

@@ -45,7 +45,7 @@ use serde_json::{Value, json};
 use super::Invocation;
 use super::common::{Flags, default_name, env_bool, fail, tag, valid_name};
 use super::os_service::{self as svc, Answer, Guard, Mode, Sys as _};
-use super::revoke::{call, str_of};
+use super::revoke::{CallError, call, str_of};
 use crate::pq_flag::quote;
 
 fn flags() -> Flags {
@@ -122,19 +122,8 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
     let sys = svc::System::new();
     let background = !foreground && !supervise;
     let no_service = f.get_bool("no-service");
-    // Before anything is written: a Go daemon is never driven, and a background start follows the service opt-in.
-    if background {
-        match sys.probe(&home) {
-            Answer::Go(e) => return fail(e),
-            Answer::Rust(_) => {}
-            Answer::None => {
-                if let Err(code) = guard(&sys, &home, no_service) {
-                    return code;
-                }
-            }
-        }
-    }
-    // a goat2-pen down holding the turn finishes first, and the service start below runs in this turn
+    // a goat2-pen down or up (Go's or this one's) holding the turn finishes first, and the service start below runs
+    // in this turn
     let _turn = if background && svc::task_turn_applies(&sys, &home) {
         match svc::task_turn(&sys, &home, "goat2-pen up", &mut std::io::stderr()) {
             Ok(t) => Some(t),
@@ -143,6 +132,19 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
     } else {
         None
     };
+    // In the turn and before anything is written: a Go daemon, or one that does not pass the check, is never driven
+    // or started beside, and a background start follows the service opt-in.
+    if background {
+        match sys.probe(&home) {
+            Answer::Go(e) | Answer::Unverified(e) => return fail(e),
+            Answer::Rust(_) => {}
+            Answer::None => {
+                if let Err(code) = guard(&sys, &home, no_service) {
+                    return code;
+                }
+            }
+        }
+    }
     // the start this service start serves: the supervisor reads the id goat2-pen up wrote before it checks anything
     let req = if supervise {
         svc::start_request_of(&home)
@@ -279,7 +281,7 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
 fn guard(sys: &svc::System, home: &Home, no_service: bool) -> Result<Mode, i32> {
     let ch = home.channel();
     let mode = svc::service_mode(sys, ch, no_service);
-    let installed = svc::installed(sys, ch);
+    let installed = svc::installed(sys, ch, home.dir());
     match svc::up_guard(mode, installed.as_ref(), svc::opted_in(sys)) {
         Guard::Proceed => Ok(mode),
         Guard::Refuse(code, why) => {
@@ -299,23 +301,14 @@ fn up_background(
     zero_relay: bool,
     pq_require: bool,
 ) -> i32 {
-    if let Ok(mut s) = call(home, &json!({"op": "status"}), Some(svc::PROBE_TIMEOUT)) {
-        if str_of(&s, "name") != cfg.name {
-            let reply = call(
-                home,
-                &json!({"op": "name", "name": cfg.name}),
-                Some(OP_TIMEOUT),
-            );
-            merge(&mut s, reply.ok());
-        }
-        if str_of(&s, "uplink") == "replaced" || !same_relays(&s["relays"], &cfg.relay_list()) {
-            let reply = call(home, &json!({"op": "reconnect"}), Some(OP_TIMEOUT));
-            merge(&mut s, reply.ok());
-        }
-        print_status(&s);
-        return 0;
+    // only a node with nothing on its socket is started; any other failure (a Go daemon, a check that failed) is
+    // reported, never started beside
+    match call(home, &json!({"op": "status"}), Some(svc::PROBE_TIMEOUT)) {
+        Err(CallError::NotRunning) => {}
+        Err(e) => return fail(e.text()),
+        Ok(s) => return answer_running(home, cfg, s),
     }
-    // the daemon went away since the first look: the opt-in is decided again for the start
+    // the opt-in is decided again for the start itself (in the turn, after the last look at the socket)
     let mode = match guard(sys, home, no_service) {
         Ok(m) => m,
         Err(code) => return code,
@@ -347,6 +340,24 @@ fn up_background(
     if pq_require {
         eprintln!("{}", pq::REQUIRE_NOTE);
     }
+    0
+}
+
+/// A running Rust daemon gets this start's name and relays, and its status is printed (Go's `up` on a running node).
+fn answer_running(home: &Home, cfg: &Config, mut s: Value) -> i32 {
+    if str_of(&s, "name") != cfg.name {
+        let reply = call(
+            home,
+            &json!({"op": "name", "name": cfg.name}),
+            Some(OP_TIMEOUT),
+        );
+        merge(&mut s, reply.ok());
+    }
+    if str_of(&s, "uplink") == "replaced" || !same_relays(&s["relays"], &cfg.relay_list()) {
+        let reply = call(home, &json!({"op": "reconnect"}), Some(OP_TIMEOUT));
+        merge(&mut s, reply.ok());
+    }
+    print_status(&s);
     0
 }
 

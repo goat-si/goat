@@ -22,7 +22,8 @@ fn env_name(home: &Home, name: &str) -> String {
     goat2_pen_store::dirs::env_name(home.channel(), name)
 }
 
-fn open_log(home: &Home) -> Result<File, String> {
+/// `daemon.log` for appending, owner-only when it is created (Go's 0600).
+pub(super) fn open_log(home: &Home) -> Result<File, String> {
     let mut o = std::fs::OpenOptions::new();
     o.create(true).append(true);
     #[cfg(unix)]

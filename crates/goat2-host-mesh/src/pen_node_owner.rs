@@ -111,7 +111,13 @@ pub fn file_program(file: &ServiceFile, home: &Path) -> Option<String> {
 
 /// The program a Windows task definition starts (`schtasks /Query /XML`; NULs dropped, in case it printed UTF-16).
 pub fn task_program(xml: &str) -> Option<String> {
-    element(&xml.replace('\0', ""), 0, "Command")
+    let command = element(&xml.replace('\0', ""), 0, "Command")?;
+    let command = command.trim();
+    let command = command
+        .strip_prefix('"')
+        .and_then(|c| c.strip_suffix('"'))
+        .unwrap_or(command);
+    Some(command.to_owned())
 }
 
 /// A goat2-pen-rust service of this node's.
@@ -189,13 +195,25 @@ pub async fn installed_service(
     }
 }
 
+/// Whether this process has not tried to roll back the service at `key` yet (and now has).
+fn first_rollback(key: &Path) -> bool {
+    static TRIED: std::sync::OnceLock<std::sync::Mutex<std::collections::BTreeSet<PathBuf>>> =
+        std::sync::OnceLock::new();
+    TRIED
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(key.to_path_buf())
+}
+
 /// Row 6 with a Rust service: nothing answers, and the goat2-pen-rust service installed for this node starts it.
 pub const RUST_SERVICE_WAIT: &str = "pen impl rust: nothing answers yet; the goat2-pen-rust service installed for this node starts it (the host waits for it)";
 
 /// The default path's rollback of a goat2-pen-rust service: its launchd job or systemd unit is pointed at the bundled
 /// goat2-pen and restarted (Go's `goat2-pen up` would write its own over it the same way). A Windows logon task is not
 /// rewritten by the host: diagnostics say to run goat2-pen up. Errors go to diagnostics; the supervisor then waits for
-/// the service as before.
+/// the service as before. Tried once per service definition and process: a failed refresh puts the Rust program back
+/// and restarts it, and another try would yield and restart it again on every probe (review r1 finding 8).
 pub async fn back_to_go(
     cx: &SwitchContext<'_>,
     probe: &dyn SwitchProbe,
@@ -204,6 +222,13 @@ pub async fn back_to_go(
     let InstalledService::Rust(rust) = installed else {
         return;
     };
+    let key = rust
+        .file
+        .as_ref()
+        .map_or_else(|| cx.pen_home.to_path_buf(), |(f, _)| f.path.clone());
+    if !first_rollback(&key) {
+        return;
+    }
     let Some((file, home)) = rust.file else {
         (cx.report)(Some(
             "the Windows logon task of this node starts goat2-pen-rust; run goat2-pen up to point it back at goat2-pen".into(),

@@ -8,6 +8,8 @@
 //! the daemon (AGENTS.md fake-child rule); a guard runs down when a test ends, so no daemon outlives it.
 #![cfg(unix)]
 
+use std::io::{BufRead as _, BufReader, Write as _};
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -103,4 +105,96 @@ fn spawn_daemon_without_the_ready_pipe_fails_and_starts_nothing() {
         "pen: --spawn-daemon needs the ready pipe goat2-pen up passes\n"
     );
     assert!(!home.pen().join("control.sock").exists());
+}
+
+/// A Go daemon on the node's socket (a status without "impl"): up refuses it before it writes any node file, and the
+/// daemon gets nothing but the check (review r1 finding 2).
+#[test]
+fn up_refuses_a_go_daemon_before_it_writes_anything() {
+    let home = Home::new();
+    std::fs::create_dir_all(home.pen()).unwrap();
+    let listener = UnixListener::bind(home.pen().join("control.sock")).unwrap();
+    let go = std::thread::spawn(move || {
+        let mut lines = Vec::new();
+        // the up answers here; a second connection would be a second request
+        if let Ok((mut socket, _)) = listener.accept() {
+            let mut reader = BufReader::new(socket.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            lines.push(line);
+            socket
+                .write_all(b"{\"nodeId\":\"n\",\"name\":\"go\",\"pid\":1}\n")
+                .unwrap();
+        }
+        lines
+    });
+    let out = home.cli(&["up", "--no-service"]);
+    let seen = go.join().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stderr).contains("is Go goat2-pen"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert_eq!(
+        seen,
+        vec!["{\"op\":\"status\",\"continue\":true}\n".to_owned()]
+    );
+    for file in ["identity.json", "config.json", "mesh.json", "daemon.log"] {
+        assert!(!home.pen().join(file).exists(), "{file} was written");
+    }
+}
+
+/// A Go service installed for the default folder (its plist or unit under HOME): goat2-pen-rust up without the
+/// opt-in and down both refuse and write nothing, also when GOAT2_PEN_HOME names that folder (review r1 findings 1, 9).
+/// Only files under a scratch HOME are read; no service manager runs.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_go_service_is_never_stopped_or_run_beside() {
+    let user = tempfile::Builder::new()
+        .prefix("up4a-go-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let node = user.path().join(".goat2").join("pen");
+    let go = "/Users/u/.local/bin/goat2-pen";
+    if cfg!(target_os = "macos") {
+        let p = user
+            .path()
+            .join("Library/LaunchAgents/si.goat.goat2.pen.plist");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, format!("<plist><dict><key>ProgramArguments</key><array><string>{go}</string><string>up</string></array></dict></plist>")).unwrap();
+    } else {
+        let p = user.path().join(".config/systemd/user/goat2-pen.service");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(
+            &p,
+            format!("[Service]\nExecStart=\"{go}\" up --foreground --service\n"),
+        )
+        .unwrap();
+    }
+    let run = |args: &[&str]| {
+        Command::new(rust())
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", user.path())
+            .env("GOAT2_PEN_HOME", &node)
+            .env("GOAT2_PEN_RELAY_RECOVERY", "off")
+            .env("GOAT2_PEN_DIRECT", "off")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let up = run(&["up", "--no-service"]);
+    assert_eq!(up.status.code(), Some(1), "{}", text(&up.stderr));
+    assert!(text(&up.stderr).contains(go), "{}", text(&up.stderr));
+    let down = run(&["down"]);
+    assert_eq!(down.status.code(), Some(1), "{}", text(&down.stderr));
+    assert!(
+        text(&down.stderr).contains("stop it with goat2-pen down"),
+        "{}",
+        text(&down.stderr)
+    );
+    for file in ["identity.json", "down", "daemon.log", "control.sock"] {
+        assert!(!node.join(file).exists(), "{file} was written");
+    }
 }

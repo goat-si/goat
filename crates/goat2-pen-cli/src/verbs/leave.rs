@@ -16,7 +16,7 @@ use goat2_pen_store::dirs::{DAEMON_LOCK, LEFT_MARKER};
 use serde_json::json;
 
 use super::Invocation;
-use super::common::{Flags, fail, open_state, tag};
+use super::common::{Flags, fail, open_state};
 use super::os_service::{self as svc, Mode};
 use super::revoke::{CallError, call, print_results};
 
@@ -41,7 +41,7 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
     } else {
         None
     };
-    let mode = svc::own_service(&sys, tag(inv.channel)).map_or(Mode::None, |s| s.mode);
+    let mode = svc::own_service(&sys, &home).map_or(Mode::None, |s| s.mode);
     let m = mode.as_str();
     let res = match call(&home, &json!({"op": "leave"}), Some(LEAVE_TIMEOUT)) {
         Ok(v) => v,

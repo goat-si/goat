@@ -423,7 +423,8 @@ pub async fn switch_step(
         NodeAnswer::Go(status) => return gone(SwitchStep::Attach(status)),
         NodeAnswer::Absent(_) => {
             let step = gone(SwitchStep::Spawn);
-            if !cfg!(windows) {
+            // a node the operator stopped (down) or that left keeps its service as it is
+            if !cfg!(windows) && !stop_marker {
                 back_to_go(cx, probe, installed.await).await;
             }
             return step;
@@ -466,7 +467,7 @@ pub async fn switch_step(
     match outcome {
         Ok(step) => {
             let step = gone(step);
-            if step == SwitchStep::Spawn {
+            if step == SwitchStep::Spawn && !stop_marker {
                 back_to_go(cx, probe, installed.await).await;
             }
             step

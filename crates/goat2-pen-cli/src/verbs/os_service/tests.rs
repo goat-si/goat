@@ -253,8 +253,9 @@ fn service_mode_follows_the_os_and_every_opt_out() {
 #[test]
 fn installed_reads_the_program_and_the_owner_on_each_os() {
     let user = tempfile::tempdir().unwrap();
+    let node = goat2_pen_store::dirs::default_dir_in(REL, user.path());
     let f = Fake::new(Os::Darwin, user.path().into());
-    assert_eq!(installed(&f, REL), None);
+    assert_eq!(installed(&f, REL, &node), None);
     let plist = fill(
         LAUNCHD_PLIST,
         true,
@@ -266,16 +267,17 @@ fn installed_reads_the_program_and_the_owner_on_each_os() {
     let path = plist_path(user.path(), REL);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, plist).unwrap();
-    let got = installed(&f, REL).unwrap();
+    let got = installed(&f, REL, &node).unwrap();
     assert_eq!((got.mode, got.owner), (Mode::Launchd, Owner::Go));
     assert_eq!(
         got.program.as_deref(),
         Some("/Users/x/.local/bin/goat2-pen")
     );
-    assert_eq!(own_service(&f, REL), None);
-    // a scratch home has none
-    f.set_env("GOAT2_PEN_HOME", "/tmp/x");
-    assert_eq!(installed(&f, REL), None);
+    // a GOAT2_PEN_HOME that names the default folder still finds its service (review r1 finding 9)
+    f.set_env("GOAT2_PEN_HOME", &node.display().to_string());
+    assert_eq!(installed(&f, REL, &node).map(|s| s.owner), Some(Owner::Go));
+    // any other folder has none
+    assert_eq!(installed(&f, REL, &user.path().join("scratch/pen")), None);
 
     let f = Fake::new(Os::Linux, user.path().into());
     let unit = fill(
@@ -289,19 +291,37 @@ fn installed_reads_the_program_and_the_owner_on_each_os() {
     let path = unit_path(user.path(), REL);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, unit).unwrap();
-    let got = own_service(&f, REL).unwrap();
+    let got = installed(&f, REL, &node).unwrap();
     assert_eq!(
-        (got.mode, got.name.as_str()),
-        (Mode::Systemd, "goat2-pen.service")
+        (got.mode, got.owner, got.name.as_str()),
+        (Mode::Systemd, Owner::Rust, "goat2-pen.service")
     );
 
     let f = Fake::new(Os::Windows, user.path().into());
-    assert_eq!(installed(&f, REL), None);
+    assert_eq!(installed(&f, REL, &node), None);
     let xml = render_task(Path::new(r"C:\g\goat2-pen.exe"), r"PC\jun").unwrap();
     f.output_for("schtasks /Query /TN goat2-pen-jun-", &xml);
-    let got = installed(&f, REL).unwrap();
+    let got = installed(&f, REL, &node).unwrap();
     assert_eq!((got.mode, got.owner), (Mode::Task, Owner::Go));
     assert!(f.cmds()[0].ends_with(" /XML"), "{:?}", f.cmds());
+}
+
+/// A task definition as schtasks may print it: UTF-16 (NULs between the bytes), a quoted or padded path.
+#[test]
+fn a_task_program_is_read_from_utf16_and_quoted_output() {
+    let xml = render_task(Path::new(r"C:\g\goat2-pen-rust.exe"), r"PC\jun").unwrap();
+    let utf16ish: String = xml.chars().flat_map(|c| [c, '\0']).collect();
+    assert_eq!(
+        task_program(&utf16ish).as_deref(),
+        Some(r"C:\g\goat2-pen-rust.exe")
+    );
+    let quoted = "<Command> \"C:\\Program Files\\G\\goat2-pen-rust.exe\" </Command>";
+    let program = task_program(quoted);
+    assert_eq!(
+        program.as_deref(),
+        Some(r"C:\Program Files\G\goat2-pen-rust.exe")
+    );
+    assert_eq!(owner_of(REL, program.as_deref()), Owner::Rust);
 }
 
 #[test]

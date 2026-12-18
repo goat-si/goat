@@ -158,7 +158,8 @@ pub(in crate::verbs) fn wait_control(sys: &dyn Sys, home: &Home) -> Result<(), S
         match sys.probe(home) {
             Answer::Rust(_) => return Ok(()),
             Answer::Go(e) => return Err(e),
-            Answer::None => {}
+            // a daemon still starting may not pass the check yet
+            Answer::None | Answer::Unverified(_) => {}
         }
         if sys.now() >= deadline {
             return Err("the goat2-pen service did not answer within 20s".into());

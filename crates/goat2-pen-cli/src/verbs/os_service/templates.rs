@@ -277,6 +277,13 @@ pub(super) fn unit_program(unit: &str, home: &Path) -> Option<String> {
 }
 
 /// The program a task definition's action starts (`schtasks /Query /XML` output).
+/// NULs are dropped (schtasks may print UTF-16), and a quoted or padded path is read as the path.
 pub(super) fn task_program(xml: &str) -> Option<String> {
-    element_text(xml, 0, "Command")
+    let command = element_text(&xml.replace('\0', ""), 0, "Command")?;
+    let command = command.trim();
+    let command = command
+        .strip_prefix('"')
+        .and_then(|c| c.strip_suffix('"'))
+        .unwrap_or(command);
+    Some(command.to_owned())
 }

@@ -310,7 +310,7 @@ async fn the_default_path_points_a_rust_launchd_service_back_at_goat2_pen() {
         calls
             .iter()
             .any(|l| l.starts_with("plutil -replace ProgramArguments")
-                && l.contains(&bundled.display().to_string())),
+                && l.contains(json_path(&bundled).as_str())),
         "{calls:?}"
     );
     // no failure in diagnostics, only the cleared report of the step
@@ -394,12 +394,57 @@ async fn back_to_go_repoints_a_rust_job_at_the_bundled_goat2_pen() {
         calls
             .iter()
             .any(|l| l.starts_with("plutil -replace ProgramArguments")
-                && l.contains(&bundled.display().to_string())),
+                && l.contains(json_path(&bundled).as_str())),
         "{calls:?}"
     );
     assert!(
         reports.lock().unwrap().is_empty(),
         "{:?}",
         reports.lock().unwrap()
+    );
+}
+
+/// A path as plutil's -json argument carries it (JSON string text: a Windows path's backslashes doubled).
+fn json_path(p: &std::path::Path) -> String {
+    let quoted = serde_json::to_string(&p.display().to_string()).unwrap();
+    quoted[1..quoted.len() - 1].to_owned()
+}
+
+/// A node the operator stopped (down) or that left keeps its goat2-pen-rust service as it is on the default path
+/// (review r1 finding 4), and a rollback is tried once per service and process (finding 8).
+#[tokio::test]
+async fn no_rollback_under_a_stop_marker_and_one_try_per_service() {
+    let dir = tempfile::tempdir().unwrap();
+    let bundled = dir.path().join("goat2-pen");
+    std::fs::write(&bundled, "go").unwrap();
+    let file = || ServiceFile {
+        manager: Manager::Launchd,
+        path: dir.path().join("si.goat.goat2.pen.plist"),
+        name: "si.goat.goat2.pen",
+    };
+    let installed = || {
+        InstalledService::Rust(RustService {
+            file: Some((file(), dir.path().into())),
+        })
+    };
+    let report = |_: Option<String>| {};
+    let c = cmds("/Users/u/.local/bin/goat2-pen-rust");
+    let pen = dir.path().join("pen");
+    let cx = context(PenImpl::Go, &pen, &bundled, &report, &c);
+    let absent = || NodeAnswer::Absent("no socket".into());
+    let step = switch_step(&cx, &Probe, absent(), true, async { installed() }).await;
+    assert_eq!(step, SwitchStep::Spawn);
+    assert!(
+        c.calls.lock().unwrap().is_empty(),
+        "a stopped node's service was touched"
+    );
+    back_to_go(&cx, &Probe, installed()).await;
+    let first = c.calls.lock().unwrap().len();
+    assert!(first > 0);
+    back_to_go(&cx, &Probe, installed()).await;
+    assert_eq!(
+        c.calls.lock().unwrap().len(),
+        first,
+        "a second rollback of the same service ran"
     );
 }

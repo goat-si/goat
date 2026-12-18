@@ -60,8 +60,10 @@ pub(super) enum Answer {
     Rust(i64),
     /// A Go daemon answered: goat2-pen-rust drives none (the text names it).
     Go(String),
-    /// Nothing answered, or nothing usable.
+    /// Nothing listens.
     None,
+    /// Something answered but did not pass the check: a start beside it is refused, a wait goes on.
+    Unverified(String),
 }
 
 /// The operating system whose service manager applies.
@@ -199,12 +201,13 @@ pub(super) fn plist_path(user_home: &Path, ch: ChannelTag) -> PathBuf {
         .join(format!("{}.plist", templates::launchd_label(ch)))
 }
 
-/// `installedService`, with the program it starts: none for a non-default state folder.
-pub(super) fn installed(sys: &dyn Sys, ch: ChannelTag) -> Option<Installed> {
-    if sys
-        .env(&goat2_pen_store::dirs::env_name(ch, "HOME"))
-        .is_some_and(|h| !h.is_empty())
-    {
+/// `installedService`, with the program it starts, for the node in `home_dir`: none for a folder other than the
+/// channel's default one under this user's home (the only one a service runs). Go looks at `GOAT2_PEN_HOME` being set
+/// instead; the folder itself is checked here, so a variable that names the default folder still finds its service.
+pub(super) fn installed(sys: &dyn Sys, ch: ChannelTag, home_dir: &Path) -> Option<Installed> {
+    let user = sys.user_home()?;
+    let default = goat2_pen_store::dirs::default_dir_in(ch, &user);
+    if !goat2_pen_store::dirs::same_path(home_dir, &default) {
         return None;
     }
     let found = |mode: Mode, program: Option<String>, name: String| Installed {
@@ -222,9 +225,8 @@ pub(super) fn installed(sys: &dyn Sys, ch: ChannelTag) -> Option<Installed> {
             Some(found(Mode::Task, templates::task_program(&xml), name))
         }
         Os::Linux => {
-            let home = sys.user_home()?;
-            let text = std::fs::read_to_string(unit_path(&home, ch)).ok()?;
-            let program = templates::unit_program(&text, &home);
+            let text = std::fs::read_to_string(unit_path(&user, ch)).ok()?;
+            let program = templates::unit_program(&text, &user);
             Some(found(
                 Mode::Systemd,
                 program,
@@ -232,8 +234,7 @@ pub(super) fn installed(sys: &dyn Sys, ch: ChannelTag) -> Option<Installed> {
             ))
         }
         Os::Darwin => {
-            let home = sys.user_home()?;
-            let text = std::fs::read_to_string(plist_path(&home, ch)).ok()?;
+            let text = std::fs::read_to_string(plist_path(&user, ch)).ok()?;
             let program = templates::plist_program(&text);
             Some(found(
                 Mode::Launchd,
@@ -299,6 +300,6 @@ pub(super) fn up_guard(mode: Mode, installed: Option<&Installed>, opted_in: bool
 }
 
 /// The installed service this implementation may stop or remove (`down`, `leave`): only its own.
-pub(super) fn own_service(sys: &dyn Sys, ch: ChannelTag) -> Option<Installed> {
-    installed(sys, ch).filter(|s| s.owner == Owner::Rust)
+pub(super) fn own_service(sys: &dyn Sys, home: &Home) -> Option<Installed> {
+    installed(sys, home.channel(), home.dir()).filter(|s| s.owner == Owner::Rust)
 }

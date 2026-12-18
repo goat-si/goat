@@ -17,7 +17,8 @@ use super::Invocation;
 use super::common::{
     CHECK_DEADLINE, Dialed, Flags, answer_error, dial_checked, fail, open_state, tag,
 };
-use super::os_service::{self as svc, Os, Sys as _};
+use super::os_service as svc;
+use crate::pq_flag::quote;
 
 /// `downWait`.
 const DOWN_WAIT: Duration = Duration::from_secs(10);
@@ -33,29 +34,39 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
     let sys = svc::System::new();
     // a goat2-pen up holding the turn may still be registering the service
     let _turn = if svc::task_turn_applies(&sys, &home) {
-        let turn = match svc::task_turn(&sys, &home, "goat2-pen down", &mut std::io::stderr()) {
-            Ok(t) => t,
+        match svc::task_turn(&sys, &home, "goat2-pen down", &mut std::io::stderr()) {
+            Ok(t) => Some(t),
             Err(e) => return fail(e),
-        };
-        if sys.os() == Os::Windows
-            && let Err(e) = home.write_atomic(DOWN_MARKER, b"", 0o600)
-        {
-            return fail(e);
         }
-        Some(turn)
     } else {
         None
     };
-    if let Some(own) = svc::own_service(&sys, tag(inv.channel)) {
-        // the explicit stop is recorded first, so a supervisor tells it from a crash
-        if let Err(e) = home.write_atomic(DOWN_MARKER, b"", 0o600) {
-            return fail(e);
+    match svc::installed(&sys, tag(inv.channel), home.dir()) {
+        // never a marker, a stop or anything else on a node another implementation's service runs
+        Some(go) if go.owner == svc::Owner::Go => {
+            return fail(format!(
+                "the installed {} service {} starts {} (not goat2-pen-rust); stop it with goat2-pen down",
+                go.mode.as_str(),
+                go.name,
+                quote(
+                    go.program
+                        .as_deref()
+                        .unwrap_or("a program this build cannot read")
+                )
+            ));
         }
-        if let Err(e) = svc::stop_service(&sys, &home, own.mode) {
-            return fail(e);
+        Some(own) => {
+            // the explicit stop is recorded first, so a supervisor tells it from a crash
+            if let Err(e) = home.write_atomic(DOWN_MARKER, b"", 0o600) {
+                return fail(e);
+            }
+            if let Err(e) = svc::stop_service(&sys, &home, own.mode) {
+                return fail(e);
+            }
+            println!("stopped the goat2-pen service");
+            return 0;
         }
-        println!("stopped the goat2-pen service");
-        return 0;
+        None => {}
     }
     let mut conn = match dial_checked(&home) {
         Ok(Dialed::NotRunning) => {

@@ -166,7 +166,7 @@ fn started(sys: &dyn Sys, home: &Home, d: Duration, req: &str) -> (bool, String)
         match sys.probe(home) {
             Answer::Rust(_) => return (true, String::new()),
             Answer::Go(e) => return (false, e),
-            Answer::None => {}
+            Answer::None | Answer::Unverified(_) => {}
         }
         if let Ok(b) = std::fs::read_to_string(home.path(REFUSED_RECORD))
             && let Some((id, reason)) = b.split_once('\n')
@@ -253,11 +253,7 @@ pub(super) fn log_line(msg: &str) -> String {
 }
 
 fn append_log(home: &Home, msg: &str) {
-    let opened = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(home.path("daemon.log"));
-    if let Ok(mut f) = opened {
+    if let Ok(mut f) = super::spawn::open_log(home) {
         let _ = f.write_all(log_line(msg).as_bytes());
     }
 }
@@ -333,12 +329,7 @@ pub(in crate::verbs) fn run_supervised(
     req: &str,
     pq_require: bool,
 ) -> i32 {
-    let log_path = home.path("daemon.log");
-    let logf = match std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&log_path)
-    {
+    let logf = match super::spawn::open_log(home) {
         Ok(f) => f,
         Err(e) => {
             let _ = writeln!(stderr, "pen: {e}");

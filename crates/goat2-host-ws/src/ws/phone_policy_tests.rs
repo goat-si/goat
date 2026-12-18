@@ -384,3 +384,26 @@ fn nonlocal_scheduled_task_responses_strip_gate_script_and_timeout() {
     assert!(!serialized.contains(routine_canary));
     assert!(!serialized.contains(step_canary));
 }
+
+/// Labs (Pen Rust Phase 4a-1): the Pen implementation is a person's setting on a local UI; a phone never sets it, alone
+/// or beside a setting a phone may change.
+#[test]
+fn pen_impl_is_a_local_ui_setting() {
+    for frame in [
+        serde_json::json!({ "type": "update_settings", "reqId": "r", "clientRequestId": "c", "penImpl": "rust" }),
+        serde_json::json!({ "type": "update_settings", "reqId": "r", "clientRequestId": "c", "penImpl": "go",
+            "promptSuggestions": false }),
+    ] {
+        let frame: ClientFrame =
+            serde_json::from_value(frame).expect("decode penImpl update_settings");
+        assert_eq!(phone_frame_policy(&frame), PhoneFramePolicy::LocalUiOnly);
+        assert!(!phone_frame_allowed_for_scopes(
+            &frame,
+            &[
+                "settings:write",
+                "orchestration:read",
+                "orchestration:operate"
+            ]
+        ));
+    }
+}

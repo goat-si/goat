@@ -26,6 +26,8 @@ export const HOST_SETTINGS_ABSENT_BY_DEFAULT = [
   "enableComputerScreenCapture",
   // Left out of the settings feed while empty (#6330; a host that keeps stars says so in phone_hello).
   "modelFavorites",
+  // Labs (Pen Rust Phase 4a-1): left out while go, the host's default; absent reads as go.
+  "penImpl",
 ] as const;
 
 type HostSettingsAbsentByDefault = (typeof HOST_SETTINGS_ABSENT_BY_DEFAULT)[number];
@@ -72,8 +74,6 @@ const defaults = {
   snoozeLimitedThreads: false,
   autoResumeLimitedThreads: false,
   keepAwakeWhileAgentsWork: true,
-  // Labs (Phase 4a-1): the Pen implementation; go, the host's default, which settings.json does not write.
-  penImpl: "go",
   automaticRuntimeUpdates: true,
   automaticServerUpdates: true,
   computerUseEnabled: true,
