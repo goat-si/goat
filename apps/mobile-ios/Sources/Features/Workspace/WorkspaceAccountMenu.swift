@@ -104,8 +104,9 @@ extension WorkspaceViewModel {
             let count = snapshot?.machines.count ?? 0
             return count > 0 ? "\(count)" : nil
         case .pullRequests:
-            let count = snapshot?.librarySections.first(where: { $0.id == "pull-requests" })?.itemCount ?? 0
-            return count > 0 ? "\(count)" : nil
+            // RN's root passes no `openPrCount`, so the row has no number outside demo mode
+            // (`AccountMenuPopover.tsx:178`, `WorkspaceRootScreen.tsx:563-567`).
+            return nil
         case .mediaStudio:
             // The chosen machine's name, only when there is a choice (`AccountMenuPopover.tsx:318-322`).
             guard (snapshot?.machines.count ?? 0) > 1, let machine = selectedMediaMachine else { return nil }

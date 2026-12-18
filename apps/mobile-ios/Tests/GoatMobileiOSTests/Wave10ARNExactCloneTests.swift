@@ -169,7 +169,7 @@ final class Wave10ARNExactCloneTests: XCTestCase {
         XCTAssertEqual(workspace.accountMenuTitle, "GOAT")
         XCTAssertEqual(workspace.accountMenuSubtitle, "2 of 3 paired hosts online")
         XCTAssertEqual(workspace.accountMenuBadge(for: .pairedHosts), "3")
-        XCTAssertEqual(workspace.accountMenuBadge(for: .pullRequests), "4")
+        XCTAssertNil(workspace.accountMenuBadge(for: .pullRequests), "RN passes no open PR count outside demo")
         XCTAssertNil(workspace.accountMenuBadge(for: .settings))
 
         // Account, Paired hosts, Usage and Pair a machine open their page above the Settings list.

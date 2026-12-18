@@ -63,7 +63,7 @@ public struct WorkspaceTabHeader<CenterContent: View>: View {
                             height: GoatTokens.Layout.headerActionButtonSize
                         )
                         // RN `WorkspaceTabHeaderButton` sits on `GlassSurface`.
-                        .workspaceFloatingGlass(palette, in: Circle(), interactive: true, elevated: false)
+                        .workspaceFloatingGlass(palette, in: Circle(), interactive: true)
                 }
                 .frame(
                     width: GoatTokens.Layout.minTouchTarget,

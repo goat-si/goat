@@ -63,7 +63,7 @@ struct RNCompactChip<Leading: View>: View {
             .frame(minHeight: 32)
         Group {
             if isGlass && !isSelected {
-                label.workspaceFloatingGlass(palette, in: shape, interactive: true, elevated: false)
+                label.workspaceFloatingGlass(palette, in: shape, interactive: true)
             } else {
                 label
                     .background(isSelected ? palette.primary.color : palette.card.color)
