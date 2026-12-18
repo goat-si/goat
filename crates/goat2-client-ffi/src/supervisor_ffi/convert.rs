@@ -1,6 +1,6 @@
 //! Conversions for catalog, lifecycle, config, and error types between core and UniFFI.
 
-use goat2_client_core::contracts::{AppLifecyclePhase, ClientSurface};
+use goat2_client_core::contracts::AppLifecyclePhase;
 use goat2_client_core::supervisor::{
     CatalogDiff, CatalogHostEntry, CatalogHostInput, ConnectionStatus, DirectAddressHint,
     DrainState, HostRole, MachineConnectionKind, NetworkConnectivity, PeerReachability,
@@ -15,7 +15,7 @@ use super::types::{
     FfiSupervisorHostInput, FfiSupervisorHostRecord, FfiSupervisorHostRole,
     FfiSupervisorLifecyclePhase, FfiSupervisorNetworkConnectivity, FfiSupervisorPeerReachability,
     FfiSupervisorRouteCandidate, FfiSupervisorRouteKind, FfiSupervisorRoutePreference,
-    FfiSupervisorSocketEventDisposition, FfiSupervisorSocketRole, FfiSupervisorSurface,
+    FfiSupervisorSocketEventDisposition, FfiSupervisorSocketRole,
 };
 
 impl From<SupervisorError> for FfiSupervisorError {
@@ -54,45 +54,6 @@ impl From<AppLifecyclePhase> for FfiSupervisorLifecyclePhase {
             AppLifecyclePhase::Resigning => Self::Resigning,
             AppLifecyclePhase::Background => Self::Background,
             AppLifecyclePhase::Foregrounding => Self::Foregrounding,
-        }
-    }
-}
-
-impl From<FfiSupervisorSurface> for ClientSurface {
-    fn from(v: FfiSupervisorSurface) -> Self {
-        match v {
-            FfiSupervisorSurface::Workspace => Self::Workspace,
-            FfiSupervisorSurface::Thread {
-                environment_id,
-                thread_id,
-            } => Self::Thread {
-                environment_id,
-                thread_id,
-            },
-            FfiSupervisorSurface::Bot {
-                environment_id,
-                bot_id,
-            } => Self::Bot {
-                environment_id,
-                bot_id,
-            },
-            FfiSupervisorSurface::Terminal {
-                environment_id,
-                thread_id,
-                session_id,
-            } => Self::Terminal {
-                environment_id,
-                thread_id,
-                session_id,
-            },
-            FfiSupervisorSurface::Review {
-                environment_id,
-                thread_id,
-            } => Self::Review {
-                environment_id,
-                thread_id,
-            },
-            FfiSupervisorSurface::Background => Self::Background,
         }
     }
 }

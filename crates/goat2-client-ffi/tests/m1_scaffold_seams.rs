@@ -8,7 +8,8 @@ use goat2_client_ffi::{
     DpopSignerBridge, DpopSignerBridgeAdapter, FfiDpopPublicJwk, FfiDpopSignerError,
     FfiSecretStoreError, SecretStoreBridge, SecretStoreBridgeAdapter, cache_shell_ffi,
     cloud_auth_ffi, composer_outbox_ffi, core_platform_ffi, domains_mvp_ffi, domains_parity_ffi,
-    markdown_ffi, notifications_ffi, rpc_ffi, supervisor_ffi, thread_session_ffi, workspace_ffi,
+    markdown_ffi, native_client_ffi, notifications_ffi, rpc_ffi, supervisor_ffi,
+    thread_session_ffi, workspace_ffi,
 };
 
 const SENTINEL_SECRET: &str = "SENTINEL_TOP_SECRET_VALUE_99123";
@@ -392,5 +393,7 @@ fn megazord_pub_modules_register_all_twelve_m1_lanes_without_glob_collisions() {
         std::any::type_name::<domains_parity_ffi::PullRequestDomainError>(),
         std::any::type_name::<core_platform_ffi::DeepLinkError>(),
         std::any::type_name::<notifications_ffi::NotificationError>(),
+        std::any::type_name::<native_client_ffi::NativeClientHandle>(),
+        std::any::type_name::<native_client_ffi::FfiBoundaryMetrics>(),
     );
 }

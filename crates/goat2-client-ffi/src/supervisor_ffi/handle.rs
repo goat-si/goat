@@ -33,8 +33,8 @@ use super::types::{
     FfiSupervisorHostState, FfiSupervisorLifecyclePhase, FfiSupervisorListenerError,
     FfiSupervisorNetworkConnectivity, FfiSupervisorPeerReachability, FfiSupervisorRouteCandidate,
     FfiSupervisorRoutePreference, FfiSupervisorSocketEventDisposition, FfiSupervisorStats,
-    FfiSupervisorSurface,
 };
+use crate::thread_session_ffi::FfiClientSurface;
 
 /// Foreign consumer woken once per non-empty supervisor event cycle.
 #[uniffi::export(with_foreign)]
@@ -401,7 +401,7 @@ impl SupervisorHandle {
 
     pub fn set_client_surface(
         &self,
-        surface: FfiSupervisorSurface,
+        surface: FfiClientSurface,
         now_ms: u64,
     ) -> Result<(), FfiSupervisorError> {
         self.mutate(|sup| {

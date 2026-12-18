@@ -6,7 +6,7 @@ use goat2_client_core::domains::live_view::{
     LiveViewInputAction, LiveViewPointerButton, ValidatedLiveViewInput,
 };
 
-use super::wake::FfiParityRpcRequest;
+use crate::rpc_ffi::FfiRpcRequestSpec;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum FfiLiveViewPointerButton {
@@ -248,7 +248,7 @@ pub struct FfiValidatedLiveViewInput {
     pub session_id: String,
     pub clamped_action: FfiLiveViewInputAction,
     pub was_clamped: bool,
-    pub request: FfiParityRpcRequest,
+    pub request: FfiRpcRequestSpec,
 }
 
 impl From<ValidatedLiveViewInput> for FfiValidatedLiveViewInput {

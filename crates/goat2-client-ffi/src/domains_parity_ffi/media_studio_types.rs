@@ -6,7 +6,7 @@ use goat2_client_core::domains::media_studio::{
     MediaPreviewCacheStats, MediaStudioChange, MediaStudioChangeBatch,
 };
 
-use super::wake::FfiParityRpcRequest;
+use crate::rpc_ffi::FfiRpcRequestSpec;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum FfiMediaJobStatus {
@@ -222,7 +222,7 @@ impl From<MediaGenerationJob> for FfiMediaGenerationJob {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiEnqueuedMediaJob {
     pub job: FfiMediaGenerationJob,
-    pub request: FfiParityRpcRequest,
+    pub request: FfiRpcRequestSpec,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -287,7 +287,7 @@ impl From<FfiMediaGalleryFilter> for MediaGalleryFilter {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiMediaDeletePlan {
     pub asset_id: String,
-    pub request: FfiParityRpcRequest,
+    pub request: FfiRpcRequestSpec,
     pub evicted_local_path: Option<String>,
 }
 
