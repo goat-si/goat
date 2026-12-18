@@ -103,9 +103,7 @@ impl ActivityInboxStore {
                     snoozed_at_ms: input.snoozed_at_ms,
                     snoozed_until_ms: until_ms,
                     previous_bucket: prev_bucket,
-                    previous_last_read_at_ms: existing
-                        .as_ref()
-                        .map_or(input.last_read_at_ms, |e| e.input.last_read_at_ms),
+                    previous_last_read_at_ms: input.last_read_at_ms,
                     previous_is_settled: existing
                         .as_ref()
                         .map_or(input.is_settled, |e| e.input.is_settled),

@@ -2,34 +2,52 @@
 //! [`ComposerOutboxState`].
 //!
 //! Invariants:
-//! - Every active edit session is bound to `(ComposerDraftKey, entry_id, client_request_id)`.
-//! - Cross-environment, cross-scope, and competing edit reservations are rejected BEFORE mutating
-//!   any state (so failed edits emit zero spurious changes).
-//! - Starting an edit stashes any pre-existing unsent composer draft and hydrates the editing
-//!   draft strictly from the queued outbox entry's own payload/attachments.
-//! - Committing, cancelling the edit, or cancelling the underlying outbox entry atomically
-//!   clears the reservation and restores the stashed pre-edit draft.
+//! - Every active edit session has a unique monotonic `edit_session_id` bound to
+//!   `(ComposerDraftKey, entry_id, client_request_id)`.
+//! - Committing an edit requires the exact `edit_session_id` via `commit_editing_outbox_entry`;
+//!   `submit_draft_to_outbox` strictly creates new sends and rejects while an edit session is open,
+//!   so stale/repeated edit commits can NEVER accidentally send a restored private draft or commit
+//!   a different queued entry.
+//! - Only lossless `ThreadMessage`/`BotMessage` `ValidatedSendPayload` entries may be opened for
+//!   composer editing (rejecting `OfflineApproval`, `TriageAction`, unknown JSON fields, or
+//!   mismatched attachment paths before any reservation occurs).
 
 use goat2_client_core::composer::{
-    ComposerDraft, ComposerDraftKey, ComposerDraftState, MAX_DRAFT_TEXT_BYTES, ValidatedSendPayload,
+    ComposerDraftKey, ComposerDraftState, MAX_DRAFT_TEXT_BYTES, MAX_DRAFTS_STORED,
 };
 use goat2_client_core::outbox_delivery::{
-    OutboxDeliveryError, OutboxEnqueueOutcome, OutboxEnqueueRequest, OutboxEntry, OutboxEntryStatus,
+    OutboxDeliveryError, OutboxEnqueueOutcome, OutboxEnqueueRequest, OutboxEntry, OutboxEntryKind,
+    OutboxEntryStatus,
 };
 
 use crate::composer_outbox_ffi::outbox_types::{
     FfiOutboxEntryKind, FfiOutboxError, FfiSubmitDraftOutcome,
 };
-use crate::composer_outbox_ffi::state::ComposerOutboxState;
+use crate::composer_outbox_ffi::state::{
+    ComposerOutboxState, hydrate_edit_draft_strict, map_outbox_ffi_to_composer_err,
+};
 use crate::composer_outbox_ffi::types::FfiComposerError;
 
-/// Active edit reservation tying one composer draft key to one exact outbox entry & request ID.
+/// Active edit reservation tying one composer draft key to one exact outbox entry, request ID,
+/// and unique monotonic session token.
 #[derive(Debug, Clone)]
 pub(crate) struct ActiveEditSession {
+    pub(crate) edit_session_id: u64,
     pub(crate) entry_id: String,
     pub(crate) client_request_id: String,
     /// Pre-existing unsent draft stashed when entering edit mode, restored upon commit or cancel.
     pub(crate) stashed_draft: Option<ComposerDraftState>,
+}
+
+/// Terminal outcome recorded for completed edit sessions to keep replays idempotent and reject
+/// stale commits cleanly.
+#[derive(Debug, Clone)]
+pub(crate) enum CompletedEditRecord {
+    Committed {
+        entry_id: String,
+        client_request_id: String,
+    },
+    Cancelled,
 }
 
 impl ComposerOutboxState {
@@ -56,7 +74,7 @@ impl ComposerOutboxState {
                 if self.active_edits.contains_key(&key) {
                     return Err(FfiComposerError::Conflict {
                         reason:
-                            "draft already has an active edit session; cancel or submit it first"
+                            "draft already has an active edit session; cancel or commit it first"
                                 .into(),
                     });
                 }
@@ -82,6 +100,10 @@ impl ComposerOutboxState {
                         &session.client_request_id,
                         now_ms,
                     );
+                    self.record_completed_edit(
+                        session.edit_session_id,
+                        CompletedEditRecord::Cancelled,
+                    );
                     self.restore_stashed_draft(&key, session.stashed_draft, false, now_ms);
                 }
                 self.composer
@@ -92,7 +114,7 @@ impl ComposerOutboxState {
     }
 
     /// Atomically reserve a queued outbox entry for editing, stash any pre-existing unsent draft,
-    /// and hydrate the editing draft from the queued entry's own complete payload/attachments.
+    /// and hydrate the editing draft strictly from the queued entry's lossless payload.
     pub(crate) fn begin_editing_outbox_entry_atomic(
         &mut self,
         key: ComposerDraftKey,
@@ -103,8 +125,96 @@ impl ComposerOutboxState {
         self.start_edit_session(key, entry_id, Some(initial_text), now_ms)
     }
 
+    /// Atomically commit an active edit session verified by exact `edit_session_id` token.
+    ///
+    /// - Replaying an already-committed `edit_session_id` returns `DuplicateIgnored` without
+    ///   touching any restored private draft.
+    /// - Replaying a cancelled or mismatched `edit_session_id` returns `Conflict`.
+    pub(crate) fn commit_editing_outbox_entry_atomic(
+        &mut self,
+        core_key: ComposerDraftKey,
+        edit_session_id: u64,
+        preserve_model_selection: bool,
+        now_ms: u64,
+    ) -> Result<FfiSubmitDraftOutcome, FfiOutboxError> {
+        if let Some(active) = self.active_edits.get(&core_key).cloned() {
+            if active.edit_session_id != edit_session_id {
+                return Err(FfiOutboxError::Conflict {
+                    reason: format!(
+                        "stale edit_session_id {edit_session_id} does not match active edit session {}",
+                        active.edit_session_id
+                    ),
+                });
+            }
+            let validated = self.composer.validate_for_send(&core_key, now_ms)?;
+            let payload_json =
+                serde_json::to_string(&validated).map_err(|err| FfiOutboxError::Internal {
+                    reason: format!("failed to serialize validated draft payload: {err}"),
+                })?;
+            let attachment_paths: Vec<String> = validated
+                .attachments
+                .iter()
+                .map(|a| a.file_path.clone())
+                .collect();
+            let edited = self.outbox.commit_edit_before_send(
+                &active.entry_id,
+                &core_key.environment_id,
+                &core_key.scope_id,
+                &active.client_request_id,
+                payload_json,
+                attachment_paths,
+                now_ms,
+            )?;
+            let removed = self.active_edits.remove(&core_key);
+            let stashed = removed.and_then(|s| s.stashed_draft);
+            self.record_completed_edit(
+                active.edit_session_id,
+                CompletedEditRecord::Committed {
+                    entry_id: edited.entry_id.clone(),
+                    client_request_id: edited.client_request_id.clone(),
+                },
+            );
+            let draft_cleared =
+                self.restore_stashed_draft(&core_key, stashed, preserve_model_selection, now_ms);
+            return Ok(FfiSubmitDraftOutcome {
+                enqueue_outcome: OutboxEnqueueOutcome::Enqueued {
+                    entry: Box::new(edited),
+                }
+                .into(),
+                draft_cleared,
+            });
+        }
+
+        match self.completed_edit_sessions.get(&edit_session_id).cloned() {
+            Some(CompletedEditRecord::Committed {
+                entry_id,
+                client_request_id,
+            }) => {
+                let status = self
+                    .outbox
+                    .lookup_idempotent_status(&client_request_id)
+                    .map_or(OutboxEntryStatus::Queued, |(_, s)| s);
+                Ok(FfiSubmitDraftOutcome {
+                    enqueue_outcome: OutboxEnqueueOutcome::DuplicateIgnored {
+                        entry_id,
+                        client_request_id,
+                        status,
+                    }
+                    .into(),
+                    draft_cleared: false,
+                })
+            }
+            Some(CompletedEditRecord::Cancelled) => Err(FfiOutboxError::Conflict {
+                reason: format!("edit session {edit_session_id} was cancelled or invalidated"),
+            }),
+            None => Err(FfiOutboxError::Conflict {
+                reason: format!("edit session {edit_session_id} is not active"),
+            }),
+        }
+    }
+
     /// Atomically cancel an active edit session, release the ownership-verified outbox
-    /// reservation, and restore any stashed pre-edit draft.
+    /// reservation, record it cancelled, and restore any stashed pre-edit draft.
     pub(crate) fn cancel_editing_outbox_entry_atomic(
         &mut self,
         key: &ComposerDraftKey,
@@ -123,12 +233,12 @@ impl ComposerOutboxState {
                 now_ms,
             )
             .ok();
+        self.record_completed_edit(session.edit_session_id, CompletedEditRecord::Cancelled);
         self.restore_stashed_draft(key, session.stashed_draft, false, now_ms);
         Ok(released)
     }
 
-    /// Atomically cancel an outbox entry and invalidate any bound edit session (restoring the
-    /// user's stashed pre-edit draft) so a cancelled entry can never leave a stale edit behind.
+    /// Atomically cancel an outbox entry and invalidate any bound edit session.
     pub(crate) fn cancel_outbox_entry_atomic(
         &mut self,
         entry_id: &str,
@@ -146,9 +256,39 @@ impl ComposerOutboxState {
         if let Some(key) = matching_key
             && let Some(session) = self.active_edits.remove(&key)
         {
+            self.record_completed_edit(session.edit_session_id, CompletedEditRecord::Cancelled);
             self.restore_stashed_draft(&key, session.stashed_draft, false, now_ms);
         }
         Ok(removed)
+    }
+
+    /// Advance the tombstone floor and prune any orphaned edit sessions invalidated by it.
+    pub(crate) fn set_tombstone_floor_atomic(
+        &mut self,
+        environment_id: String,
+        floor_epoch: u64,
+        now_ms: u64,
+    ) -> u32 {
+        let count = self
+            .outbox
+            .set_tombstone_floor(environment_id, floor_epoch, now_ms);
+        let orphaned_keys: Vec<ComposerDraftKey> = self
+            .active_edits
+            .iter()
+            .filter(|(_, session)| {
+                !self.outbox.get_entry(&session.entry_id).is_some_and(|e| {
+                    e.is_editing && e.client_request_id == session.client_request_id
+                })
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in orphaned_keys {
+            if let Some(session) = self.active_edits.remove(&key) {
+                self.record_completed_edit(session.edit_session_id, CompletedEditRecord::Cancelled);
+                self.restore_stashed_draft(&key, session.stashed_draft, false, now_ms);
+            }
+        }
+        count
     }
 
     /// Clear a draft and release any owned edit reservation atomically.
@@ -166,6 +306,7 @@ impl ComposerOutboxState {
                 &session.client_request_id,
                 now_ms,
             );
+            self.record_completed_edit(session.edit_session_id, CompletedEditRecord::Cancelled);
             self.restore_stashed_draft(
                 key,
                 session.stashed_draft,
@@ -178,7 +319,10 @@ impl ComposerOutboxState {
             .clear_draft(key, preserve_model_selection, now_ms)
     }
 
-    /// Atomically commit an owned edit session OR enqueue a new entry idempotently.
+    /// Atomically enqueue a NEW outbound message from the thread's composer draft.
+    ///
+    /// Rejects with `Conflict` if an edit session is currently active for `core_key` (callers
+    /// must use `commit_editing_outbox_entry` with the explicit `edit_session_id` token).
     pub(crate) fn submit_draft_atomic(
         &mut self,
         core_key: ComposerDraftKey,
@@ -188,36 +332,9 @@ impl ComposerOutboxState {
         preserve_model_selection: bool,
         now_ms: u64,
     ) -> Result<FfiSubmitDraftOutcome, FfiOutboxError> {
-        if let Some(session) = self.active_edits.get(&core_key).cloned() {
-            let validated = self.composer.validate_for_send(&core_key, now_ms)?;
-            let payload_json =
-                serde_json::to_string(&validated).map_err(|err| FfiOutboxError::Internal {
-                    reason: format!("failed to serialize validated draft payload: {err}"),
-                })?;
-            let attachment_paths: Vec<String> = validated
-                .attachments
-                .iter()
-                .map(|a| a.file_path.clone())
-                .collect();
-            let edited = self.outbox.commit_edit_before_send(
-                &session.entry_id,
-                &core_key.environment_id,
-                &core_key.scope_id,
-                &session.client_request_id,
-                payload_json,
-                attachment_paths,
-                now_ms,
-            )?;
-            let removed_session = self.active_edits.remove(&core_key);
-            let stashed = removed_session.and_then(|s| s.stashed_draft);
-            let draft_cleared =
-                self.restore_stashed_draft(&core_key, stashed, preserve_model_selection, now_ms);
-            return Ok(FfiSubmitDraftOutcome {
-                enqueue_outcome: OutboxEnqueueOutcome::Enqueued {
-                    entry: Box::new(edited),
-                }
-                .into(),
-                draft_cleared,
+        if self.active_edits.contains_key(&core_key) {
+            return Err(FfiOutboxError::Conflict {
+                reason: "cannot submit a new draft while an edit session is active; commit via commit_editing_outbox_entry or cancel editing first".into(),
             });
         }
 
@@ -301,12 +418,18 @@ impl ComposerOutboxState {
         }
         if self.active_edits.contains_key(&key) {
             return Err(FfiOutboxError::Conflict {
-                reason: "draft already has an active edit session; cancel or submit it first"
+                reason: "draft already has an active edit session; cancel or commit it first"
                     .into(),
             });
         }
+        if !self.composer.can_store_draft(&key) {
+            return Err(FfiOutboxError::CapacityExceeded {
+                resource: "composer_drafts".into(),
+                limit: MAX_DRAFTS_STORED as u64,
+            });
+        }
 
-        // Pre-validate entry ownership & state BEFORE mutating either store (zero spurious events on failure).
+        // Pre-validate entry kind, ownership, state, and lossless payload hydration BEFORE mutating.
         let entry = self
             .outbox
             .get_entry(entry_id)
@@ -314,6 +437,17 @@ impl ComposerOutboxState {
                 entry_id: entry_id.to_owned(),
             })?
             .clone();
+        if !matches!(
+            entry.kind,
+            OutboxEntryKind::ThreadMessage | OutboxEntryKind::BotMessage
+        ) {
+            return Err(FfiOutboxError::Conflict {
+                reason: format!(
+                    "outbox entry `{entry_id}` kind {:?} cannot be edited in composer",
+                    entry.kind
+                ),
+            });
+        }
         if entry.environment_id != key.environment_id || entry.scope_id != key.scope_id {
             return Err(FfiOutboxError::Conflict {
                 reason: format!(
@@ -331,10 +465,10 @@ impl ComposerOutboxState {
             });
         }
 
-        let hydrated = hydrate_edit_draft(&key, &entry, initial_text_override, now_ms);
+        let hydrated = hydrate_edit_draft_strict(&key, &entry, initial_text_override, now_ms)?;
         let stashed_draft = self.composer.get_draft(&key).cloned();
 
-        // Reserve outbox entry AFTER all preconditions passed.
+        // Reserve outbox entry ONLY after all composer & payload preconditions succeeded.
         let reserved = self.outbox.begin_editing_entry(
             entry_id,
             &key.environment_id,
@@ -355,9 +489,11 @@ impl ComposerOutboxState {
             }
         };
 
+        let edit_session_id = self.alloc_edit_session_id();
         self.active_edits.insert(
             key,
             ActiveEditSession {
+                edit_session_id,
                 entry_id: reserved.entry_id,
                 client_request_id: reserved.client_request_id,
                 stashed_draft,
@@ -380,63 +516,5 @@ impl ComposerOutboxState {
             self.composer
                 .clear_draft(key, preserve_model_selection, now_ms)
         }
-    }
-}
-
-fn hydrate_edit_draft(
-    key: &ComposerDraftKey,
-    entry: &OutboxEntry,
-    initial_text_override: Option<String>,
-    now_ms: u64,
-) -> ComposerDraftState {
-    if let Ok(validated) = serde_json::from_str::<ValidatedSendPayload>(&entry.payload_json) {
-        let text = initial_text_override.unwrap_or(validated.text);
-        let attachment_paths = validated
-            .attachments
-            .iter()
-            .map(|a| a.file_path.clone())
-            .collect();
-        ComposerDraftState {
-            key: key.clone(),
-            draft: ComposerDraft {
-                text,
-                attachment_paths,
-                updated_at_ms: now_ms,
-            },
-            attachments: validated.attachments,
-            model_selection: validated.model_selection,
-            reply_to_message_id: validated.reply_to_message_id,
-            editing_outbox_entry_id: Some(entry.entry_id.clone()),
-        }
-    } else {
-        let text = initial_text_override.unwrap_or_default();
-        ComposerDraftState {
-            key: key.clone(),
-            draft: ComposerDraft {
-                text,
-                attachment_paths: Vec::new(),
-                updated_at_ms: now_ms,
-            },
-            attachments: Vec::new(),
-            model_selection: None,
-            reply_to_message_id: None,
-            editing_outbox_entry_id: Some(entry.entry_id.clone()),
-        }
-    }
-}
-
-fn map_outbox_ffi_to_composer_err(err: FfiOutboxError) -> FfiComposerError {
-    match err {
-        FfiOutboxError::EntryNotFound { entry_id } => FfiComposerError::NotFound {
-            entity: "outbox_entry".into(),
-            id: entry_id,
-        },
-        FfiOutboxError::InvalidInput { field, reason } => {
-            FfiComposerError::InvalidDraft { field, reason }
-        }
-        FfiOutboxError::Poisoned => FfiComposerError::Poisoned,
-        other => FfiComposerError::Conflict {
-            reason: other.to_string(),
-        },
     }
 }

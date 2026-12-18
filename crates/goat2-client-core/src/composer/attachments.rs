@@ -44,15 +44,15 @@ pub struct ComposerAttachmentManifest {
 ///
 /// Note: callers opening the file on disk must still enforce filesystem-level symlink containment.
 pub fn validate_attachment_path(raw: &str) -> Result<String, ComposerError> {
+    if contains_ascii_control(raw) || raw.contains('\\') {
+        return Err(ComposerError::InvalidAttachmentPath {
+            reason: "attachment path contains forbidden control or backslash characters".into(),
+        });
+    }
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(ComposerError::InvalidAttachmentPath {
             reason: "attachment path must not be empty".into(),
-        });
-    }
-    if contains_ascii_control(trimmed) || trimmed.contains('\\') {
-        return Err(ComposerError::InvalidAttachmentPath {
-            reason: "attachment path contains forbidden control or backslash characters".into(),
         });
     }
 

@@ -282,9 +282,10 @@ fn editing_queued_entry_blocks_dispatch_until_atomic_commit_or_cancel() {
         .unwrap();
 
     // Begin editing reserves the queued outbox entry -> dispatch MUST skip it.
-    handle
+    let edit_draft = handle
         .begin_editing_outbox_entry(key.clone(), "e-edit".into(), "updated text".into(), 1_100)
         .unwrap();
+    let session_id = edit_draft.edit_session_id.expect("edit_session_id");
     assert!(
         handle
             .take_ready_for_dispatch("env-1".into(), 1, 1_150, 4)
@@ -292,16 +293,22 @@ fn editing_queued_entry_blocks_dispatch_until_atomic_commit_or_cancel() {
             .is_empty()
     );
 
-    // Atomic submit commits edited payload, clears reservation & draft, and unlocks dispatch.
-    let committed = handle
-        .submit_draft_to_outbox(
-            key,
-            "ignored".into(),
-            "ignored".into(),
+    // Calling submit_draft_to_outbox while editing MUST fail with Conflict.
+    assert!(matches!(
+        handle.submit_draft_to_outbox(
+            key.clone(),
+            "new-id".into(),
+            "new-req".into(),
             FfiOutboxEntryKind::ThreadMessage,
             false,
-            1_200,
-        )
+            1_160,
+        ),
+        Err(FfiOutboxError::Conflict { .. })
+    ));
+
+    // Token-verified commit updates payload, clears reservation & draft, and unlocks dispatch.
+    let committed = handle
+        .commit_editing_outbox_entry(key, session_id, false, 1_200)
         .unwrap();
     assert!(committed.draft_cleared);
 
@@ -447,16 +454,10 @@ fn edit_reservations_enforce_env_scope_cancel_invalidation_and_hydrate_original_
             .is_empty()
     );
 
-    // 3) Commit edit -> dispatches edited msg WITH original.txt, and restores unrelated draft with other-draft.txt!
+    // 3) Commit edit with exact token -> dispatches edited msg WITH original.txt, and restores unrelated draft!
+    let edit_session_id = edit_state.edit_session_id.expect("edit_session_id");
     handle
-        .submit_draft_to_outbox(
-            key_a.clone(),
-            "unused".into(),
-            "unused".into(),
-            FfiOutboxEntryKind::ThreadMessage,
-            false,
-            1_060,
-        )
+        .commit_editing_outbox_entry(key_a.clone(), edit_session_id, false, 1_060)
         .unwrap();
     let restored_draft = handle.get_draft(key_a.clone()).unwrap().unwrap();
     assert_eq!(restored_draft.text, "unrelated draft");

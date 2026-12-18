@@ -126,6 +126,11 @@ impl ComposerStore {
         self.drafts.get(key)
     }
 
+    /// Check whether `key` can be stored without exceeding [`MAX_DRAFTS_STORED`].
+    pub fn can_store_draft(&self, key: &ComposerDraftKey) -> bool {
+        self.drafts.contains_key(key) || self.drafts.len() < MAX_DRAFTS_STORED
+    }
+
     /// Create or update draft text for `key`, rejecting NUL bytes and oversized payloads.
     pub fn set_draft_text(
         &mut self,

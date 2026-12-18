@@ -134,6 +134,8 @@ fn attachment_security_rejects_traversal_bad_digest_and_rebases_ios_container_uu
         "file:///doc/t3-composer-attachments/sub/.\t./file",
         "file:///doc/t3-composer-attachments/sub/%2e\t%2e/file",
         "file:///doc/t3-composer-attachments/sub/%2e%09%2e/file",
+        "\tfile:///docs/a.png",
+        "/docs/a.png\n",
         "file://evil-host/t3-composer-attachments/a.png",
         "data:text/plain,Hi",
         "content:item",

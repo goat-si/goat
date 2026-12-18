@@ -100,7 +100,7 @@ impl ComposerOutboxHandle {
             .composer
             .get_draft(&key.into())
             .cloned()
-            .map(Into::into))
+            .map(|state| guard.to_ffi_draft(state)))
     }
 
     pub fn set_draft_text(
@@ -109,10 +109,9 @@ impl ComposerOutboxHandle {
         text: String,
         now_ms: u64,
     ) -> Result<FfiComposerDraftState, FfiComposerError> {
-        self.mutate_composer(|store| {
+        self.mutate_composer_draft(|store| {
             store
                 .set_draft_text(key.into(), text, now_ms)
-                .map(Into::into)
                 .map_err(Into::into)
         })
     }
@@ -123,10 +122,9 @@ impl ComposerOutboxHandle {
         manifest: FfiComposerAttachment,
         now_ms: u64,
     ) -> Result<FfiComposerDraftState, FfiComposerError> {
-        self.mutate_composer(|store| {
+        self.mutate_composer_draft(|store| {
             store
                 .add_attachment(key.into(), manifest.into(), now_ms)
-                .map(Into::into)
                 .map_err(Into::into)
         })
     }
@@ -152,10 +150,9 @@ impl ComposerOutboxHandle {
         now_ms: u64,
     ) -> Result<FfiComposerDraftState, FfiComposerError> {
         let core_key: ComposerDraftKey = key.into();
-        self.mutate_composer(|store| {
+        self.mutate_composer_draft(|store| {
             store
                 .rebase_draft_attachments(&core_key, &current_documents_uri, now_ms)
-                .map(Into::into)
                 .map_err(Into::into)
         })
     }
@@ -166,10 +163,9 @@ impl ComposerOutboxHandle {
         selection: FfiComposerModelSelection,
         now_ms: u64,
     ) -> Result<FfiComposerDraftState, FfiComposerError> {
-        self.mutate_composer(|store| {
+        self.mutate_composer_draft(|store| {
             store
                 .set_model_selection(key.into(), selection.into(), now_ms)
-                .map(Into::into)
                 .map_err(Into::into)
         })
     }
@@ -183,19 +179,20 @@ impl ComposerOutboxHandle {
     ) -> Result<FfiComposerDraftState, FfiComposerError> {
         let (result, wake) = {
             let mut guard = self.lock_state_composer()?;
-            let result = guard.set_draft_context_atomic(
+            let state = guard.set_draft_context_atomic(
                 key.into(),
                 reply_to_message_id,
                 editing_outbox_entry_id,
                 now_ms,
             )?;
+            let ffi = guard.to_ffi_draft(state);
             let wake = guard.take_wake();
-            (result, wake)
+            (ffi, wake)
         };
         if let Some(pending) = wake {
             self.notify_wake(pending);
         }
-        Ok(result.into())
+        Ok(result)
     }
 
     pub fn begin_editing_outbox_entry(
@@ -207,19 +204,45 @@ impl ComposerOutboxHandle {
     ) -> Result<FfiComposerDraftState, FfiOutboxError> {
         let (result, wake) = {
             let mut guard = self.lock_state_outbox()?;
-            let result = guard.begin_editing_outbox_entry_atomic(
+            let state = guard.begin_editing_outbox_entry_atomic(
                 key.into(),
                 &entry_id,
                 initial_text,
                 now_ms,
             )?;
+            let ffi = guard.to_ffi_draft(state);
             let wake = guard.take_wake();
-            (result, wake)
+            (ffi, wake)
         };
         if let Some(pending) = wake {
             self.notify_wake(pending);
         }
-        Ok(result.into())
+        Ok(result)
+    }
+
+    /// Commit an active outbox edit session using its exact `edit_session_id` token.
+    pub fn commit_editing_outbox_entry(
+        &self,
+        key: FfiComposerDraftKey,
+        edit_session_id: u64,
+        preserve_model_selection: bool,
+        now_ms: u64,
+    ) -> Result<FfiSubmitDraftOutcome, FfiOutboxError> {
+        let (outcome, wake) = {
+            let mut guard = self.lock_state_outbox()?;
+            let outcome = guard.commit_editing_outbox_entry_atomic(
+                key.into(),
+                edit_session_id,
+                preserve_model_selection,
+                now_ms,
+            )?;
+            let wake = guard.take_wake();
+            (outcome, wake)
+        };
+        if let Some(pending) = wake {
+            self.notify_wake(pending);
+        }
+        Ok(outcome)
     }
 
     pub fn cancel_editing_outbox_entry(
@@ -312,9 +335,16 @@ impl ComposerOutboxHandle {
         floor_epoch: u64,
         now_ms: u64,
     ) -> Result<u32, FfiOutboxError> {
-        self.mutate_outbox(|outbox| {
-            Ok(outbox.set_tombstone_floor(environment_id, floor_epoch, now_ms))
-        })
+        let (count, wake) = {
+            let mut guard = self.lock_state_outbox()?;
+            let count = guard.set_tombstone_floor_atomic(environment_id, floor_epoch, now_ms);
+            let wake = guard.take_wake();
+            (count, wake)
+        };
+        if let Some(pending) = wake {
+            self.notify_wake(pending);
+        }
+        Ok(count)
     }
 
     pub fn enqueue_outbox_entry(

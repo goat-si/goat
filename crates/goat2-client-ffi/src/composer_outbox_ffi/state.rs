@@ -1,26 +1,29 @@
 //! Internal state container, independent per-queue wake arming, handle locking helpers, and
 //! standalone pure UniFFI helpers for `composer_outbox_ffi`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, MutexGuard, PoisonError};
 
 use goat2_client_core::composer::{
-    ComposerDraftKey, ComposerStore, extract_trigger, rebase_ios_container_attachment_path,
-    replace_trigger_token,
+    ComposerDraft, ComposerDraftKey, ComposerDraftState, ComposerStore, ValidatedSendPayload,
+    extract_trigger, rebase_ios_container_attachment_path, replace_trigger_token,
+    validate_attachment_manifest,
 };
 use goat2_client_core::contracts::DEFAULT_DRAIN_BATCH_BYTES;
-use goat2_client_core::outbox_delivery::{OutboxDeliveryEngine, RetryPolicy};
+use goat2_client_core::outbox_delivery::{OutboxDeliveryEngine, OutboxEntry, RetryPolicy};
 
-use crate::composer_outbox_ffi::edit_session::ActiveEditSession;
+use crate::composer_outbox_ffi::edit_session::{ActiveEditSession, CompletedEditRecord};
 use crate::composer_outbox_ffi::handle::ComposerOutboxHandle;
 use crate::composer_outbox_ffi::outbox_types::{FfiComposerOutboxWakeSignal, FfiOutboxError};
 use crate::composer_outbox_ffi::types::{
-    ComposerOutboxWakeListener, FfiComposerError, FfiComposerTriggerMatch, FfiTokenReplacement,
+    ComposerOutboxWakeListener, FfiComposerDraftState, FfiComposerError, FfiComposerTriggerMatch,
+    FfiTokenReplacement,
 };
 
 const MAX_DRAIN_BUDGET_BYTES: u64 = 1024 * 1024;
+pub(crate) const MAX_COMPLETED_EDIT_SESSIONS: usize = 1_024;
 
 /// Standalone pure `@mention` / `/slash` / `$skill` trigger extractor for Swift & Kotlin editors.
 #[uniffi::export]
@@ -74,6 +77,9 @@ pub(crate) struct ComposerOutboxState {
     pub(crate) composer: ComposerStore,
     pub(crate) outbox: OutboxDeliveryEngine,
     pub(crate) active_edits: BTreeMap<ComposerDraftKey, ActiveEditSession>,
+    pub(crate) next_edit_session_id: u64,
+    pub(crate) completed_edit_order: VecDeque<u64>,
+    pub(crate) completed_edit_sessions: BTreeMap<u64, CompletedEditRecord>,
     /// Independently armed per queue so draining composer vs outbox in any order never permanently
     /// suppresses wakes for the other queue.
     pub(crate) composer_wake_armed: bool,
@@ -86,9 +92,40 @@ impl ComposerOutboxState {
             composer: ComposerStore::new(),
             outbox: OutboxDeliveryEngine::new(policy),
             active_edits: BTreeMap::new(),
+            next_edit_session_id: 0,
+            completed_edit_order: VecDeque::new(),
+            completed_edit_sessions: BTreeMap::new(),
             composer_wake_armed: true,
             outbox_wake_armed: true,
         }
+    }
+
+    pub(crate) fn alloc_edit_session_id(&mut self) -> u64 {
+        self.next_edit_session_id = self.next_edit_session_id.saturating_add(1);
+        self.next_edit_session_id
+    }
+
+    pub(crate) fn record_completed_edit(&mut self, id: u64, record: CompletedEditRecord) {
+        if self.completed_edit_sessions.contains_key(&id) {
+            return;
+        }
+        while self.completed_edit_order.len() >= MAX_COMPLETED_EDIT_SESSIONS {
+            if let Some(evicted) = self.completed_edit_order.pop_front() {
+                self.completed_edit_sessions.remove(&evicted);
+            }
+        }
+        self.completed_edit_order.push_back(id);
+        self.completed_edit_sessions.insert(id, record);
+    }
+
+    pub(crate) fn to_ffi_draft(&self, state: ComposerDraftState) -> FfiComposerDraftState {
+        let session_id = self
+            .active_edits
+            .get(&state.key)
+            .map(|session| session.edit_session_id);
+        let mut ffi: FfiComposerDraftState = state.into();
+        ffi.edit_session_id = session_id;
+        ffi
     }
 
     pub(crate) fn take_wake(&mut self) -> Option<PendingWake> {
@@ -170,6 +207,23 @@ impl ComposerOutboxHandle {
         Ok(result)
     }
 
+    pub(crate) fn mutate_composer_draft(
+        &self,
+        op: impl FnOnce(&mut ComposerStore) -> Result<ComposerDraftState, FfiComposerError>,
+    ) -> Result<FfiComposerDraftState, FfiComposerError> {
+        let (result, wake) = {
+            let mut guard = self.lock_state_composer()?;
+            let state = op(&mut guard.composer)?;
+            let ffi = guard.to_ffi_draft(state);
+            let wake = guard.take_wake();
+            (ffi, wake)
+        };
+        if let Some(pending) = wake {
+            self.notify_wake(pending);
+        }
+        Ok(result)
+    }
+
     pub(crate) fn mutate_outbox<R>(
         &self,
         op: impl FnOnce(&mut OutboxDeliveryEngine) -> Result<R, FfiOutboxError>,
@@ -205,5 +259,104 @@ impl ComposerOutboxHandle {
                 guard.rearm_failed_wake(pending);
             }
         }
+    }
+}
+
+/// Allowed camelCase JSON keys of [`ValidatedSendPayload`] for lossless edit hydration.
+const VALIDATED_PAYLOAD_KEYS: &[&str] = &[
+    "key",
+    "text",
+    "attachments",
+    "modelSelection",
+    "replyToMessageId",
+    "totalAttachmentBytes",
+    "validatedAtMs",
+];
+
+/// Strictly parse and verify that an outbox entry's payload & attachment paths round-trip
+/// losslessly into a [`ComposerDraftState`].
+pub(crate) fn hydrate_edit_draft_strict(
+    key: &ComposerDraftKey,
+    entry: &OutboxEntry,
+    initial_text_override: Option<String>,
+    now_ms: u64,
+) -> Result<ComposerDraftState, FfiOutboxError> {
+    let raw_value: serde_json::Value =
+        serde_json::from_str(&entry.payload_json).map_err(|err| FfiOutboxError::InvalidJson {
+            context: "outbox.edit.payload_json".into(),
+            reason: err.to_string(),
+        })?;
+    let obj = raw_value
+        .as_object()
+        .ok_or_else(|| FfiOutboxError::Conflict {
+            reason: "raw non-object outbox payload cannot be losslessly edited in composer".into(),
+        })?;
+    for field in obj.keys() {
+        if !VALIDATED_PAYLOAD_KEYS.contains(&field.as_str()) {
+            return Err(FfiOutboxError::Conflict {
+                reason: format!(
+                    "outbox payload contains non-composer field `{field}` that would be lost on edit"
+                ),
+            });
+        }
+    }
+
+    let validated: ValidatedSendPayload =
+        serde_json::from_value(raw_value).map_err(|err| FfiOutboxError::Conflict {
+            reason: format!(
+                "outbox payload is not a lossless composer ValidatedSendPayload: {err}"
+            ),
+        })?;
+    if validated.key != *key {
+        return Err(FfiOutboxError::Conflict {
+            reason: "outbox payload draft key does not match entry scope".into(),
+        });
+    }
+    let hydrated_paths: Vec<String> = validated
+        .attachments
+        .iter()
+        .map(|a| a.file_path.clone())
+        .collect();
+    if hydrated_paths != entry.attachment_paths {
+        return Err(FfiOutboxError::Conflict {
+            reason: "outbox entry attachment_paths do not match hydrated payload attachments"
+                .into(),
+        });
+    }
+    for attachment in &validated.attachments {
+        validate_attachment_manifest(attachment)?;
+    }
+
+    let text = initial_text_override.unwrap_or(validated.text);
+    Ok(ComposerDraftState {
+        key: key.clone(),
+        draft: ComposerDraft {
+            text,
+            attachment_paths: hydrated_paths,
+            updated_at_ms: now_ms,
+        },
+        attachments: validated.attachments,
+        model_selection: validated.model_selection,
+        reply_to_message_id: validated.reply_to_message_id,
+        editing_outbox_entry_id: Some(entry.entry_id.clone()),
+    })
+}
+
+pub(crate) fn map_outbox_ffi_to_composer_err(err: FfiOutboxError) -> FfiComposerError {
+    match err {
+        FfiOutboxError::EntryNotFound { entry_id } => FfiComposerError::NotFound {
+            entity: "outbox_entry".into(),
+            id: entry_id,
+        },
+        FfiOutboxError::InvalidInput { field, reason } => {
+            FfiComposerError::InvalidDraft { field, reason }
+        }
+        FfiOutboxError::CapacityExceeded { resource, limit } => {
+            FfiComposerError::CapacityExceeded { resource, limit }
+        }
+        FfiOutboxError::Poisoned => FfiComposerError::Poisoned,
+        other => FfiComposerError::Conflict {
+            reason: other.to_string(),
+        },
     }
 }

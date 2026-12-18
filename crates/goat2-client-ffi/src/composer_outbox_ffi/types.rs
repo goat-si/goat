@@ -226,6 +226,8 @@ pub struct FfiComposerDraftState {
     pub model_selection: Option<FfiComposerModelSelection>,
     pub reply_to_message_id: Option<String>,
     pub editing_outbox_entry_id: Option<String>,
+    /// Monotonic edit reservation token present while this draft is editing a queued outbox entry.
+    pub edit_session_id: Option<u64>,
 }
 
 impl From<ComposerDraftState> for FfiComposerDraftState {
@@ -239,6 +241,7 @@ impl From<ComposerDraftState> for FfiComposerDraftState {
             model_selection: v.model_selection.map(Into::into),
             reply_to_message_id: v.reply_to_message_id,
             editing_outbox_entry_id: v.editing_outbox_entry_id,
+            edit_session_id: None,
         }
     }
 }

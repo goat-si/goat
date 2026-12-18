@@ -12,6 +12,8 @@ mod state;
 mod types;
 
 #[cfg(test)]
+mod edit_tests;
+#[cfg(test)]
 mod tests;
 
 pub use goat2_client_core::composer::ComposerError;
