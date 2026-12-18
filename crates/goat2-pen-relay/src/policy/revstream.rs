@@ -15,7 +15,7 @@ use hyper::body::Body as HttpBody;
 use hyper::header::HeaderMap;
 use hyper::{Method, Request, Response};
 use subtle::ConstantTimeEq as _;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use super::Token;
 use super::core::Policy;
@@ -156,21 +156,39 @@ struct StreamLoop {
 }
 
 impl StreamLoop {
-    async fn send(&self, b: Vec<u8>) -> bool {
-        b.is_empty() || self.out.send(Bytes::from(b)).await.is_ok()
+    /// Sends one chunk; false when the client went or the relay closed (Go's write error and `revStop`), so a stream
+    /// blocked on a slow client still ends at Close.
+    async fn send(&self, stop: &mut watch::Receiver<bool>, b: Vec<u8>) -> bool {
+        if b.is_empty() {
+            return true;
+        }
+        tokio::select! {
+            r = self.out.send(Bytes::from(b)) => r.is_ok(),
+            _ = stop.wait_for(|v| *v) => false,
+        }
     }
 
-    async fn run(mut self) {
+    /// One chunk per event line, as Go writes them (no unbounded catch-up chunk).
+    async fn send_all(&self, stop: &mut watch::Receiver<bool>, lines: Vec<Vec<u8>>) -> bool {
+        for l in lines {
+            if !self.send(stop, l).await {
+                return false;
+            }
+        }
+        true
+    }
+
+    async fn run(mut self, first: Vec<Vec<u8>>) {
         let mut stop = self.rev.stop.subscribe();
+        if *stop.borrow_and_update() || !self.send_all(&mut stop, first).await {
+            return;
+        }
         let start = tokio::time::Instant::now() + self.keepalive;
         let mut ticker = tokio::time::interval_at(start, self.keepalive);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            if *stop.borrow_and_update() {
-                return;
-            }
-            let chunk = tokio::select! {
-                _ = stop.changed() => return,
+            let lines = tokio::select! {
+                _ = stop.wait_for(|v| *v) => return,
                 _ = self.out.closed() => return,
                 ev = self.sub.events.recv() => {
                     let Some(ev) = ev else { return };
@@ -178,7 +196,7 @@ impl StreamLoop {
                         continue;
                     }
                     self.last_sent = ev.event_id;
-                    event_line(&ev, &self.epoch, self.sse).unwrap_or_default()
+                    event_line(&ev, &self.epoch, self.sse).into_iter().collect()
                 }
                 r = self.sub.resync.recv() => {
                     if r.is_none() {
@@ -186,22 +204,20 @@ impl StreamLoop {
                     }
                     let now = GoTime::from_system(self.clock.now());
                     let (snap, latest) = self.rev.store().snapshot_since(0, now);
-                    let mut out = control_line("resync", &self.epoch, latest, self.sse);
+                    let mut out = vec![control_line("resync", &self.epoch, latest, self.sse)];
                     for ev in &snap {
-                        if let Some(b) = event_line(ev, &self.epoch, self.sse) {
-                            out.extend_from_slice(&b);
-                        }
+                        out.extend(event_line(ev, &self.epoch, self.sse));
                         self.last_sent = self.last_sent.max(ev.event_id);
                     }
                     self.last_sent = self.last_sent.max(latest);
-                    out.extend_from_slice(&control_line("synced", &self.epoch, latest, self.sse));
+                    out.push(control_line("synced", &self.epoch, latest, self.sse));
                     out
                 }
                 _ = ticker.tick() => {
-                    if self.sse { b": keepalive\n\n".to_vec() } else { b"{\"type\":\"keepalive\"}\n".to_vec() }
+                    vec![if self.sse { b": keepalive\n\n".to_vec() } else { b"{\"type\":\"keepalive\"}\n".to_vec() }]
                 }
             };
-            if !self.send(chunk).await {
+            if !self.send_all(&mut stop, lines).await {
                 return;
             }
         }
@@ -399,13 +415,11 @@ impl Policy {
         let mut first = Vec::new();
         let mut last_sent = 0u64;
         for ev in &resume.snapshot {
-            if let Some(b) = event_line(ev, &resume.epoch, sse) {
-                first.extend_from_slice(&b);
-            }
+            first.extend(event_line(ev, &resume.epoch, sse));
             last_sent = last_sent.max(ev.event_id);
         }
         last_sent = last_sent.max(resume.latest);
-        first.extend_from_slice(&control_line("synced", &resume.epoch, resume.latest, sse));
+        first.push(control_line("synced", &resume.epoch, resume.latest, sse));
         let (tx, rx) = mpsc::channel(1);
         let looped = StreamLoop {
             rev: Arc::clone(&self.revocations),
@@ -417,11 +431,7 @@ impl Policy {
             keepalive: self.config.revocation_keepalive(),
             out: tx,
         };
-        tokio::spawn(async move {
-            if looped.out.send(Bytes::from(first)).await.is_ok() {
-                looped.run().await;
-            }
-        });
+        tokio::spawn(looped.run(first));
         reply.stream(200, rx)
     }
 }

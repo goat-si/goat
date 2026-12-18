@@ -175,7 +175,7 @@ impl Entitlement {
     pub fn decode(b: &[u8]) -> gojson::Decoded<Entitlement> {
         let raw = Raw::document(b)?;
         let mut e = Entitlement::default();
-        let mut scopes: Option<Vec<String>> = None;
+        let mut scopes = gojson::GoSlice::<String>::default();
         gojson::decode_struct(raw, ENT_FIELDS, false, &mut e, |e, i, v| match i {
             0 => gojson::set_string(&mut e.account_id, v),
             1 => gojson::set_string(&mut e.sub, v),
@@ -200,7 +200,7 @@ impl Entitlement {
             20 => gojson::set_i64(&mut e.expires_at, v),
             _ => gojson::set_string(&mut e.issuer, v),
         })?;
-        e.scopes = scopes.unwrap_or_default();
+        e.scopes = scopes.items().unwrap_or_default();
         Ok(e)
     }
 

@@ -96,6 +96,30 @@ pub fn ent_cases(cases: &mut Vec<Value>) {
             ent_server(),
         ),
         (
+            "scopes_reuse".into(),
+            jws(
+                H1,
+                &format!(
+                    r#"{{"accountId":"a","exp":{},"scopes":["a","b","c"],"scopes":["x"],"scopes":["y",null,null]}}"#,
+                    n + 60
+                ),
+                Some(1),
+            ),
+            ent_server(),
+        ),
+        (
+            "scopes_cleared".into(),
+            jws(
+                H1,
+                &format!(
+                    r#"{{"accountId":"a","exp":{},"scopes":["a","b"],"scopes":[],"scopes":[null,null]}}"#,
+                    n + 60
+                ),
+                Some(1),
+            ),
+            ent_server(),
+        ),
+        (
             "nulls".into(),
             jws(
                 H1,
@@ -484,6 +508,11 @@ pub fn ent_cases(cases: &mut Vec<Value>) {
         ("kid_empty", ok.clone(), ""),
         ("kid_long", ok.clone(), "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk"),
         ("undecodable", r#"{"exp":"x"}"#.into(), "k1"),
+        (
+            "float_tie",
+            r#"{"accountId":"a","controlRate":1000000000000000.25,"maxRateMiBs":1000000000000000.75,"exp":1}"#.into(),
+            "k1",
+        ),
     ];
     for (id, raw, kid) in sign {
         cases.push(json!({"id": format!("sign_{id}"), "kind": "ent_sign", "raw": raw, "kid": kid, "server": ent_server()}));
@@ -657,7 +686,8 @@ pub fn misc_cases(cases: &mut Vec<Value>) {
     }
     cases.push(json!({"id": "floats", "kind": "float", "server": {"now": NOW}, "floats": [
         0.0, -0.0, 1.0, 0.1, 1e21, 1e20, 999999999999999999999.0, 1e-6, 1e-7, 123456789.125, 33554432.0, 5e-324,
-        1.7976931348623157e308, 2.5e-10, -1.5e-9, 8192.0, 1e100
+        1.7976931348623157e308, 2.5e-10, -1.5e-9, 8192.0, 1e100, 1e15 + 0.25, 1e15 + 0.75, 0.3,
+        2.675, 2f64.powi(53) + 2.0, 1.0000000000000002, 4.35, 0.000001, 123456789012345680000.0
     ]}));
     let trust = json!({"now": NOW, "trust": ["10.0.0.0/8", "2001:db8::/32"], "trustCF": false});
     let trust_cf = json!({"now": NOW, "trust": ["10.0.0.0/8"], "trustCF": true});

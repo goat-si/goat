@@ -86,12 +86,12 @@ impl Saved {
     }
 }
 
-/// Decodes `{"v":..,"accounts":[..]}` as `json.Unmarshal` into Go's `meterState`: a repeated `accounts` member
-/// decodes into the elements the earlier one left.
+/// Decodes `{"v":..,"accounts":[..]}` as `json.Unmarshal` into Go's `meterState`: a repeated `accounts` member decodes into the
+/// elements the earlier one left, those a shorter array cut off included ([`gojson::GoSlice`]).
 fn decode(b: &[u8]) -> gojson::Decoded<(i64, Vec<Saved>)> {
     let raw = Raw::document(b)?;
     let mut v = 0i64;
-    let mut accounts: Option<Vec<Saved>> = None;
+    let mut accounts = gojson::GoSlice::<Saved>::default();
     gojson::decode_struct(
         raw,
         &["v", "accounts"],
@@ -101,76 +101,10 @@ fn decode(b: &[u8]) -> gojson::Decoded<(i64, Vec<Saved>)> {
             if i == 0 {
                 return gojson::set_int(v, val);
             }
-            if val.is_null() {
-                **acc = None;
-                return Ok(());
-            }
-            let items = Raw::document(val.bytes())?;
-            let b = items.bytes();
-            if b.first() != Some(&b'[') {
-                return Err(gojson::DecodeError);
-            }
-            let prev = acc.take().unwrap_or_default();
-            let mut list = Vec::new();
-            for (i, el) in array_items(b).into_iter().enumerate() {
-                let mut a = prev.get(i).cloned().unwrap_or_default();
-                a.apply(Raw::document(el)?)?;
-                list.push(a);
-            }
-            **acc = Some(list);
-            Ok(())
+            acc.apply(val, |a, el| a.apply(el))
         },
     )?;
-    Ok((v, accounts.unwrap_or_default()))
-}
-
-/// The raw elements of a validated JSON array.
-fn array_items(b: &[u8]) -> Vec<&[u8]> {
-    // Wrap the elements as object members to reuse the member walker: split at top-level commas.
-    let mut out = Vec::new();
-    let (mut depth, mut start, mut i, mut in_str) = (0usize, 1usize, 1usize, false);
-    while i < b.len() {
-        let c = b[i];
-        if in_str {
-            match c {
-                b'\\' => i += 1,
-                b'"' => in_str = false,
-                _ => {}
-            }
-        } else {
-            match c {
-                b'"' => in_str = true,
-                b'{' | b'[' => depth += 1,
-                b'}' | b']' if depth > 0 => depth -= 1,
-                b']' => {
-                    let el = trim_ws(&b[start..i]);
-                    if !el.is_empty() {
-                        out.push(el);
-                    }
-                    break;
-                }
-                b',' if depth == 0 => {
-                    out.push(trim_ws(&b[start..i]));
-                    start = i + 1;
-                }
-                _ => {}
-            }
-        }
-        i += 1;
-    }
-    out
-}
-
-fn trim_ws(b: &[u8]) -> &[u8] {
-    let s = b
-        .iter()
-        .position(|c| !c.is_ascii_whitespace())
-        .unwrap_or(b.len());
-    let e = b
-        .iter()
-        .rposition(|c| !c.is_ascii_whitespace())
-        .map_or(s, |e| e + 1);
-    &b[s..e]
+    Ok((v, accounts.items().unwrap_or_default()))
 }
 
 /// `parseMeterAccountKey`: `acct:<accountId>`, `node:<nodeId>`, or a legacy bare node id or account id (3 bytes or
@@ -217,10 +151,12 @@ fn parse_month(s: &str) -> Option<(i64, i64)> {
 }
 
 impl MeterBook {
-    /// `WriteMeter`: the accounts that are not idle, as `{"v":2,"accounts":[...]}` and a newline.
+    /// `WriteMeter`: the accounts that are not idle, as `{"v":2,"accounts":[...]}` and a newline, streamed through a buffer
+    /// one account at a time (the book's lock is held only to copy the account handles).
     pub fn write_meter(&self, w: &mut dyn Write) -> io::Result<()> {
         let now = self.now();
-        let mut out = format!("{{\"v\":{METER_STATE_VERSION},\"accounts\":[").into_bytes();
+        let mut bw = io::BufWriter::with_capacity(64 << 10, w);
+        write!(bw, "{{\"v\":{METER_STATE_VERSION},\"accounts\":[")?;
         let mut first = true;
         for (id, a) in self.snapshot() {
             if a.idle(now, self.meter) {
@@ -245,14 +181,13 @@ impl MeterBook {
                 .to_json()
                 .ok_or_else(|| io::Error::other("json: unsupported value: NaN or Inf"))?;
             if !first {
-                out.push(b',');
+                bw.write_all(b",")?;
             }
             first = false;
-            out.extend_from_slice(&gojson::marshal(&v));
+            bw.write_all(&gojson::marshal(&v))?;
         }
-        out.extend_from_slice(b"]}\n");
-        w.write_all(&out)?;
-        w.flush()
+        bw.write_all(b"]}\n")?;
+        bw.flush()
     }
 
     /// `RestoreMeter`: load a snapshot [`MeterBook::write_meter`] wrote, before the relay counts anything. An

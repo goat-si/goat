@@ -607,12 +607,13 @@ impl MeterBook {
     }
 
     pub(super) fn snapshot(&self) -> Vec<(String, Arc<Account>)> {
-        let b = self.lock();
-        let mut all: Vec<(String, Arc<Account>)> = b
-            .accounts
-            .iter()
-            .map(|(k, e)| (k.clone(), Arc::clone(&e.acct)))
-            .collect();
+        let mut all: Vec<(String, Arc<Account>)> = {
+            let b = self.lock();
+            b.accounts
+                .iter()
+                .map(|(k, e)| (k.clone(), Arc::clone(&e.acct)))
+                .collect()
+        };
         all.sort_by(|x, y| x.0.cmp(&y.0));
         all
     }

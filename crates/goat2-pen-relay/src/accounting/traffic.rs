@@ -141,6 +141,10 @@ impl LineQueue {
 /// Supplies the entitlement observe snapshot for relay lines (set when the relay takes entitlements).
 pub type ObserveSource = Box<dyn Fn() -> ObserveSnapshot + Send + Sync>;
 
+/// The core's pass over its live sessions (Go's `Summarize` walk of every room): each open session's new bytes
+/// ([`SessionTally::take_live`]).
+pub type Collect = Box<dyn Fn() -> Vec<LiveBytes> + Send + Sync>;
+
 struct Inner {
     since: GoTime,
     tokens: f64,
@@ -219,13 +223,13 @@ impl Traffic {
         GoTime::from_system(self.clock.now())
     }
 
-    /// `trafficStart`, once: the writer thread on `log`, and a timer calling `tick` (the core's `Summarize`) every
+    /// `trafficStart`, once: the writer thread on `log`, and a timer running `Summarize` with `collect` (the core's walk of its sessions) every
     /// [`SUMMARY_EVERY`] until [`Traffic::stop`]. Nothing starts after a stop.
     pub fn start(
-        &self,
+        self: &Arc<Self>,
         log: Box<dyn Write + Send>,
         observe: Option<ObserveSource>,
-        tick: Option<Box<dyn Fn() + Send>>,
+        collect: Option<Collect>,
     ) {
         let mut t = lock_inner(&self.inner);
         if t.started {
@@ -267,9 +271,10 @@ impl Traffic {
                 }
             }
         });
-        if let Some(tick) = tick {
+        if let Some(collect) = collect {
             let timer = Arc::new((Mutex::new(false), Condvar::new()));
             t.timer = Some(Arc::clone(&timer));
+            let traffic = Arc::downgrade(self);
             std::thread::spawn(move || {
                 let (stopped, cv) = &*timer;
                 let mut s = stopped.lock().unwrap_or_else(|e| e.into_inner());
@@ -283,7 +288,10 @@ impl Traffic {
                     }
                     if res.timed_out() {
                         drop(s);
-                        tick();
+                        let Some(traffic) = traffic.upgrade() else {
+                            return;
+                        };
+                        traffic.summarize_from(&*collect);
                         s = stopped.lock().unwrap_or_else(|e| e.into_inner());
                     }
                 }
@@ -420,13 +428,20 @@ impl Traffic {
     /// `summarize`: add the live sessions' new bytes, then queue a line per listed node that changed and one for the
     /// relay; nothing when nothing changed (a relay that takes entitlements always writes its line).
     pub fn summarize(&self, live: &[LiveBytes]) {
+        self.summarize_from(&|| live.to_vec());
+    }
+
+    /// Go's `Summarize`: collect the live sessions' new bytes and write the summary under one lock, so no other summary
+    /// (the timer's, or Close's last) runs while bytes taken from sessions are not counted yet.
+    pub fn summarize_from(&self, collect: &dyn Fn() -> Vec<LiveBytes>) {
         let _serial = self.summary.lock().unwrap_or_else(|e| e.into_inner());
+        let live = collect();
         let at = self.now();
         let mut t = lock_inner(&self.inner);
         if t.since.is_zero() {
             t.since = at;
         }
-        for l in live {
+        for l in &live {
             if l.to != 0 || l.from != 0 {
                 Self::add(&mut t, &l.node, l.listed, l.to, l.from, 0, at);
             }
@@ -500,7 +515,7 @@ impl Traffic {
         let deadline = Instant::now() + write_timeout;
         let mut expired = false;
         for _ in 0..FINAL_SUMMARIES {
-            self.summarize(&collect());
+            self.summarize_from(collect);
             let (taken, late) = self.flushed(deadline);
             expired = late;
             if !taken || !lock_inner(&self.inner).changed {
@@ -695,6 +710,48 @@ mod tests {
         t.control_over("zzzzzzzzzz", false, at);
         t.summarize(&[]);
         assert_eq!(t.lines_dropped(), 1, "a line after stop is dropped");
+    }
+
+    #[test]
+    fn close_waits_for_a_summary_holding_taken_bytes() {
+        // Go's summary lock spans collection to output (traffic.go:43-45,396-419): Close's last summary cannot run
+        // while a timer summary holds bytes it took from sessions, so those bytes reach the log.
+        let clock = Arc::new(Fixed(
+            SystemTime::UNIX_EPOCH + Duration::from_secs(1_767_225_600),
+        ));
+        let t = Traffic::new(clock);
+        let sink = Sink::default();
+        t.start(Box::new(sink.clone()), None, None);
+        let (taken_tx, taken_rx) = mpsc::channel();
+        let (go_tx, go_rx) = mpsc::channel::<()>();
+        let go_rx = Mutex::new(go_rx);
+        let timer = {
+            let t = Arc::clone(&t);
+            std::thread::spawn(move || {
+                t.summarize_from(&|| {
+                    taken_tx.send(()).unwrap();
+                    go_rx.lock().unwrap().recv().unwrap();
+                    vec![LiveBytes {
+                        node: "n".into(),
+                        listed: false,
+                        to: 23,
+                        from: 0,
+                    }]
+                });
+            })
+        };
+        taken_rx.recv().unwrap();
+        let closer = {
+            let t = Arc::clone(&t);
+            std::thread::spawn(move || t.stop(Duration::from_secs(10), &Vec::new))
+        };
+        std::thread::sleep(Duration::from_millis(100));
+        go_tx.send(()).unwrap();
+        timer.join().unwrap();
+        closer.join().unwrap();
+        let out = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
+        assert!(out.contains("\"event\":\"relay\",\"toNode\":23,"), "{out}");
+        assert_eq!(t.lines_dropped(), 0);
     }
 
     #[test]

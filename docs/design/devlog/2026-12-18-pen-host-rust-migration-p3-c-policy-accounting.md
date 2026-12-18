@@ -76,14 +76,14 @@ No manifest, lockfile, crate root or other lane folder changed; no new dependenc
 
 On `feat/p3-c-relay-policy` over `63f13bd1`, Linux x86_64 (the PR carries the exact head):
 
-- `cargo test --locked -p goat2-pen-relay` -> exit 0: lib 54 passed (P3-0's 17 and P3-C's 37), `p3c_admission` 4,
-  `p3c_go_parity` 1 (187 cases, all equal to Go), 0 failed, 0 ignored.
+- `cargo test --locked -p goat2-pen-relay` -> exit 0: lib 55 passed (P3-0's 17 and P3-C's 38), `p3c_admission` 6,
+  `p3c_go_parity` 1 (192 cases, all equal to Go), 0 failed, 0 ignored.
 - `p3c_go_parity` runs `go test -overlay` with `tests/p3c_oracle/oracle_test.go` added to
   `pen/internal/relayserver` (Go 1.26.11 through `GOTOOLCHAIN=auto`), with a cleared environment. It compares:
-  entitlement verification on 60 hand-built tokens (case-folded, repeated and `null` members, escapes, invalid
+  entitlement verification on 62 hand-built tokens (case-folded, repeated and `null` members, escapes, invalid
   scopes and ids, skew edges, `exp` of `i64::MAX`, bad headers, kids, signatures and base64, a newline inside a
-  segment) with Go's error text and the scope flags; entitlement and JWT signing byte for byte; 28 JWT verifications
-  and the control-route bearer rules; 23 `time.Time` JSON values; 17 floats; 13 source keys; 10 subprotocol and query
+  segment, repeated `scopes` arrays that reuse or free earlier elements) with Go's error text and the scope flags; entitlement and JWT signing byte for byte; 28 JWT verifications
+  and the control-route bearer rules; 23 `time.Time` JSON values; 26 floats (shortest-digit ties included); 13 source keys; 10 subprotocol and query
   cases; and 35 step sequences: the revocation push (auth, 405, 413, bad JSON, empty and expired events, escapes,
   clamps), the stream's catch-up chunk (cursors by header and query, other epochs, SSE, a stale cursor, auth, 500 for
   equal tokens), observe, a full store (507), owner slots (claim, refresh, conflict, stale, tombstones, expiry,
@@ -91,7 +91,7 @@ On `feat/p3-c-relay-policy` over `63f13bd1`, Linux x86_64 (the PR carries the ex
   proxy claims, media types, strict bodies, the size cap, minting, single-use consumption, node and origin binding,
   expiry, per-account cap, per-source rate, disabled tunnel), client and uplink admission in open, required,
   single-mesh and verifier-less relays, entitlement revocations by jti, account and node, metering (allowance, cap,
-  4429 and 4430, entitlement caps and `ultra`, month roll, drop), 18 meter-state restores and writes, quotas, and the
+  4429 and 4430, entitlement caps and `ultra`, month roll, drop), 20 meter-state restores (repeated `accounts` arrays included) and writes, quotas, and the
   traffic log (session lines, rate limit, node and relay lines with observe, control-over, stop).
 - Fail-first: the parity test's first run against the first implementation failed 15 of 187 cases: 8 `time` cases
   (the Go 1.26 fallback above, a real porting bug, and the oracle marshalling times in their own zone where production
@@ -109,7 +109,25 @@ RUN: G3 (needs P3-A's core and P3-D's `relay serve`).
 
 ## Review
 
-See the PR: Codex `gpt-6.3-astra` (high, default tier) review rounds and their outcome.
+Round 1, Codex `gpt-6.3-astra` (high, default tier), on `95881e15`: REQUEST CHANGES, 1 P0 and 4 P1, all fixed. Each fix
+has a test that fails on the code before it (checked by putting the old code back) and passes after:
+
+- P0 `admission.rs` `recheck_joined` read the clock once for the revocation lookup, the JWT expiry and the lineage check;
+  Go reads it for each (`relayserver.go:791-798`). Now each check reads it. Test `p3c_recheck_reads_the_clock_for_each_check`
+  (a clock that moves a second per read). In practice the readings differ by nanoseconds; the order now matches Go.
+- P1 `traffic.rs` collected live bytes outside the summary lock, so Close's last summary could run while a timer summary
+  held taken bytes (lost from the log). Now `summarize_from` collects under the lock, as Go's `Summarize`
+  (`traffic.go:43-45,396-419`); the timer and `stop` use it. Test `close_waits_for_a_summary_holding_taken_bytes`.
+- P1 `revstream.rs` sends were not raced against Close, and a catch-up went out as one unbounded chunk. Each chunk now
+  races `revStop` and is one event line. Test `p3c_close_ends_a_stream_whose_client_stopped_reading`.
+- P1 repeated `accounts` arrays (and `scopes`): Go decodes into the slice's backing array, so elements a shorter array cut
+  off come back with a longer one. Modelled by `gojson::GoSlice` (freed by `[]` or `null`, `decode.go` `array`). Parity
+  cases `restore_reuse_accounts` (Go `used=42`), `restore_reuse_cleared`, `ent_scopes_reuse`, `ent_scopes_cleared`.
+- P1 `go_float` used Rust's formatter, which picks the other shortest decimal on an exact tie (`1000000000000000.25`: Go
+  `.2`, Rust `.3`), changing signed payloads. Digits now come from Ryu through `serde_json` in Go's notation. Parity cases
+  `floats` (ties added) and `sign_float_tie`.
+- P2: `Subprotocols`' `Debug` hides the ticket; the oracle compares integers exactly; `write_meter` streams through a
+  buffer and sorts outside the book's lock; `QuotaBook::acquire` documents Go's prune threshold.
 
 ## Open Gaps
 
@@ -120,7 +138,6 @@ See the PR: Codex `gpt-6.3-astra` (high, default tier) review rounds and their o
    only.
 2. Known differences, all outside what a well-formed peer sends: meter-state errors that wrap an `encoding/json` error
    say `meter state: invalid JSON` (Go prints its JSON error text; the version, account and range messages match);
-   a repeated `[]string` member reuses earlier elements only up to the earlier length (Go also reuses spare capacity,
-   as `strictjson` notes); header bytes that are not UTF-8 are read as Go reads them where the result can differ
+   header bytes that are not UTF-8 are read as Go reads them where the result can differ
    (tokens, tickets, bearer schemes), and through `String::from_utf8_lossy` where it cannot (proxy headers, cursors).
 3. `p3c_go_parity` needs `go` on the test machine (as the other Pen oracle tests do) and fails, never skips, without it.

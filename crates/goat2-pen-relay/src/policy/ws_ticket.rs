@@ -151,14 +151,31 @@ pub fn has_forbidden_auth_query(query: Option<&str>) -> bool {
     })
 }
 
-/// What a tunnel upgrade's `Sec-WebSocket-Protocol` offers (`parseTunnelSubprotocols`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// What a tunnel upgrade's `Sec-WebSocket-Protocol` offers (`parseTunnelSubprotocols`). Its `Debug` never shows the ticket.
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Subprotocols {
     pub pen_v2: bool,
     /// The ticket, empty when none.
     pub ticket: Vec<u8>,
     /// `duplicate ws ticket` or `invalid ws ticket`.
     pub error: Option<&'static str>,
+}
+
+impl std::fmt::Debug for Subprotocols {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Subprotocols")
+            .field("pen_v2", &self.pen_v2)
+            .field(
+                "ticket",
+                &if self.ticket.is_empty() {
+                    "none"
+                } else {
+                    "set"
+                },
+            )
+            .field("error", &self.error)
+            .finish()
+    }
 }
 
 /// `parseTunnelSubprotocols`.

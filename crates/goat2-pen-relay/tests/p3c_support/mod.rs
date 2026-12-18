@@ -306,10 +306,16 @@ async fn answer(
     }
     let mut body = resp.into_body();
     let bytes = if first_frame_only && status == 200 {
-        match body.frame().await {
-            Some(Ok(f)) => f.into_data().unwrap_or_default(),
-            _ => Bytes::new(),
+        // The catch-up: every chunk up to and including the "synced" marker (Go's first flush).
+        let mut acc = Vec::new();
+        while let Some(Ok(f)) = body.frame().await {
+            acc.extend_from_slice(&f.into_data().unwrap_or_default());
+            let text = String::from_utf8_lossy(&acc);
+            if text.contains(r#""type":"synced""#) {
+                break;
+            }
         }
+        Bytes::from(acc)
     } else {
         body.collect().await.unwrap().to_bytes()
     };

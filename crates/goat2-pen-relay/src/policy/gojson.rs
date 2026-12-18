@@ -130,6 +130,28 @@ impl<'a> Raw<'a> {
             }
         }
     }
+
+    /// The elements of an array in order; `None` when the value is not an array.
+    pub fn elements(&self) -> Option<Vec<Raw<'a>>> {
+        let b = self.0;
+        if b.first() != Some(&b'[') {
+            return None;
+        }
+        let mut out = Vec::new();
+        let mut i = ws(b, 1);
+        if b.get(i) == Some(&b']') {
+            return Some(out);
+        }
+        loop {
+            let end = skip_value(b, i);
+            out.push(Raw(&b[i..end]));
+            i = ws(b, end);
+            match b.get(i) {
+                Some(b',') => i = ws(b, i + 1),
+                _ => return Some(out),
+            }
+        }
+    }
 }
 
 /// Go's field matching for a struct with the JSON names `names`: the index a member name reaches, if any.
@@ -243,26 +265,51 @@ pub fn set_f64(dst: &mut f64, raw: Raw<'_>) -> Decoded<()> {
     Ok(())
 }
 
-/// A `[]string` field: `None` is Go's nil slice. A repeated member decodes into the slice the earlier one left, so a
-/// `null` element keeps the earlier element at its index (as [`strictjson::Fields::strings`]).
-pub fn set_strings(dst: &mut Option<Vec<String>>, raw: Raw<'_>) -> Decoded<()> {
-    match &raw.value()? {
-        Value::Null => *dst = None,
-        Value::Array(items) => {
-            let prev = dst.take().unwrap_or_default();
-            let mut list = Vec::with_capacity(items.len());
-            for (i, it) in items.iter().enumerate() {
-                match it {
-                    Value::Null => list.push(prev.get(i).cloned().unwrap_or_default()),
-                    Value::String(s) => list.push(s.clone()),
-                    _ => return Err(DecodeError),
-                }
-            }
-            *dst = Some(list);
-        }
-        _ => return Err(DecodeError),
+/// A Go slice as `encoding/json` decodes into it: a repeated member decodes into the elements the earlier one left,
+/// including those past its length that a shorter array cut off but did not free (Go reuses the slice's backing array:
+/// it grows only when full, so elements past the capacity are always zero). An empty array or `null` frees it.
+#[derive(Clone, Debug, Default)]
+pub struct GoSlice<T> {
+    backing: Vec<T>,
+    len: Option<usize>,
+}
+
+impl<T: Default + Clone> GoSlice<T> {
+    /// The visible elements; `None` is Go's nil slice.
+    pub fn items(&self) -> Option<Vec<T>> {
+        self.len.map(|n| self.backing[..n].to_vec())
     }
-    Ok(())
+
+    /// Decodes one array member, each element through `elem` onto what the backing array holds at its index.
+    pub fn apply(
+        &mut self,
+        raw: Raw<'_>,
+        mut elem: impl FnMut(&mut T, Raw<'_>) -> Decoded<()>,
+    ) -> Decoded<()> {
+        if raw.is_null() {
+            *self = GoSlice::default();
+            return Ok(());
+        }
+        let items = raw.elements().ok_or(DecodeError)?;
+        if items.is_empty() {
+            self.backing.clear();
+            self.len = Some(0);
+            return Ok(());
+        }
+        for (i, it) in items.iter().enumerate() {
+            if i >= self.backing.len() {
+                self.backing.push(T::default());
+            }
+            elem(&mut self.backing[i], *it)?;
+        }
+        self.len = Some(items.len());
+        Ok(())
+    }
+}
+
+/// A `[]string` field (a `null` element keeps what the backing array holds at its index).
+pub fn set_strings(dst: &mut GoSlice<String>, raw: Raw<'_>) -> Decoded<()> {
+    dst.apply(raw, set_string)
 }
 
 /// A `time.Time` field: `time.Time.UnmarshalJSON` on the raw bytes (`null` leaves it, anything but a quoted strict
@@ -279,22 +326,61 @@ pub fn set_time(dst: &mut GoTime, raw: Raw<'_>) -> Decoded<()> {
     Ok(())
 }
 
-/// Go's `float64` JSON encoding (`encoding/json` `floatEncoder`): the shortest decimal, in exponent form below
-/// 1e-6 and from 1e21 up, with `e-07` written `e-7`. `None` for NaN and infinities, which Go refuses.
+/// Go's `float64` JSON encoding (`encoding/json` `floatEncoder`): the shortest decimal that reads back to `f`, in
+/// exponent form below 1e-6 and from 1e21 up, with `e-07` written `e-7`. The digits come from Ryu (through
+/// `serde_json`), as Go's `strconv` takes them: where two shortest decimals are equally near, Rust's own formatter can pick
+/// the other one. `None` for NaN and infinities, which Go refuses.
 pub fn go_float(f: f64) -> Option<String> {
     if !f.is_finite() {
         return None;
     }
-    let abs = f.abs();
-    if abs != 0.0 && !(1e-6..1e21).contains(&abs) {
-        let s = format!("{f:e}");
-        let (mant, exp) = s.split_once('e')?;
-        return Some(match exp.strip_prefix('-') {
-            Some(neg) => format!("{mant}e-{neg}"),
-            None => format!("{mant}e+{exp:0>2}"),
-        });
+    let ryu = serde_json::to_string(&f).ok()?;
+    let (neg, body) = match ryu.strip_prefix('-') {
+        Some(b) => (true, b),
+        None => (false, ryu.as_str()),
+    };
+    let (mant, exp) = match body.split_once(['e', 'E']) {
+        Some((m, e)) => (m, e.parse::<i32>().ok()?),
+        None => (body, 0),
+    };
+    let (int, frac) = mant.split_once('.').unwrap_or((mant, ""));
+    let all = format!("{int}{frac}");
+    // The value is 0.DIGITS x 10^point.
+    let lead = all.len() - all.trim_start_matches('0').len();
+    let digits = all.trim_matches('0');
+    let sign = if neg { "-" } else { "" };
+    if digits.is_empty() {
+        return Some(format!("{sign}0"));
     }
-    Some(format!("{f}"))
+    let point = int.len() as i32 - lead as i32 + exp;
+    let abs = f.abs();
+    if !(1e-6..1e21).contains(&abs) {
+        let e = point - 1;
+        let m = if digits.len() > 1 {
+            format!("{}.{}", &digits[..1], &digits[1..])
+        } else {
+            digits.to_owned()
+        };
+        let es = if e < 0 {
+            format!("-{}", -e)
+        } else {
+            format!("+{e:02}")
+        };
+        return Some(format!("{sign}{m}e{es}"));
+    }
+    let n = digits.len() as i32;
+    let text = if point <= 0 {
+        format!("0.{}{digits}", "0".repeat((-point) as usize))
+    } else if point >= n {
+        format!("{digits}{}", "0".repeat((point - n) as usize))
+    } else {
+        format!(
+            "{}.{}",
+            &digits[..point as usize],
+            &digits[point as usize..]
+        )
+    };
+    Some(format!("{sign}{text}"))
 }
 
 /// A float64 [`Value`] (callers only pass finite values; a non-finite one is written as 0).
@@ -388,6 +474,9 @@ mod tests {
             (-0.0, "-0"),
             (1e-6, "0.000001"),
             (1.2345e300, "1.2345e+300"),
+            (1e15 + 0.25, "1000000000000000.2"),
+            (-2.5e-7, "-2.5e-7"),
+            (123e18, "123000000000000000000"),
         ];
         for (f, want) in cases {
             assert_eq!(go_float(*f).as_deref(), Some(*want), "{f}");

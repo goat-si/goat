@@ -24,10 +24,17 @@ use p3c_cases::{ent_cases, jwt_cases, misc_cases};
 use p3c_support::run;
 use serde_json::{Value, json};
 
-/// Numbers compare by value (Go writes 2097152 where Rust may hold 2097152.0).
+/// Integers compare exactly; a float on either side compares by value (Go writes 2097152 where Rust holds 2097152.0).
 fn same(a: &Value, b: &Value) -> bool {
     match (a, b) {
-        (Value::Number(x), Value::Number(y)) => x.as_f64() == y.as_f64(),
+        (Value::Number(x), Value::Number(y)) => {
+            match (x.as_i64(), y.as_i64(), x.as_u64(), y.as_u64()) {
+                (Some(p), Some(q), _, _) => p == q,
+                (_, _, Some(p), Some(q)) => p == q,
+                _ if x.is_f64() || y.is_f64() => x.as_f64() == y.as_f64(),
+                _ => false,
+            }
+        }
         (Value::Array(x), Value::Array(y)) => {
             x.len() == y.len() && x.iter().zip(y).all(|(p, q)| same(p, q))
         }

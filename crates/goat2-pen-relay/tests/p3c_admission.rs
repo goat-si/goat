@@ -581,3 +581,82 @@ async fn p3c_revocation_stream_delivers_live_events_and_ends_on_close() {
     assert!(next(&mut body).await.is_none(), "Close ends the stream");
     assert_eq!(p.revocations().subscribers(), 0);
 }
+
+#[tokio::test]
+async fn p3c_close_ends_a_stream_whose_client_stopped_reading() {
+    // revocation.go:1180-1194: the stream's loop selects on revStop; a send blocked on a client that does not read
+    // must not keep the subscription past Close. The runtime has one thread, so after the yields below the stream task
+    // has run until it blocks sending to the full body channel.
+    let (p, _) = policy(
+        PolicyConfig {
+            revocation_stream_token: goat2_pen_relay::policy::Token::new("str".into()),
+            ..PolicyConfig::default()
+        },
+        None,
+    );
+    let req = hyper::Request::get("/revocations/stream")
+        .header("authorization", "Bearer str")
+        .body(http_body_util::Empty::<bytes::Bytes>::new())
+        .unwrap();
+    let mut body = p.handle_revocation_stream(&req).into_body();
+    let synced = next(&mut body).await.unwrap().unwrap().into_data().unwrap();
+    assert!(synced.starts_with(b"{\"type\":\"synced\""));
+    for k in 0..4 {
+        let ev = RevocationEvent {
+            jti: format!("j{k}"),
+            ..Default::default()
+        };
+        p.revoke_jwt(ev, &Core::default()).unwrap();
+    }
+    let j0 = next(&mut body).await.unwrap().unwrap().into_data().unwrap();
+    assert!(String::from_utf8_lossy(&j0).contains("\"jti\":\"j0\""));
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(p.revocations().subscribers(), 1);
+    p.close();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while p.revocations().subscribers() != 0 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the stream kept its subscription after Close"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    drop(body);
+}
+
+/// A clock that moves one second each time it is read.
+struct SteppingClock(Mutex<i64>);
+
+impl goat2_pen_relay::Clock for SteppingClock {
+    fn now(&self) -> std::time::SystemTime {
+        let mut t = self.0.lock().unwrap();
+        let now = std::time::UNIX_EPOCH + Duration::from_secs(*t as u64);
+        *t += 1;
+        now
+    }
+}
+
+#[test]
+fn p3c_recheck_reads_the_clock_for_each_check() {
+    // relayserver.go:791-798: the revocation lookup and the JWT expiry each read the clock (IsJWTRevokedAt's
+    // clockNow, then clockNow again), so an expiry reached between them ends the socket.
+    let exp = NOW + 100;
+    let clock = Arc::new(SteppingClock(Mutex::new(exp - 1)));
+    let p = Policy::new(
+        PolicyConfig::default(),
+        true,
+        clock,
+        PolicyHandles::default(),
+    );
+    let jwt = SocketJwt {
+        jti: "j".into(),
+        expires_at: GoTime::unix(exp, 0),
+        ..SocketJwt::default()
+    };
+    assert_eq!(
+        p.recheck_joined("n1", None, &jwt, false),
+        Some(CODE_REVOKED)
+    );
+}

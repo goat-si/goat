@@ -317,10 +317,10 @@ impl Policy {
         {
             return Some(close_code::RELAY_AUTH);
         }
-        let now = self.now();
+        // Go reads the clock afresh for each check (relayserver.go:791-798, revocation.go:797-799).
         if ((!jwt.jti.is_empty() || !jwt.sub.is_empty() || ent.is_none())
             && self.is_jwt_revoked_at(&jwt.jti, &jwt.sub, node_id, jwt.iat))
-            || (!jwt.expires_at.is_zero() && !jwt.expires_at.after(now))
+            || (!jwt.expires_at.is_zero() && !jwt.expires_at.after(self.now()))
         {
             return Some(CODE_REVOKED);
         }
@@ -329,7 +329,7 @@ impl Policy {
                 && !jwt.owner_lineage_id.is_empty()
                 && self
                     .owner_slots
-                    .verify_connection(&jwt.owner_account_id, &jwt.owner_lineage_id, now)
+                    .verify_connection(&jwt.owner_account_id, &jwt.owner_lineage_id, self.now())
                     .is_err())
         {
             return Some(CODE_OWNER_CONFLICT);

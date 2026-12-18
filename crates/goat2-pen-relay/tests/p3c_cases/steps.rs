@@ -394,6 +394,14 @@ pub fn step_cases(cases: &mut Vec<Value>) {
         ("big_count", state(r#"{"id":"abc","month":"2026-01","controlOver":4611686018427387905}"#)),
         ("dup_accounts", r#"{"v":2,"accounts":[{"id":"abc","month":"2026-01","used":3}],"accounts":[{"tokens":2}]}"#.into()),
         ("null_accounts", r#"{"v":2,"accounts":null}"#.into()),
+        (
+            "reuse_accounts",
+            r#"{"v":2,"accounts":[{"id":"abc","month":"2026-01"},{"id":"abd","month":"2026-01","used":42}],"accounts":[{"id":"abc"}],"accounts":[{"used":1},{"tokens":5}]}"#.into(),
+        ),
+        (
+            "reuse_cleared",
+            r#"{"v":2,"accounts":[{"id":"abc","month":"2026-01"},{"id":"abd","month":"2026-01","used":42}],"accounts":[],"accounts":[{"id":"abc","month":"2026-01"},{"id":"abe","month":"2026-01"}]}"#.into(),
+        ),
         ("v_float", r#"{"v":2.0,"accounts":[]}"#.into()),
     ];
     for (id, st) in restores {
