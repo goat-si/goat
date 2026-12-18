@@ -362,17 +362,25 @@ fn redact_nested_url_value(raw_val: &str, depth: u8) -> Option<String> {
         decoded.clone()
     };
 
-    // Step 3: Fail closed if residual encoded delimiters (`%40`, `%3f`, `%23`) or unredacted `@`
-    // remain after both raw and decoded passes.
+    // Step 3: Fail closed with constant `[REDACTED]` whenever:
+    // - residual encoded delimiters (`%40`, `%3f`, `%23`) or unredacted `@` remain, OR
+    // - the decoded pass was needed to redact credentials (never emit percent-decoded text like
+    //   `%22` -> `"` back into surrounding JSON/log syntax!), OR
+    // - the scrubbed value contains quotes, backslashes, or whitespace.
     let step2_lower = step2.to_ascii_lowercase();
-    if has_residual_unredacted_nested_secret(&step2, &step2_lower) {
+    if has_residual_unredacted_nested_secret(&step2, &step2_lower) || step2 != decoded {
         return Some(REDACTED_PLACEHOLDER.to_owned());
     }
 
-    if step2 != decoded {
-        Some(step2)
-    } else if step1 != raw_val {
-        Some(step1)
+    if step1 != raw_val {
+        if step1
+            .bytes()
+            .any(|b| matches!(b, b'"' | b'\'' | b'\\') || b.is_ascii_whitespace())
+        {
+            Some(REDACTED_PLACEHOLDER.to_owned())
+        } else {
+            Some(step1)
+        }
     } else {
         None
     }

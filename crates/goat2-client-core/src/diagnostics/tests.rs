@@ -84,6 +84,7 @@ fn redacts_p1_bypass_vectors_tabs_quotes_encoded_keys_commas_and_truncated_json(
         "goat2://pair?relay=wss://user:CANARY%40relay.trygoat.ai/ws",
         "goat2://pair?relay=https://relay.trygoat.ai/%3Ftoken%3DCANARY",
         "goat2://pair?relay=wss%3A%2F%2Fuser%3ACANARY%40relay.trygoat.ai%2Fws",
+        "{\"msg\":\"goat2://pair?relay=https://relay.trygoat.ai/%22%3Ftoken%3DCANARY\",\"password\":\"CANARY\"}",
         "headers Cookie: theme=dark); sid=CANARY",
         "headers Cookie: theme={dark}; sid=CANARY",
         "token eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJ1c2VyXzEifQ.CANARY_SIG_1234.",
