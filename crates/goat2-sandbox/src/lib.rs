@@ -13,6 +13,10 @@ pub mod policy;
 pub mod safety_gate;
 mod unix_paths;
 pub mod windows;
+mod windows_paths;
+#[cfg(windows)]
+mod windows_runtime;
+mod windows_token;
 
 pub use credentials::{
     CredentialMaskKind, CredentialMaskTarget, is_sensitive_credential_env_key,
@@ -24,9 +28,10 @@ pub use exec_guard::{
     validate_posix_path_env,
 };
 pub use linux::bwrap::{
-    BubblewrapPlan, BwrapFdBinding, BwrapFdKind, TRUSTED_BWRAP_PATHS, build_bwrap_plan,
-    build_bwrap_plan_for_homes, encode_bwrap_args_fd, encode_seccomp_bpf_bytes, proc_self_fd_path,
-    resolve_trusted_bwrap_binary,
+    BubblewrapPlan, BwrapFdBinding, BwrapFdKind, BwrapFileMaskCache, FileMaskCacheEntry,
+    ParentDirIdentity, TRUSTED_BWRAP_PATHS, build_bwrap_plan, build_bwrap_plan_for_homes,
+    encode_bwrap_args_fd, encode_seccomp_bpf_bytes, proc_self_fd_path,
+    resolve_trusted_bwrap_binary, stat_parent_dir_identity, verify_file_mask_parent_identity,
 };
 pub use linux::{
     BpfInstruction, LandlockNetPortRule, LandlockPathRule, LandlockRulesetPlan, LinuxSandboxPlan,
@@ -47,9 +52,13 @@ pub use safety_gate::{
 pub use unix_paths::candidate_home_dirs_with_policy;
 pub use windows::{
     AppContainerPlan, CAPABILITY_INTERNET_CLIENT, CAPABILITY_PRIVATE_NETWORK_CLIENT_SERVER,
-    CapabilitySid, JobObjectLimitsPlan, PathAccessMask, PathAclEntry, WindowsEnvIsolationPlan,
-    WindowsSandboxPlan, build_windows_env_block, build_windows_plan,
-    build_windows_plan_for_profile, is_dangerous_windows_env_key, scrub_windows_environment,
+    CapabilitySid, JobObjectLimitsPlan, PathAccessMask, PathAclEntry,
+    WINDOWS_TOKEN_FLAG_WRITE_RESTRICTED, WindowsEnvIsolationPlan, WindowsRestrictedTokenPlan,
+    WindowsSandboxPlan, WindowsTokenMode, build_windows_env_block, build_windows_plan,
+    build_windows_plan_for_profile, build_windows_restricted_token_plan,
+    is_dangerous_windows_env_key, is_dangerous_windows_link_target,
+    is_windows_reserved_device_segment, scrub_windows_environment,
+    validate_windows_file_link_target, validate_windows_token_flags_for_deny_reads,
 };
 
 #[cfg(unix)]
