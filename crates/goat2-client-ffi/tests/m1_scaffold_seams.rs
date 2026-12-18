@@ -142,27 +142,44 @@ fn secret_store_errors_and_panics_never_expose_foreign_exception_text() {
     let bridge = Arc::new(MemoryBridge::default());
     let adapter = SecretStoreBridgeAdapter::new(Arc::clone(&bridge) as Arc<dyn SecretStoreBridge>);
 
-    for ffi_err in [
-        FfiSecretStoreError::Locked {
-            reason: format!("locked with {SENTINEL_SECRET}"),
-        },
-        FfiSecretStoreError::Unavailable {
-            reason: format!("unavailable with {SENTINEL_SECRET}"),
-        },
-        FfiSecretStoreError::InvalidKey {
-            reason: format!("bad key {SENTINEL_SECRET}"),
-        },
-        FfiSecretStoreError::Storage {
-            reason: format!("storage {SENTINEL_SECRET}"),
-        },
-        FfiSecretStoreError::Unexpected {
-            reason: format!("unexpected {SENTINEL_SECRET}"),
-        },
+    for (ffi_err, check_variant) in [
+        (
+            FfiSecretStoreError::Locked {
+                reason: format!("locked with {SENTINEL_SECRET}"),
+            },
+            (|e: &SecretStoreError| matches!(e, SecretStoreError::Locked { .. }))
+                as fn(&SecretStoreError) -> bool,
+        ),
+        (
+            FfiSecretStoreError::Unavailable {
+                reason: format!("unavailable with {SENTINEL_SECRET}"),
+            },
+            |e: &SecretStoreError| matches!(e, SecretStoreError::Unavailable { .. }),
+        ),
+        (
+            FfiSecretStoreError::InvalidKey {
+                reason: format!("bad key {SENTINEL_SECRET}"),
+            },
+            |e: &SecretStoreError| matches!(e, SecretStoreError::InvalidKey { .. }),
+        ),
+        (
+            FfiSecretStoreError::Storage {
+                reason: format!("storage {SENTINEL_SECRET}"),
+            },
+            |e: &SecretStoreError| matches!(e, SecretStoreError::Storage { .. }),
+        ),
+        (
+            FfiSecretStoreError::Unexpected {
+                reason: format!("unexpected {SENTINEL_SECRET}"),
+            },
+            |e: &SecretStoreError| matches!(e, SecretStoreError::Bridge { .. }),
+        ),
     ] {
         *bridge.fail_with.lock().unwrap() = Some(ffi_err);
         let err = adapter
             .get_secret("goat.cloud.dpop-proof-key")
             .expect_err("expected error");
+        assert!(check_variant(&err), "unexpected error variant: {err:?}");
         assert!(
             !err.to_string().contains(SENTINEL_SECRET),
             "SecretStoreError leaked foreign text: {err}"
@@ -212,13 +229,31 @@ fn dpop_signer_bridge_validates_jwk_signature_len_and_redacts_foreign_errors() {
     ));
     *bridge.signature.lock().unwrap() = vec![0xAB; ES256_COMPACT_SIGNATURE_LEN];
 
-    // Reject non-P-256 JWK.
+    // Reject non-P-256 JWK and malformed or wrong-length coordinates.
     bridge.jwk.lock().unwrap().crv = "Ed25519".into();
     assert!(matches!(
         adapter.public_key_jwk(),
         Err(DpopSignerError::InvalidPublicKey { .. })
     ));
     bridge.jwk.lock().unwrap().crv = "P-256".into();
+
+    let saved_x = bridge.jwk.lock().unwrap().x.clone();
+    for bad_x in [
+        "",
+        "not*base64url",
+        "AAAA",
+        "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU=",
+    ] {
+        bridge.jwk.lock().unwrap().x = bad_x.into();
+        assert!(
+            matches!(
+                adapter.public_key_jwk(),
+                Err(DpopSignerError::InvalidPublicKey { .. })
+            ),
+            "expected invalid coordinate rejection for {bad_x:?}"
+        );
+    }
+    bridge.jwk.lock().unwrap().x = saved_x;
 
     // Redact arbitrary foreign error text and panics.
     *bridge.fail_with.lock().unwrap() = Some(FfiDpopSignerError::SigningFailed {

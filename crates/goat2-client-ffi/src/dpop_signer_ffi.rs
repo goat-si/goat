@@ -15,9 +15,13 @@
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use goat2_client_core::{
     DpopPublicKeyJwk, DpopSigner, DpopSignerError, ES256_COMPACT_SIGNATURE_LEN,
 };
+
+const P256_COORDINATE_LEN: usize = 32;
 
 const SAFE_LOCKED_REASON: &str = "platform DPoP signer is locked";
 const SAFE_UNAVAILABLE_REASON: &str = "platform DPoP signer is unavailable";
@@ -108,6 +112,12 @@ impl DpopSignerBridgeAdapter {
     }
 }
 
+fn is_valid_p256_coordinate(value: &str) -> bool {
+    URL_SAFE_NO_PAD
+        .decode(value.as_bytes())
+        .is_ok_and(|decoded| decoded.len() == P256_COORDINATE_LEN)
+}
+
 impl DpopSigner for DpopSignerBridgeAdapter {
     fn public_key_jwk(&self) -> Result<DpopPublicKeyJwk, DpopSignerError> {
         let jwk = std::panic::catch_unwind(AssertUnwindSafe(|| self.bridge.public_key_jwk()))
@@ -115,9 +125,13 @@ impl DpopSigner for DpopSignerBridgeAdapter {
                 reason: "DPoP signer public_key_jwk callback panicked".into(),
             })?
             .map_err(DpopSignerError::from)?;
-        if jwk.kty != "EC" || jwk.crv != "P-256" || jwk.x.is_empty() || jwk.y.is_empty() {
+        if jwk.kty != "EC"
+            || jwk.crv != "P-256"
+            || !is_valid_p256_coordinate(&jwk.x)
+            || !is_valid_p256_coordinate(&jwk.y)
+        {
             return Err(DpopSignerError::InvalidPublicKey {
-                reason: "DPoP public JWK must be EC P-256 with non-empty x and y".into(),
+                reason: "DPoP public JWK must be EC P-256 with 32-byte base64url x and y".into(),
             });
         }
         Ok(DpopPublicKeyJwk {
