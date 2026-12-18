@@ -133,7 +133,7 @@ without the machine's build cache wrapper, whose store was unreachable):
 - Ratchets: `pnpm check:ratchets` could not run (this checkout has no `node_modules`, and `pnpm install` needs the machine's
   pnpm store, which was unreachable). The measurement and evaluation of `scripts/lib/ratchets.ts` ran against this checkout
   with only `typescript@5.9.3` installed beside a copy of `scripts/` and the React Compiler measurement stubbed out (no web
-  file changed): every ratchet passes; `rust-file-lines-over-1000` 133 / 134, `rust-production-unwrap-expect` 1943 / 1943,
+  file changed): every ratchet passes; `rust-file-lines-over-1000` 134 / 134 (after the rebase; every file over 1000 lines is the base's), `rust-production-unwrap-expect` 1943 / 1943,
   `unlocked-spawns-and-pipes`, `production-pre-exec`, `windows-visible-child` and `os-side-effect-apis` 0 / 0. Every Rust file
   this branch adds or grows stays under 800 lines.
 - NOT RUN: `pnpm check:ratchets` as such (its script-library tests, MCP catalog and feature index checks, the unwired-seams
