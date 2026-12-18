@@ -534,6 +534,7 @@ async fn raise_to_full_access(host: &Host, thread_id: &ThreadId, key: &str) {
             start.elapsed() < Duration::from_secs(30),
             "runtime mode never changed"
         );
+        // discipline-allow: test-fixed-sleep bounded poll until the card shows the new runtime mode
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }

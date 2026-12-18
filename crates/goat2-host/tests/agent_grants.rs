@@ -904,6 +904,7 @@ async fn blocking_require_grant_wakes_immediately_on_stop_mode_downgrade_and_arc
             start.elapsed() < Duration::from_secs(30),
             "runtime mode never changed"
         );
+        // discipline-allow: test-fixed-sleep bounded poll until the card shows the new runtime mode
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     let res2 = tokio::time::timeout(

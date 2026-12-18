@@ -254,6 +254,7 @@ async fn terminal_grant_enforcement_and_full_access_gate() {
             start.elapsed() < Duration::from_secs(30),
             "runtime mode never changed"
         );
+        // discipline-allow: test-fixed-sleep bounded poll until the card shows the new runtime mode
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     assert_eq!(
