@@ -19,6 +19,8 @@ pub struct PlannedRaceLeg {
 pub enum RaceWinOutcome {
     /// Socket was stale (not fenced in); caller must drop the event.
     StaleDropped,
+    /// Socket was already the active incumbent; confirmation is idempotent and leaves racers intact.
+    AlreadyActive { candidate: RouteCandidate },
     /// Socket won and became the active route; losers must be closed.
     Promoted {
         candidate: RouteCandidate,
@@ -280,22 +282,14 @@ impl RouteRaceEngine {
         let (selected, replaced_racers, has_active) = {
             let host = self.hosts.entry(environment_id.to_owned()).or_default();
             let has_active = host.fence.active_socket_id.is_some();
-            if !probe_candidates.is_empty() {
-                for c in &probe_candidates {
-                    host.route_pool.insert(c.route_id.clone(), c.clone());
-                }
-            }
-            let replaced: Vec<String> = host.fence.racing_sockets.keys().cloned().collect();
-            host.fence.racing_sockets.clear();
 
             let pool: Vec<RouteCandidate> = if !probe_candidates.is_empty() {
-                probe_candidates
+                probe_candidates.clone()
             } else {
                 host.route_pool.values().cloned().collect()
             };
             let mut chosen = select_parallel_legs(&pool, host, preference, now_ms);
             if has_active {
-                // While already connected, at most 1 upgrade/resume racer may run beside the active slot.
                 if !allow_extra_racer {
                     chosen.clear();
                 } else {
@@ -304,6 +298,17 @@ impl RouteRaceEngine {
             } else if !allow_extra_racer {
                 chosen.truncate(1);
             }
+            // Preserve eligible in-flight sockets when no replacement candidate is permitted!
+            if chosen.is_empty() {
+                return (Vec::new(), Vec::new());
+            }
+            if !probe_candidates.is_empty() {
+                for c in &probe_candidates {
+                    host.route_pool.insert(c.route_id.clone(), c.clone());
+                }
+            }
+            let replaced: Vec<String> = host.fence.racing_sockets.keys().cloned().collect();
+            host.fence.racing_sockets.clear();
             (chosen, replaced, has_active)
         };
 
@@ -354,10 +359,7 @@ impl RouteRaceEngine {
             {
                 sticky.rtt_ms = measured_rtt_ms;
             }
-            return RaceWinOutcome::Promoted {
-                candidate,
-                loser_socket_ids: Vec::new(),
-            };
+            return RaceWinOutcome::AlreadyActive { candidate };
         }
 
         let Some(candidate) = host.fence.racing_sockets.remove(socket_id) else {

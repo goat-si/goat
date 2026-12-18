@@ -3,20 +3,16 @@
 
 use std::collections::BTreeSet;
 
-use super::coordinator::ConnectionSupervisor;
+use super::coordinator::{
+    ConnectionSupervisor, candidates_from_catalog, validate_route_candidates,
+};
 use super::events::{
     RouteCandidate, SocketEventDisposition, SocketEvictionReason, SupervisorCommand,
     SupervisorEvent,
 };
 use super::governor::{DialReservation, GovernorEffects};
 use super::route_race::{PlannedRaceLeg, RaceWinOutcome};
-use super::types::{
-    CatalogHostEntry, MachineConnectionKind, PEN_OVER_CAP_CLOSE_CODE, RouteKind, RoutePreference,
-    SupervisorError,
-};
-
-const MAX_ROUTE_ID_BYTES: usize = 128;
-const MAX_ROUTE_ENDPOINT_BYTES: usize = 320;
+use super::types::{CatalogHostEntry, PEN_OVER_CAP_CLOSE_CODE, RoutePreference, SupervisorError};
 
 impl ConnectionSupervisor {
     /// Request connection to `environment_id` using supplied or catalog-derived route candidates.
@@ -51,13 +47,12 @@ impl ConnectionSupervisor {
             });
         }
 
-        let has_active = self.router.active_socket_id(environment_id).is_some();
-        self.router.register_candidates(
-            environment_id,
-            resolved.clone(),
-            !has_active,
-            !is_explicit,
-        );
+        let has_in_flight = self.router.active_socket_id(environment_id).is_some()
+            || self.router.has_racing_sockets(environment_id);
+        if !has_in_flight {
+            self.router
+                .register_candidates(environment_id, resolved.clone(), true, !is_explicit);
+        }
 
         let mut effects = GovernorEffects::default();
         let can_dial = self
@@ -189,6 +184,10 @@ impl ConnectionSupervisor {
                     &rejected_socket_id,
                     SocketEvictionReason::RaceLost,
                 );
+                SocketEventDisposition::Applied
+            }
+            RaceWinOutcome::AlreadyActive { .. } => {
+                // Idempotent confirmation for an already-active incumbent; leave active racers untouched.
                 SocketEventDisposition::Applied
             }
             RaceWinOutcome::Promoted {
@@ -360,7 +359,7 @@ impl ConnectionSupervisor {
                 SocketEvictionReason::Replaced,
             );
         }
-        // If pruning removed the last pending leg while Connecting, leave Connecting cleanly.
+        // If pruning removed the last pending leg while Connecting, reschedule eligible routes cleanly.
         if self.router.active_socket_id(&host.environment_id).is_none()
             && !self.router.has_racing_sockets(&host.environment_id)
             && matches!(
@@ -372,6 +371,9 @@ impl ConnectionSupervisor {
             self.governor
                 .on_rejected_last_handshake(&host.environment_id, 0, &mut effects);
             self.absorb_effects(effects);
+            if self.governor.is_dial_permitted(&host.environment_id, 0) {
+                let _ = self.launch_race_for_host(&host.environment_id, Vec::new(), 0);
+            }
         }
     }
 
@@ -544,56 +546,4 @@ impl ConnectionSupervisor {
             self.events.push(event);
         }
     }
-}
-
-fn validate_route_candidates(candidates: &[RouteCandidate]) -> Result<(), SupervisorError> {
-    for candidate in candidates {
-        if candidate.route_id.trim().is_empty() || candidate.route_id.len() > MAX_ROUTE_ID_BYTES {
-            return Err(SupervisorError::InvalidInput {
-                field: "route_id".into(),
-                reason: format!("must be 1..={MAX_ROUTE_ID_BYTES} bytes"),
-            });
-        }
-        if candidate.endpoint.trim().is_empty()
-            || candidate.endpoint.len() > MAX_ROUTE_ENDPOINT_BYTES
-        {
-            return Err(SupervisorError::InvalidInput {
-                field: "endpoint".into(),
-                reason: format!("must be 1..={MAX_ROUTE_ENDPOINT_BYTES} bytes"),
-            });
-        }
-    }
-    Ok(())
-}
-
-pub(crate) fn candidates_from_catalog(host: &CatalogHostEntry) -> Vec<RouteCandidate> {
-    let mut out = Vec::new();
-    for hint in &host.direct_addresses {
-        let endpoint = if hint.address.contains(':') {
-            format!("[{}]:{}", hint.address, hint.port)
-        } else {
-            format!("{}:{}", hint.address, hint.port)
-        };
-        out.push(RouteCandidate {
-            route_id: format!("direct:{endpoint}"),
-            route_kind: hint.route_kind,
-            endpoint,
-            rtt_estimate_ms: None,
-        });
-    }
-    let fallback_kind = match host.connection_kind {
-        MachineConnectionKind::Pen => RouteKind::PenRelay,
-        MachineConnectionKind::CloudRelay => RouteKind::CloudRelay,
-        MachineConnectionKind::DirectLan => RouteKind::DirectLan,
-        MachineConnectionKind::Tailscale => RouteKind::Tailscale,
-    };
-    if !fallback_kind.is_direct() || out.is_empty() {
-        out.push(RouteCandidate {
-            route_id: format!("relay:{}", host.environment_id),
-            route_kind: fallback_kind,
-            endpoint: format!("relay://{}", host.environment_id),
-            rtt_estimate_ms: None,
-        });
-    }
-    out
 }

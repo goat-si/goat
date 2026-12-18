@@ -26,6 +26,8 @@ mod tests_governor;
 #[cfg(test)]
 mod tests_r2_regressions;
 #[cfg(test)]
+mod tests_r3_regressions;
+#[cfg(test)]
 mod tests_regressions;
 
 pub use backoff::{BackoffController, DeterministicRng};

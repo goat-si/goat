@@ -8,15 +8,19 @@ use crate::contracts::{AppLifecyclePhase, ClientSurface};
 use super::catalog::{CatalogHostInput, HostCatalog};
 use super::drain::EventDrainQueue;
 use super::events::{
-    GovernorHostState, NetworkConnectivity, SocketEvictionReason, SupervisorCommand,
-    SupervisorEvent, SupervisorEventBatch, SupervisorStats,
+    GovernorHostState, NetworkConnectivity, RouteCandidate, SocketEvictionReason,
+    SupervisorCommand, SupervisorEvent, SupervisorEventBatch, SupervisorStats,
 };
 use super::governor::{ConnectionGovernor, GovernorEffects};
 use super::route_race::RouteRaceEngine;
 use super::types::{
     CatalogDiff, CatalogHostEntry, CatalogMachineSummary, ConnectionStatus, DirectAddressHint,
-    DrainState, PeerReachability, RoutePreference, SupervisorConfig, SupervisorError,
+    DrainState, MachineConnectionKind, PeerReachability, RouteKind, RoutePreference,
+    SupervisorConfig, SupervisorError,
 };
+
+const MAX_ROUTE_ID_BYTES: usize = 128;
+const MAX_ROUTE_ENDPOINT_BYTES: usize = 320;
 
 /// Pure deterministic coordinator for catalog reconciliation, connection governance,
 /// parallel route racing, 1:1 `socket_id` fencing, and wake-signal pull-drain batching.
@@ -336,4 +340,58 @@ impl ConnectionSupervisor {
         }
         self.absorb_effects(effects);
     }
+}
+
+pub(crate) fn validate_route_candidates(
+    candidates: &[RouteCandidate],
+) -> Result<(), SupervisorError> {
+    for candidate in candidates {
+        if candidate.route_id.trim().is_empty() || candidate.route_id.len() > MAX_ROUTE_ID_BYTES {
+            return Err(SupervisorError::InvalidInput {
+                field: "route_id".into(),
+                reason: format!("must be 1..={MAX_ROUTE_ID_BYTES} bytes"),
+            });
+        }
+        if candidate.endpoint.trim().is_empty()
+            || candidate.endpoint.len() > MAX_ROUTE_ENDPOINT_BYTES
+        {
+            return Err(SupervisorError::InvalidInput {
+                field: "endpoint".into(),
+                reason: format!("must be 1..={MAX_ROUTE_ENDPOINT_BYTES} bytes"),
+            });
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn candidates_from_catalog(host: &CatalogHostEntry) -> Vec<RouteCandidate> {
+    let mut out = Vec::new();
+    for hint in &host.direct_addresses {
+        let endpoint = if hint.address.contains(':') {
+            format!("[{}]:{}", hint.address, hint.port)
+        } else {
+            format!("{}:{}", hint.address, hint.port)
+        };
+        out.push(RouteCandidate {
+            route_id: format!("direct:{endpoint}"),
+            route_kind: hint.route_kind,
+            endpoint,
+            rtt_estimate_ms: None,
+        });
+    }
+    let fallback_kind = match host.connection_kind {
+        MachineConnectionKind::Pen => RouteKind::PenRelay,
+        MachineConnectionKind::CloudRelay => RouteKind::CloudRelay,
+        MachineConnectionKind::DirectLan => RouteKind::DirectLan,
+        MachineConnectionKind::Tailscale => RouteKind::Tailscale,
+    };
+    if !fallback_kind.is_direct() || out.is_empty() {
+        out.push(RouteCandidate {
+            route_id: format!("relay:{}", host.environment_id),
+            route_kind: fallback_kind,
+            endpoint: format!("relay://{}", host.environment_id),
+            rtt_estimate_ms: None,
+        });
+    }
+    out
 }

@@ -140,9 +140,10 @@ impl SlotGovernor {
         let mut evicted = Vec::new();
 
         if is_upgrade_beside_active && self.holds_slot(environment_id) {
+            let held_role = self.held_role(environment_id).unwrap_or(role);
             self.replace_racer(
                 Some(make_slot(
-                    role,
+                    held_role,
                     environment_id,
                     primary_socket_id,
                     primary_route_kind,
@@ -151,7 +152,7 @@ impl SlotGovernor {
                 SocketEvictionReason::Replaced,
                 &mut evicted,
             );
-            return (role, evicted);
+            return (held_role, evicted);
         }
 
         let primary = make_slot(
@@ -224,7 +225,8 @@ impl SlotGovernor {
         (role, evicted)
     }
 
-    /// Confirm that `socket_id` authenticated and now owns its host's active slot.
+    /// Confirm `socket_id` against its reserved slot role (never recalculating role across Home
+    /// changes or clearing an unrelated racer).
     pub(crate) fn confirm_connected(
         &mut self,
         environment_id: &str,
@@ -234,30 +236,106 @@ impl SlotGovernor {
         now_ms: u64,
     ) -> Vec<EvictedSlot> {
         let mut evicted = Vec::new();
+        if let Some(home) = &mut self.home_slot
+            && home.environment_id == environment_id
+            && home.socket_id == socket_id
+        {
+            home.route_kind = route_kind;
+            home.connected = true;
+            if self
+                .racer_slot
+                .as_ref()
+                .is_some_and(|r| r.environment_id == environment_id && r.role == SocketRole::Home)
+            {
+                self.racer_slot = None;
+            }
+            return evicted;
+        }
+        if let Some(direct) = &mut self.direct_slot
+            && direct.environment_id == environment_id
+            && direct.socket_id == socket_id
+        {
+            direct.route_kind = route_kind;
+            direct.connected = true;
+            if self
+                .racer_slot
+                .as_ref()
+                .is_some_and(|r| r.environment_id == environment_id && r.role == SocketRole::Direct)
+            {
+                self.racer_slot = None;
+            }
+            self.arm_direct_timer(lifecycle, now_ms);
+            return evicted;
+        }
         if self
             .racer_slot
             .as_ref()
-            .is_some_and(|r| r.environment_id == environment_id)
+            .is_some_and(|r| r.environment_id == environment_id && r.socket_id == socket_id)
+            && let Some(mut promoted) = self.racer_slot.take()
         {
-            self.racer_slot = None;
+            promoted.route_kind = route_kind;
+            promoted.connected = true;
+            self.place_confirmed_slot(promoted, lifecycle, now_ms, &mut evicted);
+            return evicted;
         }
-        let role = self.resolve_role(environment_id);
+        let role = self
+            .held_role(environment_id)
+            .unwrap_or_else(|| self.resolve_role(environment_id));
         let slot = make_slot(role, environment_id, socket_id, route_kind, true);
-        match role {
+        self.place_confirmed_slot(slot, lifecycle, now_ms, &mut evicted);
+        evicted
+    }
+
+    pub(crate) fn primary_slot_socket(&self, environment_id: &str) -> Option<(String, RouteKind)> {
+        if let Some(h) = &self.home_slot
+            && h.environment_id == environment_id
+        {
+            return Some((h.socket_id.clone(), h.route_kind));
+        }
+        if let Some(d) = &self.direct_slot
+            && d.environment_id == environment_id
+        {
+            return Some((d.socket_id.clone(), d.route_kind));
+        }
+        None
+    }
+
+    fn held_role(&self, environment_id: &str) -> Option<SocketRole> {
+        if self
+            .home_slot
+            .as_ref()
+            .is_some_and(|h| h.environment_id == environment_id)
+        {
+            Some(SocketRole::Home)
+        } else if self
+            .direct_slot
+            .as_ref()
+            .is_some_and(|d| d.environment_id == environment_id)
+        {
+            Some(SocketRole::Direct)
+        } else {
+            None
+        }
+    }
+
+    fn place_confirmed_slot(
+        &mut self,
+        slot: ActiveSlot,
+        lifecycle: AppLifecyclePhase,
+        now_ms: u64,
+        evicted: &mut Vec<EvictedSlot>,
+    ) {
+        match slot.role {
             SocketRole::Home => {
                 if self
                     .home_slot
                     .as_ref()
-                    .is_some_and(|h| h.environment_id != environment_id)
+                    .is_some_and(|h| h.environment_id != slot.environment_id)
                 {
-                    self.evict_slot(
-                        SocketRole::Home,
-                        SocketEvictionReason::Replaced,
-                        &mut evicted,
-                    );
+                    self.evict_slot(SocketRole::Home, SocketEvictionReason::Replaced, evicted);
                 }
                 if self.home_host_id.is_none() {
-                    self.home_host_id = Some(environment_id.to_owned());
+                    self.home_host_id = Some(slot.environment_id.clone());
                 }
                 self.home_slot = Some(slot);
             }
@@ -265,19 +343,14 @@ impl SlotGovernor {
                 if self
                     .direct_slot
                     .as_ref()
-                    .is_some_and(|d| d.environment_id != environment_id)
+                    .is_some_and(|d| d.environment_id != slot.environment_id)
                 {
-                    self.evict_slot(
-                        SocketRole::Direct,
-                        SocketEvictionReason::Replaced,
-                        &mut evicted,
-                    );
+                    self.evict_slot(SocketRole::Direct, SocketEvictionReason::Replaced, evicted);
                 }
                 self.direct_slot = Some(slot);
                 self.arm_direct_timer(lifecycle, now_ms);
             }
         }
-        evicted
     }
 
     /// Release a single terminated socket; promotes a surviving racer for the same host into the slot.

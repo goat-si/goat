@@ -428,6 +428,21 @@ impl ConnectionGovernor {
                         due_redials.push(env_id);
                     }
                 }
+                GovernorHostState::Suspended {
+                    resume_desired: true,
+                    ..
+                }
+                | GovernorHostState::Disconnected
+                    if !is_bg
+                        && !is_offline
+                        && entry.desired
+                        && entry.backoff.over_cap_until_ms(now_ms).is_none()
+                        && entry
+                            .circuit_open_until_ms
+                            .is_none_or(|until| until <= now_ms) =>
+                {
+                    due_redials.push(env_id);
+                }
                 _ => {}
             }
         }
