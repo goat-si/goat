@@ -90,7 +90,8 @@ fn codex_rollout() -> String {
             ts(1)
         ),
     ];
-    let big = "cargo test output mentions token_count and \\\"type\\\":\\\"token_count\\\" ".repeat(200);
+    let big =
+        "cargo test output mentions token_count and \\\"type\\\":\\\"token_count\\\" ".repeat(200);
     for n in 0..40 {
         lines.push(format!(
             r#"{{"timestamp":"{}","type":"response_item","payload":{{"type":"function_call_output","call_id":"c{n}","output":"{big}"}}}}"#,
@@ -162,9 +163,16 @@ fn claude_transcript() -> String {
         ));
     }
     lines.extend([
-        r#"{"type":"system","session_id":"  claude-s-2  ","timestamp":"2026-12-01T11:02:00Z"}"#.to_owned(),
-        format!(r#"{{"type":"assistant","timestamp":"2026-12-01T11:02:01Z",{}}}"#, claude_usage("m2", 20)),
-        format!(r#"{{"type":"\u0061ssistant","timestamp":"2026-12-01T11:02:02Z",{}}}"#, claude_usage("m3", 30)),
+        r#"{"type":"system","session_id":"  claude-s-2  ","timestamp":"2026-12-01T11:02:00Z"}"#
+            .to_owned(),
+        format!(
+            r#"{{"type":"assistant","timestamp":"2026-12-01T11:02:01Z",{}}}"#,
+            claude_usage("m2", 20)
+        ),
+        format!(
+            r#"{{"type":"\u0061ssistant","timestamp":"2026-12-01T11:02:02Z",{}}}"#,
+            claude_usage("m3", 30)
+        ),
         r#"{"type":"user","sessionId":"","timestamp":"2026-12-01T11:02:03Z"}"#.to_owned(),
         "{not valid json at all".to_owned(),
     ]);
@@ -177,10 +185,17 @@ fn claude_lines_the_parser_ignores_skip_the_full_parse_but_keep_their_session_id
     let (cursor, stats, parses) = scan(UsageProvider::Claude, &transcript);
     let (events, parser, malformed) = reference(UsageProvider::Claude, &transcript);
     assert_eq!(cursor.events, events);
-    let sessions: Vec<&str> = cursor.events.iter().map(|e| e.session_id.as_str()).collect();
+    let sessions: Vec<&str> = cursor
+        .events
+        .iter()
+        .map(|e| e.session_id.as_str())
+        .collect();
     assert_eq!(sessions, ["claude-s-1", "claude-s-2", "claude-s-2"]);
     assert_eq!(cursor.parser.session_id, parser.session_id);
     assert_eq!(stats.malformed_lines_skipped, malformed);
     assert_eq!(stats.malformed_lines_skipped, 1);
-    assert_eq!(parses, 3, "only the three assistant lines take the full parse");
+    assert_eq!(
+        parses, 3,
+        "only the three assistant lines take the full parse"
+    );
 }

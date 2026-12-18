@@ -363,7 +363,10 @@ fn sanitize_detail_word(word: &str) -> String {
         }
     }
     let core = word.trim_matches(|c: char| {
-        matches!(c, '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | '<' | '>' | '.' | ':')
+        matches!(
+            c,
+            '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | '<' | '>' | '.' | ':'
+        )
     });
     if core.is_empty() {
         return word.to_owned();

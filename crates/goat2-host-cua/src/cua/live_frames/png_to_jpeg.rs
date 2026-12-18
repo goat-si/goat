@@ -49,7 +49,12 @@ impl TranscodeMemo {
     }
 
     /// [`transcode_png_to_jpeg_bounded`], reusing the result of an identical earlier call.
-    pub(crate) fn transcode(&self, png_bytes: &[u8], max_width: u32, max_bytes: usize) -> Transcoded {
+    pub(crate) fn transcode(
+        &self,
+        png_bytes: &[u8],
+        max_width: u32,
+        max_bytes: usize,
+    ) -> Transcoded {
         if png_bytes.len() > MEMO_MAX_PNG_BYTES {
             return transcode_uncached(png_bytes, max_width, max_bytes);
         }
@@ -665,7 +670,11 @@ pub(super) mod tests {
         let first = transcode_png_to_jpeg_bounded(&still, 480, 256 * 1024).unwrap();
         let again = transcode_png_to_jpeg_bounded(&still, 480, 256 * 1024).unwrap();
         assert_eq!(first, again, "a reused JPEG is the same JPEG");
-        assert_eq!(take_transcodes(), 1, "the unchanged screenshot is decoded and encoded once");
+        assert_eq!(
+            take_transcodes(),
+            1,
+            "the unchanged screenshot is decoded and encoded once"
+        );
         // Other pixels or other bounds are a new transcode.
         assert!(transcode_png_to_jpeg_bounded(&changed, 480, 256 * 1024).is_some());
         let narrow = transcode_png_to_jpeg_bounded(&still, 100, 256 * 1024).unwrap();
@@ -680,7 +689,10 @@ pub(super) mod tests {
             .map(|n| make_test_png_rgba(8 + n, 8, 0))
             .collect();
         take_transcodes();
-        let results: Vec<_> = pngs.iter().map(|png| memo.transcode(png, 480, 256 * 1024)).collect();
+        let results: Vec<_> = pngs
+            .iter()
+            .map(|png| memo.transcode(png, 480, 256 * 1024))
+            .collect();
         assert_eq!(take_transcodes(), pngs.len());
         // The newest MEMO_ENTRIES are hits, each with its own picture.
         for (png, result) in pngs.iter().zip(&results).skip(1) {

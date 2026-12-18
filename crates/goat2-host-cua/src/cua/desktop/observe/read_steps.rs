@@ -380,11 +380,18 @@ mod fingerprint_tests {
             for bit in 0..8 {
                 let mut changed = shot.clone();
                 changed[at] ^= 1 << bit;
-                assert_ne!(screenshot_fingerprint(&changed), base, "byte {at} bit {bit}");
+                assert_ne!(
+                    screenshot_fingerprint(&changed),
+                    base,
+                    "byte {at} bit {bit}"
+                );
             }
         }
         // Zero padding of the last word does not hide a length change.
-        assert_ne!(screenshot_fingerprint(&[1, 2, 3]), screenshot_fingerprint(&[1, 2, 3, 0]));
+        assert_ne!(
+            screenshot_fingerprint(&[1, 2, 3]),
+            screenshot_fingerprint(&[1, 2, 3, 0])
+        );
         assert_ne!(screenshot_fingerprint(&[]), screenshot_fingerprint(&[0]));
     }
 }

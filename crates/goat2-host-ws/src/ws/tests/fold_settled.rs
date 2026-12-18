@@ -184,7 +184,11 @@ fn append_heavy_turn(store: &LaneAStore, n: usize) {
     })];
     for step in 0..6 {
         events.push(item(&run, &format!("{run}_r{step}"), json!({"type": "reasoning", "text": format!("step {step} ").repeat(5_000), "streaming": false})));
-        events.push(item(&run, &format!("{run}_c{step}"), json!({"type": "command_execution", "input": "cargo test --workspace", "exitCode": 0})));
+        events.push(item(
+            &run,
+            &format!("{run}_c{step}"),
+            json!({"type": "command_execution", "input": "cargo test --workspace", "exitCode": 0}),
+        ));
     }
     events.push(item(&run, &format!("{run}_a"), json!({"type": "assistant_message", "messageId": format!("{run}_a"), "text": "Turn done: the tests pass and the plan is updated. ".repeat(4), "streaming": false})));
     events.push(LogEvent::RunFinished(goat2_contracts::RunFinished {
@@ -218,7 +222,10 @@ fn folded_fresh_replay_charges_only_the_lines_it_sends_against_the_budget() {
             .count()
     };
     let budget = super::super::TailBudget::default();
-    assert!(budget.max_bytes < 10 * 200_000, "the log must exceed the budget");
+    assert!(
+        budget.max_bytes < 10 * 200_000,
+        "the log must exceed the budget"
+    );
 
     // Unfolded: the budget cuts the older turns, as before.
     let plain = super::super::replay::replay(&store, &id, None, None, budget).unwrap();
@@ -229,7 +236,11 @@ fn folded_fresh_replay_charges_only_the_lines_it_sends_against_the_budget() {
     let folded_budget = budget.with_fold_settled(Some(true));
     let folded = super::super::replay::replay(&store, &id, None, None, folded_budget).unwrap();
     assert_eq!(turns(&folded.lines), 10, "all ten turns open folded");
-    assert_eq!(folded.folded.len(), 9, "nine settled turns before the latest fold");
+    assert_eq!(
+        folded.folded.len(),
+        9,
+        "nine settled turns before the latest fold"
+    );
     for digest in &folded.folded {
         assert_eq!(digest.omitted_items, 12, "{digest:?}");
     }
@@ -240,6 +251,12 @@ fn folded_fresh_replay_charges_only_the_lines_it_sends_against_the_budget() {
         .iter()
         .rposition(|(line, _)| matches!(line.event, LogEvent::RunStarted(_)))
         .unwrap();
-    let older_sent: usize = folded.lines[..latest_start].iter().map(|(_, bytes)| bytes).sum();
-    assert!(older_sent <= budget.max_bytes, "{older_sent} bytes sent for older turns");
+    let older_sent: usize = folded.lines[..latest_start]
+        .iter()
+        .map(|(_, bytes)| bytes)
+        .sum();
+    assert!(
+        older_sent <= budget.max_bytes,
+        "{older_sent} bytes sent for older turns"
+    );
 }

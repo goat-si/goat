@@ -4376,7 +4376,14 @@ fn upstream_detail_is_sanitized_and_bounded() {
     ] {
         assert!(!cleaned.contains(leaked), "{leaked} leaked: {cleaned}");
     }
-    for kept in ["open", "<path>", "<device>", "<address>", "password=<redacted>", "next"] {
+    for kept in [
+        "open",
+        "<path>",
+        "<device>",
+        "<address>",
+        "password=<redacted>",
+        "next",
+    ] {
         assert!(cleaned.contains(kept), "{kept} missing: {cleaned}");
     }
     let long = detail(&"word ".repeat(200)).unwrap();

@@ -2157,7 +2157,11 @@ async fn hub_skips_repeated_identical_frames_but_refreshes_and_serves_new_viewer
     // The same picture one capture interval later: nothing new to send.
     tokio::time::sleep(Duration::from_millis(550)).await;
     source.emit(still());
-    assert_eq!(next_frame_within(&mut sub, 250).await, None, "an identical frame is not re-sent");
+    assert_eq!(
+        next_frame_within(&mut sub, 250).await,
+        None,
+        "an identical frame is not re-sent"
+    );
 
     // Past the refresh period it goes out again, with the next seq.
     tokio::time::sleep_until(

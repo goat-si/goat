@@ -1491,7 +1491,11 @@ fn physical_ios_upstream_error_keeps_the_sanitized_device_reason() {
         "the sidecar's reason reaches the agent: {}",
         mapped.message
     );
-    assert!(mapped.message.contains("transport_error"), "{}", mapped.message);
+    assert!(
+        mapped.message.contains("transport_error"),
+        "{}",
+        mapped.message
+    );
     for secret in ["/var/run/usbmuxd", "00008140-001A2B3C4D5E6F7A", "Zm9vYmFy"] {
         assert!(
             !mapped.message.contains(secret),
@@ -1524,9 +1528,16 @@ fn physical_ios_withheld_pixels_are_not_control_disabled() {
     );
     assert_eq!(unobserved.reason, "not_observed");
     assert!(!unobserved.retryable);
-    assert!(unobserved.message.contains("observe"), "{}", unobserved.message);
+    assert!(
+        unobserved.message.contains("observe"),
+        "{}",
+        unobserved.message
+    );
     for code in ["privacy_curtain_active", "not_observed"] {
-        assert!(super::agent::physical_ios_recovery_hint(code).is_some(), "{code}");
+        assert!(
+            super::agent::physical_ios_recovery_hint(code).is_some(),
+            "{code}"
+        );
     }
 }
 

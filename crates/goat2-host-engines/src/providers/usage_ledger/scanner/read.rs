@@ -743,11 +743,7 @@ impl ClaudeLinePeek<'_> {
 /// One borrowed pass over `line`. Codex and Claude lines the parser would ignore are skipped
 /// (a Claude line's session id is applied to `parser` exactly as the parser would); other
 /// providers always take the full parse.
-fn peek_line(
-    provider: UsageProvider,
-    line: &[u8],
-    parser: &mut FileParserState,
-) -> LinePeek {
+fn peek_line(provider: UsageProvider, line: &[u8], parser: &mut FileParserState) -> LinePeek {
     if !matches!(provider, UsageProvider::Codex | UsageProvider::Claude) {
         return LinePeek::Parse;
     }

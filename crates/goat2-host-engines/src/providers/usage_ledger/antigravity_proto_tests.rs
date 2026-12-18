@@ -135,7 +135,11 @@ fn generation_rows_are_read_in_pages_from_borrowed_blobs() {
     let queries = take_page_queries();
     // Every row's primary usage and its retry.
     assert_eq!(events.len(), 300);
-    assert!(events.iter().all(|e| e.model == "gemini-3-pro-high"), "{:?}", events[0].model);
+    assert!(
+        events.iter().all(|e| e.model == "gemini-3-pro-high"),
+        "{:?}",
+        events[0].model
+    );
     // 154 rows in pages of 64: three queries, not one per row.
     assert_eq!(queries, 3, "page queries");
 }
@@ -203,9 +207,15 @@ fn reference_decode_row_metadata(buf: &[u8], is_step: bool) -> Option<DecodedRow
         }
     }
     let (name_a, name_b) = if is_step {
-        (first_string(&model_fields, 12), first_string(&model_fields, 8))
+        (
+            first_string(&model_fields, 12),
+            first_string(&model_fields, 8),
+        )
     } else {
-        (first_string(&model_fields, 19), first_string(&model_fields, 21))
+        (
+            first_string(&model_fields, 19),
+            first_string(&model_fields, 21),
+        )
     };
     let model = pick_best_model_name(name_a, name_b);
     let model_id_from_meta = first_varint(&model_fields, if is_step { 1 } else { 3 });

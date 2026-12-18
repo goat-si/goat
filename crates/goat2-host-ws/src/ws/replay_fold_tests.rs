@@ -411,8 +411,20 @@ fn a_trailing_commentary_folds_when_the_turn_already_kept_an_answer() {
 /// the run finished with a checkpoint, and items whose turn start is never met still pay.
 #[test]
 fn fold_charge_frees_only_lines_the_fold_leaves_out() {
-    let reasoning = || item("a", "r", json!({"type": "reasoning", "text": "x", "streaming": false}));
-    let other = || item("b", "o", json!({"type": "reasoning", "text": "y", "streaming": false}));
+    let reasoning = || {
+        item(
+            "a",
+            "r",
+            json!({"type": "reasoning", "text": "x", "streaming": false}),
+        )
+    };
+    let other = || {
+        item(
+            "b",
+            "o",
+            json!({"type": "reasoning", "text": "y", "streaming": false}),
+        )
+    };
     let msg = || item("a", "m", answer("The answer."));
     let line = |event: LogEvent| LogLine::new(1, T0, event);
 
@@ -422,10 +434,22 @@ fn fold_charge_frees_only_lines_the_fold_leaves_out() {
     assert_eq!(charge.charge(&line(finished("a")), 10), 10);
     assert_eq!(charge.charge(&line(reasoning()), 100), 0);
     assert_eq!(charge.charge(&line(reasoning()), 100), 0);
-    assert_eq!(charge.charge(&line(other()), 50), 50, "run b never finished here");
-    assert_eq!(charge.charge(&line(msg()), 7), 7, "answers are always charged");
+    assert_eq!(
+        charge.charge(&line(other()), 50),
+        50,
+        "run b never finished here"
+    );
+    assert_eq!(
+        charge.charge(&line(msg()), 7),
+        7,
+        "answers are always charged"
+    );
     assert_eq!(charge.pending_bytes(), 200);
-    assert_eq!(charge.charge(&line(started("a")), 10), 10, "run a's items are left out");
+    assert_eq!(
+        charge.charge(&line(started("a")), 10),
+        10,
+        "run a's items are left out"
+    );
     assert_eq!(charge.pending_bytes(), 0);
 
     // A window that starts with another run pays its owed bytes at that start.
