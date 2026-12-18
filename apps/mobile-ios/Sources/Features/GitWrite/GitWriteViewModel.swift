@@ -354,11 +354,20 @@ public final class GitWriteViewModel {
     }
 
     private func applyLoadedSnapshot(_ snapshot: GitRepoSnapshot) {
+        let previousRepoPath = self.snapshot?.repoPath
+        let switchedRepo = previousRepoPath != nil && previousRepoPath != snapshot.repoPath
         loadState = .loaded(snapshot)
-        let validUnstaged = Set(snapshot.unstagedFiles.map(\.path))
-        let validStaged = Set(snapshot.stagedFiles.map(\.path))
-        selectedStagePaths.formIntersection(validUnstaged)
-        selectedUnstagePaths.formIntersection(validStaged)
+        if switchedRepo {
+            activeConfirmation = nil
+            selectedStagePaths.removeAll()
+            selectedUnstagePaths.removeAll()
+            commitDraft = GitCommitDraft()
+        } else {
+            let validUnstaged = Set(snapshot.unstagedFiles.map(\.path))
+            let validStaged = Set(snapshot.stagedFiles.map(\.path))
+            selectedStagePaths.formIntersection(validUnstaged)
+            selectedUnstagePaths.formIntersection(validStaged)
+        }
     }
 
     private func recordError(_ error: any Error) {

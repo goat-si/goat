@@ -130,51 +130,61 @@ public struct LiveViewScreen: View {
             )
         case .loaded:
             if let session = viewModel.selectedSession {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: GoatTokens.Layout.sectionSpacing) {
-                        if viewModel.sessions.count > 1 {
-                            sessionPickerStrip
-                        }
+                TimelineView(.periodic(from: .now, by: 1.0)) { timeline in
+                    let tickNowMs = UInt64(timeline.date.timeIntervalSince1970 * 1000)
+                    let isCurtainVisible = viewModel.isCurtainOverlayVisible
+                    let hasLocalLease = !isCurtainVisible
+                        && session.accessMode == .control
+                        && session.controlLease.holder == .localOperator
+                        && session.controlLease.isActive(at: tickNowMs)
+                    let remainingSeconds = session.controlLease.remainingSeconds(at: tickNowMs)
 
-                        LiveViewTelemetryStrip(telemetry: session.telemetry)
-
-                        LiveViewViewportSurface(
-                            session: session,
-                            isCurtainVisible: viewModel.isCurtainOverlayVisible,
-                            curtainReason: viewModel.activeCurtainReason,
-                            hasLocalLease: viewModel.hasActiveLocalControlLease,
-                            onTap: { x, y in
-                                Task { _ = await viewModel.dispatchTap(x: x, y: y) }
-                            },
-                            onScroll: { x, y, dx, dy in
-                                Task { _ = await viewModel.dispatchScroll(x: x, y: y, deltaX: dx, deltaY: dy) }
-                            },
-                            onHistoryNavigate: { back in
-                                Task { _ = await viewModel.navigateHistory(back: back) }
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: GoatTokens.Layout.sectionSpacing) {
+                            if viewModel.sessions.count > 1 {
+                                sessionPickerStrip
                             }
-                        )
 
-                        LiveViewControlBar(
-                            session: session,
-                            isCurtainVisible: viewModel.isCurtainOverlayVisible,
-                            hasLocalLease: viewModel.hasActiveLocalControlLease,
-                            remainingSeconds: viewModel.leaseRemainingSeconds,
-                            onTakeControl: { Task { await viewModel.takeControl() } },
-                            onReleaseControl: { Task { await viewModel.releaseControl() } },
-                            onEmergencyStop: { Task { await viewModel.emergencyStop() } }
-                        )
+                            LiveViewTelemetryStrip(telemetry: session.telemetry)
 
-                        LiveViewRedactedKeystrokeDock(
-                            secureText: $viewModel.pendingSecureText,
-                            keystrokeState: viewModel.keystrokeState,
-                            isEnabled: viewModel.hasActiveLocalControlLease && !viewModel.isCurtainOverlayVisible,
-                            onSendText: { Task { _ = await viewModel.sendRedactedTextInput() } },
-                            onSendKey: { key in Task { _ = await viewModel.sendRedactedKeyPress(key: key, down: true) } }
-                        )
+                            LiveViewViewportSurface(
+                                session: session,
+                                isCurtainVisible: isCurtainVisible,
+                                curtainReason: viewModel.activeCurtainReason,
+                                hasLocalLease: hasLocalLease,
+                                onTap: { x, y in
+                                    Task { _ = await viewModel.dispatchTap(x: x, y: y) }
+                                },
+                                onScroll: { x, y, dx, dy in
+                                    Task { _ = await viewModel.dispatchScroll(x: x, y: y, deltaX: dx, deltaY: dy) }
+                                },
+                                onHistoryNavigate: { back in
+                                    Task { _ = await viewModel.navigateHistory(back: back) }
+                                }
+                            )
+
+                            LiveViewControlBar(
+                                session: session,
+                                isCurtainVisible: isCurtainVisible,
+                                hasLocalLease: hasLocalLease,
+                                remainingSeconds: remainingSeconds,
+                                onTakeControl: { Task { await viewModel.takeControl() } },
+                                onReleaseControl: { Task { await viewModel.releaseControl() } },
+                                onEmergencyStop: { Task { await viewModel.emergencyStop() } }
+                            )
+
+                            LiveViewRedactedKeystrokeDock(
+                                secureText: $viewModel.pendingSecureText,
+                                keystrokeState: viewModel.keystrokeState,
+                                isEnabled: hasLocalLease && !isCurtainVisible,
+                                onSendText: { Task { _ = await viewModel.sendRedactedTextInput() } },
+                                onSendKey: { key in Task { _ = await viewModel.sendRedactedKeyPress(key: key, down: true) } }
+                            )
+                        }
+                        .padding(GoatTokens.Layout.screenHorizontalPadding)
                     }
-                    .padding(GoatTokens.Layout.screenHorizontalPadding)
+                    .scrollDismissesKeyboard(.interactively)
                 }
-                .scrollDismissesKeyboard(.interactively)
             } else {
                 GoatEmptyStateView(
                     symbolName: "rectangle.dashed",

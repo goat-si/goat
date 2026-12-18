@@ -305,8 +305,26 @@ final class M4BMediaStudioAndLiveViewTests: XCTestCase {
         XCTAssertFalse(String(describing: keyAction).contains(secret))
         XCTAssertFalse(String(reflecting: keyAction).contains(secret))
 
-        // Clear curtain + acquire lease on browser session
+        // Clear curtain alone preserves frameRedacted=true until a verified clear frame arrives (fail-closed)
         await vm.updatePrivacyCurtain(.clear)
+        XCTAssertTrue(vm.selectedSession?.telemetry.frameRedacted ?? false)
+        XCTAssertTrue(vm.isCurtainOverlayVisible)
+
+        // Verified clear frame lifts frameRedacted and hides overlay
+        await vm.ingestTelemetry(
+            LiveViewFrameTelemetryInput(
+                seq: 2,
+                frameWidth: 1440,
+                frameHeight: 900,
+                viewportWidth: 1440,
+                viewportHeight: 900,
+                capturedAtMs: clock.now(),
+                ageMs: 14,
+                curtainEngaged: false,
+                curtainReason: nil
+            )
+        )
+        XCTAssertFalse(vm.isCurtainOverlayVisible)
         await vm.takeControl(ttlMs: 60_000)
         XCTAssertTrue(vm.hasActiveLocalControlLease)
 
@@ -314,12 +332,13 @@ final class M4BMediaStudioAndLiveViewTests: XCTestCase {
         let navResult = await vm.navigateHistory(back: true)
         XCTAssertEqual(navResult?.clampedAction, .historyNavigate(back: true))
 
-        // Send redacted text input: wipes buffer and NEVER leaks secret anywhere
+        // Send redacted text input & key press: wipes buffer and NEVER retains plaintext on ViewModel
         vm.pendingSecureText = secret
         guard let validatedText = await vm.sendRedactedTextInput() else {
             return XCTFail("Expected redacted text input to succeed")
         }
         XCTAssertEqual(vm.pendingSecureText, "")
+        XCTAssertNil(vm.lastValidatedInput)
         XCTAssertEqual(vm.keystrokeState.dispatchedCount, 1)
         XCTAssertEqual(vm.keystrokeState.lastPayloadByteCount, secret.utf8.count)
         XCTAssertEqual(vm.keystrokeState.lastDispatchedAtMs, clock.now())
@@ -330,18 +349,39 @@ final class M4BMediaStudioAndLiveViewTests: XCTestCase {
         XCTAssertFalse(String(reflecting: vm.keystrokeState).contains(secret))
         XCTAssertFalse((vm.feedback?.message ?? "").contains(secret))
 
+        let validatedKey = await vm.sendRedactedKeyPress(key: secret, down: true)
+        XCTAssertNotNil(validatedKey)
+        XCTAssertNil(vm.lastValidatedInput)
+        XCTAssertFalse(String(describing: validatedKey!).contains(secret))
+
         // Engaging privacy curtain wipes pending secure text immediately
         vm.pendingSecureText = secret
         await vm.updatePrivacyCurtain(.engaged(reason: .secureField))
         XCTAssertEqual(vm.pendingSecureText, "")
+        XCTAssertNil(vm.lastValidatedInput)
         XCTAssertTrue(vm.isCurtainOverlayVisible)
 
-        // Emergency stop revokes lease, forces accessMode = .off, engages .accessOff curtain, and wipes pending text
-        await vm.updatePrivacyCurtain(.clear)
+        // Emergency stop revokes lease, forces accessMode = .off, engages .accessOff curtain, and wipes pending text + input
+        await vm.ingestTelemetry(
+            LiveViewFrameTelemetryInput(
+                seq: 3,
+                frameWidth: 1440,
+                frameHeight: 900,
+                viewportWidth: 1440,
+                viewportHeight: 900,
+                capturedAtMs: clock.now(),
+                ageMs: 12,
+                curtainEngaged: false,
+                curtainReason: nil
+            )
+        )
         await vm.takeControl(ttlMs: 60_000)
+        _ = await vm.dispatchTap(x: 120, y: 120)
+        XCTAssertNotNil(vm.lastValidatedInput)
         vm.pendingSecureText = secret
         await vm.emergencyStop()
         XCTAssertEqual(vm.pendingSecureText, "")
+        XCTAssertNil(vm.lastValidatedInput)
         XCTAssertEqual(vm.selectedSession?.controlLease.holder, .none)
         XCTAssertEqual(vm.selectedSession?.accessMode, .off)
         XCTAssertEqual(vm.selectedSession?.privacyCurtain, .engaged(reason: .accessOff))
@@ -350,7 +390,19 @@ final class M4BMediaStudioAndLiveViewTests: XCTestCase {
 
         // Browser-only history guard rejects non-browser targets (phone device)
         vm.selectSession("lv-phone-01")
-        await vm.updatePrivacyCurtain(.clear)
+        await vm.ingestTelemetry(
+            LiveViewFrameTelemetryInput(
+                seq: 5,
+                frameWidth: 393,
+                frameHeight: 852,
+                viewportWidth: 393,
+                viewportHeight: 852,
+                capturedAtMs: clock.now(),
+                ageMs: 16,
+                curtainEngaged: false,
+                curtainReason: nil
+            )
+        )
         await vm.takeControl(ttlMs: 60_000)
         let phoneNav = await vm.navigateHistory(back: true)
         XCTAssertNil(phoneNav)

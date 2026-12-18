@@ -376,8 +376,26 @@ class M4BMediaStudioAndLiveViewTests {
             assertEquals("KeyPress { key: <redacted>, down: true }", keyAction.toString())
             assertFalse(keyAction.toString().contains(secret))
 
-            // Clear curtain + acquire lease on browser session
+            // Clear curtain alone preserves frameRedacted=true until a verified clear frame arrives (fail-closed)
             vm.updatePrivacyCurtain(PrivacyCurtainState.Clear)
+            assertTrue(vm.selectedSession?.telemetry?.frameRedacted ?: false)
+            assertTrue(vm.isCurtainOverlayVisible)
+
+            // Verified clear frame lifts frameRedacted and hides overlay
+            vm.ingestTelemetry(
+                LiveViewFrameTelemetryInput(
+                    seq = 2L,
+                    frameWidth = 1440,
+                    frameHeight = 900,
+                    viewportWidth = 1440,
+                    viewportHeight = 900,
+                    capturedAtMs = clock.now(),
+                    ageMs = 14L,
+                    curtainEngaged = false,
+                    curtainReason = null,
+                ),
+            )
+            assertFalse(vm.isCurtainOverlayVisible)
             vm.takeControl(ttlMs = 60_000L)
             assertTrue(vm.hasActiveLocalControlLease)
 
@@ -385,12 +403,13 @@ class M4BMediaStudioAndLiveViewTests {
             val navResult = vm.navigateHistory(back = true)
             assertEquals(LiveViewInputAction.HistoryNavigate(back = true), navResult?.clampedAction)
 
-            // Send redacted text input: wipes buffer and NEVER leaks secret anywhere
+            // Send redacted text input & key press: wipes buffer and NEVER retains plaintext on UiState
             vm.updatePendingSecureText(secret)
             assertFalse(vm.uiState.value.toString().contains(secret))
             val validatedText = vm.sendRedactedTextInput()
             assertNotNull("Expected redacted text input to succeed", validatedText)
             assertEquals("", vm.uiState.value.pendingSecureText)
+            assertNull(vm.uiState.value.lastValidatedInput)
             assertEquals(1, vm.uiState.value.keystrokeState.dispatchedCount)
             assertEquals(secret.toByteArray(Charsets.UTF_8).size, vm.uiState.value.keystrokeState.lastPayloadByteCount)
             assertEquals(clock.now(), vm.uiState.value.keystrokeState.lastDispatchedAtMs)
@@ -399,18 +418,39 @@ class M4BMediaStudioAndLiveViewTests {
             assertFalse(vm.uiState.value.keystrokeState.toString().contains(secret))
             assertFalse((vm.uiState.value.feedback?.message ?: "").contains(secret))
 
+            val validatedKey = vm.sendRedactedKeyPress(key = secret, down = true)
+            assertNotNull("Expected redacted key press to succeed", validatedKey)
+            assertNull(vm.uiState.value.lastValidatedInput)
+            assertFalse(validatedKey.toString().contains(secret))
+
             // Engaging privacy curtain wipes pending secure text immediately
             vm.updatePendingSecureText(secret)
             vm.updatePrivacyCurtain(PrivacyCurtainState.Engaged(PrivacyCurtainReason.SECURE_FIELD))
             assertEquals("", vm.uiState.value.pendingSecureText)
+            assertNull(vm.uiState.value.lastValidatedInput)
             assertTrue(vm.isCurtainOverlayVisible)
 
-            // Emergency stop revokes lease, forces accessMode = OFF, engages ACCESS_OFF curtain, and wipes pending text
-            vm.updatePrivacyCurtain(PrivacyCurtainState.Clear)
+            // Emergency stop revokes lease, forces accessMode = OFF, engages ACCESS_OFF curtain, and wipes pending text + input
+            vm.ingestTelemetry(
+                LiveViewFrameTelemetryInput(
+                    seq = 3L,
+                    frameWidth = 1440,
+                    frameHeight = 900,
+                    viewportWidth = 1440,
+                    viewportHeight = 900,
+                    capturedAtMs = clock.now(),
+                    ageMs = 12L,
+                    curtainEngaged = false,
+                    curtainReason = null,
+                ),
+            )
             vm.takeControl(ttlMs = 60_000L)
+            vm.dispatchTap(x = 120.0, y = 120.0)
+            assertNotNull(vm.uiState.value.lastValidatedInput)
             vm.updatePendingSecureText(secret)
             vm.emergencyStop()
             assertEquals("", vm.uiState.value.pendingSecureText)
+            assertNull(vm.uiState.value.lastValidatedInput)
             assertEquals(ControlLeaseHolder.NONE, vm.selectedSession?.controlLease?.holder)
             assertEquals(LiveViewAccessMode.OFF, vm.selectedSession?.accessMode)
             assertEquals(
@@ -422,7 +462,19 @@ class M4BMediaStudioAndLiveViewTests {
 
             // Browser-only history guard rejects non-browser targets (phone device)
             vm.selectSession("lv-phone-01")
-            vm.updatePrivacyCurtain(PrivacyCurtainState.Clear)
+            vm.ingestTelemetry(
+                LiveViewFrameTelemetryInput(
+                    seq = 5L,
+                    frameWidth = 393,
+                    frameHeight = 852,
+                    viewportWidth = 393,
+                    viewportHeight = 852,
+                    capturedAtMs = clock.now(),
+                    ageMs = 16L,
+                    curtainEngaged = false,
+                    curtainReason = null,
+                ),
+            )
             vm.takeControl(ttlMs = 60_000L)
             val phoneNav = vm.navigateHistory(back = true)
             assertNull(phoneNav)

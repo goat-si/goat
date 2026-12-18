@@ -263,8 +263,9 @@ public enum NotesValidation {
         if trimmed.isEmpty {
             throw NotesDomainError.emptyTitle
         }
-        if trimmed.count > MAX_NOTE_TITLE_CHARS {
-            throw NotesDomainError.titleTooLong(actual: trimmed.count, limit: MAX_NOTE_TITLE_CHARS)
+        let scalarCount = trimmed.unicodeScalars.count
+        if scalarCount > MAX_NOTE_TITLE_CHARS {
+            throw NotesDomainError.titleTooLong(actual: scalarCount, limit: MAX_NOTE_TITLE_CHARS)
         }
         let byteCount = body.utf8.count
         if byteCount > MAX_NOTE_BODY_BYTES {
@@ -296,7 +297,7 @@ public enum NotesValidation {
     }
 
     private static func isValidNormalizedTag(_ trimmed: String) -> Bool {
-        guard !trimmed.isEmpty, trimmed.count <= MAX_TAG_CHARS else { return false }
+        guard !trimmed.isEmpty, trimmed.unicodeScalars.count <= MAX_TAG_CHARS else { return false }
         return !trimmed.unicodeScalars.contains { scalar in
             CharacterSet.whitespacesAndNewlines.contains(scalar)
                 || CharacterSet.controlCharacters.contains(scalar)
@@ -306,8 +307,8 @@ public enum NotesValidation {
     public static func makeCopyTitle(_ original: String) -> String {
         let suffix = " (Copy)"
         let trimmed = original.trimmingCharacters(in: .whitespacesAndNewlines)
-        let maxBase = max(0, MAX_NOTE_TITLE_CHARS - suffix.count)
-        let base = String(trimmed.prefix(maxBase))
+        let maxBase = max(0, MAX_NOTE_TITLE_CHARS - suffix.unicodeScalars.count)
+        let base = String(trimmed.unicodeScalars.prefix(maxBase))
         return "\(base)\(suffix)"
     }
 }

@@ -390,11 +390,23 @@ class GitWriteViewModel(
         val validUnstaged = snapshot.unstagedFiles.map { it.path }.toSet()
         val validStaged = snapshot.stagedFiles.map { it.path }.toSet()
         _uiState.update { state ->
-            val updated = state.copy(
-                loadState = GitWriteLoadState.Loaded(snapshot),
-                selectedStagePaths = state.selectedStagePaths.intersect(validUnstaged),
-                selectedUnstagePaths = state.selectedUnstagePaths.intersect(validStaged),
-            )
+            val previousRepoPath = state.snapshot?.repoPath
+            val switchedRepo = previousRepoPath != null && previousRepoPath != snapshot.repoPath
+            val updated = if (switchedRepo) {
+                state.copy(
+                    loadState = GitWriteLoadState.Loaded(snapshot),
+                    activeConfirmation = null,
+                    selectedStagePaths = emptySet(),
+                    selectedUnstagePaths = emptySet(),
+                    commitDraft = GitCommitDraft(),
+                )
+            } else {
+                state.copy(
+                    loadState = GitWriteLoadState.Loaded(snapshot),
+                    selectedStagePaths = state.selectedStagePaths.intersect(validUnstaged),
+                    selectedUnstagePaths = state.selectedUnstagePaths.intersect(validStaged),
+                )
+            }
             extraTransform(updated)
         }
     }

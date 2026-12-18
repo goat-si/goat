@@ -143,7 +143,7 @@ public struct LiveViewControlBar: View {
                         Text("Emergency Stop")
                             .font(GoatTokens.Typography.pill)
                     }
-                    .foregroundStyle(Color.white)
+                    .foregroundStyle(palette.primaryForeground.color)
                     .padding(.horizontal, 14)
                     .frame(maxWidth: .infinity)
                     .frame(minHeight: GoatTokens.Layout.minTouchTarget)

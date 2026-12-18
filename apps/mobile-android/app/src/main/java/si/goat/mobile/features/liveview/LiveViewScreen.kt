@@ -30,12 +30,15 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import si.goat.mobile.ui.components.GoatFeedbackBanner
 import si.goat.mobile.ui.components.GoatFilterPill
@@ -143,7 +146,18 @@ fun LiveViewScreen(
                 LiveViewLoadState.Loaded -> {
                     val session = state.selectedSession
                     if (session != null) {
-                        val nowMs = System.currentTimeMillis()
+                        var nowMs by remember(session.sessionId, session.controlLease) {
+                            mutableLongStateOf(System.currentTimeMillis())
+                        }
+                        LaunchedEffect(session.sessionId, session.controlLease) {
+                            while (
+                                session.controlLease.holder == ControlLeaseHolder.LOCAL_OPERATOR &&
+                                session.controlLease.isActive(nowMs)
+                            ) {
+                                delay(1_000L)
+                                nowMs = System.currentTimeMillis()
+                            }
+                        }
                         val hasLocalLease = state.hasActiveLocalControlLease(nowMs)
                         val remainingSeconds = state.leaseRemainingSeconds(nowMs)
                         val isCurtainVisible = state.isCurtainOverlayVisible

@@ -408,7 +408,9 @@ class PreviewLiveViewClient(
                 state
             }
             val frameRedacted = if (effective.isClear) {
-                record.session.status != LiveViewSessionStatus.STREAMING
+                // Fail-closed parity with Rust LiveViewStore: clearing the curtain keeps frameRedacted=true
+                // until a subsequent verified clear frame arrives via ingestFrameTelemetry(curtainEngaged=false).
+                record.session.telemetry.frameRedacted
             } else {
                 if (record.session.telemetry.framesReceived > 0L) {
                     record.hasPrivacyWatermark = true

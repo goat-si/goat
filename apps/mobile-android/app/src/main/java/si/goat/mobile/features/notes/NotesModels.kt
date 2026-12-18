@@ -228,8 +228,14 @@ object NotesValidation {
     fun makeCopyTitle(original: String): String {
         val suffix = " (Copy)"
         val trimmed = original.trim()
-        val maxBase = maxOf(0, MAX_NOTE_TITLE_CHARS - suffix.length)
-        val base = trimmed.take(maxBase)
+        val maxBase = maxOf(0, MAX_NOTE_TITLE_CHARS - suffix.codePointCount(0, suffix.length))
+        val totalCodePoints = trimmed.codePointCount(0, trimmed.length)
+        val base = if (totalCodePoints <= maxBase) {
+            trimmed
+        } else {
+            val endIndex = trimmed.offsetByCodePoints(0, maxBase)
+            trimmed.substring(0, endIndex)
+        }
         return "$base$suffix"
     }
 }

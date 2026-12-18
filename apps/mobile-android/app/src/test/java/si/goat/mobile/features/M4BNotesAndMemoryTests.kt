@@ -1,6 +1,7 @@
 package si.goat.mobile.features
 
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
@@ -16,6 +17,7 @@ import si.goat.mobile.features.memory.MAX_MEMORY_CONTENT_BYTES
 import si.goat.mobile.features.memory.MAX_MUTATION_QUEUE
 import si.goat.mobile.features.memory.MemoryBucket
 import si.goat.mobile.features.memory.MemoryBucketTab
+import si.goat.mobile.features.memory.MemoryClient
 import si.goat.mobile.features.memory.MemoryDomainError
 import si.goat.mobile.features.memory.MemoryEntry
 import si.goat.mobile.features.memory.MemoryEntryKind
@@ -26,6 +28,7 @@ import si.goat.mobile.features.memory.MemoryViewModel
 import si.goat.mobile.features.memory.PreviewMemoryClient
 import si.goat.mobile.features.notes.MAX_NOTE_BODY_BYTES
 import si.goat.mobile.features.notes.MAX_NOTE_TITLE_CHARS
+import si.goat.mobile.features.notes.NotesClient
 import si.goat.mobile.features.notes.NoteConflictResolution
 import si.goat.mobile.features.notes.NoteEditorMode
 import si.goat.mobile.features.notes.NoteItemKind
@@ -434,5 +437,48 @@ class M4BNotesAndMemoryTests {
         vm.load()
         assertTrue(vm.uiState.value.loadState is MemoryLoadState.Offline)
         assertEquals(128, MAX_MUTATION_QUEUE)
+    }
+
+    @Test
+    fun testNotesAndMemoryPropagateCancellationException() = runTest(UnconfinedTestDispatcher()) {
+        val cancellingNotesClient = object : NotesClient by PreviewNotesClient() {
+            override suspend fun loadCatalog(): List<si.goat.mobile.features.notes.NoteRecord> {
+                throw CancellationException("scope cancelled")
+            }
+        }
+        val notesVm = NotesViewModel(client = cancellingNotesClient)
+        var notesCancelled = false
+        try {
+            notesVm.load()
+        } catch (_: CancellationException) {
+            notesCancelled = true
+        }
+        assertTrue("NotesViewModel.load must rethrow CancellationException", notesCancelled)
+        assertFalse(notesVm.uiState.value.loadState is si.goat.mobile.features.notes.NotesLoadState.Failed)
+
+        val baseMemory = PreviewMemoryClient()
+        var commitAttempts = 0
+        val cancellingMemoryClient = object : MemoryClient by baseMemory {
+            override suspend fun commitMutation(mutationId: String, nowMs: Long): si.goat.mobile.features.memory.MemorySnapshot {
+                commitAttempts += 1
+                throw CancellationException("flush cancelled")
+            }
+        }
+        val memoryVm = MemoryViewModel(client = cancellingMemoryClient, nowProvider = { 40_000L })
+        memoryVm.load()
+        val editable = memoryVm.uiState.value.entries.filter { !it.readOnly }.take(2)
+        assertEquals(2, editable.size)
+        for (entry in editable) {
+            assertNotNull(memoryVm.queueDelete(entry, reason = "test"))
+        }
+        var memoryCancelled = false
+        try {
+            memoryVm.flushPendingMutations()
+        } catch (_: CancellationException) {
+            memoryCancelled = true
+        }
+        assertTrue("MemoryViewModel.flushPendingMutations must rethrow CancellationException", memoryCancelled)
+        assertEquals("Flush loop must abort immediately on cancellation", 1, commitAttempts)
+        assertFalse(memoryVm.uiState.value.isFlushingQueue)
     }
 }

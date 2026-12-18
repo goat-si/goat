@@ -215,7 +215,7 @@ fun LiveViewControlBar(
                 Button(
                     onClick = onEmergencyStop,
                     shape = RoundedCornerShape(999.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.danger, contentColor = Color.White),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.danger, contentColor = colors.onPrimary),
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = GoatTokens.MinTouchTarget)

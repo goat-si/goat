@@ -73,7 +73,11 @@ class LiveViewViewModel(
     fun selectSession(sessionId: String) {
         _uiState.update { state ->
             if (state.sessions.none { it.sessionId == sessionId }) return@update state
-            val next = state.copy(selectedSessionId = sessionId, lastError = null)
+            val next = state.copy(
+                selectedSessionId = sessionId,
+                lastValidatedInput = null,
+                lastError = null,
+            )
             if (next.isCurtainOverlayVisible && next.pendingSecureText.isNotEmpty()) {
                 next.copy(pendingSecureText = "")
             } else {
@@ -149,6 +153,7 @@ class LiveViewViewModel(
     /** Immediately wipes ephemeral input, revokes control, disables live access, and engages ACCESS_OFF curtain. */
     suspend fun emergencyStop() {
         wipePendingSecureText()
+        _uiState.update { it.copy(lastValidatedInput = null) }
         val session = selectedSession ?: return
         val sessionId = session.sessionId
         _uiState.update { it.copy(lastError = null) }
@@ -256,6 +261,7 @@ class LiveViewViewModel(
     suspend fun updatePrivacyCurtain(state: PrivacyCurtainState) {
         if (!state.isClear) {
             wipePendingSecureText()
+            _uiState.update { it.copy(lastValidatedInput = null) }
         }
         val sessionId = selectedSession?.sessionId ?: return
         _uiState.update { it.copy(lastError = null) }
@@ -284,6 +290,7 @@ class LiveViewViewModel(
     suspend fun updateAccessMode(mode: LiveViewAccessMode) {
         if (mode == LiveViewAccessMode.OFF) {
             wipePendingSecureText()
+            _uiState.update { it.copy(lastValidatedInput = null) }
         }
         val sessionId = selectedSession?.sessionId ?: return
         _uiState.update { it.copy(lastError = null) }
@@ -348,7 +355,7 @@ class LiveViewViewModel(
             )
             _uiState.update {
                 it.copy(
-                    lastValidatedInput = validated,
+                    lastValidatedInput = if (isSensitiveInput(action)) null else validated,
                     feedback = LiveViewActionFeedback(
                         message = successLabel,
                         tone = LiveViewActionFeedback.Tone.SUCCESS,
@@ -377,6 +384,17 @@ class LiveViewViewModel(
             }
             null
         }
+    }
+
+    private fun isSensitiveInput(action: LiveViewInputAction): Boolean = when (action) {
+        is LiveViewInputAction.TextInput, is LiveViewInputAction.KeyPress -> true
+        is LiveViewInputAction.Tap,
+        is LiveViewInputAction.PointerMove,
+        is LiveViewInputAction.PointerDown,
+        is LiveViewInputAction.PointerUp,
+        is LiveViewInputAction.Scroll,
+        is LiveViewInputAction.Swipe,
+        is LiveViewInputAction.HistoryNavigate -> false
     }
 
     private fun wipePendingSecureText() {

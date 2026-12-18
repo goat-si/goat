@@ -1,6 +1,7 @@
 package si.goat.mobile.features.notes
 
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,6 +26,8 @@ class NotesViewModel(
         try {
             val loaded = client.loadCatalog()
             _uiState.update { it.copy(records = loaded, loadState = NotesLoadState.Loaded) }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (error: NotesDomainError) {
             val nextLoad = if (error is NotesDomainError.Offline) {
                 NotesLoadState.Offline(error.errorDescription)
@@ -32,7 +35,7 @@ class NotesViewModel(
                 NotesLoadState.Failed(error.errorDescription)
             }
             _uiState.update { it.copy(loadState = nextLoad) }
-        } catch (error: Throwable) {
+        } catch (error: Exception) {
             _uiState.update {
                 it.copy(loadState = NotesLoadState.Failed(error.message ?: "Could not load notes."))
             }
@@ -281,10 +284,18 @@ class NotesViewModel(
                 }
                 true
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (error: NotesDomainError) {
             when (error) {
                 is NotesDomainError.RevisionConflict -> {
-                    val refreshed = runCatching { client.loadCatalog() }.getOrNull()
+                    val refreshed = try {
+                        client.loadCatalog()
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Exception) {
+                        null
+                    }
                     _uiState.update { state ->
                         val records = refreshed ?: state.records
                         val remote = records.firstOrNull { it.noteId == error.noteId }
@@ -334,7 +345,7 @@ class NotesViewModel(
                 }
             }
             false
-        } catch (error: Throwable) {
+        } catch (error: Exception) {
             _uiState.update { state ->
                 state.copy(
                     editorState = state.editorState?.copy(
@@ -424,6 +435,8 @@ class NotesViewModel(
                 )
             }
             outcome
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (error: NotesDomainError) {
             _uiState.update { state ->
                 state.copy(
@@ -437,7 +450,7 @@ class NotesViewModel(
                 )
             }
             null
-        } catch (error: Throwable) {
+        } catch (error: Exception) {
             _uiState.update { state ->
                 state.copy(
                     editorState = state.editorState?.copy(
@@ -462,6 +475,8 @@ class NotesViewModel(
                 )
             }
             true
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (error: NotesDomainError) {
             _uiState.update { state ->
                 state.copy(
@@ -474,7 +489,7 @@ class NotesViewModel(
                 )
             }
             false
-        } catch (error: Throwable) {
+        } catch (error: Exception) {
             _uiState.update { state ->
                 state.copy(
                     editorState = state.editorState?.copy(
@@ -488,7 +503,13 @@ class NotesViewModel(
 
     /** Applies an incoming remote note update and flags conflict immediately if a dirty draft diverged. */
     suspend fun receiveRemoteNote(record: NoteRecord) {
-        val persisted = runCatching { client.upsertRemoteNote(record) }.getOrElse { record }
+        val persisted = try {
+            client.upsertRemoteNote(record)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            record
+        }
         _uiState.update { state ->
             state.copy(records = upsertRecord(state.records, persisted))
         }
@@ -506,7 +527,7 @@ class NotesViewModel(
             current.draft.body != persisted.body ||
             current.draft.tags != persisted.tags
         if (differs) {
-            runCatching {
+            try {
                 client.saveNote(
                     noteId = persisted.noteId,
                     expectedVersion = current.draft.baseVersion,
@@ -515,6 +536,10 @@ class NotesViewModel(
                     tags = current.draft.tags,
                     nowMs = nowProvider(),
                 )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                // Expected RevisionConflict registers active conflict on client store.
             }
             _uiState.update { state ->
                 state.copy(

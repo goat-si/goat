@@ -1,5 +1,6 @@
 package si.goat.mobile.features.memory
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -24,6 +25,8 @@ class MemoryViewModel(
         try {
             val snapshot = client.loadSnapshot()
             _uiState.update { applySnapshot(it, snapshot).copy(loadState = MemoryLoadState.Loaded) }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (error: MemoryDomainError) {
             val nextLoad = if (error is MemoryDomainError.Offline) {
                 MemoryLoadState.Offline(error.errorDescription)
@@ -31,7 +34,7 @@ class MemoryViewModel(
                 MemoryLoadState.Failed(error.errorDescription)
             }
             _uiState.update { it.copy(loadState = nextLoad) }
-        } catch (error: Throwable) {
+        } catch (error: Exception) {
             _uiState.update {
                 it.copy(
                     loadState = MemoryLoadState.Failed(error.message ?: "Could not load memory."),
@@ -241,6 +244,8 @@ class MemoryViewModel(
                 )
             }
             mutation
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (error: MemoryDomainError) {
             _uiState.update { state ->
                 state.copy(
@@ -253,7 +258,7 @@ class MemoryViewModel(
                 )
             }
             null
-        } catch (error: Throwable) {
+        } catch (error: Exception) {
             _uiState.update {
                 it.copy(actionErrorMessage = error.message ?: "Failed to queue edit.")
             }
@@ -285,6 +290,8 @@ class MemoryViewModel(
                 )
             }
             mutation
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (error: MemoryDomainError) {
             _uiState.update { state ->
                 state.copy(
@@ -297,7 +304,7 @@ class MemoryViewModel(
                 )
             }
             null
-        } catch (error: Throwable) {
+        } catch (error: Exception) {
             _uiState.update {
                 it.copy(actionErrorMessage = error.message ?: "Failed to queue delete.")
             }
@@ -323,10 +330,12 @@ class MemoryViewModel(
                 )
             }
             true
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (error: MemoryDomainError) {
             _uiState.update { it.copy(actionErrorMessage = error.errorDescription) }
             false
-        } catch (error: Throwable) {
+        } catch (error: Exception) {
             _uiState.update {
                 it.copy(actionErrorMessage = error.message ?: "Failed to cancel mutation.")
             }
@@ -367,13 +376,15 @@ class MemoryViewModel(
                         )
                     }
                     committedCount += 1
+                } catch (ce: CancellationException) {
+                    throw ce
                 } catch (error: MemoryDomainError) {
                     when (error) {
                         is MemoryDomainError.RevisionMismatch -> {
                             val conflicted = mutation.copy(
                                 status = MemoryMutationStatus.Conflict(actualRevision = error.actualRevision),
                             )
-                            val refreshed = runCatching { client.loadSnapshot() }.getOrNull()
+                            val refreshed = safeLoadSnapshot()
                             _uiState.update { state ->
                                 val base = if (refreshed != null) applySnapshot(state, refreshed) else state
                                 base.copy(
@@ -401,7 +412,7 @@ class MemoryViewModel(
                         }
 
                         else -> {
-                            val refreshed = runCatching { client.loadSnapshot() }.getOrNull()
+                            val refreshed = safeLoadSnapshot()
                             _uiState.update { state ->
                                 val base = if (refreshed != null) applySnapshot(state, refreshed) else state
                                 base.copy(
@@ -413,7 +424,7 @@ class MemoryViewModel(
                             }
                         }
                     }
-                } catch (error: Throwable) {
+                } catch (error: Exception) {
                     _uiState.update {
                         it.copy(actionErrorMessage = error.message ?: "Failed to commit mutation.")
                     }
@@ -423,6 +434,14 @@ class MemoryViewModel(
         } finally {
             _uiState.update { it.copy(isFlushingQueue = false) }
         }
+    }
+
+    private suspend fun safeLoadSnapshot(): MemorySnapshot? = try {
+        client.loadSnapshot()
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (_: Exception) {
+        null
     }
 
     private fun applySnapshot(state: MemoryUiState, snapshot: MemorySnapshot): MemoryUiState =

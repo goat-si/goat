@@ -91,6 +91,7 @@ public final class LiveViewViewModel {
     public func selectSession(_ sessionId: String) {
         guard sessions.contains(where: { $0.sessionId == sessionId }) else { return }
         selectedSessionId = sessionId
+        lastValidatedInput = nil
         lastError = nil
         if isCurtainOverlayVisible {
             wipePendingSecureText()
@@ -132,6 +133,7 @@ public final class LiveViewViewModel {
     /// Immediately wipes ephemeral input, revokes control, disables live access, and engages `.accessOff` curtain.
     public func emergencyStop() async {
         wipePendingSecureText()
+        lastValidatedInput = nil
         guard let sessionId = selectedSession?.sessionId else { return }
         lastError = nil
 
@@ -216,6 +218,7 @@ public final class LiveViewViewModel {
     public func updatePrivacyCurtain(_ state: PrivacyCurtainState) async {
         if !state.isClear {
             wipePendingSecureText()
+            lastValidatedInput = nil
         }
         guard let sessionId = selectedSession?.sessionId else { return }
         lastError = nil
@@ -235,6 +238,7 @@ public final class LiveViewViewModel {
     public func updateAccessMode(_ mode: LiveViewAccessMode) async {
         if mode == .off {
             wipePendingSecureText()
+            lastValidatedInput = nil
         }
         guard let sessionId = selectedSession?.sessionId else { return }
         lastError = nil
@@ -279,7 +283,7 @@ public final class LiveViewViewModel {
                 action: action,
                 nowMs: nowProvider()
             )
-            lastValidatedInput = validated
+            lastValidatedInput = isSensitiveInput(action) ? nil : validated
             feedback = LiveViewActionFeedback(message: successLabel, tone: .success)
             return validated
         } catch let error as LiveViewDomainError {
@@ -292,6 +296,15 @@ public final class LiveViewViewModel {
         } catch {
             feedback = LiveViewActionFeedback(message: error.localizedDescription, tone: .danger)
             return nil
+        }
+    }
+
+    private func isSensitiveInput(_ action: LiveViewInputAction) -> Bool {
+        switch action {
+        case .textInput, .keyPress:
+            return true
+        case .tap, .pointerMove, .pointerDown, .pointerUp, .scroll, .swipe, .historyNavigate:
+            return false
         }
     }
 

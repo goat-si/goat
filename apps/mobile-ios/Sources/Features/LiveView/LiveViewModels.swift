@@ -443,15 +443,15 @@ public actor PreviewLiveViewClient: LiveViewClientProtocol {
         guard var record = recordsById[sessionId] else { throw LiveViewDomainError.sessionNotFound(sessionId: sessionId) }
         let effective: PrivacyCurtainState = record.session.accessMode == .off ? .engaged(reason: .accessOff) : state
         record.session.privacyCurtain = effective
-        if effective.isClear {
-            record.session.telemetry.frameRedacted = record.session.status != .streaming
-        } else {
+        if !effective.isClear {
             record.session.telemetry.frameRedacted = true
             if record.session.telemetry.framesReceived > 0 {
                 record.hasPrivacyWatermark = true
                 record.privacyWatermarkSeq = max(record.privacyWatermarkSeq, record.session.telemetry.lastFrameSeq)
             }
         }
+        // Fail-closed parity with Rust LiveViewStore: clearing the curtain keeps frameRedacted=true
+        // until a subsequent verified clear frame arrives via ingestFrameTelemetry(curtainEngaged: false).
         recordsById[sessionId] = record
         return record.session
     }
