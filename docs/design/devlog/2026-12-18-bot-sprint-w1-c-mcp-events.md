@@ -168,3 +168,32 @@ on the machine check because kache is not installed on the lane VM.
    contains a long digit run never matches. Next step: validate or warn on such names at create
    time, or match against the bus's sanitized form.
 4. P3: the cooldown, hourly cap and concurrency are constants; no per-routine setting.
+
+## Update 2026-12-18: merge with #6354 (B-10) for PR #6374
+
+PR #6374 conflicted with #6354, which landed first (`gate_script` / `gate_timeout_ms` on the
+task view and the WebSocket create/update authority helpers moved to `scheduled_tasks/edit.rs`).
+The branch merged `origin/goat2` at `ab47b192da` once (no rebase of the open PR):
+
+- `scheduled_tasks/mod.rs`: the conversions stay in `convert.rs`, now carrying #6354's
+  `gate_script` / `gate_timeout_ms`. `execute_11_13.rs`: #6354's moved helpers are kept as they
+  landed; the WebSocket list still uses `list_app_tasks`.
+- `edit.rs` `validate_ws_schedule` accepts `mcp_event` (checked in full by
+  `validate_and_normalize`), and the trigger reuses #6354's `edit::is_team_routine_prompt`.
+- Team routine files refuse an `mcp_event` schedule while the kind is behind the app switch, and
+  `apps/web` `TeamRoutinesPanel` narrows to `webhook` explicitly (the lane owner authorized
+  this one-function change; `ci:web` is added for it).
+- Verifier findings on the TypeScript contracts: MCP `schedule.create` / `schedule.list` results
+  now read `ScheduledTaskAgentSchedule` (the app schedule plus `mcp_event`), and the upsert
+  `mcp_event` schedule accepts `filter: null` on update, with decode tests.
+- `mcp/schedule.rs` tests moved to `mcp/schedule_tests.rs` to stay under the 1000-line file
+  ratchet now that the base has no slack.
+
+Verification on the merged code: `cargo test -p` goat2-contracts 914, goat2-host-ports 411,
+goat2-host-scheduler 94, goat2-host-core 652 (1 pre-existing ignored), goat2-host-bot 344,
+goat2-host-mcp-catalog 36, goat2-host-mcp 325, all passed;
+`cargo check --all-targets` on goat2-host, goat2-host-mcp-dispatch, goat2-host-cli and goat2-host-mcp
+clean; `cargo clippy -p` (six touched crates, all targets, `-D warnings`) clean; `pnpm -r typecheck` exit 0; vitest contracts 55 and client-runtime 7 passed; ratchets,
+fmt, check-layers, surface parity, discipline and `git diff --check` clean; `mcp_event_trigger`
+tests 50/50 under CPU load. The lane VM's memory cgroup killed some `rustc` / `clippy-driver` runs
+while another lane built on the same VM; those runs were repeated with fewer jobs.
