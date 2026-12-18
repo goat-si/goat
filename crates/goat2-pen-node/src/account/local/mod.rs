@@ -10,7 +10,8 @@
 //! `begin_account_deletion`, `lift_deletion_hold`), the delete intent (`load_delete_intent`, `save_delete_intent`,
 //! `remove_delete_intent`), the push revocation helpers, `node_name`, `poke_entitlement_refresh`,
 //! `cache_entitlement_counts`, `honour_sign_out_request`; and the free functions [`resolve_login_url`],
-//! [`valid_push_gateway_url`] and `reject_remote_self_lockout`. Calls into the other parts go through `seams.rs`.
+//! [`valid_push_gateway_url`] and `reject_remote_self_lockout`. Calls into the other account parts go straight to
+//! their owners; `seams.rs` holds the two ports to lanes beside this one (P2-C's redial, P2-A's relay latch).
 //!
 //! Owner: lane P2-G (account), part `local`.
 

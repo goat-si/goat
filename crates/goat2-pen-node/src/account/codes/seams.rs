@@ -1,8 +1,8 @@
-//! Every call this part makes into a lane or part whose API is not on its base, behind one function each, named
-//! after the Go function it stands for. This part calls no other account part (local, admission, joiner); it needs
-//! two things P2-B keeps private, through [`super::port`]: the bound transitions of the invite book and the mesh
-//! replacement. Until the integrator implements the port on `Membership` (one line here, see `port.rs`), they come
-//! from [`super::Options::port`] (tests), and without either the ops that need them are not installed (D9).
+//! What part `codes` needs from P2-B's membership that P2-B keeps private, behind one function each, named after the Go
+//! function it stands for: the bound transitions of the invite book and the mesh replacement, through
+//! [`super::port`]. Calls into the other account parts go straight to their owners. Integrator hand-off: implement
+//! [`MembershipPort`] on P2-B's `Membership` (the code in `port.rs`'s docs) and add it below; until then the port is
+//! what [`super::Options::port`] holds (tests), and without it the ops that need it are not installed (D9).
 //!
 //! Owner: lane P2-G (account), part `codes`.
 
@@ -13,9 +13,9 @@ use goat2_pen_store::mesh_file::MeshFile;
 use super::port::{BoundBook, MembershipPort};
 use crate::account::Account;
 
-/// The error of a call whose port is not connected.
+/// The error of a call while P2-B does not expose the port (see the module docs).
 pub(crate) fn not_connected() -> String {
-    "the membership lane is not connected to account part codes yet".into()
+    "account: the membership lane does not expose its invite book to the account lane yet".into()
 }
 
 /// The membership port. Integrator: `.or_else(|| acct.hooks().membership().map(|m| Arc::clone(m) as Arc<dyn

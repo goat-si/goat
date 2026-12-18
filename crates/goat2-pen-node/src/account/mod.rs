@@ -23,6 +23,12 @@
 //! - `codes`: bound invites (`invite` with `subject` / `mintId` / `expiresAt`, `invite.cancel`, `invite.status`,
 //!   `invite.ack`) and code join with its rendezvous (`join.code*`).
 //!
+//! The parts call one another directly (one owner per Go function); the joiner reaches the others through its
+//! [`Seams`] trait, whose default bodies are those calls and which only its unit tests replace. What the lane needs
+//! from lanes beside it is a port answering Go's empty-state answer while that lane is absent: [`ports::ClientHooks`]
+//! (P2-H), the membership port of part `codes` (P2-B), the services calls of [`Seams`] (P2-E), and part `local`'s
+//! redial and relay-latch ports (P2-C, P2-A). The P2-G devlog lists each with what the integrator does.
+//!
 //! How it attaches: see [`AccountLane`]. `lock` stays P2-B's op (`membership/ops.rs`); lifting its D7a refusal of
 //! `lock on` is the integrator's.
 //!
