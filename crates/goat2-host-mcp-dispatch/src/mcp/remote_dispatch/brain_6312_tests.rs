@@ -1,0 +1,359 @@
+//! #6312: the Pool's main bot dispatches to every machine of a Pen 2 fleet. Two refusals blocked
+//! every fenced write there:
+//!
+//! - a receiver compared the fence's machine (a GOAT device id) with the sender's Pen node id, so a
+//!   Raft voter refused with `brain_fence_mismatch`;
+//! - a receiver outside the Pool's control record (a non-voter of the fleet) had no lease of the
+//!   sender to check and refused with `brain_fenced`.
+//!
+//! Here every machine's Pen node id differs from its device id, as in production.
+use super::*;
+use std::collections::BTreeMap;
+
+const SENDER_PEN: &str = "pen-solo";
+const RECEIVER_PEN: &str = "pen-b";
+const OUTSIDE: &str = "m-outside";
+const OUTSIDE_PEN: &str = "pen-outside";
+const CONFIRM_CAP: &str = "remote_dispatch.brain_fence_confirm/1";
+
+/// One machine's Pen 2 view: the machines it dials (by device id: the host, its Pen node id and the
+/// capabilities its hello advertises), its own Pen node id (what they see as the sender) and the
+/// Pen nodes it has bound to device ids.
+struct Fleet {
+    me_pen: &'static str,
+    targets: BTreeMap<&'static str, (Host, &'static str, Vec<String>)>,
+    bound: BTreeMap<&'static str, &'static str>,
+    seen: Arc<Mutex<Vec<Value>>>,
+}
+
+impl Fleet {
+    fn new(me_pen: &'static str, bound: &[(&'static str, &'static str)]) -> Self {
+        Self {
+            me_pen,
+            targets: BTreeMap::new(),
+            bound: bound.iter().copied().collect(),
+            seen: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    fn dials(mut self, device: &'static str, host: &Host, pen: &'static str, caps: Vec<String>) -> Self {
+        self.targets.insert(device, (host.clone(), pen, caps));
+        self
+    }
+}
+
+#[async_trait]
+impl PeerDialer for Fleet {
+    async fn open_rpc_stream(&self, wanted: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+        let (device, (target, pen, caps)) = self
+            .targets
+            .iter()
+            .find(|(device, (_, pen, _))| **device == wanted || *pen == wanted)
+            .map(|(device, target)| (*device, target.clone()))
+            .ok_or_else(|| RemoteDialError::UnknownPeer(wanted.into()))?;
+        let (client, server) = tokio::io::duplex(1 << 16);
+        let (me_pen, seen) = (self.me_pen, self.seen.clone());
+        tokio::spawn(async move {
+            let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
+            let hello = HostFrame::MeshHello {
+                hello: MeshHello {
+                    protocol_version: 1,
+                    min_protocol_version: 1,
+                    capabilities: caps,
+                    host_version: "test".into(),
+                },
+                machine: MachineRef {
+                    node_id: device.into(),
+                    name: device.into(),
+                },
+            };
+            ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+                .await
+                .unwrap();
+            while let Some(Ok(Message::Text(text))) = ws.next().await {
+                seen.lock().unwrap().push(serde_json::from_str(&text).unwrap());
+                let req: PeerRpcRequest = serde_json::from_str(&text).unwrap();
+                let from = Peer {
+                    node_id: me_pen.into(),
+                    name: me_pen.into(),
+                };
+                let resp = handle_peer_rpc(&target, &from, req).await;
+                let _ = ws
+                    .send(Message::Text(serde_json::to_string(&resp).unwrap().into()))
+                    .await;
+            }
+        });
+        Ok(OpenedPeerStream {
+            stream: crate::ws::peer::peer_io(Vec::new(), client),
+            peer_node_id: pen.into(),
+            peer_name: device.into(),
+            expect_device: Some(device.into()),
+        })
+    }
+
+    fn resolve_ui_device(&self, device_id: &str) -> Option<String> {
+        self.bound
+            .iter()
+            .find(|(_, device)| **device == device_id)
+            .map(|(pen, _)| (*pen).to_owned())
+    }
+
+    fn is_bound_peer(&self, node_id: &str) -> bool {
+        self.bound.contains_key(node_id)
+    }
+
+    fn bound_peer_identity(&self, node_id: &str) -> Option<(String, String)> {
+        self.bound
+            .get(node_id)
+            .map(|device| ((*device).to_owned(), (*device).to_owned()))
+    }
+}
+
+fn fenced_caps() -> Vec<String> {
+    vec![
+        MESH_CAP_REMOTE_DISPATCH.to_owned(),
+        MESH_CAP_REMOTE_DISPATCH_INTERACTION.to_owned(),
+        MESH_CAP_REMOTE_DISPATCH_LINEAGE.to_owned(),
+        goat2_host_peer::peer::MESH_CAP_REMOTE_DISPATCH_SESSION_CAPS.to_owned(),
+        goat2_host_peer::peer::MESH_CAP_REMOTE_DISPATCH_BRAIN_FENCE.to_owned(),
+    ]
+}
+
+fn launch_on(host: &str, title: &str) -> crate::api::ThreadLaunchArgs {
+    crate::api::ThreadLaunchArgs {
+        host: Some(host.into()),
+        ..launch(title)
+    }
+}
+
+fn direct_launch(caller: &ThreadId, n: &str, brain: Option<PeerBrainFence>) -> PeerRpcRequest {
+    PeerRpcRequest {
+        req_id: format!("rpc-6312-{n}"),
+        body: PeerRpcBody::LaunchThread {
+            caller_thread_id: caller.clone(),
+            caller_runtime_mode: goat2_contracts::RuntimeMode::FullAccess,
+            correlation_id: format!("corr-6312-{n}"),
+            work_kind: RemoteWorkKind::Launch,
+            title: format!("direct {n}"),
+            project_id: None,
+            cwd: None,
+            scratch: Some(true),
+            model_selection: Some(goat2_contracts::ModelSelection {
+                instance_id: "codex".into(),
+                model: "gpt-6.1-terra".into(),
+                options: None,
+            }),
+            fallback_model_selection: None,
+            runtime_mode: Some(goat2_contracts::RuntimeMode::FullAccess),
+            interaction_mode: None,
+            workspace_strategy: None,
+            message: None,
+            notify_on_completion: false,
+            report_delivery: ReportDeliveryMode::None,
+            client_request_id: None,
+            caller_thread_title: None,
+            launched_by: None,
+            bot_work_kind: None,
+            personal_origin: false,
+            grant: None,
+            attachments: Vec::new(),
+        },
+        brain_fence: brain,
+    }
+}
+
+fn refusal(r: &PeerRpcResponse) -> Option<&str> {
+    r.error.as_ref().map(|e| e.reason.as_str())
+}
+
+/// Bug 1 (a Raft voter refused `brain_fence_mismatch`): the receiver shares the sender's record and
+/// knows the sender only by its Pen node. It checks the fence against the device bound to that Pen
+/// node, so the main bot's launch runs. A fence naming another device, and a Pen node without a
+/// binding claiming the sender's device, are still refused before anything runs.
+#[tokio::test]
+async fn a_fence_is_checked_against_the_device_bound_to_the_pen_proved_sender() {
+    let p = pair(true).await;
+    let fence = held(&p.sender).unwrap();
+    let to_receiver = Fleet::new(SENDER_PEN, &[(RECEIVER_PEN, RECEIVER)]).dials(
+        RECEIVER,
+        &p.receiver,
+        RECEIVER_PEN,
+        fenced_caps(),
+    );
+    let seen = to_receiver.seen.clone();
+    p.sender.set_peer_dialer(Arc::new(to_receiver));
+    p.receiver
+        .set_peer_dialer(Arc::new(Fleet::new(RECEIVER_PEN, &[(SENDER_PEN, SENDER)])));
+
+    let before = p.receiver_cards();
+    let ok = p.sender.mcp().thread_launch(&p.bot, launch("pen identity")).await;
+    assert!(matches!(ok, SurfaceResult::Ok { .. }), "{ok:?}");
+    assert_eq!(p.receiver_cards(), before + 1, "the launch ran on the receiver");
+    let wire = seen.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(wire["brainFence"]["machine"], SENDER, "the fence names the device");
+
+    let claim = |machine: &str| PeerBrainFence {
+        bot_id: "goat".into(),
+        machine: machine.into(),
+        fence: fence.fence,
+    };
+    let from = |node: &str| Peer {
+        node_id: node.into(),
+        name: node.into(),
+    };
+    let before = p.receiver_cards();
+    let other = handle_peer_rpc(
+        &p.receiver,
+        &from(SENDER_PEN),
+        direct_launch(&p.bot.thread_id, "other", Some(claim("m-other"))),
+    )
+    .await;
+    assert_eq!(refusal(&other), Some("brain_fence_mismatch"), "{other:?}");
+    let stranger = handle_peer_rpc(
+        &p.receiver,
+        &from("pen-stranger"),
+        direct_launch(&p.bot.thread_id, "stranger", Some(claim(SENDER))),
+    )
+    .await;
+    assert_eq!(refusal(&stranger), Some("brain_fence_mismatch"), "{stranger:?}");
+    assert_eq!(p.receiver_cards(), before, "no refused request ran");
+    p.shutdown().await;
+}
+
+struct Outside {
+    host: Host,
+    cp: Arc<crate::control_plane::ControlPlaneHandle>,
+    _dir: tempfile::TempDir,
+}
+
+impl Outside {
+    /// A Pool-on machine with its own control record, which does not list the sender.
+    async fn open() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let host = open_host(dir.path(), OUTSIDE).await;
+        let cp = crate::control_plane::ControlPlaneHandle::start(
+            crate::control_plane::ControlPlaneConfig::standalone(
+                dir.path().to_path_buf(),
+                OUTSIDE.into(),
+            ),
+        )
+        .await
+        .unwrap();
+        cp.wait_for_leader(Duration::from_secs(10))
+            .await
+            .expect("the outside record elects its leader");
+        assert!(host.mesh_state().control_plane().set(cp.clone()).is_ok());
+        host.bot_services()
+            .pool_on
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        Self {
+            host,
+            cp,
+            _dir: dir,
+        }
+    }
+
+    fn cards(&self) -> usize {
+        self.host.store().cards().len()
+    }
+
+    async fn shutdown(self) {
+        self.host.shutdown().await;
+        self.cp.shutdown().await;
+    }
+}
+
+/// Bug 2 (a non-voter refused `brain_fenced`): a receiver whose own record does not list the sender
+/// cannot check the sender's lease itself, so it asks the sender's machine to confirm the fence
+/// with its Pool's quorum and runs the launch inside that answer's time. A stale fence is refused
+/// there before anything runs, and so is any fence when the sender cannot confirm it (an older
+/// build): nothing runs unconfirmed.
+#[tokio::test]
+async fn a_receiver_outside_the_senders_record_asks_the_sender_to_confirm_its_fence() {
+    let p = pair(true).await;
+    let outside = Outside::open().await;
+    let fence = held(&p.sender).unwrap();
+    p.sender.set_peer_dialer(Arc::new(
+        Fleet::new(SENDER_PEN, &[(OUTSIDE_PEN, OUTSIDE)]).dials(
+            OUTSIDE,
+            &outside.host,
+            OUTSIDE_PEN,
+            fenced_caps(),
+        ),
+    ));
+    let back = |caps: Vec<String>| {
+        Arc::new(
+            Fleet::new(OUTSIDE_PEN, &[(SENDER_PEN, SENDER)]).dials(SENDER, &p.sender, SENDER_PEN, caps),
+        )
+    };
+    let all_caps = || {
+        goat2_host_peer::peer::MESH_CAPABILITIES
+            .iter()
+            .map(|c| (*c).to_owned())
+            .collect::<Vec<_>>()
+    };
+    outside.host.set_peer_dialer(back(all_caps()));
+
+    let before = outside.cards();
+    let ok = p
+        .sender
+        .mcp()
+        .thread_launch(&p.bot, launch_on(OUTSIDE, "outside"))
+        .await;
+    assert!(matches!(ok, SurfaceResult::Ok { .. }), "{ok:?}");
+    assert_eq!(outside.cards(), before + 1, "the launch ran outside the record");
+
+    // Stale: the sender still believes a permit under a fence its record no longer has.
+    let stale = fence.fence + 1_000;
+    set_held(
+        &p.sender,
+        Some(HeldBrain {
+            fence: stale,
+            ..fence.clone()
+        }),
+    );
+    set_permit(
+        &p.sender,
+        &p.bot.thread_id,
+        Some(Some(BrainPermit {
+            until: Instant::now() + Duration::from_secs(60),
+            until_wall_ms: Pair::wall_now() + 60_000,
+            fence: stale,
+        })),
+    );
+    let before = outside.cards();
+    let refused = p
+        .sender
+        .mcp()
+        .thread_launch(&p.bot, launch_on(OUTSIDE, "stale"))
+        .await;
+    assert_eq!(reason(&refused), Some("brain_fenced"), "{refused:?}");
+    assert_eq!(outside.cards(), before, "nothing ran on a stale fence");
+
+    // A sender that cannot confirm its fence (an older build): refused unconfirmed.
+    p.renew().await;
+    outside.host.set_peer_dialer(back(
+        all_caps().into_iter().filter(|c| c != CONFIRM_CAP).collect(),
+    ));
+    let current = held(&p.sender).unwrap();
+    let from_sender = Peer {
+        node_id: SENDER_PEN.into(),
+        name: SENDER_PEN.into(),
+    };
+    let claim = PeerBrainFence {
+        bot_id: "goat".into(),
+        machine: SENDER.into(),
+        fence: current.fence,
+    };
+    let before = outside.cards();
+    let old = handle_peer_rpc(
+        &outside.host,
+        &from_sender,
+        direct_launch(&p.bot.thread_id, "old", Some(claim)),
+    )
+    .await;
+    assert_eq!(refusal(&old), Some("brain_unverified"), "{old:?}");
+    assert_eq!(outside.cards(), before, "nothing ran unconfirmed");
+    outside.shutdown().await;
+    p.shutdown().await;
+}
