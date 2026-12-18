@@ -290,15 +290,36 @@ export function queryCardsInMemoryFallback(
 
   if (foldedQuery.length > 0) {
     const exactMatches = allMatched.filter((card) => card.title.toLowerCase() === foldedQuery);
-    if (exactMatches.length > 0 && exactMatches.length < capped) {
-      const nonExact = allMatched.filter((card) => card.title.toLowerCase() !== foldedQuery);
-      if (cursor === null) {
-        const remaining = capped - exactMatches.length;
-        const pageNonExact = nonExact.slice(0, remaining);
-        const hasMore = nonExact.length > remaining;
-        const last = pageNonExact[pageNonExact.length - 1];
+    const nonExact = allMatched.filter((card) => card.title.toLowerCase() !== foldedQuery);
+    const cursorCard =
+      cursor === null
+        ? null
+        : (cards.find(
+            (card) => card.machineId === cursor.machineId && card.threadId === cursor.threadId,
+          ) ?? null);
+    const inExactTier = cursor === null || cursorCard?.title.toLowerCase() === foldedQuery;
+    if (inExactTier) {
+      const exactAfter =
+        cursor === null ? exactMatches : exactMatches.filter((card) => isAfterCursor(card, cursor));
+      if (exactAfter.length > capped) {
+        const pageCards = exactAfter.slice(0, capped);
+        const last = pageCards[pageCards.length - 1]!;
         return {
-          cards: [...exactMatches, ...pageNonExact],
+          cards: pageCards,
+          nextCursor: {
+            updatedAtMs: last.updatedAtMs,
+            threadId: last.threadId,
+            machineId: last.machineId,
+          },
+          hasMore: true,
+        };
+      }
+      const remaining = capped - exactAfter.length;
+      if (remaining === 0) {
+        const hasMore = nonExact.length > 0;
+        const last = exactAfter[exactAfter.length - 1];
+        return {
+          cards: exactAfter,
           nextCursor:
             hasMore && last !== undefined
               ? {
@@ -310,12 +331,12 @@ export function queryCardsInMemoryFallback(
           hasMore,
         };
       }
-      const after = nonExact.filter((card) => isAfterCursor(card, cursor));
-      const hasMore = after.length > capped;
-      const pageCards = hasMore ? after.slice(0, capped) : after;
-      const last = pageCards[pageCards.length - 1];
+      const pageNonExact = nonExact.slice(0, remaining);
+      const hasMore = nonExact.length > remaining;
+      const combined = [...exactAfter, ...pageNonExact];
+      const last = combined[combined.length - 1];
       return {
-        cards: pageCards,
+        cards: combined,
         nextCursor:
           hasMore && last !== undefined
             ? {
@@ -327,6 +348,22 @@ export function queryCardsInMemoryFallback(
         hasMore,
       };
     }
+    const after = nonExact.filter((card) => isAfterCursor(card, cursor));
+    const hasMore = after.length > capped;
+    const pageCards = hasMore ? after.slice(0, capped) : after;
+    const last = pageCards[pageCards.length - 1];
+    return {
+      cards: pageCards,
+      nextCursor:
+        hasMore && last !== undefined
+          ? {
+              updatedAtMs: last.updatedAtMs,
+              threadId: last.threadId,
+              machineId: last.machineId,
+            }
+          : null,
+      hasMore,
+    };
   }
 
   const matched = cursor === null ? allMatched : allMatched.filter((card) => isAfterCursor(card, cursor));

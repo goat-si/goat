@@ -23,6 +23,7 @@ import {
   resetPenTransportSwitchForTests,
 } from "../connection/penTransportSwitch";
 import {
+  clearActiveRustShellEnvironment,
   selectRustShellPersistence,
   trimActiveRustShellMemory,
   type PersistedRustShellBaseline,
@@ -42,6 +43,7 @@ import {
   isRustHotShellBackendActive,
   readHotShellSnapshotSync,
   readStoredHubEnvironmentIdSync,
+  registerHotShellBackendInstalledHook,
   resetHotShellStoreForTests,
   scheduleHotShellComposerDraftWrite,
   updateHotShellComposerDraftSync,
@@ -794,5 +796,146 @@ describe("legacyHotShellMigration & unified Rust KV steady state", () => {
     expect(fake.kv.get(CATALOG_METADATA_KEY)?.value).toBe(
       JSON.stringify({ schemaVersion: 2, hub: "v2-preserved" }),
     );
+  });
+
+  it("protects concurrent overlay puts against stale tombstones, merges overlapping Draft A + Draft B before notifying listeners, preserves late writes across post-sentinel hydration deferral, and never downgrades pending full clears", async () => {
+    // 1. P1 #2 (stale tombstone vs concurrent overlay put) + P1 #3 (Draft A + Draft B overlap) + P2 #2 (listener sees merged drafts immediately).
+    const fake = createFakeUnifiedNative();
+    // Stale staging key absent from legacy DB with version=1 in Rust: would be tombstoned unless concurrently written in overlay!
+    fake.kv.set("goat2:legacy-hot-shell-staging:v1", {
+      key: "goat2:legacy-hot-shell-staging:v1",
+      value: JSON.stringify([CATALOG_METADATA_KEY]),
+      version: 1,
+      updatedAtMs: 1_700_000_000_000,
+      expiresAtMs: null,
+    });
+    fake.kv.set(CATALOG_METADATA_KEY, {
+      key: CATALOG_METADATA_KEY,
+      value: "{\"schemaVersion\":2,\"v\":\"stale-v1\"}",
+      version: 1,
+      updatedAtMs: 1_700_000_000_000,
+      expiresAtMs: null,
+    });
+    const store = createActiveRustShellStore(fake.native);
+    setActiveRustShellStore(store);
+
+    scheduleHotShellComposerDraftWrite("env-ov:thr-a", "Draft A");
+    let releaseSentinel!: () => void;
+    fake.setDelayNextSyncDelta(new Promise<void>((resolve) => { releaseSentinel = resolve; }));
+
+    const snapshotSeenByListener: Record<string, string> = {};
+    const unsub = registerHotShellBackendInstalledHook(() => {
+      Object.assign(snapshotSeenByListener, readHotShellSnapshotSync()?.composerDrafts ?? {});
+    });
+
+    const migPromise = migrateLegacyHotShellToRust({
+      native: fake.native,
+      kvAdapter: store.kvAdapter,
+      openLegacyDb: () => null,
+    });
+    // Concurrent catalog update before sentinel resolves (hits stale tombstone race) + Draft B arriving mid-sentinel!
+    await Promise.resolve();
+    defaultHotShellKvStore.setStringSync(CATALOG_METADATA_KEY, "{\"schemaVersion\":2,\"v\":\"latest\"}");
+    scheduleHotShellComposerDraftWrite("env-ov:thr-b", "Draft B");
+    releaseSentinel();
+
+    const res = await migPromise;
+    unsub();
+    expect(res.status).toBe("migrated");
+    // P1 #2: Catalog survived in BOTH L0 AND Rust storage!
+    expect(defaultHotShellKvStore.getStringSync(CATALOG_METADATA_KEY)).toBe(
+      "{\"schemaVersion\":2,\"v\":\"latest\"}",
+    );
+    expect(fake.kv.get(CATALOG_METADATA_KEY)?.value).toBe("{\"schemaVersion\":2,\"v\":\"latest\"}");
+    // P1 #3 + P2 #2: BOTH Draft A and Draft B are merged AND visible to backend-installed listeners!
+    expect(readHotShellSnapshotSync()?.composerDrafts["env-ov:thr-a"]).toBe("Draft A");
+    expect(readHotShellSnapshotSync()?.composerDrafts["env-ov:thr-b"]).toBe("Draft B");
+    expect(snapshotSeenByListener["env-ov:thr-a"]).toBe("Draft A");
+    expect(snapshotSeenByListener["env-ov:thr-b"]).toBe("Draft B");
+
+    // 2. P1 #4: Post-sentinel hydration deferral preserves late overlay writes & drafts until retry.
+    resetHotShellStoreForTests();
+    const fake2 = createFakeUnifiedNative();
+    let deferHydrateOnce = true;
+    const hydrationDeferringNative: RustShellStoreNative = {
+      ...fake2.native,
+      getKvBatch: async (keys, now) => {
+        if (deferHydrateOnce && fake2.kv.has(LEGACY_HOT_SHELL_MIGRATION_SENTINEL_KEY)) {
+          deferHydrateOnce = false;
+          fake2.setStatus({ phase: "paused", generation: 1 });
+        }
+        return fake2.native.getKvBatch(keys, now);
+      },
+    };
+    const store2 = createActiveRustShellStore(hydrationDeferringNative);
+    setActiveRustShellStore(store2);
+    scheduleHotShellComposerDraftWrite("env-hyd:thr-late", "Survive post-sentinel deferral");
+    const firstHydrate = await migrateLegacyHotShellToRust({
+      native: hydrationDeferringNative,
+      kvAdapter: store2.kvAdapter,
+      openLegacyDb: () => null,
+    });
+    expect(firstHydrate.status).toBe("deferred");
+    expect(fake2.kv.has(LEGACY_HOT_SHELL_MIGRATION_SENTINEL_KEY)).toBe(true);
+    // Add another late write while waiting for retry!
+    defaultHotShellKvStore.setStringSync("late:after-sentinel", "still-here");
+    fake2.setStatus({ phase: "active", generation: 2 });
+    const retryHydrate = await migrateLegacyHotShellToRust({
+      native: hydrationDeferringNative,
+      kvAdapter: store2.kvAdapter,
+      openLegacyDb: () => null,
+    });
+    expect(retryHydrate.status).toBe("already-migrated");
+    expect(readHotShellSnapshotSync()?.composerDrafts["env-hyd:thr-late"]).toBe(
+      "Survive post-sentinel deferral",
+    );
+    expect(fake2.kv.get("late:after-sentinel")?.value).toBe("still-here");
+
+    // 3. P1 #6: Deferred full environment purge must NEVER be downgraded by `saveBaseline(env, null)`,
+    //    and a deferred manifest-only clear must immediately hide `loadCursor(env)`.
+    const persistence = await selectRustShellPersistence({
+      resolveNative: async () => fake2.native,
+      fallback: { loadCursor: () => null, saveCursor: () => undefined },
+      kv: defaultHotShellKvStore,
+      appState: () => "active",
+      validateCursor: (raw) =>
+        typeof raw === "object" && raw !== null && "epoch" in raw && "cardSeq" in raw
+          ? (raw as { epoch: string; cardSeq: number })
+          : null,
+    });
+    await persistence.saveBaseline?.("env-purge", {
+      cursor: { epoch: "ep-1", cardSeq: 9 },
+      cards: [
+        { id: "c1", projectId: "p1", title: "Purge me", updatedAt: "2026-12-18T12:00:00.000Z", archivedAt: null },
+      ] as unknown as PersistedRustShellBaseline["cards"],
+    });
+    expect(fake2.cards.size).toBe(1);
+
+    // Defer full clear, then call `saveBaseline(env, null)` while still deferred, then resume + flushPending!
+    fake2.setDeferAfterCalls(0, "paused-on-purge");
+    await expect(
+      clearActiveRustShellEnvironment("env-purge", async () => fake2.native),
+    ).rejects.toThrow();
+    await persistence.saveBaseline?.("env-purge", null);
+    expect(await persistence.loadCursor("env-purge")).toBeNull();
+    fake2.setDeferAfterCalls(null);
+    await getActiveRustShellStore()!.cardSync.flushPending();
+    expect(getActiveRustShellStore()!.cardSync.pendingCount()).toBe(0);
+    expect(fake2.cards.size).toBe(0);
+
+    // Separate environment: deferred manifest-only clear hides old cursor immediately until retry!
+    await persistence.saveBaseline?.("env-manifest-def", {
+      cursor: { epoch: "ep-2", cardSeq: 3 },
+      cards: [
+        { id: "c2", projectId: "p1", title: "Keep live card", updatedAt: "2026-12-18T12:00:00.000Z", archivedAt: null },
+      ] as unknown as PersistedRustShellBaseline["cards"],
+    });
+    fake2.setDeferAfterCalls(0, "paused-on-manifest");
+    await persistence.saveBaseline?.("env-manifest-def", null);
+    expect(await persistence.loadCursor("env-manifest-def")).toBeNull();
+    fake2.setDeferAfterCalls(null);
+    await getActiveRustShellStore()!.cardSync.flushPending();
+    expect(await persistence.loadCursor("env-manifest-def")).toBeNull();
+    expect(fake2.cards.size).toBe(1);
   });
 });

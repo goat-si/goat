@@ -29,7 +29,9 @@ import {
   closeLegacyHotShellSqliteHandle,
   commitRustHotShellMigrationOverlay,
   completeRustHotShellBackendInstall,
+  flushScheduledHotShellDraftsToActiveStore,
   isLegacyHotShellOwnedBySingleton,
+  notifyHotShellBackendInstalled,
   openLegacyHotShellSqliteForMigration,
   peekRustHotShellMigrationOverlay,
   utf8ByteLength,
@@ -347,6 +349,7 @@ export async function migrateLegacyHotShellToRust(
   let customLegacyDb: SyncSqliteDatabaseLike | null = null;
   let openedSingletonLegacyTemporarily = false;
   let legacyDbForMarker: SyncSqliteDatabaseLike | null = null;
+  let sentinelCommitted = false;
 
   const commitLateOverlayAndFinish = async (
     migratedNow: number,
@@ -369,17 +372,18 @@ export async function migrateLegacyHotShellToRust(
     }
     if (lateClearedAll) {
       const clearOutcome = await kvAdapter.clearAllAsync();
-      if (clearOutcome.status !== "saved") return clearOutcome.reason;
-    }
-    if (lateEntries.length > 0) {
-      // Route late writes through `kvAdapter.kv` so they immediately populate L0 + `pending` and
-      // survive any post-sentinel deferral via automatic `flushPending()` retry (zero lost drafts).
       for (const [key, value] of lateEntries) {
         if (value === null) kvAdapter.kv.deleteKeySync(key);
         else kvAdapter.kv.setStringSync(key, value);
       }
-      await kvAdapter.drainInFlight();
+      flushScheduledHotShellDraftsToActiveStore();
+      notifyHotShellBackendInstalled();
+      if (clearOutcome.status !== "saved") return clearOutcome.reason;
     }
+    // `completeRustHotShellBackendInstall` already applied late writes & merged overlapping drafts
+    // synchronously into `kvAdapter.kv` (L0 + `pending` queue); drain best-effort now so committed
+    // rows reach SQLite before returning while any deferral stays safely queued for `flushPending()`.
+    await kvAdapter.drainInFlight();
     return null;
   };
 
@@ -397,9 +401,10 @@ export async function migrateLegacyHotShellToRust(
     }
 
     if (sentinel !== null) {
+      sentinelCommitted = true;
       const hydrateErr = await hydrateStartupCriticalKeys(native, kvAdapter);
       if (hydrateErr !== null) {
-        if (overlay !== null) cancelRustHotShellMigrationOverlay(overlay);
+        // Keep `overlay` preserved so late writes/drafts survive until hydration retry succeeds!
         return { status: "deferred", reason: hydrateErr, imported: 0, skipped: 0 };
       }
       await commitLateOverlayAndFinish(nowMs());
@@ -660,7 +665,7 @@ export async function migrateLegacyHotShellToRust(
     const peekedOverlay =
       overlay !== null
         ? peekRustHotShellMigrationOverlay(overlay)
-        : { clearedAll: false, entries: [], draftSnapshot: [] };
+        : { clearedAll: false, entries: [], rawWrites: [], draftSnapshot: [] };
     if (peekedOverlay.clearedAll) {
       const clearOutcome = await kvAdapter.clearAllAsync();
       if (clearOutcome.status !== "saved") {
@@ -670,11 +675,10 @@ export async function migrateLegacyHotShellToRust(
     }
 
     const overlayPuts: Array<RustShellKvEntry> = [];
-    const overlayDeletes: Array<string> = [...staleStagedDeletes, RUST_SHELL_LEGACY_STAGING_KEY];
+    const overlayPutKeys = new Set<string>();
     for (const [key, value] of peekedOverlay.entries) {
-      if (value === null) {
-        overlayDeletes.push(key);
-      } else {
+      if (value !== null) {
+        overlayPutKeys.add(key);
         overlayPuts.push({
           key,
           value,
@@ -682,6 +686,17 @@ export async function migrateLegacyHotShellToRust(
           updatedAtMs: ts,
           expiresAtMs: null,
         });
+      }
+    }
+    // Never allow a stale staging tombstone to delete a key being concurrently written in `overlayPuts`
+    // (Rust `sync_shell_delta` applies KV puts before KV deletes).
+    const overlayDeletes: Array<string> = [
+      ...staleStagedDeletes.filter((k) => !overlayPutKeys.has(k)),
+      RUST_SHELL_LEGACY_STAGING_KEY,
+    ];
+    for (const [key, value] of peekedOverlay.entries) {
+      if (value === null) {
+        overlayDeletes.push(key);
       }
     }
 
@@ -718,16 +733,16 @@ export async function migrateLegacyHotShellToRust(
       if (overlay !== null) cancelRustHotShellMigrationOverlay(overlay);
       return { status: "deferred", reason: finalOutcome.reason, imported, skipped };
     }
+    sentinelCommitted = true;
     if (overlay !== null) {
       commitRustHotShellMigrationOverlay(overlay, peekedOverlay);
     }
 
-    // Hydrate targeted startup keys + authoritative retirement markers, seed committed overlay keys,
-    // swap singleton backend, mark legacy DB migrated, close handle, and route any late writes
-    // through `kvAdapter.kv` (guaranteed retry via `pending` even if a post-sentinel flush defers).
+    // Hydrate targeted startup keys + authoritative retirement markers, seed committed overlay keys
+    // BEFORE swapping so overlapping Draft B merges on top of committed Draft A and listeners read
+    // the full snapshot immediately. On post-sentinel deferral, keep `overlay` preserved for retry!
     const hydrateErr = await hydrateStartupCriticalKeys(native, kvAdapter);
     if (hydrateErr !== null) {
-      if (overlay !== null) cancelRustHotShellMigrationOverlay(overlay);
       return { status: "deferred", reason: hydrateErr, imported, skipped };
     }
     kvAdapter.seedCommittedEntries(peekedOverlay.entries);
@@ -738,7 +753,7 @@ export async function migrateLegacyHotShellToRust(
 
     return { status: "migrated", imported, skipped };
   } catch (cause) {
-    if (overlay !== null) cancelRustHotShellMigrationOverlay(overlay);
+    if (overlay !== null && !sentinelCommitted) cancelRustHotShellMigrationOverlay(overlay);
     throw cause;
   } finally {
     if (customLegacyDb !== null) {

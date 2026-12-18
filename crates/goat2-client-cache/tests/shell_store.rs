@@ -773,4 +773,68 @@ fn search_promotes_older_exact_title_match_ahead_of_hundreds_of_newer_substring_
     assert!(!page2.has_more);
     // Exact match promoted on page 1 must never duplicate on page 2.
     assert!(page2.cards.iter().all(|c| c.thread_id != "thr-exact-old"));
+
+    // Limit = 1 must STILL promote the exact match first and resume seamlessly into substrings!
+    let lim1_p1 = cache
+        .query_cards(1, ReadClass::Required, &filter, None, 1)
+        .expect("lim1 p1")
+        .value;
+    assert_eq!(lim1_p1.cards.len(), 1);
+    assert_eq!(lim1_p1.cards[0].thread_id, "thr-exact-old");
+    assert!(lim1_p1.has_more);
+    let lim1_p2 = cache
+        .query_cards(
+            1,
+            ReadClass::Required,
+            &filter,
+            lim1_p1.next_cursor.as_ref(),
+            1,
+        )
+        .expect("lim1 p2")
+        .value;
+    assert_eq!(lim1_p2.cards.len(), 1);
+    assert_eq!(lim1_p2.cards[0].thread_id, "thr-sub-080");
+    assert!(lim1_p2.has_more);
+
+    // 257-card query chunked as 256 + 1 must return 257 unique cards (0 duplicates, 0 dropped).
+    let extra: Vec<ShellCardRecord> = (81..=256usize)
+        .map(|i| {
+            let mut c = sample_card(0, i);
+            c.thread_id = format!("thr-sub-{i:03}");
+            c.title = format!("Deploy hotfix followup #{i}");
+            c.updated_at_ms = 1_700_000_000_000 + (i as i64) * 1_000;
+            c.archived = false;
+            c
+        })
+        .collect();
+    cache
+        .write(
+            1,
+            WriteClass::Essential,
+            CacheWrite::UpsertShellCards { cards: extra },
+        )
+        .expect("seed 257 total");
+    let chunk1 = cache
+        .query_cards(1, ReadClass::Required, &filter, None, 256)
+        .expect("chunk1")
+        .value;
+    assert_eq!(chunk1.cards.len(), 256);
+    assert_eq!(chunk1.cards[0].thread_id, "thr-exact-old");
+    assert!(chunk1.has_more);
+    let chunk2 = cache
+        .query_cards(
+            1,
+            ReadClass::Required,
+            &filter,
+            chunk1.next_cursor.as_ref(),
+            1,
+        )
+        .expect("chunk2")
+        .value;
+    assert_eq!(chunk2.cards.len(), 1);
+    assert!(!chunk2.has_more);
+    let mut ids: std::collections::HashSet<String> =
+        chunk1.cards.iter().map(|c| c.thread_id.clone()).collect();
+    ids.insert(chunk2.cards[0].thread_id.clone());
+    assert_eq!(ids.len(), 257);
 }

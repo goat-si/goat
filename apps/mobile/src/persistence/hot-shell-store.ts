@@ -484,6 +484,7 @@ export function createHotShellStore(kv?: HotShellKvStore): HotShellStore {
 let singletonStore: HotShellStore | null = null;
 let singletonDurable = false;
 let rustHotShellActive = false;
+let rustHotShellBootstrapPending = false;
 let rustHotShellBootstrapFn: (() => Promise<boolean>) | null = null;
 let rustHotShellBootstrapPromise: Promise<boolean> | null = null;
 
@@ -596,6 +597,15 @@ export function isDurableHotShellStorageAvailable(): boolean {
 /** Returns true once steady-state `defaultHotShellKvStore` reads/writes are routed to Rust `goat2-client-cache`. */
 export function isRustHotShellBackendActive(): boolean {
   return rustHotShellActive;
+}
+
+/** Tracks whether native Rust shell hydration is pending/deferred so startup crash guards never fail-open early. */
+export function setRustHotShellBootstrapPending(pending: boolean): void {
+  rustHotShellBootstrapPending = pending;
+}
+
+export function isRustHotShellBootstrapPending(): boolean {
+  return rustHotShellBootstrapPending;
 }
 
 /** Registers the single-flight Rust hot-shell bootstrap (called once by `runtime.ts`). */
@@ -852,10 +862,10 @@ export function invalidateHotShellSnapshotCache(): void {
  * Folds any debounced `scheduleHotShellComposerDraftWrite` updates into `hot-shell:v1` synchronously
  * so an active migration overlay captures them before committing the migration sentinel.
  */
-export function flushScheduledHotShellDraftsIntoOverlay(): void {
+/** Flushes any pending scheduled composer drafts directly into the active singleton store. */
+export function flushScheduledHotShellDraftsToActiveStore(): void {
   if (pendingComposerDraftWrites.size === 0) return;
-  const compacted = compactHotShellSnapshot(takeUpdatedHotShellDraftSnapshot());
-  recordOverlayWrite(HOT_SHELL_SNAPSHOT_KEY, compacted.encoded);
+  writeHotShellSnapshotSync(takeUpdatedHotShellDraftSnapshot());
 }
 
 const hotShellStoreResetHooks = new Set<() => void>();
@@ -863,26 +873,17 @@ const hotShellBackendInstalledHooks = new Set<() => void>();
 
 export function registerHotShellStoreResetHook(hook: () => void): () => void {
   hotShellStoreResetHooks.add(hook);
-  return () => {
-    hotShellStoreResetHooks.delete(hook);
-  };
+  return () => { hotShellStoreResetHooks.delete(hook); };
 }
 
-/** Subscribes to Rust hot-shell backend installation so startup atoms/guards refresh immediately. */
 export function registerHotShellBackendInstalledHook(hook: () => void): () => void {
   hotShellBackendInstalledHooks.add(hook);
-  return () => {
-    hotShellBackendInstalledHooks.delete(hook);
-  };
+  return () => { hotShellBackendInstalledHooks.delete(hook); };
 }
 
-function notifyHotShellBackendInstalled(): void {
+export function notifyHotShellBackendInstalled(): void {
   for (const hook of hotShellBackendInstalledHooks) {
-    try {
-      hook();
-    } catch {
-      // Best-effort listener notification.
-    }
+    try { hook(); } catch { /* best-effort */ }
   }
 }
 
@@ -893,26 +894,22 @@ export function resetHotShellStoreForTests(
   closeLegacyHotShellSqliteHandle({ force: true });
   activeMigrationOverlay = null;
   rustHotShellActive = false;
+  rustHotShellBootstrapPending = false;
   rustHotShellBootstrapFn = null;
   rustHotShellBootstrapPromise = null;
   singletonDurable = options?.durable ?? false;
-  singletonStore = createHotShellStore(
-    wrapWithMigrationOverlay(kv ?? createMemoryKvBackend()),
-  );
+  singletonStore = createHotShellStore(wrapWithMigrationOverlay(kv ?? createMemoryKvBackend()));
   cancelPendingComposerDraftTimer();
   pendingComposerDraftWrites.clear();
   for (const hook of hotShellStoreResetHooks) {
-    try {
-      hook();
-    } catch {
-      // Best-effort test reset hook.
-    }
+    try { hook(); } catch { /* best-effort */ }
   }
   return singletonStore;
 }
 
-/** Begins recording concurrent writes hitting any hot-shell/KV API during async legacy migration. */
+/** Begins (or reuses a preserved post-sentinel) overlay recording concurrent writes during migration. */
 export function beginRustHotShellMigrationOverlay(): HotShellMigrationOverlay {
+  if (activeMigrationOverlay !== null) return activeMigrationOverlay;
   const overlay: HotShellMigrationOverlay = { clearedAll: false, writes: new Map() };
   activeMigrationOverlay = overlay;
   return overlay;
@@ -958,12 +955,16 @@ export function commitRustHotShellMigrationOverlay(
   if (pendingComposerDraftWrites.size === 0) cancelPendingComposerDraftTimer();
 }
 
-/** Atomically drains and resets the accumulated overlay entries (used at final backend swap). */
 export function drainRustHotShellMigrationOverlay(overlay: HotShellMigrationOverlay): {
   readonly clearedAll: boolean;
   readonly entries: ReadonlyArray<readonly [string, string | null]>;
 } {
-  flushScheduledHotShellDraftsIntoOverlay();
+  if (pendingComposerDraftWrites.size > 0) {
+    recordOverlayWrite(
+      HOT_SHELL_SNAPSHOT_KEY,
+      compactHotShellSnapshot(takeUpdatedHotShellDraftSnapshot()).encoded,
+    );
+  }
   const clearedAll = overlay.clearedAll;
   const entries = [...overlay.writes.entries()];
   overlay.clearedAll = false;
@@ -979,9 +980,9 @@ export function cancelRustHotShellMigrationOverlay(overlay: HotShellMigrationOve
 }
 
 /**
- * Atomically installs a hydrated Rust-backed KV adapter as the default hot-shell store, closes the
- * legacy `expo-sqlite` handle, notifies startup subscribers, and returns any late overlay mutations
- * that landed during the final await so the caller can commit them durably before returning.
+ * Atomically installs a hydrated Rust-backed KV adapter as the default hot-shell store, applies any
+ * late overlay writes and overlapping scheduled composer drafts ON TOP of the hydrated Rust L0 state
+ * before firing backend-installed listeners, and closes the legacy `expo-sqlite` handle.
  */
 export function completeRustHotShellBackendInstall(
   kv: HotShellKvStore,
@@ -992,22 +993,29 @@ export function completeRustHotShellBackendInstall(
   readonly lateClearedAll: boolean;
   readonly lateEntries: ReadonlyArray<readonly [string, string | null]>;
 } {
-  const drained = drainRustHotShellMigrationOverlay(overlay);
-  if (activeMigrationOverlay === overlay) {
-    activeMigrationOverlay = null;
-  }
-  // Keep `singletonDurable` false unless caller guarantees synchronous disk durability (prevents
-  // synchronous crash-latch callers from assuming write-behind async queues are synchronously on disk).
+  const lateClearedAll = overlay.clearedAll;
+  const lateRawWrites = [...overlay.writes.entries()];
+  overlay.clearedAll = false;
+  overlay.writes.clear();
+  if (activeMigrationOverlay === overlay) activeMigrationOverlay = null;
   singletonDurable = options?.syncDurable ?? false;
   rustHotShellActive = true;
+  rustHotShellBootstrapPending = false;
   singletonStore = createHotShellStore(kv);
   closeLegacyHotShellSqliteHandle({ force: true });
-  notifyHotShellBackendInstalled();
-  return {
-    store: singletonStore,
-    lateClearedAll: drained.clearedAll,
-    lateEntries: drained.entries,
-  };
+  if (!lateClearedAll) {
+    for (const [key, value] of lateRawWrites) {
+      if (value === null) kv.deleteKeySync(key);
+      else kv.setStringSync(key, value);
+    }
+    if (pendingComposerDraftWrites.size > 0) {
+      // Reads hydrated + committed snapshot from the NEW Rust-backed `singletonStore` so Draft B
+      // merges cleanly on top of Draft A instead of overwriting from the stale pre-swap singleton!
+      writeHotShellSnapshotSync(takeUpdatedHotShellDraftSnapshot());
+    }
+    notifyHotShellBackendInstalled();
+  }
+  return { store: singletonStore, lateClearedAll, lateEntries: lateRawWrites };
 }
 
 /**

@@ -99,6 +99,7 @@ export interface RustShellCardSync {
   readonly flushPending: () => Promise<void>;
   readonly pendingCount: () => number;
   readonly hasPendingClear: (environmentId: string) => boolean;
+  readonly hasPendingManifestClear?: (environmentId: string) => boolean;
   readonly drainInFlight: () => Promise<void>;
   readonly invalidateForGlobalClear: () => void;
   readonly resetTracking: (environmentId?: string) => void;
@@ -704,6 +705,12 @@ export function createRustShellCardSync(
     if (globalClearEpoch !== startEpoch) {
       return { status: "saved" };
     }
+    // NEVER downgrade a pending full environment purge (`kind: "clear"`) into a manifest-only clear!
+    const existingPending = pendingByEnv.get(environmentId);
+    if (existingPending?.kind === "clear") {
+      const mergedDeletes = [...new Set([...existingPending.kvDeletes, ...kvDeletes])];
+      return executeClearMachine(environmentId, mergedDeletes, essential, startEpoch);
+    }
     // Supersede any older pending baseline save immediately so `flushPending()` cannot resurrect a stale cursor.
     pendingByEnv.set(environmentId, { kind: "clear-manifest", kvDeletes });
     try {
@@ -859,6 +866,10 @@ export function createRustShellCardSync(
     },
     pendingCount: () => pendingByEnv.size,
     hasPendingClear: (environmentId) => pendingByEnv.get(environmentId)?.kind === "clear",
+    hasPendingManifestClear: (environmentId) => {
+      const kind = pendingByEnv.get(environmentId)?.kind;
+      return kind === "clear" || kind === "clear-manifest";
+    },
     drainInFlight: async () => {
       await Promise.allSettled([...envQueues.values()]);
     },

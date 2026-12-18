@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use rusqlite::types::Value;
-use rusqlite::{Connection, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 
 use crate::error::CacheError;
 use crate::model::{
@@ -206,77 +206,7 @@ fn run_card_query(
     Ok((cards, has_more))
 }
 
-pub(crate) fn query_cards(
-    conn: &Connection,
-    filter: &CardQueryFilter,
-    cursor: Option<&CardQueryCursor>,
-    limit: u32,
-) -> Result<ShellCardsPage, CacheError> {
-    let capped = limit.clamp(1, MAX_SHELL_CARDS_PAGE) as usize;
-    if let Some(exact_folded) = normalized_exact_query(filter) {
-        // Promote exact case-folded title matches ahead of newer substring hits on page 1 so
-        // an older exact match is never permanently hidden behind >limit newer substring matches.
-        let (exact_cards, exact_overflow) = run_card_query(
-            conn,
-            filter,
-            None,
-            capped as u32,
-            ExactTitleMode::OnlyExact(&exact_folded),
-        )?;
-        let promote_exact =
-            !exact_cards.is_empty() && !exact_overflow && exact_cards.len() < capped;
-        if promote_exact {
-            if cursor.is_none() {
-                let remaining = (capped - exact_cards.len()) as u32;
-                let (non_exact, has_more) = run_card_query(
-                    conn,
-                    filter,
-                    None,
-                    remaining,
-                    ExactTitleMode::ExcludeExact(&exact_folded),
-                )?;
-                let next_cursor = if has_more {
-                    non_exact.last().map(|last| CardQueryCursor {
-                        updated_at_ms: last.updated_at_ms,
-                        thread_id: last.thread_id.clone(),
-                        machine_id: last.machine_id.clone(),
-                    })
-                } else {
-                    None
-                };
-                let mut cards = exact_cards;
-                cards.extend(non_exact);
-                return Ok(ShellCardsPage {
-                    cards,
-                    next_cursor,
-                    has_more,
-                });
-            }
-            let (cards, has_more) = run_card_query(
-                conn,
-                filter,
-                cursor,
-                capped as u32,
-                ExactTitleMode::ExcludeExact(&exact_folded),
-            )?;
-            let next_cursor = if has_more {
-                cards.last().map(|last| CardQueryCursor {
-                    updated_at_ms: last.updated_at_ms,
-                    thread_id: last.thread_id.clone(),
-                    machine_id: last.machine_id.clone(),
-                })
-            } else {
-                None
-            };
-            return Ok(ShellCardsPage {
-                cards,
-                next_cursor,
-                has_more,
-            });
-        }
-    }
-
-    let (cards, has_more) = run_card_query(conn, filter, cursor, limit, ExactTitleMode::Any)?;
+fn page_from_cards(cards: Vec<ShellCardRecord>, has_more: bool) -> ShellCardsPage {
     let next_cursor = if has_more {
         cards.last().map(|last| CardQueryCursor {
             updated_at_ms: last.updated_at_ms,
@@ -286,11 +216,91 @@ pub(crate) fn query_cards(
     } else {
         None
     };
-    Ok(ShellCardsPage {
+    ShellCardsPage {
         cards,
         next_cursor,
         has_more,
-    })
+    }
+}
+
+fn cursor_is_exact_match(
+    conn: &Connection,
+    cursor: &CardQueryCursor,
+    exact_folded: &str,
+) -> Result<bool, CacheError> {
+    let found: Option<String> = conn
+        .prepare_cached(
+            "SELECT title_folded FROM shell_cards WHERE machine_id = ?1 AND thread_id = ?2",
+        )?
+        .query_row(params![cursor.machine_id, cursor.thread_id], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    Ok(found.as_deref() == Some(exact_folded))
+}
+
+pub(crate) fn query_cards(
+    conn: &Connection,
+    filter: &CardQueryFilter,
+    cursor: Option<&CardQueryCursor>,
+    limit: u32,
+) -> Result<ShellCardsPage, CacheError> {
+    let capped = limit.clamp(1, MAX_SHELL_CARDS_PAGE) as usize;
+    if let Some(exact_folded) = normalized_exact_query(filter) {
+        // Total order independent of `limit`:
+        //   (title_folded == exact_folded DESC, updated_at_ms DESC, thread_id ASC, machine_id ASC)
+        // A single O(log N) PK lookup on `cursor` tells us which tier we are resuming from, so
+        // `limit = 1`, `limit = 256 + 1`, and multi-project merges all stay 100% duplicate-free
+        // and lossless while promoting exact matches ahead of newer substring hits.
+        let in_exact_tier = match cursor {
+            None => true,
+            Some(cur) => cursor_is_exact_match(conn, cur, &exact_folded)?,
+        };
+        if in_exact_tier {
+            let (mut exact, exact_has_more) = run_card_query(
+                conn,
+                filter,
+                cursor,
+                capped as u32,
+                ExactTitleMode::OnlyExact(&exact_folded),
+            )?;
+            if exact_has_more {
+                return Ok(page_from_cards(exact, true));
+            }
+            let remaining = capped - exact.len();
+            if remaining == 0 {
+                let (probe, _) = run_card_query(
+                    conn,
+                    filter,
+                    None,
+                    1,
+                    ExactTitleMode::ExcludeExact(&exact_folded),
+                )?;
+                return Ok(page_from_cards(exact, !probe.is_empty()));
+            }
+            let (non_exact, non_exact_has_more) = run_card_query(
+                conn,
+                filter,
+                None,
+                remaining as u32,
+                ExactTitleMode::ExcludeExact(&exact_folded),
+            )?;
+            exact.extend(non_exact);
+            return Ok(page_from_cards(exact, non_exact_has_more));
+        }
+
+        let (cards, has_more) = run_card_query(
+            conn,
+            filter,
+            cursor,
+            capped as u32,
+            ExactTitleMode::ExcludeExact(&exact_folded),
+        )?;
+        return Ok(page_from_cards(cards, has_more));
+    }
+
+    let (cards, has_more) = run_card_query(conn, filter, cursor, limit, ExactTitleMode::Any)?;
+    Ok(page_from_cards(cards, has_more))
 }
 
 pub(crate) fn explain_query_plan(

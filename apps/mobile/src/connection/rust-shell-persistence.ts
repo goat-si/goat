@@ -13,6 +13,7 @@ import { resumeCacheBlocked, resumeEpoch } from "./resumeCacheRetirement";
 import {
   invalidateHotShellSnapshotCache,
   isRustHotShellBackendActive,
+  setRustHotShellBootstrapPending,
   type SyncSqliteDatabaseLike,
 } from "../persistence/hot-shell-store";
 import {
@@ -121,8 +122,12 @@ export async function selectRustShellPersistence<C extends PersistedRustShellBas
   await native.start().catch((cause: unknown) => options.onError?.("start", cause));
 
   if (options.migrateLegacyKv !== false && !isRustHotShellBackendActive()) {
+    setRustHotShellBootstrapPending(true);
     const runMigration = async (): Promise<LegacyHotShellMigrationResult | null> => {
-      if (isRustHotShellBackendActive()) return null;
+      if (isRustHotShellBackendActive()) {
+        setRustHotShellBootstrapPending(false);
+        return null;
+      }
       const result = await migrateLegacyHotShellToRust({
         native: store.native,
         kvAdapter: store.kvAdapter,
@@ -132,13 +137,18 @@ export async function selectRustShellPersistence<C extends PersistedRustShellBas
       options.onLegacyMigrated?.(result);
       if (result.status === "deferred") {
         pendingLegacyMigrationRetry = runMigration;
-      } else if (pendingLegacyMigrationRetry === runMigration) {
-        pendingLegacyMigrationRetry = null;
+        setRustHotShellBootstrapPending(true);
+      } else {
+        if (pendingLegacyMigrationRetry === runMigration) {
+          pendingLegacyMigrationRetry = null;
+        }
+        setRustHotShellBootstrapPending(false);
       }
       return result;
     };
     const migrationPromise = runMigration().catch((cause: unknown) => {
       pendingLegacyMigrationRetry = runMigration;
+      setRustHotShellBootstrapPending(true);
       options.onError?.("legacyMigration", cause);
       return null;
     });
@@ -155,6 +165,8 @@ export async function selectRustShellPersistence<C extends PersistedRustShellBas
   const memo = createShellColdIndexMemo();
   const isBlocked = (environmentId: string) =>
     resumeCacheBlocked(environmentId) || isEnvironmentClearPending(environmentId, store);
+  const isManifestReadBlocked = (environmentId: string) =>
+    isBlocked(environmentId) || (store.cardSync.hasPendingManifestClear?.(environmentId) ?? false);
 
   // Hand off any pre-activation deferred clears onto the newly active store so `cardSync.flushPending()`
   // automatically retries and clears the block once deletion commits.
@@ -179,7 +191,7 @@ export async function selectRustShellPersistence<C extends PersistedRustShellBas
 
   return {
     loadCursor: async (environmentId) => {
-      if (isBlocked(environmentId)) {
+      if (isManifestReadBlocked(environmentId)) {
         return null;
       }
       const owner = resumeEpoch(environmentId);
@@ -189,7 +201,7 @@ export async function selectRustShellPersistence<C extends PersistedRustShellBas
         if (
           entry === null ||
           owner !== resumeEpoch(environmentId) ||
-          isBlocked(environmentId) ||
+          isManifestReadBlocked(environmentId) ||
           clearGen !== globalClearGeneration
         ) {
           return null;
@@ -222,7 +234,7 @@ export async function selectRustShellPersistence<C extends PersistedRustShellBas
       }
     },
     loadBaseline: async (environmentId) => {
-      if (isBlocked(environmentId)) {
+      if (isManifestReadBlocked(environmentId)) {
         return null;
       }
       const owner = resumeEpoch(environmentId);
@@ -232,7 +244,7 @@ export async function selectRustShellPersistence<C extends PersistedRustShellBas
         if (
           loaded.result.status !== "ok" ||
           owner !== resumeEpoch(environmentId) ||
-          isBlocked(environmentId) ||
+          isManifestReadBlocked(environmentId) ||
           clearGen !== globalClearGeneration
         ) {
           return null;

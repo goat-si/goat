@@ -409,6 +409,7 @@ export function useThreadListV2(input: {
     items,
     contentOnlyThreadKeys,
     olderSettledShelf,
+    rustCardQuery,
     priorityRead: { release: priority.release, restore: priority.restore },
     launchGroups: {
       toggle: (parentKey: string, expanded: boolean) =>

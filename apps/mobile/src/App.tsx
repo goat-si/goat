@@ -48,6 +48,8 @@ import { clearMobileThreadCache, environmentThreadShells, threadEnvironment } fr
 import {
   isDurableHotShellStorageAvailable,
   isRustHotShellBackendActive,
+  isRustHotShellBootstrapPending,
+  registerHotShellBackendInstalledHook,
   waitForRustHotShellReady,
 } from "./persistence/hot-shell-store";
 import { installDisplayCache } from "./installDisplayCache";
@@ -115,8 +117,12 @@ void hydrateWorkspaceSelections();
 // Attach the session tracer before the navigation container mounts.
 installMobilePerfHarness();
 // Resolve machine-socket crash recovery & direct-hint claim safely: if Launch #2 closed the
-// migrated legacy SQLite DB and is waiting on Rust KV hydration, await hydrated crash latches first.
+// migrated legacy SQLite DB and Rust KV hydration is still pending/deferred, wait until Rust
+// hydrates persisted crash latches (never permitting an unmarked claim on transient deferral!).
+let penTransportBootstrapped = false;
 const runPenTransportBootstrap = () => {
+  if (penTransportBootstrapped) return;
+  penTransportBootstrapped = true;
   penTransportLaunch();
   claimPenDirectHintOwner(
     () => requireOptionalNativeModule<PenDirectHintNative>("GoatPenRs"),
@@ -126,7 +132,17 @@ const runPenTransportBootstrap = () => {
 if (isDurableHotShellStorageAvailable() || isRustHotShellBackendActive()) {
   runPenTransportBootstrap();
 } else {
-  void waitForRustHotShellReady().finally(runPenTransportBootstrap);
+  registerHotShellBackendInstalledHook(runPenTransportBootstrap);
+  void waitForRustHotShellReady().then((ready) => {
+    if (ready) {
+      runPenTransportBootstrap();
+      return;
+    }
+    // Only fall back to non-durable claim when Rust shell bootstrap is NOT pending/deferred (unlinked build).
+    if (!isRustHotShellBootstrapPending()) {
+      runPenTransportBootstrap();
+    }
+  });
 }
 // Decide each Pen service group's backend (Go or Rust) and resolve its crash recovery once per JS runtime.
 penServicesLaunch({

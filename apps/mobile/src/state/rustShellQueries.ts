@@ -358,12 +358,20 @@ export function syncLiveShellThreadsToRustIndex(
   }
   const st = state;
   const run = async (): Promise<boolean> => {
-    const clearRev = store.getClearRevision?.() ?? 0;
-    if (clearRev !== st.lastClearRevision) {
+    const startClearRev = store.getClearRevision?.() ?? 0;
+    if (startClearRev !== st.lastClearRevision) {
       st.tracked.clear();
       st.keys.clear();
-      st.lastClearRevision = clearRev;
+      st.lastClearRevision = startClearRev;
     }
+    const isStaleClear = (): boolean => {
+      const current = store.getClearRevision?.() ?? 0;
+      if (current === startClearRev) return false;
+      st.tracked.clear();
+      st.keys.clear();
+      st.lastClearRevision = current;
+      return true;
+    };
     const upserts: Array<RustShellCardRecord> = [];
     const seen = new Set<string>();
     const nextTracked = new Map<string, EnvironmentThreadShell>();
@@ -413,31 +421,38 @@ export function syncLiveShellThreadsToRustIndex(
         else deletesByEnv.set(envId, [key]);
       }
       for (const envId of envIds) {
+        if (isStaleClear()) return false;
         const outcome = await store.cardSync.upsertLiveCards(
           envId,
           upsertsByEnv.get(envId) ?? [],
           deletesByEnv.get(envId) ?? [],
           false,
         );
+        if (isStaleClear()) return false;
         if (outcome.status !== "saved") return false;
       }
     } else {
       for (let i = 0; i < upserts.length; i += RUST_SHELL_MAX_CARDS_PER_TX) {
+        if (isStaleClear()) return false;
         const outcome = await store.native.upsertShellCards(
           upserts.slice(i, i + RUST_SHELL_MAX_CARDS_PER_TX),
           false,
         );
+        if (isStaleClear()) return false;
         if (outcome.status !== "saved") return false;
       }
       for (let i = 0; i < deletes.length; i += RUST_SHELL_MAX_CARDS_PER_TX) {
+        if (isStaleClear()) return false;
         const outcome = await store.native.deleteShellCards(
           deletes.slice(i, i + RUST_SHELL_MAX_CARDS_PER_TX),
           false,
         );
+        if (isStaleClear()) return false;
         if (outcome.status !== "saved") return false;
       }
       store.bumpRevision();
     }
+    if (isStaleClear()) return false;
 
     st.tracked.clear();
     for (const [k, v] of nextTracked) st.tracked.set(k, v);
@@ -492,7 +507,16 @@ export function buildRustThreadListFilter(input: {
   };
 }
 
-function compareRustCardsDesc(a: RustShellCardRecord, b: RustShellCardRecord): number {
+function compareRustCardsDesc(
+  a: RustShellCardRecord,
+  b: RustShellCardRecord,
+  exactFoldedQuery = "",
+): number {
+  if (exactFoldedQuery.length > 0) {
+    const aExact = a.title.toLowerCase() === exactFoldedQuery ? 0 : 1;
+    const bExact = b.title.toLowerCase() === exactFoldedQuery ? 0 : 1;
+    if (aExact !== bExact) return aExact - bExact;
+  }
   if (a.updatedAtMs !== b.updatedAtMs) return b.updatedAtMs - a.updatedAtMs;
   if (a.threadId !== b.threadId) return a.threadId < b.threadId ? -1 : 1;
   if (a.machineId !== b.machineId) return a.machineId < b.machineId ? -1 : 1;
@@ -602,7 +626,10 @@ export async function queryRustShellThreadPage(
           deduped.set(`${card.machineId}\0${card.threadId}`, card);
         }
       }
-      const merged = [...deduped.values()].sort(compareRustCardsDesc);
+      const foldedSearch = trimmedSearch.toLowerCase();
+      const merged = [...deduped.values()].sort((a, b) =>
+        compareRustCardsDesc(a, b, foldedSearch),
+      );
       hasMore = merged.length > limit || anySubHasMore;
       cards = merged.slice(0, limit);
       const lastCard = cards[cards.length - 1];

@@ -528,5 +528,86 @@ describe("rustShellQueries & threadListV2 Rust CardIndexes integration", () => {
     });
     expect(disjointPage.pageThreads.length).toBe(0);
     expect(disjointPage.cards.length).toBe(0);
+
+    // 3. P1 #8 + P2 #1: Multi-project search preserves older exact match on page 1 AND limit=1 / 257-card chunking stays duplicate-free!
+    const projAExact: EnvironmentThreadShell = {
+      ...shells[0]!,
+      environmentId: "env-000" as EnvironmentId,
+      id: "thr-mp-exact" as ThreadId,
+      projectId: "proj-A" as ProjectId,
+      title: "Incident alpha",
+      updatedAt: "2024-01-01T00:00:00.000Z",
+      latestUserMessageAt: "2024-01-01T00:00:00.000Z",
+      createdAt: "2024-01-01T00:00:00.000Z",
+    };
+    const mpSubstrings: Array<EnvironmentThreadShell> = Array.from({ length: 60 }, (_, idx) => ({
+      ...shells[0]!,
+      environmentId: (idx % 2 === 0 ? "env-000" : "env-002") as EnvironmentId,
+      id: `thr-mp-sub-${String(idx).padStart(3, "0")}` as ThreadId,
+      projectId: (idx % 2 === 0 ? "proj-A" : "proj-B") as ProjectId,
+      title: `Incident alpha followup #${idx}`,
+      updatedAt: new Date(1_760_000_000_000 + idx * 1_000).toISOString(),
+      latestUserMessageAt: new Date(1_760_000_000_000 + idx * 1_000).toISOString(),
+      createdAt: new Date(1_760_000_000_000 + idx * 1_000).toISOString(),
+    }));
+    const mpAll = [projAExact, ...mpSubstrings];
+    const mpByKey = buildThreadByKeyMap(mpAll);
+    const { store: mpStore } = createFakeQueryStore([]);
+    setActiveRustShellStore(mpStore);
+    await syncLiveShellThreadsToRustIndex(mpStore, mpAll);
+
+    const mpRefs = [
+      { environmentId: "env-000" as EnvironmentId, projectId: "proj-A" as ProjectId },
+      { environmentId: "env-002" as EnvironmentId, projectId: "proj-B" as ProjectId },
+    ];
+    const mpPage1 = await queryRustShellThreadPage(mpStore, {
+      environmentId: null,
+      projectRefs: mpRefs,
+      searchQuery: "incident alpha",
+      limit: 60,
+      threadByKey: mpByKey,
+    });
+    expect(mpPage1.pageThreads.length).toBe(60);
+    expect(mpPage1.pageThreads[0]?.id).toBe("thr-mp-exact");
+    expect(mpPage1.hasMore).toBe(true);
+    expect(mpPage1.nextCursor).not.toBeNull();
+    const mpPage2 = await queryRustShellThreadPage(mpStore, {
+      environmentId: null,
+      projectRefs: mpRefs,
+      searchQuery: "incident alpha",
+      cursor: mpPage1.nextCursor,
+      limit: 60,
+      threadByKey: mpByKey,
+    });
+    expect(mpPage2.pageThreads.length).toBe(1);
+    expect(mpPage2.hasMore).toBe(false);
+    const mpUniqueIds = new Set([...mpPage1.pageThreads, ...mpPage2.pageThreads].map((t) => String(t.id)));
+    expect(mpUniqueIds.size).toBe(61);
+
+    // 4. P1 #7: Delayed multi-env live sync must NOT resurrect cards cleared on env-2 while env-1 was in flight!
+    let releaseEnv1!: () => void;
+    let delayedOnce = true;
+    const { store: raceStore, cardMap: raceCards } = createFakeQueryStore([]);
+    const origSync = raceStore.native.syncShellDelta;
+    const wrappedNative: RustShellStoreNative = {
+      ...raceStore.native,
+      syncShellDelta: async (up, del, kp, kd, ess) => {
+        if (delayedOnce && up.some((c) => c.machineId.includes("env-000"))) {
+          delayedOnce = false;
+          await new Promise<void>((r) => { releaseEnv1 = r; });
+        }
+        return origSync(up, del, kp, kd, ess);
+      },
+    };
+    const raceActive = createActiveRustShellStore(wrappedNative);
+    setActiveRustShellStore(raceActive);
+    const env1Shell = shells.find((s) => String(s.environmentId) === "env-000")!;
+    const env2Shell = shells.find((s) => String(s.environmentId) === "env-002")!;
+    const inFlightSync = syncLiveShellThreadsToRustIndex(raceActive, [env1Shell, env2Shell]);
+    await Promise.resolve();
+    await clearActiveRustShellEnvironment("env-002");
+    releaseEnv1();
+    expect(await inFlightSync).toBe(false);
+    expect([...raceCards.values()].some((c) => c.machineId.includes("env-002"))).toBe(false);
   });
 });
