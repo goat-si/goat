@@ -154,8 +154,13 @@ pub struct EntitlementVerifier {
     pub is_revoked: Option<RevokedHook>,
     /// Bound of each revocation table; 0 means [`DEFAULT_MAX_ENTITLEMENT_REVOCATIONS`].
     pub max_revocations: usize,
-    tables: RwLock<Tables>,
+    /// The revocations recorded so far (start empty: [`RevocationTables::default`]).
+    pub tables: RevocationTables,
 }
+
+/// The verifier's revocation tables by jti, account and node (Go's unexported fields behind `revokeMu`).
+#[derive(Debug, Default)]
+pub struct RevocationTables(RwLock<Tables>);
 
 impl fmt::Debug for EntitlementVerifier {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -192,7 +197,7 @@ impl EntitlementVerifier {
     }
 
     fn tables(&self) -> RwLockWriteGuard<'_, Tables> {
-        self.tables.write().unwrap_or_else(|e| e.into_inner())
+        self.tables.0.write().unwrap_or_else(|e| e.into_inner())
     }
 
     /// `RevokeJTIAt`: revoke `jti` until `until` (zero: indefinitely).

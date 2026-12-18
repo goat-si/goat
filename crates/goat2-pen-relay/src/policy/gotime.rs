@@ -190,8 +190,111 @@ impl GoTime {
     }
 
     /// `time.Time.UnmarshalJSON`'s parse of the bytes between the quotes (`parseStrictRFC3339`), in UTC. Go reads them
-    /// raw: an escape is never decoded, so a value holding one is refused.
+    /// raw: an escape is never decoded, so a value holding one is refused. Go 1.26 has the strict checks switched off
+    /// (`format_rfc3339.go:168-171`): what the fast RFC 3339 reader refuses goes to `time.Parse(time.RFC3339, s)`, which
+    /// also takes a one-digit hour, a comma before the fraction and zone offsets up to 24:60.
     pub fn parse_rfc3339(s: &[u8]) -> Option<GoTime> {
+        GoTime::parse_rfc3339_fast(s).or_else(|| GoTime::parse_rfc3339_layout(s))
+    }
+
+    /// `time.Parse(time.RFC3339, s)` (`format.go `parse` with the layout `2006-01-02T15:04:05Z07:00`).
+    fn parse_rfc3339_layout(s: &[u8]) -> Option<GoTime> {
+        // getnum: one or two digits; `fixed` requires two.
+        fn getnum(v: &[u8], fixed: bool) -> Option<(i64, &[u8])> {
+            let d = |i: usize| {
+                v.get(i)
+                    .filter(|c| c.is_ascii_digit())
+                    .map(|c| i64::from(c - b'0'))
+            };
+            let a = d(0)?;
+            match d(1) {
+                Some(b) => Some((a * 10 + b, &v[2..])),
+                None if fixed => None,
+                None => Some((a, &v[1..])),
+            }
+        }
+        fn lit(v: &[u8], c: u8) -> Option<&[u8]> {
+            (v.first() == Some(&c)).then(|| &v[1..])
+        }
+        if s.len() < 4 || !s[0].is_ascii_digit() || !s[..4].iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        let year: i64 = std::str::from_utf8(&s[..4]).ok()?.parse().ok()?;
+        let v = lit(&s[4..], b'-')?;
+        let (month, v) = getnum(v, true)?;
+        if !(1..=12).contains(&month) {
+            return None;
+        }
+        let v = lit(v, b'-')?;
+        let (day, v) = getnum(v, true)?;
+        let v = lit(v, b'T')?;
+        let (hour, v) = getnum(v, false)?;
+        if hour >= 24 {
+            return None;
+        }
+        let v = lit(v, b':')?;
+        let (min, v) = getnum(v, true)?;
+        if min >= 60 {
+            return None;
+        }
+        let v = lit(v, b':')?;
+        let (sec, mut v) = getnum(v, true)?;
+        if sec >= 60 {
+            return None;
+        }
+        let mut nsec: u32 = 0;
+        if v.len() >= 2 && (v[0] == b'.' || v[0] == b',') && v[1].is_ascii_digit() {
+            let mut n = 2;
+            while n < v.len() && v[n].is_ascii_digit() {
+                n += 1;
+            }
+            let digits = &v[1..n.min(10)];
+            let mut x: u32 = 0;
+            for &c in digits {
+                x = x * 10 + u32::from(c - b'0');
+            }
+            for _ in digits.len()..9 {
+                x *= 10;
+            }
+            nsec = x;
+            v = &v[n..];
+        }
+        let offset = if let Some(rest) = lit(v, b'Z') {
+            v = rest;
+            0
+        } else {
+            if v.len() < 6 || v[3] != b':' {
+                return None;
+            }
+            let (hr, _) = getnum(&v[1..3], true)?;
+            let (mm, _) = getnum(&v[4..6], true)?;
+            if hr > 24 || mm > 60 {
+                return None;
+            }
+            let off = (hr * 60 + mm) * 60;
+            let off = match v[0] {
+                b'+' => off,
+                b'-' => -off,
+                _ => return None,
+            };
+            v = &v[6..];
+            off
+        };
+        if !v.is_empty() || day < 1 || day > i64::from(days_in(month as u32, year)) {
+            return None;
+        }
+        let base = GoTime::date(
+            year,
+            month as u32,
+            day as u32,
+            hour * 3600 + min * 60 + sec,
+            nsec,
+        );
+        Some(base.add_nanos(-offset * NANOS))
+    }
+
+    /// `parseRFC3339`, the fast reader.
+    fn parse_rfc3339_fast(s: &[u8]) -> Option<GoTime> {
         if s.len() < 19 {
             return None;
         }
@@ -350,15 +453,17 @@ mod tests {
         assert_eq!(p("1970-01-01T00:00:00Z"), Some(0));
         assert_eq!(p("1970-01-01T01:00:00+01:00"), Some(0));
         assert_eq!(p("1970-01-01T00:00:00.1234567891Z"), Some(123_456_789));
+        // Go 1.26 falls back to time.Parse, which takes these.
+        assert_eq!(p("1970-01-01T0:00:00Z"), Some(0));
+        assert_eq!(p("1970-01-01T00:00:00,5Z"), Some(500_000_000));
+        assert_eq!(p("1970-01-02T00:00:00+24:00"), Some(0));
+        assert_eq!(p("1970-01-01T01:00:00+00:60"), Some(0));
         assert!(p("2024-02-29T00:00:00Z").is_some());
         for bad in [
             "2023-02-29T00:00:00Z",
-            "1970-01-01T0:00:00Z",
             "1970-01-01t00:00:00Z",
             "1970-01-01T00:00:00z",
-            "1970-01-01T00:00:00,5Z",
             "1970-01-01T00:00:60Z",
-            "1970-01-01T00:00:00+24:00",
             "1970-01-01T00:00:00+0100",
             "1970-01-01T00:00:00.Z",
             "1970-01-01T00:00:00",
