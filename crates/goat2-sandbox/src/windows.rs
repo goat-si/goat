@@ -254,9 +254,14 @@ pub fn build_windows_plan_for_profile(
     let credential_masks: Vec<PathBuf> = if policy.mask_credentials {
         let mut masks = Vec::new();
         if let Some(profile) = user_profile {
-            if let Some(raw_profile) = profile.to_str() {
-                validate_windows_file_link_target("user_profile", raw_profile)?;
-            }
+            let Some(raw_profile) = profile.to_str() else {
+                return Err(SandboxError::InvalidPath {
+                    field: "user_profile",
+                    path: profile.to_string_lossy().into_owned(),
+                    reason: "path must be valid UTF-8",
+                });
+            };
+            validate_windows_file_link_target("user_profile", raw_profile)?;
             masks.extend(
                 windows_credential_targets_for_profile(profile)
                     .into_iter()

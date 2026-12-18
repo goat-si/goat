@@ -154,6 +154,9 @@ fn rejects_invalid_paths_and_root_writes() {
 fn rejects_dangerous_cross_os_windows_file_link_targets_in_policy_paths() {
     for bad in [
         r"C:\work\CON",
+        r"C:\work\CON .txt",
+        r"C:\work\NUL  .log",
+        r"C:\work\COM1 .dat",
         r"C:\work\nul.txt",
         r"C:\work\PRN.",
         r"C:\work\aux ",
@@ -168,8 +171,13 @@ fn rejects_dangerous_cross_os_windows_file_link_targets_in_policy_paths() {
         r"\\server\IPC$",
         r"\\127.0.0.1\ipc$\pipe",
         "//server/IPC$",
+        "//server//IPC$",
+        "///server/IPC$",
         "//server/ipc$/pipe",
         r"\\?\UNC\server\IPC$",
+        r"\\?\PhysicalDrive0",
+        r"\\?\éééé",
+        r"\\?\한한한한/",
         r"\\.\PhysicalDrive0",
         "//./CON",
         "/tmp/work/COM1",

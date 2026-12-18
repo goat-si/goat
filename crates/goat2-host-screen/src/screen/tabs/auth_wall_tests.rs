@@ -231,10 +231,14 @@ fn captcha_handoff_includes_lan_shared_ip_cascade_warning_without_bypass() {
 fn saved_login_handoff_guard_requires_recent_fill_login_or_explicit_reason() {
     let entries = vec![
         sample_vault_entry("acme_login", Some("acme.example.com")),
+        sample_vault_entry("leading_dot", Some(".dot.example.com")),
+        sample_vault_entry("wildcard_url", Some("https://*.wild.example.com/login")),
+        sample_vault_entry("ipv6_bracketed", Some("[::1]:8443")),
+        sample_vault_entry("ipv6_bare", Some("2001:db8::1")),
         sample_vault_entry("global_key", None),
     ];
 
-    // Domain matching: exact + subdomain match, never suffix spoofing.
+    // Domain matching: exact + subdomain + leading-dot + wildcard URL + IPv6, never suffix spoofing.
     assert!(entries_have_matching_saved_login(
         &entries,
         "https://acme.example.com"
@@ -242,6 +246,22 @@ fn saved_login_handoff_guard_requires_recent_fill_login_or_explicit_reason() {
     assert!(entries_have_matching_saved_login(
         &entries,
         "https://sso.acme.example.com/login"
+    ));
+    assert!(entries_have_matching_saved_login(
+        &entries,
+        "https://app.dot.example.com/login"
+    ));
+    assert!(entries_have_matching_saved_login(
+        &entries,
+        "https://portal.wild.example.com"
+    ));
+    assert!(entries_have_matching_saved_login(
+        &entries,
+        "https://[::1]:8443/login"
+    ));
+    assert!(entries_have_matching_saved_login(
+        &entries,
+        "https://[2001:db8::1]/login"
     ));
     assert!(!entries_have_matching_saved_login(
         &entries,
@@ -263,8 +283,8 @@ fn saved_login_handoff_guard_requires_recent_fill_login_or_explicit_reason() {
         .is_ok()
     );
 
-    // When a matching saved login exists, missing/blank/boilerplate reasons without recent
-    // fill_login attempt must fail closed.
+    // When a matching saved login exists, missing/blank/boilerplate/punctuation-only reasons
+    // without recent fill_login attempt must fail closed.
     for weak_reason in [
         None,
         Some(""),
@@ -275,7 +295,10 @@ fn saved_login_handoff_guard_requires_recent_fill_login_or_explicit_reason() {
         Some("need login"),
         Some("login required"),
         Some("please sign in"),
+        Some("please sign in now"),
         Some("credentials"),
+        Some("............"),
+        Some("!@#$%^&*()_+"),
     ] {
         let err = evaluate_login_handoff_guard(&LoginHandoffGuardInput {
             origin: "https://acme.example.com",

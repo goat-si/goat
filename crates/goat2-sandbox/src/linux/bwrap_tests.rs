@@ -237,6 +237,22 @@ fn bwrap_file_mask_cache_verifies_parent_dev_ino_and_evicts_on_parent_swap_or_sy
             ..
         }
     ));
+
+    // Re-inserting an already-cached target after its parent is replaced by a symlink must evict
+    // the stale entry and fail closed.
+    let dir_c = tmp.path().join("dir_c");
+    std::fs::create_dir(&dir_c).unwrap();
+    let file_c = dir_c.join(".env");
+    std::fs::write(&file_c, "C=1").unwrap();
+    cache.insert_or_verify(file_c.clone()).unwrap();
+    assert_eq!(cache.len(), 1);
+    std::fs::remove_dir_all(&dir_c).unwrap();
+    symlink(&moved_a, &dir_c).unwrap();
+    assert!(cache.insert_or_verify(file_c).is_err());
+    assert!(
+        cache.is_empty(),
+        "stale cached entry must be evicted when parent becomes a symlink"
+    );
 }
 
 #[cfg(unix)]

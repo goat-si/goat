@@ -163,6 +163,9 @@ pub fn exec_bwrap_sandbox(
     for (idx, &(src_fd, target_fd)) in staged.iter().enumerate() {
         if unsafe { libc::dup2(src_fd, target_fd) } < 0 {
             let err = io::Error::last_os_error();
+            for &(_, prev_target) in &staged[..idx] {
+                unsafe { libc::close(prev_target) };
+            }
             close_all(&staged[idx..]);
             return Err(SandboxError::Io {
                 stage: "linux_bwrap_dup2",
@@ -172,6 +175,9 @@ pub fn exec_bwrap_sandbox(
         unsafe { libc::close(src_fd) };
         if unsafe { libc::fcntl(target_fd, libc::F_SETFD, 0) } != 0 {
             let err = io::Error::last_os_error();
+            for &(_, prev_target) in &staged[..=idx] {
+                unsafe { libc::close(prev_target) };
+            }
             close_all(&staged[idx + 1..]);
             return Err(SandboxError::Io {
                 stage: "linux_bwrap_clear_cloexec",

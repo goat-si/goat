@@ -24,10 +24,46 @@ const ADDITIVE_DIAGNOSTIC_KEYS: &[&str] = &[
 /// Upper bound on serialized additive diagnostics appended to a `UdsError` message.
 const MAX_ERROR_DIAGNOSTICS_JSON_BYTES: usize = 2048;
 
-fn collect_additive_diagnostics(source: &Map<String, Value>, dest: &mut Map<String, Value>) {
+fn is_surface_attestation_key(key: &str) -> bool {
+    matches!(key, "surfaceAttested" | "surface_attested")
+}
+
+/// Fail-closed merge for attestation keys: `false` or any malformed (non-bool) value always
+/// overrides `true` so conflicting envelope/result/detail layers can never silently resolve to
+/// `true`.
+fn merge_diagnostic_entry(
+    dest: &mut Map<String, Value>,
+    key: String,
+    incoming: Value,
+    overwrite_non_attest: bool,
+) {
+    if is_surface_attestation_key(&key) {
+        match dest.get(&key) {
+            None => {
+                dest.insert(key, incoming);
+            }
+            Some(Value::Bool(true)) if !matches!(incoming, Value::Bool(true)) => {
+                dest.insert(key, incoming);
+            }
+            Some(_) => {
+                // Existing value is already `false` or malformed, or both are `true`: keep it.
+            }
+        }
+        return;
+    }
+    if overwrite_non_attest || !dest.contains_key(&key) {
+        dest.insert(key, incoming);
+    }
+}
+
+fn collect_additive_diagnostics(
+    source: &Map<String, Value>,
+    dest: &mut Map<String, Value>,
+    overwrite_non_attest: bool,
+) {
     for &key in ADDITIVE_DIAGNOSTIC_KEYS {
         if let Some(value) = source.get(key) {
-            dest.insert(key.to_owned(), value.clone());
+            merge_diagnostic_entry(dest, key.to_owned(), value.clone(), overwrite_non_attest);
         }
     }
 }
@@ -54,13 +90,13 @@ pub(crate) fn parse_uds_response(line: &[u8]) -> Result<UdsResponse, PhoneError>
 
     let mut env_diag = Map::new();
     if let Some(obj) = raw.as_object() {
-        collect_additive_diagnostics(obj, &mut env_diag);
+        collect_additive_diagnostics(obj, &mut env_diag, true);
     }
 
     if resp.ok {
         if let Some(Value::Object(ref mut result_obj)) = resp.result {
             let mut diag = env_diag.clone();
-            collect_additive_diagnostics(result_obj, &mut diag);
+            collect_additive_diagnostics(result_obj, &mut diag, true);
             if !diag.is_empty() {
                 let is_receipt = result_obj.contains_key("verdict")
                     || result_obj.contains_key("effect")
@@ -73,12 +109,12 @@ pub(crate) fn parse_uds_response(line: &[u8]) -> Result<UdsResponse, PhoneError>
                     }
                     if let Some(Value::Object(detail_obj)) = result_obj.get_mut("detail") {
                         for (k, v) in diag {
-                            detail_obj.entry(k).or_insert(v);
+                            merge_diagnostic_entry(detail_obj, k, v, false);
                         }
                     }
                 } else {
                     for (k, v) in env_diag {
-                        result_obj.entry(k).or_insert(v);
+                        merge_diagnostic_entry(result_obj, k, v, false);
                     }
                 }
             }
@@ -86,7 +122,7 @@ pub(crate) fn parse_uds_response(line: &[u8]) -> Result<UdsResponse, PhoneError>
     } else if let Some(ref mut err) = resp.error {
         let mut diag = env_diag;
         if let Some(err_obj) = raw.get("error").and_then(Value::as_object) {
-            collect_additive_diagnostics(err_obj, &mut diag);
+            collect_additive_diagnostics(err_obj, &mut diag, true);
         }
         if !diag.is_empty()
             && let Ok(serialized) = serde_json::to_string(&Value::Object(diag))
@@ -99,9 +135,7 @@ pub(crate) fn parse_uds_response(line: &[u8]) -> Result<UdsResponse, PhoneError>
                     truncate_utf8_bytes(&serialized, MAX_ERROR_DIAGNOSTICS_JSON_BYTES)
                 )
             };
-            if !err.message.contains("[diagnostics:") {
-                err.message = format!("{} [diagnostics: {bounded}]", err.message);
-            }
+            err.message = format!("{} [diagnostics: {bounded}]", err.message);
         }
     }
 

@@ -1,6 +1,7 @@
 use serde_json::json;
 
-use super::{map_observe_uds_error, map_uds_error, parse_uds_response};
+use super::{map_observe_uds_error, map_uds_error, parse_uds_response, phone_err_to_lock_denied};
+use crate::guards::ControlLockDenied;
 use crate::protocol::{CommandReceipt, PhoneError};
 use crate::sidecar::UdsError;
 
@@ -150,6 +151,14 @@ fn alpha18_not_sent_injector_and_observe_codes_do_not_collapse_to_transport() {
         crate::adapter_helpers::sidecar_error_receipt("observe", &busy_obs, false);
     assert_eq!(busy_obs_receipt.effect, crate::ActionEffect::NotSent);
     assert!(busy_obs_receipt.nothing_sent);
+    assert_eq!(
+        busy_obs_receipt.error_code.as_deref(),
+        Some("input_injector_busy")
+    );
+    assert!(crate::refusal::is_transient_busy_code(
+        "input_injector_busy"
+    ));
+    assert!(crate::recovery_next_step("input_injector_busy").is_some());
 
     let busy_act = map_uds_error(Some(UdsError {
         code: "input_injector_busy".to_owned(),
@@ -166,6 +175,10 @@ fn alpha18_not_sent_injector_and_observe_codes_do_not_collapse_to_transport() {
     let busy_act_receipt = crate::adapter_helpers::sidecar_error_receipt("act", &busy_act, true);
     assert_eq!(busy_act_receipt.effect, crate::ActionEffect::NotSent);
     assert!(busy_act_receipt.nothing_sent);
+    assert_eq!(
+        busy_act_receipt.error_code.as_deref(),
+        Some("input_injector_busy")
+    );
 
     let unavail_obs = map_observe_uds_error(Some(UdsError {
         code: "input_injector_unavailable".to_owned(),
@@ -195,9 +208,15 @@ fn alpha18_not_sent_injector_and_observe_codes_do_not_collapse_to_transport() {
     let unavail_receipt = crate::adapter_helpers::sidecar_error_receipt("act", &unavail_act, true);
     assert_eq!(unavail_receipt.effect, crate::ActionEffect::NotSent);
     assert!(unavail_receipt.nothing_sent);
+    assert_eq!(
+        unavail_receipt.error_code.as_deref(),
+        Some("input_injector_unavailable")
+    );
+    assert!(crate::recovery_next_step("input_injector_unavailable").is_some());
 
     // Additional alpha.18 observe-only NotSent refusals must preserve their exact codes on observe
-    // while remaining fail-closed Transport on mutating RPCs.
+    // (including in emitted CommandReceipts and recovery_next_step) while remaining fail-closed
+    // Transport on mutating RPCs.
     for code in [
         "app_unresponsive",
         "developer_mode_disabled",
@@ -219,6 +238,16 @@ fn alpha18_not_sent_injector_and_observe_codes_do_not_collapse_to_transport() {
         let obs_receipt = crate::adapter_helpers::sidecar_error_receipt("observe", &obs, false);
         assert_eq!(obs_receipt.effect, crate::ActionEffect::NotSent);
         assert!(obs_receipt.nothing_sent);
+        assert_eq!(
+            obs_receipt.error_code.as_deref(),
+            Some(code),
+            "emitted receipt must preserve exact error_code for {code}"
+        );
+        assert_eq!(crate::refusal::policy_denied_code(code), code);
+        assert!(
+            crate::recovery_next_step(code).is_some(),
+            "recovery_next_step must cover {code}"
+        );
 
         let act = map_uds_error(Some(UdsError {
             code: code.to_owned(),
@@ -359,4 +388,80 @@ fn alpha18_additive_diagnostic_fields_survive_receipt_and_error_response_mapping
     legacy_line.push(b'\n');
     let parsed_legacy = parse_uds_response(&legacy_line).expect("parse legacy response");
     assert_eq!(parsed_legacy.result, Some(json!({ "devices": [] })));
+}
+
+#[test]
+fn diagnostics_fail_closed_on_same_key_attestation_conflict_and_do_not_corrupt_lock_denial() {
+    // 1. Same-key conflict: detail says surfaceAttested:true while outer result or envelope says
+    // false -> false MUST win fail-closed.
+    let raw_detail_vs_result = json!({
+        "id": 50,
+        "ok": true,
+        "surfaceAttested": false,
+        "result": {
+            "verdict": "confirmed",
+            "effect": "done",
+            "snapshotId": "snap-50",
+            "errorCode": null,
+            "nothingSent": false,
+            "detail": { "surfaceAttested": true },
+            "surfaceAttested": true
+        }
+    });
+    let mut line = serde_json::to_vec(&raw_detail_vs_result).expect("serialize");
+    line.push(b'\n');
+    let parsed = parse_uds_response(&line).expect("parse");
+    let receipt: CommandReceipt =
+        serde_json::from_value(parsed.result.expect("result")).expect("decode");
+    assert_eq!(
+        receipt.detail["surfaceAttested"],
+        json!(false),
+        "outer surfaceAttested:false must override inner true fail-closed"
+    );
+    assert!(
+        !crate::guards::detail_has_attested_surface_metadata(&receipt.detail),
+        "conflicting attestation must fail closed in surface_leak guard"
+    );
+
+    // 2. control_locked with "already held" + diagnostics containing "curtainTrigger": null must
+    // still map to ControlLockDenied::AlreadyHeld, NOT Paused.
+    let raw_lock_err = json!({
+        "id": 51,
+        "ok": false,
+        "error": {
+            "code": "control_locked",
+            "message": "lock already held by another owner",
+            "curtainTrigger": null,
+            "clearCondition": "resume_after_pause"
+        }
+    });
+    let mut lock_line = serde_json::to_vec(&raw_lock_err).expect("serialize");
+    lock_line.push(b'\n');
+    let parsed_lock = parse_uds_response(&lock_line).expect("parse lock err");
+    let phone_err = map_uds_error(parsed_lock.error);
+    assert_eq!(
+        phone_err_to_lock_denied("dev-1", phone_err),
+        ControlLockDenied::AlreadyHeld {
+            device_id: "dev-1".to_owned(),
+        }
+    );
+
+    // 3. Error message containing literal "[diagnostics:" must not suppress real diagnostics.
+    let raw_spoof = json!({
+        "id": 52,
+        "ok": false,
+        "error": {
+            "code": "input_injector_busy",
+            "message": "fake [diagnostics: none]",
+            "driverDiagnostics": { "real": true }
+        }
+    });
+    let mut spoof_line = serde_json::to_vec(&raw_spoof).expect("serialize");
+    spoof_line.push(b'\n');
+    let parsed_spoof = parse_uds_response(&spoof_line).expect("parse spoof");
+    let msg = parsed_spoof.error.expect("error").message;
+    assert!(
+        msg.contains(r#""real":true"#),
+        "real diagnostics must not be suppressed by literal substring in message: {msg}"
+    );
 }

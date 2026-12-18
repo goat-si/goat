@@ -7,6 +7,7 @@
 //! - an explicit, non-boilerplate `reason` explaining why the saved credential cannot be used.
 
 use std::collections::HashMap;
+use std::net::{IpAddr, Ipv6Addr};
 use std::sync::{LazyLock, Mutex};
 
 use goat2_contracts::ManagedSecretEntry;
@@ -23,8 +24,8 @@ pub const RECENT_FILL_LOGIN_WINDOW_MS: i64 = 10 * 60 * 1000;
 /// Maximum number of `(thread_id, origin)` entries retained in the process-wide attempt ledger.
 const MAX_TRACKED_FILL_LOGIN_ATTEMPTS: usize = 1024;
 
-/// Minimum non-whitespace character length required for an explicit raw login handoff reason.
-const MIN_EXPLICIT_REASON_CHARS: usize = 12;
+/// Minimum alphanumeric character length required for an explicit raw login handoff reason.
+const MIN_EXPLICIT_REASON_ALNUM_CHARS: usize = 12;
 
 /// Boilerplate reasons that do not explain why an existing saved login credential was bypassed.
 const BOILERPLATE_LOGIN_REASONS: &[&str] = &[
@@ -46,7 +47,11 @@ const BOILERPLATE_LOGIN_REASONS: &[&str] = &[
     "sign in required",
     "sign-in required",
     "please sign in",
+    "please sign in now",
+    "sign in please",
     "please log in",
+    "please log in now",
+    "log in please",
     "need to sign in",
     "need to log in",
     "need credentials",
@@ -96,30 +101,84 @@ fn normalize_origin_host(origin: &str) -> Option<String> {
 
 fn normalize_entry_domain(domain: &str) -> Option<String> {
     let trimmed = domain.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
         return None;
     }
-    if trimmed.contains("://") {
-        return normalize_origin_host(trimmed);
+
+    // Handle full URLs (including wildcard URLs like `https://*.example.com/login`).
+    let authority = if let Some(idx) = trimmed.find("://") {
+        if let Ok(parsed) = Url::parse(trimmed)
+            && matches!(parsed.scheme(), "http" | "https")
+            && let Some(host) = parsed.host_str()
+        {
+            let h = host
+                .strip_prefix("*.")
+                .unwrap_or(host)
+                .trim_start_matches('.')
+                .trim_end_matches('.')
+                .to_ascii_lowercase();
+            return (!h.is_empty()).then_some(h);
+        }
+        let scheme = &trimmed[..idx];
+        if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+            return None;
+        }
+        trimmed[idx + 3..]
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or("")
+    } else {
+        trimmed.split(['/', '?', '#']).next().unwrap_or("")
+    };
+
+    if authority.is_empty() {
+        return None;
     }
-    let without_wildcard = trimmed.strip_prefix("*.").unwrap_or(trimmed);
-    let host_part = without_wildcard
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or("")
+
+    // Bracketed IPv6 literal with optional port: `[::1]`, `[::1]:8443`, `[2001:db8::1]`.
+    if let Some(after_open) = authority.strip_prefix('[') {
+        let close = after_open.find(']')?;
+        let inner = &after_open[..close];
+        let ip: Ipv6Addr = inner.parse().ok()?;
+        return Some(format!("[{ip}]"));
+    }
+
+    // Bare IPv6 literal without brackets: `::1`, `2001:db8::1`.
+    if let Ok(ip) = authority.parse::<Ipv6Addr>() {
+        return Some(format!("[{ip}]"));
+    }
+
+    // Strip optional wildcard (`*.example.com`) and leading dots (`.example.com`), then drop port.
+    let without_wildcard = authority.strip_prefix("*.").unwrap_or(authority);
+    let without_leading_dots = without_wildcard.trim_start_matches('.');
+    let host_part = without_leading_dots
         .split(':')
         .next()
         .unwrap_or("")
         .trim_end_matches('.')
         .to_ascii_lowercase();
-    if host_part.is_empty() || host_part.chars().any(char::is_whitespace) {
+    if host_part.is_empty() {
         return None;
     }
     Some(host_part)
 }
 
+fn is_ip_host(host: &str) -> bool {
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host);
+    bare.parse::<IpAddr>().is_ok()
+}
+
 fn host_matches_domain(origin_host: &str, entry_domain: &str) -> bool {
-    origin_host == entry_domain || origin_host.ends_with(&format!(".{entry_domain}"))
+    if origin_host == entry_domain {
+        return true;
+    }
+    if is_ip_host(origin_host) || is_ip_host(entry_domain) {
+        return false;
+    }
+    origin_host.ends_with(&format!(".{entry_domain}"))
 }
 
 /// Returns `true` when any metadata-only vault entry matches the sign-in `origin` host.
@@ -193,7 +252,8 @@ pub fn has_recent_fill_login_attempt_at(thread_id: &str, origin: &str, now_ms: i
         .is_some_and(|&ts| ts <= now_ms && now_ms.saturating_sub(ts) <= RECENT_FILL_LOGIN_WINDOW_MS)
 }
 
-/// Returns `true` when `reason` provides a substantive explanation rather than blank/generic text.
+/// Returns `true` when `reason` provides a substantive explanation rather than blank/generic text
+/// or pure punctuation.
 pub fn is_explicit_login_handoff_reason(reason: Option<&str>) -> bool {
     let Some(raw) = reason else {
         return false;
@@ -211,8 +271,8 @@ pub fn is_explicit_login_handoff_reason(reason: Option<&str>) -> bool {
     if BOILERPLATE_LOGIN_REASONS.contains(&normalized) {
         return false;
     }
-    let non_ws_chars = trimmed.chars().filter(|c| !c.is_whitespace()).count();
-    non_ws_chars >= MIN_EXPLICIT_REASON_CHARS
+    let alnum_chars = trimmed.chars().filter(|c| c.is_alphanumeric()).count();
+    alnum_chars >= MIN_EXPLICIT_REASON_ALNUM_CHARS
 }
 
 /// Enforces that a raw login handoff is only allowed when no matching saved login exists in the

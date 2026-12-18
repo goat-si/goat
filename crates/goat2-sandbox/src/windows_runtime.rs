@@ -183,9 +183,14 @@ pub fn spawn_isolated_windows_process(
                 reason: "Windows working_dir must not contain NUL bytes",
             });
         }
-        if let Some(raw) = dir.to_str() {
-            crate::windows_paths::validate_windows_file_link_target("working_dir", raw)?;
-        }
+        let Some(raw) = dir.to_str() else {
+            return Err(SandboxError::InvalidPath {
+                field: "working_dir",
+                path: dir.to_string_lossy().into_owned(),
+                reason: "path must be valid UTF-8",
+            });
+        };
+        crate::windows_paths::validate_windows_file_link_target("working_dir", raw)?;
     }
 
     let env_plan = scrub_windows_environment(policy, inherited_env)?;

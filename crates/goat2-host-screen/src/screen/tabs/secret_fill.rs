@@ -316,9 +316,10 @@ pub(super) async fn handle_secret_fill(
             }
         }
         TabMethod::FillLogin => {
-            crate::screen::login_handoff_guard::record_fill_login_attempt(thread.as_str(), &origin);
             let refused_before_send: Mutex<Option<(Value, bool)>> = Mutex::new(None);
             let reported: Mutex<Option<crate::secrets::LoginDelivery>> = Mutex::new(None);
+            let thread_id = thread.as_str().to_owned();
+            let fill_origin = origin.clone();
             let outcome = secrets
                 .use_login(fill_target, |login| {
                     let refused_slot = &refused_before_send;
@@ -338,6 +339,13 @@ pub(super) async fn handle_secret_fill(
                             ));
                             return Ok(crate::secrets::LoginDelivery::None);
                         };
+                        // Record the fill_login attempt only after `use_login` verified a real,
+                        // origin-bound saved login ref (so bogus secretRefs cannot bypass the
+                        // saved-login handoff guard).
+                        crate::screen::login_handoff_guard::record_fill_login_attempt(
+                            &thread_id,
+                            &fill_origin,
+                        );
                         let req = ScreenTabRequest::FillLogin {
                             tab_ref,
                             target,

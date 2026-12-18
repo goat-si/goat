@@ -113,13 +113,19 @@ impl BwrapFileMaskCache {
 
     /// Record a `file_mask` target after verifying its non-symlink parent directory `(dev, ino)`.
     ///
-    /// If the target is already cached and the live parent `(dev, ino)` differs from the cached
-    /// identity, evicts the stale entry and fails closed.
+    /// If the parent cannot be verified (missing, symlink, non-dir) or the live parent `(dev, ino)`
+    /// differs from an existing cached entry, evicts any stale entry and fails closed.
     pub fn insert_or_verify(
         &mut self,
         target: PathBuf,
     ) -> Result<FileMaskCacheEntry, SandboxError> {
-        let (parent, live_id) = stat_parent_dir_identity(&target)?;
+        let (parent, live_id) = match stat_parent_dir_identity(&target) {
+            Ok(pair) => pair,
+            Err(err) => {
+                self.entries.remove(&target);
+                return Err(err);
+            }
+        };
         if let Some(existing) = self.entries.get(&target) {
             if existing.parent_identity != live_id {
                 let expected = existing.parent_identity;

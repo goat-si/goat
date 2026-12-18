@@ -337,7 +337,12 @@ pub(super) fn map_observe_uds_error(err: Option<super::UdsError>) -> PhoneError 
         return map_uds_error(None);
     };
     let code = err.code.trim().to_ascii_lowercase();
-    if crate::ios_diagnostics::is_developer_mode_disabled_error(&code, &err.message) {
+    let base_message = err
+        .message
+        .split(" [diagnostics:")
+        .next()
+        .unwrap_or(&err.message);
+    if crate::ios_diagnostics::is_developer_mode_disabled_error(&code, base_message) {
         return PhoneError::PolicyDenied {
             code: crate::ios_diagnostics::DEVELOPER_MODE_DISABLED_CODE.to_owned(),
             reason: crate::ios_diagnostics::DEVELOPER_MODE_REMEDIATION.to_owned(),
@@ -356,7 +361,6 @@ pub(super) fn map_observe_uds_error(err: Option<super::UdsError>) -> PhoneError 
         | "window_offscreen_transition"
         | "uiautomation_connect_failed"
         | "app_unresponsive"
-        | "developer_mode_disabled"
         | "developer_mode_required"
         | "device_locked"
         | "hid_unavailable"
@@ -451,7 +455,10 @@ pub(super) fn phone_err_to_lock_denied(
             }
         }
         PhoneError::ControlLocked(msg) => {
-            let lower = msg.to_ascii_lowercase();
+            // Inspect only the primary sidecar message, ignoring any appended `[diagnostics: ...]`
+            // JSON keys (such as `"curtainTrigger": null`) so lock denial reasons are not skewed.
+            let base = msg.split(" [diagnostics:").next().unwrap_or(&msg);
+            let lower = base.to_ascii_lowercase();
             if lower.contains("pause") || lower.contains("emergency") || lower.contains("curtain") {
                 ControlLockDenied::Paused {
                     device_id: device_id.to_owned(),

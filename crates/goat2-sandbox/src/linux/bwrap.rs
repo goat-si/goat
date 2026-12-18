@@ -373,7 +373,6 @@ pub fn build_bwrap_plan_for_homes_with_avoid(
         });
 
         if existing_only {
-            #[cfg(unix)]
             for file in &masked_files {
                 let _ = file_mask_cache.insert_or_verify(file.clone())?;
             }
@@ -399,7 +398,6 @@ pub fn build_bwrap_plan_for_homes_with_avoid(
                 }
             } else {
                 if existing_only {
-                    #[cfg(unix)]
                     let _ = file_mask_cache.insert_or_verify(p.clone())?;
                 }
                 if seen_file_masks.insert(norm) {
