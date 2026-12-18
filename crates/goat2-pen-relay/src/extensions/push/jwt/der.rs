@@ -65,7 +65,7 @@ impl<'a> Reader<'a> {
         Some(Tlv { tag, value })
     }
 
-    fn expect(&mut self, tag: u8) -> Option<&'a [u8]> {
+    fn read_tag(&mut self, tag: u8) -> Option<&'a [u8]> {
         let tlv = self.next()?;
         (tlv.tag == tag).then_some(tlv.value)
     }
@@ -102,16 +102,16 @@ pub(crate) enum Pkcs8Key {
 /// `ParsePKCS8PrivateKey` refuses (an unknown algorithm or curve): Go's "not valid PKCS#8".
 pub(crate) fn classify_pkcs8(der: &[u8]) -> Option<Pkcs8Key> {
     let mut outer = Reader::new(der);
-    let info = outer.expect(TAG_SEQUENCE)?;
+    let info = outer.read_tag(TAG_SEQUENCE)?;
     if !outer.is_empty() {
         return None;
     }
     let mut info = Reader::new(info);
-    info.expect(TAG_INTEGER)?;
-    let mut alg = Reader::new(info.expect(TAG_SEQUENCE)?);
-    let oid = alg.expect(TAG_OID)?;
+    info.read_tag(TAG_INTEGER)?;
+    let mut alg = Reader::new(info.read_tag(TAG_SEQUENCE)?);
+    let oid = alg.read_tag(TAG_OID)?;
     let params = alg.next();
-    let private_key = info.expect(TAG_OCTET_STRING)?;
+    let private_key = info.read_tag(TAG_OCTET_STRING)?;
     match oid {
         OID_RSA => {
             // Parameters are NULL or absent.
@@ -139,7 +139,7 @@ pub(crate) fn classify_pkcs8(der: &[u8]) -> Option<Pkcs8Key> {
         OID_ED25519 | OID_X25519 => {
             // The private key is an OCTET STRING holding the 32-byte seed.
             let mut r = Reader::new(private_key);
-            let seed = r.expect(TAG_OCTET_STRING)?;
+            let seed = r.read_tag(TAG_OCTET_STRING)?;
             (seed.len() == 32 && r.is_empty()).then_some(Pkcs8Key::OtherSupported)
         }
         _ => None,
@@ -149,15 +149,15 @@ pub(crate) fn classify_pkcs8(der: &[u8]) -> Option<Pkcs8Key> {
 /// An RFC 5915 ECPrivateKey: its named curve (when present) and whether the optional public key is there.
 fn ec_private_key(der: &[u8]) -> Option<(Option<&[u8]>, bool)> {
     let mut outer = Reader::new(der);
-    let mut key = Reader::new(outer.expect(TAG_SEQUENCE)?);
-    if key.expect(TAG_INTEGER)? != [1] {
+    let mut key = Reader::new(outer.read_tag(TAG_SEQUENCE)?);
+    if key.read_tag(TAG_INTEGER)? != [1] {
         return None;
     }
-    key.expect(TAG_OCTET_STRING)?;
+    key.read_tag(TAG_OCTET_STRING)?;
     let mut curve = None;
     if key.peek_tag() == Some(TAG_CONTEXT_0) {
-        let mut p = Reader::new(key.expect(TAG_CONTEXT_0)?);
-        curve = Some(p.expect(TAG_OID)?);
+        let mut p = Reader::new(key.read_tag(TAG_CONTEXT_0)?);
+        curve = Some(p.read_tag(TAG_OID)?);
     }
     let has_public_key = key.peek_tag() == Some(TAG_CONTEXT_1);
     Some((curve, has_public_key))
@@ -166,12 +166,12 @@ fn ec_private_key(der: &[u8]) -> Option<(Option<&[u8]>, bool)> {
 /// The bit length of a PKCS#1 `RSAPrivateKey`'s modulus, or `None` when the document is not one.
 pub(crate) fn rsa_modulus_bits(der: &[u8]) -> Option<usize> {
     let mut outer = Reader::new(der);
-    let mut key = Reader::new(outer.expect(TAG_SEQUENCE)?);
-    key.expect(TAG_INTEGER)?;
-    let modulus = key.expect(TAG_INTEGER)?;
+    let mut key = Reader::new(outer.read_tag(TAG_SEQUENCE)?);
+    key.read_tag(TAG_INTEGER)?;
+    let modulus = key.read_tag(TAG_INTEGER)?;
     // The remaining seven integers must be there too (e, d, p, q, dp, dq, qinv).
     for _ in 0..7 {
-        key.expect(TAG_INTEGER)?;
+        key.read_tag(TAG_INTEGER)?;
     }
     let significant: &[u8] = match modulus.iter().position(|&b| b != 0) {
         Some(i) => &modulus[i..],

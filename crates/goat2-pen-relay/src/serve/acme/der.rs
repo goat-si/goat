@@ -85,7 +85,7 @@ impl<'a> Reader<'a> {
     }
 
     /// The next TLV's value, which must carry tag.
-    pub(crate) fn expect(&mut self, tag: u8) -> Result<&'a [u8], DerError> {
+    pub(crate) fn read_tag(&mut self, tag: u8) -> Result<&'a [u8], DerError> {
         match self.read()? {
             (t, value) if t == tag => Ok(value),
             _ => Err(DerError("unexpected DER tag")),
@@ -95,7 +95,7 @@ impl<'a> Reader<'a> {
     /// The next TLV's value if it carries tag; nothing is consumed otherwise.
     pub(crate) fn optional(&mut self, tag: u8) -> Result<Option<&'a [u8]>, DerError> {
         if self.peek_tag() == Some(tag) {
-            self.expect(tag).map(Some)
+            self.read_tag(tag).map(Some)
         } else {
             Ok(None)
         }
@@ -105,7 +105,7 @@ impl<'a> Reader<'a> {
 /// The value of the one TLV that makes up input, which must carry tag and have nothing after it.
 pub(crate) fn single(input: &[u8], tag: u8) -> Result<&[u8], DerError> {
     let mut r = Reader::new(input);
-    let value = r.expect(tag)?;
+    let value = r.read_tag(tag)?;
     if !r.is_empty() {
         return Err(DerError("trailing data after DER value"));
     }
@@ -159,10 +159,10 @@ struct Sec1Fields<'a> {
 
 fn sec1_fields(sec1: &[u8]) -> Result<Sec1Fields<'_>, DerError> {
     let mut r = Reader::new(single(sec1, TAG_SEQUENCE)?);
-    if r.expect(TAG_INTEGER)? != [1] {
+    if r.read_tag(TAG_INTEGER)? != [1] {
         return Err(DerError("unsupported EC private key version"));
     }
-    let private_key = r.expect(TAG_OCTET_STRING)?;
+    let private_key = r.read_tag(TAG_OCTET_STRING)?;
     if let Some(parameters) = r.optional(TAG_CONTEXT_0)?
         && single(parameters, TAG_OID)? != OID_P256
     {
@@ -194,18 +194,18 @@ pub(crate) fn sec1_to_pkcs8(sec1: &[u8]) -> Result<Zeroizing<Vec<u8>>, DerError>
 /// The inner SEC1 key of a P-256 PKCS#8 key; an error for any other algorithm or curve.
 fn pkcs8_inner(pkcs8: &[u8]) -> Result<&[u8], DerError> {
     let mut r = Reader::new(single(pkcs8, TAG_SEQUENCE)?);
-    let version = r.expect(TAG_INTEGER)?;
+    let version = r.read_tag(TAG_INTEGER)?;
     if version != [0] && version != [1] {
         return Err(DerError("unsupported PKCS#8 version"));
     }
-    let mut alg = Reader::new(r.expect(TAG_SEQUENCE)?);
-    if alg.expect(TAG_OID)? != OID_EC_PUBLIC_KEY {
+    let mut alg = Reader::new(r.read_tag(TAG_SEQUENCE)?);
+    if alg.read_tag(TAG_OID)? != OID_EC_PUBLIC_KEY {
         return Err(DerError("PKCS#8 key is not an EC key"));
     }
-    if alg.expect(TAG_OID)? != OID_P256 || !alg.is_empty() {
+    if alg.read_tag(TAG_OID)? != OID_P256 || !alg.is_empty() {
         return Err(DerError("PKCS#8 EC key is not on P-256"));
     }
-    r.expect(TAG_OCTET_STRING)
+    r.read_tag(TAG_OCTET_STRING)
 }
 
 /// Whether pkcs8 is a well-formed P-256 PKCS#8 key with its public key (what Go's cache and rcgen need).
@@ -244,12 +244,12 @@ struct Tbs<'a> {
 
 fn tbs(cert: &[u8]) -> Result<Tbs<'_>, DerError> {
     let mut outer = Reader::new(single(cert, TAG_SEQUENCE)?);
-    let mut r = Reader::new(outer.expect(TAG_SEQUENCE)?);
+    let mut r = Reader::new(outer.read_tag(TAG_SEQUENCE)?);
     r.optional(TAG_CONTEXT_0)?; // version
-    r.expect(TAG_INTEGER)?; // serialNumber
-    r.expect(TAG_SEQUENCE)?; // signature
-    r.expect(TAG_SEQUENCE)?; // issuer
-    let mut validity = Reader::new(r.expect(TAG_SEQUENCE)?);
+    r.read_tag(TAG_INTEGER)?; // serialNumber
+    r.read_tag(TAG_SEQUENCE)?; // signature
+    r.read_tag(TAG_SEQUENCE)?; // issuer
+    let mut validity = Reader::new(r.read_tag(TAG_SEQUENCE)?);
     let not_before = read_time(&mut validity)?;
     let not_after = read_time(&mut validity)?;
     if !validity.is_empty() {
@@ -290,10 +290,10 @@ pub(crate) fn cert_extensions(cert: &[u8]) -> Result<Vec<Extension>, DerError> {
         }
         let mut exts = Reader::new(single(value, TAG_SEQUENCE)?);
         while !exts.is_empty() {
-            let mut ext = Reader::new(exts.expect(TAG_SEQUENCE)?);
-            let oid = ext.expect(TAG_OID)?.to_vec();
+            let mut ext = Reader::new(exts.read_tag(TAG_SEQUENCE)?);
+            let oid = ext.read_tag(TAG_OID)?.to_vec();
             let critical = ext.optional(TAG_BOOLEAN)? == Some(&[0xff][..]);
-            let value = ext.expect(TAG_OCTET_STRING)?.to_vec();
+            let value = ext.read_tag(TAG_OCTET_STRING)?.to_vec();
             out.push(Extension {
                 oid,
                 critical,
@@ -396,14 +396,14 @@ mod tests {
         let sec1 = pkcs8_to_sec1(doc.as_ref()).unwrap();
         // version 1, privateKey, [0] prime256v1, [1] publicKey, as Go writes it.
         let mut r = Reader::new(single(&sec1, TAG_SEQUENCE).unwrap());
-        assert_eq!(r.expect(TAG_INTEGER).unwrap(), [1]);
-        assert_eq!(r.expect(TAG_OCTET_STRING).unwrap().len(), 32);
+        assert_eq!(r.read_tag(TAG_INTEGER).unwrap(), [1]);
+        assert_eq!(r.read_tag(TAG_OCTET_STRING).unwrap().len(), 32);
         assert_eq!(
-            single(r.expect(TAG_CONTEXT_0).unwrap(), TAG_OID).unwrap(),
+            single(r.read_tag(TAG_CONTEXT_0).unwrap(), TAG_OID).unwrap(),
             OID_P256
         );
         assert_eq!(
-            single(r.expect(TAG_CONTEXT_1).unwrap(), TAG_BIT_STRING)
+            single(r.read_tag(TAG_CONTEXT_1).unwrap(), TAG_BIT_STRING)
                 .unwrap()
                 .len(),
             66

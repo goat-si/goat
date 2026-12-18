@@ -235,14 +235,14 @@ mod tests {
         // CertificationRequest { info { version, subject, spki, attributes }, alg, signature }
         let mut outer =
             super::super::der::Reader::new(super::super::der::single(&csr, 0x30).unwrap());
-        let mut info = super::super::der::Reader::new(outer.expect(0x30).unwrap());
-        assert_eq!(info.expect(0x02).unwrap(), [0]);
-        let subject = info.expect(0x30).unwrap();
+        let mut info = super::super::der::Reader::new(outer.read_tag(0x30).unwrap());
+        assert_eq!(info.read_tag(0x02).unwrap(), [0]);
+        let subject = info.read_tag(0x30).unwrap();
         assert!(
             subject.windows(HOST.len()).any(|w| w == HOST.as_bytes()),
             "CN = host"
         );
-        let spki = info.expect(0x30).unwrap();
+        let spki = info.read_tag(0x30).unwrap();
         let kp = KeyPair::from_pkcs8_der_and_sign_algo(
             &PrivatePkcs8KeyDer::from(key.as_slice()),
             &PKCS_ECDSA_P256_SHA256,
@@ -252,7 +252,7 @@ mod tests {
             spki.ends_with(kp.public_key_raw()),
             "the CSR carries the certificate key"
         );
-        let attributes = info.expect(0xa0).unwrap();
+        let attributes = info.read_tag(0xa0).unwrap();
         assert!(
             attributes.windows(HOST.len()).any(|w| w == HOST.as_bytes()),
             "SAN = host"
