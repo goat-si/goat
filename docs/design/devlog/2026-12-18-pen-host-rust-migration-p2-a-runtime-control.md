@@ -265,6 +265,11 @@ round-1 fix. All taken:
 - P3: the queued-byte fixture sends its answer and trailing byte in one write; T3's `ask` requires complete answers,
   with the one exception (Go closing after the `continue` status) in its own helper.
 
+Verification of the round-2 fixes, same reviewer, on `c9f1b5dfd4` (a narrow check of those findings, asked because
+the lane's brief requires 0 P0 and 0 P1 from this reviewer while AGENTS.md allows two full rounds): **APPROVE**, both P1
+and all three P2 resolved, no new P0 or P1; its remaining P3 (T3's lenient helper also served the Rust transcript) is
+fixed: only Go's transcript may come back short.
+
 ## Open Gaps
 
 1. The integrator line for each later lane (`daemon.install(&lane)` in `goat2-pen-cli/src/verbs/up.rs`) lands with that

@@ -274,8 +274,9 @@ fn transcript(home: &Home, cli: &Path, verified: bool) -> Transcript {
     };
     Transcript {
         status: mask(&one(b"{\"op\":\"status\"}\n"), "pid"),
+        // Go closes after any status, so only its transcript may come back short
         status_verified: mask(
-            &ask_until_closed(
+            &(if verified { ask } else { ask_until_closed })(
                 &home.sock(),
                 &[
                     b"{\"op\":\"status\",\"continue\":true}\n",
