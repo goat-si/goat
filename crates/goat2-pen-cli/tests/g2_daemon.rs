@@ -12,6 +12,8 @@
 //! | `:623` revoke closes live sessions 4401 | `revoke_closes_live_tcp_session` |
 //! | `:703` revoke on A reaches a watch on B | `three_nodes_revoke_reaches_watch` |
 //! | `:735` uplink return syncs records signed offline | `offline_member_receives_rename_on_return` |
+//!
+//! Found by G2 and kept as a regression: `revoke_that_leaves_the_node_alone_closes_live_sessions_4401_first`.
 #![cfg(unix)]
 mod g2_support;
 use g2_support::*;
@@ -228,5 +230,43 @@ fn non_member_session_is_closed_4401() {
             goat2_pen_node::services::Target::Tcp(22),
         );
         assert_eq!(got.map_err(|(code, _)| code), Err(4401), "{}", imp.label());
+    }
+}
+
+/// A revoke that leaves the node alone also closes its zero-relay gate and halts its uplink. The revoked member's live
+/// session must still read the node's 4401 ("did not admit this node") before the relay drops it as offline (4404,
+/// "refused port"); Go writes the close before its reach loop runs. Twelve meshes at once under each implementation:
+/// before the Rust node waited for its close frames (`runtime/closes.rs`) 2 of 36 such revokes ended 4404.
+#[test]
+fn revoke_that_leaves_the_node_alone_closes_live_sessions_4401_first() {
+    fn one(ia: Impl) -> String {
+        let relay = Relay::start();
+        let mut a = Node::new(ia, "a");
+        let mut b = Node::new(Impl::Go, "b");
+        pair(&mut a, &mut b, &relay);
+        let echo = TcpEcho::start();
+        let port = echo.port.to_string();
+        let mut p = Pipe::start(
+            &b,
+            Impl::Go,
+            &["--node", &a.node_id(), "--noise", &a.noise_pub(), &port],
+        );
+        assert_eq!(p.echo(b"live"), b"live");
+        let out = a.cli(&["revoke", "b"]);
+        assert!(out.status.success(), "{}", text(&out));
+        p.wait_end().1
+    }
+    for ia in [Impl::Go, Impl::Rust] {
+        let runs: Vec<_> = (0..12)
+            .map(|_| std::thread::spawn(move || one(ia)))
+            .collect();
+        for r in runs {
+            let rest = r.join().unwrap();
+            assert!(
+                rest.contains("did not admit this node"),
+                "{}: {rest}",
+                ia.label()
+            );
+        }
     }
 }

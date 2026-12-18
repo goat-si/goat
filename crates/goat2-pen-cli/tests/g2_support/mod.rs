@@ -145,7 +145,13 @@ impl Relay {
             .arg(format!("127.0.0.1:{}", self.port))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(self.dir.path().join("relay.log"))
+                    .unwrap(),
+            );
         let mut child = cmd.spawn().expect("spawn goat2-pen relay serve");
         let lines = line_reader(child.stdout.take().unwrap());
         let line = lines
@@ -188,6 +194,11 @@ impl Relay {
 impl Drop for Relay {
     fn drop(&mut self) {
         self.kill();
+        if std::thread::panicking() {
+            let log =
+                std::fs::read_to_string(self.dir.path().join("relay.log")).unwrap_or_default();
+            eprintln!("---- relay {} log:\n{log}", self.url);
+        }
     }
 }
 

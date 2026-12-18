@@ -108,11 +108,20 @@ impl Cut {
 
     /// Ends local I/O with `code` now and closes the link on the session's runtime.
     pub fn cut(&self, code: u16) {
+        self.cut_counted(code, None);
+    }
+
+    /// [`Self::cut`] that holds `guard` until the close frame is written (the admission gate's closes, so a halt of the
+    /// uplinks that follows the same view change waits for them; `crate::runtime::closes`).
+    pub fn cut_counted(&self, code: u16, guard: Option<crate::runtime::closes::WireCloseGuard>) {
         if self.cut_local(code)
             && let Some(rt) = &self.rt
         {
             let conn = self.conn.clone();
-            rt.spawn(async move { conn.close(code).await });
+            rt.spawn(async move {
+                conn.close(code).await;
+                drop(guard);
+            });
         }
     }
 

@@ -75,11 +75,12 @@ fn admit(core: &Arc<Core>, live: Live) -> Result<Held, AdmitError> {
 /// Holds an accepted link until its handshake ends.
 pub(crate) fn gate_link(core: &Arc<Core>, cut: &Arc<Cut>) -> Result<Held, AdmitError> {
     let cut = Arc::clone(cut);
+    let closes = Arc::clone(core.wire_closes());
     admit(
         core,
         Live {
             keep: Box::new(|_| true),
-            close: Box::new(move |why| cut.cut(close_code_of(&why))),
+            close: Box::new(move |why| cut.cut_counted(close_code_of(&why), Some(closes.begin()))),
         },
     )
 }
@@ -123,11 +124,12 @@ pub fn hold_member(
     let keep = keeps(session.remote_b64(), core.keys().noise_pub.clone(), dialed);
     let deferred = Arc::clone(deferred);
     let cut = Arc::clone(session.cut());
+    let closes = Arc::clone(core.wire_closes());
     let held = admit(
         core,
         Live {
             keep: Box::new(move |v| deferred.load(Ordering::SeqCst) || keep(v)),
-            close: Box::new(move |why| cut.cut(close_code_of(&why))),
+            close: Box::new(move |why| cut.cut_counted(close_code_of(&why), Some(closes.begin()))),
         },
     )?;
     session.attach(held);

@@ -22,6 +22,10 @@ use super::bus::StopSignal;
 use super::ports::{ReachPolicy, RelayPlan};
 use super::relays::{Slot, halt};
 
+/// How long a gate change that halts the uplinks waits for the close frames of the sessions the same view change
+/// closed (see [`super::closes`]).
+pub const CLOSES_BEFORE_HALT: Duration = Duration::from_secs(1);
+
 /// The default invite book: the live invites of the `offers.json` the daemon loaded (`AnyLive`). P2-B replaces it
 /// with its in-memory book.
 #[derive(Debug, Clone, Default)]
@@ -185,6 +189,10 @@ pub(crate) async fn reach_loop(core: Arc<Core>, every: Duration, mut stop: StopS
         let settled =
             halted == halt::STOPPED || halted == halt::LEFT || halted == halt::FAIL_CLOSED;
         if !settled && core.gate_changed() {
+            if !core.allow_relay_uplinks() {
+                // the sessions this change closed tell their peers why (4401) before the relay drops them (4404)
+                core.wire_closes().settled(CLOSES_BEFORE_HALT).await;
+            }
             core.start_uplinks();
         }
     }

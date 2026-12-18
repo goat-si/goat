@@ -266,23 +266,29 @@ fn g2_services_reached_with_pipe_and_forward_in_every_topology() {
     same_as_go_go(&per_topology(services_both_ways));
 }
 
-/// Revoke closes the revoked member's live stream with 4401 and reaches the other member; then a member leaves.
+/// Revoke closes the revoked member's live stream with 4401 and reaches the other member; then a member leaves. A
+/// fourth member (`noded`) stays throughout: in Go itself a leave from a mesh that it leaves with one member can be
+/// reported "no member took the leave", because the last member's zero-relay gate halts its uplink as soon as it
+/// merges the leave, and the relay then closes the leaver's session 4404 before its `done` (go-go shows it too).
 fn revoke_and_leave(ia: Impl, ib: Impl) -> Vec<String> {
     let relay = Relay::start();
     let mut a = Node::new(ia, "nodea");
     let mut b = Node::new(ib, "nodeb");
     let mut c = Node::new(ib, "nodec");
+    let mut d = Node::new(ia, "noded");
     pair(&mut a, &mut b, &[&relay.url], &[]);
-    c.up(&["--relay", &relay.url]);
-    let out = c.join(&a.invite());
-    assert!(out.status.success(), "join c: {}", text(&out));
-    let mut ids = vec![a.node_id(), b.node_id(), c.node_id()];
+    for n in [&mut c, &mut d] {
+        n.up(&["--relay", &relay.url]);
+        let out = n.join(&a.invite());
+        assert!(out.status.success(), "join {}: {}", n.name, text(&out));
+    }
+    let mut ids = vec![a.node_id(), b.node_id(), c.node_id(), d.node_id()];
     ids.sort();
-    for n in [&a, &b, &c] {
-        n.wait_ls("three members", |v| member_ids(v) == ids);
+    for n in [&a, &b, &c, &d] {
+        n.wait_ls("four members", |v| member_ids(v) == ids);
     }
     let tcp = TcpEcho::start();
-    let m = masks(&[&a, &b, &c], &[&relay], &[(tcp.port, "tcp")]);
+    let m = masks(&[&a, &b, &c, &d], &[&relay], &[(tcp.port, "tcp")]);
     let mut t = Vec::new();
     // a live stream from c to a
     let mut p = Pipe::start(&c, c.imp, &["nodea", &tcp.port.to_string()]);
@@ -315,9 +321,13 @@ fn revoke_and_leave(ia: Impl, ib: Impl) -> Vec<String> {
     let code = b.wait_exit();
     note(&mut t, format!("b's daemon ended {code:?}"));
     let va = a.wait_ls("b left", |v| revoked_ids(v).contains(&bid));
-    let mut want = vec![a.node_id()];
+    let mut want = vec![a.node_id(), d.node_id()];
     want.sort();
     assert_eq!(member_ids(&va), want);
+    let did = d.node_id();
+    d.wait_ls("b left, on d", |v| {
+        revoked_ids(v).contains(&bid) && !revoked_ids(v).contains(&did)
+    });
     note(&mut t, format!("a members {:?}", names(&va)));
     t
 }

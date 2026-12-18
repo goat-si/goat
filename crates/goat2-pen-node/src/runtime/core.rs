@@ -27,6 +27,7 @@ use goat2_pen_store::mesh_file::MeshFile;
 use tokio::sync::{Notify, Semaphore};
 
 use super::bus::{Bus, Event, StopReason, StopSignal};
+use super::closes::WireCloses;
 use super::direct::{DirectBoard, DirectRequest};
 use super::hub::{AdmitError, Hub, HubState, Line, Live, LiveKey, Seen};
 use super::options::{Clock, ControlLimits, LogSink, Options};
@@ -87,6 +88,7 @@ pub struct Core {
     extras: Mutex<LsExtras>,
     pub(crate) reach_poke: Notify,
     dial_slots: Arc<Semaphore>,
+    wire_closes: Arc<WireCloses>,
 }
 
 impl std::fmt::Debug for Core {
@@ -132,6 +134,7 @@ impl Core {
             extras: Mutex::new(LsExtras::default()),
             reach_poke: Notify::new(),
             dial_slots: Arc::new(Semaphore::new(opts.limits.dial_cap)),
+            wire_closes: Arc::new(WireCloses::default()),
         }
     }
 
@@ -145,6 +148,11 @@ impl Core {
 
     pub fn keys(&self) -> &NodeKeys {
         &self.keys
+    }
+
+    /// The close frames the admission gate started and that are not written yet (see [`super::closes`]).
+    pub fn wire_closes(&self) -> &Arc<WireCloses> {
+        &self.wire_closes
     }
 
     pub fn settings(&self) -> &Settings {

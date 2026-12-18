@@ -207,13 +207,32 @@ fn direct_over_relay(ia: Impl, ib: Impl) -> Vec<String> {
     let _hb = Holder::start(&b, b.imp, &prog_b);
     note(
         &mut t,
-        format!("direct on, a to b: {}", service_path(&a, &b)),
+        format!("direct on, a to b: {}", direct_path(&a, &b)),
     );
     note(
         &mut t,
-        format!("direct on, b to a: {}", service_path(&b, &a)),
+        format!("direct on, b to a: {}", direct_path(&b, &a)),
     );
     t
+}
+
+/// The path of a session once the direct path is on. The race gives the direct candidates a 100 ms head start before
+/// the relays join (`pathrace.go:54-61`, `DIRECT_HEAD_START`), so a direct handshake slowed past it by CPU load may lose
+/// to the relay in Go and Rust alike; each attempt is a fresh CLI with no winner cache, and the direct path must win
+/// within five. Every attempt carries its echo.
+fn direct_path(from: &Node, to: &Node) -> String {
+    let mut seen = Vec::new();
+    for _ in 0..5 {
+        let p = service_path(from, to);
+        if p.starts_with("pen-path v1 direct ") {
+            return p;
+        }
+        seen.push(p);
+    }
+    panic!(
+        "{} to {}: the direct path never won: {seen:?}",
+        from.name, to.name
+    );
 }
 
 #[test]
