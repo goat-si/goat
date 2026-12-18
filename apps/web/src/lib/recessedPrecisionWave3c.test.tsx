@@ -147,14 +147,14 @@ describe("GOAT 2 Recessed Precision — Wave 3C invariants", () => {
     expect(hits).toEqual([]);
   });
 
-  it("aligns sidebarSpinner to 1Hz discrete steps, raises SurfacePopoutChrome pill to 12px, and types connecting face state", () => {
-    expect(SIDEBAR_SPINNER_STEP_MS).toBe(1000);
-    expect(SIDEBAR_SPINNER_STEPS).toBe(8);
+  it("aligns sidebarSpinner to 80ms (12 x 30deg) discrete steps, raises SurfacePopoutChrome pill to 12px, and types connecting face state", () => {
+    expect(SIDEBAR_SPINNER_STEP_MS).toBe(80);
+    expect(SIDEBAR_SPINNER_STEPS).toBe(12);
     expect(sidebarSpinnerAngle(0)).toBe(0);
-    expect(sidebarSpinnerAngle(999)).toBe(0);
-    expect(sidebarSpinnerAngle(1000)).toBe(45);
-    expect(sidebarSpinnerAngle(4000)).toBe(180);
-    expect(sidebarSpinnerAngle(8000)).toBe(0);
+    expect(sidebarSpinnerAngle(79)).toBe(0);
+    expect(sidebarSpinnerAngle(80)).toBe(30);
+    expect(sidebarSpinnerAngle(480)).toBe(180);
+    expect(sidebarSpinnerAngle(960)).toBe(0);
 
     const popoutChrome = readWeb("popout/SurfacePopoutChrome.tsx");
     expect(popoutChrome).not.toContain("fontSize: 11.5");

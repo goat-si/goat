@@ -232,9 +232,9 @@ describe("Phase 05 SidebarThreadRow keycap and INV-08 4-state separation", () =>
     expect(unreadRow.querySelector(".bg-info")).toBeNull();
     expect(unreadRow.querySelector('[data-row-status-icon="done"]')).toBeNull();
 
-    // 4. Done: settled/read completed row gets calm neutral check, never a bg-info or green dot.
+    // 4. Done: idle/stopped completed row stays clean without a checkmark icon or bg-info dot.
     expect(doneRow.getAttribute("data-row-status")).toBe("done");
-    expect(doneRow.querySelector('[data-row-status-icon="done"]')).not.toBeNull();
+    expect(doneRow.querySelector('[data-row-status-icon="done"]')).toBeNull();
     expect(doneRow.querySelector(".bg-info")).toBeNull();
 
     // 5. Blank, seen-failed, and interrupted-with-excerpt rows must NOT be falsely marked "done".
@@ -246,16 +246,16 @@ describe("Phase 05 SidebarThreadRow keycap and INV-08 4-state separation", () =>
     expect(interruptedRow.getAttribute("data-row-status")).toBeNull();
     expect(interruptedRow.querySelector('[data-row-status-icon="done"]')).toBeNull();
 
-    // 6. Explicit latestRunOutcome="completed" still gets "done" even with an empty excerpt.
+    // 6. Explicit latestRunOutcome="completed" still gets data-row-status="done" without rendering a checkmark icon.
     expect(completedEmptyRow.getAttribute("data-row-status")).toBe("done");
-    expect(completedEmptyRow.querySelector('[data-row-status-icon="done"]')).not.toBeNull();
+    expect(completedEmptyRow.querySelector('[data-row-status-icon="done"]')).toBeNull();
 
     // 7. Unread failed row gets "failed" status with neutral ink (never red or "done").
     expect(unreadFailedRow.getAttribute("data-row-status")).toBe("failed");
     expect(unreadFailedRow.querySelector('[data-row-status-icon="done"]')).toBeNull();
   });
 
-  it("keeps the needs-you dot and calm done check working in one-line (slim) layout", () => {
+  it("keeps the needs-you dot working and omits done checkmarks in one-line (slim) layout", () => {
     setSidebarRowLayout("one-line");
     const container = mountSidebar({
       "t-needs-slim": makeCard("t-needs-slim", "Approve slim", {
@@ -280,7 +280,7 @@ describe("Phase 05 SidebarThreadRow keycap and INV-08 4-state separation", () =>
     const doneSlim = container.querySelector<HTMLElement>('[data-sidebar-row$=":t-done-slim"]')!;
     expect(doneSlim.getAttribute("data-testid")).toBe("sidebar-row-slim");
     expect(doneSlim.getAttribute("data-row-status")).toBe("done");
-    expect(doneSlim.querySelector('[data-row-status-icon="done"]')).not.toBeNull();
+    expect(doneSlim.querySelector('[data-row-status-icon="done"]')).toBeNull();
   });
 
   it("removes drag ghost gradients in SidebarThreadRow and hides the settled header hairline in sidebar.css", () => {
