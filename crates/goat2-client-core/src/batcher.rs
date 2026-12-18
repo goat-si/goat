@@ -1,7 +1,18 @@
 //! Per-socket FIFO queues. The reader supplies raw frames or decoded wire kinds
 //! and a monotonic clock, and calls flush_due at the next pending deadline.
+//!
+//! Inside one queue, an append that continues the frame just before it (the same text item at the
+//! next UTF-16 offset, or the same terminal attach) is folded into that frame, so the reader parses
+//! one frame per stream per window. Folding never reaches past another frame or a barrier: a
+//! barrier always empties the queue first.
+//!
+//! With an active scope (the socket ids and the thread a person is looking at), frames for other
+//! threads and other sockets wait the longer offscreen window, and an offscreen status snapshot
+//! (usage, VCS status, card, preview picture, agent cursor) replaces the older queued snapshot of
+//! the same subject. Turn, terminal, error and approval frames are never replaced.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct BatcherStats {
@@ -10,6 +21,12 @@ pub struct BatcherStats {
     pub barrier_flushes: u64,
     pub size_flushes: u64,
     pub window_flushes: u64,
+    /// Appends folded into the frame queued before them.
+    pub merged_frames: u64,
+    /// Offscreen status snapshots dropped because a newer one of the same subject arrived.
+    pub superseded_frames: u64,
+    /// Queues delivered at once because a scope change brought them into view.
+    pub scope_flushes: u64,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -20,10 +37,121 @@ pub struct CoalescedBatch {
 }
 
 #[derive(Debug)]
+struct Queued {
+    text: String,
+    /// The frame's top-level threadId, when it has a plain one.
+    thread: Option<Box<str>>,
+    /// Set only for an offscreen status snapshot: a newer frame with the same key replaces it.
+    supersede: Option<Box<str>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StreamKind {
+    Text,
+    Terminal,
+}
+
+/// Where the next append of a stream frame starts, read from one frame's top-level members.
+#[derive(Debug)]
+struct StreamPart {
+    kind: StreamKind,
+    /// Every other member, key and raw value: two frames of one stream match here byte for byte.
+    identity: String,
+    /// text_append: the frame's offset. terminal_output: the cursor position.
+    start: u64,
+    /// text_append: offset plus the text's UTF-16 length. terminal_output: the cursor position.
+    end: u64,
+    epoch: u64,
+    /// The raw string content (no quotes) of text or data.
+    inner: Range<usize>,
+    /// The raw cursor object of a terminal frame.
+    cursor: Range<usize>,
+    /// A replace append starts the stream again: it never joins the frame before it.
+    follows: bool,
+}
+
+/// The last queued frame, while it can still take the continuation of its stream.
+#[derive(Debug)]
+struct StreamTail {
+    kind: StreamKind,
+    identity: String,
+    next: u64,
+    epoch: u64,
+    /// Byte index of the closing quote of the text or data value.
+    close_quote: usize,
+    cursor: Range<usize>,
+}
+
+impl StreamTail {
+    fn new(part: &StreamPart) -> Self {
+        Self {
+            kind: part.kind,
+            identity: part.identity.clone(),
+            next: part.end,
+            epoch: part.epoch,
+            close_quote: part.inner.end,
+            cursor: part.cursor.clone(),
+        }
+    }
+
+    fn accepts(&self, part: &StreamPart) -> bool {
+        part.follows
+            && self.kind == part.kind
+            && self.identity == part.identity
+            && match self.kind {
+                StreamKind::Text => part.start == self.next,
+                StreamKind::Terminal => part.epoch == self.epoch && part.start >= self.next,
+            }
+    }
+
+    /// Appends the follower's raw string content inside the queued frame's value. Raw JSON string
+    /// bodies concatenate to the concatenation of their decoded texts, so the folded frame carries
+    /// exactly the bytes of both. A terminal frame also takes the follower's cursor.
+    fn merge(&mut self, last: &mut String, follower: &str, part: &StreamPart) {
+        let inner = &follower[part.inner.clone()];
+        if self.kind == StreamKind::Terminal {
+            let cursor = &follower[part.cursor.clone()];
+            if self.cursor.start > self.close_quote {
+                last.replace_range(self.cursor.clone(), cursor);
+                self.cursor =
+                    self.cursor.start + inner.len()..self.cursor.start + inner.len() + cursor.len();
+                last.insert_str(self.close_quote, inner);
+                self.close_quote += inner.len();
+            } else {
+                last.insert_str(self.close_quote, inner);
+                let old = self.cursor.len();
+                last.replace_range(self.cursor.clone(), cursor);
+                self.cursor.end = self.cursor.start + cursor.len();
+                self.close_quote = self.close_quote + inner.len() + cursor.len() - old;
+            }
+        } else {
+            last.insert_str(self.close_quote, inner);
+            self.close_quote += inner.len();
+        }
+        self.next = part.end;
+    }
+}
+
+#[derive(Debug)]
 struct Pending {
-    first_ms: u64,
+    deadline_ms: u64,
     bytes: usize,
-    frames: Vec<String>,
+    frames: Vec<Queued>,
+    tail: Option<StreamTail>,
+}
+
+#[derive(Debug)]
+struct ActiveScope {
+    sockets: BTreeSet<String>,
+    thread: Option<String>,
+}
+
+/// What the queue needs from a frame, read once before the frame moves into it.
+#[derive(Debug, Default)]
+struct FrameInfo {
+    thread: Option<Box<str>>,
+    supersede: Option<String>,
+    stream: Option<StreamPart>,
 }
 
 #[derive(Debug)]
@@ -31,10 +159,13 @@ pub struct CoalescedFrameBatcher {
     max_frames: usize,
     max_bytes: usize,
     window_ms: u64,
+    offscreen_window_ms: u64,
     // Borrow socket IDs on the hot path. Allocate a key only when a queue starts.
     pending: BTreeMap<u64, BTreeMap<String, Pending>>,
     // None keeps the original queue-only mode free of delivery history.
     last_delivery_ms: Option<BTreeMap<u64, BTreeMap<String, u64>>>,
+    // None: everything is in view and uses window_ms.
+    scope: Option<ActiveScope>,
     now_ms: u64,
     stats: BatcherStats,
 }
@@ -61,14 +192,57 @@ fn barrier(kind: &str) -> bool {
         )
 }
 
+fn batchable(kind: &str) -> bool {
+    matches!(
+        kind,
+        "text_append"
+            | "item_started"
+            | "thread_event"
+            | "thread_event_batch"
+            | "thread_reset"
+            | "thread_usage"
+            | "thread_caught_up"
+            | "card_changed"
+            | "cards_changed"
+            | "card_removed"
+            | "cards_caught_up"
+            | "cards_reset"
+            | "card_page"
+            | "fleet"
+            | "fleet_summary"
+            | "fleet_delta"
+            | "fleet_usage"
+            | "fleet_usage_delta"
+            | "terminal_output"
+            | "board_update"
+            | "bot_changed"
+            | "bot_work_changed"
+            | "workspace_changed"
+            | "preview_frame"
+            | "agent_cursor"
+            | "page"
+            | "usage"
+            | "inbox"
+            | "attention"
+            | "host_status"
+            | "vcs_status_changed"
+    )
+}
+
+fn texts(frames: Vec<Queued>) -> Vec<String> {
+    frames.into_iter().map(|q| q.text).collect()
+}
+
 impl CoalescedFrameBatcher {
     pub fn new(max_frames: usize, max_bytes: usize, window_ms: u64) -> Self {
         Self {
             max_frames: max_frames.max(1),
             max_bytes: max_bytes.max(1),
             window_ms,
+            offscreen_window_ms: window_ms,
             pending: BTreeMap::new(),
             last_delivery_ms: None,
+            scope: None,
             now_ms: 0,
             stats: BatcherStats::default(),
         }
@@ -78,6 +252,75 @@ impl CoalescedFrameBatcher {
         Self {
             last_delivery_ms: Some(BTreeMap::new()),
             ..Self::new(max_frames, max_bytes, window_ms)
+        }
+    }
+
+    /// The window for frames outside the active scope; never shorter than the active window.
+    /// It applies only while a scope is set.
+    pub fn with_offscreen_window(mut self, offscreen_window_ms: u64) -> Self {
+        self.offscreen_window_ms = offscreen_window_ms.max(self.window_ms);
+        self
+    }
+
+    /// Frames of thread_id, and frames without a thread on one of socket_ids, use the active
+    /// window; everything else waits the offscreen window. Queues holding a frame the new scope
+    /// shows are delivered at once, in FIFO order.
+    pub fn set_active_scope<I>(
+        &mut self,
+        socket_ids: I,
+        thread_id: Option<String>,
+        now_ms: u64,
+    ) -> Vec<CoalescedBatch>
+    where
+        I: IntoIterator<Item = String>,
+    {
+        self.now_ms = now_ms;
+        self.scope = Some(ActiveScope {
+            sockets: socket_ids.into_iter().collect(),
+            thread: thread_id,
+        });
+        let shown: Vec<(u64, String)> = self
+            .pending
+            .iter()
+            .flat_map(|(&generation, sockets)| {
+                sockets
+                    .iter()
+                    .filter(|(socket_id, queue)| {
+                        queue
+                            .frames
+                            .iter()
+                            .any(|f| self.is_active(socket_id, f.thread.as_deref()))
+                    })
+                    .map(move |(socket_id, _)| (generation, socket_id.clone()))
+            })
+            .collect();
+        let mut out = Vec::with_capacity(shown.len());
+        for (generation, socket_id) in shown {
+            if let Some(batch) = self.flush_socket(&socket_id, generation) {
+                self.stats.scope_flushes += 1;
+                out.push(batch);
+            }
+        }
+        out
+    }
+
+    /// Everything is in view again: no queue waits longer than the active window from now.
+    pub fn clear_active_scope(&mut self, now_ms: u64) -> Vec<CoalescedBatch> {
+        self.scope = None;
+        let cap = now_ms.saturating_add(self.window_ms);
+        for queue in self.pending.values_mut().flat_map(|s| s.values_mut()) {
+            queue.deadline_ms = queue.deadline_ms.min(cap);
+        }
+        self.flush_due(now_ms)
+    }
+
+    fn is_active(&self, socket_id: &str, thread: Option<&str>) -> bool {
+        let Some(scope) = &self.scope else {
+            return true;
+        };
+        match (thread, scope.thread.as_deref()) {
+            (Some(thread), Some(active)) => thread == active,
+            _ => scope.sockets.contains(socket_id),
         }
     }
 
@@ -92,7 +335,7 @@ impl CoalescedFrameBatcher {
         }
     }
 
-    fn idle(&self, socket_id: &str, generation: u64) -> bool {
+    fn idle(&self, socket_id: &str, generation: u64, window_ms: u64) -> bool {
         let Some(history) = &self.last_delivery_ms else {
             return false;
         };
@@ -103,7 +346,7 @@ impl CoalescedFrameBatcher {
             && history
                 .get(&generation)
                 .and_then(|s| s.get(socket_id))
-                .is_none_or(|last| self.now_ms.saturating_sub(*last) >= self.window_ms)
+                .is_none_or(|last| self.now_ms.saturating_sub(*last) >= window_ms)
     }
 
     pub fn push_raw(
@@ -114,43 +357,19 @@ impl CoalescedFrameBatcher {
         now_ms: u64,
     ) -> Vec<CoalescedBatch> {
         // Only known stream data may wait. New control kinds fail safe until classified.
-        let kind = extract_frame_type(&text);
-        let batchable = matches!(
-            kind,
-            "text_append"
-                | "item_started"
-                | "thread_event"
-                | "thread_event_batch"
-                | "thread_reset"
-                | "thread_usage"
-                | "thread_caught_up"
-                | "card_changed"
-                | "cards_changed"
-                | "card_removed"
-                | "cards_caught_up"
-                | "cards_reset"
-                | "card_page"
-                | "fleet"
-                | "fleet_summary"
-                | "fleet_delta"
-                | "fleet_usage"
-                | "fleet_usage_delta"
-                | "terminal_output"
-                | "board_update"
-                | "bot_changed"
-                | "bot_work_changed"
-                | "workspace_changed"
-                | "preview_frame"
-                | "agent_cursor"
-                | "page"
-                | "usage"
-                | "inbox"
-                | "attention"
-                | "host_status"
-                | "vcs_status_changed"
-        );
-        let is_barrier = barrier(if batchable { kind } else { "transport_unknown" });
-        self.push_classified(socket_id, generation, is_barrier, text, now_ms)
+        let view = parse_frame(&text);
+        let kind = view.as_ref().and_then(|v| v.kind).unwrap_or_default();
+        let is_barrier = barrier(if batchable(kind) {
+            kind
+        } else {
+            "transport_unknown"
+        });
+        let info = match &view {
+            Some(view) if !is_barrier => frame_info(&text, view),
+            _ => FrameInfo::default(),
+        };
+        drop(view);
+        self.push_classified(socket_id, generation, is_barrier, text, info, now_ms)
     }
 
     /// A barrier or an indivisible frame larger than the byte limit travels
@@ -163,7 +382,15 @@ impl CoalescedFrameBatcher {
         text: String,
         now_ms: u64,
     ) -> Vec<CoalescedBatch> {
-        self.push_classified(socket_id, generation, barrier(kind), text, now_ms)
+        let is_barrier = barrier(kind);
+        let info = if is_barrier {
+            FrameInfo::default()
+        } else {
+            parse_frame(&text)
+                .map(|view| frame_info(&text, &view))
+                .unwrap_or_default()
+        };
+        self.push_classified(socket_id, generation, is_barrier, text, info, now_ms)
     }
 
     fn push_classified(
@@ -172,12 +399,19 @@ impl CoalescedFrameBatcher {
         generation: u64,
         is_barrier: bool,
         text: String,
+        info: FrameInfo,
         now_ms: u64,
     ) -> Vec<CoalescedBatch> {
         self.stats.frames_in += 1;
         let mut out = Vec::new();
         self.now_ms = now_ms;
-        if is_barrier || self.idle(socket_id, generation) {
+        let active = self.is_active(socket_id, info.thread.as_deref());
+        let window = if active {
+            self.window_ms
+        } else {
+            self.offscreen_window_ms
+        };
+        if is_barrier || self.idle(socket_id, generation, window) {
             if is_barrier {
                 self.stats.barrier_flushes += 1;
                 out.extend(self.flush_socket(socket_id, generation));
@@ -192,10 +426,11 @@ impl CoalescedFrameBatcher {
             return out;
         }
 
+        let deadline = now_ms.saturating_add(window);
         let sockets = self.pending.entry(generation).or_default();
         let queue = if let Some(queue) = sockets.get_mut(socket_id) {
-            let expired = now_ms >= queue.first_ms.saturating_add(self.window_ms);
-            if expired || text.len() > self.max_bytes - queue.bytes {
+            let expired = now_ms >= queue.deadline_ms;
+            if expired || text.len() > self.max_bytes.saturating_sub(queue.bytes) {
                 if expired {
                     self.stats.window_flushes += 1;
                 } else {
@@ -205,27 +440,68 @@ impl CoalescedFrameBatcher {
                 out.push(CoalescedBatch {
                     socket_id: socket_id.to_owned(),
                     generation,
-                    frames: std::mem::take(&mut queue.frames),
+                    frames: texts(std::mem::take(&mut queue.frames)),
                 });
-                queue.first_ms = now_ms;
+                queue.deadline_ms = deadline;
                 queue.bytes = 0;
+                queue.tail = None;
+            } else {
+                queue.deadline_ms = queue.deadline_ms.min(deadline);
             }
             queue
         } else {
             sockets
                 .entry(socket_id.to_owned())
                 .or_insert_with(|| Pending {
-                    first_ms: now_ms,
+                    deadline_ms: deadline,
                     bytes: 0,
                     frames: Vec::new(),
+                    tail: None,
                 })
         };
-        queue.bytes += text.len();
-        queue.frames.push(text);
-        if queue.frames.len() >= self.max_frames || queue.bytes >= self.max_bytes {
+
+        // Latest wins only offscreen, and only for status snapshots that carry their whole state.
+        let supersede = if active { None } else { info.supersede };
+        if let Some(key) = supersede.as_deref()
+            && let Some(at) = queue
+                .frames
+                .iter()
+                .rposition(|f| f.supersede.as_deref() == Some(key))
+        {
+            let old = queue.frames.remove(at);
+            queue.bytes -= old.text.len();
+            if at == queue.frames.len() {
+                queue.tail = None;
+            }
+            self.stats.superseded_frames += 1;
+        }
+
+        let merged = match (&mut queue.tail, &info.stream, queue.frames.last_mut()) {
+            (Some(tail), Some(part), Some(last)) if tail.accepts(part) => {
+                let before = last.text.len();
+                tail.merge(&mut last.text, &text, part);
+                queue.bytes += last.text.len() - before;
+                true
+            }
+            _ => false,
+        };
+        if merged {
+            self.stats.merged_frames += 1;
+        } else {
+            queue.tail = info.stream.as_ref().map(StreamTail::new);
+            queue.bytes += text.len();
+            queue.frames.push(Queued {
+                text,
+                thread: info.thread,
+                supersede: supersede.map(String::into_boxed_str),
+            });
+        }
+        let full = queue.frames.len() >= self.max_frames || queue.bytes >= self.max_bytes;
+        let due = now_ms >= queue.deadline_ms;
+        if full {
             self.stats.size_flushes += 1;
             out.extend(self.flush_socket(socket_id, generation));
-        } else if self.window_ms == 0 {
+        } else if due {
             self.stats.window_flushes += 1;
             out.extend(self.flush_socket(socket_id, generation));
         } else if !out.is_empty() {
@@ -238,13 +514,11 @@ impl CoalescedFrameBatcher {
         self.now_ms = now_ms;
         let mut due = Vec::new();
         self.pending.retain(|&generation, sockets| {
-            let expired = sockets.extract_if(.., |_, q| {
-                now_ms >= q.first_ms.saturating_add(self.window_ms)
-            });
+            let expired = sockets.extract_if(.., |_, q| now_ms >= q.deadline_ms);
             due.extend(expired.map(|(socket_id, q)| CoalescedBatch {
                 socket_id,
                 generation,
-                frames: q.frames,
+                frames: texts(q.frames),
             }));
             !sockets.is_empty()
         });
@@ -260,7 +534,7 @@ impl CoalescedFrameBatcher {
         self.pending
             .values()
             .flat_map(|s| s.values())
-            .map(|q| q.first_ms.saturating_add(self.window_ms))
+            .map(|q| q.deadline_ms)
             .min()
     }
 
@@ -273,7 +547,7 @@ impl CoalescedFrameBatcher {
                 batches.push(CoalescedBatch {
                     socket_id,
                     generation,
-                    frames: queue.frames,
+                    frames: texts(queue.frames),
                 });
             }
         }
@@ -290,7 +564,7 @@ impl CoalescedFrameBatcher {
         Some(CoalescedBatch {
             socket_id,
             generation,
-            frames: queue.frames,
+            frames: texts(queue.frames),
         })
     }
 
@@ -329,6 +603,183 @@ impl CoalescedFrameBatcher {
     }
 }
 
+/// A validated JSON object: its top-level type tag and every top-level member as (key, raw value).
+struct FrameView<'a> {
+    kind: Option<&'a str>,
+    members: Vec<(&'a str, &'a str)>,
+}
+
+impl<'a> FrameView<'a> {
+    /// The member's raw value when the key appears exactly once.
+    fn one(&self, key: &str) -> Option<&'a str> {
+        let mut found = self.members.iter().filter(|(k, _)| *k == key);
+        let (_, value) = found.next()?;
+        found.next().is_none().then_some(*value)
+    }
+
+    fn has(&self, key: &str) -> bool {
+        self.members.iter().any(|(k, _)| *k == key)
+    }
+
+    /// Every member except the skipped keys, in order, as one comparable string. Raw JSON never
+    /// holds an unescaped NUL, so NUL separates the parts without ambiguity.
+    fn identity(&self, skip: &[&str]) -> String {
+        let mut out = String::new();
+        for (key, value) in &self.members {
+            if !skip.contains(key) {
+                out.push_str(key);
+                out.push('\0');
+                out.push_str(value);
+                out.push('\0');
+            }
+        }
+        out
+    }
+}
+
+fn parse_frame(text: &str) -> Option<FrameView<'_>> {
+    let mut json = Json(text);
+    json.space();
+    if !json.eat("{") {
+        return None;
+    }
+    let mut kind = None;
+    let mut members = Vec::with_capacity(8);
+    json.members(0, true, &mut kind, Some(&mut members))?;
+    json.space();
+    json.0.is_empty().then_some(FrameView { kind, members })
+}
+
+fn span(text: &str, part: &str) -> Range<usize> {
+    let start = part.as_ptr() as usize - text.as_ptr() as usize;
+    start..start + part.len()
+}
+
+/// The body of a validated raw JSON string.
+fn string_body(raw: &str) -> Option<&str> {
+    raw.strip_prefix('"')?.strip_suffix('"')
+}
+
+fn plain_string(raw: &str) -> Option<&str> {
+    string_body(raw).filter(|s| !s.contains('\\'))
+}
+
+fn plain_u64(raw: &str) -> Option<u64> {
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    raw.parse().ok()
+}
+
+/// UTF-16 length of the decoded text of a validated raw JSON string body: each escape is one code
+/// unit (a surrogate pair is two \u escapes).
+fn escaped_utf16_len(body: &str) -> u64 {
+    let mut units = 0u64;
+    let mut chars = body.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            if chars.next() == Some('u') {
+                chars.nth(3);
+            }
+            units += 1;
+        } else {
+            units += c.len_utf16() as u64;
+        }
+    }
+    units
+}
+
+fn frame_info(text: &str, view: &FrameView<'_>) -> FrameInfo {
+    FrameInfo {
+        thread: view.one("threadId").and_then(plain_string).map(Box::from),
+        supersede: supersede_key(view),
+        stream: stream_part(text, view),
+    }
+}
+
+fn stream_part(text: &str, view: &FrameView<'_>) -> Option<StreamPart> {
+    match view.kind? {
+        "text_append" => {
+            let offset = plain_u64(view.one("offset")?)?;
+            let body = string_body(view.one("text")?)?;
+            let follows = match view.members.iter().filter(|(k, _)| *k == "replace").count() {
+                0 => true,
+                1 if view.one("replace") == Some("true") => false,
+                _ => return None,
+            };
+            Some(StreamPart {
+                kind: StreamKind::Text,
+                identity: view.identity(&["offset", "text", "replace"]),
+                start: offset,
+                end: offset.checked_add(escaped_utf16_len(body))?,
+                epoch: 0,
+                inner: span(text, body),
+                cursor: 0..0,
+                follows,
+            })
+        }
+        "terminal_output" => {
+            // A gap or a reset makes the reader start over: such a frame neither joins nor takes followers.
+            if view.has("gap") || view.has("reset") {
+                return None;
+            }
+            let cursor = view.one("cursor")?;
+            let fields = parse_frame(cursor)?;
+            if fields.kind.is_some() || fields.members.len() != 2 {
+                return None;
+            }
+            let epoch = plain_u64(fields.one("epoch")?)?;
+            let position = plain_u64(fields.one("position")?)?;
+            let body = string_body(view.one("data")?)?;
+            Some(StreamPart {
+                kind: StreamKind::Terminal,
+                identity: view.identity(&["cursor", "data"]),
+                start: position,
+                end: position,
+                epoch,
+                inner: span(text, body),
+                cursor: span(text, cursor),
+                follows: true,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// The subject of a status snapshot whose newest copy replaces older ones: the kind and every
+/// member except the payload, plus the card's id for a card. None for everything else, a
+/// preview event that is not a picture, and a frame without its payload.
+fn supersede_key(view: &FrameView<'_>) -> Option<String> {
+    let kind = view.kind?;
+    let payload: &[&str] = match kind {
+        "usage" | "agent_cursor" => &["snapshot"],
+        "thread_usage" => &["usage", "updatedAt"],
+        "vcs_status_changed" => &["revision", "status"],
+        "preview_frame" => &["event"],
+        "card_changed" => &["card"],
+        _ => return None,
+    };
+    let mut key = view.identity(payload);
+    for member in payload {
+        view.one(member)?;
+    }
+    if kind == "preview_frame" && parse_frame(view.one("event")?)?.kind != Some("frame") {
+        return None;
+    }
+    if kind == "card_changed" {
+        let card = parse_frame(view.one("card")?)?;
+        key.push_str("card.id\0");
+        key.push_str(card.one("id")?);
+        key.push('\0');
+        if let Some(machine) = card.one("machine") {
+            key.push_str("card.machine\0");
+            key.push_str(machine);
+            key.push('\0');
+        }
+    }
+    Some(key)
+}
+
 /// Borrow the unescaped top-level tag. Validate the entire frame so even a
 /// truncated payload after a valid tag takes the immediate delivery path.
 pub fn extract_frame_type(text: &str) -> &str {
@@ -338,7 +789,7 @@ pub fn extract_frame_type(text: &str) -> &str {
         return "";
     }
     let mut kind = None;
-    if json.members(0, true, &mut kind).is_none() {
+    if json.members(0, true, &mut kind, None).is_none() {
         return "";
     }
     json.space();
@@ -367,7 +818,14 @@ impl<'a> Json<'a> {
         }
     }
 
-    fn members(&mut self, depth: u8, object: bool, kind: &mut Option<&'a str>) -> Option<()> {
+    /// At depth 0, top collects every member as (key, raw value).
+    fn members(
+        &mut self,
+        depth: u8,
+        object: bool,
+        kind: &mut Option<&'a str>,
+        mut top: Option<&mut Vec<(&'a str, &'a str)>>,
+    ) -> Option<()> {
         let end = if object { "}" } else { "]" };
         self.space();
         if self.eat(end) {
@@ -375,15 +833,18 @@ impl<'a> Json<'a> {
         }
         loop {
             self.space();
+            let mut key = None;
             let tag = if object {
-                let key = self.string(depth == 0)?;
+                let name = self.string(depth == 0)?;
                 self.space();
                 self.eat(":").then_some(())?;
                 self.space();
-                depth == 0 && key == "type"
+                key = Some(name);
+                depth == 0 && name == "type"
             } else {
                 false
             };
+            let value = self.0;
             if tag {
                 if kind.is_some() {
                     return None;
@@ -391,14 +852,17 @@ impl<'a> Json<'a> {
                 *kind = Some(self.string(true)?);
             } else if self.eat("{") {
                 (depth < 64).then_some(())?;
-                self.members(depth + 1, true, kind)?;
+                self.members(depth + 1, true, kind, None)?;
             } else if self.eat("[") {
                 (depth < 64).then_some(())?;
-                self.members(depth + 1, false, kind)?;
+                self.members(depth + 1, false, kind, None)?;
             } else if self.0.starts_with('"') {
                 self.string(false)?;
             } else if !(self.eat("true") || self.eat("false") || self.eat("null")) {
                 self.number()?;
+            }
+            if let (Some(top), Some(key)) = (top.as_deref_mut(), key) {
+                top.push((key, &value[..value.len() - self.0.len()]));
             }
             self.space();
             if self.eat(end) {
