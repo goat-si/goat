@@ -499,7 +499,7 @@ pub(super) fn parse_serve(args: &[String], err: &mut dyn Write) -> Result<ServeO
     opts.config = config;
     opts.meter_state = (!meter_state.is_empty()).then(|| PathBuf::from(meter_state));
     opts.admin_listen = admin_listen;
-    opts.entitlement = (!keys.is_empty() || keys_path.is_some()).then(|| EntitlementOptions {
+    opts.entitlement = (!keys.is_empty() || keys_path.is_some()).then_some(EntitlementOptions {
         keys,
         key_flags,
         keys_file: keys_path,

@@ -480,7 +480,7 @@ fn p3d_entitlement_flags_need_keys_and_exactly_one_mode() {
     assert!(o.config.policy.require_entitlement);
     let e = o.entitlement.unwrap();
     assert_eq!(e.keys.keys().collect::<Vec<_>>(), ["k1"]);
-    assert_eq!(e.key_flags, [key.clone()]);
+    assert_eq!(e.key_flags, std::slice::from_ref(&key));
     let o = with(&["--entitlement-key", &key, "--allow-anonymous-uplink"]).unwrap();
     assert!(!o.config.policy.require_entitlement && o.entitlement.is_some());
     // A room implies enforcement.
