@@ -22,20 +22,18 @@ const SENTINEL_NONCE: &str = "SRV_NONCE_SECRET_991";
 
 pub(super) type HookFn = Box<dyn FnMut() + Send>;
 
-pub(super) fn shared_test_state_dir() -> String {
-    static DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
-    DIR.get_or_init(|| tempfile::tempdir().expect("test state dir"))
-        .path()
-        .to_str()
-        .expect("utf-8 tempdir")
-        .to_owned()
+/// Per-test isolated state directory + config, dropped automatically when each test finishes.
+pub(super) struct TestVaultEnv {
+    _dir: tempfile::TempDir,
+    pub(super) config: crate::cloud_auth_ffi::FfiCloudAuthConfig,
 }
 
-pub(super) fn test_config(ns: &str) -> crate::cloud_auth_ffi::FfiCloudAuthConfig {
-    let mut cfg = default_cloud_auth_config();
-    cfg.vault_namespace = ns.into();
-    cfg.state_dir_path = Some(shared_test_state_dir());
-    cfg
+pub(super) fn test_env(ns: &str) -> TestVaultEnv {
+    let dir = tempfile::tempdir().expect("test state dir");
+    let mut config = default_cloud_auth_config();
+    config.vault_namespace = ns.into();
+    config.state_dir_path = Some(dir.path().to_str().expect("utf-8 tempdir").to_owned());
+    TestVaultEnv { _dir: dir, config }
 }
 
 #[derive(Default)]
@@ -153,12 +151,13 @@ fn pure_sha256_matches_rustcrypto_sha2_across_block_boundaries() {
 
 #[test]
 fn cloud_auth_manager_end_to_end_dpop_refresh_and_redaction() {
+    let env = test_env("test.end_to_end");
     let store = Arc::new(MockSecretBridge::default());
     let signer = Arc::new(MockDpopBridge::default());
     let mgr = CloudAuthManagerHandle::new(
         Arc::clone(&store) as Arc<dyn SecretStoreBridge>,
         Arc::clone(&signer) as Arc<dyn DpopSignerBridge>,
-        test_config("test.end_to_end"),
+        env.config.clone(),
     )
     .unwrap();
 
@@ -271,7 +270,7 @@ fn cloud_auth_manager_end_to_end_dpop_refresh_and_redaction() {
     let mgr2 = CloudAuthManagerHandle::new(
         Arc::clone(&store) as Arc<dyn SecretStoreBridge>,
         Arc::clone(&signer) as Arc<dyn DpopSignerBridge>,
-        test_config("test.end_to_end"),
+        env.config.clone(),
     )
     .unwrap();
     let restored = mgr2.restore_session(85_000).unwrap().expect("restored");
@@ -290,18 +289,19 @@ fn cloud_auth_manager_end_to_end_dpop_refresh_and_redaction() {
 
 #[test]
 fn reentrant_restore_competing_sign_in_and_bound_dpop_staleness_all_fail_closed() {
+    let env = test_env("test.reentrant_same_ns");
     let store = Arc::new(MockSecretBridge::default());
     let signer = Arc::new(MockDpopBridge::default());
     let mgr_a = CloudAuthManagerHandle::new(
         Arc::clone(&store) as Arc<dyn SecretStoreBridge>,
         Arc::clone(&signer) as Arc<dyn DpopSignerBridge>,
-        test_config("test.reentrant_same_ns"),
+        env.config.clone(),
     )
     .unwrap();
     let mgr_b = CloudAuthManagerHandle::new(
         Arc::clone(&store) as Arc<dyn SecretStoreBridge>,
         Arc::clone(&signer) as Arc<dyn DpopSignerBridge>,
-        test_config("test.reentrant_same_ns"),
+        env.config.clone(),
     )
     .unwrap();
 
@@ -408,12 +408,13 @@ fn reentrant_restore_competing_sign_in_and_bound_dpop_staleness_all_fail_closed(
 
 #[test]
 fn cloud_auth_manager_contains_foreign_panics_and_redacts_foreign_errors() {
+    let env = test_env("test.panics_and_errors");
     let store = Arc::new(MockSecretBridge::default());
     let signer = Arc::new(MockDpopBridge::default());
     let mgr = CloudAuthManagerHandle::new(
         Arc::clone(&store) as Arc<dyn SecretStoreBridge>,
         Arc::clone(&signer) as Arc<dyn DpopSignerBridge>,
-        test_config("test.panics_and_errors"),
+        env.config.clone(),
     )
     .unwrap();
 

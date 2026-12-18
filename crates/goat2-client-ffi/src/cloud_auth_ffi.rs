@@ -18,6 +18,7 @@
 
 mod marker;
 mod types;
+mod vault_tx;
 
 #[cfg(test)]
 mod tests;
@@ -40,10 +41,7 @@ use goat2_client_core::cloud_auth::{
     TokenVault, compute_jwk_thumbprint, mint_dpop_proof,
 };
 use goat2_client_core::contracts::DpopSigner;
-use marker::{
-    StateMarkerKind, clear_state_marker, marker_path_for, read_state_marker, resolve_state_dir,
-    write_state_marker,
-};
+use marker::{StateMarkerKind, marker_path_for, read_state_marker, resolve_state_dir};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::panic::AssertUnwindSafe;
@@ -172,15 +170,15 @@ pub fn default_cloud_auth_config() -> FfiCloudAuthConfig {
 /// refresh fencing, and RFC 9449 DPoP proof minting over platform Keychain/Keystore and CryptoKit/JCA.
 #[derive(uniffi::Object)]
 pub struct CloudAuthManagerHandle {
-    session: Arc<Mutex<CloudAuthSession>>,
-    vault_namespace: String,
-    secret_store: Arc<SecretStoreBridgeAdapter>,
-    dpop_signer: Arc<DpopSignerBridgeAdapter>,
-    marker_path: PathBuf,
+    pub(super) session: Arc<Mutex<CloudAuthSession>>,
+    pub(super) vault_namespace: String,
+    pub(super) secret_store: Arc<SecretStoreBridgeAdapter>,
+    pub(super) dpop_signer: Arc<DpopSignerBridgeAdapter>,
+    pub(super) marker_path: PathBuf,
 }
 
 impl CloudAuthManagerHandle {
-    fn with_session<T, F>(&self, op: F) -> Result<T, FfiCloudAuthError>
+    pub(super) fn with_session<T, F>(&self, op: F) -> Result<T, FfiCloudAuthError>
     where
         F: FnOnce(&mut CloudAuthSession) -> Result<T, FfiCloudAuthError>,
     {
@@ -194,7 +192,7 @@ impl CloudAuthManagerHandle {
         .unwrap_or(Err(FfiCloudAuthError::Poisoned))
     }
 
-    fn catch_io<T, F>(op: F) -> Result<T, FfiCloudAuthError>
+    pub(super) fn catch_io<T, F>(op: F) -> Result<T, FfiCloudAuthError>
     where
         F: FnOnce() -> Result<T, FfiCloudAuthError>,
     {
@@ -240,7 +238,7 @@ impl CloudAuthManagerHandle {
 
         match read_state_marker(&self.marker_path, &self.vault_namespace) {
             Ok(Some(kind)) => {
-                let revoked = matches!(kind, StateMarkerKind::PendingWipe { revoked: true });
+                let revoked = matches!(kind, StateMarkerKind::Wipe { revoked: true });
                 let _ = self.with_session(|s| {
                     s.cancel_vault_op(lease);
                     let _ = s.latch_pending_wipe(revoked);
@@ -282,10 +280,6 @@ impl CloudAuthManagerHandle {
     }
 
     /// Persist and activate a newly authenticated cloud session with two-phase durable WAL state.
-    ///
-    /// Stages a durable `PendingSignIn` marker BEFORE mutating `SecretStore` and clears it only
-    /// after persistence succeeds. If finalization fails, retains the marker, attempts rollback
-    /// wipe, invalidates live credentials, latches recovery, and surfaces rollback failures.
     pub fn sign_in(
         &self,
         tokens: Arc<FfiCloudTokensInput>,
@@ -296,86 +290,7 @@ impl CloudAuthManagerHandle {
             s.begin_sign_in_op(&core_tokens)
                 .map_err(FfiCloudAuthError::from)
         })?;
-
-        let prior_marker = match read_state_marker(&self.marker_path, &self.vault_namespace) {
-            Ok(prior) => prior,
-            Err(err) => {
-                let _ = self.with_session(|s| {
-                    s.cancel_vault_op(lease);
-                    Ok(())
-                });
-                return Err(err);
-            }
-        };
-
-        if let Err(err) = write_state_marker(
-            &self.marker_path,
-            &self.vault_namespace,
-            StateMarkerKind::PendingSignIn,
-        ) {
-            let _ = self.with_session(|s| {
-                s.cancel_vault_op(lease);
-                Ok(())
-            });
-            return Err(err);
-        }
-
-        if let Err(save_err) = Self::catch_io(|| {
-            TokenVault::save_session_for(
-                self.secret_store.as_ref(),
-                &self.vault_namespace,
-                &core_tokens,
-            )
-            .map_err(FfiCloudAuthError::from)
-        }) {
-            if let Some(prior) = prior_marker {
-                let _ = write_state_marker(&self.marker_path, &self.vault_namespace, prior);
-                let _ = self.with_session(|s| {
-                    s.cancel_vault_op(lease);
-                    Ok(())
-                });
-                return Err(save_err);
-            }
-            if clear_state_marker(&self.marker_path, &self.vault_namespace).is_err() {
-                let _ = self.with_session(|s| {
-                    s.fail_sign_in_and_latch_recovery(lease);
-                    Ok(())
-                });
-                return Err(FfiCloudAuthError::SecretStoreFailed {
-                    reason: "sign-in write failed and transaction marker cleanup failed".into(),
-                });
-            }
-            let _ = self.with_session(|s| {
-                s.cancel_vault_op(lease);
-                Ok(())
-            });
-            return Err(save_err);
-        }
-
-        if let Err(clear_err) = clear_state_marker(&self.marker_path, &self.vault_namespace) {
-            let rollback_res = Self::catch_io(|| {
-                TokenVault::wipe_session_for(self.secret_store.as_ref(), &self.vault_namespace)
-                    .map_err(FfiCloudAuthError::from)
-            });
-            let _ = self.with_session(|s| {
-                s.fail_sign_in_and_latch_recovery(lease);
-                Ok(())
-            });
-            return match rollback_res {
-                Ok(()) => Err(clear_err),
-                Err(FfiCloudAuthError::SecretStoreLocked { .. }) => {
-                    Err(FfiCloudAuthError::SecretStoreLocked {
-                        reason:
-                            "sign-in finalization and secret store rollback blocked while locked"
-                                .into(),
-                    })
-                }
-                Err(_) => Err(FfiCloudAuthError::SecretStoreFailed {
-                    reason: "sign-in finalization failed and secret store rollback failed".into(),
-                }),
-            };
-        }
-
+        self.persist_tokens_with_wal(lease, StateMarkerKind::SignIn, true, &core_tokens)?;
         let applied = self.with_session(|s| {
             s.finish_sign_in_op(lease, core_tokens, now_ms)
                 .map_err(FfiCloudAuthError::from)
@@ -423,7 +338,7 @@ impl CloudAuthManagerHandle {
         })
     }
 
-    /// Atomically persist and commit rotated tokens for a winning `ticket`.
+    /// Atomically persist and commit rotated tokens for a winning `ticket` behind a durable WAL marker.
     pub fn commit_refresh(
         &self,
         ticket: FfiRefreshTicket,
@@ -436,22 +351,7 @@ impl CloudAuthManagerHandle {
             s.begin_commit_refresh_op(core_ticket, &core_tokens)
                 .map_err(FfiCloudAuthError::from)
         })?;
-
-        if let Err(err) = Self::catch_io(|| {
-            TokenVault::save_session_for(
-                self.secret_store.as_ref(),
-                &self.vault_namespace,
-                &core_tokens,
-            )
-            .map_err(FfiCloudAuthError::from)
-        }) {
-            let _ = self.with_session(|s| {
-                s.cancel_vault_op(lease);
-                Ok(())
-            });
-            return Err(err);
-        }
-
+        self.persist_tokens_with_wal(lease, StateMarkerKind::Refresh, false, &core_tokens)?;
         let committed = self.with_session(|s| {
             s.finish_commit_refresh_op(lease, core_ticket, core_tokens, now_ms)
                 .map_err(FfiCloudAuthError::from)
@@ -541,38 +441,5 @@ impl CloudAuthManagerHandle {
     /// Immediately latch revocation, drop in-memory tokens, and wipe persisted secrets.
     pub fn mark_revoked(&self) -> Result<(), FfiCloudAuthError> {
         self.run_teardown(true)
-    }
-}
-
-impl CloudAuthManagerHandle {
-    fn run_teardown(&self, revoked: bool) -> Result<(), FfiCloudAuthError> {
-        let lease = self.with_session(|s| {
-            s.begin_teardown_op(revoked)
-                .map_err(FfiCloudAuthError::from)
-        })?;
-
-        // Always attempt credential deletion even if marker creation fails, while surfacing any
-        // error and retaining the failure latch so credentials never remain restorable.
-        let marker_write_res = write_state_marker(
-            &self.marker_path,
-            &self.vault_namespace,
-            StateMarkerKind::PendingWipe { revoked },
-        );
-        let wipe_res = Self::catch_io(|| {
-            TokenVault::wipe_session_for(self.secret_store.as_ref(), &self.vault_namespace)
-                .map_err(FfiCloudAuthError::from)
-        });
-
-        let final_res = match (marker_write_res, wipe_res) {
-            (Ok(()), Ok(())) => clear_state_marker(&self.marker_path, &self.vault_namespace),
-            (Err(marker_err), Ok(())) => Err(marker_err),
-            (_, Err(wipe_err)) => Err(wipe_err),
-        };
-
-        let _ = self.with_session(|s| {
-            s.finish_teardown_op(lease, final_res.is_ok());
-            Ok(())
-        });
-        final_res
     }
 }

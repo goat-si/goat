@@ -251,9 +251,14 @@ impl CloudAuthSession {
         }
     }
 
-    /// Fail-closed recovery when a `sign_in` write already touched the backing store but post-write
-    /// cleanup (e.g. clearing a pending-wipe marker) failed: invalidates any live in-memory
-    /// credentials and refresh tickets, releases `lease`, and latches recovery pending.
+    /// Compare a `SecretStore` readback against live in-memory tokens without exposing raw secrets.
+    pub fn matches_live_tokens(&self, observed: &Option<StoredCloudTokens>) -> bool {
+        self.tokens == *observed
+    }
+
+    /// Fail-closed recovery when a `sign_in` or `commit_refresh` write may have mutated storage or
+    /// failed post-write finalization: invalidates live credentials and refresh tickets, releases
+    /// `lease`, and latches recovery pending.
     pub fn fail_sign_in_and_latch_recovery(&mut self, lease: VaultOpLease) {
         if self.active_vault_op == Some(lease) {
             self.active_vault_op = None;

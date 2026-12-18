@@ -1,13 +1,11 @@
 //! Cross-handle, authoritative-store, forwarding-proxy, policy-binding, namespace/marker-isolation,
-//! and hardened marker-file regression tests (`M1-B` Rounds 2–4).
+//! and hardened marker-file / directory-trust regression tests (`M1-B` Rounds 2–5).
 
 use crate::cloud_auth_ffi::marker::{marker_path_for, read_state_marker};
-use crate::cloud_auth_ffi::tests::{
-    MockDpopBridge, MockSecretBridge, SENTINEL_ACCESS, test_config,
-};
+use crate::cloud_auth_ffi::tests::{MockDpopBridge, MockSecretBridge, SENTINEL_ACCESS, test_env};
 use crate::cloud_auth_ffi::{
     CloudAuthManagerHandle, FfiCloudAuthError, FfiCloudSessionState, FfiCloudTokensInput,
-    FfiRefreshStartOutcome, FfiRefreshTicket,
+    FfiRefreshStartOutcome, FfiRefreshTicket, default_cloud_auth_config,
 };
 use crate::dpop_signer_ffi::DpopSignerBridge;
 use crate::secret_store_ffi::{FfiSecretStoreError, SecretStoreBridge};
@@ -36,20 +34,20 @@ impl SecretStoreBridge for ForwardingProxyStore {
 
 #[test]
 fn two_managers_same_vault_share_session_refresh_and_revocation() {
+    let env = test_env("test.shared_two_managers");
     let store = Arc::new(MockSecretBridge::default());
     let signer = Arc::new(MockDpopBridge::default());
-    let cfg = test_config("test.shared_two_managers");
 
     let mgr_a = CloudAuthManagerHandle::new(
         Arc::clone(&store) as Arc<dyn SecretStoreBridge>,
         Arc::clone(&signer) as Arc<dyn DpopSignerBridge>,
-        cfg.clone(),
+        env.config.clone(),
     )
     .unwrap();
     let mgr_b = CloudAuthManagerHandle::new(
         Arc::clone(&store) as Arc<dyn SecretStoreBridge>,
         Arc::clone(&signer) as Arc<dyn DpopSignerBridge>,
-        cfg.clone(),
+        env.config.clone(),
     )
     .unwrap();
 
@@ -115,7 +113,7 @@ fn two_managers_same_vault_share_session_refresh_and_revocation() {
     let mgr_c = CloudAuthManagerHandle::new(
         Arc::clone(&store) as Arc<dyn SecretStoreBridge>,
         Arc::clone(&signer) as Arc<dyn DpopSignerBridge>,
-        cfg,
+        env.config.clone(),
     )
     .unwrap();
     assert!(matches!(
@@ -124,11 +122,12 @@ fn two_managers_same_vault_share_session_refresh_and_revocation() {
     ));
 
     // Empty restore invalidates any stale in-memory credentials.
+    let env_empty = test_env("test.empty_restore_invalidation");
     let store2 = Arc::new(MockSecretBridge::default());
     let mgr_empty = CloudAuthManagerHandle::new(
         Arc::clone(&store2) as Arc<dyn SecretStoreBridge>,
         Arc::clone(&signer) as Arc<dyn DpopSignerBridge>,
-        test_config("test.empty_restore_invalidation"),
+        env_empty.config.clone(),
     )
     .unwrap();
     mgr_empty
@@ -147,15 +146,15 @@ fn two_managers_same_vault_share_session_refresh_and_revocation() {
 
 #[test]
 fn two_handles_same_namespace_bind_one_authoritative_store_across_distinct_stores() {
+    let env = test_env("test.authoritative_store_binding");
     let store_1 = Arc::new(MockSecretBridge::default());
     let store_2_empty = Arc::new(MockSecretBridge::default());
     let signer = Arc::new(MockDpopBridge::default());
-    let cfg = test_config("test.authoritative_store_binding");
 
     let mgr_a = CloudAuthManagerHandle::new(
         Arc::clone(&store_1) as Arc<dyn SecretStoreBridge>,
         Arc::clone(&signer) as Arc<dyn DpopSignerBridge>,
-        cfg.clone(),
+        env.config.clone(),
     )
     .unwrap();
     mgr_a
@@ -173,12 +172,10 @@ fn two_handles_same_namespace_bind_one_authoritative_store_across_distinct_store
     let key = TokenVault::tokens_key("test.authoritative_store_binding");
     assert!(store_1.entries.lock().unwrap().contains_key(&key));
 
-    // Handle B constructed with a genuinely separate empty store MUST still target store_1 so
-    // revocation cannot succeed against empty store_2 while leaving live credentials in store_1.
     let mgr_b = CloudAuthManagerHandle::new(
         Arc::clone(&store_2_empty) as Arc<dyn SecretStoreBridge>,
         Arc::clone(&signer) as Arc<dyn DpopSignerBridge>,
-        cfg,
+        env.config.clone(),
     )
     .unwrap();
     mgr_b.mark_revoked().unwrap();
@@ -194,6 +191,7 @@ fn two_handles_same_namespace_bind_one_authoritative_store_across_distinct_store
 
 #[test]
 fn distinct_forwarding_proxies_coordinate_via_stable_vault_namespace() {
+    let env = test_env("test.distinct_proxies");
     let shared_backing = Arc::new(MockSecretBridge::default());
     let proxy_a: Arc<dyn SecretStoreBridge> = Arc::new(ForwardingProxyStore {
         inner: Arc::clone(&shared_backing),
@@ -207,17 +205,16 @@ fn distinct_forwarding_proxies_coordinate_via_stable_vault_namespace() {
     );
 
     let signer = Arc::new(MockDpopBridge::default());
-    let cfg = test_config("test.distinct_proxies");
     let mgr_a = CloudAuthManagerHandle::new(
         proxy_a,
         Arc::clone(&signer) as Arc<dyn DpopSignerBridge>,
-        cfg.clone(),
+        env.config.clone(),
     )
     .unwrap();
     let mgr_b = CloudAuthManagerHandle::new(
         proxy_b,
         Arc::clone(&signer) as Arc<dyn DpopSignerBridge>,
-        cfg,
+        env.config.clone(),
     )
     .unwrap();
 
@@ -248,11 +245,12 @@ fn distinct_forwarding_proxies_coordinate_via_stable_vault_namespace() {
 
 #[test]
 fn conflicting_security_policy_and_state_dir_on_same_namespace_fail_closed() {
+    let env = test_env("test.immutable_policy");
+    let dir_other = tempfile::tempdir().expect("tempdir");
     let store = Arc::new(MockSecretBridge::default());
     let signer = Arc::new(MockDpopBridge::default());
-    let dir_other = tempfile::tempdir().expect("tempdir");
 
-    let mut dev_cfg = test_config("test.immutable_policy");
+    let mut dev_cfg = env.config.clone();
     dev_cfg.allow_loopback_http = true;
     let dev_mgr = CloudAuthManagerHandle::new(
         Arc::clone(&store) as Arc<dyn SecretStoreBridge>,
@@ -262,7 +260,7 @@ fn conflicting_security_policy_and_state_dir_on_same_namespace_fail_closed() {
     .unwrap();
     drop(dev_mgr);
 
-    let mut strict_cfg = test_config("test.immutable_policy");
+    let mut strict_cfg = env.config.clone();
     strict_cfg.allow_loopback_http = false;
     assert!(matches!(
         CloudAuthManagerHandle::new(
@@ -293,7 +291,8 @@ fn distinct_namespaces_and_case_variants_isolate_keys_and_markers_in_shared_stat
     let signer = Arc::new(MockDpopBridge::default());
 
     let mk_cfg = |ns: &str| {
-        let mut cfg = test_config(ns);
+        let mut cfg = default_cloud_auth_config();
+        cfg.vault_namespace = ns.into();
         cfg.state_dir_path = Some(shared_dir_str.clone());
         cfg
     };
@@ -323,7 +322,6 @@ fn distinct_namespaces_and_case_variants_isolate_keys_and_markers_in_shared_stat
         )
         .unwrap();
 
-    // Locked revoke on Alpha persists Alpha's durable marker.
     *shared_store.fail_with.lock().unwrap() = Some(FfiSecretStoreError::Locked {
         reason: "locked".into(),
     });
@@ -333,8 +331,6 @@ fn distinct_namespaces_and_case_variants_isolate_keys_and_markers_in_shared_stat
     ));
     *shared_store.fail_with.lock().unwrap() = None;
 
-    // Signing into Beta AND case-variant "alpha" in the EXACT same state_dir_path MUST NOT touch
-    // Alpha's marker or Alpha's stored secret key!
     mgr_b
         .sign_in(
             FfiCloudTokensInput::new("acct-B".into(), "goat_at_B".into(), None, 200_000, None),
@@ -362,12 +358,12 @@ fn distinct_namespaces_and_case_variants_isolate_keys_and_markers_in_shared_stat
 }
 
 #[test]
-fn unwritable_state_dir_still_wipes_store_and_marker_rejects_symlinks_and_oversized_files() {
+fn unwritable_state_dir_still_wipes_store_and_enforces_dir_trust_and_nofollow() {
     let dir = tempfile::tempdir().expect("tempdir");
     let signer = Arc::new(MockDpopBridge::default());
 
-    // Relative state_dir_path fails closed.
-    let mut rel_cfg = test_config("test.relative_dir");
+    let mut rel_cfg = default_cloud_auth_config();
+    rel_cfg.vault_namespace = "test.relative_dir".into();
     rel_cfg.state_dir_path = Some("relative/state/dir".into());
     assert!(matches!(
         CloudAuthManagerHandle::new(
@@ -378,12 +374,12 @@ fn unwritable_state_dir_still_wipes_store_and_marker_rejects_symlinks_and_oversi
         Err(FfiCloudAuthError::InvalidInput { .. })
     ));
 
-    // Marker path blocked by a regular file in place of state_dir STILL wipes functioning store!
     let file_as_dir = dir.path().join("not-a-dir");
     std::fs::write(&file_as_dir, b"blocking-file").unwrap();
     let store_b = Arc::new(MockSecretBridge::default());
     let ns_b = "test.marker_write_err_still_wipes";
-    let mut cfg_b = test_config(ns_b);
+    let mut cfg_b = default_cloud_auth_config();
+    cfg_b.vault_namespace = ns_b.into();
     cfg_b.state_dir_path = Some(file_as_dir.to_str().unwrap().to_owned());
     let mgr_b = CloudAuthManagerHandle::new(
         Arc::clone(&store_b) as Arc<dyn SecretStoreBridge>,
@@ -419,19 +415,61 @@ fn unwritable_state_dir_still_wipes_store_and_marker_rejects_symlinks_and_oversi
         Err(FfiCloudAuthError::Conflict { .. })
     ));
 
-    // Oversized (>4096B) and symlinked marker files are rejected fail-closed.
+    // Oversized (>4096B), symlinked, and permissive-dir (0o777 / 0o770 even when marker absent!)
+    // must fail closed.
     let bad_dir = dir.path().join("bad-markers");
     std::fs::create_dir(&bad_dir).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bad_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let oversized_path = marker_path_for(&bad_dir, "test.oversized");
     std::fs::write(&oversized_path, vec![b'a'; 5000]).unwrap();
     assert!(read_state_marker(&oversized_path, "test.oversized").is_err());
 
     #[cfg(unix)]
     {
+        use crate::cloud_auth_ffi::marker::platform_nofollow_nonblock_flags;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
         let target = bad_dir.join("real.txt");
         std::fs::write(&target, b"{}").unwrap();
         let sym_path = marker_path_for(&bad_dir, "test.symlink");
         std::os::unix::fs::symlink(&target, &sym_path).unwrap();
         assert!(read_state_marker(&sym_path, "test.symlink").is_err());
+
+        // Prove platform O_NOFOLLOW | O_NONBLOCK rejects opening symlink directly at kernel level.
+        let flags = platform_nofollow_nonblock_flags();
+        assert_ne!(flags, 0, "expected non-zero O_NOFOLLOW|O_NONBLOCK on Unix");
+        let open_sym = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(flags)
+            .open(&sym_path);
+        assert!(open_sym.is_err(), "O_NOFOLLOW must reject symlink open");
+
+        // Permissive state dir (0o777 and 0o770) MUST fail closed on restore even when marker is absent!
+        let perm_dir = dir.path().join("permissive-dir");
+        std::fs::create_dir(&perm_dir).unwrap();
+        let mut perm_cfg = default_cloud_auth_config();
+        perm_cfg.vault_namespace = "test.permissive_dir_restore".into();
+        perm_cfg.state_dir_path = Some(perm_dir.to_str().unwrap().to_owned());
+        let perm_mgr = CloudAuthManagerHandle::new(
+            Arc::new(MockSecretBridge::default()) as Arc<dyn SecretStoreBridge>,
+            Arc::clone(&signer) as Arc<dyn DpopSignerBridge>,
+            perm_cfg,
+        )
+        .unwrap();
+        for mode in [0o777, 0o770] {
+            std::fs::set_permissions(&perm_dir, std::fs::Permissions::from_mode(mode)).unwrap();
+            assert!(
+                matches!(
+                    perm_mgr.restore_session(5_000),
+                    Err(FfiCloudAuthError::SecretStoreFailed { .. })
+                ),
+                "mode {mode:#o} must fail closed on restore even when marker file is absent"
+            );
+        }
+        std::fs::set_permissions(&perm_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
 }

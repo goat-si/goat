@@ -1,14 +1,13 @@
-//! Genuine multi-process OS restart regression tests for durable cloud auth markers (`M1-B`).
+//! Genuine multi-process OS restart regression tests for durable WAL & recovery markers (`M1-B`).
 //!
-//! All child test invocations scrub inherited host identity variables (`GOAT_CLOUD_AUTH_STATE_DIR`,
-//! `XDG_STATE_HOME`, `HOME`, `LOCALAPPDATA`, `TMPDIR`) before applying test-only overrides and
-//! assert an explicit phase completion receipt on stdout so `--exact` filters can never silently
-//! execute zero tests.
+//! All child processes run with `env_clear()` plus minimal platform loader variables (`PATH`,
+//! `LD_LIBRARY_PATH`, `DYLD_LIBRARY_PATH`, `SYSTEMROOT`) and explicit test-only overrides, and
+//! assert a phase-specific `M1B_PHASE_DONE:{phase}` completion receipt on stdout.
 
 use crate::cloud_auth_ffi::tests::{MockDpopBridge, SENTINEL_ACCESS};
 use crate::cloud_auth_ffi::{
     CloudAuthManagerHandle, FfiCloudAuthError, FfiCloudSessionState, FfiCloudTokensInput,
-    default_cloud_auth_config,
+    FfiRefreshStartOutcome, FfiRefreshTicket, default_cloud_auth_config,
 };
 use crate::dpop_signer_ffi::DpopSignerBridge;
 use crate::secret_store_ffi::{FfiSecretStoreError, SecretStoreBridge};
@@ -17,20 +16,22 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-type HookFn = Box<dyn FnMut() + Send>;
+type HookFn = Box<dyn FnMut() -> Result<(), FfiSecretStoreError> + Send>;
 
 struct FileBackedSecretBridge {
     path: PathBuf,
     locked: Arc<AtomicBool>,
-    on_set_after_write: Mutex<Option<HookFn>>,
+    lock_delete_only: Arc<AtomicBool>,
+    after_set_hook: Mutex<Option<HookFn>>,
 }
 
 impl FileBackedSecretBridge {
-    fn new(path: PathBuf, locked: Arc<AtomicBool>) -> Self {
+    fn new(path: PathBuf, locked: Arc<AtomicBool>, lock_delete_only: Arc<AtomicBool>) -> Self {
         Self {
             path,
             locked,
-            on_set_after_write: Mutex::new(None),
+            lock_delete_only,
+            after_set_hook: Mutex::new(None),
         }
     }
 
@@ -70,14 +71,14 @@ impl SecretStoreBridge for FileBackedSecretBridge {
         let mut map = self.read_map();
         map.insert(key, value);
         self.write_map(&map)?;
-        if let Some(mut hook) = self.on_set_after_write.lock().unwrap().take() {
-            hook();
+        if let Some(mut hook) = self.after_set_hook.lock().unwrap().take() {
+            hook()?;
         }
         Ok(())
     }
 
     fn delete_secret(&self, key: String) -> Result<(), FfiSecretStoreError> {
-        if self.locked.load(Ordering::SeqCst) {
+        if self.locked.load(Ordering::SeqCst) || self.lock_delete_only.load(Ordering::SeqCst) {
             return Err(FfiSecretStoreError::Locked {
                 reason: "locked".into(),
             });
@@ -96,12 +97,14 @@ fn run_scrubbed_child(phase: &str, extra_envs: &[(&str, &str)]) {
         "cloud_auth_ffi::tests_restart::process_restart_child_probe",
         "--nocapture",
     ])
-    .env_remove("GOAT_CLOUD_AUTH_STATE_DIR")
-    .env_remove("XDG_STATE_HOME")
-    .env_remove("HOME")
-    .env_remove("LOCALAPPDATA")
-    .env_remove("TMPDIR")
-    .env("GOAT_M1B_PHASE", phase);
+    .env_clear();
+    // Preserve only minimal platform dynamic-loader vars; strip all host/GOAT2/Electron vars.
+    for key in ["PATH", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "SYSTEMROOT"] {
+        if let Some(val) = std::env::var_os(key) {
+            cmd.env(key, val);
+        }
+    }
+    cmd.env("GOAT_M1B_PHASE", phase);
     for (k, v) in extra_envs {
         cmd.env(k, v);
     }
@@ -116,6 +119,23 @@ fn run_scrubbed_child(phase: &str, extra_envs: &[(&str, &str)]) {
     assert!(
         stdout.contains(&receipt),
         "phase {phase} missing completion receipt `{receipt}`: stdout={stdout}"
+    );
+}
+
+fn run_restart_blocked_then_clear(state_str: &str, store_str: &str) {
+    run_scrubbed_child(
+        "cold_restart_restore_blocked",
+        &[
+            ("GOAT_CLOUD_AUTH_STATE_DIR", state_str),
+            ("GOAT_M1B_STORE_FILE", store_str),
+        ],
+    );
+    run_scrubbed_child(
+        "cold_restart_retry_revoke_and_clear",
+        &[
+            ("GOAT_CLOUD_AUTH_STATE_DIR", state_str),
+            ("GOAT_M1B_STORE_FILE", store_str),
+        ],
     );
 }
 
@@ -134,20 +154,7 @@ fn genuine_process_restart_blocks_restore_under_default_cloud_auth_config() {
             ("GOAT_M1B_STORE_FILE", store_str),
         ],
     );
-    run_scrubbed_child(
-        "cold_restart_restore_blocked",
-        &[
-            ("GOAT_CLOUD_AUTH_STATE_DIR", state_str),
-            ("GOAT_M1B_STORE_FILE", store_str),
-        ],
-    );
-    run_scrubbed_child(
-        "cold_restart_retry_revoke_and_clear",
-        &[
-            ("GOAT_CLOUD_AUTH_STATE_DIR", state_str),
-            ("GOAT_M1B_STORE_FILE", store_str),
-        ],
-    );
+    run_restart_blocked_then_clear(state_str, store_str);
 }
 
 #[test]
@@ -157,40 +164,56 @@ fn default_config_fails_closed_without_stable_state_dir_instead_of_using_tmpdir(
     run_scrubbed_child("no_state_env_fails_closed", &[("TMPDIR", tmp_str)]);
 }
 
+#[test]
+fn indeterminate_write_error_and_panic_after_write_block_cold_restart_for_sign_in_and_refresh() {
+    for phase in [
+        "sign_in_error_after_write",
+        "sign_in_panic_after_write",
+        "refresh_error_after_write",
+        "refresh_panic_after_write",
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state_dir = dir.path().join("state");
+        let store_file = dir.path().join("store.json");
+        let state_str = state_dir.to_str().unwrap();
+        let store_str = store_file.to_str().unwrap();
+
+        run_scrubbed_child(
+            phase,
+            &[
+                ("GOAT_CLOUD_AUTH_STATE_DIR", state_str),
+                ("GOAT_M1B_STORE_FILE", store_str),
+            ],
+        );
+        run_restart_blocked_then_clear(state_str, store_str);
+    }
+}
+
 #[cfg(unix)]
 #[test]
-fn sign_in_double_failure_retains_durable_marker_and_blocks_cold_restart() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let state_dir = dir.path().join("state");
-    let store_file = dir.path().join("store.json");
-    let state_str = state_dir.to_str().unwrap();
-    let store_str = store_file.to_str().unwrap();
-
-    run_scrubbed_child(
-        "sign_in_double_failure_marker_and_locked_rollback",
-        &[
-            ("GOAT_CLOUD_AUTH_STATE_DIR", state_str),
-            ("GOAT_M1B_STORE_FILE", store_str),
-        ],
-    );
-    // Restore state_dir accessibility to simulate a fresh process after transient FS/store outage.
+fn sign_in_dir_mode_0000_0300_and_post_unlink_sync_failure_all_block_cold_restart() {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for phase in [
+        "sign_in_dir_0000_and_locked_rollback",
+        "sign_in_dir_0300_and_locked_rollback",
+        "sign_in_post_unlink_sync_fail_and_locked_rollback",
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state_dir = dir.path().join("state");
+        let store_file = dir.path().join("store.json");
+        let state_str = state_dir.to_str().unwrap();
+        let store_str = store_file.to_str().unwrap();
 
-    run_scrubbed_child(
-        "cold_restart_restore_blocked",
-        &[
-            ("GOAT_CLOUD_AUTH_STATE_DIR", state_str),
-            ("GOAT_M1B_STORE_FILE", store_str),
-        ],
-    );
-    run_scrubbed_child(
-        "cold_restart_retry_revoke_and_clear",
-        &[
-            ("GOAT_CLOUD_AUTH_STATE_DIR", state_str),
-            ("GOAT_M1B_STORE_FILE", store_str),
-        ],
-    );
+        run_scrubbed_child(
+            phase,
+            &[
+                ("GOAT_CLOUD_AUTH_STATE_DIR", state_str),
+                ("GOAT_M1B_STORE_FILE", store_str),
+            ],
+        );
+        std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        run_restart_blocked_then_clear(state_str, store_str);
+    }
 }
 
 #[test]
@@ -205,6 +228,7 @@ fn process_restart_child_probe() {
             let dummy = Arc::new(FileBackedSecretBridge::new(
                 PathBuf::from("/nonexistent"),
                 Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicBool::new(false)),
             ));
             let err = CloudAuthManagerHandle::new(dummy, signer, default_cloud_auth_config())
                 .err()
@@ -212,87 +236,125 @@ fn process_restart_child_probe() {
             assert!(matches!(err, FfiCloudAuthError::InvalidInput { .. }));
         }
         "sign_in_and_fail_revoke_locked" => {
-            let store_path = PathBuf::from(std::env::var("GOAT_M1B_STORE_FILE").unwrap());
-            let locked = Arc::new(AtomicBool::new(false));
-            let store = Arc::new(FileBackedSecretBridge::new(store_path, Arc::clone(&locked)));
-            let mgr =
-                CloudAuthManagerHandle::new(store, signer, default_cloud_auth_config()).unwrap();
-            mgr.sign_in(
-                FfiCloudTokensInput::new(
-                    "acct-proc".into(),
-                    SENTINEL_ACCESS.into(),
-                    None,
-                    300_000,
-                    None,
-                ),
-                1_000,
-            )
-            .unwrap();
+            let (mgr, _store, locked, _lock_del) = setup_signed_in_child("acct-proc", signer);
             locked.store(true, Ordering::SeqCst);
             assert!(matches!(
                 mgr.mark_revoked(),
                 Err(FfiCloudAuthError::SecretStoreLocked { .. })
             ));
         }
-        "sign_in_double_failure_marker_and_locked_rollback" => {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let store_path = PathBuf::from(std::env::var("GOAT_M1B_STORE_FILE").unwrap());
-                let state_dir = PathBuf::from(std::env::var("GOAT_CLOUD_AUTH_STATE_DIR").unwrap());
-                let locked = Arc::new(AtomicBool::new(false));
-                let store = Arc::new(FileBackedSecretBridge::new(store_path, Arc::clone(&locked)));
-                let mgr = CloudAuthManagerHandle::new(
-                    Arc::clone(&store) as Arc<dyn SecretStoreBridge>,
-                    signer,
-                    default_cloud_auth_config(),
-                )
-                .unwrap();
-                mgr.sign_in(
-                    FfiCloudTokensInput::new(
-                        "acct-A".into(),
-                        "goat_at_A".into(),
-                        None,
-                        200_000,
-                        None,
-                    ),
-                    1_000,
-                )
-                .unwrap();
+        "sign_in_error_after_write" | "sign_in_panic_after_write" => {
+            let (mgr, store, _locked, lock_del) = setup_signed_in_child("acct-A", signer);
+            let should_panic = phase == "sign_in_panic_after_write";
+            let lock_del_hook = Arc::clone(&lock_del);
+            *store.after_set_hook.lock().unwrap() = Some(Box::new(move || {
+                // Keep get_secret readable so readback observes B != A, while locking delete so B
+                // stays on disk; WAL marker MUST still block cold restart!
+                lock_del_hook.store(true, Ordering::SeqCst);
+                if should_panic {
+                    panic!("foreign panic after persisting B");
+                }
+                Err(FfiSecretStoreError::Storage {
+                    reason: "error after persisting B".into(),
+                })
+            }));
+            let res = mgr.sign_in(
+                FfiCloudTokensInput::new("acct-B".into(), "goat_at_B".into(), None, 300_000, None),
+                2_000,
+            );
+            assert!(res.is_err());
+            assert_eq!(
+                mgr.session_state(2_001).unwrap(),
+                FfiCloudSessionState::SignedOut
+            );
+        }
+        "refresh_error_after_write" | "refresh_panic_after_write" => {
+            let (mgr, store, _locked, lock_del) = setup_signed_in_child("acct-A", signer);
+            let ticket = match mgr.begin_refresh(180_000, true).unwrap() {
+                FfiRefreshStartOutcome::Proceed {
+                    session_generation,
+                    refresh_epoch,
+                } => FfiRefreshTicket {
+                    session_generation,
+                    refresh_epoch,
+                },
+                other => panic!("expected Proceed, got {other:?}"),
+            };
+            let should_panic = phase == "refresh_panic_after_write";
+            let lock_del_hook = Arc::clone(&lock_del);
+            *store.after_set_hook.lock().unwrap() = Some(Box::new(move || {
+                lock_del_hook.store(true, Ordering::SeqCst);
+                if should_panic {
+                    panic!("foreign panic after persisting refresh v2");
+                }
+                Err(FfiSecretStoreError::Storage {
+                    reason: "error after persisting refresh v2".into(),
+                })
+            }));
+            let res = mgr.commit_refresh(
+                ticket,
+                FfiCloudTokensInput::new("acct-A".into(), "goat_at_v2".into(), None, 400_000, None),
+                180_001,
+            );
+            assert!(res.is_err());
+            assert_eq!(
+                mgr.session_state(180_002).unwrap(),
+                FfiCloudSessionState::SignedOut
+            );
+        }
+        #[cfg(unix)]
+        "sign_in_dir_0000_and_locked_rollback"
+        | "sign_in_dir_0300_and_locked_rollback"
+        | "sign_in_post_unlink_sync_fail_and_locked_rollback" => {
+            use crate::cloud_auth_ffi::marker::FAIL_NEXT_DIR_SYNC;
+            use std::os::unix::fs::PermissionsExt;
 
-                // After set_secret(B) writes B, make state_dir inaccessible AND lock store so both
-                // marker finalization AND rollback delete fail simultaneously!
-                let dir_for_hook = state_dir.clone();
-                let locked_for_hook = Arc::clone(&locked);
-                *store.on_set_after_write.lock().unwrap() = Some(Box::new(move || {
-                    std::fs::set_permissions(&dir_for_hook, std::fs::Permissions::from_mode(0o000))
+            let (mgr, store, locked, _lock_del) = setup_signed_in_child("acct-A", signer);
+            let state_dir = PathBuf::from(std::env::var("GOAT_CLOUD_AUTH_STATE_DIR").unwrap());
+            let locked_hook = Arc::clone(&locked);
+            let mode_phase = phase.clone();
+            *store.after_set_hook.lock().unwrap() = Some(Box::new(move || {
+                match mode_phase.as_str() {
+                    "sign_in_dir_0000_and_locked_rollback" => {
+                        std::fs::set_permissions(
+                            &state_dir,
+                            std::fs::Permissions::from_mode(0o000),
+                        )
                         .unwrap();
-                    locked_for_hook.store(true, Ordering::SeqCst);
-                }));
-                let res = mgr.sign_in(
-                    FfiCloudTokensInput::new(
-                        "acct-B".into(),
-                        "goat_at_B".into(),
-                        None,
-                        300_000,
-                        None,
-                    ),
-                    2_000,
-                );
-                assert!(
-                    matches!(res, Err(FfiCloudAuthError::SecretStoreLocked { .. })),
-                    "rollback lock failure must be surfaced explicitly, got {res:?}"
-                );
-                assert_eq!(
-                    mgr.session_state(2_001).unwrap(),
-                    FfiCloudSessionState::SignedOut
-                );
-            }
+                    }
+                    "sign_in_dir_0300_and_locked_rollback" => {
+                        std::fs::set_permissions(
+                            &state_dir,
+                            std::fs::Permissions::from_mode(0o300),
+                        )
+                        .unwrap();
+                    }
+                    "sign_in_post_unlink_sync_fail_and_locked_rollback" => {
+                        FAIL_NEXT_DIR_SYNC.store(true, Ordering::SeqCst);
+                    }
+                    _ => unreachable!(),
+                }
+                locked_hook.store(true, Ordering::SeqCst);
+                Ok(())
+            }));
+            let res = mgr.sign_in(
+                FfiCloudTokensInput::new("acct-B".into(), "goat_at_B".into(), None, 300_000, None),
+                2_000,
+            );
+            assert!(
+                matches!(res, Err(FfiCloudAuthError::SecretStoreLocked { .. })),
+                "rollback lock failure must be surfaced explicitly, got {res:?}"
+            );
+            assert_eq!(
+                mgr.session_state(2_001).unwrap(),
+                FfiCloudSessionState::SignedOut
+            );
         }
         "cold_restart_restore_blocked" => {
             let store_path = PathBuf::from(std::env::var("GOAT_M1B_STORE_FILE").unwrap());
             let store = Arc::new(FileBackedSecretBridge::new(
                 store_path,
+                Arc::new(AtomicBool::new(false)),
                 Arc::new(AtomicBool::new(false)),
             ));
             let mgr =
@@ -307,6 +369,7 @@ fn process_restart_child_probe() {
             let store = Arc::new(FileBackedSecretBridge::new(
                 store_path,
                 Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicBool::new(false)),
             ));
             let mgr =
                 CloudAuthManagerHandle::new(store, signer, default_cloud_auth_config()).unwrap();
@@ -316,4 +379,35 @@ fn process_restart_child_probe() {
         other => panic!("unexpected phase: {other}"),
     }
     println!("M1B_PHASE_DONE:{phase}");
+}
+
+fn setup_signed_in_child(
+    account: &str,
+    signer: Arc<dyn DpopSignerBridge>,
+) -> (
+    Arc<CloudAuthManagerHandle>,
+    Arc<FileBackedSecretBridge>,
+    Arc<AtomicBool>,
+    Arc<AtomicBool>,
+) {
+    let store_path = PathBuf::from(std::env::var("GOAT_M1B_STORE_FILE").unwrap());
+    let locked = Arc::new(AtomicBool::new(false));
+    let lock_delete_only = Arc::new(AtomicBool::new(false));
+    let store = Arc::new(FileBackedSecretBridge::new(
+        store_path,
+        Arc::clone(&locked),
+        Arc::clone(&lock_delete_only),
+    ));
+    let mgr = CloudAuthManagerHandle::new(
+        Arc::clone(&store) as Arc<dyn SecretStoreBridge>,
+        signer,
+        default_cloud_auth_config(),
+    )
+    .unwrap();
+    mgr.sign_in(
+        FfiCloudTokensInput::new(account.into(), SENTINEL_ACCESS.into(), None, 200_000, None),
+        1_000,
+    )
+    .unwrap();
+    (mgr, store, locked, lock_delete_only)
 }
