@@ -103,6 +103,16 @@ public final class GoatClientCoreSockets: NativeFrameSink, @unchecked Sendable {
     for id in ids { detach(socketId: id) }
   }
 
+  /// Memory pressure: every attached socket's engine gives back its spare memory (`ClientCoreEngine.trimMemory`).
+  /// Call it off the main thread. Returns how many engines were trimmed.
+  @discardableResult
+  public func trimMemory() -> Int {
+    lock.lock()
+    let bridges = sockets.values.map(\.bridge)
+    lock.unlock()
+    return bridges.reduce(0) { trimmed, bridge in trimmed + (bridge.trimMemory() == nil ? 0 : 1) }
+  }
+
   private func remove(_ socketId: String) -> Attached? {
     lock.lock()
     defer { lock.unlock() }

@@ -1,6 +1,9 @@
 package expo.modules.goatpenrs
 
 import expo.modules.goatnativecontrols.NativeSuspension
+import android.content.ComponentCallbacks2
+import android.content.res.Configuration
+import java.util.concurrent.RejectedExecutionException
 import expo.modules.goatpenrs.core.ConversationCacheException
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -23,6 +26,14 @@ class GoatConversationCacheModule : Module() {
   private val moduleScope = CoroutineScope(SupervisorJob() + executor.asCoroutineDispatcher())
   /** Touched only on executor. */
   private var host: GoatConversationCacheHost? = null
+  private val memoryCallbacks = object : ComponentCallbacks2 {
+    override fun onTrimMemory(level: Int) {
+      if (level < ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) return
+      try { executor.execute { host?.cache?.trimMemory() } } catch (_: RejectedExecutionException) { }
+    }
+    override fun onLowMemory() = onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+    override fun onConfigurationChanged(configuration: Configuration) = Unit
+  }
 
   private fun directory(): File {
     val context = appContext.reactContext ?: throw IllegalStateException("no React context")
@@ -43,7 +54,10 @@ class GoatConversationCacheModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("GoatConversationCache")
 
+    OnCreate { appContext.applicationContext.registerComponentCallbacks(memoryCallbacks) }
+
     OnDestroy {
+      appContext.applicationContext.unregisterComponentCallbacks(memoryCallbacks)
       executor.execute {
         host?.let {
           // Closed first, then unregistered. No destroy(): a lifecycle call queued before the unregister may still

@@ -256,6 +256,16 @@ impl Drop for Holder {
     }
 }
 
+impl Holder {
+    /// Forwards one op line to the node on the registration (contract "Ops on the registration") and returns the
+    /// next line the holder prints (bounded by [`WAIT`]; empty when none came).
+    pub fn send(&mut self, op: &serde_json::Value) -> String {
+        let s = self.stdin.as_mut().expect("the holder's stdin is open");
+        s.write_all(format!("{op}\n").as_bytes()).unwrap();
+        self.lines.recv_timeout(WAIT).unwrap_or_default()
+    }
+}
+
 /// A `pipe` child: stdin and stdout are the stream, stderr carries the ready and path lines.
 pub struct Pipe {
     child: Child,
@@ -311,6 +321,21 @@ impl Pipe {
         let mut got = Vec::new();
         let deadline = Instant::now() + WAIT;
         while got.len() < b.len() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.out.recv_timeout(left) {
+                Ok(c) => got.extend(c),
+                Err(_) => break,
+            }
+        }
+        got
+    }
+
+    /// [`Self::echo`] on a pipe that may have ended: a failed write reads nothing back.
+    pub fn try_echo(&mut self, b: &[u8]) -> Vec<u8> {
+        let wrote = self.stdin.as_mut().is_some_and(|s| s.write_all(b).is_ok());
+        let mut got = Vec::new();
+        let deadline = Instant::now() + WAIT;
+        while wrote && got.len() < b.len() {
             let left = deadline.saturating_duration_since(Instant::now());
             match self.out.recv_timeout(left) {
                 Ok(c) => got.extend(c),

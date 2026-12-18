@@ -145,6 +145,7 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
   private val memory = object : ComponentCallbacks2 {
     override fun onTrimMemory(level: Int) {
       if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+        FeedMath.shared.trimMemory()
         blockTextCache.evictAll()
         markdownViewPool.clear()
       }
@@ -153,6 +154,7 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
     override fun onConfigurationChanged(newConfig: Configuration) = Unit
     @Deprecated("Deprecated in Java")
     override fun onLowMemory() {
+      FeedMath.shared.trimMemory()
       blockTextCache.evictAll()
       markdownViewPool.clear()
       webViews.setPressure(WebViewPressure.MEMORY_WARNING)

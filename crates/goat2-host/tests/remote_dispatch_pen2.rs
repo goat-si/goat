@@ -5779,7 +5779,7 @@ async fn remote_launch_files_by_cwd_and_refuses_a_worktree_without_a_repository(
     };
     // No cwd, no projectId, a worktree asked for: refused on peer-a before anything is sent.
     let worktree = goat2_contracts::WorkspaceStrategy::Worktree {
-        base_ref: serde_json::from_str("\"HEAD\"").unwrap(),
+        base_ref: Some(serde_json::from_str("\"HEAD\"").unwrap()),
         branch: None,
         start_from_origin: None,
         submodules: None,
@@ -5877,7 +5877,7 @@ async fn a_remote_launch_without_a_folder_is_refused_and_never_lands_in_the_peer
         attachments: None,
     };
     let worktree = goat2_contracts::WorkspaceStrategy::Worktree {
-        base_ref: serde_json::from_str("\"HEAD\"").unwrap(),
+        base_ref: Some(serde_json::from_str("\"HEAD\"").unwrap()),
         branch: None,
         start_from_origin: None,
         submodules: None,

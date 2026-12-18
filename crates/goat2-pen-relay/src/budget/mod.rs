@@ -10,6 +10,20 @@
 
 use crate::contract::or_default;
 
+mod outq;
+mod pool;
+mod read;
+
+pub use outq::{
+    Abort, CLOSE_HANDSHAKE_WAIT, ITEM_OVERHEAD, OutQueue, SESSION_FRAME_COST, SESSION_FRAME_ROOM,
+    WriteFuture, WsWriter,
+};
+pub use pool::{
+    Budget, FIRST_GROWTH, FIRST_READ_BUFFER, Pool, READ_ALLOWANCE, Shares, Source, alloc_size,
+    go_cap,
+};
+pub use read::{OverBudget, ReadMeter, read_charge};
+
 /// Queued and partly read messages of all sockets (`DefaultMaxQueued`).
 pub const DEFAULT_MAX_QUEUED: usize = 192 << 20;
 /// One source's part of it (`DefaultMaxQueuedPerSource`).

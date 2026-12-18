@@ -3,7 +3,7 @@
 //! equal; pids and times are masked. The only allowed differences are the Rust-only additions: `impl` first in
 //! `status` and `watch.snapshot`, and `features` absent while Rust serves none of Go's (D9). The CLIs' `identity
 //! --json`, `ls`, `ls --json` (daemon and offline) and `down` are compared byte for byte. Then the rollback (`yield`,
-//! then Go on the same home) and the D7a refusal through the real binary.
+//! then Go on the same home) and, through the real binary, a home holding account state (D7a lifted: both serve it).
 //!
 //! Daemons are children with a scratch `HOME` and a cleared environment, started with a ready pipe (fd 3,
 //! `GOAT2_PEN_READY_FD`) whose `ready` line is awaited before any deadline (AGENTS.md fake-child rule), and killed by
@@ -458,46 +458,42 @@ fn rollback_yield_then_go_on_the_same_home() {
     assert_eq!(back.wait(), Some(0));
 }
 
-fn listing(dir: &Path) -> Vec<(String, Vec<u8>, u32)> {
-    use std::os::unix::fs::PermissionsExt as _;
-    let mut v: Vec<_> = std::fs::read_dir(dir)
-        .unwrap()
-        .map(|e| {
-            let e = e.unwrap();
-            (
-                e.file_name().to_string_lossy().into_owned(),
-                std::fs::read(e.path()).unwrap_or_default(),
-                e.metadata().unwrap().permissions().mode(),
-            )
-        })
-        .collect();
-    v.sort();
-    v
-}
-
 #[test]
-fn d7a_and_the_uplink_gate_refuse_through_the_binary() {
-    let (a, b) = (Home::new(), Home::new());
+fn account_state_and_the_uplink_gate_through_the_binary() {
+    let a = Home::new();
     let mut godaemon = Daemon::start(&a, go(), &["--name", "t3node"]);
     assert_eq!(a.cli(go(), &["down"]).status.code(), Some(0));
     assert_eq!(godaemon.wait(), Some(0));
-    a.copy_node_to(&b);
-    std::fs::write(b.pen().join("entitlement.token"), b"x").unwrap();
-    let before = listing(&b.pen());
+    // a home holding account state (here an entitlement token) starts in both implementations, with and without
+    // --require-pq, and both serve the same answers on copies of it (the D7a start refusal is lifted now that the
+    // account lane honours that state)
+    std::fs::write(a.pen().join("entitlement.token"), b"x").unwrap();
     for extra in [&[][..], &["--require-pq"][..]] {
-        let mut args = vec!["up", "--foreground", "--name", "t3node"];
+        let mut args = vec!["--name", "t3node"];
         args.extend_from_slice(extra);
-        let out = b.cli(rust(), &args);
-        assert_eq!(out.status.code(), Some(1));
-        assert_eq!(
-            String::from_utf8_lossy(&out.stderr),
-            "pen: entitlement.token: is present; goat2-pen-rust cannot honour it yet, run the Go goat2-pen on this home\n"
-        );
-        assert_eq!(
-            listing(&b.pen()),
-            before,
-            "no lock, write, marker or socket"
-        );
+        let mut seen = Vec::new();
+        for bin in [go(), rust()] {
+            let c = Home::new();
+            a.copy_node_to(&c);
+            std::fs::copy(
+                a.pen().join("entitlement.token"),
+                c.pen().join("entitlement.token"),
+            )
+            .unwrap();
+            let mut d = Daemon::start(&c, bin, &args);
+            let ls = ask(&c.sock(), &[b"{\"op\":\"ls\"}\n"]).remove(0);
+            let ls_json = c.cli(bin, &["ls", "--json"]);
+            assert_eq!(c.cli(bin, &["down"]).status.code(), Some(0));
+            assert_eq!(d.wait(), Some(0), "{}", bin.display());
+            assert!(
+                c.pen().join("entitlement.token").exists(),
+                "{}: the token is kept",
+                bin.display()
+            );
+            seen.push((String::from_utf8_lossy(&ls).into_owned(), ls_json));
+        }
+        assert_eq!(seen[0].0, seen[1].0, "ls with {extra:?}");
+        same(&seen[0].1, &seen[1].1, "ls --json");
     }
     // a start that needs relay uplinks runs them (lane P2-C is installed): a relay nobody serves is "connecting" in
     // both implementations' status, never refused and never "up"

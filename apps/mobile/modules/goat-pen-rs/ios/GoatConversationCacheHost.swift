@@ -168,6 +168,16 @@ public final class GoatConversationCacheHost: SuspensionParticipant, @unchecked 
       "committedWrites": Double(stats.committedWrites),
       "txP99Micros": Double(stats.txP99Micros),
       "closeFailures": Double(stats.closeFailures),
+      "walBytes": Double(stats.walBytes),
+      "incompleteCheckpoints": Double(stats.incompleteCheckpoints),
+      "walTruncations": Double(stats.walTruncations),
     ]
+  }
+
+  /// Memory pressure: closes idle readers, empties the `-wal` and releases SQLite's spare heap. Never opens the file
+  /// (a cache not open, or in the background, is left alone). Call it on the module's work queue.
+  @discardableResult
+  public func trimMemory() -> CacheTrimReport {
+    cache.trimMemory()
   }
 }

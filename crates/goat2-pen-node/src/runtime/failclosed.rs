@@ -77,8 +77,13 @@ impl Core {
         )
     }
 
-    /// The check before the first uplink and every [`super::Options::signout_every`]: a request fails the node closed.
-    pub(crate) fn honour_signout_request(self: &Arc<Self>) {
+    /// The check before the first uplink and every [`super::Options::signout_every`]: with the account lane's gate the
+    /// request is the account lane's to honour (it signs out); without it a request fails the node closed.
+    pub(crate) async fn honour_signout_request(self: &Arc<Self>) {
+        if let Some(gate) = self.account_gate() {
+            gate.honour_sign_out().await;
+            return;
+        }
         if self.signout_pending() {
             self.enter_fail_closed(SIGNOUT_REASON);
         }
@@ -95,7 +100,7 @@ pub(crate) async fn signout_loop(
     t.tick().await;
     loop {
         tokio::select! {
-            _ = t.tick() => core.honour_signout_request(),
+            _ = t.tick() => core.honour_signout_request().await,
             _ = stop.stopped() => return,
         }
     }

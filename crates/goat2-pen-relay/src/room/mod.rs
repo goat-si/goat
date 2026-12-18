@@ -10,6 +10,15 @@
 
 use crate::contract::{ACTIVE_MAX, PENDING_MAX, or_default};
 
+mod sock;
+mod state;
+
+pub use sock::{Sock, SockId};
+pub use state::{
+    CLOSE_FRAME_WIRE, Member, Room, RoomEnv, RoomHost, RoomState, SESSION_FRAME_WIRE,
+    heavy_fair_share, sendable,
+};
+
 /// Sessions per node (`MaxActivePerNode`, `MaxPendingPerNode`; 0 means [`ACTIVE_MAX`] and [`PENDING_MAX`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RoomConfig {

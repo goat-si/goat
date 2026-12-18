@@ -1,6 +1,10 @@
 package expo.modules.goatpenrs
 
 import android.util.Base64
+import android.content.ComponentCallbacks2
+import android.content.res.Configuration
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import expo.modules.goatnativecontrols.PenDirectHintOwnership
 import expo.modules.goatpenrs.core.PenChannel
 import expo.modules.goatpenrs.core.PenOpenOptions
@@ -40,6 +44,16 @@ class GoatPenRsModule : Module() {
   private var transport: GoatPenTransportBridge? = null
   private var board: GoatBoardBridge? = null
   private var destroyed = false
+  private val trimExecutor = Executors.newSingleThreadExecutor { task -> Thread(task, "goat-core-trim") }
+  private val trim = MemoryTrimDispatcher(listOf({ existingSockets()?.trimMemory() }))
+  private val memoryCallbacks = object : ComponentCallbacks2 {
+    override fun onTrimMemory(level: Int) {
+      if (level < ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) return
+      try { trimExecutor.execute { trim.trim(level) } } catch (_: RejectedExecutionException) { }
+    }
+    override fun onLowMemory() = onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+    override fun onConfigurationChanged(configuration: Configuration) = Unit
+  }
 
   @Synchronized
   private fun boardBridge(): GoatBoardBridge? {
@@ -134,11 +148,14 @@ class GoatPenRsModule : Module() {
     outboxDefinition(this)
 
     OnCreate {
+      appContext.applicationContext.registerComponentCallbacks(memoryCallbacks)
       FeedReducerRegistry.register(GoatFeedReducerBridge::create)
       sleepModuleCreated()
     }
 
     OnDestroy {
+      appContext.applicationContext.unregisterComponentCallbacks(memoryCallbacks)
+      trimExecutor.shutdown()
       sleepModuleDestroyed()
       val (s, t) = takeForDestroy()
       pairingTeardown()

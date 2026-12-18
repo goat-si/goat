@@ -38,22 +38,27 @@ use crate::sessions::race::{Initiator, Target};
 /// The refusal of a second outgoing join (`codejoin.go:480-482`).
 pub(crate) const ERR_JOINING: &str = "another code join or invite join is running on this node";
 
-/// `beginOutgoingJoin`: P2-B's guard (ended when the returned guard drops, Go's `clear`), then the lane's shared wait
-/// for account admissions under way ([`Account::drain_account_admissions`]).
+/// `beginOutgoingJoin`: P2-B's guard (ended when the returned guard drops, Go's `clear`) with its wait for account
+/// admissions under way. P2-B runs that wait itself once the lane's drain is set on it
+/// ([`Membership::set_admission_drain`], as the wiring does); on a membership without it the wait is the lane's own
+/// call of [`Account::drain_account_admissions`] here, so the barrier holds either way and never waits twice. The code
+/// join runs under the daemon's run context in Go: only the daemon's stop cancels the wait.
 async fn begin_outgoing_join<'a>(
     acct: &Account,
     m: &'a Membership,
 ) -> Result<impl Drop + 'a, String> {
-    let end = m.begin_outgoing_join().await.map_err(|e| {
+    let end = m.begin_outgoing_join(None).await.map_err(|e| {
         if e == "another join is running on this node" {
             ERR_JOINING.to_owned()
         } else {
             e
         }
     })?;
-    acct.drain_account_admissions(None)
-        .await
-        .map_err(|_| "context canceled".to_owned())?;
+    if !m.drains_account_admissions() {
+        acct.drain_account_admissions(None)
+            .await
+            .map_err(|_| crate::membership::ERR_CONTEXT_CANCELED.to_owned())?;
+    }
     Ok(end)
 }
 
@@ -98,6 +103,10 @@ struct Joining<'a> {
     path: &'static str,
     name: String,
     start_mesh: String,
+    /// The account deletion count read when the join started (`Account::deletion_epoch`), handed to the replacement's
+    /// fence: a deletion that began after the entry check (Go checks only there, `codejoin.go:464`) refuses the
+    /// replacement, also when the join was confirmed before it and `go` comes after it (`codejoin.go:689-706`).
+    since: u64,
 }
 
 impl Joining<'_> {
@@ -117,6 +126,7 @@ async fn join_code(
     budget: usize,
     writer: &mut ConnWriter,
 ) -> Result<(), String> {
+    let since = acct.deletion_epoch();
     if acct.is_account_deleting() {
         return Err(ERR_ACCOUNT_DELETING.into());
     }
@@ -212,6 +222,7 @@ async fn join_code(
         path: opened.path,
         name,
         start_mesh: v.mesh_id.clone(),
+        since,
     };
     let r = code_join_wait(&j, reader, budget, writer, guard).await;
     sec.close(close_code::NORMAL).await;
@@ -330,7 +341,14 @@ async fn adopt(j: &Joining<'_>) -> Result<(), String> {
         );
     }
     let mut lines = Lines::new(Arc::clone(&j.link));
-    let gate = || core.fail_closed();
+    let gate = || {
+        core.fail_closed()
+            .map(|r| format!("this node failed closed: {r}"))
+            .or_else(|| {
+                (j.acct.is_account_deleting() || j.acct.deletion_epoch() != j.since)
+                    .then(|| crate::membership::ACCOUNT_DELETING.to_owned())
+            })
+    };
     let (mesh_id, recs) = join(
         &mut lines,
         &j.acct.codes.identity,
@@ -346,5 +364,5 @@ async fn adopt(j: &Joining<'_>) -> Result<(), String> {
         );
     }
     let _admit = j.m.admit.lock().await;
-    seams::replace_mesh(j.acct, store, &j.name)
+    seams::replace_mesh(j.acct, store, &j.name, j.since)
 }

@@ -25,6 +25,9 @@ public final class GoatNativeControlsModule: Module {
 
   public func definition() -> ModuleDefinition {
     Events("videoPlaybackChange")
+    OnCreate {
+      GoatImageCacheLimits.apply()
+    }
     Constants {
       let legacyPreview = Self.isLegacyPreIos26PreviewEnabled
       let supportsColumns: Bool
@@ -359,5 +362,38 @@ public final class GoatNativeControlsModule: Module {
       presenter: presenter,
       promise: promise
     )
+  }
+}
+
+/// expo-image keeps its images in SDImageCache, which starts with no memory or disk limit (0 means
+/// unbounded); an iPhone 15 Pro Max measured 74 MB of it on disk. Caps it when this module loads,
+/// before JS runs `Image.configureCache` with the same sizes, and adds the 7-day age limit JS
+/// cannot set. SDImageCache trims its disk to these limits when the app goes to the background.
+/// Reached through the Objective-C runtime so this module does not link SDWebImage; without
+/// expo-image it does nothing.
+enum GoatImageCacheLimits {
+  static let maxMemoryCost: UInt = 32 * 1024 * 1024
+  static let maxDiskSize: UInt = 64 * 1024 * 1024
+  static let maxDiskAge: TimeInterval = 7 * 24 * 60 * 60
+
+  @discardableResult
+  static func apply() -> Bool {
+    let sharedSelector = NSSelectorFromString("sharedImageCache")
+    guard let cacheClass = NSClassFromString("SDImageCache"),
+      let metaClass = object_getClass(cacheClass),
+      class_respondsToSelector(metaClass, sharedSelector),
+      let shared = (cacheClass as AnyObject).perform(sharedSelector)?.takeUnretainedValue() as? NSObject,
+      shared.responds(to: NSSelectorFromString("config")),
+      let config = shared.value(forKey: "config") as? NSObject
+    else { return false }
+    let limits: [(key: String, setter: String, value: NSNumber)] = [
+      ("maxMemoryCost", "setMaxMemoryCost:", NSNumber(value: maxMemoryCost)),
+      ("maxDiskSize", "setMaxDiskSize:", NSNumber(value: maxDiskSize)),
+      ("maxDiskAge", "setMaxDiskAge:", NSNumber(value: maxDiskAge)),
+    ]
+    for limit in limits where config.responds(to: NSSelectorFromString(limit.setter)) {
+      config.setValue(limit.value, forKey: limit.key)
+    }
+    return true
   }
 }

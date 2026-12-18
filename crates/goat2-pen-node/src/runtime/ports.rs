@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use futures_util::future::BoxFuture;
 use goat2_pen_proto::control::reply::{MemberTraffic, RelayTraffic, SessionMeter};
 
 use super::Core;
@@ -69,6 +70,32 @@ pub trait SessionSource: Send + Sync {
     fn meters(&self) -> Vec<SessionMeter>;
 }
 
+/// The account side of Go's `startUplinks` (`daemon.go:824-852`), in its order: the zero-relay gate first
+/// (`allowRelayUplinks`, which reads the sign-in and the entitlement), then the deletion hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RelayStartDecision {
+    /// The gate is closed: no slots, held as `anonymous` unless a halt reason is already set.
+    Anonymous,
+    /// An account deletion holds the uplinks: no slots, halted as `account-deleted`.
+    AccountDeleted,
+    /// The uplinks open.
+    Open,
+}
+
+/// The account lane (P2-G) as the runtime needs it once D7a is lifted ([`super::Options::honour_accounts`]): who
+/// decides an uplink start, who reconciles the uplinks on a reach check, and who honours a pending sign-out. Without
+/// it the runtime keeps the signed-out policy ([`Core::allow_relay_uplinks`]) and fails closed on `signout.pending`.
+pub trait AccountGate: Send + Sync {
+    /// The decision of one uplink start; called under the link lifecycle lock (it must not block or start and stop
+    /// uplinks).
+    fn relay_start(&self, core: &Core) -> RelayStartDecision;
+    /// `reconcileAccountUplinks(false)`, the reach loop's step (`reach.go:94-114`); called with no core lock held.
+    fn reconcile_uplinks(&self);
+    /// `honourSignOutRequest` (`signout.go:12-46`): runs a pending sign-out; before the first uplink and every
+    /// [`super::Options::signout_every`].
+    fn honour_sign_out(&self) -> BoxFuture<'static, ()>;
+}
+
 /// Every port.
 #[derive(Clone, Default)]
 pub struct Ports {
@@ -80,6 +107,8 @@ pub struct Ports {
     pub reach: Vec<Arc<dyn ReachPolicy>>,
     pub traffic: Option<Arc<dyn TrafficSource>>,
     pub sessions: Option<Arc<dyn SessionSource>>,
+    /// The account lane's gate (P2-G).
+    pub accounts: Option<Arc<dyn AccountGate>>,
 }
 
 impl std::fmt::Debug for Ports {
@@ -91,6 +120,7 @@ impl std::fmt::Debug for Ports {
             .field("reach", &self.reach.len())
             .field("traffic", &self.traffic.is_some())
             .field("sessions", &self.sessions.is_some())
+            .field("accounts", &self.accounts.is_some())
             .finish()
     }
 }

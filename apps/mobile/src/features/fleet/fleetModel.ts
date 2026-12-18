@@ -3,7 +3,7 @@ import { resolveAuthoritativeMachineCounts } from "@goat2/client";
 import { isThreadWorking } from "@goat2/client-runtime/state/thread-inbox";
 import { selectMobileFleetMachine } from "@goat2/client/fleet-interest";
 import type { EnvironmentId } from "@goat2/contracts";
-import { useSyncExternalStore } from "react";
+import { useSyncExternalStoreWhileVisible } from "../../lib/useSyncExternalStoreWhileVisible";
 import { machineTransportId, parseRemoteMachineKey, threadMachineKey } from "./threadMachine";
 
 import { defaultHotShellKvStore, type HotShellKvStore } from "../../persistence/hot-shell-store";
@@ -733,7 +733,7 @@ export function subscribeFleetUiState(listener: () => void): () => void {
 }
 
 export function useFleetUiState(): FleetUiState {
-  return useSyncExternalStore(subscribeFleetUiState, getFleetUiState, getFleetUiState);
+  return useSyncExternalStoreWhileVisible(subscribeFleetUiState, getFleetUiState);
 }
 
 export function selectFleetMachine(environmentId: EnvironmentId | null) {

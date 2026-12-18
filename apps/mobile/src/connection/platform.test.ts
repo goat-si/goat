@@ -819,12 +819,57 @@ describe("mobile connection platform wakeups and network transitions", () => {
         vi.setSystemTime(new Date("2026-12-14T08:01:00.000Z"));
         for (const listener of platformHooks.appStateListeners) listener("active");
         await vi.advanceTimersByTimeAsync(100);
-        expect(order).toEqual(["retire", "application-active-long"]);
+        // The background transition sends its own wakeup (it pauses redials); the resume follows the retirement.
+        expect(order.filter((entry) => entry !== "background")).toEqual(["retire", "application-active-long"]);
+        expect(order.indexOf("background")).toBeLessThan(order.indexOf("application-active-long"));
         expect(core.penRetireTunnels).toHaveBeenCalledTimes(1);
       } finally {
         await Effect.runPromise(Fiber.interrupt(fiber));
       }
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("drops a foreground wake still waiting on tunnel retirement when the app went back to the background", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-14T08:00:00.000Z"));
+      const order: Array<string> = [];
+      const fiber = Effect.runFork(
+        Effect.gen(function* () {
+          const wakeups = yield* Wakeups.ConnectionWakeups;
+          yield* Stream.runForEach(wakeups.changes, (event) =>
+            Effect.sync(() => {
+              order.push(event);
+            }),
+          );
+        }).pipe(Effect.provide(layerWakeups)),
+      );
+      try {
+        await vi.waitFor(() => expect(platformHooks.appStateListeners.size).toBeGreaterThan(0));
+        await vi.advanceTimersByTimeAsync(2_000);
+        // The network moves while away, so the return's wake waits for the relay winners to be forgotten.
+        native.forgetRelayWinners.mockReset().mockImplementation(() => new Promise<void>(() => undefined));
+        platformHooks.currentAppState = "background";
+        for (const listener of platformHooks.appStateListeners) listener("background");
+        await vi.advanceTimersByTimeAsync(1_000);
+        platformHooks.initialNetworkState = { isConnected: true, type: "CELLULAR" };
+        for (const listener of platformHooks.networkListeners) listener({ isConnected: true, type: "CELLULAR" });
+        await vi.advanceTimersByTimeAsync(1_000);
+        platformHooks.currentAppState = "active";
+        for (const listener of platformHooks.appStateListeners) listener("active");
+        await vi.advanceTimersByTimeAsync(10);
+        platformHooks.currentAppState = "background";
+        for (const listener of platformHooks.appStateListeners) listener("background");
+        await vi.advanceTimersByTimeAsync(10_000);
+        // Before: the older wake arrived after the second background and resumed redials there.
+        expect(order).toEqual(["background", "background"]);
+      } finally {
+        await Effect.runPromise(Fiber.interrupt(fiber));
+      }
+    } finally {
+      platformHooks.currentAppState = "active";
       vi.useRealTimers();
     }
   });
@@ -978,7 +1023,9 @@ describe("mobile connection platform wakeups and network transitions", () => {
         const bgDateSpy = vi.spyOn(Date, "now").mockReturnValue(bgJumpNow);
         await vi.advanceTimersByTimeAsync(6_000);
         bgDateSpy.mockRestore();
-        expect(received).toEqual([]);
+        // Only the background transition itself, which pauses redials.
+        expect(received).toEqual(["background"]);
+        received.length = 0;
 
         // 4. Brief inactive -> active (< 10s, e.g. Control Center) stays silent; long inactive (>= 10s) wakes.
         for (const listener of platformHooks.appStateListeners) listener("active");
@@ -1363,7 +1410,9 @@ describe("mobile roaming storm discipline, delayed reads, background/offline gat
         platformHooks.initialNetworkState = { isConnected: true, type: "CELLULAR" };
         for (const listener of platformHooks.networkListeners) listener({ isConnected: true, type: "CELLULAR" });
         await vi.advanceTimersByTimeAsync(2_000);
-        expect(received).toEqual([]);
+        // Only the background transition itself (it pauses redials); no network wakeup in the background.
+        expect(received).toEqual(["background"]);
+        received.length = 0;
         expect(native.forgetRelayWinners).not.toHaveBeenCalled();
         expect(native.evictPenTunnelSessions).not.toHaveBeenCalled();
         expect(native.localTailnet).not.toHaveBeenCalled();
