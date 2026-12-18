@@ -4,7 +4,8 @@
 use super::*;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use goat2_contracts::{
-    ProjectCardPage, ProjectCardRequest, SettledOverride, ThreadCard, ThreadKind, ThreadStatus,
+    LAUNCH_PAGE_INITIAL, LAUNCH_PAGE_STEP, ProjectCardPage, ProjectCardRequest, SettledOverride,
+    ThreadCard, ThreadKind, ThreadStatus,
 };
 use std::{cmp::Reverse, sync::Mutex};
 
@@ -68,7 +69,7 @@ struct Anchor(Order, Option<String>, Option<String>, Key);
 
 impl Anchor {
     fn encode(&self) -> String {
-        URL_SAFE_NO_PAD.encode(serde_json::to_vec(self).expect("serializable project key"))
+        encode_cursor(self)
     }
 
     fn decode(
@@ -87,13 +88,20 @@ impl Anchor {
     }
 }
 
+/// An opaque page cursor: plain data (strings, integers, unit enums) that always serializes.
+fn encode_cursor(value: &impl serde::Serialize) -> String {
+    URL_SAFE_NO_PAD.encode(serde_json::to_vec(value).expect("serializable page cursor"))
+}
+
 fn ordinary(card: &ThreadCard) -> bool {
-    card.project_id.is_some()
-        && card.kind == ThreadKind::User
+    card.project_id.is_some() && card.launched_by.is_none() && quiet(card)
+}
+
+fn quiet(card: &ThreadCard) -> bool {
+    card.kind == ThreadKind::User
         && card.bot_id.is_none()
         && card.bot_work_kind.is_none()
         && card.parent.is_none()
-        && card.launched_by.is_none()
         && card.side_chat_of.is_none()
         && card.forked_from.is_none()
         && card.children.total == 0
@@ -142,6 +150,7 @@ fn window(
     project_id: Option<String>,
     before: Option<&Key>,
     limit: usize,
+    parent: Option<String>,
 ) -> (Vec<Key>, ProjectCardPage) {
     let total_count = rows.len() as u32;
     if let Some(key) = before {
@@ -154,19 +163,24 @@ fn window(
     rows.truncate(limit);
     rows.sort_unstable();
     let before = (remaining > 0).then(|| {
-        Anchor(
-            order,
-            node_id.clone(),
-            project_id.clone(),
-            rows[limit - 1].clone(),
-        )
-        .encode()
+        if let Some(parent) = &parent {
+            encode_cursor(&("launch", order, &node_id, parent, &rows[limit - 1]))
+        } else {
+            Anchor(
+                order,
+                node_id.clone(),
+                project_id.clone(),
+                rows[limit - 1].clone(),
+            )
+            .encode()
+        }
     });
     (
         rows,
         ProjectCardPage {
             node_id,
             project_id,
+            parent_thread_id: parent,
             before,
             total_count,
             remaining,
@@ -178,6 +192,7 @@ fn initial(
     cards: &[&ThreadCard],
     order: Order,
     node: Option<&str>,
+    launch_children: bool,
 ) -> (HashSet<ThreadId>, Vec<ProjectCardPage>) {
     let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
     let mut hidden = HashSet::new();
@@ -197,12 +212,57 @@ fn initial(
             Some(project.to_string()),
             None,
             INITIAL,
+            None,
         );
         for (_, _, id) in shown {
             hidden.remove(&id);
         }
         if page.remaining > 0 {
             pages.push(page);
+        }
+    }
+    if launch_children {
+        let family: HashSet<_> = cards
+            .iter()
+            .flat_map(|c| {
+                [
+                    c.launched_by.as_ref().map(|p| p.thread_id.as_str()),
+                    c.parent.as_ref().map(|p| p.thread_id.as_str()),
+                    c.forked_from.as_ref().map(|p| p.thread_id.as_str()),
+                    c.side_chat_of.as_ref().map(ThreadId::as_str),
+                ]
+            })
+            .flatten()
+            .collect();
+        let mut groups: BTreeMap<&str, Vec<Key>> = BTreeMap::new();
+        for card in cards {
+            if let Some(parent) = &card.launched_by
+                && quiet(card)
+                && !family.contains(card.id.as_str())
+            {
+                groups
+                    .entry(parent.thread_id.as_str())
+                    .or_default()
+                    .push(order.key(card));
+                hidden.insert(card.id.clone());
+            }
+        }
+        for (parent, keys) in groups {
+            let (shown, page) = window(
+                keys,
+                order,
+                node.map(str::to_owned),
+                None,
+                None,
+                LAUNCH_PAGE_INITIAL,
+                Some(parent.to_owned()),
+            );
+            for (_, _, id) in shown {
+                hidden.remove(&id);
+            }
+            if page.remaining > 0 {
+                pages.push(page);
+            }
         }
     }
     (hidden, pages)
@@ -222,7 +282,7 @@ fn ack(tx: &Tx, sub_id: &str, pages: Vec<ProjectCardPage>, node_id: Option<Strin
 /// Terminal reads on the same connection make previously hidden local rows live
 /// for same-sequence refreshes too. Each feed owns its own set, released on unsubscribe.
 #[derive(Clone, Default)]
-pub(super) struct Hidden(Arc<Mutex<Coverage>>);
+pub(super) struct Hidden(Arc<Mutex<Coverage>>, Arc<Mutex<HashMap<String, Hidden>>>);
 
 #[derive(Default)]
 struct Coverage {
@@ -243,13 +303,40 @@ impl Hidden {
         self.coverage().ids.remove(id);
     }
 
+    fn remote_map(&self) -> std::sync::MutexGuard<'_, HashMap<String, Hidden>> {
+        self.1
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(super) fn remote_refresh(&self, node: &str, card: &ThreadCard) -> bool {
+        self.remote_map()
+            .get(node)
+            .is_none_or(|hidden| hidden.refresh(card))
+    }
+
+    pub(super) fn remote_reveal(&self, node: &str, id: &ThreadId) {
+        if let Some(hidden) = self.remote_map().get(node) {
+            hidden.reveal(id);
+        }
+    }
+
     pub(super) fn refresh(&self, card: &ThreadCard) -> bool {
         let mut coverage = self.coverage();
         if !coverage.ids.contains(&card.id) {
             return true;
         }
-        if ordinary(card) {
-            let Some(project) = card.project_id.as_ref().filter(|_| card.unread) else {
+        if ordinary(card) || (card.launched_by.is_some() && quiet(card)) {
+            let scope = card
+                .launched_by
+                .as_ref()
+                .map(|p| format!("launch:{}", p.thread_id.as_str()))
+                .or_else(|| {
+                    card.project_id
+                        .as_ref()
+                        .map(|p| format!("project:{}", p.as_str()))
+                });
+            let Some(project) = scope.as_ref().filter(|_| card.unread) else {
                 return false;
             };
             let shown = coverage.unread.entry(project.to_string()).or_default();
@@ -265,15 +352,17 @@ impl Hidden {
 
 pub(super) struct ProjectFeed {
     order: Order,
+    launch_children: bool,
     pub(super) hidden: Hidden,
     pending: Option<Vec<ProjectCardPage>>,
     scoped: BTreeMap<String, Vec<ProjectCardPage>>,
 }
 
 impl ProjectFeed {
-    pub(super) fn new(sort: Option<&str>) -> Result<Self, &'static str> {
+    pub(super) fn new(sort: Option<&str>, launch_children: bool) -> Result<Self, &'static str> {
         Ok(Self {
             order: Order::parse(sort)?,
+            launch_children,
             hidden: Hidden::default(),
             pending: None,
             scoped: BTreeMap::new(),
@@ -281,7 +370,12 @@ impl ProjectFeed {
     }
 
     pub(super) fn local(&mut self, cards: &mut Vec<ThreadCard>) {
-        let (hidden, pages) = initial(&cards.iter().collect::<Vec<_>>(), self.order, None);
+        let (hidden, pages) = initial(
+            &cards.iter().collect::<Vec<_>>(),
+            self.order,
+            None,
+            self.launch_children,
+        );
         cards.retain(|card| !hidden.contains(&card.id));
         let mut coverage = Coverage {
             ids: hidden,
@@ -289,7 +383,20 @@ impl ProjectFeed {
         };
         for card in cards.iter().filter(|c| c.unread && ordinary(c)) {
             if let Some(project) = &card.project_id {
-                *coverage.unread.entry(project.to_string()).or_default() += 1;
+                *coverage
+                    .unread
+                    .entry(format!("project:{}", project.as_str()))
+                    .or_default() += 1;
+            }
+        }
+        if self.launch_children {
+            for card in cards.iter().filter(|c| c.unread && quiet(c)) {
+                if let Some(parent) = &card.launched_by {
+                    *coverage
+                        .unread
+                        .entry(format!("launch:{}", parent.thread_id.as_str()))
+                        .or_default() += 1;
+                }
             }
         }
         *self.hidden.coverage() = coverage;
@@ -299,11 +406,35 @@ impl ProjectFeed {
 
     pub(super) fn forget(&mut self, node: &str) {
         self.scoped.remove(node);
+        self.hidden.remote_map().remove(node);
     }
 
     pub(super) fn remote(&mut self, node: &str, changes: &mut Vec<CardChange>) {
         let cards: Vec<_> = changes.iter().filter_map(changed).collect();
-        let (hidden, pages) = initial(&cards, self.order, Some(node));
+        let (hidden, pages) = initial(&cards, self.order, Some(node), self.launch_children);
+        if self.launch_children {
+            let remote = Hidden::default();
+            remote.coverage().ids = cards
+                .iter()
+                .filter(|card| card.launched_by.is_some() && hidden.contains(&card.id))
+                .map(|card| card.id.clone())
+                .collect();
+            for card in cards.iter().filter(|card| {
+                card.unread
+                    && card.launched_by.is_some()
+                    && quiet(card)
+                    && !hidden.contains(&card.id)
+            }) {
+                if let Some(parent) = &card.launched_by {
+                    *remote
+                        .coverage()
+                        .unread
+                        .entry(format!("launch:{}", parent.thread_id.as_str()))
+                        .or_default() += 1;
+                }
+            }
+            self.hidden.remote_map().insert(node.to_owned(), remote);
+        }
         changes.retain(|change| changed(change).is_none_or(|c| !hidden.contains(&c.id)));
         self.scoped.insert(node.to_owned(), pages);
     }
@@ -338,9 +469,9 @@ pub(super) fn terminal(
     subs: &HashMap<String, Sub>,
 ) -> Result<(), &'static str> {
     let (node, search) = match &request {
-        ProjectCardRequest::Lookup { node_id, .. } | ProjectCardRequest::Next { node_id, .. } => {
-            (node_id.as_deref(), false)
-        }
+        ProjectCardRequest::Lookup { node_id, .. }
+        | ProjectCardRequest::Next { node_id, .. }
+        | ProjectCardRequest::Children { node_id, .. } => (node_id.as_deref(), false),
         ProjectCardRequest::Search { .. } => (None, true),
         ProjectCardRequest::Initial { .. } => return Err("expected terminal project request"),
     };
@@ -405,7 +536,7 @@ pub(super) fn terminal(
                 .filter(|c| c.project_id.as_ref().map(|id| id.as_str()) == project_id.as_deref())
                 .map(|card| order.key(card))
                 .collect();
-            let (shown, page) = window(keys, order, node_id, project_id, key.as_ref(), STEP);
+            let (shown, page) = window(keys, order, node_id, project_id, key.as_ref(), STEP, None);
             pages.push(page);
             let by_id: HashMap<_, _> = cards.iter().map(|card| (&card.id, *card)).collect();
             cards = shown.iter().map(|(_, _, id)| by_id[id]).collect();
@@ -459,18 +590,75 @@ pub(super) fn terminal(
                     .map_err(|_| "invalid title anchor")?;
                 pages.push(ProjectCardPage {
                     project_id: None,
+                    parent_thread_id: None,
                     node_id: None,
                     before: Some(URL_SAFE_NO_PAD.encode(raw)),
                     remaining: (cards.len() - STEP) as u32,
                     total_count,
                 });
             }
+            cards.truncate(STEP);
+        }
+        ProjectCardRequest::Children {
+            parent_thread_id,
+            node_id,
+            before,
+        } => {
+            let invalid = "invalid launch cursor";
+            let (order, key) = if let Some(token) = before {
+                let raw = URL_SAFE_NO_PAD.decode(token).map_err(|_| invalid)?;
+                let (kind, order, node, parent, key): (String, Order, Option<String>, String, Key) =
+                    serde_json::from_slice(&raw).map_err(|_| invalid)?;
+                if kind != "launch" || node != node_id || parent != parent_thread_id {
+                    return Err(invalid);
+                }
+                (order, Some(key))
+            } else {
+                (Order::Updated, None)
+            };
+            let family: HashSet<_> = cards
+                .iter()
+                .flat_map(|c| {
+                    [
+                        c.launched_by.as_ref().map(|p| p.thread_id.as_str()),
+                        c.parent.as_ref().map(|p| p.thread_id.as_str()),
+                        c.forked_from.as_ref().map(|p| p.thread_id.as_str()),
+                        c.side_chat_of.as_ref().map(ThreadId::as_str),
+                    ]
+                })
+                .flatten()
+                .collect();
+            let keys = cards
+                .iter()
+                .filter(|c| {
+                    c.launched_by
+                        .as_ref()
+                        .is_some_and(|p| p.thread_id.as_str() == parent_thread_id)
+                        && quiet(c)
+                        && !family.contains(c.id.as_str())
+                })
+                .map(|c| order.key(c))
+                .collect();
+            let (shown, page) = window(
+                keys,
+                order,
+                node_id,
+                None,
+                key.as_ref(),
+                LAUNCH_PAGE_STEP,
+                Some(parent_thread_id),
+            );
+            pages.push(page);
+            let by_id: HashMap<_, _> = cards.iter().map(|card| (&card.id, *card)).collect();
+            cards = shown.iter().map(|(_, _, id)| by_id[id]).collect();
         }
         ProjectCardRequest::Initial { .. } => unreachable!(),
     }
-    for card in cards.into_iter().take(STEP) {
-        if card.machine.is_none() {
-            for hidden in subs.values().filter_map(|s| s.hidden.as_ref()) {
+    for card in cards.into_iter().take(LAUNCH_PAGE_STEP) {
+        for hidden in subs.values().filter_map(|s| s.hidden.as_ref()) {
+            if let Some(machine) = &card.machine {
+                hidden.remote_reveal(&machine.node_id, &card.id);
+            } else {
                 hidden.reveal(&card.id);
             }
         }

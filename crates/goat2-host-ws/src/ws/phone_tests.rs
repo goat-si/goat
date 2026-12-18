@@ -88,7 +88,7 @@ fn phone_hello_lists_push_only_when_the_host_serves_it() {
         let base = phone_mesh_hello_for(&services).capabilities;
         assert_eq!(
             caps.len(),
-            base.len() + usize::from(push),
+            base.len() + usize::from(push) + 1,
             "nothing else changes"
         );
     }
@@ -1835,4 +1835,15 @@ fn a_phone_makes_a_new_folder_only_on_its_own_host_with_filesystem_write() {
             "orchestration:operate"
         ]
     ));
+}
+
+#[test]
+fn phone_hello_advertises_launch_pages() {
+    for push in [false, true] {
+        let caps = phone_hello_for(&PhoneServices::default(), push, false).capabilities;
+        assert!(
+            caps.iter()
+                .any(|c| c == goat2_contracts::LAUNCH_PAGES_CAPABILITY)
+        );
+    }
 }

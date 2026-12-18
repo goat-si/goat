@@ -8,6 +8,8 @@ import { extractRemoteHostCapabilities, type RemoteHostCapabilities } from "./re
 export type HostStatusFlagEvent = "status" | "error" | "reset";
 
 export interface HostStatusFlags {
+  readonly push: boolean;
+  readonly launchPages: boolean;
   /** host_status.workspaceFilesThreadScope: workspace file frames may name a thread. */
   readonly workspaceFilesThreadScope: boolean;
   /** Every remote* flag of the latest status (extractRemoteHostCapabilities); null without one. */
@@ -102,6 +104,8 @@ export function readHostStatusFlags(status: object | null | undefined, event: Ho
   const remoteSettingsSupported = errorFalse("remoteSettings");
   const methods = s?.pullRequestMethods;
   return {
+    push: known("push") === true,
+    launchPages: known("launchPages") === true,
     workspaceFilesThreadScope: s?.workspaceFilesThreadScope === true,
     remoteCaps: caps,
     remotePanels: remotePanelsSupported === true,

@@ -2,6 +2,10 @@
 // can advance one window. Search and direct selection may warm cards but never page it.
 import type { ProjectCardPage, ProjectCardRequest, ProjectCardScope, ThreadCard } from "@goat2/contracts-rs";
 
+/** The host pages quiet launched threads per launcher (crates/goat2-contracts project_cards.rs). A client asks for it
+ * (projectPage initial launchChildren) only from a host that advertises it: an older host refuses the field. */
+export const GOAT2_LAUNCH_PAGES_CAPABILITY = "launch_pages/1";
+
 export interface ProjectPageState extends ProjectCardPage {
   readonly loading: boolean;
   readonly failed: boolean;

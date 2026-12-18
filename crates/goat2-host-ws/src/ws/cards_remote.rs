@@ -270,7 +270,21 @@ impl RemoteSide {
                 } else {
                     for change in changes.iter() {
                         if change_seq(change) > m.delivered {
-                            client.remote_change(tx, sub_id, &machine, change);
+                            let visible = match change {
+                                CardChange::Changed(card) => client
+                                    .pages
+                                    .as_ref()
+                                    .is_none_or(|pages| pages.hidden.remote_refresh(&node, card)),
+                                CardChange::Removed { thread_id, .. } => {
+                                    if let Some(pages) = &client.pages {
+                                        pages.hidden.remote_reveal(&node, thread_id);
+                                    }
+                                    true
+                                }
+                            };
+                            if visible {
+                                client.remote_change(tx, sub_id, &machine, change);
+                            }
                         }
                     }
                 }

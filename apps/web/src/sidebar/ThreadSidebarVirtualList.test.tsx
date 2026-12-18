@@ -24,6 +24,8 @@ import { clearThreadSidebarSearch, ThreadSidebarHeader } from "./ThreadSidebarHe
 import { SIDEBAR_VIRTUALIZE_THRESHOLD, ThreadSidebarList, type ThreadSidebarListProps } from "./ThreadSidebarList.tsx";
 import { buildSidebarVirtualItems } from "./ThreadSidebarVirtualList.tsx";
 import { cardShell, type Goat2SidebarCard } from "./cardShell.ts";
+import { resetLaunchGroupSession } from "../components/sidebar/useLaunchGroups.ts";
+import { resetLaunchGroupShowMore } from "./launchGroupShowMore.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -950,4 +952,34 @@ it("continues a short title query without growing the project window", async () 
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("counts the launched threads the host holds back and pages them with a children read", async () => {
+  resetLaunchGroupSession();
+  resetLaunchGroupShowMore();
+  const client = new HostClient(new OfflineTransport(), { outbox: memoryStorage(), cache: null, demo: null });
+  const cards: Record<string, Goat2SidebarCard> = { launcher: makeCard("launcher", "Launcher", 0) };
+  for (let i = 0; i < 10; i++) {
+    const id = "launched-" + i;
+    cards[id] = makeCard(id, "Launched " + i, i + 1, {
+      launchedBy: { kind: "launch", threadId: "launcher", environmentId: null, environmentLabel: null, threadTitle: "Launcher", via: "thread_launch" },
+    } as Partial<Goat2SidebarCard>);
+  }
+  const requests: ProjectCardRequest[] = [];
+  const pager = new ProjectCardPager(async (request) => {
+    requests.push(request);
+    return { cards: [], pages: [{ projectId: null, parentThreadId: "launcher", before: "c2", remaining: 1309, totalCount: 1344 }] };
+  }, () => {});
+  Object.defineProperty(client, "projectPages", { value: pager });
+  pager.replace([{ projectId: null, parentThreadId: "launcher", before: "c1", remaining: 1334, totalCount: 1344 }]);
+  const { container } = renderList({ cards, sidebarView: "activity" }, { client });
+  const toggle = container.querySelector<HTMLButtonElement>("[data-launch-group] > button")!;
+  expect(toggle.textContent).toContain("1344");
+  // Earlier cases may leave this launcher open in the persisted sidebar state.
+  if (toggle.getAttribute("aria-expanded") !== "true") act(() => toggle.click());
+  const more = container.querySelector<HTMLButtonElement>('[data-launch-more="goat2-local:launcher"]')!;
+  expect(more.textContent).toContain("50");
+  await act(async () => more.click());
+  expect(requests).toEqual([{ kind: "children", parentThreadId: "launcher", before: "c1" }]);
+  expect(pager.launchPage("launcher")?.remaining).toBe(1309);
 });

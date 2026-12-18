@@ -18,7 +18,7 @@ use goat2_mesh::link::{
     CardConn, CardSource, LinkError, LinkStats, RetryWake, SourceFrame, run_link_with_retry,
 };
 use goat2_mesh::remote::{AttachError, MAX_REMOTE_MACHINES, RemoteCards};
-use goat2_thread_store::remote_card_cache::RemoteCardCache;
+use goat2_thread_store::remote_card_cache::{RemoteCardCache, RemoteCardFilter};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::{self, Message, client::IntoClientRequest};
@@ -28,7 +28,7 @@ pub use goat2_host_peer::hello::{HelloCheck, HelloError, PeerHello, read_hello, 
 
 /// Cards held per remote machine (the most recently active; the client learns of the rest through
 /// `remotesTruncated`).
-pub const REMOTE_CARDS_CAP: usize = 5_000;
+pub const REMOTE_CARDS_CAP: usize = 1_500;
 
 /// The remote card cache in a host's data dir (FLEET-WIRE-2 Plane ②).
 pub const REMOTE_CARDS_FILE: &str = "remote_cards.sqlite";
@@ -108,7 +108,26 @@ impl RemoteLinks {
             if restored.len() == MAX_REMOTE_MACHINES {
                 continue;
             }
-            match cache.load_machine_cards(&machine.node_id) {
+            match cache
+                .query_page(
+                    RemoteCardFilter {
+                        node_id: Some(&machine.node_id),
+                        ..Default::default()
+                    },
+                    None,
+                    REMOTE_CARDS_CAP,
+                )
+                .map(|page| {
+                    // The newest REMOTE_CARDS_CAP, restored oldest change first like the whole set was before, so the
+                    // projection's least recently used card is still the least recently changed one.
+                    let mut cards = page
+                        .rows
+                        .into_iter()
+                        .map(|row| row.card)
+                        .collect::<Vec<_>>();
+                    cards.sort_by(|a, b| (a.card_seq, &a.id).cmp(&(b.card_seq, &b.id)));
+                    cards
+                }) {
                 Ok(cards) if cards.iter().all(|card| card.card_seq <= cursor.remote_seq) => {
                     restored.push((machine, cards))
                 }

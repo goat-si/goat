@@ -10,7 +10,7 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { Atom, AtomRegistry } from "effect/reactivity";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { PrimaryConnectionTarget } from "../connection/model.ts";
 import { childThreadRequestsTitle } from "./models.ts";
@@ -54,6 +54,79 @@ function makeHarness(environmentIds: ReadonlyArray<EnvironmentId> = [environment
 }
 
 describe("v2 thread shell lists", () => {
+  it("does not build a second full map for a changed row in one environment", () => {
+    const h = makeHarness();
+    const rows = Array.from({ length: 8000 }, (_, i) => ({
+      ...v2ThreadShell, id: ThreadId.make(`single-${i}`),
+    }));
+    h.registry.set(h.snapshotAtom(environmentId), { ...v2ShellSnapshot, threads: rows });
+    const dispose = h.registry.mount(h.threads.quietThreadShellsAtom);
+    const before = h.registry.get(h.threads.quietThreadShellsAtom);
+    const changed = [...rows];
+    changed[4000] = { ...rows[4000]!, title: "changed" };
+    const sets = vi.spyOn(Map.prototype, "set");
+    try {
+      h.registry.set(h.snapshotAtom(environmentId), { ...v2ShellSnapshot, threads: changed });
+      const after = h.registry.get(h.threads.quietThreadShellsAtom);
+      expect(after[4000]?.title).toBe("changed");
+      expect(after.every((row, i) => i === 4000 || row === before[i])).toBe(true);
+      expect(sets.mock.calls.length).toBeLessThan(1000);
+    } finally {
+      sets.mockRestore();
+      dispose();
+      h.registry.dispose();
+    }
+  });
+  it("reuses an unchanged 8000-row environment without walking its rows", () => {
+    const h = makeHarness([environmentId, remoteEnvironmentId]);
+    let reads = 0;
+    const rows = Array.from({ length: 8000 }, (_, i) => {
+      const id = ThreadId.make(`fleet-${i}`);
+      return { ...v2ThreadShell, get id() { reads++; return id; } };
+    });
+    h.registry.set(h.snapshotAtom(remoteEnvironmentId), { ...v2ShellSnapshot, threads: rows });
+    h.registry.set(h.snapshotAtom(environmentId), { ...v2ShellSnapshot, threads: [v2ThreadShell] });
+    const dispose = h.registry.mount(h.threads.quietThreadShellsAtom);
+    const before = h.registry.get(h.threads.quietThreadShellsAtom);
+    reads = 0;
+    h.registry.set(h.snapshotAtom(environmentId), {
+      ...v2ShellSnapshot, threads: [{ ...v2ThreadShell, title: "changed" }],
+    });
+    const after = h.registry.get(h.threads.quietThreadShellsAtom);
+    expect(after[0]?.title).toBe("changed");
+    expect(after.slice(1).every((row, i) => row === before[i + 1])).toBe(true);
+    expect(reads).toBe(0);
+    const changed = [...rows];
+    changed[4000] = { ...rows[4000]!, title: "one changed" };
+    h.registry.set(h.snapshotAtom(remoteEnvironmentId), { ...v2ShellSnapshot, threads: changed });
+    const updated = h.registry.get(h.threads.quietThreadShellsAtom);
+    expect(updated[4001]?.title).toBe("one changed");
+    expect(updated.every((row, i) => i === 4001 || row === after[i])).toBe(true);
+    dispose();
+    h.registry.dispose();
+  });
+
+  it("reuses the unchanged live shell slice for another environment", () => {
+    const h = makeHarness([environmentId, remoteEnvironmentId]);
+    let reads = 0;
+    const rows = Array.from({ length: 100 }, (_, i) => {
+      const id = ThreadId.make(`live-${i}`);
+      return { ...v2ThreadShell, get id() { reads++; return id; } };
+    });
+    h.registry.set(h.snapshotAtom(remoteEnvironmentId), { ...v2ShellSnapshot, threads: rows });
+    h.registry.set(h.snapshotAtom(environmentId), { ...v2ShellSnapshot, threads: [v2ThreadShell] });
+    const dispose = h.registry.mount(h.threads.threadShellsAtom);
+    const before = h.registry.get(h.threads.threadShellsAtom);
+    reads = 0;
+    h.registry.set(h.snapshotAtom(environmentId), {
+      ...v2ShellSnapshot, threads: [{ ...v2ThreadShell, title: "changed" }],
+    });
+    const after = h.registry.get(h.threads.threadShellsAtom);
+    expect(after.slice(1).every((row, i) => row === before[i + 1])).toBe(true);
+    expect(reads).toBe(0);
+    dispose();
+    h.registry.dispose();
+  });
   it("builds no child index while no child asks for input", () => {
     const { registry, threads, snapshotAtom } = makeHarness();
     let parentIdReads = 0;

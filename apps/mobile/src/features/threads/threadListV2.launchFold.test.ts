@@ -93,7 +93,6 @@ function shell(
 
 const COLLAPSED: ThreadListV2LaunchGroupState = {
   expanded: {},
-  showAll: new Set(),
   routeCollapsed: new Set(),
 };
 const expandedFor = (...ids: string[]): ThreadListV2LaunchGroupState => ({
@@ -390,7 +389,38 @@ describe("mobile thread list launch folds", () => {
     expect(folded.nextSnoozeWakeAt).toBe("2026-06-02T06:00:00.000Z");
   });
 
-  it("lists five children, then +N more, and the selected child past the limit", () => {
+  it("lists 25 children on expansion and reports the rest", () => {
+    const threads = [shell("launcher"), ...Array.from({ length: 1344 }, (_, index) =>
+      shell(`child-${index}`, { launchedBy: "launcher" }))];
+    const expanded = layoutOf(threads, { launchGroups: expandedFor("launcher") });
+    expect(expanded.items).toHaveLength(26);
+    expect(expanded.launchMarkers?.at(-1)?.entry).toMatchObject({ kind: "launch-more", hidden: 1319 });
+    const more = layoutOf(threads, { launchGroups: { ...expandedFor("launcher"), limits: new Map([[key("launcher"), 50]]) } });
+    expect(more.items).toHaveLength(51);
+    expect(more.launchMarkers?.at(-1)?.entry).toMatchObject({ kind: "launch-more", hidden: 1294 });
+    expect(layoutOf(threads, { launchGroups: COLLAPSED }).items).toHaveLength(1);
+    const deepChild = expanded.items.at(-1)!.thread.id;
+    const outsideWindow = threads.find((entry) => entry.id !== "launcher" && !expanded.items.some((item) => item.thread.id === entry.id))!;
+    const selected = layoutOf(threads, { selectedThreadKey: key(outsideWindow.id) });
+    expect(selected.items).toHaveLength(27);
+    expect(selected.items.some((item) => item.thread.id === outsideWindow.id)).toBe(true);
+    expect(selected.items.some((item) => item.thread.id === deepChild)).toBe(true);
+  });
+
+  it("counts the launched threads the host holds back in the group and its more row", () => {
+    const threads = [shell("launcher"), ...Array.from({ length: 10 }, (_, index) =>
+      shell(`child-${index}`, { launchedBy: "launcher" }))];
+    const launchUnsent = new Map([[key("launcher"), 1334]]);
+    const collapsed = layoutOf(threads, { launchUnsent });
+    expect(collapsed.items).toHaveLength(1);
+    expect(collapsed.launchMarkers?.[0]?.entry).toMatchObject({ kind: "launch-group", label: "1344 threads", expanded: false });
+    const expanded = layoutOf(threads, { launchGroups: expandedFor("launcher"), launchUnsent });
+    expect(expanded.items).toHaveLength(11);
+    expect(expanded.launchMarkers?.at(-1)?.entry).toMatchObject({ kind: "launch-more", hidden: 1334 });
+    expect(layoutOf(threads, { launchGroups: expandedFor("launcher") }).launchMarkers?.some((marker) => marker.entry.kind === "launch-more")).toBe(false);
+  });
+
+  it("lists the loaded children and reveals the selected child", () => {
     const threads = [
       shell("launcher"),
       ...Array.from({ length: 7 }, (_, index) =>
@@ -408,15 +438,10 @@ describe("mobile thread list launch folds", () => {
       "  child-4",
       "  child-3",
       "  child-2",
+      "  child-1",
+      "  child-0",
     ]);
-    expect(limited.launchMarkers?.at(-1)).toEqual({
-      afterIndex: 5,
-      entry: { kind: "launch-more", parentKey: key("launcher"), depth: 0, hidden: 2 },
-    });
-    const all = layoutOf(threads, {
-      launchGroups: { ...expandedFor("launcher"), showAll: new Set([key("launcher")]) },
-    });
-    expect(all.items).toHaveLength(8);
+    expect(limited.launchMarkers?.some((marker) => marker.entry.kind === "launch-more")).toBe(false);
     const selected = layoutOf(threads, { selectedThreadKey: key("child-0") });
     expect(rows(selected).at(-1)).toBe("  child-0");
     expect(selected.launchRevealKeys).toEqual([key("launcher")]);

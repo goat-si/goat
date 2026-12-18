@@ -497,3 +497,154 @@ async fn short_title_queries_continue_after_twenty_matches() {
     let all: HashSet<_> = ids(&first).into_iter().chain(ids(&second)).collect();
     assert_eq!(all.len(), 31);
 }
+
+#[tokio::test]
+async fn launch_window_pages_remote_children() {
+    let (_dir, host, url) = push_host().await;
+    let hub = RemoteCards::new(NonZeroUsize::new(1000).unwrap());
+    *host.remote.lock().unwrap() = Some(hub.clone());
+    let mut feed = hub.attach(machine("remote")).unwrap();
+    let mut cards = peer_roots(40);
+    for card in &mut cards {
+        let mut value = serde_json::to_value(&*card).unwrap();
+        value["launchedBy"] = json!({"kind":"launch","threadId":"launcher","environmentId":null,"environmentLabel":null,"threadTitle":null});
+        *card = serde_json::from_value(value).unwrap();
+    }
+    sync(&mut feed, &cards);
+    let mut ws = connect(&url).await;
+    let mut request = initial_request();
+    request["projectPage"]["launchChildren"] = json!(true);
+    let first = subscribe(&mut ws, None, request).await;
+    assert_eq!(ids(&first).len(), 11);
+    let page = &metadata(&first)["pages"][0];
+    assert_eq!(page["parentThreadId"], "launcher");
+    assert_eq!(page["nodeId"], "remote");
+    assert_eq!(page["totalCount"], 40);
+    assert_eq!(page["remaining"], 30);
+    let cursor = page["before"].clone();
+    write(&mut ws, json!({"type":"subscribe_cards","subId":"bad","includeRemote":true,"projectPage":{"kind":"children","parentThreadId":"other","nodeId":"remote","before":cursor}})).await;
+    assert_eq!(read(&mut ws).await["code"], "bad_frame");
+    write(&mut ws, json!({"type":"subscribe_cards","subId":"next","includeRemote":true,"projectPage":{"kind":"children","parentThreadId":"launcher","nodeId":"remote","before":cursor}})).await;
+    let next = until_type(&mut ws, "card_page").await;
+    assert_eq!(ids(&next).len(), 25);
+    let page = &next.last().unwrap().0["pages"][0];
+    assert_eq!(page["remaining"], 5);
+    write(&mut ws, json!({"type":"subscribe_cards","subId":"last","includeRemote":true,"projectPage":{"kind":"children","parentThreadId":"launcher","nodeId":"remote","before":page["before"]}})).await;
+    let last = until_type(&mut ws, "card_page").await;
+    assert_eq!(ids(&last).len(), 5);
+    assert_eq!(last.last().unwrap().0["pages"][0]["remaining"], 0);
+    assert!(last.last().unwrap().0["pages"][0]["before"].is_null());
+}
+
+#[tokio::test]
+async fn launch_hidden_refresh_is_revealed_when_it_needs_attention() {
+    let (_dir, host, url) = push_host().await;
+    let lineage: goat2_contracts::LaunchLineage = serde_json::from_value(json!({"kind":"launch","threadId":"t","environmentId":null,"environmentLabel":null,"threadTitle":null})).unwrap();
+    for i in 0..13 {
+        let id = format!("launch-{i:04}");
+        host.store
+            .create(
+                &id.clone().into(),
+                ThreadCreated {
+                    title: id,
+                    launched_by: Some(lineage.clone()),
+                    ..created()
+                },
+            )
+            .unwrap();
+    }
+    let mut ws = connect(&url).await;
+    let mut request = initial_request();
+    request["projectPage"]["launchChildren"] = json!(true);
+    let initial = subscribe(&mut ws, None, request).await;
+    let shown = ids(&initial);
+    assert!(shown.contains(&"t".to_owned()));
+    let hidden: Vec<_> = host
+        .store
+        .cards()
+        .into_iter()
+        .filter(|c| c.launched_by.is_some() && !shown.contains(&c.id.0))
+        .collect();
+    assert_eq!(hidden.len(), 3);
+    host.cards
+        .send(CardUpdate::Refreshed(Arc::new(hidden[0].clone())))
+        .unwrap();
+    let mut ask = hidden[0].clone();
+    ask.open_asks = 1;
+    host.cards
+        .send(CardUpdate::Refreshed(Arc::new(ask.clone())))
+        .unwrap();
+    assert_eq!(read(&mut ws).await["card"]["id"], ask.id.0);
+}
+
+#[test]
+fn launch_opt_in_request_round_trips_without_changing_legacy_wire() {
+    for (wire, expected) in [
+        (json!({"kind":"initial"}), false),
+        (json!({"kind":"initial","launchChildren":true}), true),
+    ] {
+        let request: goat2_contracts::ProjectCardRequest =
+            serde_json::from_value(wire.clone()).unwrap();
+        assert!(
+            matches!(&request, goat2_contracts::ProjectCardRequest::Initial { launch_children, .. } if *launch_children == expected)
+        );
+        assert_eq!(serde_json::to_value(request).unwrap(), wire);
+    }
+}
+
+#[tokio::test]
+async fn launch_opt_out_keeps_the_same_project_frames() {
+    let (_dir, host, url) = push_host().await;
+    seed_project(&host, "p", 15);
+    let lineage: goat2_contracts::LaunchLineage = serde_json::from_value(json!({"kind":"launch","threadId":"t","environmentId":null,"environmentLabel":null,"threadTitle":null})).unwrap();
+    for i in 0..12 {
+        let id = format!("launched-{i:04}");
+        host.store
+            .create(
+                &id.clone().into(),
+                ThreadCreated {
+                    title: id,
+                    launched_by: Some(lineage.clone()),
+                    ..created()
+                },
+            )
+            .unwrap();
+    }
+    let mut a = connect(&url).await;
+    let mut b = connect(&url).await;
+    let first = subscribe(&mut a, None, initial_request()).await;
+    let mut explicit = initial_request();
+    explicit["projectPage"]["launchChildren"] = json!(false);
+    let second = subscribe(&mut b, None, explicit).await;
+    assert_eq!(first, second);
+}
+
+#[tokio::test]
+async fn remote_hidden_child_stays_hidden_until_active() {
+    let (_dir, host, url) = push_host().await;
+    let hub = RemoteCards::new(NonZeroUsize::new(1000).unwrap());
+    *host.remote.lock().unwrap() = Some(hub.clone());
+    let mut feed = hub.attach(machine("remote")).unwrap();
+    let mut cards = peer_roots(12);
+    for card in &mut cards {
+        let mut value = serde_json::to_value(&*card).unwrap();
+        value["launchedBy"] = json!({"kind":"launch","threadId":"launcher","environmentId":null,"environmentLabel":null,"threadTitle":null});
+        *card = serde_json::from_value(value).unwrap();
+    }
+    sync(&mut feed, &cards);
+    let mut ws = connect(&url).await;
+    let mut request = initial_request();
+    request["projectPage"]["launchChildren"] = json!(true);
+    let shown = ids(&subscribe(&mut ws, None, request).await);
+    let mut hidden: Vec<_> = cards
+        .into_iter()
+        .filter(|c| !shown.contains(&c.id.0))
+        .collect();
+    assert_eq!(hidden.len(), 2);
+    hidden[0].card_seq = 13;
+    feed.apply(|p| (p.changed(hidden[0].clone()), ()));
+    hidden[1].card_seq = 14;
+    hidden[1].status = goat2_contracts::ThreadStatus::Running;
+    feed.apply(|p| (p.changed(hidden[1].clone()), ()));
+    assert_eq!(read(&mut ws).await["card"]["id"], hidden[1].id.0);
+}

@@ -6,6 +6,8 @@ import { useDeferredValue, useEffect, useMemo, useState, useSyncExternalStore } 
 import { machineTransportId, parseRemoteMachineKey } from "../../lib/fleetMachineKey";
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
 import { PROJECT_THREAD_PAGE_COUNT, THREAD_LIST_V2_SETTLED_INITIAL_COUNT as PREVIEW } from "./threadListV2";
+import { THREAD_LIST_V2_LAUNCH_PAGE } from "./threadListV2LaunchFold";
+import { launchPagesByRowKey } from "./launchPages";
 import { useThreadListV2 } from "./useThreadListV2";
 
 type Input = Omit<Parameters<typeof useThreadListV2>[0], "settledLimit" | "pageProjectThreads"> & {
@@ -75,13 +77,6 @@ export function usePagedThreadList(input: Input) {
   if (scope !== budget.scope) reset();
   const limit = scope === budget.scope ? budget.limit : PREVIEW;
   const query = input.searchQuery.trim();
-  const list = useThreadListV2({
-    ...input,
-    pageProjectThreads: true,
-    settledLimit: limit,
-  });
-  const { layout, olderSettledShelf: legacy } = list;
-  const project = layout.projectWindow;
   const refs = input.projectRefs;
   const transport = input.environmentId === null ? null : machineTransportId(input.environmentId);
   const node = input.environmentId === null ? null : parseRemoteMachineKey(input.environmentId)?.nodeId;
@@ -90,6 +85,25 @@ export function usePagedThreadList(input: Input) {
   ).sort());
   const store = useMemo(() => pageStore(key), [key]);
   const sources = useSyncExternalStore(store.subscribe, store.snapshot);
+  const launchPages = useMemo(() => launchPagesByRowKey(sources), [sources]);
+  const list = useThreadListV2({
+    ...input,
+    pageProjectThreads: true,
+    settledLimit: limit,
+    launchUnsent: launchPages.unsent,
+  });
+  const { layout, olderSettledShelf: legacy } = list;
+  const project = layout.projectWindow;
+  // "More" lists loaded threads first, and asks the host for the next page once those run short.
+  const showMoreLaunched = (parentKey: string) => {
+    list.launchGroups.showAll(parentKey);
+    const target = launchPages.targets.get(parentKey);
+    if (target === undefined) return;
+    const unsent = launchPages.unsent.get(parentKey) ?? 0;
+    const marker = layout.launchMarkers?.find(({ entry }) => entry.kind === "launch-more" && entry.parentKey === parentKey);
+    const loadedHidden = marker?.entry.kind === "launch-more" ? marker.entry.hidden - unsent : 0;
+    if (loadedHidden < THREAD_LIST_V2_LAUNCH_PAGE) void target.pager.nextChildren(target.threadId, target.nodeId);
+  };
   const keys = refs && new Set(refs.map(ref => scopedProjectKey(ref.environmentId, ref.projectId)));
   const members = sources.flatMap(({ id, pager, pages }) => pages.flatMap(page => {
     if (page.projectId === null || page.remaining <= 0 ||
@@ -153,6 +167,7 @@ export function usePagedThreadList(input: Input) {
   };
   return {
     ...list,
+    launchGroups: { ...list.launchGroups, showAll: showMoreLaunched },
     paging: {
       hidden: query ? tails.reduce((sum, s) => sum + (s.tail?.remaining ?? 0), 0) : hidden,
       loading: query ? search.pending || tails.some(s => s.tail?.loading) : loading,

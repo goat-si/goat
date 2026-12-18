@@ -15,6 +15,32 @@ import { threadKey, threadKeyParts } from "../threadIdentity.ts";
 const lost = () => new Error(LOST_BEFORE_ANSWER);
 
 export abstract class HostClientConnection extends HostClientForge {
+  private knownLaunchPages = false;
+  private subscribedLaunchPages = false;
+  private pushEnabled = false;
+
+  protected applyCardsCapabilities() {
+    if (this.snapshot.connection !== "open") return;
+    if (this.hostFlags.push && !this.pushEnabled) {
+      this.pushEnabled = true;
+      // Desktop already batches renders per animation frame; 100 ms is the minimum host window.
+      this.send({ type: "set_push", coalesceMs: 100 });
+    }
+    if (!this.hostFlags.launchPages) return;
+    this.knownLaunchPages = true;
+    if (this.subscribedLaunchPages) return;
+    this.subscribePagedCards();
+  }
+
+  private subscribePagedCards() {
+    this.subscribedLaunchPages = true;
+    const subId = `cards-${++this.subCounter}`;
+    this.pageReads.cancel(false);
+    this.pageAnswers.length = 0;
+    this.setState({ ...this.snapshot.state, cardsSubId: subId, cardsCaughtUp: false });
+    this.fullSync = startCardsSubscription(subId, true, this.snapshot.state.cardCursor).fullSync;
+    this.send({ type: "subscribe_cards", subId, after: null, includeRemote: true, projectPage: { kind: "initial", launchChildren: true } });
+  }
   protected readonly pageReads = new ProjectReads(
     frame => this.send(frame), this.platform.timers, () => `project-page-${++this.subCounter}`,
   );
@@ -121,12 +147,14 @@ export abstract class HostClientConnection extends HostClientForge {
     const threads = freshThreadSubscriptions(this.snapshot.state.threads, this.watched.keys(), (id) => emptyThread(id, null), () => `thread-${++this.subCounter}`);
     const state = { ...this.snapshot.state, cardsSubId, cardsCaughtUp: false, threads };
     this.setState(state);
-    const { after, fullSync } = startCardsSubscription(cardsSubId, this.snapshot.fromCache || this.projectPages.partial, state.cardCursor);
+    this.pushEnabled = false;
+    this.subscribedLaunchPages = this.knownLaunchPages;
+    const { after, fullSync } = startCardsSubscription(cardsSubId, this.knownLaunchPages || this.snapshot.fromCache || this.projectPages.partial, state.cardCursor);
     this.fullSync = fullSync;
     // includeRemote (R-D): remote machines' cards too; a machine-scoped cards_reset then resets that machine only
     // (store.ts). A host without remote cards ignores it and serves local cards.
     this.send({ type: "subscribe_cards", subId: cardsSubId, after, includeRemote: true,
-      ...(after === null ? { projectPage: { kind: "initial" as const } } : {}),
+      ...(after === null ? { projectPage: { kind: "initial" as const, ...(this.knownLaunchPages ? { launchChildren: true } : {}) } } : {}),
     });
     const resubscribed = reviseThreadViews(threads, (t) => (this.watched.has(t.threadId) && t.subId ? this.subscribeThreadView(t) : t));
     if (resubscribed) this.setState({ ...this.snapshot.state, threads: { ...this.snapshot.state.threads, ...resubscribed } });
