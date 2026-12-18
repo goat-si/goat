@@ -32,8 +32,16 @@ const sameScope = (a: ProjectCardPage, b: ProjectCardPage) =>
 
 const identity = (id: string, node?: string) => JSON.stringify([node, id]);
 
+const sameEntries = (a: readonly ProjectPageState[], b: readonly ProjectPageState[]) =>
+  a.length === b.length && a.every((page, index) => page === b[index]);
+
 export class ProjectCardPager {
+  /** Every page: project and search windows, and launch pages (parentThreadId). */
+  private all: readonly ProjectPageState[] = [];
+  /** Project and search windows only: what every project reader saw before launch pages. */
   private pages: readonly ProjectPageState[] = [];
+  /** Launch pages: the quiet launched threads each launcher holds back. */
+  private launches: readonly ProjectPageState[] = [];
   private readonly listeners = new Set<() => void>();
   private readonly flights = new Map<string, Flight>();
   private ready = false;
@@ -55,6 +63,8 @@ export class ProjectCardPager {
 
   getSnapshot = () => this.pages;
 
+  getLaunchSnapshot = () => this.launches;
+
   getSearchSnapshot = () => this.searchWindow;
 
   private setSearch(window: SearchWindow | null) {
@@ -65,11 +75,16 @@ export class ProjectCardPager {
 
   get supported() { return this.ready; }
 
-  get partial() { return this.pages.some(page => page.remaining > 0); }
+  get partial() { return this.all.some(page => page.remaining > 0); }
 
   private publish(pages: readonly ProjectPageState[]) {
-    if (!pages.length && !this.pages.length) return;
-    this.pages = pages;
+    if (!pages.length && !this.all.length) return;
+    this.all = pages;
+    // A launch page update keeps the project snapshot's identity, and the other way round.
+    const projects = pages.filter(page => page.parentThreadId === undefined);
+    const launches = pages.filter(page => page.parentThreadId !== undefined);
+    if (!sameEntries(projects, this.pages)) this.pages = projects;
+    if (!sameEntries(launches, this.launches)) this.launches = launches;
     for (const listener of this.listeners) listener();
   }
 
@@ -77,7 +92,7 @@ export class ProjectCardPager {
     this.flights.clear();
     this.searchKey = "";
     this.setSearch(null);
-    return this.pages.map(page => page.loading ? { ...page, loading: false } : page);
+    return this.all.map(page => page.loading ? { ...page, loading: false } : page);
   }
 
   disconnect() {
@@ -110,7 +125,7 @@ export class ProjectCardPager {
     const pending = this.flights.get(key);
     if (pending) return pending.result;
     const update = (replacement: ProjectPageState) => {
-      this.publish(this.pages.map(entry => sameScope(entry, replacement) ? replacement : entry));
+      this.publish(this.all.map(entry => sameScope(entry, replacement) ? replacement : entry));
     };
     const flight: Flight = { changed: new Set(), result: Promise.resolve(false) };
     this.flights.set(key, flight);
@@ -161,7 +176,7 @@ export class ProjectCardPager {
   /** The page counting the quiet threads one launcher started that the host has not sent yet (launch_pages/1), or
    * undefined when every one of them is here. A collapsed launch group shows its total from this without the cards. */
   launchPage(parentThreadId: string, nodeId?: string): ProjectPageState | undefined {
-    return this.pages.find(page => page.parentThreadId === parentThreadId && page.nodeId === nodeId);
+    return this.launches.find(page => page.parentThreadId === parentThreadId && page.nodeId === nodeId);
   }
 
   /** Loads up to LAUNCH_PAGE_STEP more of one launcher's quiet launched threads (newest update first). */

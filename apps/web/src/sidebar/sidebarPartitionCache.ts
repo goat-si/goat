@@ -360,7 +360,11 @@ function partitionDelta(input: SidebarPartitionInput, previous: SidebarPartition
     if (scopedKeys !== null && isInSidebarProjectScope(next, scopedKeys) !== isInSidebarProjectScope(old, scopedKeys)) return null;
     // A launch family's rows (a launcher, a folded launched thread) fold together: kept only while nothing the fold,
     // ranks or sorts read changed (below), else the full pass.
-    if (previous.fold.childrenByParentKey.has(key) || previous.fold.parentKeyByKey.has(key) || previous.fold.liftByKey.has(key) || previous.fold.unseenKeys.has(key) || previous.attentionByOwnerKey.has(key)) familyChanged = true;
+    // A launched or organized thread outside its group (pinned, say) still joins one when it changes.
+    const nextCard = cardByKey.get(key);
+    const oldCard = previous.inputsKey.shellsData.cardByKey.get(key);
+    const linked = (nextCard !== undefined && !plainCard(nextCard, shellsData.relatedIds)) || (oldCard !== undefined && !plainCard(oldCard, shellsData.relatedIds));
+    if (linked || previous.fold.childrenByParentKey.has(key) || previous.fold.parentKeyByKey.has(key) || previous.fold.liftByKey.has(key) || previous.fold.unseenKeys.has(key) || previous.attentionByOwnerKey.has(key)) familyChanged = true;
   }
   const now = new Date().toISOString();
   const nowMs = Date.parse(now);

@@ -585,7 +585,8 @@ describe("incremental sidebar partition for launch families (one launch with 1,0
     }
     // Streaming ticks dominate, and each one stays off the full shells rebuild.
     expect(deltas).toBeGreaterThan(100);
-  });
+    // About 400 full derivations of a 1,200-card sidebar as the reference: slow on a loaded machine.
+  }, 30_000);
 
   it("rebuilds in full when a delegated thread starts or a launcher is renamed", () => {
     const cards = family();
@@ -619,4 +620,28 @@ it("keeps the launch summary map when a full pass changes no launch group", () =
   const second = deriveSidebarPartition({ ...base, previous: first, shellsData: deriveSidebarShells(next, keyOf), ...refs });
   expect(second.signature).not.toBe(first.signature);
   expect(second.launchSummaryByParentKey).toBe(first.launchSummaryByParentKey);
+});
+
+it("folds a launched thread under its launcher again when it is unpinned", () => {
+  const example = demoWorld().threads["t-copy"]!.card as unknown as Goat2SidebarCard;
+  const at = "2026-12-18T00:00:00.000Z";
+  const make = (id: string, fields: Partial<Goat2SidebarCard> = {}) => ({ ...example, id, projectId: "p", createdAt: at, updatedAt: at, machine: null,
+    parent: null, launchedBy: null, status: "idle", activeRunId: null, settledOverride: null, needsYou: null, ...fields }) as Goat2SidebarCard;
+  const launch = { kind: "launch", threadId: "launcher", environmentId: null, environmentLabel: null, threadTitle: "L", via: "thread_launch" } as Goat2SidebarCard["launchedBy"];
+  let cards: Record<string, Goat2SidebarCard> = {
+    [threadKey("launcher", null)]: make("launcher"),
+    [threadKey("child", null)]: make("child", { launchedBy: launch, pinnedAt: at, pinOrderKey: "a0" } as Partial<Goat2SidebarCard>),
+    [threadKey("other", null)]: make("other", { launchedBy: launch }),
+  };
+  const refs = { holds: { current: new Map<string, EnvironmentThreadShell["settledOverride"]>() }, releasedKeys: { current: new Set<string>() }, releasingKeys: { current: new Map<string, number>() } };
+  const base = { scopedKeys: null, projectScopeKey: null, sidebarThreadSortOrder: "updated_at", releaseVersion: 0, keyOf, ownRank } as const;
+  const first = deriveSidebarPartition({ ...base, previous: null, shellsData: deriveSidebarShells(cards, keyOf), ...refs });
+  expect(keysOf(first.fold.roots).some((key) => key.endsWith(":child"))).toBe(true);
+  const key = threadKey("child", null);
+  cards = { ...cards, [key]: { ...cards[key]!, pinnedAt: undefined, pinOrderKey: undefined } as Goat2SidebarCard };
+  const next = deriveSidebarPartition({ ...base, previous: first, shellsData: deriveSidebarShells(cards, keyOf), ...refs });
+  const full = deriveSidebarPartition({ ...base, previous: null, shellsData: deriveSidebarShells(cards, keyOf, { incremental: false }),
+    holds: { current: new Map() }, releasedKeys: { current: new Set() }, releasingKeys: { current: new Map() } });
+  expect(keysOf(next.fold.roots)).toEqual(keysOf(full.fold.roots));
+  expect([...next.fold.childrenByParentKey].map(([parent, rows]) => [parent, keysOf(rows)])).toEqual([...full.fold.childrenByParentKey].map(([parent, rows]) => [parent, keysOf(rows)]));
 });

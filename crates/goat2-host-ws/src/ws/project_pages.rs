@@ -126,6 +126,51 @@ fn quiet(card: &ThreadCard) -> bool {
             .is_none_or(Vec::is_empty)
 }
 
+/// Threads that launch, parent, fork or own a side chat of another card in \`cards\`.
+fn family_ids<'a>(cards: &[&'a ThreadCard]) -> HashSet<&'a str> {
+    cards
+        .iter()
+        .flat_map(|c| {
+            [
+                c.launched_by.as_ref().map(|p| p.thread_id.as_str()),
+                c.parent.as_ref().map(|p| p.thread_id.as_str()),
+                c.forked_from.as_ref().map(|p| p.thread_id.as_str()),
+                c.side_chat_of.as_ref().map(ThreadId::as_str),
+            ]
+        })
+        .flatten()
+        .collect()
+}
+
+/// The launcher a quiet launched thread folds under on every client, when that launcher is in \`cards\` (the same
+/// machine) and not archived. Clients fold only a plain launch (not a delegated task, a subagent, a pinned or a manually
+/// organized thread) under a launcher of the same machine; anything else is a row of its own, which must never be
+/// hidden. Unread threads stay out too, so a group's unseen state is exact.
+fn folded_launcher<'a>(
+    card: &'a ThreadCard,
+    launchers: &HashSet<&str>,
+    family: &HashSet<&str>,
+) -> Option<&'a str> {
+    let launch = card.launched_by.as_ref()?;
+    (launch.kind == goat2_contracts::LaunchLineageKind::Launch
+        && launch.via != Some(goat2_contracts::LaunchLineageVia::DelegateTask)
+        && launch.environment_id.is_none()
+        && card.organized_parent_thread_id.is_none()
+        && !card.unread
+        && quiet(card)
+        && !family.contains(card.id.as_str())
+        && launchers.contains(launch.thread_id.as_str()))
+    .then(|| launch.thread_id.as_str())
+}
+
+fn live_ids<'a>(cards: &[&'a ThreadCard]) -> HashSet<&'a str> {
+    cards
+        .iter()
+        .filter(|c| c.archived_at.is_none())
+        .map(|c| c.id.as_str())
+        .collect()
+}
+
 /// Preserve both sides of a family even when the parent's child counts are missing.
 fn roots<'a>(cards: &'a [&'a ThreadCard]) -> impl Iterator<Item = &'a ThreadCard> {
     let mut family = HashSet::new();
@@ -222,28 +267,12 @@ fn initial(
         }
     }
     if launch_children {
-        let family: HashSet<_> = cards
-            .iter()
-            .flat_map(|c| {
-                [
-                    c.launched_by.as_ref().map(|p| p.thread_id.as_str()),
-                    c.parent.as_ref().map(|p| p.thread_id.as_str()),
-                    c.forked_from.as_ref().map(|p| p.thread_id.as_str()),
-                    c.side_chat_of.as_ref().map(ThreadId::as_str),
-                ]
-            })
-            .flatten()
-            .collect();
+        let family = family_ids(cards);
+        let launchers = live_ids(cards);
         let mut groups: BTreeMap<&str, Vec<Key>> = BTreeMap::new();
         for card in cards {
-            if let Some(parent) = &card.launched_by
-                && quiet(card)
-                && !family.contains(card.id.as_str())
-            {
-                groups
-                    .entry(parent.thread_id.as_str())
-                    .or_default()
-                    .push(order.key(card));
+            if let Some(parent) = folded_launcher(card, &launchers, &family) {
+                groups.entry(parent).or_default().push(order.key(card));
                 hidden.insert(card.id.clone());
             }
         }
@@ -326,17 +355,9 @@ impl Hidden {
         if !coverage.ids.contains(&card.id) {
             return true;
         }
-        if ordinary(card) || (card.launched_by.is_some() && quiet(card)) {
-            let scope = card
-                .launched_by
-                .as_ref()
-                .map(|p| format!("launch:{}", p.thread_id.as_str()))
-                .or_else(|| {
-                    card.project_id
-                        .as_ref()
-                        .map(|p| format!("project:{}", p.as_str()))
-                });
-            let Some(project) = scope.as_ref().filter(|_| card.unread) else {
+        // Any change to a hidden launched thread goes out: its row may now sort above the launch cursor.
+        if card.launched_by.is_none() && ordinary(card) {
+            let Some(project) = card.project_id.as_ref().filter(|_| card.unread) else {
                 return false;
             };
             let shown = coverage.unread.entry(project.to_string()).or_default();
@@ -383,20 +404,7 @@ impl ProjectFeed {
         };
         for card in cards.iter().filter(|c| c.unread && ordinary(c)) {
             if let Some(project) = &card.project_id {
-                *coverage
-                    .unread
-                    .entry(format!("project:{}", project.as_str()))
-                    .or_default() += 1;
-            }
-        }
-        if self.launch_children {
-            for card in cards.iter().filter(|c| c.unread && quiet(c)) {
-                if let Some(parent) = &card.launched_by {
-                    *coverage
-                        .unread
-                        .entry(format!("launch:{}", parent.thread_id.as_str()))
-                        .or_default() += 1;
-                }
+                *coverage.unread.entry(project.to_string()).or_default() += 1;
             }
         }
         *self.hidden.coverage() = coverage;
@@ -419,20 +427,6 @@ impl ProjectFeed {
                 .filter(|card| card.launched_by.is_some() && hidden.contains(&card.id))
                 .map(|card| card.id.clone())
                 .collect();
-            for card in cards.iter().filter(|card| {
-                card.unread
-                    && card.launched_by.is_some()
-                    && quiet(card)
-                    && !hidden.contains(&card.id)
-            }) {
-                if let Some(parent) = &card.launched_by {
-                    *remote
-                        .coverage()
-                        .unread
-                        .entry(format!("launch:{}", parent.thread_id.as_str()))
-                        .or_default() += 1;
-                }
-            }
             self.hidden.remote_map().insert(node.to_owned(), remote);
         }
         changes.retain(|change| changed(change).is_none_or(|c| !hidden.contains(&c.id)));
@@ -616,26 +610,12 @@ pub(super) fn terminal(
             } else {
                 (Order::Updated, None)
             };
-            let family: HashSet<_> = cards
-                .iter()
-                .flat_map(|c| {
-                    [
-                        c.launched_by.as_ref().map(|p| p.thread_id.as_str()),
-                        c.parent.as_ref().map(|p| p.thread_id.as_str()),
-                        c.forked_from.as_ref().map(|p| p.thread_id.as_str()),
-                        c.side_chat_of.as_ref().map(ThreadId::as_str),
-                    ]
-                })
-                .flatten()
-                .collect();
+            let family = family_ids(&cards);
+            let launchers = live_ids(&cards);
             let keys = cards
                 .iter()
                 .filter(|c| {
-                    c.launched_by
-                        .as_ref()
-                        .is_some_and(|p| p.thread_id.as_str() == parent_thread_id)
-                        && quiet(c)
-                        && !family.contains(c.id.as_str())
+                    folded_launcher(c, &launchers, &family) == Some(parent_thread_id.as_str())
                 })
                 .map(|c| order.key(c))
                 .collect();

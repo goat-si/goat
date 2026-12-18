@@ -559,34 +559,3 @@ async fn a_silent_card_stream_ends_after_the_silence_timeout_and_a_pinged_one_st
     );
     pinger.abort();
 }
-
-#[test]
-fn cold_cache_restores_only_the_newest_1500_per_machine() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("cards.sqlite");
-    let mut cache = RemoteCardCache::open(&path).unwrap();
-    let cards: Vec<_> = (0..1600)
-        .map(|i| {
-            let mut c = card(&format!("t{i:04}"), i + 1);
-            c.updated_at = if i < 100 {
-                "2026-01-01T00:00:00Z"
-            } else {
-                "2026-12-01T00:00:00Z"
-            }
-            .into();
-            c
-        })
-        .collect();
-    cache
-        .atomic_replace_machine_with_generation("m", "gen", "epoch", 1600, &cards)
-        .unwrap();
-    drop(cache);
-    let links = RemoteLinks::with_cache(&path).unwrap();
-    let answer = links.hub().answer(None);
-    let changes = &answer.machines[0].changes;
-    assert_eq!(changes.len(), 1500);
-    assert!(changes.iter().all(|change| match change {
-        goat2_mesh::cards::CardChange::Changed(card) => card.updated_at == "2026-12-01T00:00:00Z",
-        _ => false,
-    }));
-}

@@ -229,6 +229,8 @@ export interface ThreadListV2LaunchGroupEntry {
   /** The first children's states, for the group's dots. */
   readonly states: readonly LaunchChildState[];
   readonly expanded: boolean;
+  /** Launched threads this client holds for the group (the host may hold back more). */
+  readonly loaded?: number;
 }
 
 export interface ThreadListV2LaunchMoreEntry {
@@ -298,6 +300,7 @@ export function appendWithLaunchChildren<
     label: launchGroupSummaryText(summary),
     states: summary.states.slice(0, MAX_DOTS),
     expanded,
+    loaded: children.length,
   });
   const routeIndex = children.findIndex((child) => context.routeKeys.has(keyOf(child)));
   const limit = context.limit(parentKey);

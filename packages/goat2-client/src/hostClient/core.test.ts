@@ -78,7 +78,7 @@ function setup(options: { readonly hidden?: boolean; readonly raf?: boolean } = 
 const card = (id: string): ThreadCard => ({ id, kind: "thread", title: id, status: "idle", cardSeq: 1, updatedAt: "2026-12-09T00:00:00Z" }) as unknown as ThreadCard;
 
 describe("desktop push and launch paging", () => {
-  it("negotiates capabilities once per connection and remembers launch paging on reconnect", () => {
+  it("negotiates capabilities once per connection and waits for each connection's own host_status", () => {
     const { sent, deliver, transition } = setup();
     const statusId = () => sent.filter((f) => f.type === "subscribe_host_status").at(-1)!.subId;
     expect(sent.filter((f) => f.type === "set_push")).toHaveLength(0);
@@ -89,9 +89,11 @@ describe("desktop push and launch paging", () => {
     expect(sent.filter((f) => f.type === "subscribe_cards").at(-1)).toMatchObject({ projectPage: { kind: "initial", launchChildren: true } });
     transition("closed");
     transition("open");
-    expect(sent.filter((f) => f.type === "subscribe_cards").at(-1)).toMatchObject({ projectPage: { kind: "initial", launchChildren: true } });
+    // A reconnect may reach an older host behind the same address: no launchChildren before its host_status.
+    expect(sent.filter((f) => f.type === "subscribe_cards").at(-1)!.projectPage).toEqual({ kind: "initial" });
     deliver({ type: "host_status", subId: statusId(), push: true, launchPages: true });
     expect(sent.filter((f) => f.type === "set_push")).toHaveLength(2);
+    expect(sent.filter((f) => f.type === "subscribe_cards").at(-1)).toMatchObject({ projectPage: { kind: "initial", launchChildren: true } });
   });
 
   it("ends the earlier cards subscription when it opts into launch paging", () => {
@@ -105,12 +107,10 @@ describe("desktop push and launch paging", () => {
     expect(paged).toMatchObject({ after: null, projectPage: { kind: "initial", launchChildren: true } });
   });
 
-  it("subscribes without launch paging when a host refuses it", () => {
-    const { sent, deliver, transition } = setup();
+  it("subscribes without launch paging when a host refuses it, and does not ask that connection again", () => {
+    const { sent, deliver } = setup();
     const statusId = () => sent.filter((f) => f.type === "subscribe_host_status").at(-1)!.subId;
     deliver({ type: "host_status", subId: statusId(), launchPages: true });
-    transition("closed");
-    transition("open");
     const remembered = sent.filter((f) => f.type === "subscribe_cards").at(-1)!;
     expect(remembered).toMatchObject({ projectPage: { kind: "initial", launchChildren: true } });
     deliver({ type: "error", subId: remembered.subId, code: "bad_frame", message: "unknown field launchChildren" });
@@ -118,6 +118,9 @@ describe("desktop push and launch paging", () => {
     const retry = sent.filter((f) => f.type === "subscribe_cards").at(-1)!;
     expect(retry.subId).not.toBe(remembered.subId);
     expect(retry.projectPage).toEqual({ kind: "initial" });
+    const count = sent.filter((f) => f.type === "subscribe_cards").length;
+    deliver({ type: "host_status", subId: statusId(), launchPages: true });
+    expect(sent.filter((f) => f.type === "subscribe_cards")).toHaveLength(count);
   });
 
   it("applies batched cards and merges delta cursors", () => {

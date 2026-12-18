@@ -36,4 +36,16 @@ describe("ProjectCardPager launch pages", () => {
     expect(requests).toEqual([{ kind: "children", parentThreadId: "launcher", nodeId: "peer", before: "cursor-1" }]);
     await expect(pager.nextChildren("launcher", "peer")).resolves.toBe(false);
   });
+  it("keeps launch pages out of the project snapshot, so project readers never page them", async () => {
+    const pager = new ProjectCardPager(async () => ({ cards: [], pages: [launch({ before: "cursor-2", remaining: 5 })] }), () => undefined);
+    const project = { projectId: "p", before: "x", totalCount: 30, remaining: 20 };
+    pager.replace([project, launch()]);
+    expect(pager.getSnapshot().map((page) => page.projectId)).toEqual(["p"]);
+    expect(pager.getLaunchSnapshot().map((page) => page.parentThreadId)).toEqual(["launcher"]);
+    expect(pager.partial).toBe(true);
+    const projects = pager.getSnapshot();
+    await pager.nextChildren("launcher");
+    expect(pager.getSnapshot()).toBe(projects);
+    expect(pager.launchPage("launcher")?.remaining).toBe(5);
+  });
 });

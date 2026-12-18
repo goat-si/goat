@@ -33,7 +33,7 @@ import { snoozeWakeLabel, type SnoozePreset } from "@goat2/client/snooze-presets
 import { nextShownOrder, threadSearchMatchKey, threadSearchSubject, type ShownOrder } from "@goat2/client-runtime/state/thread-search";
 import { foldSearchQuery, rankMessageMatches } from "@goat2/shared/paletteSearch";
 import { useSettledPaging } from "./useSettledPaging.tsx";
-import { FillWindow, pageScope, useProjectBudgets, useSidebarPages } from "./sidebarPaging.tsx";
+import { FillWindow, pageScope, useProjectBudgets, useSidebarLaunchPages, useSidebarPages } from "./sidebarPaging.tsx";
 import { SidebarSectionHeader } from "../components/sidebar/SidebarListMarkers.tsx";
 import { SidebarPriorityHeader } from "../components/sidebar/SidebarPriorityHeader.tsx";
 import { searchSidebarThreads, type SidebarSection } from "../components/Sidebar.logic.ts";
@@ -194,6 +194,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const threadParent = useThreadParent(hostClient, cards, cardByKey, localNodeId, props.onError, props.onOpenThread);
   const pager = hostClient?.projectPages;
   const pages = useSidebarPages(pager);
+  const launchPages = useSidebarLaunchPages(pager);
   const budgets = useProjectBudgets();
   const artifactFeed = useSidebarArtifactFeed(hostClient, cards); // GOAT Artifacts P1-D: the "Artifacts (N)" rows
   const threadGroups = useKeptThreadGroups(hostClient); // P15-6 (#5498): projects view sections, "Move to section"
@@ -376,7 +377,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const settledOrder = props.foldOpen ? shelf.listed : shelf.rendered;
   const launchPage = (key: string) => {
     const card = cardByKey.get(key);
-    return card ? pager?.launchPage(card.id, card.machine?.nodeId) : undefined;
+    return card ? launchPages.find((page) => page.parentThreadId === card.id && page.nodeId === card.machine?.nodeId) : undefined;
   };
   const remaining = (key: string) => launchPage(key)?.remaining ?? 0;
   const groups = useLaunchGroupShowMore(fold, activeKey, launchSummaryByParentKey, (key) => {

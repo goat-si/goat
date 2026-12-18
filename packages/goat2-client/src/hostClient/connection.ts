@@ -15,8 +15,10 @@ import { threadKey, threadKeyParts } from "../threadIdentity.ts";
 const lost = () => new Error(LOST_BEFORE_ANSWER);
 
 export abstract class HostClientConnection extends HostClientForge {
-  private knownLaunchPages = false;
+  /** This connection's cards subscription asks for launch pages; each connection learns them from its own host_status. */
   private subscribedLaunchPages = false;
+  /** This connection's host refused launch pages: it is not asked again until the next connection. */
+  private launchRefused = false;
   private pushEnabled = false;
   /** The cards subscription sent with launchChildren, until it is answered or replaced. */
   private launchSubId: string | null = null;
@@ -28,17 +30,15 @@ export abstract class HostClientConnection extends HostClientForge {
       // Desktop already batches renders per animation frame; 100 ms is the minimum host window.
       this.send({ type: "set_push", coalesceMs: 100 });
     }
-    if (!this.hostFlags.launchPages) return;
-    this.knownLaunchPages = true;
-    if (this.subscribedLaunchPages) return;
+    if (!this.hostFlags.launchPages || this.launchRefused || this.subscribedLaunchPages) return;
     this.resubscribeCards(true);
   }
 
-  /** An older host refuses launchChildren (bad_frame on that subscription, after a downgrade behind a remembered
-   * flag): forget the flag and subscribe without it. Returns whether the frame was that refusal. */
+  /** A host that refuses launchChildren (bad_frame on that subscription): subscribe without it for the rest of the
+   * connection. Returns whether the frame was that refusal. */
   protected refuseLaunchPages(frame: HostFrame): boolean {
     if (frame.type !== "error" || frame.code !== "bad_frame" || frame.subId === undefined || frame.subId !== this.launchSubId) return false;
-    this.knownLaunchPages = false;
+    this.launchRefused = true;
     this.resubscribeCards(false);
     return true;
   }
@@ -163,15 +163,17 @@ export abstract class HostClientConnection extends HostClientForge {
     const threads = freshThreadSubscriptions(this.snapshot.state.threads, this.watched.keys(), (id) => emptyThread(id, null), () => `thread-${++this.subCounter}`);
     const state = { ...this.snapshot.state, cardsSubId, cardsCaughtUp: false, threads };
     this.setState(state);
+    // The host behind this address may have changed: launch pages wait for this connection's own host_status.
     this.pushEnabled = false;
-    this.subscribedLaunchPages = this.knownLaunchPages;
-    const { after, fullSync } = startCardsSubscription(cardsSubId, this.knownLaunchPages || this.snapshot.fromCache || this.projectPages.partial, state.cardCursor);
+    this.subscribedLaunchPages = false;
+    this.launchRefused = false;
+    this.launchSubId = null;
+    const { after, fullSync } = startCardsSubscription(cardsSubId, this.snapshot.fromCache || this.projectPages.partial, state.cardCursor);
     this.fullSync = fullSync;
-    this.launchSubId = after === null && this.knownLaunchPages ? cardsSubId : null;
     // includeRemote (R-D): remote machines' cards too; a machine-scoped cards_reset then resets that machine only
     // (store.ts). A host without remote cards ignores it and serves local cards.
     this.send({ type: "subscribe_cards", subId: cardsSubId, after, includeRemote: true,
-      ...(after === null ? { projectPage: { kind: "initial" as const, ...(this.knownLaunchPages ? { launchChildren: true } : {}) } } : {}),
+      ...(after === null ? { projectPage: { kind: "initial" as const } } : {}),
     });
     const resubscribed = reviseThreadViews(threads, (t) => (this.watched.has(t.threadId) && t.subId ? this.subscribeThreadView(t) : t));
     if (resubscribed) this.setState({ ...this.snapshot.state, threads: { ...this.snapshot.state.threads, ...resubscribed } });

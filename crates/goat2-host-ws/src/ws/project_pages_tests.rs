@@ -498,24 +498,42 @@ async fn short_title_queries_continue_after_twenty_matches() {
     assert_eq!(all.len(), 31);
 }
 
+/// \`n\` launched threads of one launcher, and the launcher itself (the last card), as another machine sends them.
+fn peer_launch(n: usize, launch: serde_json::Value) -> Vec<ThreadCard> {
+    let mut cards: Vec<ThreadCard> = peer_roots(n)
+        .into_iter()
+        .map(|card| {
+            let mut value = serde_json::to_value(&card).unwrap();
+            value["launchedBy"] = launch.clone();
+            serde_json::from_value(value).unwrap()
+        })
+        .collect();
+    let mut launcher = remote_card("launcher", (n + 1) as u64);
+    launcher.kind = ThreadKind::User;
+    launcher.project_id = Some("p".into());
+    launcher.children = Default::default();
+    cards.push(launcher);
+    cards
+}
+
+fn plain_launch() -> serde_json::Value {
+    json!({"kind":"launch","threadId":"launcher","environmentId":null,"environmentLabel":null,"threadTitle":null})
+}
+
 #[tokio::test]
 async fn launch_window_pages_remote_children() {
     let (_dir, host, url) = push_host().await;
     let hub = RemoteCards::new(NonZeroUsize::new(1000).unwrap());
     *host.remote.lock().unwrap() = Some(hub.clone());
     let mut feed = hub.attach(machine("remote")).unwrap();
-    let mut cards = peer_roots(40);
-    for card in &mut cards {
-        let mut value = serde_json::to_value(&*card).unwrap();
-        value["launchedBy"] = json!({"kind":"launch","threadId":"launcher","environmentId":null,"environmentLabel":null,"threadTitle":null});
-        *card = serde_json::from_value(value).unwrap();
-    }
+    let cards = peer_launch(40, plain_launch());
     sync(&mut feed, &cards);
     let mut ws = connect(&url).await;
     let mut request = initial_request();
     request["projectPage"]["launchChildren"] = json!(true);
     let first = subscribe(&mut ws, None, request).await;
-    assert_eq!(ids(&first).len(), 11);
+    // The local fixture, the launcher and its ten newest launched threads.
+    assert_eq!(ids(&first).len(), 12);
     let page = &metadata(&first)["pages"][0];
     assert_eq!(page["parentThreadId"], "launcher");
     assert_eq!(page["nodeId"], "remote");
@@ -620,17 +638,12 @@ async fn launch_opt_out_keeps_the_same_project_frames() {
 }
 
 #[tokio::test]
-async fn remote_hidden_child_stays_hidden_until_active() {
+async fn remote_hidden_child_goes_out_on_any_change() {
     let (_dir, host, url) = push_host().await;
     let hub = RemoteCards::new(NonZeroUsize::new(1000).unwrap());
     *host.remote.lock().unwrap() = Some(hub.clone());
     let mut feed = hub.attach(machine("remote")).unwrap();
-    let mut cards = peer_roots(12);
-    for card in &mut cards {
-        let mut value = serde_json::to_value(&*card).unwrap();
-        value["launchedBy"] = json!({"kind":"launch","threadId":"launcher","environmentId":null,"environmentLabel":null,"threadTitle":null});
-        *card = serde_json::from_value(value).unwrap();
-    }
+    let cards = peer_launch(12, plain_launch());
     sync(&mut feed, &cards);
     let mut ws = connect(&url).await;
     let mut request = initial_request();
@@ -641,10 +654,47 @@ async fn remote_hidden_child_stays_hidden_until_active() {
         .filter(|c| !shown.contains(&c.id.0))
         .collect();
     assert_eq!(hidden.len(), 2);
-    hidden[0].card_seq = 13;
+    // A quiet change moves the row above the launch cursor, so it goes out too.
+    hidden[0].card_seq = 20;
+    hidden[0].updated_at = "2030-01-01T00:00:00Z".into();
     feed.apply(|p| (p.changed(hidden[0].clone()), ()));
-    hidden[1].card_seq = 14;
-    hidden[1].status = goat2_contracts::ThreadStatus::Running;
-    feed.apply(|p| (p.changed(hidden[1].clone()), ()));
-    assert_eq!(read(&mut ws).await["card"]["id"], hidden[1].id.0);
+    assert_eq!(read(&mut ws).await["card"]["id"], hidden[0].id.0);
+}
+
+#[tokio::test]
+async fn launched_threads_clients_do_not_fold_are_never_hidden() {
+    let delegated = json!({"kind":"launch","threadId":"launcher","environmentId":null,"environmentLabel":null,"threadTitle":null,"via":"delegate_task"});
+    let elsewhere = json!({"kind":"launch","threadId":"launcher","environmentId":"another","environmentLabel":null,"threadTitle":null});
+    let cases: Vec<(&str, Vec<ThreadCard>)> = vec![
+        ("delegated task", peer_launch(15, delegated)),
+        ("launcher on another machine", peer_launch(15, elsewhere)),
+        ("launcher not held", {
+            let mut cards = peer_launch(15, plain_launch());
+            cards.pop();
+            cards
+        }),
+        ("archived launcher", {
+            let mut cards = peer_launch(15, plain_launch());
+            cards.last_mut().unwrap().archived_at = Some("2026-01-01T00:00:00Z".into());
+            cards
+        }),
+        ("unread", peer_launch(15, plain_launch()).into_iter().map(|mut card| { card.unread = card.launched_by.is_some(); card }).collect()),
+    ];
+    for (name, cards) in cases {
+        let (_dir, host, url) = push_host().await;
+        let hub = RemoteCards::new(NonZeroUsize::new(1000).unwrap());
+        *host.remote.lock().unwrap() = Some(hub.clone());
+        let mut feed = hub.attach(machine("remote")).unwrap();
+        sync(&mut feed, &cards);
+        let mut ws = connect(&url).await;
+        let mut request = initial_request();
+        request["projectPage"]["launchChildren"] = json!(true);
+        let first = subscribe(&mut ws, None, request).await;
+        let launched = ids(&first).into_iter().filter(|id| id.starts_with("p-")).count();
+        assert_eq!(launched, 15, "{name}");
+        assert!(
+            metadata(&first)["pages"].as_array().unwrap().iter().all(|page| page.get("parentThreadId").is_none()),
+            "{name}"
+        );
+    }
 }
