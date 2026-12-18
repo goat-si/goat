@@ -136,6 +136,19 @@ public final class GoatNavigator {
         return true
     }
 
+    /// Makes the route the workspace page above the selected tab without changing the tab (RN pages opened
+    /// with `navigation.navigate` from a list, e.g. `LibraryTabScreen.tsx:533`). Leaves Settings, since a page
+    /// over the Settings list belongs to Settings only when it is a Settings page.
+    @discardableResult
+    public func showWorkspacePage(_ route: GoatRoute) -> Bool {
+        guard ensureDrawable(route) else { return false }
+        if isSettingsOpen && !route.name.isSettingsPage {
+            isSettingsOpen = false
+        }
+        path = [route]
+        return true
+    }
+
     /// RN `openSettings(navigation, page)` (`settings-navigation.ts:121-127`): opens the Settings tab with
     /// `page` above its list. Open sheets close because RN resets the root stack.
     @discardableResult

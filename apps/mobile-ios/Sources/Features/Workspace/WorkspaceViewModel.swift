@@ -525,11 +525,7 @@ public final class WorkspaceViewModel {
         // The thread becomes the workspace page above the current tab (phone push, iPad detail column).
         // Tab lanes porting RN `selectWorkspaceDetail` call sites use `navigator.selectDetail` instead.
         let route = GoatRoute.thread(.existing(GoatThreadRef(environmentId: machine ?? "", threadId: id)))
-        if navigator.registry.canDraw(route) {
-            navigator.path = [route]
-        } else {
-            navigator.onUnregisteredRoute(route)
-        }
+        navigator.showWorkspacePage(route)
     }
 
     /// Removes the selected thread (and anything pushed above it) from the workspace stack.

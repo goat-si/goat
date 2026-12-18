@@ -286,5 +286,12 @@ final class GoatNavigationTests: XCTestCase {
         XCTAssertNotNil(workspace.navigator.registry.view(for: workspace.navigator.path[0]), "The workspace draws existing threads")
         workspace.selectedThreadID = nil
         XCTAssertEqual(workspace.navigator.path, [])
+
+        // A thread opened while Settings is open leaves Settings, so the list and the page agree.
+        workspace.navigator.registry.register(.settings) { _ in Text("Settings") }
+        workspace.navigator.selectSettingsTab()
+        workspace.openThread(id: "thr-ios-scaffold")
+        XCTAssertFalse(workspace.navigator.isSettingsOpen)
+        XCTAssertEqual(workspace.selectedThreadID, "thr-ios-scaffold")
     }
 }

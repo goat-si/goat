@@ -33,6 +33,9 @@ public struct WorkspaceShellView: View {
                 }
             }
             .animation(.easeOut(duration: 0.16), value: viewModel.isAccountMenuPresented)
+            // In columns a tab reopens the page it last showed (`workspace-tab-navigation.ts:186-210`).
+            .onAppear { viewModel.navigator.usesColumns = useSplitView }
+            .onChange(of: useSplitView) { _, next in viewModel.navigator.usesColumns = next }
         }
         .goatPresentations(viewModel.navigator)
         .environment(viewModel.navigator)
