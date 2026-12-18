@@ -261,7 +261,7 @@ fn split_flags(args: &[String]) -> (&[String], &[String]) {
 /// `RunPipe` with its home, opener, streams and stop given. `stop` resolves on a stop signal or once nothing reads
 /// the output (`orphaned` then says which).
 #[allow(clippy::too_many_arguments)] // reason: Go's RunPipe arguments plus the injected home, opener and stop
-pub(super) async fn pipe<R, W>(
+pub(super) async fn pipe_cmd<R, W>(
     args: &[String],
     ch: Channel,
     home_of: impl FnOnce(&str) -> Result<Home, String>,
@@ -525,7 +525,7 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
                 Home::open_dir(tag(ch), std::path::Path::new(h)).map_err(|e| e.to_string())
             }
         };
-        pipe(
+        pipe_cmd(
             inv.args,
             ch,
             home_of,
@@ -575,7 +575,7 @@ mod tests {
         let task = tokio::spawn(async move {
             let orphaned = AtomicBool::new(false);
             let opener_of = move |_: &Peer| opener.map(|o| o as Arc<dyn SessionOpener>);
-            pipe(
+            pipe_cmd(
                 &a,
                 Channel::Release,
                 move |_| Ok(home),
