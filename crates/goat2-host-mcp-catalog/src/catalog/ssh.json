@@ -150,7 +150,7 @@
     "name": "goat_ssh_host_add",
     "aliases": ["connection.add_ssh", "goat_connection_add_ssh"],
     "summary": "Add a machine over SSH and join it to this fleet",
-    "description": "Connect an SSH host to this fleet: an alias from goat_ssh_host_list sshTargets or an address (user@host[:port]). GOAT checks the host key, signs in with keys only, installs or starts GOAT there and waits for it to join. A first-time key in a full-access run that traces back to a person is pinned directly; otherwise it returns needs_human and a person reviews it in Fleet > Add a machine. Agents never see a key or a trust token, and a changed key always fails. goat_connection_add_ssh runs the same handler.",
+    "description": "Connect an SSH host (alias from goat_ssh_host_list sshTargets or user@host[:port]) to this fleet. Signs in with keys only, verifies host key, and installs/starts GOAT. First-time keys pin directly in person-traced full-access runs; else returns needs_human for Fleet > Add a machine. Changed keys always fail; agents never see keys or trust tokens. Alias: goat_connection_add_ssh.",
     "effect": "write",
     "capability": "threads.remote",
     "requires": "thread",

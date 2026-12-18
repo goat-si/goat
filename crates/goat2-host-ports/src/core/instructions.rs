@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 use goat2_contracts::{ProviderOptionSelection, ProviderOptionSelectionValue};
 
+use super::instructions_framing::to_single_line;
 pub use super::instructions_framing::{
     MessageSender, REMOTE_DATA_NOTICE, RemoteReport, frame_literal, frame_remote_report,
     frame_remote_reports, with_message_sender_note,
