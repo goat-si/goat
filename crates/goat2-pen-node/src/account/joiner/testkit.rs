@@ -420,8 +420,8 @@ impl Seams for Fake {
         lock(&self.forgets).extend(list);
         Ok(())
     }
-    fn close_all_account_sessions(&self, _a: &Account) -> usize {
-        0
+    fn close_all_account_sessions<'a>(&'a self, _a: &'a Account) -> BoxFuture<'a, usize> {
+        Box::pin(async { 0 })
     }
     fn cancel_all_live_invites(&self, _a: &Account, _now: i64) -> Result<usize, String> {
         Ok(usize::from(self.any_live.swap(false, Ordering::SeqCst)))

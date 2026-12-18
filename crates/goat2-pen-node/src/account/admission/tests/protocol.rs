@@ -414,3 +414,25 @@ fn same_key_reads_lenient_base64url() {
     assert!(!same_key(&b.sign_pub_b64(), b.noise_pub()));
     assert!(!same_key("short", b.sign_pub()));
 }
+
+/// `closeAllAccountSessions` (account.go:2351-2361) closes inline: once it returns, every session it counted is
+/// closed 4401 (the deletion reports them closed only after that), and the slots are empty.
+#[tokio::test(flavor = "current_thread")]
+async fn closing_every_account_session_completes_before_it_returns() {
+    use futures_util::FutureExt as _;
+    let slots = Arc::new(Slots::default());
+    let mut held = Vec::new();
+    for _ in 0..3 {
+        let (m, j) = link_pair();
+        held.push((slots.reserve(&m).unwrap(), m, j));
+    }
+    assert_eq!(slots.close_all().await, 3);
+    assert_eq!(slots.taken(), 0);
+    for (_, _, j) in &held {
+        let got = j
+            .recv()
+            .now_or_never()
+            .expect("already closed, with no task left to run");
+        assert_eq!(got.unwrap_err().code(), close_code::NOT_ADMITTED);
+    }
+}

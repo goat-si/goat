@@ -531,9 +531,10 @@ pub trait Seams: Send + Sync {
         acct.forgets_add(&list)
     }
 
-    /// `func (d *Daemon) closeAllAccountSessions() int` (account.go:2351-2362: the account desk's slots, closed 4401).
-    fn close_all_account_sessions(&self, acct: &Account) -> usize {
-        acct.close_all_account_sessions()
+    /// `func (d *Daemon) closeAllAccountSessions() int` (account.go:2351-2362: the account desk's slots, closed 4401);
+    /// resolves once every close completed.
+    fn close_all_account_sessions<'a>(&'a self, acct: &'a Account) -> BoxFuture<'a, usize> {
+        Box::pin(acct.close_all_account_sessions())
     }
 
     // ---- part codes (boundinvite.go, codejoin.go) ----

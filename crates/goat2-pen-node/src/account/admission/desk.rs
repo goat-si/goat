@@ -91,14 +91,15 @@ impl Slots {
         }
     }
 
-    /// `closeAllAccountSessions` (`account.go:2351-2362`): empties the slots and closes each session 4401; the count.
-    pub(crate) fn close_all(&self) -> usize {
+    /// `closeAllAccountSessions` (`account.go:2351-2362`): empties the slots under the lock, then closes each session
+    /// 4401 outside it and returns (the count) only once every close completed, as Go's inline `Close`.
+    pub(crate) async fn close_all(&self) -> usize {
         let slots = std::mem::take(&mut *self.lock());
         let n = slots.len();
-        for s in slots {
-            let conn = s.conn.clone();
-            tokio::spawn(async move { conn.close(close_code::NOT_ADMITTED).await });
-        }
+        futures_util::future::join_all(
+            slots.iter().map(|s| s.conn.close(close_code::NOT_ADMITTED)),
+        )
+        .await;
         n
     }
 

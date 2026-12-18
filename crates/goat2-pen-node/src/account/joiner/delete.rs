@@ -265,7 +265,7 @@ impl Account {
             }
             (fence_err, self.revoke_temp_web())
         };
-        let closed = seams.close_all_account_sessions(self);
+        let closed = seams.close_all_account_sessions(self).await;
         let (pending, pending_err) = split(seams.pending_clear_all(self));
         let (invites, invites_err) = split(seams.cancel_all_live_invites(self, self.now_ms()));
         let (svc_invites, svc_err) = split(seams.clear_service_invites(self));
@@ -493,7 +493,7 @@ impl Account {
         if let Some(h) = &self.joiner.opts.delete_before_uplinks {
             h();
         }
-        let _ = seams.close_all_account_sessions(self);
+        let _ = seams.close_all_account_sessions(self).await;
         if opts.disconnect_relay || self.core.settings().zero_relay_anonymous {
             // A gated node's hold is on since step 1: only a sign-in reopens its uplinks. Go's `stopUplinks` and
             // `publishRelaysLocked` under `relaysMu` (account.go:2324-2329): the relay uplinks only, never the direct

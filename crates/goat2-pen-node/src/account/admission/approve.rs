@@ -334,8 +334,8 @@ impl Account {
     // sign-out).
 
     /// `closeAllAccountSessions`: closes every kind 0x04 session this member serves (an account deletion).
-    pub(crate) fn close_all_account_sessions(&self) -> usize {
-        self.admission.slots.close_all()
+    pub(crate) async fn close_all_account_sessions(&self) -> usize {
+        self.admission.slots.close_all().await
     }
 
     /// `d.forgets.add(fs)`.
