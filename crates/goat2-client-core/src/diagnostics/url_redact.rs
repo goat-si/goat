@@ -327,50 +327,86 @@ fn redact_query_pairs(query: &str, depth: u8) -> String {
 fn redact_nested_url_value(raw_val: &str, depth: u8) -> Option<String> {
     let raw_lower = raw_val.to_ascii_lowercase();
     let raw_is_url = raw_lower.contains("://") || raw_lower.starts_with("goat2-approve:");
+    let decoded_raw = percent_decode_ascii_lossy(raw_val);
+    let dec_raw_lower = decoded_raw.to_ascii_lowercase();
+    let decoded_is_url =
+        dec_raw_lower.contains("://") || dec_raw_lower.starts_with("goat2-approve:");
 
-    if raw_is_url {
-        // Preserve raw URL structure (do NOT percent-decode `%2f` inside userinfo into `/` before
-        // locating the authority `@`).
-        if depth == 0 {
-            return if raw_lower.contains('@')
-                || raw_lower.contains("%40")
-                || raw_lower.contains('?')
-                || raw_lower.starts_with("goat2-approve:")
-            {
-                Some(REDACTED_PLACEHOLDER.to_owned())
-            } else {
-                None
-            };
-        }
-        let scrubbed = redact_url_depth(raw_val, depth - 1);
-        return (scrubbed != raw_val).then_some(scrubbed);
-    }
-
-    let decoded = percent_decode_ascii_lossy(raw_val);
-    let dec_lower = decoded.to_ascii_lowercase();
-    let decoded_is_url = dec_lower.contains("://") || dec_lower.starts_with("goat2-approve:");
-    if !decoded_is_url {
+    if !raw_is_url && !decoded_is_url {
         return None;
     }
+
     if depth == 0 {
-        return if dec_lower.contains('@')
-            || dec_lower.contains('?')
-            || dec_lower.starts_with("goat2-approve:")
-        {
+        return if has_nested_url_risk(&raw_lower) || has_nested_url_risk(&dec_raw_lower) {
             Some(REDACTED_PLACEHOLDER.to_owned())
         } else {
             None
         };
     }
-    let scrubbed = redact_url_depth(&decoded, depth - 1);
-    if scrubbed != decoded {
-        Some(scrubbed)
-    } else if dec_lower.contains('@') {
-        // Ambiguous encoded structure (e.g. encoded slash inside encoded userinfo): fail closed.
-        Some(REDACTED_PLACEHOLDER.to_owned())
+
+    // Step 1: When the raw value already exposes URL structure, scrub it first so `%2f` inside
+    // raw userinfo is stripped BEFORE decoding.
+    let step1 = if raw_is_url {
+        redact_url_depth(raw_val, depth - 1)
+    } else {
+        raw_val.to_owned()
+    };
+
+    // Step 2: Also decode percent-encoded delimiters (e.g. literal `wss://` with `%40` or `%3F`)
+    // and run a second bounded scrub on the decoded representation.
+    let decoded = percent_decode_ascii_lossy(&step1);
+    let dec_lower = decoded.to_ascii_lowercase();
+    let step2 = if dec_lower.contains("://") || dec_lower.starts_with("goat2-approve:") {
+        redact_url_depth(&decoded, depth - 1)
+    } else {
+        decoded.clone()
+    };
+
+    // Step 3: Fail closed if residual encoded delimiters (`%40`, `%3f`, `%23`) or unredacted `@`
+    // remain after both raw and decoded passes.
+    let step2_lower = step2.to_ascii_lowercase();
+    if has_residual_unredacted_nested_secret(&step2, &step2_lower) {
+        return Some(REDACTED_PLACEHOLDER.to_owned());
+    }
+
+    if step2 != decoded {
+        Some(step2)
+    } else if step1 != raw_val {
+        Some(step1)
     } else {
         None
     }
+}
+
+fn has_nested_url_risk(lower: &str) -> bool {
+    lower.contains('@')
+        || lower.contains("%40")
+        || lower.contains('?')
+        || lower.contains("%3f")
+        || lower.contains('#')
+        || lower.contains("%23")
+        || lower.starts_with("goat2-approve:")
+}
+
+fn has_residual_unredacted_nested_secret(scrubbed: &str, lower: &str) -> bool {
+    if lower.contains("%40") || lower.contains("%3f") || lower.contains("%23") {
+        return true;
+    }
+    if let Some(scheme_sep) = scrubbed.find("://") {
+        let after = &scrubbed[scheme_sep + 3..];
+        let auth_end = after.find(['/', '?', '#']).unwrap_or(after.len());
+        let auth = &after[..auth_end];
+        if let Some(at_idx) = auth.rfind('@')
+            && &auth[..at_idx] != REDACTED_PLACEHOLDER
+        {
+            return true;
+        }
+        // Ambiguous encoded slash placed `@` after `/` in decoded form: fail closed.
+        if after[auth_end..].contains('@') {
+            return true;
+        }
+    }
+    false
 }
 
 fn is_url_start_boundary(bytes: &[u8], pos: usize) -> bool {

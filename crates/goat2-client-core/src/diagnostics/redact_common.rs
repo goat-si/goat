@@ -97,8 +97,11 @@ pub(super) fn skip_ascii_ws(bytes: &[u8], mut idx: usize) -> usize {
 }
 
 /// Advance past an escaped JSON-interior quoted string starting at `\"` (`backslash_start`).
-/// Respects double-escaping (`\\\"` is an escaped literal quote inside the value, not the closing
-/// delimiter; only a single unescaped `\"` terminates the value). Fails closed to `bytes.len()`.
+///
+/// Under two escaping layers (quoted value inside a JSON string), a closing quote preceded by `m`
+/// literal backslashes serializes as `4m + 1` backslashes + `"` (`bs_count % 4 == 1`: 1, 5, 9, …),
+/// whereas an escaped literal quote inside the value serializes as `4m + 3` backslashes + `"`
+/// (`bs_count % 4 == 3`: 3, 7, 11, …). Fails closed to `bytes.len()`.
 pub(super) fn scan_escaped_quoted_value_fail_closed(bytes: &[u8], backslash_start: usize) -> usize {
     let mut idx = backslash_start + 2;
     while idx < bytes.len() {
@@ -109,11 +112,9 @@ pub(super) fn scan_escaped_quoted_value_fail_closed(bytes: &[u8], backslash_star
             }
             let bs_count = idx - bs_start;
             if idx < bytes.len() && bytes[idx] == b'"' {
-                if bs_count == 1 {
-                    // Single `\"` is the closing delimiter of the inner escaped string.
+                if bs_count % 4 == 1 {
                     return idx + 1;
                 }
-                // `\\\"` (or more backslashes + `"`) is an escaped literal quote inside the value.
                 idx += 1;
             }
             continue;
