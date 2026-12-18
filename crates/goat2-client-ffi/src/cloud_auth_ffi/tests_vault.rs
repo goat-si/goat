@@ -1,5 +1,7 @@
-//! Cross-handle, distinct-proxy, and durable wipe-latch regression tests (`M1-B` Round 2).
+//! Cross-handle, distinct-proxy, policy-binding, namespace-isolation, and durable wipe-marker
+//! regression tests (`M1-B` Rounds 2 & 3).
 
+use crate::cloud_auth_ffi::marker::default_marker_path;
 use crate::cloud_auth_ffi::tests::{
     MockDpopBridge, MockSecretBridge, SENTINEL_ACCESS, test_config,
 };
@@ -9,6 +11,7 @@ use crate::cloud_auth_ffi::{
 };
 use crate::dpop_signer_ffi::DpopSignerBridge;
 use crate::secret_store_ffi::{FfiSecretStoreError, SecretStoreBridge};
+use goat2_client_core::cloud_auth::TokenVault;
 use std::sync::{Arc, Mutex};
 
 /// Distinct wrapper type allocating a separate `Arc<dyn SecretStoreBridge>` proxy pointing at the
@@ -64,7 +67,6 @@ fn two_managers_same_vault_share_session_refresh_and_revocation() {
         )
         .unwrap();
 
-    // B observes the shared session and A enters refresh.
     assert_eq!(
         mgr_b.session_state(10_001).unwrap(),
         FfiCloudSessionState::Authenticated
@@ -80,10 +82,7 @@ fn two_managers_same_vault_share_session_refresh_and_revocation() {
         other => panic!("expected Proceed, got {other:?}"),
     };
 
-    // B revokes the shared session.
     mgr_b.mark_revoked().unwrap();
-
-    // A MUST immediately see Revoked, fail bound DPoP minting, and fail stale commit_refresh!
     assert_eq!(
         mgr_a.session_state(50_001).unwrap(),
         FfiCloudSessionState::Revoked
@@ -113,7 +112,6 @@ fn two_managers_same_vault_share_session_refresh_and_revocation() {
         Err(FfiCloudAuthError::Conflict { .. })
     ));
 
-    // A third handle C for the same vault cannot restore the revoked session either.
     let mgr_c = CloudAuthManagerHandle::new(
         Arc::clone(&store) as Arc<dyn SecretStoreBridge>,
         Arc::clone(&signer) as Arc<dyn DpopSignerBridge>,
@@ -183,7 +181,6 @@ fn distinct_forwarding_proxies_coordinate_via_stable_vault_namespace() {
         )
         .unwrap();
 
-    // Reentrant restore via DISTINCT proxy B during A's delete callback MUST fail closed with Conflict!
     let reentrant = Arc::new(Mutex::new(None));
     let mgr_b_clone = Arc::clone(&mgr_b);
     let slot = Arc::clone(&reentrant);
@@ -203,62 +200,120 @@ fn distinct_forwarding_proxies_coordinate_via_stable_vault_namespace() {
 }
 
 #[test]
-fn failed_wipe_survives_handle_recreation_and_durable_marker_blocks_cold_restore() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let marker_path = dir.path().join("pending-wipe.json");
-    let marker_str = marker_path.to_str().unwrap().to_owned();
-
+fn conflicting_security_policy_on_same_namespace_fails_closed() {
     let store = Arc::new(MockSecretBridge::default());
     let signer = Arc::new(MockDpopBridge::default());
 
-    let mut cfg = test_config("test.wipe_failed_recreate");
-    cfg.pending_wipe_marker_path = Some(marker_str.clone());
-
-    let mgr = CloudAuthManagerHandle::new(
+    let mut dev_cfg = test_config("test.immutable_policy");
+    dev_cfg.allow_loopback_http = true;
+    let dev_mgr = CloudAuthManagerHandle::new(
         Arc::clone(&store) as Arc<dyn SecretStoreBridge>,
         Arc::clone(&signer) as Arc<dyn DpopSignerBridge>,
-        cfg.clone(),
+        dev_cfg,
+    )
+    .unwrap();
+    drop(dev_mgr);
+
+    // A strict handle on the same namespace MUST fail closed instead of silently inheriting dev loopback!
+    let mut strict_cfg = test_config("test.immutable_policy");
+    strict_cfg.allow_loopback_http = false;
+    assert!(matches!(
+        CloudAuthManagerHandle::new(
+            Arc::clone(&store) as Arc<dyn SecretStoreBridge>,
+            Arc::clone(&signer) as Arc<dyn DpopSignerBridge>,
+            strict_cfg,
+        ),
+        Err(FfiCloudAuthError::Conflict { .. })
+    ));
+}
+
+#[test]
+fn distinct_namespaces_use_disjoint_secret_store_keys() {
+    let shared_store = Arc::new(MockSecretBridge::default());
+    let signer = Arc::new(MockDpopBridge::default());
+
+    let mgr_a = CloudAuthManagerHandle::new(
+        Arc::clone(&shared_store) as Arc<dyn SecretStoreBridge>,
+        Arc::clone(&signer) as Arc<dyn DpopSignerBridge>,
+        test_config("test.disjoint_ns.a"),
+    )
+    .unwrap();
+    let mgr_b = CloudAuthManagerHandle::new(
+        Arc::clone(&shared_store) as Arc<dyn SecretStoreBridge>,
+        Arc::clone(&signer) as Arc<dyn DpopSignerBridge>,
+        test_config("test.disjoint_ns.b"),
     )
     .unwrap();
 
+    mgr_a
+        .sign_in(
+            FfiCloudTokensInput::new("acct-a".into(), SENTINEL_ACCESS.into(), None, 200_000, None),
+            1_000,
+        )
+        .unwrap();
+
+    // B cannot restore A's session and B's mark_revoked leaves A's persisted bundle untouched.
+    assert!(mgr_b.restore_session(1_001).unwrap().is_none());
+    mgr_b.mark_revoked().unwrap();
+    assert!(
+        shared_store
+            .entries
+            .lock()
+            .unwrap()
+            .contains_key(&TokenVault::tokens_key("test.disjoint_ns.a"))
+    );
+    assert_eq!(
+        mgr_a.session_state(1_002).unwrap(),
+        FfiCloudSessionState::Authenticated
+    );
+}
+
+#[test]
+fn default_marker_survives_restart_and_marker_write_error_still_wipes_store() {
+    let store = Arc::new(MockSecretBridge::default());
+    let signer = Arc::new(MockDpopBridge::default());
+
+    // Part A: default marker path (pending_wipe_marker_path = None) is always written on teardown.
+    let ns_default = format!("test.default_marker.{}", std::process::id());
+    let default_marker = default_marker_path(&ns_default);
+    let _ = std::fs::remove_file(&default_marker);
+
+    let cfg = test_config(&ns_default);
+    assert!(cfg.pending_wipe_marker_path.is_none());
+    let mgr = CloudAuthManagerHandle::new(
+        Arc::clone(&store) as Arc<dyn SecretStoreBridge>,
+        Arc::clone(&signer) as Arc<dyn DpopSignerBridge>,
+        cfg,
+    )
+    .unwrap();
     mgr.sign_in(
-        FfiCloudTokensInput::new("acct-w".into(), SENTINEL_ACCESS.into(), None, 200_000, None),
+        FfiCloudTokensInput::new(
+            "acct-def".into(),
+            SENTINEL_ACCESS.into(),
+            None,
+            200_000,
+            None,
+        ),
         1_000,
     )
     .unwrap();
 
-    // Lock the Keychain/store so mark_revoked fails to delete tokens.
     *store.fail_with.lock().unwrap() = Some(FfiSecretStoreError::Locked {
-        reason: "device locked".into(),
+        reason: "locked".into(),
     });
     assert!(matches!(
         mgr.mark_revoked(),
         Err(FfiCloudAuthError::SecretStoreLocked { .. })
     ));
     assert!(
-        marker_path.is_file(),
-        "durable pending-wipe marker must exist"
+        default_marker.is_file(),
+        "default config must persist durable pending-wipe marker"
     );
 
-    // Unlock store, drop the manager, recreate a new manager for the SAME namespace: restore MUST fail.
+    // Cold-process simulation: fresh namespace pointing at that same default marker path is blocked.
     *store.fail_with.lock().unwrap() = None;
-    drop(mgr);
-
-    let recreated = CloudAuthManagerHandle::new(
-        Arc::clone(&store) as Arc<dyn SecretStoreBridge>,
-        Arc::clone(&signer) as Arc<dyn DpopSignerBridge>,
-        cfg,
-    )
-    .unwrap();
-    assert!(matches!(
-        recreated.restore_session(3_000),
-        Err(FfiCloudAuthError::Conflict { .. })
-    ));
-
-    // Simulate a FULL COLD PROCESS RESTART (fresh vault namespace pointing at the same durable marker):
-    // restore MUST STILL fail closed with Conflict!
-    let mut cold_cfg = test_config("test.wipe_failed_cold_restart");
-    cold_cfg.pending_wipe_marker_path = Some(marker_str);
+    let mut cold_cfg = test_config(&format!("test.default_marker_cold.{}", std::process::id()));
+    cold_cfg.pending_wipe_marker_path = Some(default_marker.to_str().unwrap().to_owned());
     let cold_mgr = CloudAuthManagerHandle::new(
         Arc::clone(&store) as Arc<dyn SecretStoreBridge>,
         Arc::clone(&signer) as Arc<dyn DpopSignerBridge>,
@@ -266,11 +321,132 @@ fn failed_wipe_survives_handle_recreation_and_durable_marker_blocks_cold_restore
     )
     .unwrap();
     assert!(matches!(
-        cold_mgr.restore_session(4_000),
+        cold_mgr.restore_session(2_000),
         Err(FfiCloudAuthError::Conflict { .. })
     ));
+    mgr.mark_revoked().unwrap();
+    assert!(!default_marker.exists());
 
-    // Retrying mark_revoked once unlocked completes the wipe and removes the durable marker!
-    cold_mgr.mark_revoked().unwrap();
-    assert!(!marker_path.exists());
+    // Part B: Unwritable marker path (directory) STILL wipes a functioning SecretStore, returns Err,
+    // and keeps WipeFailed latched!
+    let dir = tempfile::tempdir().expect("tempdir");
+    let bad_marker = dir.path().join("marker-is-dir");
+    std::fs::create_dir(&bad_marker).unwrap();
+
+    let store_b = Arc::new(MockSecretBridge::default());
+    let ns_b = "test.marker_write_err_still_wipes";
+    let mut cfg_b = test_config(ns_b);
+    cfg_b.pending_wipe_marker_path = Some(bad_marker.to_str().unwrap().to_owned());
+    let mgr_b = CloudAuthManagerHandle::new(
+        Arc::clone(&store_b) as Arc<dyn SecretStoreBridge>,
+        Arc::clone(&signer) as Arc<dyn DpopSignerBridge>,
+        cfg_b,
+    )
+    .unwrap();
+    // Seed directly into store_b since sign_in preflight rejects directory marker.
+    TokenVault::save_session_for(
+        &crate::secret_store_ffi::SecretStoreBridgeAdapter::new(
+            Arc::clone(&store_b) as Arc<dyn SecretStoreBridge>
+        ),
+        ns_b,
+        &goat2_client_core::cloud_auth::StoredCloudTokens {
+            account_id: "acct-b".into(),
+            access_token: zeroize::Zeroizing::new(SENTINEL_ACCESS.into()),
+            refresh_token: None,
+            expires_at_ms: 200_000,
+            dpop_thumbprint: None,
+        },
+    )
+    .unwrap();
+    assert!(mgr_b.mark_revoked().is_err());
+    assert!(
+        !store_b
+            .entries
+            .lock()
+            .unwrap()
+            .contains_key(&TokenVault::tokens_key(ns_b)),
+        "functioning SecretStore must still be wiped even when marker write fails"
+    );
+    assert!(matches!(
+        mgr_b.restore_session(3_000),
+        Err(FfiCloudAuthError::Conflict { .. })
+    ));
+}
+
+#[test]
+fn sign_in_preflights_marker_and_rolls_back_on_post_write_marker_clear_failure() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let marker = dir.path().join("wipe-marker");
+    let store = Arc::new(MockSecretBridge::default());
+    let signer = Arc::new(MockDpopBridge::default());
+
+    let ns = "test.sign_in_marker_failure";
+    let mut cfg = test_config(ns);
+    cfg.pending_wipe_marker_path = Some(marker.to_str().unwrap().to_owned());
+    let mgr = CloudAuthManagerHandle::new(
+        Arc::clone(&store) as Arc<dyn SecretStoreBridge>,
+        Arc::clone(&signer) as Arc<dyn DpopSignerBridge>,
+        cfg,
+    )
+    .unwrap();
+
+    mgr.sign_in(
+        FfiCloudTokensInput::new("acct-A".into(), "goat_at_A".into(), None, 200_000, None),
+        1_000,
+    )
+    .unwrap();
+
+    // Case 1: Preflight blocks sign_in(B) BEFORE overwriting A when marker is a directory.
+    std::fs::create_dir(&marker).unwrap();
+    assert!(
+        mgr.sign_in(
+            FfiCloudTokensInput::new("acct-B".into(), "goat_at_B".into(), None, 300_000, None),
+            2_000,
+        )
+        .is_err()
+    );
+    assert_eq!(
+        mgr.session_meta(2_001).unwrap().unwrap().account_id,
+        "acct-A"
+    );
+    assert!(
+        store
+            .entries
+            .lock()
+            .unwrap()
+            .get(&TokenVault::tokens_key(ns))
+            .unwrap()
+            .contains("acct-A")
+    );
+    std::fs::remove_dir(&marker).unwrap();
+
+    // Case 2: Concurrent post-write marker corruption (marker turns into directory during set_secret)
+    // MUST invalidate live session A, remove newly written B from store, and latch recovery!
+    let marker_for_hook = marker.clone();
+    *store.on_set.lock().unwrap() = Some(Box::new(move || {
+        std::fs::create_dir(&marker_for_hook).unwrap();
+    }));
+    assert!(
+        mgr.sign_in(
+            FfiCloudTokensInput::new("acct-B".into(), "goat_at_B".into(), None, 300_000, None),
+            3_000,
+        )
+        .is_err()
+    );
+    assert_eq!(
+        mgr.session_state(3_001).unwrap(),
+        FfiCloudSessionState::SignedOut
+    );
+    assert!(
+        !store
+            .entries
+            .lock()
+            .unwrap()
+            .contains_key(&TokenVault::tokens_key(ns)),
+        "new bundle B must be wiped on post-write marker-clear failure"
+    );
+    assert!(matches!(
+        mgr.restore_session(3_002),
+        Err(FfiCloudAuthError::Conflict { .. })
+    ));
 }

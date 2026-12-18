@@ -2,7 +2,7 @@
 
 use crate::cloud_auth::types::{
     CLOUD_META_SECRET_KEY, CLOUD_TOKENS_SECRET_KEY, CloudAuthError, CloudSessionMeta,
-    CloudSessionState,
+    CloudSessionState, DEFAULT_VAULT_NAMESPACE, validate_vault_namespace,
 };
 use crate::cloud_auth::validator::{validate_account_id, validate_token_material};
 use crate::contracts::{CoreContractError, SecretStore};
@@ -138,18 +138,40 @@ struct PersistedTokenBundleOwned {
     dpop_thumbprint: Option<String>,
 }
 
-/// Stateless persistence adapter storing one atomic versioned bundle under
-/// [`CLOUD_TOKENS_SECRET_KEY`] and deriving non-secret metadata from it.
+/// Stateless persistence adapter storing one atomic versioned bundle per `vault_namespace`.
+///
+/// The default namespace (`goat.cloud.default`) uses [`CLOUD_TOKENS_SECRET_KEY`] (and cleans legacy
+/// [`CLOUD_META_SECRET_KEY`] on wipe). Non-default namespaces derive disjoint storage keys so
+/// separate namespaces sharing one [`SecretStore`] can never read, overwrite, or wipe each other.
 pub struct TokenVault;
 
 impl TokenVault {
-    /// Atomically persist validated tokens under a single `SecretStore` key.
-    ///
-    /// A failed write never destroys any previously stored valid session.
+    /// Derive the disjoint `SecretStore` key for `vault_namespace`.
+    pub fn tokens_key(vault_namespace: &str) -> String {
+        if vault_namespace == DEFAULT_VAULT_NAMESPACE {
+            CLOUD_TOKENS_SECRET_KEY.to_owned()
+        } else {
+            format!("{CLOUD_TOKENS_SECRET_KEY}.{vault_namespace}")
+        }
+    }
+
+    /// Atomically persist validated tokens under the default namespace key.
     pub fn save_session(
         store: &dyn SecretStore,
         tokens: &StoredCloudTokens,
     ) -> Result<(), CloudAuthError> {
+        Self::save_session_for(store, DEFAULT_VAULT_NAMESPACE, tokens)
+    }
+
+    /// Atomically persist validated tokens under the disjoint key for `vault_namespace`.
+    ///
+    /// A failed write never destroys any previously stored valid session.
+    pub fn save_session_for(
+        store: &dyn SecretStore,
+        vault_namespace: &str,
+        tokens: &StoredCloudTokens,
+    ) -> Result<(), CloudAuthError> {
+        validate_vault_namespace(vault_namespace)?;
         tokens.validate()?;
 
         let bundle = PersistedTokenBundleRef {
@@ -167,15 +189,26 @@ impl TokenVault {
             })
         })?);
 
-        store.set_secret(CLOUD_TOKENS_SECRET_KEY, encoded_tokens.as_str())?;
+        let key = Self::tokens_key(vault_namespace);
+        store.set_secret(&key, encoded_tokens.as_str())?;
         Ok(())
     }
 
-    /// Load and validate the atomic cloud token bundle from `store`. Returns `Ok(None)` when absent.
+    /// Load and validate the atomic cloud token bundle for the default namespace.
     pub fn load_session(
         store: &dyn SecretStore,
     ) -> Result<Option<StoredCloudTokens>, CloudAuthError> {
-        let Some(raw_tokens) = store.get_secret(CLOUD_TOKENS_SECRET_KEY)? else {
+        Self::load_session_for(store, DEFAULT_VAULT_NAMESPACE)
+    }
+
+    /// Load and validate the atomic cloud token bundle for `vault_namespace`.
+    pub fn load_session_for(
+        store: &dyn SecretStore,
+        vault_namespace: &str,
+    ) -> Result<Option<StoredCloudTokens>, CloudAuthError> {
+        validate_vault_namespace(vault_namespace)?;
+        let key = Self::tokens_key(vault_namespace);
+        let Some(raw_tokens) = store.get_secret(&key)? else {
             return Ok(None);
         };
         let bundle: PersistedTokenBundleOwned =
@@ -202,13 +235,28 @@ impl TokenVault {
         Ok(Some(tokens))
     }
 
-    /// Delete the primary atomic token bundle and any legacy metadata key from `store`.
-    /// Attempts both keys and surfaces the first error so cleanup failures are never silently ignored.
+    /// Delete the primary atomic token bundle (and legacy metadata key) for the default namespace.
     pub fn wipe_session(store: &dyn SecretStore) -> Result<(), CloudAuthError> {
-        let primary = store.delete_secret(CLOUD_TOKENS_SECRET_KEY);
-        let legacy = store.delete_secret(CLOUD_META_SECRET_KEY);
-        primary?;
-        legacy?;
-        Ok(())
+        Self::wipe_session_for(store, DEFAULT_VAULT_NAMESPACE)
+    }
+
+    /// Delete the disjoint token bundle for `vault_namespace`. Legacy [`CLOUD_META_SECRET_KEY`] is
+    /// deleted only for [`DEFAULT_VAULT_NAMESPACE`] so other namespaces never touch shared keys.
+    pub fn wipe_session_for(
+        store: &dyn SecretStore,
+        vault_namespace: &str,
+    ) -> Result<(), CloudAuthError> {
+        validate_vault_namespace(vault_namespace)?;
+        let key = Self::tokens_key(vault_namespace);
+        let primary = store.delete_secret(&key);
+        if vault_namespace == DEFAULT_VAULT_NAMESPACE {
+            let legacy = store.delete_secret(CLOUD_META_SECRET_KEY);
+            primary?;
+            legacy?;
+            Ok(())
+        } else {
+            primary?;
+            Ok(())
+        }
     }
 }

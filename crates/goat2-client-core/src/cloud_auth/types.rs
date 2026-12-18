@@ -126,21 +126,27 @@ impl Default for CloudAuthConfig {
     }
 }
 
+/// Validate a logical vault namespace (`1..=128` ASCII `[A-Za-z0-9._-]`, no `".."` segments).
+pub(crate) fn validate_vault_namespace(vault_namespace: &str) -> Result<(), CloudAuthError> {
+    if vault_namespace.is_empty()
+        || vault_namespace.len() > 128
+        || vault_namespace.contains("..")
+        || !vault_namespace
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return Err(CloudAuthError::Contract(CoreContractError::InvalidInput {
+            field: "vault_namespace".into(),
+            reason: "must be 1..=128 ASCII [A-Za-z0-9._-] characters without '..'".into(),
+        }));
+    }
+    Ok(())
+}
+
 impl CloudAuthConfig {
     /// Validate configuration bounds, failing closed on invalid namespace or zero capacity.
     pub fn validate(&self) -> Result<(), CloudAuthError> {
-        if self.vault_namespace.is_empty()
-            || self.vault_namespace.len() > 128
-            || !self
-                .vault_namespace
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-        {
-            return Err(CloudAuthError::Contract(CoreContractError::InvalidInput {
-                field: "vault_namespace".into(),
-                reason: "must be 1..=128 ASCII [A-Za-z0-9._-] characters".into(),
-            }));
-        }
+        validate_vault_namespace(&self.vault_namespace)?;
         if self.max_dpop_nonce_origins == 0 || self.max_dpop_nonce_origins > 256 {
             return Err(CloudAuthError::Contract(CoreContractError::InvalidInput {
                 field: "max_dpop_nonce_origins".into(),

@@ -9,7 +9,7 @@ use crate::dpop_signer_ffi::{DpopSignerBridge, FfiDpopPublicJwk, FfiDpopSignerEr
 use crate::secret_store_ffi::{FfiSecretStoreError, SecretStoreBridge};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use goat2_client_core::cloud_auth::{CLOUD_TOKENS_SECRET_KEY, DpopHashProvider, PureSha256};
+use goat2_client_core::cloud_auth::{DpopHashProvider, PureSha256};
 use goat2_client_core::contracts::ES256_COMPACT_SIGNATURE_LEN;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -261,7 +261,7 @@ fn cloud_auth_manager_end_to_end_dpop_refresh_and_redaction() {
     let mgr2 = CloudAuthManagerHandle::new(
         Arc::clone(&store) as Arc<dyn SecretStoreBridge>,
         Arc::clone(&signer) as Arc<dyn DpopSignerBridge>,
-        test_config("test.end_to_end_fresh_restore"),
+        test_config("test.end_to_end"),
     )
     .unwrap();
     let restored = mgr2.restore_session(85_000).unwrap().expect("restored");
@@ -273,13 +273,9 @@ fn cloud_auth_manager_end_to_end_dpop_refresh_and_redaction() {
         mgr2.session_state(85_001).unwrap(),
         FfiCloudSessionState::SignedOut
     );
-    assert!(
-        !store
-            .entries
-            .lock()
-            .unwrap()
-            .contains_key(CLOUD_TOKENS_SECRET_KEY)
-    );
+    assert!(!store.entries.lock().unwrap().contains_key(
+        &goat2_client_core::cloud_auth::TokenVault::tokens_key("test.end_to_end")
+    ));
 }
 
 #[test]

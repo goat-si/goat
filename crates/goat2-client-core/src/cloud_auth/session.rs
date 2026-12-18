@@ -251,14 +251,30 @@ impl CloudAuthSession {
         }
     }
 
-    /// Restore persisted credentials directly from `store`.
+    /// Fail-closed recovery when a `sign_in` write already touched the backing store but post-write
+    /// cleanup (e.g. clearing a pending-wipe marker) failed: invalidates any live in-memory
+    /// credentials and refresh tickets, releases `lease`, and latches recovery pending.
+    pub fn fail_sign_in_and_latch_recovery(&mut self, lease: VaultOpLease) {
+        if self.active_vault_op == Some(lease) {
+            self.active_vault_op = None;
+        }
+        let _ = self.bump_generation();
+        self.in_flight_refresh = None;
+        self.refresh_committing = false;
+        self.tokens = None;
+        self.clear_dpop_nonces();
+        self.teardown = TeardownLatch::WipeFailed { revoked: false };
+    }
+
+    /// Restore persisted credentials directly from `store` using this session's `vault_namespace`.
     pub fn restore_from_store(
         &mut self,
         store: &dyn SecretStore,
         now_ms: u64,
     ) -> Result<Option<CloudSessionMeta>, CloudAuthError> {
         let lease = self.begin_restore_op()?;
-        match TokenVault::load_session(store) {
+        let ns = self.config.vault_namespace.clone();
+        match TokenVault::load_session_for(store, &ns) {
             Ok(loaded) => self.finish_restore_op(lease, loaded, now_ms),
             Err(err) => {
                 self.cancel_vault_op(lease);
@@ -310,7 +326,8 @@ impl CloudAuthSession {
         now_ms: u64,
     ) -> Result<CloudSessionMeta, CloudAuthError> {
         let lease = self.begin_sign_in_op(&tokens)?;
-        if let Err(err) = TokenVault::save_session(store, &tokens) {
+        let ns = self.config.vault_namespace.clone();
+        if let Err(err) = TokenVault::save_session_for(store, &ns, &tokens) {
             self.cancel_vault_op(lease);
             return Err(err);
         }
@@ -428,7 +445,8 @@ impl CloudAuthSession {
         now_ms: u64,
     ) -> Result<CloudSessionMeta, CloudAuthError> {
         let lease = self.begin_commit_refresh_op(ticket, &new_tokens)?;
-        if let Err(err) = TokenVault::save_session(store, &new_tokens) {
+        let ns = self.config.vault_namespace.clone();
+        if let Err(err) = TokenVault::save_session_for(store, &ns, &new_tokens) {
             self.cancel_vault_op(lease);
             return Err(err);
         }
@@ -497,7 +515,8 @@ impl CloudAuthSession {
     /// Sign out, latching teardown, dropping in-memory tokens, and wiping persisted secrets.
     pub fn sign_out(&mut self, store: &dyn SecretStore) -> Result<(), CloudAuthError> {
         let lease = self.begin_teardown_op(false)?;
-        let res = TokenVault::wipe_session(store);
+        let ns = self.config.vault_namespace.clone();
+        let res = TokenVault::wipe_session_for(store, &ns);
         self.finish_teardown_op(lease, res.is_ok());
         res
     }
@@ -505,7 +524,8 @@ impl CloudAuthSession {
     /// Mark the session revoked, latching revocation, dropping tokens, and wiping persisted secrets.
     pub fn mark_revoked(&mut self, store: &dyn SecretStore) -> Result<(), CloudAuthError> {
         let lease = self.begin_teardown_op(true)?;
-        let res = TokenVault::wipe_session(store);
+        let ns = self.config.vault_namespace.clone();
+        let res = TokenVault::wipe_session_for(store, &ns);
         self.finish_teardown_op(lease, res.is_ok());
         res
     }
