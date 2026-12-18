@@ -129,8 +129,13 @@ pub struct Account {
 impl std::fmt::Debug for Account {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Account")
-            .field("node_id", &self.core.keys().node_id)
+            .field("node_id", &self.id.node_id())
+            .field("opts", &self.opts)
             .field("hooks", &self.hooks)
+            .field("local", &self.local)
+            .field("admission", &self.admission)
+            .field("joiner", &self.joiner)
+            .field("codes", &self.codes)
             .finish_non_exhaustive()
     }
 }
