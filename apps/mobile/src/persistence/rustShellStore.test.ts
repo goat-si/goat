@@ -28,7 +28,16 @@ import {
   type ShellColdIndexKv,
 } from "./shell-cold-index";
 
-function createFakeNativeRustShellStore(): {
+const RUST_MAX_KV_KEY_BYTES = 512;
+const RUST_MAX_KV_VALUE_BYTES = 1024 * 1024;
+const RUST_MAX_OPS_PER_BATCH = 1024;
+const RUST_MAX_PAYLOAD_BYTES_PER_WRITE = 8 * 1024 * 1024;
+
+function utf8Len(text: string): number {
+  return Buffer.byteLength(text, "utf8");
+}
+
+function createFakeNativeRustShellStore(options?: { readonly enforceRustLimits?: boolean }): {
   readonly native: RustShellStoreNative;
   readonly kv: Map<string, RustShellKvEntry>;
   readonly cards: Map<string, RustShellCardRecord>;
@@ -37,6 +46,12 @@ function createFakeNativeRustShellStore(): {
     upsertedCards: number;
     deletedCards: number;
     syncDeltaCalls: number;
+    kvPutCalls: number;
+    kvDeleteCalls: number;
+    maxKvValueBytes: number;
+    maxKvKeyBytes: number;
+    maxTxBytes: number;
+    maxTxOps: number;
     queryCalls: number;
     summaryCalls: number;
     trimCalls: number;
@@ -57,14 +72,37 @@ function createFakeNativeRustShellStore(): {
   let delayListKvOnce: Promise<void> | null = null;
   let delayNextSyncDelta: Promise<void> | null = null;
 
+  const enforceRustLimits = options?.enforceRustLimits ?? false;
   const stats = {
     upsertCalls: 0,
     upsertedCards: 0,
     deletedCards: 0,
     syncDeltaCalls: 0,
+    kvPutCalls: 0,
+    kvDeleteCalls: 0,
+    maxKvValueBytes: 0,
+    maxKvKeyBytes: 0,
+    maxTxBytes: 0,
+    maxTxOps: 0,
     queryCalls: 0,
     summaryCalls: 0,
     trimCalls: 0,
+  };
+
+  const validateKvPut = (key: string, value: string): number => {
+    const keyBytes = utf8Len(key);
+    const valueBytes = utf8Len(value);
+    if (keyBytes > stats.maxKvKeyBytes) stats.maxKvKeyBytes = keyBytes;
+    if (valueBytes > stats.maxKvValueBytes) stats.maxKvValueBytes = valueBytes;
+    if (enforceRustLimits) {
+      if (keyBytes === 0 || keyBytes > RUST_MAX_KV_KEY_BYTES) {
+        throw new Error(`kv key ${keyBytes} bytes exceeds max ${RUST_MAX_KV_KEY_BYTES}`);
+      }
+      if (valueBytes > RUST_MAX_KV_VALUE_BYTES) {
+        throw new Error(`kv value ${valueBytes} bytes exceeds max ${RUST_MAX_KV_VALUE_BYTES}`);
+      }
+    }
+    return keyBytes + valueBytes;
   };
 
   const keyOf = (machineId: string, threadId: string) => `${machineId}\0${threadId}`;
@@ -123,6 +161,8 @@ function createFakeNativeRustShellStore(): {
         .slice(0, limit);
     },
     putKv: async (key, value, version, updatedAtMs, expiresAtMs) => {
+      validateKvPut(key, value);
+      stats.kvPutCalls += 1;
       const res = outcome();
       if (res.status === "saved") {
         kv.set(key, { key, value, version, updatedAtMs, expiresAtMs });
@@ -130,6 +170,10 @@ function createFakeNativeRustShellStore(): {
       return res;
     },
     deleteKv: async (key) => {
+      if (enforceRustLimits && (utf8Len(key) === 0 || utf8Len(key) > RUST_MAX_KV_KEY_BYTES)) {
+        throw new Error(`kv key ${utf8Len(key)} bytes exceeds max ${RUST_MAX_KV_KEY_BYTES}`);
+      }
+      stats.kvDeleteCalls += 1;
       const res = outcome();
       if (res.status === "saved") kv.delete(key);
       return res;
@@ -181,10 +225,55 @@ function createFakeNativeRustShellStore(): {
         await gate;
       }
       stats.syncDeltaCalls += 1;
+      let txBytes = 0;
+      const txOps =
+        1 +
+        (upserts.length > 0 ? 1 : 0) +
+        (deletes.length > 0 ? 1 : 0) +
+        kvPuts.length +
+        kvDeletes.length;
+      for (const card of upserts) {
+        txBytes +=
+          utf8Len(card.machineId) +
+          utf8Len(card.threadId) +
+          utf8Len(card.projectId) +
+          utf8Len(card.parentThreadId ?? "") +
+          utf8Len(card.title) +
+          utf8Len(card.status) +
+          utf8Len(card.payload ?? "");
+      }
+      for (const key of deletes) {
+        txBytes += utf8Len(key.machineId) + utf8Len(key.threadId);
+      }
+      for (const entry of kvPuts) {
+        txBytes += validateKvPut(entry.key, entry.value);
+      }
+      for (const key of kvDeletes) {
+        const keyBytes = utf8Len(key);
+        if (keyBytes > stats.maxKvKeyBytes) stats.maxKvKeyBytes = keyBytes;
+        if (enforceRustLimits && (keyBytes === 0 || keyBytes > RUST_MAX_KV_KEY_BYTES)) {
+          throw new Error(`kv key ${keyBytes} bytes exceeds max ${RUST_MAX_KV_KEY_BYTES}`);
+        }
+      }
+      if (txBytes > stats.maxTxBytes) stats.maxTxBytes = txBytes;
+      if (txOps > stats.maxTxOps) stats.maxTxOps = txOps;
+      if (enforceRustLimits) {
+        if (upserts.length + deletes.length > 512) {
+          throw new Error(`${upserts.length + deletes.length} shell card ops in one write (max 512)`);
+        }
+        if (txOps > RUST_MAX_OPS_PER_BATCH) {
+          throw new Error(`${txOps} ops in one write (max ${RUST_MAX_OPS_PER_BATCH})`);
+        }
+        if (txBytes > RUST_MAX_PAYLOAD_BYTES_PER_WRITE) {
+          throw new Error(`${txBytes} payload bytes in one write (max ${RUST_MAX_PAYLOAD_BYTES_PER_WRITE})`);
+        }
+      }
       const res = outcome();
       if (res.status === "saved") {
         stats.upsertedCards += upserts.length;
         stats.deletedCards += deletes.length;
+        stats.kvPutCalls += kvPuts.length;
+        stats.kvDeleteCalls += kvDeletes.length;
         for (const card of upserts) cards.set(keyOf(card.machineId, card.threadId), card);
         for (const key of deletes) cards.delete(keyOf(key.machineId, key.threadId));
         for (const entry of kvPuts) kv.set(entry.key, entry);
@@ -744,5 +833,187 @@ describe("rustShellStore", () => {
     await syncClear.flushPending();
     expect(syncClear.pendingCount()).toBe(0);
     expect(fakeClear.cards.size).toBe(0);
+  });
+
+  it("shards large fleets (>1 MiB single-machine and multi-machine) under Rust KV limits with incremental updates and clean pruning", async () => {
+    const fake = createFakeNativeRustShellStore({ enforceRustLimits: true });
+    const sync = createRustShellCardSync(fake.native);
+    const envId = "env-large-fleet-0001";
+    const primaryMachine = rustShellScopedMachineId(
+      envId,
+      "node-primary-workstation-0123456789abcdef-0123456789abcdef",
+    );
+
+    // 1. Single machine with 20,000 long thread IDs (~3.3 MiB as a single JSON array)
+    //    + 20 remote machines with 200 threads each (4,000 more cards -> >3.8 MiB total!).
+    const singleMachineCards: Array<RustShellCardRecord> = [];
+    for (let i = 0; i < 20_000; i++) {
+      singleMachineCards.push({
+        ...makeCard(0, i),
+        machineId: primaryMachine,
+        threadId: `thr_long_single_machine_identifier_${String(i).padStart(6, "0")}_aaaaaaaaaaaaaaaaaaaaaaaa`,
+      });
+    }
+    const remoteMachineCards: Array<RustShellCardRecord> = [];
+    for (let m = 0; m < 20; m++) {
+      const remoteMachine = rustShellScopedMachineId(
+        envId,
+        `remote-node-${String(m).padStart(3, "0")}-abcdef0123456789abcdef0123456789`,
+      );
+      for (let t = 0; t < 200; t++) {
+        remoteMachineCards.push({
+          ...makeCard(m + 1, t),
+          machineId: remoteMachine,
+          threadId: `thr_remote_${String(m).padStart(3, "0")}_${String(t).padStart(5, "0")}_bbbbbbbbbbbbbbbb`,
+        });
+      }
+    }
+    const allCards = [...singleMachineCards, ...remoteMachineCards];
+    // Confirm the raw combined (machineId, threadId) JSON array would exceed Rust's 1 MiB cap.
+    const naiveBytes = utf8Len(
+      JSON.stringify({ v: 1, keys: allCards.map((c) => [c.machineId, c.threadId]) }),
+    );
+    expect(naiveBytes).toBeGreaterThan(RUST_MAX_KV_VALUE_BYTES);
+
+    const seedRes = await sync.syncMachineCards(envId, allCards);
+    expect(seedRes.outcome.status).toBe("saved");
+    expect(seedRes.upserted).toBe(24_000);
+    expect(fake.cards.size).toBe(24_000);
+    expect(fake.stats.maxKvValueBytes).toBeGreaterThan(0);
+    expect(fake.stats.maxKvValueBytes).toBeLessThan(256 * 1024);
+    expect(fake.stats.maxTxBytes).toBeLessThan(RUST_MAX_PAYLOAD_BYTES_PER_WRITE);
+    expect(fake.stats.maxTxOps).toBeLessThanOrEqual(RUST_MAX_OPS_PER_BATCH);
+
+    const shardKeysAfterSeed = [...fake.kv.keys()].filter((k) => k.startsWith("goat2:shell-env-keys:"));
+    expect(shardKeysAfterSeed.length).toBeGreaterThan(20);
+
+    // 2. Incremental update: edit 1 existing card, add 2 new cards, remove 3 cards -> touches only affected shard(s).
+    const kvPutsBeforeDelta = fake.stats.kvPutCalls;
+    const editedPrimary = { ...singleMachineCards[0]!, title: "Edited primary card #0", cardSeq: 99_999 };
+    const addedCardA: RustShellCardRecord = {
+      ...makeCard(0, 99_001),
+      machineId: primaryMachine,
+      threadId: "thr_added_incremental_000001_aaaaaaaaaaaaaaaaaaaaaaaa",
+    };
+    const addedCardB: RustShellCardRecord = {
+      ...makeCard(0, 99_002),
+      machineId: primaryMachine,
+      threadId: "thr_added_incremental_000002_aaaaaaaaaaaaaaaaaaaaaaaa",
+    };
+    const nextCards = [
+      editedPrimary,
+      ...singleMachineCards.slice(4), // removed indices 1, 2, 3
+      addedCardA,
+      addedCardB,
+      ...remoteMachineCards,
+    ];
+    const deltaRes = await sync.syncMachineCards(envId, nextCards);
+    expect(deltaRes.outcome.status).toBe("saved");
+    expect(deltaRes.upserted).toBe(3);
+    expect(deltaRes.deleted).toBe(3);
+    expect(deltaRes.skipped).toBe(23_996);
+    expect(fake.cards.size).toBe(23_999);
+    const kvPutsForDelta = fake.stats.kvPutCalls - kvPutsBeforeDelta;
+    expect(kvPutsForDelta).toBeLessThanOrEqual(3);
+
+    // 3. Cold restart: brand-new sync instance reads & merges all shards accurately and prunes removed machines cleanly.
+    const afterRestart = createRustShellCardSync(fake.native);
+    const keptRemoteCards = remoteMachineCards.filter(
+      (c) => c.machineId !== remoteMachineCards[0]!.machineId,
+    );
+    const pruneRes = await afterRestart.syncMachineCards(envId, [
+      editedPrimary,
+      ...singleMachineCards.slice(4),
+      addedCardA,
+      addedCardB,
+      ...keptRemoteCards,
+    ]);
+    expect(pruneRes.outcome.status).toBe("saved");
+    expect(pruneRes.deleted).toBe(200);
+    expect(fake.cards.size).toBe(23_799);
+    const shardKeysAfterPrune = [...fake.kv.keys()].filter((k) => k.startsWith("goat2:shell-env-keys:"));
+    expect(shardKeysAfterPrune.length).toBeLessThan(shardKeysAfterSeed.length);
+
+    // 4. Cold restart + clearMachine removes every card and every shard (zero orphaned shards).
+    const afterRestart2 = createRustShellCardSync(fake.native);
+    const clearRes = await afterRestart2.clearMachine(envId);
+    expect(clearRes.status).toBe("saved");
+    expect(fake.cards.size).toBe(0);
+    const remainingKeys = [...fake.kv.keys()].filter((k) => k.startsWith("goat2:shell-env-keys:"));
+    expect(remainingKeys).toEqual([]);
+  });
+
+  it("migrates legacy single-key manifests, isolates overlapping env prefixes, handles zero-card syncs, and recovers partial sharded deferrals", async () => {
+    const fake = createFakeNativeRustShellStore({ enforceRustLimits: true });
+
+    // 1. Legacy v1 single-key fallback & migration on cold restart.
+    const legacyCardA = { ...makeCard(0, 1), machineId: "m-leg", threadId: "t-leg-1" };
+    const legacyCardB = { ...makeCard(0, 2), machineId: "m-leg", threadId: "t-leg-2" };
+    fake.cards.set("m-leg\0t-leg-1", legacyCardA);
+    fake.cards.set("m-leg\0t-leg-2", legacyCardB);
+    fake.kv.set("goat2:shell-env-keys:env-legacy", {
+      key: "goat2:shell-env-keys:env-legacy",
+      value: JSON.stringify({
+        v: 1,
+        keys: [
+          ["m-leg", "t-leg-1"],
+          ["m-leg", "t-leg-2"],
+        ],
+      }),
+      version: 1,
+      updatedAtMs: 1_000,
+      expiresAtMs: null,
+    });
+
+    const sync = createRustShellCardSync(fake.native);
+    const legacyCardC = { ...makeCard(0, 3), machineId: "m-leg", threadId: "t-leg-3" };
+    const migrated = await sync.syncMachineCards("env-legacy", [legacyCardA, legacyCardC]);
+    expect(migrated.outcome.status).toBe("saved");
+    expect(migrated.deleted).toBe(1);
+    expect(fake.cards.has("m-leg\0t-leg-2")).toBe(false);
+    expect(fake.cards.has("m-leg\0t-leg-1")).toBe(true);
+    expect(fake.cards.has("m-leg\0t-leg-3")).toBe(true);
+    expect(fake.kv.has("goat2:shell-env-keys:env-legacy")).toBe(false);
+
+    // Cold restart after migration still knows about t-leg-1 and t-leg-3.
+    const postMigrateSync = createRustShellCardSync(fake.native);
+    await postMigrateSync.syncMachineCards("env-legacy", []);
+    expect(fake.cards.size).toBe(0);
+    expect([...fake.kv.keys()].filter((k) => k.startsWith("goat2:shell-env-keys:"))).toEqual([]);
+
+    // 2. Zero-card sync on a fresh environment leaves zero shard entries.
+    const emptyRes = await postMigrateSync.syncMachineCards("env-empty", []);
+    expect(emptyRes.outcome.status).toBe("saved");
+    expect([...fake.kv.keys()].filter((k) => k.startsWith("goat2:shell-env-keys:"))).toEqual([]);
+
+    // 3. Prefix isolation: "env", "env:0", and "v2:env" never collide on read or clear.
+    await postMigrateSync.syncMachineCards("env", [{ ...makeCard(1, 1), machineId: "m-env", threadId: "t-1" }]);
+    await postMigrateSync.syncMachineCards("env:0", [{ ...makeCard(2, 2), machineId: "m-env0", threadId: "t-2" }]);
+    await postMigrateSync.syncMachineCards("v2:env", [{ ...makeCard(3, 3), machineId: "m-v2env", threadId: "t-3" }]);
+    const isolatedRestart = createRustShellCardSync(fake.native);
+    await isolatedRestart.clearMachine("env");
+    expect(fake.cards.has("m-env\0t-1")).toBe(false);
+    expect(fake.cards.has("m-env0\0t-2")).toBe(true);
+    expect(fake.cards.has("m-v2env\0t-3")).toBe(true);
+    await isolatedRestart.clearAll();
+    expect(fake.cards.size).toBe(0);
+    expect([...fake.kv.keys()].filter((k) => k.startsWith("goat2:shell-env-keys:"))).toEqual([]);
+
+    // 4. Partial deferral across chunks during sharded seed: cold restart cleans up committed chunks.
+    const deferredCards = Array.from({ length: 1_200 }, (_, i) => ({
+      ...makeCard(0, i),
+      machineId: "m-partial",
+      threadId: `thr_partial_${String(i).padStart(5, "0")}`,
+    }));
+    fake.setDeferAfterCalls(1, "paused");
+    const partialRes = await isolatedRestart.syncMachineCards("env-partial", deferredCards);
+    expect(partialRes.outcome).toEqual({ status: "deferred", reason: "paused" });
+    expect(partialRes.upserted).toBe(512);
+    expect(fake.cards.size).toBe(512);
+    fake.setDeferAfterCalls(null);
+    const restartedAfterPartial = createRustShellCardSync(fake.native);
+    await restartedAfterPartial.syncMachineCards("env-partial", []);
+    expect(fake.cards.size).toBe(0);
+    expect([...fake.kv.keys()].filter((k) => k.startsWith("goat2:shell-env-keys:"))).toEqual([]);
   });
 });
