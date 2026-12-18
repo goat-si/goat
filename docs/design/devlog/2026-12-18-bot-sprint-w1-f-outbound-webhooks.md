@@ -153,6 +153,30 @@ All on code head `75a4d79f6` (base `origin/goat2` `8c390143a`), Linux x86_64 lan
   hand: no new `todo!`, no new production `unwrap`/`expect`, every new file under 1000 lines);
   macOS and Windows runs; GOAT 1 comparison.
 
+
+### v2 on `ba775f0c3` (after the PR #6369 verifier's ratchet and wire findings; `origin/goat2` `95d701015` merged once)
+
+- `cargo test -p goat2-host-gateway -p goat2-host-ports -p goat2-host-core -p goat2-host-scheduler --no-fail-fast`
+  -> gateway 113 passed; host-ports 393 + 1 passed; host-core 652 passed, 1 ignored; scheduler 71
+  passed; 0 failed.
+- `cargo test -p goat2-host-ws --no-fail-fast` -> `route_wire_classification` 4/4 and the other test
+  binaries passed; the library had 1 failure under build load
+  (`ws::tests::a_reopened_finished_thread_replays_its_latest_turns`: its 2 s frame read timed out).
+  That test passes 5/5 alone, and the whole library binary then passed twice (527 passed, 1 ignored)
+  at load 3.5 on 4 cores.
+- `cargo test -p goat2-host --no-fail-fast` -> 1947 passed, 19 failed, 12 ignored. 14 failures are
+  this VM's sandbox and systemd cases recorded above (plus
+  `workflow_run_mcp_tool_enforces_workspace_sha256_and_sandbox`, the same `PATH` refusal); with
+  `PATH=/usr/bin:/bin` the three sandbox binaries pass 4 + 5 + 6. Five `fork_command` worktree tests
+  timed out waiting for a fork's first run while another lane built on the VM; `fork_command` alone
+  then passed 45/45. `service_cli` still needs a systemd user manager: NOT RUN in a working
+  environment.
+- `cargo clippy -p goat2-host-gateway -p goat2-host-ports -p goat2-host-core -p goat2-host-scheduler -p goat2-host-ws -p goat2-host --all-targets -- -D warnings` -> clean.
+- `cargo fmt ... -- --check`, `check-discipline` (0 findings), `git diff --check`, `check-layers` -> clean.
+- Ratchets (the script's measurement functions): host-core-src-lines 91 481 / 91 495,
+  host-core-inner-fields 50 / 50, goat2-host-src-lines 14 336 / 14 339.
+- Timing: the outbound tests of gateway, host-core and scheduler, 50 runs each at load 5.6 -> 0 failures.
+
 ## Open Gaps
 
 1. No UI for subscriptions yet (`apps/web` was out of scope for this lane); the HTTP API is the
