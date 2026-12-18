@@ -3,7 +3,7 @@ import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "@goat2/contracts";
 
 // Picker, manipulator and preview copies in the app cache, and the attachment copies in documents.
 const fs = vi.hoisted(() => ({
-  files: new Map<string, { base64: string; modifiedAt: number | null }>(),
+  files: new Map<string, { base64: string; modifiedAt: number | null; createdAt?: number | null }>(),
   directories: new Set<string>(),
   renders: 0,
 }));
@@ -78,6 +78,9 @@ vi.mock("expo-file-system", () => {
     get modificationTime(): number | null {
       return fs.files.get(this.uri)?.modifiedAt ?? null;
     }
+    get creationTime(): number | null {
+      return fs.files.get(this.uri)?.createdAt ?? null;
+    }
     async base64(): Promise<string> {
       const entry = fs.files.get(this.uri);
       if (!entry) throw new Error("missing file");
@@ -131,6 +134,7 @@ vi.mock("expo-file-system", () => {
 });
 
 import {
+  composerAttachmentInlineUri,
   COMPOSER_TEMP_FILE_MAX_AGE_MS,
   isComposerTempCacheFileUri,
   pasteComposerClipboard,
@@ -143,10 +147,23 @@ import {
 const PNG_BASE64 = "iVBORw0KGgo="; // Too short for a header, so the original passes through unscaled.
 const HOUR_MS = 60 * 60 * 1000;
 
-function put(uri: string, base64 = PNG_BASE64, modifiedAt: number | null = null): string {
-  fs.files.set(uri, { base64, modifiedAt });
+function put(
+  uri: string,
+  base64 = PNG_BASE64,
+  modifiedAt: number | null = null,
+  createdAt: number | null = null,
+): string {
+  fs.files.set(uri, { base64, modifiedAt, createdAt });
   return uri;
 }
+
+const u32 = (n: number) => [(n >>> 24) & 0xff, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff];
+/** The start of a PNG whose header says it is width x height, enough for the dimension reader. */
+const pngHeaderBase64 = (width: number, height: number) =>
+  Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, ...u32(13), 0x49, 0x48, 0x44, 0x52,
+    ...u32(width), ...u32(height), 8, 6, 0, 0, 0,
+  ]).toString("base64");
 
 function pickedAssets(assets: ReadonlyArray<Record<string, unknown>>) {
   picker.launchImageLibraryAsync.mockResolvedValueOnce({ canceled: false, assets });
@@ -232,25 +249,32 @@ describe("library picks delete their temp files", () => {
 
   it("deletes the document picker's cache copy and a scaled render of a picked document image", async () => {
     const copy = put("file:///cache/DocumentPicker/0A1B/report.txt", "cmVwb3J0");
+    const screenshot = put("file:///cache/DocumentPicker/0A1C/screenshot.png", pngHeaderBase64(4000, 3000));
     picker.getDocumentAsync.mockResolvedValueOnce({
       canceled: false,
-      assets: [{ uri: copy, name: "report.txt", mimeType: "text/plain", size: 6 }],
+      assets: [
+        { uri: copy, name: "report.txt", mimeType: "text/plain", size: 6 },
+        { uri: screenshot, name: "screenshot.png", mimeType: "image/png", size: 33 },
+      ],
     });
 
     const result = await pickComposerFiles({ existingCount: 0 });
 
     expect(result.error).toBeNull();
     expect(result.files[0]?.fileUri).toMatch(/^file:\/\/\/documents\//);
+    const image = result.files[1];
+    expect(image?.type === "image" && image.previewUri.startsWith("data:")).toBe(true);
+    expect(fs.renders).toBe(1);
     expect(fs.files.has(copy)).toBe(false);
+    expect(fs.files.has(screenshot)).toBe(false);
+    // Only the text document's own copy in the documents folder is left.
+    expect([...fs.files.keys()]).toEqual([result.files[0]!.fileUri]);
   });
 
   it("deletes the render of a pasted screenshot it scaled, since the draft keeps its bytes", async () => {
-    const u32 = (n: number) => [(n >>> 24) & 0xff, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff];
-    const header = Buffer.from([
-      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, ...u32(13), 0x49, 0x48, 0x44, 0x52,
-      ...u32(4000), ...u32(3000), 8, 6, 0, 0, 0,
-    ]).toString("base64");
-    clipboard.getImageAsync.mockResolvedValueOnce({ data: `data:image/png;base64,${header}` });
+    clipboard.getImageAsync.mockResolvedValueOnce({
+      data: `data:image/png;base64,${pngHeaderBase64(4000, 3000)}`,
+    });
 
     const result = await pasteComposerClipboard({ existingCount: 0 });
 
@@ -262,6 +286,57 @@ describe("library picks delete their temp files", () => {
 });
 
 describe("stale composer temp sweep", () => {
+  it("waits for a running pick instead of deleting the copy it is importing, then sweeps after it", async () => {
+    const now = Date.now();
+    const leftover = put("file:///cache/ImageManipulator/leftover.png", PNG_BASE64, now - 3 * 24 * HOUR_MS);
+    let openPicker!: () => void;
+    picker.launchImageLibraryAsync.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          openPicker = () => resolve({ canceled: false, assets: [{ uri: copy, type: "image", mimeType: "image/png", fileName: "old.png" }] });
+        }),
+    );
+    // The picker's copy keeps the photo's own two-day-old file time.
+    const copy = put("file:///cache/ImagePicker/old.png", PNG_BASE64, now - 2 * 24 * HOUR_MS);
+    const pick = pickComposerImages({ existingCount: 0 });
+    await vi.waitFor(() => expect(openPicker).toBeTypeOf("function"));
+
+    expect(await sweepStaleComposerTempFiles({ now })).toEqual({ deletedFiles: 0, deletedBytes: 0, deferred: true });
+    expect(fs.files.has(copy)).toBe(true);
+    expect(fs.files.has(leftover)).toBe(true);
+
+    openPicker();
+    const result = await pick;
+    expect(result.error).toBeNull();
+    expect(result.images.map((image) => image.previewUri)).toEqual([copy]);
+    // The deferred sweep ran once the pick finished; the preview it handed out stays.
+    await vi.waitFor(() => expect(fs.files.has(leftover)).toBe(false));
+    expect(fs.files.has(copy)).toBe(true);
+  });
+
+  it("ages a copy from its creation when that is later than its modification", async () => {
+    const now = Date.now();
+    const copied = put("file:///cache/DocumentPicker/doc.pdf", PNG_BASE64, now - 30 * 24 * HOUR_MS, now - HOUR_MS);
+
+    expect((await sweepStaleComposerTempFiles({ now })).deletedFiles).toBe(0);
+    expect(fs.files.has(copied)).toBe(true);
+  });
+
+  it("previews a restored draft image from its bytes, not a picker file the sweep removed", () => {
+    const dataUrl = `data:image/png;base64,${PNG_BASE64}`;
+    const legacy = {
+      id: "legacy",
+      type: "image" as const,
+      name: "a.png",
+      mimeType: "image/png",
+      sizeBytes: 8,
+      dataUrl,
+      previewUri: "file:///cache/ImagePicker/gone.png",
+    };
+    expect(composerAttachmentInlineUri(legacy)).toBe(dataUrl);
+    expect(composerAttachmentInlineUri({ ...legacy, fileUri: "file:///documents/t3-composer-attachments/a.png" })).toBeUndefined();
+  });
+
   it("deletes temp copies older than a day, empty folders, and nothing outside the temp folders", async () => {
     const now = Date.now();
     const old = now - 25 * HOUR_MS;

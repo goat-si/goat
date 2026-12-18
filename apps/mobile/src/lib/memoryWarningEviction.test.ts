@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   trimHistories: vi.fn(() => 3),
   trimPenMedia: vi.fn(async () => ({ deletedFiles: 5, trackedBytes: 0 })),
   sweepComposer: vi.fn(async () => ({ deletedFiles: 2, deletedBytes: 10 })),
+  evictWidgetWebViews: vi.fn(() => 1),
 }));
 
 vi.mock("react-native", () => ({
@@ -23,7 +24,9 @@ vi.mock("@goat2/client-runtime/connection", () => ({
   trimDefaultGoat2ThreadCursorStore: mocks.trimHistories,
 }));
 vi.mock("../features/conversation-find/conversationFindMatches", () => ({ plainCache: new Map() }));
-vi.mock("../features/threads/widgetWebViewLru", () => ({ evictWidgetWebViewsOnMemoryWarning: () => 0 }));
+vi.mock("../features/threads/widgetWebViewLru", () => ({
+  evictWidgetWebViewsOnMemoryWarning: mocks.evictWidgetWebViews,
+}));
 vi.mock("./composerChipPresentation", () => ({ readableChipAccents: new Map() }));
 vi.mock("./videoThumbnails", () => ({ clearCachedVideoThumbnails: () => 0 }));
 vi.mock("../connection/penHttpTunnel", () => ({ trimPenMediaDiskCache: mocks.trimPenMedia }));
@@ -48,7 +51,13 @@ beforeEach(() => {
   mocks.platform = "ios";
   resetMemoryTrimHooksForTests();
   resetMobileCacheMaintenanceForTests();
-  for (const mock of [mocks.configureCache, mocks.clearMemoryCache, mocks.trimPenMedia, mocks.sweepComposer]) {
+  for (const mock of [
+    mocks.configureCache,
+    mocks.clearMemoryCache,
+    mocks.trimPenMedia,
+    mocks.sweepComposer,
+    mocks.evictWidgetWebViews,
+  ]) {
     mock.mockClear();
   }
 });
@@ -101,7 +110,11 @@ describe("named memory trim hooks", () => {
     registerMemoryTrimHook("storage", hook);
 
     expect(evictOnMemoryWarning("background")).toEqual({ threadHistories: 3, videoThumbnails: 0, webViews: 0 });
-    expect(evictOnMemoryWarning()).toMatchObject({ threadHistories: 3 });
+    // Backgrounding leaves widget WebViews to the pool's own background cap, which lifts on resume;
+    // only a real warning latches the lower cap.
+    expect(mocks.evictWidgetWebViews).not.toHaveBeenCalled();
+    expect(evictOnMemoryWarning()).toEqual({ threadHistories: 3, videoThumbnails: 0, webViews: 1 });
+    expect(mocks.evictWidgetWebViews).toHaveBeenCalledTimes(1);
 
     expect(mocks.clearMemoryCache).toHaveBeenCalledTimes(2);
     expect(hook.mock.calls).toEqual([["background"], ["memory-warning"]]);
@@ -153,6 +166,27 @@ describe("launch cache maintenance", () => {
     scheduleMobileCacheMaintenance();
     await vi.advanceTimersByTimeAsync(CACHE_MAINTENANCE_DELAY_MS);
     await vi.waitFor(() => expect(mocks.trimPenMedia).toHaveBeenCalledTimes(1));
+  });
+
+  it("cancels a sweep already waiting for an idle moment", async () => {
+    vi.useFakeTimers();
+    const idle = new Map<number, () => void>();
+    const cancelled: number[] = [];
+    vi.stubGlobal("requestIdleCallback", (run: () => void) => {
+      idle.set(idle.size + 1, run);
+      return idle.size;
+    });
+    vi.stubGlobal("cancelIdleCallback", (handle: number) => cancelled.push(handle));
+    try {
+      const cancel = scheduleMobileCacheMaintenance();
+      await vi.advanceTimersByTimeAsync(CACHE_MAINTENANCE_DELAY_MS);
+      expect(idle.size).toBe(1);
+      cancel();
+      expect(cancelled).toEqual([1]);
+      expect(mocks.trimPenMedia).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("reports each sweep, and one failing does not stop the other", async () => {

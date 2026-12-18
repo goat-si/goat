@@ -193,6 +193,7 @@ import {
   setPenHttpTunnelEnabled,
   setPenMediaCacheLimitsForTests,
   PEN_MEDIA_CACHE_MAX_AGE_MS,
+  PEN_MEDIA_RECENT_USE_MS,
   trimPenMediaDiskCache,
   uploadPenBody,
   uploadPenFile,
@@ -1853,5 +1854,62 @@ describe("Pen media disk cache across launches", () => {
     expect(result.failed).toEqual([]);
     expect(mocks.files.has(`${ROOT}/expired.png`)).toBe(false);
     expect(await evictMediaMemoryAndStaleDiskCache()).toEqual({ deletedFiles: 0, trackedBytes: 0 });
+  });
+});
+
+describe("Pen media disk trim keeps what a view may still use", () => {
+  const ROOT = "file:///cache/goat-pen-media-cache";
+  const NOW = Date.now();
+
+  it("keeps the newest file even when it alone is over the cap, like a long video being played", async () => {
+    setPenMediaCacheLimitsForTests({ video: { maxBytes: 6 } });
+    mocks.fetchToSink.mockImplementationOnce(async (opts: { sinkPath: string }) => {
+      mocks.files.set(opts.sinkPath, new Uint8Array(10));
+      return { status: 200, headers: {}, contentType: "video/mp4", bytesWritten: 10 };
+    });
+    const uri = await fetchPenAssetToCache({ target: penTarget, relativeUrl: "/api/assets/long.mp4" });
+
+    await trimPenMediaDiskCache({ now: NOW });
+    await runMemoryTrimHooks("background");
+
+    expect(mocks.files.has(uri)).toBe(true);
+    expect(peekPenAssetCache(penTarget, "/api/assets/long.mp4")).toBe(uri);
+  });
+
+  it("keeps files used in the last minutes over the cap and deletes them once they are older", async () => {
+    mocks.fetchToSink.mockImplementation(async (opts: { sinkPath: string }) => {
+      mocks.files.set(opts.sinkPath, new Uint8Array(4));
+      return { status: 200, headers: {}, contentType: "image/png", bytesWritten: 4 };
+    });
+    const older = await fetchPenAssetToCache({ target: penTarget, relativeUrl: "/api/assets/one.png" });
+    const newest = await fetchPenAssetToCache({ target: penTarget, relativeUrl: "/api/assets/two.png" });
+    setPenMediaCacheLimitsForTests({ image: { maxBytes: 4 } });
+
+    // Both were returned just now, so the trim leaves both over the 4-byte cap.
+    expect((await trimPenMediaDiskCache({ now: NOW })).trackedBytes).toBe(8);
+    expect(mocks.files.has(older)).toBe(true);
+
+    vi.useFakeTimers({ now: Date.now() + PEN_MEDIA_RECENT_USE_MS + 1, toFake: ["Date"] });
+    try {
+      expect((await trimPenMediaDiskCache({ now: NOW })).deletedFiles).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(mocks.files.has(older)).toBe(false);
+    expect(mocks.files.has(newest)).toBe(true);
+  });
+
+  it("corrects a tracked size from the disk and forgets files whose folder is gone", async () => {
+    mocks.fetchToSink.mockImplementationOnce(async (opts: { sinkPath: string }) => {
+      mocks.files.set(opts.sinkPath, new Uint8Array(5));
+      return { status: 200, headers: {}, contentType: "image/png", bytesWritten: 5 };
+    });
+    const uri = await fetchPenAssetToCache({ target: penTarget, relativeUrl: "/api/assets/grown.png" });
+    mocks.files.set(uri, new Uint8Array(120));
+    expect((await trimPenMediaDiskCache({ now: NOW })).trackedBytes).toBe(120);
+
+    for (const key of [...mocks.files.keys()]) if (key.startsWith(`${ROOT}/`)) mocks.files.delete(key);
+    expect((await trimPenMediaDiskCache({ now: NOW })).trackedBytes).toBe(0);
+    expect(peekPenAssetCache(penTarget, "/api/assets/grown.png")).toBeNull();
   });
 });

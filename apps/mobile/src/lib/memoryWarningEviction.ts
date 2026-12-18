@@ -45,9 +45,11 @@ export function configureImageCacheLimits(): boolean {
  * Releases what the app can rebuild when the OS warns about memory (PERF-P1-06) or the app goes to
  * the background, where iOS may end it within seconds: the in-memory history of every thread
  * without a live subscription (a reopen resumes from the persisted baseline or the host), video
- * thumbnails, excess inline widget WebViews (capped to <= 1), expo-image's decoded image cache
- * (images reload from disk), and every named trim hook (the Pen media cache, native and storage
- * owners). The open thread, the thread list and queued sends stay.
+ * thumbnails, expo-image's decoded image cache (images reload from disk), and every named trim hook
+ * (the Pen media cache, native and storage owners). On a real warning, excess inline widget
+ * WebViews too (capped to <= 1 until the warning clears); backgrounding leaves them to the WebView
+ * pool's own background cap, which lifts again on resume. The open thread, the thread list and
+ * queued sends stay.
  */
 export function evictOnMemoryWarning(reason: MemoryTrimReason = "memory-warning"): MemoryWarningEviction {
   plainCache.clear();
@@ -55,7 +57,7 @@ export function evictOnMemoryWarning(reason: MemoryTrimReason = "memory-warning"
   runMemoryWarningEvictions();
   const threadHistories = trimDefaultGoat2ThreadCursorStore();
   const videoThumbnails = clearCachedVideoThumbnails();
-  const webViews = evictWidgetWebViewsOnMemoryWarning();
+  const webViews = reason === "memory-warning" ? evictWidgetWebViewsOnMemoryWarning() : 0;
   void Image.clearMemoryCache().catch(() => false);
   void runMemoryTrimHooks(reason);
   return { threadHistories, videoThumbnails, webViews };

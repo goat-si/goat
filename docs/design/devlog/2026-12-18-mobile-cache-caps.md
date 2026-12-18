@@ -63,11 +63,18 @@ Findings, read from code at `63f13bd116`:
   for the launch and otherwise left to the stale sweep (approved by the coordinating thread).
   `sweepStaleComposerTempFiles` deletes files older than 24 h from `ImagePicker`,
   `ImageManipulator`, `DocumentPicker` and the composer paste and preview folders, and removes
-  emptied subfolders. Draft attachments live in the documents folder and are never touched.
+  emptied subfolders. Draft attachments live in the documents folder and are never touched. A
+  file's age counts from the later of its creation and modification (a picker copy can keep the
+  photo's old modification time), and while any pick, paste or camera import runs the sweep waits
+  and runs after it. `ComposerAttachmentStrip.tsx` previews an image without its own file from the
+  draft's data URL, so drafts saved by older builds with a picker-cache `previewUri` keep their
+  thumbnail after the sweep (approved by the coordinating thread).
 - Trim hooks (`memoryWarningHooks.ts`): `registerMemoryTrimHook(name, hook)` with reason
   `"memory-warning" | "background"`. Registering a name again replaces the hook, an old unregister
   never removes a newer hook, and async rejections and sync throws are contained and reported by name.
-- `memoryWarningEviction.ts`: `evictOnMemoryWarning(reason)` also runs the trim hooks.
+- `memoryWarningEviction.ts`: `evictOnMemoryWarning(reason)` also runs the trim hooks. Only a real
+  memory warning lowers the widget WebView cap; backgrounding leaves WebViews to the pool's own
+  background cap, which lifts again on resume.
   `scheduleMobileCacheMaintenance` calls `Image.configureCache` (iOS: 32 MiB memory cost, 64 MiB disk)
   at once, then runs both disk sweeps once per launch, 15 s after mount at the next idle moment.
 - `useUiRuntimeMemoryWarningGc.ts`: backgrounding runs the full eviction (including
@@ -87,13 +94,23 @@ Findings, read from code at `63f13bd116`:
 |---|---|---|---|
 | `goat/67ca567b` | mobile cache caps lane | this entry | see the pull request (2026-12-18) |
 
+## Review
+
+Round 1 (`gpt-6.3-astra`, high, default tier) on `6fbdcfce92`: 0 P0, 4 P1, all fixed in the next
+commit: the stale sweep could delete a picker copy mid-import (old modification time); restored
+drafts lost thumbnails that pointed into picker caches; the disk trim could delete an over-cap file
+still on screen; backgrounding latched the lower WebView cap. Fix forward (P2): inline previews keep
+the image bytes in both `previewUri` and `dataUrl` of persisted drafts, as camera shots already did.
+
 ## Verification Proofs
 
 On the working tree over `63f13bd116`:
 
 - `pnpm exec vp test run --project unit --project react` on `useUiRuntimeMemoryWarningGc.test.ts`,
   `memoryWarningEviction.test.ts`, `composerImages*`, `penHttpTunnel*`, `features/sharing`,
-  `composerImageFit*`, `reviewState.test.ts`: 13 files, 182 tests passed.
+  `composerImageFit*`, `features/review`, the two goat-bot attachment suites: 24 files, 279 tests
+  passed after the review fixes.
+- The 6 tests added for the review fixes fail on `6fbdcfce92` and pass after them.
 - Fail first: with the production files reverted to `63f13bd116` and the new tests kept, the same run
   failed 24 tests (the 6 Pen media tests, the 8 composer temp file tests, the 8 trim hook and
   maintenance tests, 2 background tests). Composer cases failed on their assertions (picker copies and

@@ -145,6 +145,25 @@ export const COMPOSER_TEMP_FILE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 /** File previews pickComposerImages handed out this launch; the stale sweep leaves them. */
 const retainedPickedPreviewUris = new Set<string>();
 
+/** Picks, pastes and camera imports running now. A picker copy can keep its source's old file time. */
+let composerTempFileUsers = 0;
+/** A stale sweep that found an import running; it runs once the last one finishes. */
+let sweepAfterTempFileUse: (() => void) | null = null;
+
+async function usingComposerTempFiles<T>(run: () => Promise<T>): Promise<T> {
+  composerTempFileUsers += 1;
+  try {
+    return await run();
+  } finally {
+    composerTempFileUsers -= 1;
+    const deferredSweep = composerTempFileUsers === 0 ? sweepAfterTempFileUse : null;
+    if (deferredSweep !== null) {
+      sweepAfterTempFileUse = null;
+      deferredSweep();
+    }
+  }
+}
+
 function comparableFilePath(uri: string): string {
   let path = uri.replace(/^file:\/\//, "");
   try {
@@ -198,18 +217,30 @@ async function deletePickerCopies(uris: ReadonlyArray<string | null | undefined>
 export interface ComposerTempSweep {
   readonly deletedFiles: number;
   readonly deletedBytes: number;
+  /** True when an import was running; the sweep then runs after it instead. */
+  readonly deferred: boolean;
 }
 
 /**
  * Deletes picker, manipulator and preview copies older than maxAgeMs from the app cache, the ones an
  * earlier launch left when it was killed mid-pick or kept for a preview. Draft attachments live in
- * the documents folder and are never touched; previews handed out this launch are kept.
+ * the documents folder and are never touched; previews handed out this launch are kept. A file's
+ * age counts from the later of its creation and modification, and while any pick, paste or camera
+ * import runs the sweep waits for it.
  */
 export async function sweepStaleComposerTempFiles(options?: {
   readonly now?: number;
   readonly maxAgeMs?: number;
 }): Promise<ComposerTempSweep> {
   const { Directory, File, Paths } = await loadFileSystem();
+  if (composerTempFileUsers > 0) {
+    sweepAfterTempFileUse = () => {
+      void sweepStaleComposerTempFiles({ maxAgeMs: options?.maxAgeMs }).catch((error: unknown) => {
+        console.warn("[composer-images] could not sweep stale temp files", error);
+      });
+    };
+    return { deletedFiles: 0, deletedBytes: 0, deferred: true };
+  }
   const now = options?.now ?? Date.now();
   const maxAgeMs = options?.maxAgeMs ?? COMPOSER_TEMP_FILE_MAX_AGE_MS;
   let deletedFiles = 0;
@@ -224,8 +255,10 @@ export async function sweepStaleComposerTempFiles(options?: {
     for (const entry of entries) {
       if (entry instanceof File) {
         if (retainedPickedPreviewUris.has(entry.uri)) continue;
-        const modifiedAt = entry.modificationTime;
-        if (typeof modifiedAt !== "number" || now - modifiedAt <= maxAgeMs) continue;
+        const times = [entry.modificationTime, entry.creationTime].filter(
+          (time): time is number => typeof time === "number",
+        );
+        if (times.length === 0 || now - Math.max(...times) <= maxAgeMs) continue;
         const bytes = typeof entry.size === "number" ? entry.size : 0;
         try {
           entry.delete();
@@ -249,7 +282,7 @@ export async function sweepStaleComposerTempFiles(options?: {
     if (directory.exists === false) continue;
     sweep(directory, 0);
   }
-  return { deletedFiles, deletedBytes };
+  return { deletedFiles, deletedBytes, deferred: false };
 }
 
 export async function persistComposerAttachmentFile(
@@ -408,7 +441,7 @@ export function resolvePickedFileMimeType(
   return trimmed.length > 0 ? trimmed : "application/octet-stream";
 }
 
-export async function pickComposerFiles(input: {
+async function pickComposerFilesNow(input: {
   readonly existingCount: number;
   readonly maxBytes?: number;
 }): Promise<{
@@ -699,7 +732,7 @@ async function attachCameraShot(asset: {
  * draft a shot recovered after an Android process death goes to (recoverPendingComposerCameraPhoto).
  * Never rejects: the result carries any failure, since the + menu calls this from a native callback.
  */
-export async function captureComposerPhoto(input: {
+async function captureComposerPhotoNow(input: {
   readonly existingCount: number;
   readonly target?: ComposerCameraTarget | null;
 }): Promise<ComposerCameraCaptureResult> {
@@ -841,7 +874,7 @@ async function captureComposerPhotoWithImagePicker(
  * After Android killed the app while its camera was open, takes the shot the camera finished and
  * the thread draft it was taken for. A shot whose draft is unknown is deleted; null when none.
  */
-export async function takePendingComposerCameraPhoto(): Promise<{
+async function takePendingComposerCameraPhotoNow(): Promise<{
   readonly target: ComposerCameraTarget;
   readonly attachments: ReadonlyArray<DraftComposerImageAttachment>;
   readonly error: string | null;
@@ -897,7 +930,7 @@ export async function pickComposerImages(input: { readonly existingCount: number
   readonly images: ReadonlyArray<DraftComposerImageAttachment>;
   readonly error: string | null;
 }> {
-  const result = await pickLibraryMedia(input, { keepPreviewFiles: true });
+  const result = await usingComposerTempFiles(() => pickLibraryMedia(input, { keepPreviewFiles: true }));
   return {
     images: result.attachments.filter((attachment) => attachment.type === "image"),
     error: result.error,
@@ -915,7 +948,7 @@ export async function pickComposerMedia(input: {
   readonly attachments: ReadonlyArray<DraftComposerAttachment>;
   readonly error: string | null;
 }> {
-  return pickLibraryMedia(input, { keepPreviewFiles: false });
+  return usingComposerTempFiles(() => pickLibraryMedia(input, { keepPreviewFiles: false }));
 }
 
 async function pickLibraryMedia(
@@ -1087,7 +1120,7 @@ async function pickLibraryMedia(
   };
 }
 
-export async function pasteComposerClipboard(input: { readonly existingCount: number }): Promise<
+async function pasteComposerClipboardNow(input: { readonly existingCount: number }): Promise<
   | {
       readonly images: ReadonlyArray<DraftComposerImageAttachment>;
       readonly text: null;
@@ -1234,7 +1267,7 @@ export async function discardPastedImages(uris: ReadonlyArray<string>): Promise<
   }
 }
 
-export async function convertPastedImagesToAttachments(input: {
+async function convertPastedImagesToAttachmentsNow(input: {
   readonly uris: ReadonlyArray<string>;
   readonly existingCount?: number;
 }): Promise<{
@@ -1315,4 +1348,36 @@ export async function convertPastedImagesToAttachments(input: {
   }
 
   return { attachments, error };
+}
+
+/**
+ * The entry points that read picker, camera, paste or render files. Each counts as a user of the
+ * composer temp folders for its whole run, so the stale sweep never deletes a file mid-import.
+ */
+export function pickComposerFiles(
+  ...args: Parameters<typeof pickComposerFilesNow>
+): ReturnType<typeof pickComposerFilesNow> {
+  return usingComposerTempFiles(() => pickComposerFilesNow(...args));
+}
+
+export function captureComposerPhoto(
+  ...args: Parameters<typeof captureComposerPhotoNow>
+): ReturnType<typeof captureComposerPhotoNow> {
+  return usingComposerTempFiles(() => captureComposerPhotoNow(...args));
+}
+
+export function takePendingComposerCameraPhoto(): ReturnType<typeof takePendingComposerCameraPhotoNow> {
+  return usingComposerTempFiles(() => takePendingComposerCameraPhotoNow());
+}
+
+export function pasteComposerClipboard(
+  ...args: Parameters<typeof pasteComposerClipboardNow>
+): ReturnType<typeof pasteComposerClipboardNow> {
+  return usingComposerTempFiles(() => pasteComposerClipboardNow(...args));
+}
+
+export function convertPastedImagesToAttachments(
+  ...args: Parameters<typeof convertPastedImagesToAttachmentsNow>
+): ReturnType<typeof convertPastedImagesToAttachmentsNow> {
+  return usingComposerTempFiles(() => convertPastedImagesToAttachmentsNow(...args));
 }
