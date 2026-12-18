@@ -1,8 +1,7 @@
 //! One HTTP/1.1 session over a Pen stream, the request it sends and the response body that hands it back.
 
 use super::upload_progress::{
-    ChunkedBytesBody, ReaderBody, UPLOAD_CHUNK_BYTES, UploadProgressCallback,
-    UploadProgressTracker,
+    ChunkedBytesBody, ReaderBody, UploadProgressCallback, UploadProgressTracker,
 };
 use super::*;
 
@@ -183,7 +182,7 @@ pub(crate) fn keep_after<B>(method: &Method, resp: &Response<B>) -> bool {
         && (h.contains_key(header::CONTENT_LENGTH) || chunked)
 }
 
-pub(crate) async fn build_request(
+pub(crate) fn build_request(
     target: &PoolTarget,
     req: &PoolRequest,
     on_progress: Option<UploadProgressCallback>,
@@ -202,22 +201,12 @@ pub(crate) async fn build_request(
             .boxed(),
             _ => Full::new(b.clone()).map_err(|never| match never {}).boxed(),
         },
-        RequestBody::File { file, len } => {
-            let cloned = file
-                .try_clone()
-                .map_err(|e| PoolError::Io(format!("clone upload source handle: {e}")))?;
-            let mut file = tokio::fs::File::from_std(cloned);
-            file.seek(std::io::SeekFrom::Start(0))
-                .await
-                .map_err(|e| PoolError::Io(format!("rewind upload source: {e}")))?;
-            ReaderBody {
-                file,
-                remaining: *len,
-                buf: vec![0u8; UPLOAD_CHUNK_BYTES],
-                progress: on_progress.map(|cb| UploadProgressTracker::new(*len, cb)),
-            }
-            .boxed()
-        }
+        RequestBody::File { file, len } => ReaderBody::new(
+            Arc::clone(file),
+            *len,
+            on_progress.map(|cb| UploadProgressTracker::new(*len, cb)),
+        )
+        .boxed(),
     };
     let mut builder = Request::builder()
         .method(req.method.clone())

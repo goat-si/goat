@@ -12,10 +12,7 @@ import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.ModuleDefinitionBuilder
 
 /** HTTP tunnels and media transfers over Pen (L2-B-wire): thin Expo adapter over :goat-pen-core. */
-internal val HTTP_MEDIA_SERVICE_GROUP = GoatPenRsServiceGroup(
-  id = "httpMedia",
-  jsName = "HttpMedia",
-  rustVersion = 1,
+internal val HTTP_MEDIA_SERVICE_GROUP = GoatPenRsServiceGroup(id = "httpMedia", jsName = "HttpMedia", rustVersion = 1,
   events = listOf(PEN_HTTP_UPLOAD_PROGRESS_EVENT),
 )
 

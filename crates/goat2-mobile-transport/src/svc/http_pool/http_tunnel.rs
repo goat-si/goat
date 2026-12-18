@@ -407,27 +407,60 @@ impl HttpPool {
             }
             UploadBody::File(path) => {
                 validate_file_path(path, "sourcePath")?;
-                // Open first and fstat the opened FD so a path swap cannot race between stat and open.
-                let file = tokio::fs::File::open(path)
-                    .await
-                    .map_err(|e| PoolError::Io(format!("open upload source: {e}")))?;
-                let meta = file
-                    .metadata()
-                    .await
-                    .map_err(|e| PoolError::Io(format!("stat upload source: {e}")))?;
-                if !meta.is_file() {
-                    return Err(PoolError::Invalid(
-                        "upload source must be a regular file".into(),
-                    ));
-                }
-                if meta.len() > MAX_UPLOAD_REQUEST_BYTES {
-                    return Err(PoolError::TooLarge(format!(
-                        "upload source exceeds {MAX_UPLOAD_REQUEST_BYTES} bytes"
-                    )));
-                }
+                // Open with O_NONBLOCK (Unix) and fstat the opened FD in one blocking call so a
+                // FIFO cannot stall a worker thread and a path swap cannot race stat vs open.
+                let path = path.clone();
+                let (file, len) = tokio::task::spawn_blocking(move || -> Result<_, PoolError> {
+                    let mut opts = std::fs::OpenOptions::new();
+                    opts.read(true);
+                    #[cfg(any(
+                        target_os = "macos",
+                        target_os = "ios",
+                        target_os = "freebsd",
+                        target_os = "openbsd",
+                        target_os = "netbsd",
+                        target_os = "dragonfly"
+                    ))]
+                    {
+                        use std::os::unix::fs::OpenOptionsExt;
+                        opts.custom_flags(0x0004); // O_NONBLOCK
+                    }
+                    #[cfg(all(
+                        any(target_os = "linux", target_os = "android"),
+                        not(any(
+                            target_arch = "mips",
+                            target_arch = "mips64",
+                            target_arch = "sparc",
+                            target_arch = "sparc64"
+                        ))
+                    ))]
+                    {
+                        use std::os::unix::fs::OpenOptionsExt;
+                        opts.custom_flags(0o4000); // O_NONBLOCK
+                    }
+                    let file = opts
+                        .open(&path)
+                        .map_err(|e| PoolError::Io(format!("open upload source: {e}")))?;
+                    let meta = file
+                        .metadata()
+                        .map_err(|e| PoolError::Io(format!("stat upload source: {e}")))?;
+                    if !meta.is_file() {
+                        return Err(PoolError::Invalid(
+                            "upload source must be a regular file".into(),
+                        ));
+                    }
+                    if meta.len() > MAX_UPLOAD_REQUEST_BYTES {
+                        return Err(PoolError::TooLarge(format!(
+                            "upload source exceeds {MAX_UPLOAD_REQUEST_BYTES} bytes"
+                        )));
+                    }
+                    Ok((file, meta.len()))
+                })
+                .await
+                .map_err(|e| PoolError::Io(format!("open upload source task failed: {e}")))??;
                 RequestBody::File {
-                    file: Arc::new(file.into_std().await),
-                    len: meta.len(),
+                    file: Arc::new(file),
+                    len,
                 }
             }
         };

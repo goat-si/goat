@@ -34,7 +34,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
 use thiserror::Error;
-use tokio::io::{AsyncRead, AsyncSeekExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::sync::oneshot;
 
 mod conn;
@@ -442,7 +442,7 @@ impl HttpPool {
             if retired() {
                 return Err(PoolError::Retired);
             }
-            let http_req = build_request(target, req, on_progress.clone()).await?;
+            let http_req = build_request(target, req, on_progress.clone())?;
             // From here the session is a lease: whatever ends this request (an error, a cancel, this future dropped)
             // gives its slot back.
             let (mut lease, reused) = inner
@@ -546,7 +546,7 @@ impl HttpPool {
         if retired() {
             return Err(PoolError::Retired);
         }
-        let mut http_req = build_request(target, req, None).await?;
+        let mut http_req = build_request(target, req, None)?;
         http_req
             .headers_mut()
             .insert(header::CONNECTION, HeaderValue::from_static("close"));

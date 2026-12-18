@@ -91,12 +91,71 @@ pub(crate) fn report_empty_upload_done(
     }
 }
 
-/// A file request body of a fixed length.
+#[cfg(unix)]
+fn read_at_once(file: &std::fs::File, buf: &mut [u8], offset: u64) -> std::io::Result<usize> {
+    std::os::unix::fs::FileExt::read_at(file, buf, offset)
+}
+
+#[cfg(windows)]
+fn read_at_once(file: &std::fs::File, buf: &mut [u8], offset: u64) -> std::io::Result<usize> {
+    std::os::windows::fs::FileExt::seek_read(file, buf, offset)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn read_at_once(file: &std::fs::File, buf: &mut [u8], offset: u64) -> std::io::Result<usize> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut cloned = file.try_clone()?;
+    cloned.seek(SeekFrom::Start(offset))?;
+    cloned.read(buf)
+}
+
+fn read_chunk_at(file: &std::fs::File, offset: u64, want: usize) -> std::io::Result<Bytes> {
+    let mut buf = vec![0u8; want];
+    loop {
+        match read_at_once(file, &mut buf, offset) {
+            Ok(n) => {
+                buf.truncate(n);
+                return Ok(Bytes::from(buf));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// A positional file request body of a fixed length. Each instance tracks its own `offset` and
+/// reads via `pread` / `seek_read`, so concurrent or retried bodies sharing an `Arc<std::fs::File>`
+/// never race on a shared kernel file offset.
 pub(crate) struct ReaderBody {
-    pub(crate) file: tokio::fs::File,
-    pub(crate) remaining: u64,
-    pub(crate) buf: Vec<u8>,
-    pub(crate) progress: Option<UploadProgressTracker>,
+    file: Arc<std::fs::File>,
+    offset: u64,
+    remaining: u64,
+    in_flight: Option<tokio::task::JoinHandle<std::io::Result<Bytes>>>,
+    progress: Option<UploadProgressTracker>,
+}
+
+impl ReaderBody {
+    pub(crate) fn new(
+        file: Arc<std::fs::File>,
+        len: u64,
+        progress: Option<UploadProgressTracker>,
+    ) -> Self {
+        Self {
+            file,
+            offset: 0,
+            remaining: len,
+            in_flight: None,
+            progress,
+        }
+    }
+}
+
+impl Drop for ReaderBody {
+    fn drop(&mut self) {
+        if let Some(handle) = self.in_flight.take() {
+            handle.abort();
+        }
+    }
 }
 
 impl Body for ReaderBody {
@@ -107,30 +166,42 @@ impl Body for ReaderBody {
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, std::io::Error>>> {
-        if self.remaining == 0 {
+        let this = &mut *self;
+        if this.remaining == 0 {
             return Poll::Ready(None);
         }
-        let this = &mut *self;
-        let want = this.buf.len().min(this.remaining as usize);
-        let mut rb = ReadBuf::new(&mut this.buf[..want]);
-        match Pin::new(&mut this.file).poll_read(cx, &mut rb) {
+        let handle = this.in_flight.get_or_insert_with(|| {
+            let file = Arc::clone(&this.file);
+            let offset = this.offset;
+            let want = this.remaining.min(UPLOAD_CHUNK_BYTES as u64) as usize;
+            tokio::task::spawn_blocking(move || read_chunk_at(&file, offset, want))
+        });
+        match Pin::new(handle).poll(cx) {
             Poll::Pending => Poll::Pending,
-            Poll::Ready(Err(e)) => Poll::Ready(Some(Err(e))),
-            Poll::Ready(Ok(())) => {
-                let n = rb.filled().len();
+            Poll::Ready(join_res) => {
+                this.in_flight = None;
+                let chunk = match join_res {
+                    Ok(Ok(chunk)) => chunk,
+                    Ok(Err(e)) => return Poll::Ready(Some(Err(e))),
+                    Err(e) => {
+                        return Poll::Ready(Some(Err(std::io::Error::other(format!(
+                            "upload reader task failed: {e}"
+                        )))));
+                    }
+                };
+                let n = chunk.len();
                 if n == 0 {
                     return Poll::Ready(Some(Err(std::io::Error::new(
                         std::io::ErrorKind::UnexpectedEof,
                         "upload source shrank",
                     ))));
                 }
+                this.offset += n as u64;
                 this.remaining -= n as u64;
                 if let Some(progress) = this.progress.as_mut() {
                     progress.record(n as u64);
                 }
-                Poll::Ready(Some(Ok(Frame::data(Bytes::copy_from_slice(
-                    &this.buf[..n],
-                )))))
+                Poll::Ready(Some(Ok(Frame::data(chunk))))
             }
         }
     }
@@ -320,7 +391,6 @@ mod tests {
                 &req,
                 Some(Arc::new(move |s, t| lock(&seen).push((s, t)))),
             )
-            .await
             .expect("build_request");
             assert_eq!(
                 http_req
@@ -352,15 +422,14 @@ mod tests {
 
         let file_events = Arc::new(Mutex::new(Vec::<(u64, u64)>::new()));
         let seen_file = Arc::clone(&file_events);
-        let mut reader = ReaderBody {
-            file: tokio::fs::File::open(&path).await.expect("open"),
-            remaining: payload.len() as u64,
-            buf: vec![0u8; UPLOAD_CHUNK_BYTES],
-            progress: Some(UploadProgressTracker::new(
+        let mut reader = ReaderBody::new(
+            Arc::new(std::fs::File::open(&path).expect("open")),
+            payload.len() as u64,
+            Some(UploadProgressTracker::new(
                 payload.len() as u64,
                 Arc::new(move |s, t| lock(&seen_file).push((s, t))),
             )),
-        };
+        );
         let mut out = Vec::new();
         while let Some(frame) = reader.frame().await {
             out.extend_from_slice(&frame.expect("frame").into_data().expect("data"));
@@ -390,6 +459,109 @@ mod tests {
         let bytes_recorded = lock(&bytes_events).clone();
         assert_eq!(
             bytes_recorded.last().copied(),
+            Some((payload.len() as u64, payload.len() as u64))
+        );
+    }
+
+    #[tokio::test]
+    async fn concurrent_reader_bodies_sharing_one_file_do_not_corrupt_offsets() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("concurrent.bin");
+        // Multiple 64 KiB chunks with non-periodic content so any offset race fails loudly.
+        let payload: Vec<u8> = (0..(512 * 1024 + 137))
+            .map(|i| ((i * 31 + (i >> 8)) % 251) as u8)
+            .collect();
+        tokio::fs::write(&path, &payload).await.expect("write");
+
+        let shared_file = Arc::new(std::fs::File::open(&path).expect("open"));
+        let req = PoolRequest {
+            method: Method::PUT,
+            path: "/api/upload".into(),
+            headers: HeaderMap::new(),
+            body: RequestBody::File {
+                file: shared_file,
+                len: payload.len() as u64,
+            },
+        };
+        let target = PoolTarget {
+            phone_key: "phone".into(),
+            node_id: "node".into(),
+            node_noise_pub: "pub".into(),
+            service: "goat2".into(),
+        };
+
+        let events_a = Arc::new(Mutex::new(Vec::<(u64, u64)>::new()));
+        let events_b = Arc::new(Mutex::new(Vec::<(u64, u64)>::new()));
+        let seen_a = Arc::clone(&events_a);
+        let seen_b = Arc::clone(&events_b);
+
+        // Build BOTH bodies before draining either so they share the exact same Arc<std::fs::File>.
+        let mut body_a = build_request(
+            &target,
+            &req,
+            Some(Arc::new(move |s, t| lock(&seen_a).push((s, t)))),
+        )
+        .expect("build_request a")
+        .into_body();
+        let mut body_b = build_request(
+            &target,
+            &req,
+            Some(Arc::new(move |s, t| lock(&seen_b).push((s, t)))),
+        )
+        .expect("build_request b")
+        .into_body();
+
+        let mut out_a = Vec::with_capacity(payload.len());
+        let mut out_b = Vec::with_capacity(payload.len());
+
+        // Interleave first two chunks of each body to deterministically catch any shared cursor.
+        for _ in 0..2 {
+            let fa = body_a
+                .frame()
+                .await
+                .expect("frame a")
+                .expect("ok a")
+                .into_data()
+                .expect("data a");
+            let fb = body_b
+                .frame()
+                .await
+                .expect("frame b")
+                .expect("ok b")
+                .into_data()
+                .expect("data b");
+            out_a.extend_from_slice(&fa);
+            out_b.extend_from_slice(&fb);
+        }
+
+        // Drain the remaining chunks of both bodies concurrently.
+        let (rest_a, rest_b) = tokio::join!(
+            async {
+                let mut rest = Vec::new();
+                while let Some(frame) = body_a.frame().await {
+                    rest.extend_from_slice(&frame.expect("frame a").into_data().expect("data a"));
+                }
+                rest
+            },
+            async {
+                let mut rest = Vec::new();
+                while let Some(frame) = body_b.frame().await {
+                    rest.extend_from_slice(&frame.expect("frame b").into_data().expect("data b"));
+                }
+                rest
+            },
+        );
+        out_a.extend_from_slice(&rest_a);
+        out_b.extend_from_slice(&rest_b);
+
+        assert_eq!(out_a, payload);
+        assert_eq!(out_b, payload);
+        assert_eq!(
+            lock(&events_a).last().copied(),
+            Some((payload.len() as u64, payload.len() as u64))
+        );
+        assert_eq!(
+            lock(&events_b).last().copied(),
             Some((payload.len() as u64, payload.len() as u64))
         );
     }
