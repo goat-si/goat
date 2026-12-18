@@ -244,8 +244,18 @@ vi.mock("expo/fetch", () => ({ fetch: vi.fn() }));
 vi.mock("react-native-svg", () => ({ parse: vi.fn(), SvgAst: () => null }));
 vi.mock("react-native", () => ({
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
-  Pressable: ({ children, onPress, accessibilityLabel }: { children?: ReactNode; onPress?: () => void; accessibilityLabel?: string }) => (
-    <button aria-label={accessibilityLabel} onClick={onPress}>
+  Pressable: ({
+    children,
+    onPress,
+    accessibilityLabel,
+    disabled,
+  }: {
+    children?: ReactNode;
+    onPress?: () => void;
+    accessibilityLabel?: string;
+    disabled?: boolean;
+  }) => (
+    <button aria-label={accessibilityLabel} disabled={disabled} onClick={onPress}>
       {children}
     </button>
   ),
@@ -577,7 +587,7 @@ describe("mobile thread media remount over Pen", () => {
       expect(container.querySelector('[data-broken-pen-url="true"]')).toBeNull();
 
       // 4. Finish the in-flight Pen downloads (and any queued slot after concurrency cap 2).
-      while (pending.size > 0 || mocks.fetchToSink.mock.calls.length < 3) {
+      await vi.waitFor(async () => {
         await act(async () => {
           for (const [path, entry] of pending) {
             pending.delete(path);
@@ -585,7 +595,9 @@ describe("mobile thread media remount over Pen", () => {
           }
           await Promise.resolve();
         });
-      }
+        expect(mocks.fetchToSink).toHaveBeenCalledTimes(3);
+        expect(pending.size).toBe(0);
+      });
 
       await waitForAct(() => {
         expect(container.querySelector('[data-testid="att-image"] img')?.getAttribute("data-rendered")).toBe("true");
@@ -1061,12 +1073,11 @@ describe("mobile thread media remount over Pen", () => {
       });
       expect(videoResolvers.size).toBe(1);
     } finally {
-      await act(async () => {
-        for (const resolve of videoResolvers.values()) resolve();
-        await Promise.resolve();
-      });
-      await waitForAct(() => {
-        for (const resolve of videoResolvers.values()) resolve();
+      await vi.waitFor(async () => {
+        await act(async () => {
+          for (const resolve of videoResolvers.values()) resolve();
+          await Promise.resolve();
+        });
         expect(
           container.querySelector('[data-testid="vid-2"] video')?.getAttribute("data-rendered"),
         ).toBe("true");

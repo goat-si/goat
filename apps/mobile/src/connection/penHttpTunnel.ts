@@ -671,10 +671,11 @@ async function preparePenHttpRequest(
   timeoutMs: number,
   signal: AbortSignal | undefined,
   fence: PenOwnerFence,
+  cacheEpoch: number = testCacheResetEpoch,
 ): Promise<PreparedPenHttp> {
   assertPenHttpTunnelEnabled();
   throwIfAborted(signal);
-  const cacheEpoch = testCacheResetEpoch;
+  assertTestCacheEpochCurrent(cacheEpoch);
   const secretStore = await loadSecretStore();
   throwIfAborted(signal);
   assertTestCacheEpochCurrent(cacheEpoch);
@@ -750,16 +751,20 @@ async function runPenHttpRequest<T>(
     readonly kind: PenHttpKind;
     /** The caller cancelled this request (the resume path's eviction). */
     readonly canceled?: () => boolean;
+    readonly cacheEpoch?: number;
   },
   call: (prepared: PreparedPenHttp) => Promise<T>,
 ): Promise<{ readonly value: T; readonly prepared: PreparedPenHttp }> {
+  const cacheEpoch = input.cacheEpoch ?? testCacheResetEpoch;
   const stale = () => (input.kind === "fetch" ? new PenHttpStreamEvictedError() : new PenServiceStaleError());
   for (let attempt = 0; ; attempt += 1) {
+    assertTestCacheEpochCurrent(cacheEpoch);
     let prepared: PreparedPenHttp;
     try {
-      prepared = await preparePenHttpRequest(input.target, input.timeoutMs, input.signal, input.fence);
+      prepared = await preparePenHttpRequest(input.target, input.timeoutMs, input.signal, input.fence, cacheEpoch);
     } catch (error) {
       // Already settled by preparePenHttpRequest; nothing reached Rust.
+      assertTestCacheEpochCurrent(cacheEpoch);
       if (!(error instanceof PenServiceActivationMovedError)) throw error;
       if (attempt === 0) continue;
       throw stale();
@@ -778,12 +783,14 @@ async function runPenHttpRequest<T>(
     }
     if (failed && failure instanceof PenServiceActivationMovedError) {
       settlePenServiceOperation(prepared.ticket, "error");
+      assertTestCacheEpochCurrent(cacheEpoch);
       if (attempt === 0) continue;
       throw stale();
     }
     const canceled = failed && (isCallerCancel(failure, input.signal) || input.canceled?.() === true);
     const outcome: PenServiceOutcome = failed ? outcomeOf(failure, prepared.backend.kind, canceled) : "ok";
     const settled = settlePenServiceOperation(prepared.ticket, outcome);
+    assertTestCacheEpochCurrent(cacheEpoch);
     if (settled === "stale" && !(failure instanceof PenOwnerRetiredError) && input.signal?.aborted !== true) {
       if (input.kind === "route" && attempt === 0) continue;
       throw stale();
@@ -927,17 +934,23 @@ type FetchPenToSinkInput = {
  * partial file, so the error goes back to it and it resumes from the file it has.
  */
 export async function fetchPenToSink(input: FetchPenToSinkInput): Promise<PenModule.FetchToSinkResult> {
+  const cacheEpoch = testCacheResetEpoch;
   const fenced = input.ownerFence !== undefined ? input : { ...input, ownerFence: ownerFence(input.target) };
   try {
-    return await fetchPenToSinkOnce(fenced);
+    return await fetchPenToSinkOnce(fenced, cacheEpoch);
   } catch (error) {
+    assertTestCacheEpochCurrent(cacheEpoch);
     if (!(error instanceof PenHttpStreamEvictedError) || input.keepPartial === true) throw error;
-    return fetchPenToSinkOnce(fenced);
+    return fetchPenToSinkOnce(fenced, cacheEpoch);
   }
 }
 
-async function fetchPenToSinkOnce(input: FetchPenToSinkInput): Promise<PenModule.FetchToSinkResult> {
+async function fetchPenToSinkOnce(
+  input: FetchPenToSinkInput,
+  cacheEpoch: number = testCacheResetEpoch,
+): Promise<PenModule.FetchToSinkResult> {
   assertPenHttpTunnelEnabled();
+  assertTestCacheEpochCurrent(cacheEpoch);
   const fence = input.ownerFence ?? ownerFence(input.target);
   const path = extractPenRequestPath(input.path);
   const headers = extractForwardableHeaders(input.headers);
@@ -949,6 +962,7 @@ async function fetchPenToSinkOnce(input: FetchPenToSinkInput): Promise<PenModule
       onWaiter: input.onSlotWaiter,
     },
     async () => {
+      assertTestCacheEpochCurrent(cacheEpoch);
       assertOwnerCurrent(fence);
       let tracked: InFlightPenHttpFetch | null = null;
       try {
@@ -960,6 +974,7 @@ async function fetchPenToSinkOnce(input: FetchPenToSinkInput): Promise<PenModule
             fence,
             kind: "fetch",
             canceled: () => tracked?.evicted === true,
+            cacheEpoch,
           },
           ({ backend, node, owner }) => {
             if (tracked !== null) inFlightPenHttpFetches.delete(tracked);
@@ -1226,10 +1241,17 @@ function mediaRouteKey(fence: PenOwnerFence, nodeId: string, path: string): stri
 
 // Older builds shared filenames between accounts and self pairings. Neither can trust
 // those files after an upgrade. Bind both to their actual keys, even after a restart.
-async function assetDigest(fence: PenOwnerFence, nodeId: string, path: string): Promise<string> {
+async function assetDigest(
+  fence: PenOwnerFence,
+  nodeId: string,
+  path: string,
+  cacheEpoch: number = testCacheResetEpoch,
+): Promise<string> {
   const [secretStore, crypto] = await Promise.all([loadSecretStore(), loadCrypto()]);
+  assertTestCacheEpochCurrent(cacheEpoch);
   assertOwnerCurrent(fence);
   const key = await secretStore.getItemAsync(fence.ref);
+  assertTestCacheEpochCurrent(cacheEpoch);
   assertOwnerCurrent(fence);
   if (!key) throw new Error("This device's connection key is unavailable.");
   return crypto.digestStringAsync(
@@ -1527,7 +1549,7 @@ export async function fetchPenAssetToCache(input: {
   const task = (async () => {
     const [{ Directory, File, Paths }, digest] = await Promise.all([
       loadExpoFileSystem(),
-      assetDigest(fence, input.target.nodeId, canonicalPath),
+      assetDigest(fence, input.target.nodeId, canonicalPath, cacheEpoch),
     ]);
     assertTestCacheEpochCurrent(cacheEpoch);
     assertOwnerCurrent(fence);
@@ -1849,6 +1871,7 @@ export async function resolvePenMediaStreamUrl(input: {
         signal: input.signal,
         fence,
         kind: "route",
+        cacheEpoch,
       },
       ({ backend, node, owner, mayProxy }) => {
         // An older native build cannot retire a loopback route: a retirable key's videos take the download path there.
