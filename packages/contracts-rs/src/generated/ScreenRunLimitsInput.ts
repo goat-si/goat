@@ -2,5 +2,7 @@
 
 /**
  * Lower one or more runtime ceilings. All present values must be positive and at most the ceiling.
+ * `cellWallMs` is the exception: it may also raise the 30 s default, up to
+ * [`SCREEN_CELL_WALL_MAX_MS`].
  */
 export type ScreenRunLimitsInput = { sourceBytes?: number, argBytes?: number, returnBytes?: number, consoleBytes?: number, heapBytes?: number, stackBytes?: number, cellWallMs?: number, callsPerCell?: number, pendingCalls?: number, treeBytes?: number, imageBytes?: number, journalEntries?: number, activeChildren?: number, };

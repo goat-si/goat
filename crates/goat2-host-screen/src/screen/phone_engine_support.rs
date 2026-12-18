@@ -16,17 +16,8 @@ pub(super) fn remote_binding_refused() -> PhoneError {
     )
 }
 
-pub(super) fn privacy_curtain_error() -> PhoneError {
-    let token = SafeRefusalCode::parse_or_unknown("privacy_curtain_active");
-    PhoneError::new(
-        "privacy_curtain_active",
-        "Privacy curtain is active; phone operation was refused before sending.",
-        Effect::NotSent,
-    )
-    .with_next_step("Wait for the privacy curtain to clear before observing or acting.")
-    .with_raw_code(token.clone())
-    .with_detail(token)
-}
+/// A curtain the device itself reported (not the host gate, see `phone_engine_curtain.rs`).
+const PRIVACY_CURTAIN_NEXT_STEP: &str = "Call phone.observe() until privacyCurtainActive is false, then retry. If a person is using the phone or a secure step is on screen, wait for them to finish.";
 
 pub(super) fn current_unix_epoch_ms() -> u64 {
     std::time::SystemTime::now()
@@ -401,8 +392,13 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
         ),
         "privacy_curtain_active" => (
             "privacy_curtain_active",
-            "Privacy curtain is active; phone action was refused before sending.",
-            "Wait for the privacy curtain to clear.",
+            "The phone reported its privacy curtain (a person using it, or a protected step on screen); phone action was refused before sending.",
+            PRIVACY_CURTAIN_NEXT_STEP,
+        ),
+        "stale_observation" => (
+            "stale_observation",
+            "The screen changed since the last observation, so the phone refused the input; nothing was sent.",
+            "Call phone.observe() and act on the fresh snapshot right away, in the same cell. On a screen that keeps updating, target an element that stays put (tab bar, header) by its fresh ref.",
         ),
         "stale_control_epoch" => (
             "stale_control_epoch",
@@ -577,8 +573,8 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
         ),
         "deadline_exceeded" => (
             "deadline_exceeded",
-            "Too little time is left in this cell to wait on the phone; nothing was sent.",
-            "Wait in a new cell, which starts with a fresh time budget.",
+            "Too little time is left in this cell to wait on the phone or see an input's outcome; nothing was sent.",
+            "Continue in a new cell, which starts with a fresh time budget; on a physical phone give it more with limits.cellWallMs.",
         ),
         "uiautomation_busy" | "accessibility_busy" => (
             "uiautomation_busy",

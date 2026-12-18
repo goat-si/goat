@@ -561,6 +561,9 @@ impl Goat2PhoneEngine {
         if tokio::time::Instant::now() >= ctx.deadline {
             return Err(refusal("deadline_exceeded"));
         }
+        if step.is_mutating() {
+            self.require_input_budget(ctx, &binding.device_id)?;
+        }
         if self.is_emergency_stopped() || self.is_device_stopped(&binding.device_id) {
             return Err(PhoneError::new(
                 "emergency_stopped",
