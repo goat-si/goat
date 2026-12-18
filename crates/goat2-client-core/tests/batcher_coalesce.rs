@@ -51,9 +51,11 @@ fn replay(frames: &[String]) -> Vec<(String, String)> {
 fn adjacent_same_item_appends_merge_into_one_byte_identical_frame() {
     let mut b = CoalescedFrameBatcher::new(64, 256 * 1024, 48);
     let parts = ["Hé", "llo \"q\"\n", "😀 tab\t", "끝"];
-    let mut offset = 0;
-    let mut sent = Vec::new();
-    let mut out = Vec::new();
+    // An ordinary offset-0 append is checked by the reader against what it holds: it stays alone.
+    let opening = append("i1", 0, "abc");
+    let mut offset = 3;
+    let mut sent = vec![opening.clone()];
+    let mut out = b.push_raw("a", 1, opening.clone(), 0);
     for (i, part) in parts.iter().enumerate() {
         let frame = append("i1", offset, part);
         offset += utf16(part);
@@ -62,8 +64,7 @@ fn adjacent_same_item_appends_merge_into_one_byte_identical_frame() {
     }
     out.extend(b.flush_due(48));
     let frames = delivered(out);
-    let expected = append("i1", 0, &parts.concat());
-    assert_eq!(frames, [expected]);
+    assert_eq!(frames, [opening, append("i1", 3, &parts.concat())]);
     assert_eq!(replay(&frames), replay(&sent));
     assert_eq!(b.stats().merged_frames, 3);
 }
@@ -106,7 +107,8 @@ fn merging_never_crosses_another_frame_a_barrier_a_gap_or_a_changed_identity() {
     assert_eq!(
         delivered(out),
         [
-            append("i1", 0, "abcd"),
+            append("i1", 0, "ab"),
+            append("i1", 2, "cd"),
             other,
             append("i1", 4, "ef"),
             append("i1", 7, "g"),
@@ -145,6 +147,14 @@ fn terminal_output_merges_data_and_keeps_the_last_cursor() {
             terminal(2, 2, "new attach"),
         ]
     );
+}
+
+fn agent_cursor(target: &str, generation: u64, sequence: u64) -> String {
+    json!({"type": "agent_cursor", "subId": "k", "threadId": "t2", "snapshot": {
+        "identity": {"environmentId": "e", "runId": "r", "turnId": "u", "targetId": target, "generation": generation, "sequence": sequence},
+        "phase": "acting",
+    }})
+    .to_string()
 }
 
 fn scoped() -> CoalescedFrameBatcher {
@@ -199,9 +209,7 @@ fn offscreen_frames_wait_the_long_window_and_status_snapshots_keep_only_the_late
             json!({"type": "vcs_status_changed", "subId": "v", "cwd": "/w", "revision": rev, "status": {"branch": "main"}}),
         )
     };
-    let cursor = |x: u64| {
-        frame(json!({"type": "agent_cursor", "subId": "k", "threadId": "t2", "snapshot": {"x": x}}))
-    };
+    let cursor = |x: u64| agent_cursor("A", 1, x);
     let turn = frame(
         json!({"type": "thread_event", "subId": "s", "threadId": "t2", "line": {"kind": "turn_started"}}),
     );
@@ -239,6 +247,7 @@ fn offscreen_frames_wait_the_long_window_and_status_snapshots_keep_only_the_late
         delivered(b.flush_due(260)),
         [
             turn,
+            card("x", 1),
             usage(2),
             card("y", 1),
             gone,
@@ -250,7 +259,7 @@ fn offscreen_frames_wait_the_long_window_and_status_snapshots_keep_only_the_late
             preview(3),
         ]
     );
-    assert_eq!(b.stats().superseded_frames, 6);
+    assert_eq!(b.stats().superseded_frames, 5);
 
     // An offscreen thread on the active socket waits the long window as well.
     assert!(b.push_raw("a", 1, append("i1", 0, "x"), 300).len() == 1);
@@ -405,4 +414,70 @@ fn random_streams_replay_to_the_same_text_and_keep_every_other_frame_in_order() 
         total_merged += b.stats().merged_frames;
     }
     assert!(total_merged > 2_000, "{total_merged}");
+}
+
+#[test]
+fn offscreen_snapshots_are_never_replaced_across_a_marker_another_owner_or_an_older_update() {
+    let mut b = scoped();
+    let _ = b.set_active_scope(["a".to_owned()], Some("t1".to_owned()), 0);
+    let usage = |n: u64| {
+        json!({"type": "thread_usage", "subId": "s", "threadId": "t2", "usage": {"n": n}, "updatedAt": n.to_string()})
+            .to_string()
+    };
+    let caught_up = json!({"type": "thread_caught_up", "subId": "s", "threadId": "t2"}).to_string();
+    let card = |seq: u64, run: &str| {
+        json!({"type": "card_changed", "subId": "c", "card": {"id": "x", "cardSeq": seq, "status": run}})
+            .to_string()
+    };
+    // Opens the background socket's window.
+    assert_eq!(b.push_raw("b", 1, usage(0), 0).len(), 1);
+    let sent = [
+        usage(1),
+        caught_up.clone(),
+        // Replaces nothing: the reader acts on what it holds when the marker arrives.
+        usage(2),
+        // Replaces usage 2, which came after the marker.
+        usage(3),
+        // Cards are never replaced: each transition makes the reader clean up.
+        card(10, "idle"),
+        card(11, "running"),
+        agent_cursor("A", 1, 1),
+        // Another target of the same thread keeps its own cursor.
+        agent_cursor("B", 1, 1),
+        agent_cursor("A", 2, 1),
+        // An older update never replaces a newer one.
+        agent_cursor("A", 1, 9),
+    ];
+    for (i, f) in sent.iter().enumerate() {
+        assert!(b.push_raw("b", 1, f.clone(), 1 + i as u64).is_empty());
+    }
+    assert_eq!(
+        delivered(b.flush_all()),
+        [
+            usage(1),
+            caught_up,
+            usage(3),
+            card(10, "idle"),
+            card(11, "running"),
+            agent_cursor("B", 1, 1),
+            agent_cursor("A", 2, 1),
+            agent_cursor("A", 1, 9),
+        ]
+    );
+    assert_eq!(b.stats().superseded_frames, 2);
+}
+
+#[test]
+fn a_terminal_fold_takes_a_shorter_cursor_text() {
+    let mut b = CoalescedFrameBatcher::new(64, 256 * 1024, 48);
+    let wide = r#"{"type":"terminal_output","subId":"t","terminalId":"x","cursor":{ "epoch" : 1 , "position" : 5 },"data":"ab"}"#;
+    let tight = r#"{"type":"terminal_output","subId":"t","terminalId":"x","cursor":{"epoch":1,"position":7},"data":"cd"}"#;
+    assert!(b.push_raw("a", 1, wide.to_owned(), 0).is_empty());
+    assert!(b.push_raw("a", 1, tight.to_owned(), 1).is_empty());
+    assert_eq!(
+        delivered(b.flush_all()),
+        [
+            r#"{"type":"terminal_output","subId":"t","terminalId":"x","cursor":{"epoch":1,"position":7},"data":"abcd"}"#
+        ]
+    );
 }

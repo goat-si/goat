@@ -8,8 +8,9 @@
 //!
 //! With an active scope (the socket ids and the thread a person is looking at), frames for other
 //! threads and other sockets wait the longer offscreen window, and an offscreen status snapshot
-//! (usage, VCS status, card, preview picture, agent cursor) replaces the older queued snapshot of
-//! the same subject. Turn, terminal, error and approval frames are never replaced.
+//! (usage, VCS status, preview picture, agent cursor) replaces the older queued snapshot of the
+//! same subject. Turn, terminal, error, approval and card frames are never replaced: a card's
+//! transitions (a run ending, then another starting) each make the reader clean up.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -42,7 +43,17 @@ struct Queued {
     /// The frame's top-level threadId, when it has a plain one.
     thread: Option<Box<str>>,
     /// Set only for an offscreen status snapshot: a newer frame with the same key replaces it.
-    supersede: Option<Box<str>>,
+    supersede: Option<Supersede>,
+    /// A reset, caught-up or page marker: no snapshot is replaced across it, because the
+    /// reader may act on the state it holds when the marker arrives.
+    fence: bool,
+}
+
+#[derive(Debug)]
+struct Supersede {
+    key: Box<str>,
+    /// (generation, sequence) for kinds that carry one: an older update never replaces a newer one.
+    order: Option<(u64, u64)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,8 +77,12 @@ struct StreamPart {
     inner: Range<usize>,
     /// The raw cursor object of a terminal frame.
     cursor: Range<usize>,
-    /// A replace append starts the stream again: it never joins the frame before it.
+    /// May join the frame before it. A replace append starts the stream again, and an ordinary
+    /// append at offset 0 is checked by the reader against everything it holds, so neither joins.
     follows: bool,
+    /// May take followers. An ordinary append at offset 0 may not: folded, a mismatching
+    /// follower would replace the reader's stream instead of asking for a resync.
+    head: bool,
 }
 
 /// The last queued frame, while it can still take the continuation of its stream.
@@ -122,7 +137,8 @@ impl StreamTail {
                 let old = self.cursor.len();
                 last.replace_range(self.cursor.clone(), cursor);
                 self.cursor.end = self.cursor.start + cursor.len();
-                self.close_quote = self.close_quote + inner.len() + cursor.len() - old;
+                // The data value lies after the cursor, so close_quote >= cursor.end >= old.
+                self.close_quote = self.close_quote - old + cursor.len() + inner.len();
             }
         } else {
             last.insert_str(self.close_quote, inner);
@@ -150,8 +166,9 @@ struct ActiveScope {
 #[derive(Debug, Default)]
 struct FrameInfo {
     thread: Option<Box<str>>,
-    supersede: Option<String>,
+    supersede: Option<Supersede>,
     stream: Option<StreamPart>,
+    fence: bool,
 }
 
 #[derive(Debug)]
@@ -462,11 +479,8 @@ impl CoalescedFrameBatcher {
 
         // Latest wins only offscreen, and only for status snapshots that carry their whole state.
         let supersede = if active { None } else { info.supersede };
-        if let Some(key) = supersede.as_deref()
-            && let Some(at) = queue
-                .frames
-                .iter()
-                .rposition(|f| f.supersede.as_deref() == Some(key))
+        if let Some(new) = &supersede
+            && let Some(at) = superseded(&queue.frames, new)
         {
             let old = queue.frames.remove(at);
             queue.bytes -= old.text.len();
@@ -480,7 +494,8 @@ impl CoalescedFrameBatcher {
             (Some(tail), Some(part), Some(last)) if tail.accepts(part) => {
                 let before = last.text.len();
                 tail.merge(&mut last.text, &text, part);
-                queue.bytes += last.text.len() - before;
+                // A fold may shrink the frame (a shorter cursor text), so never subtract first.
+                queue.bytes = queue.bytes + last.text.len() - before;
                 true
             }
             _ => false,
@@ -488,12 +503,17 @@ impl CoalescedFrameBatcher {
         if merged {
             self.stats.merged_frames += 1;
         } else {
-            queue.tail = info.stream.as_ref().map(StreamTail::new);
+            queue.tail = info
+                .stream
+                .as_ref()
+                .filter(|part| part.head)
+                .map(StreamTail::new);
             queue.bytes += text.len();
             queue.frames.push(Queued {
                 text,
                 thread: info.thread,
-                supersede: supersede.map(String::into_boxed_str),
+                supersede,
+                fence: info.fence,
             });
         }
         let full = queue.frames.len() >= self.max_frames || queue.bytes >= self.max_bytes;
@@ -689,11 +709,45 @@ fn escaped_utf16_len(body: &str) -> u64 {
     units
 }
 
+/// The queued snapshot the new one replaces: the newest with the same key, searched back only to
+/// the last fence, and only when the new one is not older.
+fn superseded(frames: &[Queued], new: &Supersede) -> Option<usize> {
+    for (at, frame) in frames.iter().enumerate().rev() {
+        if let Some(old) = &frame.supersede
+            && old.key == new.key
+        {
+            return match (old.order, new.order) {
+                (Some(old), Some(new)) if new < old => None,
+                _ => Some(at),
+            };
+        }
+        if frame.fence {
+            return None;
+        }
+    }
+    None
+}
+
+fn fence(kind: &str) -> bool {
+    matches!(
+        kind,
+        "thread_reset"
+            | "thread_caught_up"
+            | "cards_reset"
+            | "cards_caught_up"
+            | "cards_changed"
+            | "card_removed"
+            | "card_page"
+            | "page"
+    )
+}
+
 fn frame_info(text: &str, view: &FrameView<'_>) -> FrameInfo {
     FrameInfo {
         thread: view.one("threadId").and_then(plain_string).map(Box::from),
         supersede: supersede_key(view),
         stream: stream_part(text, view),
+        fence: view.kind.is_some_and(fence),
     }
 }
 
@@ -702,9 +756,9 @@ fn stream_part(text: &str, view: &FrameView<'_>) -> Option<StreamPart> {
         "text_append" => {
             let offset = plain_u64(view.one("offset")?)?;
             let body = string_body(view.one("text")?)?;
-            let follows = match view.members.iter().filter(|(k, _)| *k == "replace").count() {
-                0 => true,
-                1 if view.one("replace") == Some("true") => false,
+            let replace = match view.members.iter().filter(|(k, _)| *k == "replace").count() {
+                0 => false,
+                1 if view.one("replace") == Some("true") => true,
                 _ => return None,
             };
             Some(StreamPart {
@@ -715,7 +769,8 @@ fn stream_part(text: &str, view: &FrameView<'_>) -> Option<StreamPart> {
                 epoch: 0,
                 inner: span(text, body),
                 cursor: 0..0,
-                follows,
+                follows: !replace && offset > 0,
+                head: replace || offset > 0,
             })
         }
         "terminal_output" => {
@@ -740,6 +795,7 @@ fn stream_part(text: &str, view: &FrameView<'_>) -> Option<StreamPart> {
                 inner: span(text, body),
                 cursor: span(text, cursor),
                 follows: true,
+                head: true,
             })
         }
         _ => None,
@@ -747,37 +803,43 @@ fn stream_part(text: &str, view: &FrameView<'_>) -> Option<StreamPart> {
 }
 
 /// The subject of a status snapshot whose newest copy replaces older ones: the kind and every
-/// member except the payload, plus the card's id for a card. None for everything else, a
-/// preview event that is not a picture, and a frame without its payload.
-fn supersede_key(view: &FrameView<'_>) -> Option<String> {
+/// member except the payload, plus the snapshot owner for an agent cursor. None for everything
+/// else, a preview event that is not a picture, and a frame without its payload.
+fn supersede_key(view: &FrameView<'_>) -> Option<Supersede> {
     let kind = view.kind?;
     let payload: &[&str] = match kind {
         "usage" | "agent_cursor" => &["snapshot"],
         "thread_usage" => &["usage", "updatedAt"],
         "vcs_status_changed" => &["revision", "status"],
         "preview_frame" => &["event"],
-        "card_changed" => &["card"],
         _ => return None,
     };
     let mut key = view.identity(payload);
     for member in payload {
         view.one(member)?;
     }
-    if kind == "preview_frame" && parse_frame(view.one("event")?)?.kind != Some("frame") {
-        return None;
-    }
-    if kind == "card_changed" {
-        let card = parse_frame(view.one("card")?)?;
-        key.push_str("card.id\0");
-        key.push_str(card.one("id")?);
-        key.push('\0');
-        if let Some(machine) = card.one("machine") {
-            key.push_str("card.machine\0");
-            key.push_str(machine);
-            key.push('\0');
+    let mut order = None;
+    match kind {
+        "preview_frame" => {
+            (parse_frame(view.one("event")?)?.kind == Some("frame")).then_some(())?;
         }
+        "agent_cursor" => {
+            // One cursor per owner and target; generation and sequence order its updates.
+            let snapshot = parse_frame(view.one("snapshot")?)?;
+            let owner = parse_frame(snapshot.one("identity")?)?;
+            key.push_str("identity\0");
+            key.push_str(&owner.identity(&["generation", "sequence"]));
+            order = Some((
+                plain_u64(owner.one("generation")?)?,
+                plain_u64(owner.one("sequence")?)?,
+            ));
+        }
+        _ => {}
     }
-    Some(key)
+    Some(Supersede {
+        key: key.into_boxed_str(),
+        order,
+    })
 }
 
 /// Borrow the unescaped top-level tag. Validate the entire frame so even a
