@@ -66,7 +66,7 @@ export function useCompactComposerEditor(
     (value.length > 0 &&
       (value.includes("\n") ||
         contentHeight > effectiveLineHeight * 1.5 ||
-        (compactWrapWidth > 0 && contentSize.width > compactWrapWidth)));
+        (compactWrapWidth !== null && contentSize.width > compactWrapWidth)));
   // The editor rises out of the toolbar row inside its compact slot; only once it has left the
   // row does it widen and the model label expand, so text never draws over the row's controls.
   // Collapsing narrows it first, then lowers it back into the slot.

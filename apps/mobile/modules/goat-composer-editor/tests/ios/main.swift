@@ -328,7 +328,7 @@ do {
   print("Hangul wraps by syllable passed")
 }
 
-// JS (`compactEditorWrapWidth`) reads a single line wider than the compact editor less 3 pt per side
+// JS (`compactEditorWrapWidth`) reads a single line wider than the compact editor less 4 pt per side
 // as wrapped in the compact slot. A line that wrapped there must report more than that once the
 // editor widens, or the composer collapses, wraps again and rises again in a loop.
 do {
@@ -339,7 +339,7 @@ do {
   short.layoutIfNeeded()
   let shortWidth = short.onComposerContentSizeChange.payloads.last?["width"] as? CGFloat ?? 0
   check(shortWidth > 0 && shortWidth < 20, "A one-glyph line reported \(shortWidth) wide in a \(compactWidth) editor")
-  let jsWrapWidth = compactWidth - 2 * 3
+  let jsWrapWidth = compactWidth - 2 * 4
   for glyph in ["가", "a", "i", "W", "漢"] {
     let view = makeEditor("")
     view.frame = CGRect(x: 0, y: 0, width: compactWidth, height: 200)

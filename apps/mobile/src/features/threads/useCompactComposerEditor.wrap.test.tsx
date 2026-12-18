@@ -204,6 +204,17 @@ it.each(GEOMETRIES)(
   },
 );
 
+it("keeps the two-row composer when the compact slot leaves no room for text", async () => {
+  // Wide controls leave a 14 pt slot: a 6 pt editor with 2 pt for text. Its wrap width is 0, which
+  // is a measurement, not a missing one.
+  const slot = { slotX: 100, slotWidth: 14 };
+  const hook = await mountComposer(slot, "가나");
+  for (let pass = 0; pass < 4; pass += 1) {
+    await hook.roundTrip(30);
+    expect(hook.current.isWide).toBe(true);
+  }
+});
+
 it("starts the rise on a typed or pasted newline before the editor reports its height", async () => {
   const hook = await mountComposer(BESIDE_BUTTON, "hello");
   // Under load the editor's size report arrives a JS turn after the value that caused it.

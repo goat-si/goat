@@ -22,9 +22,10 @@ app is busy (a streaming turn, fast typing).
 ## Fix
 
 - `compactEditorWrapWidth` (`apps/mobile/src/features/threads/compactEditorInsets.ts`) derives the compact wrap
-  width from the same geometry that places the editor, less 3 pt per side (2 pt caret room and a point of rounding).
-  The hook compares the one-line width with it. Slack only expands a few points early; it cannot loop, because a
-  line never measures narrower in a wider editor.
+  width from the same geometry that places the editor, less 4 pt per side (the caret room, up to 2.7 dp on Android
+  at low densities, plus pixel snapping and Android's truncated width). The hook compares the one-line width with
+  it; before the row is measured it is unknown, and a slot with no room at all gives 0. Slack only expands a few
+  points early; it cannot loop, because a line never measures narrower in a wider editor.
 - iOS `GoatComposerEditorView` reports the laid-out glyph extent of its one line.
 - A newline in the draft expands at once, without waiting for the size report.
 - On iOS the rise, the pill's growth and the editor's growth start on the commit that expands. A taller editor
