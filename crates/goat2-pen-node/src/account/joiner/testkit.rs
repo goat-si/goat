@@ -272,10 +272,10 @@ impl Seams for Fake {
     fn set_local_account_state(
         &self,
         a: &Account,
-        cancelled: bool,
+        ctx: &Cancel,
         st: &LocalAccountState,
     ) -> Result<(), LoginErr> {
-        if cancelled {
+        if ctx.is_cancelled() {
             return Err(LoginErr::Forgotten);
         }
         if a.is_account_deleting() {
@@ -288,12 +288,12 @@ impl Seams for Fake {
     fn set_local_account_state_guarded(
         &self,
         a: &Account,
-        cancelled: bool,
+        ctx: &Cancel,
         st: &LocalAccountState,
         guard: StateGuard<'_>,
     ) -> Result<(), LoginErr> {
         guard()?;
-        self.set_local_account_state(a, cancelled, st)
+        self.set_local_account_state(a, ctx, st)
     }
     fn load_delete_intent(&self, _a: &Account) -> Result<Option<DeleteIntent>, String> {
         Ok(lock(&self.intent).clone())
@@ -401,6 +401,7 @@ impl Seams for Fake {
     fn bind_account_and_apply<'a>(
         &'a self,
         _a: &'a Account,
+        _ctx: &'a Cancel,
         b: &'a MeshAccount,
         _st: &'a LocalAccountState,
     ) -> BoxFuture<'a, Result<(), LoginErr>> {

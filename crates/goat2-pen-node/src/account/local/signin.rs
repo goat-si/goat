@@ -46,6 +46,10 @@ impl std::error::Error for SetStateError {}
 /// A guard run under `acct_save` before a sign-in applies.
 pub type StateGuard<'a> = &'a (dyn Fn() -> Result<(), String> + Sync);
 
+/// Whether the caller's context has ended, read under `acct_save` (Go's `ctx.Err() != nil` at that point): a live
+/// check, so a cancellation that lands while the write waits for the lock still refuses it.
+pub type Ended<'a> = &'a (dyn Fn() -> bool + Sync);
+
 impl Account {
     fn log_err(&self, file: &str, r: Result<(), String>) {
         if let Err(e) = r {
@@ -180,10 +184,22 @@ impl Account {
         st: Option<LocalAccountState>,
         guard: Option<StateGuard<'_>>,
     ) -> Result<(), SetStateError> {
+        let ended = || ctx.is_some_and(|c| c.err().is_some());
+        self.set_local_account_state_checked(&ended, st, guard)
+    }
+
+    /// [`Account::set_local_account_state_guarded`] with the caller's own live cancellation check `ended` (the joiner
+    /// passes its flight's `Cancel`), read after `acct_save` is taken.
+    pub fn set_local_account_state_checked(
+        &self,
+        ended: Ended<'_>,
+        st: Option<LocalAccountState>,
+        guard: Option<StateGuard<'_>>,
+    ) -> Result<(), SetStateError> {
         let (prev_tok, next_tok) = {
             let _save = self.acct_save();
             if st.is_some() {
-                if ctx.is_some_and(|c| c.err().is_some()) {
+                if ended() {
                     return Err(SetStateError::FlightForgotten);
                 }
                 if self.is_account_deleting() {

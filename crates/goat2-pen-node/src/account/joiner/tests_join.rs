@@ -8,8 +8,10 @@ use std::time::Duration;
 use goat2_pen_proto::identity::node_id;
 use goat2_pen_proto::mesh::b64;
 
-use super::login::AccountLoginResult;
-use super::seams::LoginErr;
+use goat2_pen_net::clock::Cancel;
+
+use super::login::{AccountLoginResult, build_local_account_state};
+use super::seams::{Lanes, LoginErr, Seams as _};
 use super::status::{AccountMeshJoinStatus, FLEET_RESET_HELP_URL, device_pub_key_hash};
 use super::testkit::{Fake, Node, PipeDialer, lock, node, relay_jwt, token};
 use crate::account::admission::AccountOutcome;
@@ -368,4 +370,40 @@ async fn the_waiting_worker_retries_until_cancelled() {
     );
     assert_eq!(n.acct.account_join_status(), None);
     assert_nothing_registered(&n);
+}
+
+/// A sign-in's save that waits for `acct_save` while a sign-out cancels its flight writes nothing: the production
+/// seams read the flight's cancellation under the lock (account.go:1100-1105), so a queued write cannot undo a logout.
+#[tokio::test]
+async fn a_cancel_while_the_save_waits_for_acct_save_refuses_the_write() {
+    let n = node(Fake::new(), None, |_| {});
+    let st = build_local_account_state(&token("acct-1"), "google", "https://login.test");
+    for guarded in [false, true] {
+        let ctx = Cancel::new();
+        let save = n.acct.acct_save();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let t = std::thread::spawn({
+            let (acct, ctx, st) = (Arc::clone(&n.acct), ctx.clone(), st.clone());
+            move || {
+                tx.send(()).unwrap();
+                if guarded {
+                    Lanes.set_local_account_state_guarded(&acct, &ctx, &st, &|| Ok(()))
+                } else {
+                    Lanes.set_local_account_state(&acct, &ctx, &st)
+                }
+            }
+        });
+        rx.recv().unwrap();
+        // The writer is past its call and blocked on acct_save (a write that had not started yet would see the
+        // cancel either way, so this wait only makes the regression visible).
+        std::thread::sleep(Duration::from_millis(50));
+        ctx.cancel();
+        drop(save);
+        let r = t.join().unwrap();
+        assert!(
+            matches!(r, Err(LoginErr::Forgotten)),
+            "guarded={guarded}: {r:?}"
+        );
+        assert_eq!(Lanes.local_account(&n.acct), None, "guarded={guarded}");
+    }
 }

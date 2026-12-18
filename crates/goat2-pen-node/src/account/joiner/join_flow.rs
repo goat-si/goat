@@ -118,7 +118,7 @@ impl Account {
         };
         self.joiner
             .seams
-            .set_local_account_state_guarded(self, ctx.is_cancelled(), st, &guard)
+            .set_local_account_state_guarded(self, ctx, st, &guard)
     }
 
     /// `accountJoinRelays`: the configured, learned and (when eligible) fallback relays.

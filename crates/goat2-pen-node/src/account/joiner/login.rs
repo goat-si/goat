@@ -405,9 +405,7 @@ impl Account {
     /// The branch of a node in no mesh yet: only the local state is written (account.go:1682-1689).
     fn bind_solo(&self, ctx: &Cancel, local: &LocalAccountState) -> Result<(), LoginErr> {
         self.check_not_deleting_or_forgotten(ctx)?;
-        self.joiner
-            .seams
-            .set_local_account_state(self, ctx.is_cancelled(), local)
+        self.joiner.seams.set_local_account_state(self, ctx, local)
     }
 
     /// Registers this node under its own mesh and binds the account to it (account.go:1627-1681).
@@ -456,8 +454,12 @@ impl Account {
         };
         // Re-checked right before the local state changes, so a sign-out or deletion meanwhile wins.
         self.check_not_deleting_or_forgotten(ctx)?;
-        seams.set_local_account_state(self, ctx.is_cancelled(), local)?;
-        under(ctx, seams.bind_account_and_apply(self, &binding, local)).await
+        seams.set_local_account_state(self, ctx, local)?;
+        under(
+            ctx,
+            seams.bind_account_and_apply(self, ctx, &binding, local),
+        )
+        .await
     }
 
     /// `cl.RefreshEntitlement`'s token when it answers one (its errors are dropped, as Go does).

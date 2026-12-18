@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::future::BoxFuture;
+use goat2_pen_net::clock::Cancel;
 use goat2_pen_proto::control::answers::AccountStatus;
 use goat2_pen_proto::login::Assertion;
 use goat2_pen_proto::mesh::record::Account as MeshAccount;
@@ -159,25 +160,23 @@ impl Kept {
     }
 }
 
-/// `setLocalAccountState(Guarded)(ctx, st, guard)` on part `local`: `cancelled` is `ctx.Err() != nil`; a guard's
-/// error comes back as the guard returned it.
+/// `setLocalAccountState(Guarded)(ctx, st, guard)` on part `local`: `ctx` is read live under `acct_save` (Go's
+/// `ctx.Err() != nil` there), so a cancellation while the write waits for the lock refuses it; a guard's error comes
+/// back as the guard returned it.
 pub(crate) fn set_local_state(
     acct: &Account,
-    cancelled: bool,
+    ctx: &Cancel,
     st: &LocalAccountState,
     guard: Option<StateGuard<'_>>,
 ) -> Result<(), LoginErr> {
-    let (ctx, cancel) = Ctx::background().with_cancel();
-    if cancelled {
-        cancel.cancel();
-    }
+    let ended = || ctx.is_cancelled();
     let kept = Kept::default();
     let res = match guard {
         Some(g) => {
             let f = || g().map_err(|e| kept.keep(e));
-            acct.set_local_account_state_guarded(Some(&ctx), Some(st.clone()), Some(&f))
+            acct.set_local_account_state_checked(&ended, Some(st.clone()), Some(&f))
         }
-        None => acct.set_local_account_state(Some(&ctx), Some(st.clone())),
+        None => acct.set_local_account_state_checked(&ended, Some(st.clone()), None),
     };
     res.map_err(|e| kept.take().unwrap_or_else(|| e.into()))
 }
@@ -320,25 +319,25 @@ pub trait Seams: Send + Sync {
         })
     }
 
-    /// `func (d *Daemon) setLocalAccountState(ctx, st *LocalAccountState) error`; `cancelled` is `ctx.Err() != nil`.
+    /// `func (d *Daemon) setLocalAccountState(ctx, st *LocalAccountState) error`; `ctx` is checked under `acct_save`.
     fn set_local_account_state(
         &self,
         acct: &Account,
-        cancelled: bool,
+        ctx: &Cancel,
         st: &LocalAccountState,
     ) -> Result<(), LoginErr> {
-        set_local_state(acct, cancelled, st, None)
+        set_local_state(acct, ctx, st, None)
     }
 
     /// `func (d *Daemon) setLocalAccountStateGuarded(ctx, st *LocalAccountState, guard func() error) error`.
     fn set_local_account_state_guarded(
         &self,
         acct: &Account,
-        cancelled: bool,
+        ctx: &Cancel,
         st: &LocalAccountState,
         guard: StateGuard<'_>,
     ) -> Result<(), LoginErr> {
-        set_local_state(acct, cancelled, st, Some(guard))
+        set_local_state(acct, ctx, st, Some(guard))
     }
 
     /// `func (d *Daemon) loadDeleteIntent() (*deleteIntent, bool, error)`.
@@ -498,6 +497,7 @@ pub trait Seams: Send + Sync {
     fn bind_account_and_apply<'a>(
         &'a self,
         acct: &'a Account,
+        ctx: &'a Cancel,
         binding: &'a MeshAccount,
         st: &'a LocalAccountState,
     ) -> BoxFuture<'a, Result<(), LoginErr>> {
@@ -507,8 +507,7 @@ pub trait Seams: Send + Sync {
                 .me()
                 .ok_or_else(|| LoginErr::Other("account: the node stopped".into()))?;
             let kept = Kept::default();
-            let apply =
-                || async { set_local_state(acct, false, st, None).map_err(|e| kept.keep(e)) };
+            let apply = || async { set_local_state(acct, ctx, st, None).map_err(|e| kept.keep(e)) };
             let res = me
                 .bind_account_and_apply(Some(binding.clone()), Some(apply))
                 .await;
