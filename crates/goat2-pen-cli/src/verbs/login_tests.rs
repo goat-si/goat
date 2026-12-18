@@ -144,6 +144,7 @@ fn setup(dialer: Arc<dyn AccountDialer>) -> Setup {
             patience: Duration::from_secs(2),
             member_sync_wait: Duration::from_secs(2),
         },
+        default_relays: false,
     }
 }
 
@@ -516,6 +517,62 @@ async fn found_and_bind_through_a_rust_daemon_registers_and_saves_login_json() {
     let st = c.start(&ctx, Some(&probe), "probe").await.unwrap();
     let tok = c.wait(&ctx, &probe, &st).await.unwrap();
     assert_eq!(tok.mesh.unwrap().mesh_id, mesh);
+}
+
+/// The `goat2-pen up` pass honours the channel's DEFAULT_RELAYS as Go's RunUp does (cli/login.go:37-45, cli/up.go:42-45,
+/// 113, 168, cli/startconfig.go:42-46): with it, a config with no relay gets this build's relays and the running daemon
+/// is told to reconnect (status, reconnect, login-bind); without it, or when every relay was removed on purpose, the
+/// config keeps no relay and nothing reconnects (status, login-bind). The variable's read is tested on the binary
+/// (tests/p2g_login_diff.rs).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_up_pass_honours_default_relays() {
+    for (default_relays, relays_off, want_ops, want_relays) in [
+        (false, false, &["status", "login-bind"][..], Vec::new()),
+        (
+            true,
+            false,
+            &["status", "reconnect", "login-bind"][..],
+            goat2_pen_proto::wire::compiled_relays(ChannelTag::Release),
+        ),
+        (true, true, &["status", "login-bind"][..], Vec::new()),
+    ] {
+        // A fresh service per case: the account's mesh founded by one case would make the next one join it.
+        let svc = LoginTest::start();
+        let mut s = setup(Arc::new(Offline::default()));
+        s.default_relays = default_relays;
+        let (_d, home) = scratch();
+        if relays_off {
+            let mut c = home.load_config().unwrap_or_default();
+            c.relays_off = true;
+            home.save_config(&c).unwrap();
+        }
+        let h = home.clone();
+        let fake = FakeDaemon::start(&home, true, move |v| match str_of(v, "op") {
+            "status" => r#"{"name":"node-t","uplink":"","relays":[]}"#.into(),
+            "reconnect" => "{}".into(),
+            "login-bind" => {
+                let mesh = MeshFile::load(&h).unwrap().unwrap().set.mesh_id;
+                format!(r#"{{"status":{{"meshId":"{mesh}"}}}}"#)
+            }
+            "entitlement.set" => "{}".into(),
+            op => format!(r#"{{"error":"unknown op \"{op}\""}}"#),
+        });
+        let r = login(
+            &s,
+            &home,
+            &["--login-url", &svc.url, "--name", "node-t", "--yes"],
+            "",
+        )
+        .await;
+        let case = format!("default_relays={default_relays} relays_off={relays_off}");
+        assert_eq!(r.code, 0, "{case}: {} {}", r.out, r.err);
+        let ops = fake.ops();
+        assert_eq!(&ops[..want_ops.len()], want_ops, "{case}: {ops:?}");
+        assert!(!want_relays.is_empty() || !default_relays || relays_off);
+        let cfg = home.load_config().unwrap();
+        assert_eq!(cfg.relay_list(), want_relays, "{case}");
+        assert_eq!(cfg.relays_off, relays_off, "{case}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

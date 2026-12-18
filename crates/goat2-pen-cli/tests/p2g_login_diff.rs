@@ -10,9 +10,11 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{OnceLock, mpsc};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use goat2_pen_proto::identity::fingerprint;
@@ -29,11 +31,7 @@ fn build(pkg: &str, name: &str) -> PathBuf {
     // One fixed folder reused by every run; parallel test binaries build one at a time under an exclusive lock, into a
     // staging name renamed over the binary.
     let lock = std::fs::File::create(dir.join("build.lock")).unwrap();
-    // SAFETY: flock on a descriptor this function owns; released when `lock` closes.
-    assert_eq!(
-        unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&lock), libc::LOCK_EX) },
-        0
-    );
+    lock.lock().unwrap(); // released when `lock` closes
     let out = dir.join(name);
     let staging = dir.join(format!(".{name}.building"));
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -78,7 +76,7 @@ impl Service {
         let home = scratch("p2g-svc-");
         let mut cmd = Command::new(logintest_bin());
         goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
-        let mut child = cmd
+        let child = cmd
             .env_clear()
             .env("HOME", home.path())
             .args(["--listen", "127.0.0.1:0", "--approve"])
@@ -87,7 +85,13 @@ impl Service {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let out = child.stdout.take().unwrap();
+        // The guard first: a failed readiness wait below still kills and reaps the child.
+        let mut svc = Service {
+            child,
+            url: String::new(),
+            _home: home,
+        };
+        let out = svc.child.stdout.take().unwrap();
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let mut l = String::new();
@@ -97,11 +101,8 @@ impl Service {
         let line = rx
             .recv_timeout(Duration::from_secs(120))
             .expect("logintest ready");
-        Service {
-            child,
-            url: line.trim().strip_prefix("url ").unwrap().to_owned(),
-            _home: home,
-        }
+        svc.url = line.trim().strip_prefix("url ").unwrap().to_owned();
+        svc
     }
 }
 
@@ -142,7 +143,12 @@ fn command(bin: &Path, home: &Path, login_url: &str, args: &[&str]) -> Command {
 
 /// Runs a child to its end, killed and reaped after `BOUND`; with `stop_at`, SIGTERM once stdout shows that text.
 fn run(bin: &Path, home: &Path, login_url: &str, args: &[&str], stop_at: Option<&str>) -> Ran {
-    let mut child = command(bin, home, login_url, args).spawn().unwrap();
+    run_command(command(bin, home, login_url, args), stop_at)
+}
+
+/// [`run`] for a command already built.
+fn run_command(mut cmd: Command, stop_at: Option<&str>) -> Ran {
+    let mut child = cmd.spawn().unwrap();
     let pid = child.id();
     let mut so = child.stdout.take().unwrap();
     let mut se = child.stderr.take().unwrap();
@@ -613,4 +619,105 @@ fn login_and_logout_against_go() {
         "{}",
         ls.out
     );
+}
+
+/// A running Rust daemon's control socket on `home` (a fake): each connection gets the implementation check, then one
+/// request, whose op is recorded and answered as a daemon answers `login`.
+struct FakeRustDaemon {
+    stop: Arc<AtomicBool>,
+    ops: Arc<Mutex<Vec<String>>>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl FakeRustDaemon {
+    fn start(home: &Home) -> Self {
+        let l = UnixListener::bind(home.path("control.sock")).unwrap();
+        l.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let ops = Arc::new(Mutex::new(Vec::new()));
+        let (st, rec, h) = (Arc::clone(&stop), Arc::clone(&ops), home.clone());
+        let worker = std::thread::spawn(move || {
+            while !st.load(Ordering::SeqCst) {
+                let Ok((mut s, _)) = l.accept() else {
+                    // discipline-allow: test-fixed-sleep poll interval of a non-blocking accept, never a sleep then read
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                };
+                s.set_nonblocking(false).unwrap();
+                s.set_read_timeout(Some(BOUND)).unwrap();
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                let mut line = String::new();
+                let _ = r.read_line(&mut line);
+                let _ = s.write_all(b"{\"impl\":\"rust\",\"pid\":1}\n");
+                line.clear();
+                if r.read_line(&mut line).unwrap_or(0) == 0 {
+                    continue;
+                }
+                let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+                let op = v["op"].as_str().unwrap_or_default().to_owned();
+                let answer = match op.as_str() {
+                    "status" => r#"{"name":"node","uplink":"","relays":[]}"#.to_owned(),
+                    "login-bind" => {
+                        let mesh = MeshFile::load(&h).unwrap().unwrap().set.mesh_id;
+                        format!(r#"{{"status":{{"meshId":"{mesh}"}}}}"#)
+                    }
+                    "reconnect" | "entitlement.set" => "{}".to_owned(),
+                    other => format!(r#"{{"error":"unknown op \"{other}\""}}"#),
+                };
+                rec.lock().unwrap().push(op);
+                let _ = writeln!(s, "{answer}");
+            }
+        });
+        FakeRustDaemon {
+            stop,
+            ops,
+            worker: Some(worker),
+        }
+    }
+}
+
+impl Drop for FakeRustDaemon {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(w) = self.worker.take() {
+            let _ = w.join();
+        }
+    }
+}
+
+/// `login`'s `goat2-pen up` pass reads the channel's DEFAULT_RELAYS as Go's RunUp does (cli/login.go:37-45, cli/up.go:42-45,
+/// 113, 168): set, a config with no relay gets this build's relays and the running daemon is told to reconnect (Go: three
+/// relays; status, reconnect, login-bind); unset or 0, the config keeps no relay and nothing reconnects.
+#[test]
+fn login_reads_default_relays_from_the_channel_variable() {
+    for value in [None, Some("0"), Some("1")] {
+        let svc = Service::start(); // per case: a mesh founded by one case would make the next one join it
+        let home = scratch("p2g-dr-");
+        let h = open(home.path());
+        let fake = FakeRustDaemon::start(&h);
+        let mut cmd = command(rust_pen(), home.path(), &svc.url, &login_args(&svc.url));
+        if let Some(v) = value {
+            cmd.env("GOAT2_PEN_DEFAULT_RELAYS", v);
+        }
+        let r = run_command(cmd, None);
+        assert_eq!(r.code, Some(0), "{value:?}: {r:?}");
+        let on = value == Some("1");
+        let ops = fake.ops.lock().unwrap().clone();
+        let want: &[&str] = if on {
+            &["status", "reconnect", "login-bind"]
+        } else {
+            &["status", "login-bind"]
+        };
+        assert_eq!(&ops[..want.len()], want, "{value:?}: {ops:?}");
+        let relays = h.load_config().unwrap().relay_list();
+        if on {
+            assert_eq!(
+                relays,
+                goat2_pen_proto::wire::compiled_relays(ChannelTag::Release)
+            );
+            assert_eq!(relays.len(), 3, "Go's release build has three relays");
+        } else {
+            assert!(relays.is_empty(), "{value:?}: {relays:?}");
+        }
+    }
 }

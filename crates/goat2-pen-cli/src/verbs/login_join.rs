@@ -13,6 +13,7 @@ use goat2_pen_node::account::{
 use goat2_pen_proto::identity::fingerprint;
 use goat2_pen_proto::mesh::set::RecordSet;
 use goat2_pen_proto::tokens::invite::valid_relay_list;
+use goat2_pen_proto::wire::compiled_relays;
 use goat2_pen_store::Home;
 use goat2_pen_store::config::Config;
 use goat2_pen_store::mesh_file::{MESH_FILE, MeshFile};
@@ -23,9 +24,17 @@ use super::super::revoke::{CallError, call, fingerprint_of};
 use super::{Failure, LoginRun, confirm, no_members, now_ms, safe};
 use crate::pq_flag::quote;
 
-/// Go's `startConfig` (`cli/startconfig.go`) as `login` calls it (`defaultRelays` false): `--relay` (when given)
-/// and `--name` applied to config.json in one change under the state lock. `up` (lane P2-A) keeps its own copy.
-pub(super) fn start_config(home: &Home, relays: &[String], name: &str) -> Result<Config, String> {
+/// Go's `startConfig` (`cli/startconfig.go`): `--relay` (when given) and `--name` applied to config.json in one
+/// change under the state lock; with `default_relays`, a config with no relay gets this build's channel list unless
+/// every relay was removed on purpose (`relays_off`). `login`'s own pass gives `false` (cli/login.go:125); its
+/// `goat2-pen up` pass gives what `up` reads with no `--default-relays` flag, the channel's `DEFAULT_RELAYS`
+/// variable (cli/login.go:37-45, cli/up.go:42-45,113). `up` (lane P2-A) keeps its own copy.
+pub(super) fn start_config(
+    home: &Home,
+    relays: &[String],
+    name: &str,
+    default_relays: bool,
+) -> Result<Config, String> {
     let list: Vec<String> = relays
         .iter()
         .map(|u| u.trim_end_matches('/').to_owned())
@@ -39,6 +48,8 @@ pub(super) fn start_config(home: &Home, relays: &[String], name: &str) -> Result
         let mut next = c.clone();
         if !list.is_empty() {
             next.set_relays(&list);
+        } else if default_relays && next.relay_list().is_empty() && !next.relays_off {
+            next.set_relays(&compiled_relays(home.channel()));
         }
         if !name.is_empty() {
             next.name = name.to_owned();
