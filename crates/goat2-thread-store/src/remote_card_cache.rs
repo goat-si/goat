@@ -62,6 +62,8 @@ pub struct SavedRemoteCursor {
     pub last_synced_at_ms: i64,
     pub detached: bool,
     pub detached_at_ms: Option<i64>,
+    /// Cards evicted from SQLite by LRU/protected cap since the last full snapshot.
+    pub omitted_count: u64,
 }
 
 /// A cached machine and the source cursor stored with its cards.
@@ -160,9 +162,10 @@ impl RemoteCardCache {
     pub fn list_machines(&self) -> Result<Vec<CachedMachine>> {
         let mut stmt = self.conn.prepare(
             "SELECT node_id, name, generation, remote_epoch, remote_seq, local_seq, \
-             last_synced_at_ms, detached, detached_at_ms FROM remote_machines ORDER BY node_id",
+             last_synced_at_ms, detached, detached_at_ms, counts_json FROM remote_machines ORDER BY node_id",
         )?;
         let rows = stmt.query_map([], |row| {
+            let counts_json: Option<String> = row.get(9)?;
             Ok(CachedMachine {
                 node_id: row.get(0)?,
                 name: row.get(1)?,
@@ -174,6 +177,7 @@ impl RemoteCardCache {
                     last_synced_at_ms: row.get(6)?,
                     detached: row.get(7)?,
                     detached_at_ms: row.get(8)?,
+                    omitted_count: parse_omitted_count(counts_json.as_deref()),
                 },
             })
         })?;
@@ -444,6 +448,10 @@ impl RemoteCardCache {
         }
         let at_ms = now_ms();
         save_cursor(&tx, node_id, generation, new_epoch, remote_seq, at_ms)?;
+        tx.execute(
+            "UPDATE remote_machines SET counts_json = NULL WHERE node_id = ?1",
+            [node_id],
+        )?;
         update_name(&tx, node_id, snapshot)?;
         if !same_stream {
             tx.execute(
@@ -606,6 +614,22 @@ fn evict_cards(
          )",
         params![node_id, max_protected_i64],
     )?;
+    if evicted > 0 {
+        let prev: Option<String> = conn
+            .query_row(
+                "SELECT counts_json FROM remote_machines WHERE node_id = ?1",
+                [node_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        let next_omitted = parse_omitted_count(prev.as_deref()).saturating_add(evicted as u64);
+        let encoded = format!("{{\"omitted\":{next_omitted}}}");
+        conn.execute(
+            "UPDATE remote_machines SET counts_json = ?2 WHERE node_id = ?1",
+            params![node_id, encoded],
+        )?;
+    }
     bump_revision(conn, node_id, evicted != 0)?;
     Ok(evicted)
 }
@@ -628,13 +652,24 @@ fn read_seq(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<u64> {
     u64::try_from(seq).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(column, seq))
 }
 
+fn parse_omitted_count(counts_json: Option<&str>) -> u64 {
+    let Some(raw) = counts_json else {
+        return 0;
+    };
+    serde_json::from_str::<serde_json::Value>(raw)
+        .ok()
+        .and_then(|v| v.get("omitted").and_then(|n| n.as_u64()))
+        .unwrap_or(0)
+}
+
 fn load_cursor(conn: &Connection, node_id: &str) -> Result<Option<SavedRemoteCursor>> {
     Ok(conn
         .query_row(
             "SELECT generation, remote_epoch, remote_seq, local_seq, last_synced_at_ms,
-                detached, detached_at_ms FROM remote_machines WHERE node_id = ?1",
+                detached, detached_at_ms, counts_json FROM remote_machines WHERE node_id = ?1",
             [node_id],
             |row| {
+                let counts_json: Option<String> = row.get(7)?;
                 Ok(SavedRemoteCursor {
                     generation: row.get(0)?,
                     remote_epoch: row.get(1)?,
@@ -643,6 +678,7 @@ fn load_cursor(conn: &Connection, node_id: &str) -> Result<Option<SavedRemoteCur
                     last_synced_at_ms: row.get(4)?,
                     detached: row.get(5)?,
                     detached_at_ms: row.get(6)?,
+                    omitted_count: parse_omitted_count(counts_json.as_deref()),
                 })
             },
         )

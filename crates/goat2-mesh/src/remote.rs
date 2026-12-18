@@ -23,7 +23,7 @@
 //! Detached machines still count against the machine cap; when an attach finds the hub full, the detached machine
 //! detached longest ago leaves (Left) to make room. Attached machines are never evicted.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
@@ -335,27 +335,46 @@ impl RemoteCards {
         self.lock().contains_key(node_id)
     }
 
+    /// Atomically validates machine existence (when `node_id` is `Some`), visits all held cards in
+    /// scope, and returns the exact omitted card count from the same locked snapshot.
+    /// Returns `None` only when `node_id` is `Some(id)` and that machine is not held.
+    pub fn visit_cards_with_omitted(
+        &self,
+        node_id: Option<&str>,
+        allowed_nodes: Option<&HashSet<&str>>,
+        mut f: impl FnMut(&Arc<MachineRef>, &Arc<ThreadCard>),
+    ) -> Option<u32> {
+        let machines = self.lock();
+        if let Some(node) = node_id {
+            let entry = machines.get(node)?;
+            for card in entry.cards.iter_cards() {
+                f(&entry.machine, card);
+            }
+            return Some(u32::try_from(entry.cards.omitted()).unwrap_or(u32::MAX));
+        }
+        let mut total_omitted = 0u64;
+        for (id, entry) in machines.iter() {
+            if let Some(allowed) = allowed_nodes
+                && !allowed.contains(id.as_str())
+            {
+                continue;
+            }
+            total_omitted = total_omitted.saturating_add(entry.cards.omitted());
+            for card in entry.cards.iter_cards() {
+                f(&entry.machine, card);
+            }
+        }
+        Some(u32::try_from(total_omitted).unwrap_or(u32::MAX))
+    }
+
     /// Visits held cards across one machine (`Some(node_id)`) or all machines (`None`) under a
     /// single lock without allocating full-fleet `CardChange` snapshots.
     pub fn visit_cards(
         &self,
         node_id: Option<&str>,
-        mut f: impl FnMut(&Arc<MachineRef>, &Arc<ThreadCard>),
+        f: impl FnMut(&Arc<MachineRef>, &Arc<ThreadCard>),
     ) {
-        let machines = self.lock();
-        if let Some(node) = node_id {
-            if let Some(entry) = machines.get(node) {
-                for card in entry.cards.iter_cards() {
-                    f(&entry.machine, card);
-                }
-            }
-            return;
-        }
-        for entry in machines.values() {
-            for card in entry.cards.iter_cards() {
-                f(&entry.machine, card);
-            }
-        }
+        let _ = self.visit_cards_with_omitted(node_id, None, f);
     }
 
     fn bump_inbox(&self) {
@@ -376,6 +395,19 @@ impl RemoteCards {
         seq: u64,
         cards: Vec<ThreadCard>,
     ) -> Result<(), AttachError> {
+        self.hydrate_detached_with_omitted(machine, epoch, seq, cards, 0)
+    }
+
+    /// Restore a cached machine plus any persisted cache-evicted `omitted_count` as unreachable
+    /// until its link attaches.
+    pub fn hydrate_detached_with_omitted(
+        &self,
+        machine: MachineRef,
+        epoch: Epoch,
+        seq: u64,
+        cards: Vec<ThreadCard>,
+        omitted_count: u64,
+    ) -> Result<(), AttachError> {
         let mut machines = self.lock();
         if machines.contains_key(&machine.node_id) {
             return Err(AttachError::Attached);
@@ -391,7 +423,14 @@ impl RemoteCards {
                 self.finish_left(e.machine, e.cards.generation().clone());
             }
         }
-        let mut projection = MachineCards::hydrated(machine.clone(), self.cap, epoch, seq, cards);
+        let mut projection = MachineCards::hydrated_with_omitted(
+            machine.clone(),
+            self.cap,
+            epoch,
+            seq,
+            cards,
+            omitted_count,
+        );
         if self.mirror.is_some() {
             projection.enable_mirror();
         }

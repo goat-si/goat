@@ -12,6 +12,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use goat2_contracts::{
     FLEET_LIST_PAGE_MAX, FLEET_LIST_PAGE_STEP, ProjectCardPage, ProjectCardScope, ThreadCard,
 };
+use sha2::{Digest, Sha256};
 
 use super::super::{Sub, Tx, WsHost};
 use super::{Key, Order, STEP, encode_cursor, send_terminal_cards};
@@ -156,6 +157,17 @@ pub(super) struct ListParams {
     pub(super) before: Option<String>,
 }
 
+fn search_scope_digest(
+    query: &str,
+    canonical_scopes: &[(Option<&str>, &str)],
+    include_remote: bool,
+) -> Result<String, &'static str> {
+    let payload = serde_json::to_vec(&(query, canonical_scopes, include_remote))
+        .map_err(|_| "invalid title cursor")?;
+    let digest = Sha256::digest(&payload);
+    Ok(URL_SAFE_NO_PAD.encode(digest))
+}
+
 pub(super) fn search(
     ctx: TerminalCtx<'_>,
     query: String,
@@ -179,30 +191,14 @@ pub(super) fn search(
         .collect();
     canonical_scopes.sort_unstable();
     canonical_scopes.dedup();
-    type SearchCursorPayload = (
-        String,
-        u8,
-        String,
-        Vec<(Option<String>, String)>,
-        bool,
-        FleetKey,
-    );
+    let scope_digest = search_scope_digest(&query, &canonical_scopes, include_remote)?;
     let anchor: Option<FleetKey> = match before {
         Some(token) => {
             let invalid = "invalid title cursor";
             let raw = URL_SAFE_NO_PAD.decode(token).map_err(|_| invalid)?;
-            let (kind, ver, q, cur_scopes, cur_remote, key): SearchCursorPayload =
+            let (kind, ver, digest, key): (String, u8, String, FleetKey) =
                 serde_json::from_slice(&raw).map_err(|_| invalid)?;
-            let cur_scope_refs: Vec<(Option<&str>, &str)> = cur_scopes
-                .iter()
-                .map(|(n, p)| (n.as_deref(), p.as_str()))
-                .collect();
-            if kind != "search"
-                || ver != 1
-                || q != query
-                || cur_scope_refs != canonical_scopes
-                || cur_remote != include_remote
-            {
+            if kind != "search" || ver != 2 || digest != scope_digest {
                 return Err(invalid);
             }
             Some(key)
@@ -222,25 +218,36 @@ pub(super) fn search(
     };
     let mut deferred = Vec::new();
     let mut top = TopKSelector::new(STEP);
-    for card in host.store().cards() {
-        let (card, unknown) = host.serve_snapshot_card(card);
-        if unknown {
-            deferred.push(card.id.clone());
-        }
-        if matches(&card) {
-            let key = fleet_key(Order::Updated, &card);
-            top.offer(key, anchor.as_ref(), || FleetCard::Owned(Box::new(card)));
+    let include_local = selected.is_empty() || selected.iter().any(|(node, _)| node.is_none());
+    if include_local {
+        for card in host.store().cards() {
+            let (card, unknown) = host.serve_snapshot_card(card);
+            if unknown {
+                deferred.push(card.id.clone());
+            }
+            if matches(&card) {
+                let key = fleet_key(Order::Updated, &card);
+                top.offer(key, anchor.as_ref(), || FleetCard::Owned(Box::new(card)));
+            }
         }
     }
+    let remote_nodes: Option<HashSet<&str>> = if selected.is_empty() {
+        None
+    } else {
+        Some(selected.iter().filter_map(|(node, _)| *node).collect())
+    };
+    let visit_remote =
+        include_remote && remote_nodes.as_ref().is_none_or(|nodes| !nodes.is_empty());
     let mut omitted_count = 0u32;
-    if include_remote && let Some(hub) = host.remote_cards() {
-        omitted_count = hub.omitted_count(None);
-        hub.visit_cards(None, |_, card| {
-            if matches(card) {
-                let key = fleet_key(Order::Updated, card);
-                top.offer(key, anchor.as_ref(), || FleetCard::Shared(Arc::clone(card)));
-            }
-        });
+    if visit_remote && let Some(hub) = host.remote_cards() {
+        omitted_count = hub
+            .visit_cards_with_omitted(None, remote_nodes.as_ref(), |_, card| {
+                if matches(card) {
+                    let key = fleet_key(Order::Updated, card);
+                    top.offer(key, anchor.as_ref(), || FleetCard::Shared(Arc::clone(card)));
+                }
+            })
+            .unwrap_or(0);
     }
     let (shown, total_count, remaining) = top.finish();
     let mut pages = Vec::new();
@@ -248,15 +255,8 @@ pub(super) fn search(
         let next_before = if remaining > 0
             && let Some(last) = shown.last()
         {
-            let raw = serde_json::to_vec(&(
-                "search",
-                1u8,
-                &query,
-                &canonical_scopes,
-                include_remote,
-                &last.key,
-            ))
-            .map_err(|_| "invalid title anchor")?;
+            let raw = serde_json::to_vec(&("search", 2u8, &scope_digest, &last.key))
+                .map_err(|_| "invalid title anchor")?;
             Some(URL_SAFE_NO_PAD.encode(raw))
         } else {
             None
@@ -344,9 +344,7 @@ pub(super) fn list(ctx: TerminalCtx<'_>, params: ListParams) -> Result<(), &'sta
     let hub = effective_include_remote
         .then(|| host.remote_cards())
         .flatten();
-    if let Some(node) = node_id.as_deref()
-        && !hub.as_ref().is_some_and(|h| h.has_machine(node))
-    {
+    if node_id.is_some() && hub.is_none() {
         return Err("unknown project machine");
     }
     let matches = |card: &ThreadCard| {
@@ -357,6 +355,18 @@ pub(super) fn list(ctx: TerminalCtx<'_>, params: ListParams) -> Result<(), &'sta
     };
     let mut deferred = Vec::new();
     let mut top = TopKSelector::new(page_limit);
+    let mut omitted_count = 0u32;
+    if let Some(hub) = hub {
+        let Some(omitted) = hub.visit_cards_with_omitted(node_id.as_deref(), None, |_, card| {
+            if matches(card) {
+                let key = fleet_key(order, card);
+                top.offer(key, anchor.as_ref(), || FleetCard::Shared(Arc::clone(card)));
+            }
+        }) else {
+            return Err("unknown project machine");
+        };
+        omitted_count = omitted;
+    }
     if node_id.is_none() {
         for card in host.store().cards() {
             let (card, unknown) = host.serve_snapshot_card(card);
@@ -368,16 +378,6 @@ pub(super) fn list(ctx: TerminalCtx<'_>, params: ListParams) -> Result<(), &'sta
                 top.offer(key, anchor.as_ref(), || FleetCard::Owned(Box::new(card)));
             }
         }
-    }
-    let mut omitted_count = 0u32;
-    if let Some(hub) = hub {
-        omitted_count = hub.omitted_count(node_id.as_deref());
-        hub.visit_cards(node_id.as_deref(), |_, card| {
-            if matches(card) {
-                let key = fleet_key(order, card);
-                top.offer(key, anchor.as_ref(), || FleetCard::Shared(Arc::clone(card)));
-            }
-        });
     }
     let (shown, total_count, remaining) = top.finish();
     let next_before = (remaining > 0)

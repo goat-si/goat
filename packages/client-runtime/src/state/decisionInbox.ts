@@ -294,6 +294,42 @@ function canonicalOwnerThreadKey(ownerId: string, rawThreadId: string): string {
   return JSON.stringify([ownerId, rawThreadId]);
 }
 
+function selectRelayByCanonicalThread(
+  connectedSorted: ReadonlyArray<EnvironmentId>,
+  feedsByEnvironment: ReadonlyMap<EnvironmentId, DecisionFeed | null>,
+  remoteHints: ReadonlyArray<EnvironmentThreadShell>,
+): ReadonlyMap<string, EnvironmentId> {
+  const chosen = new Map<string, EnvironmentId>();
+  // Pass 1: loaded feeds in sorted environment order (preferred over hint-only Hubs).
+  for (const environmentId of connectedSorted) {
+    const feed = feedsByEnvironment.get(environmentId) ?? null;
+    if (feed === null) continue;
+    for (const item of listedFeedItems(feed)) {
+      const host = forwardedRemoteHost(item, environmentId);
+      const rawThreadId =
+        item.pending?.threadId ??
+        forwardedPendingThreadId(item, environmentId) ??
+        item.from.threadId;
+      if (!host || !rawThreadId) continue;
+      const key = canonicalOwnerThreadKey(host, rawThreadId);
+      if (!chosen.has(key)) chosen.set(key, environmentId);
+    }
+  }
+  // Pass 2: shell remoteHints sorted by Hub environmentId so shell array order never flips routes.
+  const sortedHints = [...remoteHints].sort((left, right) =>
+    compareStrings(left.environmentId, right.environmentId),
+  );
+  for (const thread of sortedHints) {
+    const machine = thread.source.remoteMachine;
+    if (machine === undefined) continue;
+    const decoded = decodeRemoteMachineThreadId(thread.id);
+    const rawThreadId = decoded?.threadId ?? thread.id;
+    const key = canonicalOwnerThreadKey(machine.nodeId, rawThreadId);
+    if (!chosen.has(key)) chosen.set(key, thread.environmentId);
+  }
+  return chosen;
+}
+
 function resolveConnectedRemoteEnvironment(
   catalog: EnvironmentCatalogState,
   connected: ReadonlyArray<EnvironmentId>,
@@ -550,27 +586,30 @@ export function createDecisionInboxAtoms(input: {
       feedsByEnvironment.set(environmentId, feed);
       if (feed !== null) hasLoadedFeed.add(environmentId);
     }
-    // Choose one deterministic relay Hub per remote owner when multiple Hubs relay the same peer.
-    const chosenRelayByHost = new Map<string, EnvironmentId>();
+    // Choose one deterministic relay Hub per canonical (owner, thread) across loaded feeds and hints.
+    const chosenRelayByThread = selectRelayByCanonicalThread(
+      connected,
+      feedsByEnvironment,
+      remoteHints,
+    );
     const forwardedCounts = new Map<string, number>();
     for (const environmentId of connected) {
       const feed = feedsByEnvironment.get(environmentId) ?? null;
       if (feed === null) continue;
       for (const item of listedFeedItems(feed)) {
         const host = forwardedRemoteHost(item, environmentId);
-        if (!host) continue;
-        if (!chosenRelayByHost.has(host)) {
-          chosenRelayByHost.set(host, environmentId);
-        }
-        if (chosenRelayByHost.get(host) !== environmentId) continue;
         const pendingThreadId = forwardedPendingThreadId(item, environmentId);
-        if (!pendingThreadId) continue;
+        if (!host || !pendingThreadId) continue;
         const key = canonicalOwnerThreadKey(host, pendingThreadId);
+        if (chosenRelayByThread.get(key) !== environmentId) continue;
         forwardedCounts.set(key, (forwardedCounts.get(key) ?? 0) + 1);
       }
     }
     let count = 0;
     let total = 0;
+    // Strongest explicit open-ask count from remote hints per canonical thread (used to reconcile
+    // direct-loading shells that only carry a boolean pending flag until their feed loads).
+    const hintOpenAsksByCanon = new Map<string, number>();
     // Card counts are hints; opening the Inbox reads the actual requests, including load errors.
     // Older peers only supply a per-thread hint.
     for (const thread of remoteHints) {
@@ -581,14 +620,20 @@ export function createDecisionInboxAtoms(input: {
       const decoded = decodeRemoteMachineThreadId(thread.id);
       const rawThreadId = decoded?.threadId ?? thread.id;
       const canonKey = canonicalOwnerThreadKey(machine.nodeId, rawThreadId);
+      const hintAsks = thread.source.remoteOpenAsks ?? 1;
+      hintOpenAsksByCanon.set(canonKey, Math.max(hintOpenAsksByCanon.get(canonKey) ?? 0, hintAsks));
       if (unique.has(canonKey)) continue;
+      const chosenHub = chosenRelayByThread.get(canonKey) ?? thread.environmentId;
       const ref =
         remoteEnv !== undefined
           ? { environmentId: remoteEnv, threadId: ThreadId.make(rawThreadId) }
-          : { environmentId: thread.environmentId, threadId: thread.id };
+          : {
+              environmentId: chosenHub,
+              threadId: ThreadId.make(encodeRemoteMachineThreadId(machine.nodeId, rawThreadId)),
+            };
       setUniqueRef(ref);
       const forwarded = forwardedCounts.get(canonKey) ?? 0;
-      const remaining = Math.max((thread.source.remoteOpenAsks ?? 1) - forwarded, 0);
+      const remaining = Math.max(hintAsks - forwarded, 0);
       count += remaining;
       total += remaining;
     }
@@ -600,11 +645,17 @@ export function createDecisionInboxAtoms(input: {
             threadKey({ environmentId, threadId: entry.handoff.requestedBy.threadId }),
           ),
         );
-        const shellOnly = (flagged.get(environmentId) ?? []).filter(
-          (ref) => !(approvalOnly.has(threadKey(ref)) && handoffThreads.has(threadKey(ref))),
-        ).length;
-        count += shellOnly;
-        total += shellOnly;
+        for (const ref of flagged.get(environmentId) ?? []) {
+          if (approvalOnly.has(threadKey(ref)) && handoffThreads.has(threadKey(ref))) continue;
+          const canonKey = canonicalThreadKey(catalog, ref);
+          const asks = Math.max(
+            1,
+            hintOpenAsksByCanon.get(canonKey) ?? 1,
+            forwardedCounts.get(canonKey) ?? 1,
+          );
+          count += asks;
+          total += asks;
+        }
         continue;
       }
       // A loaded feed is complete, so it alone decides what is counted.
@@ -617,12 +668,18 @@ export function createDecisionInboxAtoms(input: {
         if (remoteEnvId !== undefined && hasLoadedFeed.has(remoteEnvId)) {
           continue;
         }
-        if (remoteHost !== undefined && chosenRelayByHost.get(remoteHost) !== environmentId) {
-          continue;
-        }
         const threadId =
           projectedRequest(item, environmentId)?.threadId ??
           forwardedPendingThreadId(item, environmentId);
+        const relayThreadId = threadId ?? item.from.threadId;
+        if (
+          remoteHost !== undefined &&
+          relayThreadId !== undefined &&
+          chosenRelayByThread.get(canonicalOwnerThreadKey(remoteHost, relayThreadId)) !==
+            environmentId
+        ) {
+          continue;
+        }
         const alreadyFlaggedOnRemote =
           remoteEnvId !== undefined &&
           threadId !== undefined &&
@@ -684,17 +741,18 @@ export function createDecisionInboxAtoms(input: {
       feedsByEnvironment.set(environmentId, feed);
       if (feed !== null) hasLoadedFeed.add(environmentId);
     }
-    const chosenRelayByHost = new Map<string, EnvironmentId>();
-    for (const environmentId of connected) {
-      const feed = feedsByEnvironment.get(environmentId) ?? null;
-      if (feed === null) continue;
-      for (const item of listedFeedItems(feed)) {
-        const host = forwardedRemoteHost(item, environmentId);
-        if (host && !chosenRelayByHost.has(host)) {
-          chosenRelayByHost.set(host, environmentId);
-        }
-      }
-    }
+    const isConnected = get(connectedSetAtom);
+    const remoteHints = get(input.threadShellsAtom).filter(
+      (thread) =>
+        isConnected.has(thread.environmentId) &&
+        thread.source.remoteMachine &&
+        thread.source.remoteNeedsYou,
+    );
+    const chosenRelayByThread = selectRelayByCanonicalThread(
+      connected,
+      feedsByEnvironment,
+      remoteHints,
+    );
     const remoteOpenedAt = new Map<string, string>();
     const pendingRouting = new Map<string, DecisionRouting>();
     const pendingThreadRouting = new Map<string, DecisionRouting>();
@@ -712,7 +770,16 @@ export function createDecisionInboxAtoms(input: {
         if (remoteEnvId !== undefined && hasLoadedFeed.has(remoteEnvId)) {
           continue;
         }
-        if (remoteHost !== undefined && chosenRelayByHost.get(remoteHost) !== environmentId) {
+        const relayThreadId =
+          projectedRequest(item, environmentId)?.threadId ??
+          forwardedPendingThreadId(item, environmentId) ??
+          item.from.threadId;
+        if (
+          remoteHost !== undefined &&
+          relayThreadId !== undefined &&
+          chosenRelayByThread.get(canonicalOwnerThreadKey(remoteHost, relayThreadId)) !==
+            environmentId
+        ) {
           continue;
         }
         const pending = projectedRequest(item, environmentId);

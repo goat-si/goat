@@ -302,8 +302,30 @@ export class ProjectCardPager {
       if (typeof tail.before !== "string" || tail.before.length === 0 || tail.before === request.before) {
         throw new Error("Missing or non-advancing fleet list cursor");
       }
+      if (answer.cards.length === 0) {
+        throw new Error("Empty nonterminal fleet list page");
+      }
     } else if (tail.before !== null) {
       throw new Error("Unexpected fleet list cursor at end of window");
+    }
+    const maxCards = Math.min(Math.max(request.limit ?? 50, 1), 100);
+    if (answer.cards.length > maxCards || answer.cards.length > tail.totalCount) {
+      throw new Error("Fleet list card count exceeds page bounds");
+    }
+    const seen = new Set<string>();
+    for (const card of answer.cards) {
+      const cardNode = card.machine?.nodeId;
+      if (request.nodeId !== undefined && cardNode !== request.nodeId) {
+        throw new Error("Fleet list card machine mismatch");
+      }
+      if (request.nodeId === undefined && request.localOnly === true && cardNode !== undefined) {
+        throw new Error("Remote card returned in local-only fleet list");
+      }
+      const key = identity(card.id, cardNode);
+      if (seen.has(key)) {
+        throw new Error("Duplicate card in fleet list page");
+      }
+      seen.add(key);
     }
     return { page: tail, omittedCount };
   }

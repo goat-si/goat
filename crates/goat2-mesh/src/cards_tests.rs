@@ -894,3 +894,119 @@ fn inbox_parent_metadata_survives_cap_eviction_and_replay_and_cleans_up_on_resol
         Some("bot-replay")
     );
 }
+
+#[test]
+fn protected_overflow_refills_on_settlement_and_clears_demoted_omission() {
+    let mut p = MachineCards::with_protected_cap(machine(), cap(1), cap(3));
+    p.reset(Epoch::new("e1"));
+    for i in 1..=3u64 {
+        p.changed(needs_you_card(
+            &format!("ask-{i}"),
+            i,
+            &format!("2026-12-0{i}T00:00:00Z"),
+            goat2_contracts::ThreadStatus::NeedsYou,
+        ));
+    }
+    p.caught_up(Epoch::new("e1"), 3);
+    // 4th older inbox card is omitted into omitted_protected.
+    p.changed(needs_you_card(
+        "ask-0",
+        4,
+        "2026-10-01T00:00:00Z",
+        goat2_contracts::ThreadStatus::NeedsYou,
+    ));
+    assert_eq!(p.protected_omitted(), 1);
+    assert!(!p.needs_replay());
+
+    // Resolving a held inbox card into quiet trims it under cap(1) and MUST request replay to
+    // bring back `ask-0` into the freed protected slot.
+    p.changed(card("ask-1", 5, "resolved", "2026-12-04T00:00:00Z"));
+    assert!(
+        p.needs_replay(),
+        "settling a protected card with omitted protected overflow must request replay"
+    );
+
+    // Demoting an omitted protected card to quiet clears stale `omitted_protected` membership.
+    let mut q = MachineCards::with_protected_cap(machine(), cap(1), cap(2));
+    q.reset(Epoch::new("e2"));
+    q.changed(needs_you_card(
+        "i1",
+        1,
+        "2026-12-02T00:00:00Z",
+        goat2_contracts::ThreadStatus::NeedsYou,
+    ));
+    q.changed(needs_you_card(
+        "i2",
+        2,
+        "2026-12-03T00:00:00Z",
+        goat2_contracts::ThreadStatus::NeedsYou,
+    ));
+    q.caught_up(Epoch::new("e2"), 2);
+    q.changed(needs_you_card(
+        "i0",
+        3,
+        "2026-10-01T00:00:00Z",
+        goat2_contracts::ThreadStatus::NeedsYou,
+    ));
+    assert_eq!(q.protected_omitted(), 1);
+    q.changed(card("i0", 4, "quiet now", "2026-10-02T00:00:00Z"));
+    assert_eq!(q.protected_omitted(), 0);
+}
+
+#[test]
+fn pin_rotation_cannot_bypass_protected_cap_ceiling() {
+    let mut p = MachineCards::with_protected_cap(machine(), cap(1), cap(2));
+    p.reset(Epoch::new("e1"));
+    p.caught_up(Epoch::new("e1"), 0);
+    for i in 0..(MAX_PINNED_CARDS + 6) {
+        let id = format!("pin-{i}");
+        p.pin(ThreadId::new(id.clone()));
+        p.changed(running(&id, (i + 1) as u64, "2026-12-01T00:00:00Z"));
+    }
+    assert!(
+        p.len() <= MAX_PINNED_CARDS + 2,
+        "held count {} exceeded MAX_PINNED_CARDS + protected_cap",
+        p.len()
+    );
+}
+
+#[test]
+fn previously_omitted_parent_triggers_recovery_and_accepts_same_seq_metadata_refresh() {
+    let mut p = MachineCards::new(machine(), cap(1));
+    p.reset(Epoch::new("e1"));
+    let mut parent = card("parent-p", 1, "Initial Parent", "2026-10-01T00:00:00Z");
+    parent.bot_id = Some(goat2_contracts::BotId::new("bot-1"));
+    p.changed(parent);
+    p.changed(card("newer-q", 2, "Newer Quiet", "2026-12-01T00:00:00Z"));
+    p.caught_up(Epoch::new("e1"), 2);
+    assert!(!p.contains_thread(&ThreadId::new("parent-p")));
+    assert!(!p.needs_replay());
+
+    // Child C becomes needs_you referencing already-omitted parent-p -> must request replay.
+    let mut child = needs_you_card(
+        "child-c",
+        3,
+        "2026-12-02T00:00:00Z",
+        goat2_contracts::ThreadStatus::NeedsYou,
+    );
+    child.parent = Some(goat2_contracts::ParentRef {
+        thread_id: ThreadId::new("parent-p"),
+        by_item_id: goat2_contracts::ItemId::new("item-1"),
+        wake_policy: goat2_contracts::ParentWakePolicy::Always,
+    });
+    p.changed(child);
+    assert!(
+        p.needs_replay(),
+        "registering an already-omitted inbox parent must request replay to recover metadata"
+    );
+
+    // Same-sequence refresh of omitted parent updates metadata and bumps inbox_revision.
+    let rev_before = p.inbox_revision();
+    let mut same_seq_parent = card("parent-p", 1, "Refreshed Parent", "2026-10-01T00:00:00Z");
+    same_seq_parent.bot_id = Some(goat2_contracts::BotId::new("bot-2"));
+    p.changed(same_seq_parent);
+    assert!(p.inbox_revision() > rev_before);
+    let meta = p.inbox_parent_meta(&ThreadId::new("parent-p")).unwrap();
+    assert_eq!(meta.title, "Refreshed Parent");
+    assert_eq!(meta.bot_id.as_ref().map(|b| b.as_str()), Some("bot-2"));
+}

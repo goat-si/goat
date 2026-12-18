@@ -142,14 +142,14 @@ describe("ProjectCardPager fleet list pages (100-machine scale)", () => {
     const second = pager.list({ nodeId: "node-100" });
     expect(resolvers).toHaveLength(2);
     resolvers[0]!.resolve({
-      cards: [{ id: "stale-card" } as ProjectPageAnswer["cards"][number]],
+      cards: [{ id: "stale-card", machine: { nodeId: "node-100", name: "M100" } } as ProjectPageAnswer["cards"][number]],
       pages: [{ projectId: null, nodeId: "node-100", before: null, totalCount: 1, remaining: 0 }],
     });
     await expect(first).resolves.toBe(false);
     expect(accepted).toEqual([]);
 
     resolvers[1]!.resolve({
-      cards: [{ id: "fresh-card" } as ProjectPageAnswer["cards"][number]],
+      cards: [{ id: "fresh-card", machine: { nodeId: "node-100", name: "M100" } } as ProjectPageAnswer["cards"][number]],
       pages: [{ projectId: null, nodeId: "node-100", before: "cur-2", totalCount: 10, remaining: 5 }],
     });
     await expect(second).resolves.toBe(true);
@@ -166,7 +166,7 @@ describe("ProjectCardPager fleet list pages (100-machine scale)", () => {
     const newRun = pager.list({ nodeId: "node-100" });
     expect(resolvers).toHaveLength(4);
     resolvers[3]!.resolve({
-      cards: [{ id: "newest-card" } as ProjectPageAnswer["cards"][number]],
+      cards: [{ id: "newest-card", machine: { nodeId: "node-100", name: "M100" } } as ProjectPageAnswer["cards"][number]],
       pages: [{ projectId: null, nodeId: "node-100", before: "cur-3", totalCount: 25, remaining: 15, omittedCount: 4 }],
     });
     await expect(newRun).resolves.toBe(true);
@@ -194,33 +194,70 @@ describe("ProjectCardPager fleet list pages (100-machine scale)", () => {
 
     // 1. remaining > 0 with null before cursor must fail without accepting cards.
     answers.push({
-      cards: [{ id: "bad-1" } as ProjectPageAnswer["cards"][number]],
+      cards: [{ id: "bad-1", machine: { nodeId: "node-100", name: "M100" } } as ProjectPageAnswer["cards"][number]],
       pages: [{ projectId: null, nodeId: "node-100", before: null, totalCount: 10, remaining: 1 }],
     });
     await expect(pager.list({ nodeId: "node-100" })).resolves.toBe(false);
     expect(accepted).toEqual([]);
     expect(pager.getListSnapshot()?.failed).toBe(true);
 
-    // 2. Empty pages array or wrong nodeId must fail.
-    answers.push({ cards: [{ id: "bad-2" } as ProjectPageAnswer["cards"][number]], pages: [] });
+    // 2. Empty pages array, wrong page nodeId, wrong card machine, localOnly remote card, empty
+    //    nonterminal page, duplicate card, and cards exceeding limit must all fail before accept.
+    answers.push({ cards: [{ id: "bad-2", machine: { nodeId: "node-100", name: "M100" } } as ProjectPageAnswer["cards"][number]], pages: [] });
     await expect(pager.list({ nodeId: "node-100" })).resolves.toBe(false);
     answers.push({
-      cards: [{ id: "bad-3" } as ProjectPageAnswer["cards"][number]],
+      cards: [{ id: "bad-3", machine: { nodeId: "node-999", name: "M999" } } as ProjectPageAnswer["cards"][number]],
       pages: [{ projectId: null, nodeId: "node-999", before: null, totalCount: 1, remaining: 0 }],
     });
     await expect(pager.list({ nodeId: "node-100" })).resolves.toBe(false);
+    // Matching page header but foreign card owner (node-096 in node-095 request):
+    answers.push({
+      cards: [{ id: "foreign-card", machine: { nodeId: "node-096", name: "M96" } } as ProjectPageAnswer["cards"][number]],
+      pages: [{ projectId: null, nodeId: "node-095", before: null, totalCount: 1, remaining: 0 }],
+    });
+    await expect(pager.list({ nodeId: "node-095" })).resolves.toBe(false);
+    // Remote card returned in localOnly request:
+    answers.push({
+      cards: [{ id: "remote-in-local", machine: { nodeId: "node-095", name: "M95" } } as ProjectPageAnswer["cards"][number]],
+      pages: [{ projectId: null, before: null, totalCount: 1, remaining: 0 }],
+    });
+    await expect(pager.list({ localOnly: true })).resolves.toBe(false);
+    // Empty nonterminal page (0 cards with remaining: 1 and a cursor):
+    answers.push({
+      cards: [],
+      pages: [{ projectId: null, nodeId: "node-100", before: "cur-empty", totalCount: 1, remaining: 1 }],
+    });
+    await expect(pager.list({ nodeId: "node-100" })).resolves.toBe(false);
+    // Duplicate card IDs in one page:
+    answers.push({
+      cards: [
+        { id: "dup", machine: { nodeId: "node-100", name: "M100" } } as ProjectPageAnswer["cards"][number],
+        { id: "dup", machine: { nodeId: "node-100", name: "M100" } } as ProjectPageAnswer["cards"][number],
+      ],
+      pages: [{ projectId: null, nodeId: "node-100", before: null, totalCount: 2, remaining: 0 }],
+    });
+    await expect(pager.list({ nodeId: "node-100" })).resolves.toBe(false);
+    // Card count exceeding requested limit:
+    answers.push({
+      cards: [
+        { id: "c1", machine: { nodeId: "node-100", name: "M100" } } as ProjectPageAnswer["cards"][number],
+        { id: "c2", machine: { nodeId: "node-100", name: "M100" } } as ProjectPageAnswer["cards"][number],
+      ],
+      pages: [{ projectId: null, nodeId: "node-100", before: null, totalCount: 2, remaining: 0 }],
+    });
+    await expect(pager.list({ nodeId: "node-100", limit: 1 })).resolves.toBe(false);
     expect(accepted).toEqual([]);
 
     // 3. Valid first page, then malformed non-advancing cursor on page 2 preserves page 1 window.
     answers.push({
-      cards: [{ id: "good-1" } as ProjectPageAnswer["cards"][number]],
+      cards: [{ id: "good-1", machine: { nodeId: "node-100", name: "M100" } } as ProjectPageAnswer["cards"][number]],
       pages: [{ projectId: null, nodeId: "node-100", before: "cur-1", totalCount: 10, remaining: 5 }],
     });
     await expect(pager.list({ nodeId: "node-100" })).resolves.toBe(true);
     expect(accepted).toEqual(["good-1"]);
 
     answers.push({
-      cards: [{ id: "bad-loop" } as ProjectPageAnswer["cards"][number]],
+      cards: [{ id: "bad-loop", machine: { nodeId: "node-100", name: "M100" } } as ProjectPageAnswer["cards"][number]],
       pages: [{ projectId: null, nodeId: "node-100", before: "cur-1", totalCount: 10, remaining: 5 }],
     });
     await expect(pager.moreListResults()).resolves.toBe(false);

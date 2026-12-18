@@ -133,11 +133,12 @@ impl RemoteLinks {
                 node_id: saved.node_id.clone(),
                 name: saved.name.unwrap_or(saved.node_id),
             };
-            if let Err(error) = hub.hydrate_detached(
+            if let Err(error) = hub.hydrate_detached_with_omitted(
                 machine,
                 Epoch::new(saved.cursor.remote_epoch),
                 saved.cursor.remote_seq,
                 cards,
+                saved.cursor.omitted_count,
             ) {
                 tracing::warn!(%error, "could not hydrate remote card cache");
             }

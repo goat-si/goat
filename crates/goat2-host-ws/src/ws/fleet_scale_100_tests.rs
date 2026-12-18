@@ -360,7 +360,7 @@ async fn fleet_list_and_search_report_omitted_count_when_remote_projection_excee
         }
         (p.caught_up(Epoch::new("ep-cap"), 8), ())
     });
-    *host.remote.lock().unwrap() = Some(hub);
+    *host.remote.lock().unwrap() = Some(hub.clone());
 
     let mut ws = connect(&url).await;
     write(
@@ -384,6 +384,86 @@ async fn fleet_list_and_search_report_omitted_count_when_remote_projection_excee
     assert_eq!(search_page["omittedCount"], 3);
     assert_eq!(search_page["remaining"], 0);
     assert!(search_page["before"].is_null());
+
+    // Scoped search restricted to local-only or an unrelated machine must NOT leak node-001's omittedCount.
+    let mut feed2 = hub.attach(fleet_machine(2)).unwrap();
+    feed2.apply(|p| {
+        p.reset(Epoch::new("ep-cap-2"));
+        p.changed(fleet_card(2, 0, 1, false));
+        (p.caught_up(Epoch::new("ep-cap-2"), 1), ())
+    });
+    write(
+        &mut ws,
+        json!({"type":"subscribe_cards","subId":"search-scoped-clean","includeRemote":true,"projectPage":{"kind":"search","query":"Machine 002","scopes":[{"nodeId":"node-002","projectId":"proj-main"}]}}),
+    )
+    .await;
+    let scoped_frames = until_type(&mut ws, "card_page").await;
+    assert_eq!(
+        scoped_frames.last().unwrap().0["pages"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0,
+        "scoped search on node-002 must not leak node-001 omittedCount"
+    );
+}
+
+#[tokio::test]
+async fn search_cursor_with_200_scopes_stays_compact_and_continues_cleanly() {
+    let (_dir, host, url) = push_host().await;
+    let hub = goat2_mesh::remote::RemoteCards::with_machine_cap(
+        std::num::NonZeroUsize::new(50).unwrap(),
+        goat2_mesh::MAX_FLEET_MACHINES,
+    );
+    let mut _feeds = Vec::new();
+    for m in 1..=100usize {
+        let mut feed = hub.attach(fleet_machine(m)).unwrap();
+        feed.apply(|p| {
+            p.reset(Epoch::new(format!("ep-s-{m}")));
+            p.changed(fleet_card(m, 0, 1, false));
+            (p.caught_up(Epoch::new(format!("ep-s-{m}")), 1), ())
+        });
+        _feeds.push(feed);
+    }
+    *host.remote.lock().unwrap() = Some(hub.clone());
+
+    let mut scopes = Vec::with_capacity(200);
+    for m in 1..=100usize {
+        scopes.push(json!({"nodeId": format!("node-{m:03}"), "projectId": "proj-main"}));
+        scopes.push(json!({"nodeId": format!("node-{m:03}"), "projectId": "proj-secondary"}));
+    }
+    let mut ws = connect(&url).await;
+    write(
+        &mut ws,
+        json!({"type":"subscribe_cards","subId":"s200-1","includeRemote":true,"projectPage":{"kind":"search","query":"Machine","scopes":scopes}}),
+    )
+    .await;
+    let page1 = until_type(&mut ws, "card_page").await;
+    let cursor = page1.last().unwrap().0["pages"][0]["before"]
+        .as_str()
+        .expect("200-scope search cursor")
+        .to_owned();
+    assert!(
+        cursor.len() <= 256,
+        "digest-based 200-scope cursor must stay compact (<=256 chars), got {}",
+        cursor.len()
+    );
+
+    // Continue page 2 using the compact cursor with the exact same 200 scopes.
+    write(
+        &mut ws,
+        json!({"type":"subscribe_cards","subId":"s200-2","includeRemote":true,"projectPage":{"kind":"search","query":"Machine","scopes":scopes,"before":cursor}}),
+    )
+    .await;
+    let page2 = until_type(&mut ws, "card_page").await;
+    let p2_cards: usize = page2
+        .iter()
+        .filter(|(f, _)| f["type"] == "card_changed")
+        .count();
+    assert_eq!(
+        p2_cards, 20,
+        "200-scope search continuation must succeed and return page 2"
+    );
 }
 
 #[tokio::test]

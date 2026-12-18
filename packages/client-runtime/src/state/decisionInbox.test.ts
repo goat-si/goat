@@ -1362,3 +1362,151 @@ it("deduplicates one remote owner across two relaying Hubs and across direct-loa
     h2.registry.dispose();
   }
 });
+
+it("keeps distinct threads of one owner across two Hubs, preserves parent context regardless of hint order, and reconciles multi-ask direct-loading counts", () => {
+  // 1. Hub A reports owner node-095 / thread T; Hub B reports owner node-095 / thread U -> BOTH appear.
+  const h1 = harness();
+  h1.registry.set(h1.shells, []);
+  const stopS1 = h1.registry.mount(h1.inbox.summaryAtom);
+  const stopI1 = h1.registry.mount(h1.inbox.itemsAtom);
+  try {
+    const makeItem = (env: EnvironmentId, thr: string, parentTitle: string): DurableDecision => ({
+      id: `pending:${thr}:remote-node-095-approval`,
+      source: "pending_request",
+      from: {
+        environmentId: env,
+        host: "node-095",
+        threadId: ThreadId.make(thr),
+        threadTitle: `Thread ${thr}`,
+        parentThreadId: ThreadId.make("parent-1"),
+        parentThreadTitle: parentTitle,
+      },
+      title: `Approve ${thr}`,
+      context: "",
+      options: [],
+      recommended: null,
+      requiredProfile: "person",
+      expiresAt: null,
+      status: "open",
+      answer: null,
+      answeredBy: null,
+      createdAt: "2026-12-18T00:01:00.000Z",
+      updatedAt: "2026-12-18T00:01:00.000Z",
+      humanRequired: true,
+      routedTo: "person",
+    });
+    h1.set(ref(a, "goat2-remote:node-095:thr-T"), [request("req-T", "2026-12-18T00:01:00.000Z")]);
+    h1.set(ref(b, "goat2-remote:node-095:thr-U"), [request("req-U", "2026-12-18T00:02:00.000Z")]);
+    h1.registry.set(h1.feeds(a), { items: [makeItem(a, "thr-T", "Parent T")] });
+    h1.registry.set(h1.feeds(b), { items: [makeItem(b, "thr-U", "Parent U")] });
+
+    expect(h1.registry.get(h1.inbox.summaryAtom)).toMatchObject({ count: 2, total: 2 });
+    expect(h1.registry.get(h1.inbox.itemsAtom).items).toHaveLength(2);
+  } finally {
+    stopI1();
+    stopS1();
+    h1.registry.dispose();
+  }
+
+  // 2. Both Hubs report node-095 / thr-shared, with Hub B's shell hint appearing BEFORE Hub A's
+  //    -> deterministic Hub A selection keeps parentTitle + machine-qualified parentRef intact.
+  const h2 = harness();
+  const hubARef = ref(a, "goat2-remote:node-095:thr-shared");
+  const hubBRef = ref(b, "goat2-remote:node-095:thr-shared");
+  h2.registry.set(h2.shells, [
+    shell(hubBRef, {
+      pendingRuntimeRequest: null,
+      remoteMachine: { nodeId: "node-095", name: "M95" },
+      remoteNeedsYou: true,
+      remoteOpenAsks: 1,
+    }),
+    shell(hubARef, {
+      pendingRuntimeRequest: null,
+      remoteMachine: { nodeId: "node-095", name: "M95" },
+      remoteNeedsYou: true,
+      remoteOpenAsks: 1,
+    }),
+  ]);
+  const sharedItem = (env: EnvironmentId): DurableDecision => ({
+    id: "pending:thr-shared:remote-node-095-approval",
+    source: "pending_request",
+    from: {
+      environmentId: env,
+      host: "node-095",
+      threadId: ThreadId.make("thr-shared"),
+      threadTitle: "Shared Thread",
+      parentThreadId: ThreadId.make("parent-x"),
+      parentThreadTitle: "Shared Parent Title",
+    },
+    title: "Approve shared",
+    context: "",
+    options: [],
+    recommended: null,
+    requiredProfile: "person",
+    expiresAt: null,
+    status: "open",
+    answer: null,
+    answeredBy: null,
+    createdAt: "2026-12-18T00:01:00.000Z",
+    updatedAt: "2026-12-18T00:01:00.000Z",
+    humanRequired: true,
+    routedTo: "person",
+  });
+  h2.set(hubARef, [request("req-shared", "2026-12-18T00:01:00.000Z")]);
+  h2.set(hubBRef, [request("req-shared", "2026-12-18T00:01:00.000Z")]);
+  h2.registry.set(h2.feeds(a), { items: [sharedItem(a)] });
+  h2.registry.set(h2.feeds(b), { items: [sharedItem(b)] });
+  const stopS2 = h2.registry.mount(h2.inbox.summaryAtom);
+  const stopI2 = h2.registry.mount(h2.inbox.itemsAtom);
+  try {
+    const sum = h2.registry.get(h2.inbox.summaryAtom);
+    expect(sum.refs).toEqual([hubARef]);
+    const snap = h2.registry.get(h2.inbox.itemsAtom);
+    expect(snap.items).toHaveLength(1);
+    expect(snap.items[0]?.routing.parentTitle).toBe("Shared Parent Title");
+    expect(snap.items[0]?.routing.parentRef).toEqual({
+      environmentId: a,
+      threadId: ThreadId.make("goat2-remote:node-095:parent-x"),
+    });
+  } finally {
+    stopI2();
+    stopS2();
+    h2.registry.dispose();
+  }
+
+  // 3. Direct owner b (loading feed = null) has 1 flagged shell + Hub a hint remoteOpenAsks: 3
+  //    + 3 live approvals -> summary count/total is 3, refs has 1 direct ref, items has 3 approvals.
+  const h3 = harness();
+  const directRef = ref(b, "thr-multi");
+  const hintRef = ref(a, `goat2-remote:${b}:thr-multi`);
+  h3.registry.set(h3.shells, [
+    shell(directRef),
+    shell(hintRef, {
+      pendingRuntimeRequest: null,
+      remoteMachine: { nodeId: b, name: "Machine B" },
+      remoteNeedsYou: true,
+      remoteOpenAsks: 3,
+    }),
+  ]);
+  h3.set(directRef, [
+    request("req-1", "2026-12-18T00:01:00.000Z"),
+    request("req-2", "2026-12-18T00:02:00.000Z"),
+    request("req-3", "2026-12-18T00:03:00.000Z"),
+  ]);
+  h3.registry.set(h3.feeds(a), { items: [] });
+  h3.registry.set(h3.feeds(b), null);
+  const stopS3 = h3.registry.mount(h3.inbox.summaryAtom);
+  const stopI3 = h3.registry.mount(h3.inbox.itemsAtom);
+  try {
+    expect(h3.registry.get(h3.inbox.summaryAtom)).toMatchObject({
+      count: 3,
+      total: 3,
+      refs: [directRef],
+    });
+    expect(h3.registry.get(h3.inbox.itemsAtom).items).toHaveLength(3);
+  } finally {
+    stopI3();
+    stopS3();
+    h3.registry.dispose();
+  }
+});

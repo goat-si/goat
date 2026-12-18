@@ -160,6 +160,9 @@ pub struct MachineCards {
     omitted: BTreeSet<ThreadId>,
     /// Subset of `omitted` that were protected cards evicted/rejected past `protected_cap`.
     omitted_protected: BTreeSet<ThreadId>,
+    /// Omitted card count restored from SQLite cache hydration after a restart, cleared once a
+    /// full replay (`commit`) recomputes the exact `omitted` set.
+    hydrated_omitted: u64,
     /// Held threads with an active `needs_you` request (non-fenced): O(K) hub inbox fan-in without
     /// scanning all held cards across 100 machines.
     inbox_ids: BTreeSet<ThreadId>,
@@ -316,6 +319,7 @@ impl MachineCards {
             by_activity: BTreeSet::new(),
             omitted: BTreeSet::new(),
             omitted_protected: BTreeSet::new(),
+            hydrated_omitted: 0,
             inbox_ids: BTreeSet::new(),
             inbox_parents: HashMap::new(),
             inbox_parent_meta: HashMap::new(),
@@ -339,12 +343,26 @@ impl MachineCards {
         seq: u64,
         cards: Vec<ThreadCard>,
     ) -> Self {
+        Self::hydrated_with_omitted(machine, cap, epoch, seq, cards, 0)
+    }
+
+    /// Restore source-numbered cards plus any persisted cache-evicted `omitted_count` so partial
+    /// fleet coverage survives a Hub restart until the next full replay.
+    pub fn hydrated_with_omitted(
+        machine: MachineRef,
+        cap: NonZeroUsize,
+        epoch: Epoch,
+        seq: u64,
+        cards: Vec<ThreadCard>,
+        omitted_count: u64,
+    ) -> Self {
         let mut result = Self::new(machine, cap);
         result.begin_replay();
         for card in cards {
             result.changed(card);
         }
         result.caught_up(epoch, seq);
+        result.hydrated_omitted = omitted_count;
         result
     }
 
@@ -407,18 +425,24 @@ impl MachineCards {
         if self.pins.contains(&id) {
             return;
         }
-        if self.pins.len() == MAX_PINNED_CARDS {
-            self.pins.pop_front();
-        }
-        if self.omitted.contains(&id) {
+        let expired = if self.pins.len() == MAX_PINNED_CARDS {
+            self.pins.pop_front()
+        } else {
+            None
+        };
+        if self.omitted.contains(&id) || (self.hydrated_omitted > 0 && !self.held.contains_key(&id))
+        {
             self.refill = true;
         }
         self.pins.push_back(id);
+        if expired.is_some() && self.nonpinned_held() > self.protected_cap.get() {
+            self.refill = true;
+        }
     }
 
     /// Cards of the machine this projection leaves out.
     pub fn omitted(&self) -> u64 {
-        self.omitted.len() as u64
+        (self.omitted.len() as u64).saturating_add(self.hydrated_omitted)
     }
 
     /// Protected (`needs_you` / active) cards omitted because non-pinned protected retention hit
@@ -489,8 +513,9 @@ impl MachineCards {
         }
         if !self.fences.admit(&card.id, card.card_seq) {
             // A card republished at the same cardSeq replaces the held one in place when its
-            // content changed, or promotes an omitted (non-removed) card that became protected or
-            // pinned. Tombstoned threads are never in `self.omitted` and remain rejected.
+            // content changed, promotes an omitted (non-removed) card that became protected or
+            // pinned, or refreshes preserved metadata for an omitted parent referenced by an open
+            // inbox child. Tombstoned threads are never in `self.omitted` and remain rejected.
             if self.fences.last.get(&card.id) == Some(&card.card_seq) {
                 let replace_held = self
                     .held
@@ -503,6 +528,9 @@ impl MachineCards {
                         self.mirror_delta(card.card_seq, vec![card.clone()], vec![]);
                     }
                     return self.apply(card);
+                }
+                if self.omitted.contains(&card.id) && self.inbox_parents.contains_key(&card.id) {
+                    self.record_omitted_parent_meta(&card);
                 }
             }
             return Vec::new();
@@ -543,7 +571,7 @@ impl MachineCards {
         }
         // a place is free while cards are left out: only a replay can bring them back (the projection keeps only the
         // ids of omitted cards, never the cards)
-        if !self.omitted.is_empty() {
+        if !self.omitted.is_empty() || self.hydrated_omitted > 0 {
             self.refill = true;
         }
         self.remove(&thread_id, false).into_iter().collect()
@@ -639,6 +667,7 @@ impl MachineCards {
 
         self.omitted.clear();
         self.omitted_protected.clear();
+        self.hydrated_omitted = 0;
         let mut next_parent_meta: HashMap<ThreadId, InboxParentMeta> = HashMap::new();
         for card in omitted_prot {
             if needed_parents.contains(&card.id) {
@@ -777,6 +806,14 @@ impl MachineCards {
 
     fn add_inbox_parent(&mut self, parent_id: &ThreadId) {
         *self.inbox_parents.entry(parent_id.clone()).or_insert(0) += 1;
+        // If this parent was already omitted before the child became an inbox item (so its
+        // title/bot metadata was never cached), request a replay to recover its metadata.
+        if !self.held.contains_key(parent_id)
+            && !self.inbox_parent_meta.contains_key(parent_id)
+            && (self.omitted.contains(parent_id) || self.hydrated_omitted > 0)
+        {
+            self.refill = true;
+        }
     }
 
     fn remove_inbox_parent(&mut self, parent_id: &ThreadId) {
@@ -868,7 +905,20 @@ impl MachineCards {
                         ));
                     }
                     _ if pinned => {
-                        break;
+                        if nonpinned <= self.protected_cap.get() {
+                            break;
+                        }
+                        match worst {
+                            Some(worst) => {
+                                let worst_id = worst.1.0;
+                                out.extend(self.evict_for_cap(
+                                    &worst_id,
+                                    worst.0.0 != TIER_QUIET,
+                                    incoming_inbox_parent.as_ref(),
+                                ));
+                            }
+                            None => break,
+                        }
                     }
                     _ if protected => {
                         if nonpinned < self.protected_cap.get() {
@@ -893,6 +943,7 @@ impl MachineCards {
                     }
                     _ => {
                         self.omitted.insert(id.clone());
+                        self.omitted_protected.remove(&id);
                         self.record_omitted_parent_meta(&card);
                         return out;
                     }
@@ -989,13 +1040,34 @@ impl MachineCards {
                 }
             }
         }
+        // Enforce hard ceiling on non-pinned held cards (handles expired pins moving into the
+        // non-pinned set), evicting lowest-rank non-pinned cards first.
+        while self.nonpinned_held() > self.protected_cap.get() {
+            let worst = self
+                .by_activity
+                .iter()
+                .find(|rank| !self.pins.contains(&rank.1.0))
+                .cloned();
+            match worst {
+                Some(worst) => {
+                    let worst_id = worst.1.0;
+                    out.extend(self.evict_for_cap(&worst_id, worst.0.0 != TIER_QUIET, None));
+                }
+                None => break,
+            }
+        }
+        // If protected capacity freed up (e.g. a held protected card settled into quiet and was
+        // trimmed) while protected cards remain omitted, request a replay to refill them.
+        if !self.omitted_protected.is_empty() && self.nonpinned_held() < self.protected_cap.get() {
+            self.refill = true;
+        }
         // A held card that ranked down (went back in time, or finished) may now rank below a card left
         // out, but only when it became the lowest held card that is not pinned (pins are never trimmed): every card
         // left out ranked below that card when it was left out, and a finished card that still outranks another such
         // card outranks them all. So a run finishing on a machine over the cap does not replay the whole machine unless
         // it has to.
         if ranked_down
-            && !self.omitted.is_empty()
+            && (!self.omitted.is_empty() || self.hydrated_omitted > 0)
             && self.held.contains_key(&id)
             && self
                 .by_activity

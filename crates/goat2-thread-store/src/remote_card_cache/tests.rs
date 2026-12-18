@@ -736,3 +736,52 @@ fn evict_lru_cards_enforces_hard_protected_ceiling_preferring_inbox_over_running
         .collect();
     assert_eq!(kept, ["ask-new"]);
 }
+
+#[test]
+fn evicted_omitted_count_persists_across_reopen_and_resets_on_full_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("remote-cards.sqlite");
+    {
+        let mut cache = RemoteCardCache::open(&db).unwrap();
+        let cards = vec![
+            card("t1", 1, ThreadStatus::Idle, "2026-01-01T00:00:00Z"),
+            card("t2", 2, ThreadStatus::Idle, "2026-01-02T00:00:00Z"),
+            card("t3", 3, ThreadStatus::Idle, "2026-01-03T00:00:00Z"),
+        ];
+        cache.atomic_replace_machine("n", "e1", 3, &cards).unwrap();
+        assert_eq!(cache.evict_lru_cards("n", 1).unwrap(), 2);
+        assert_eq!(
+            cache
+                .load_machine_cursor("n")
+                .unwrap()
+                .unwrap()
+                .omitted_count,
+            2
+        );
+    }
+    // Reopen simulates Hub restart: persisted omitted_count must survive hydration.
+    let mut reopened = RemoteCardCache::open(&db).unwrap();
+    assert_eq!(
+        reopened
+            .load_machine_cursor("n")
+            .unwrap()
+            .unwrap()
+            .omitted_count,
+        2
+    );
+    assert_eq!(reopened.list_machines().unwrap()[0].cursor.omitted_count, 2);
+
+    // Authoritative full snapshot resets persisted omitted_count back to 0.
+    let fresh = vec![card("t3", 3, ThreadStatus::Idle, "2026-01-03T00:00:00Z")];
+    reopened
+        .atomic_replace_machine("n", "e2", 3, &fresh)
+        .unwrap();
+    assert_eq!(
+        reopened
+            .load_machine_cursor("n")
+            .unwrap()
+            .unwrap()
+            .omitted_count,
+        0
+    );
+}
