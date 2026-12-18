@@ -3,7 +3,7 @@ import { act, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
 
-import { PaneVisibilityProvider, usePaneVisible } from "./paneVisibility";
+import { Pane, PaneVisibilityProvider, usePaneVisible } from "./paneVisibility";
 import { useSyncExternalStoreWhileVisible } from "./useSyncExternalStoreWhileVisible";
 
 function makeStore(initial: number) {
@@ -125,6 +125,22 @@ describe("useSyncExternalStoreWhileVisible", () => {
 });
 
 describe("PaneVisibilityProvider", () => {
+  it("never revives a subscription that an earlier catch-up removed", () => {
+    const pane = new Pane(true);
+    const store = makeStore(0);
+    let stopSecond: () => void = () => undefined;
+    const stopFirst = pane.gate(store.subscribe)(() => stopSecond());
+    stopSecond = pane.gate(store.subscribe)(() => undefined);
+    expect(store.listenerCount()).toBe(2);
+    pane.setVisible(false);
+    expect(store.listenerCount()).toBe(0);
+    // Showing runs the first catch-up, which unsubscribes the second before its turn.
+    pane.setVisible(true);
+    expect(store.listenerCount(), "only the first subscription comes back").toBe(1);
+    stopFirst();
+    expect(store.listenerCount()).toBe(0);
+  });
+
   it("hides a pane nested in a hidden pane and keeps component state across hide and show", () => {
     const seen: boolean[] = [];
     let mounts = 0;

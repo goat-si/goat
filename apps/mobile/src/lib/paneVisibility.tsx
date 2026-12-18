@@ -85,6 +85,8 @@ export class Pane implements PaneGate {
     let failure: { readonly error: unknown } | undefined;
     for (const subscription of Array.from(this.subscriptions)) {
       if (this.visible !== next) break;
+      // An earlier subscriber's update can unmount a later one; never revive a removed subscription.
+      if (!this.subscriptions.has(subscription)) continue;
       try {
         if (next) subscription.show();
         else subscription.hide();
@@ -160,8 +162,9 @@ export function usePaneVisible(): boolean {
 
 /**
  * Marks a retained subtree shown or hidden. A pane nested in a hidden pane is hidden too. It hides
- * in the commit that hides it and shows after the commit that shows it is painted, so a returning
- * pane first paints as it was kept and then renders what changed while hidden, once.
+ * in the commit that hides it and shows in the passive effects of the commit that shows it, so the
+ * switch commit itself is not held up and the returning pane then renders what changed while
+ * hidden, once.
  */
 export function PaneVisibilityProvider(props: {
   readonly visible: boolean;
@@ -173,7 +176,7 @@ export function PaneVisibilityProvider(props: {
   useLayoutEffect(() => {
     if (!shown) pane.setVisible(false);
   }, [pane, shown]);
-  // oxlint-disable-next-line goat/react-effect-budget -- resumes them after the returning pane is painted, with one catch-up read
+  // oxlint-disable-next-line goat/react-effect-budget -- resumes them after the returning pane's commit, with one catch-up read
   useEffect(() => {
     if (shown) pane.setVisible(true);
   }, [pane, shown]);

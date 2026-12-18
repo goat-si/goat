@@ -38,7 +38,7 @@ it is selected again.
 - One visibility signal per retained pane. `PaneVisibilityProvider` (`apps/mobile/src/lib/paneVisibility.tsx`)
   wraps each iOS tab slot (shown while selected or still presented) and each Android tab pane
   (outside its `<Activity>`, whose hidden mode runs no effects). It hides a pane in the commit that
-  hides it and shows it after the returning commit is painted.
+  hides it and shows it in the passive effects of the returning commit.
 - Store reads follow the pane through their subscription, so hiding or showing a pane re-renders
   nothing by itself. A "drop" gate unsubscribes while hidden and checks the store once on show. A
   "hold" gate stays subscribed and reports once on show if anything changed. Only components whose
@@ -96,6 +96,15 @@ NOT RUN: iOS Simulator or device run of this branch (the coordinator runs the Re
 simulator check and screenshot), on-device timing of tab switches against the reported numbers,
 Android emulator run, the full `apps/mobile` test suite.
 
+Independent review (Codex `gpt-6.3-astra`, high effort, default tier) of `63f13bd116..7a5c15714d`
+-> 0 P0, 0 P1. Fixed before the pull request: a blank line at the end of this file, a removed
+subscription that a pane could revive while showing (regression test in
+`apps/mobile/src/lib/paneVisibility.test.tsx`), hidden bot faces still following the shared motion
+owner, and comments that promised the catch-up runs after paint (it runs in passive effects, which
+React does not guarantee run after paint). Left as follow-ups (P2/P3): hidden
+`useAtomValueWhileVisible` readers still react to the background and resume coordinator, and the
+atom tests cover neither scheduled node disposal nor frame batching.
+
 ## Open Gaps
 
 1. No device timing yet. The reported 6.6 to 13.3 s needs a before and after measurement on the
@@ -105,4 +114,3 @@ Android emulator run, the full `apps/mobile` test suite.
    `useAtomValueWhileVisible` or `useAtomValueHeldWhileHidden` after a device trace names them.
 3. The list under a pushed thread inside the selected tab is not a hidden pane. Home already stops
    its own work there with `useHomeRouteVisibility`, but the other tabs do not.
-
