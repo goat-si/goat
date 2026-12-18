@@ -2,7 +2,16 @@
 // never wedge the lease that an automation action (dialog answer, click, key) is waiting for.
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { enableLeaseFocusEmulation, focusEmulationClaim, focusEmulationClaimCount, releaseLeaseFocusEmulation } from "./AutomationLeaseHelpers.ts";
+import { REDACTION_REPLACEMENT, redactText } from "@goat2/secret-redaction";
+import { createDeliverySessions } from "./DeliverySession.ts";
+import {
+  enableLeaseFocusEmulation,
+  focusEmulationClaim,
+  focusEmulationClaimCount,
+  maskPendingDialogForThread,
+  observeOpenDialogFastPath,
+  releaseLeaseFocusEmulation,
+} from "./AutomationLeaseHelpers.ts";
 
 type Call = readonly [string, Record<string, unknown> | undefined];
 
@@ -192,4 +201,128 @@ test("an enable that never answers leaves no claim behind", async () => {
   assert.equal(focusEmulationClaimCount("tab_silent"), 0);
   debuggee.answerPending();
   assert.equal(debuggee.emulated(), false);
+});
+
+test("G2-BRW-3: maskPendingDialogForThread sanitizes query/fragment secrets, normalizes origin, and omits unparseable URLs", () => {
+  const sessions = createDeliverySessions({ redactText, replacement: REDACTION_REPLACEMENT });
+  sessions.remember("t-dlg", ["PathSecretToken42"], []);
+
+  const sanitized = maskPendingDialogForThread(sessions, "t-dlg", {
+    seq: 4,
+    type: "confirm",
+    message: "Proceed?",
+    origin: "https://Sub.App.Example:443",
+    url: "https://user:pw@Sub.App.Example:443/pay/PathSecretToken42?api_key=query-secret#frag-secret",
+  });
+  assert.equal(sanitized.seq, 4);
+  assert.equal(sanitized.type, "confirm");
+  assert.equal(sanitized.origin, "https://sub.app.example");
+  assert.ok(sanitized.url?.startsWith("https://sub.app.example/pay/"));
+  assert.ok(!sanitized.url?.includes("query-secret"));
+  assert.ok(!sanitized.url?.includes("frag-secret"));
+  assert.ok(!sanitized.url?.includes("user:pw"));
+  assert.ok(!sanitized.url?.includes("PathSecretToken42"));
+
+  // Unparseable / non-HTTP(S) strings must be omitted cleanly without exposing raw input.
+  const omitted = maskPendingDialogForThread(sessions, "t-dlg", {
+    seq: 5,
+    type: "prompt",
+    message: "Name?",
+    origin: "not-a-valid-origin",
+    url: "data:text/html,raw-secret-payload",
+  });
+  assert.deepEqual(omitted, { seq: 5, type: "prompt", message: "Name?" });
+});
+
+test("G2-BRW-3: observeOpenDialogFastPath preserves sanitized dialog origin/url additively and keeps backward compatibility when absent", async () => {
+  const sessions = createDeliverySessions({ redactText, replacement: REDACTION_REPLACEMENT });
+  sessions.remember("t-obs", ["CookiePathSecret99"], []);
+
+  const baseState = {
+    tabId: "tab-obs",
+    webContentsId: 404,
+    navStatus: { kind: "Success" as const, url: "https://top.example/checkout?top=1", title: "Checkout" },
+    canGoBack: false,
+    canGoForward: false,
+    zoomFactor: 1,
+    pictureInPicture: false,
+    colorScheme: "system" as const,
+    audioMuted: false,
+    audible: false,
+    controller: "agent" as const,
+    capturing: false,
+    updatedAt: "2026-12-19T00:00:00.000Z",
+  };
+
+  const withFrame = await observeOpenDialogFastPath({
+    ref: { threadId: "t-obs", tabId: "tab-obs", generation: 1 },
+    threadKey: "t-obs",
+    surfaceGeneration: 2,
+    isPopup: false,
+    fallbackUrl: "https://top.example/checkout",
+    state: baseState,
+    dialog: {
+      seq: 11,
+      type: "confirm",
+      message: "Confirm payment?",
+      url: "https://Widget.Example.COM:443/embed/CookiePathSecret99?token=leak-me#hash-leak",
+    },
+    sessions,
+  });
+  assert.equal("kind" in withFrame, false);
+  if (!("kind" in withFrame)) {
+    const dlg = withFrame.dialog as { seq?: number; type: string; message: string; origin?: string; url?: string } | undefined;
+    assert.equal(dlg?.seq, 11);
+    assert.equal(dlg?.type, "confirm");
+    assert.equal(dlg?.origin, "https://widget.example.com");
+    assert.ok(dlg?.url?.startsWith("https://widget.example.com/embed/"));
+    assert.ok(!dlg?.url?.includes("leak-me"));
+    assert.ok(!dlg?.url?.includes("hash-leak"));
+    assert.ok(!dlg?.url?.includes("CookiePathSecret99"));
+  }
+
+  // Backward compatibility: unparseable dialog url/origin omitted cleanly.
+  const withoutOrigin = await observeOpenDialogFastPath({
+    ref: { threadId: "t-obs", tabId: "tab-obs", generation: 1 },
+    threadKey: "t-obs",
+    surfaceGeneration: 2,
+    isPopup: false,
+    fallbackUrl: "https://top.example/checkout",
+    state: baseState,
+    dialog: {
+      seq: 12,
+      type: "alert",
+      message: "Notice",
+      url: "javascript:alert('secret')",
+      origin: "bad-origin",
+    },
+    sessions,
+  });
+  assert.equal("kind" in withoutOrigin, false);
+  if (!("kind" in withoutOrigin)) {
+    const dlg = withoutOrigin.dialog as Record<string, unknown> | undefined;
+    assert.equal(dlg?.["seq"], 12);
+    assert.equal(dlg?.["type"], "alert");
+    assert.equal("origin" in (dlg ?? {}), false);
+    assert.equal("url" in (dlg ?? {}), false);
+  }
+
+  // maxUrlChars: 0 must omit origin/url cleanly instead of emitting empty strings.
+  const zeroUrlCap = await observeOpenDialogFastPath({
+    ref: { threadId: "t-obs", tabId: "tab-obs", generation: 1 },
+    threadKey: "t-obs",
+    surfaceGeneration: 2,
+    isPopup: false,
+    fallbackUrl: "https://top.example/checkout",
+    state: baseState,
+    dialog: { seq: 13, type: "confirm", message: "Zero cap?", url: "https://widget.example.com/step" },
+    requestedLimits: { maxUrlChars: 0 },
+    sessions,
+  });
+  assert.equal("kind" in zeroUrlCap, false);
+  if (!("kind" in zeroUrlCap)) {
+    const dlg = zeroUrlCap.dialog as Record<string, unknown> | undefined;
+    assert.equal("origin" in (dlg ?? {}), false);
+    assert.equal("url" in (dlg ?? {}), false);
+  }
 });

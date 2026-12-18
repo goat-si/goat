@@ -944,3 +944,17 @@ export function resetHotShellStoreForTests(
   }
   return singletonStore;
 }
+
+/**
+ * Installs a Rust-backed KV adapter as the default hot-shell store. Defaults `durable` to `false`
+ * unless the caller guarantees synchronous on-disk durability so callers relying on synchronous
+ * durability (`isDurableHotShellStorageAvailable()`) are never misled by async write-behind queues.
+ */
+export function installRustHotShellKvBackend(
+  kv: HotShellKvStore,
+  options?: { readonly durable?: boolean },
+): HotShellStore {
+  singletonDurable = options?.durable ?? false;
+  singletonStore = createHotShellStore(kv);
+  return singletonStore;
+}

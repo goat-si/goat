@@ -236,3 +236,110 @@ describe("#5783: a person-owned tab's beforeunload asks Leave or Cancel", () => 
     assert.equal(left, 0, "without a prompt to ask, the page keeps its unsaved work");
   });
 });
+
+describe("G2-BRW-3: JS dialog frame origin/URL sanitization and additive preservation", () => {
+  it("strips query, fragment, and credentials from frame URL, normalizes origin, and exposes them additively in observedDialog()", () => {
+    const { guest, emit } = makeFakeGuest(301, "https://top.example/dashboard?top_secret=999#frag");
+    const dialogs = createBrowserJavaScriptDialogs({ now: () => 1_700_000_000_000 });
+    const dispose = dialogs.install(guest, { tabId: "tab-origin", isAgentOrBackground: () => true });
+
+    const answers: Array<[boolean, string]> = [];
+    emit(
+      "-run-dialog",
+      {
+        dialogType: "confirm",
+        messageText: "Submit order?",
+        defaultPromptText: "",
+        frame: {
+          origin: "https://Sub.Frame.EXAMPLE:443",
+          url: "https://user:pass@Sub.Frame.EXAMPLE:443/checkout/pay?token=secret-token-123#section",
+        },
+      },
+      (ok: boolean, text: string) => answers.push([ok, text]),
+    );
+
+    const observed = dialogs.observedDialog(301);
+    assert.deepEqual(observed, {
+      seq: 1,
+      type: "confirm",
+      message: "Submit order?",
+      origin: "https://sub.frame.example",
+      url: "https://sub.frame.example/checkout/pay",
+    });
+    const record = dialogs.getState(301).open;
+    assert.equal(record?.origin, "https://sub.frame.example");
+    assert.equal(record?.url, "https://sub.frame.example/checkout/pay");
+
+    assert.equal(dialogs.answer(301, { accept: true }), true);
+    assert.deepEqual(answers, [[true, ""]]);
+    dispose();
+  });
+
+  it("omits origin and url cleanly when frame URL/origin is unparseable or non-HTTP(S) without exposing raw strings", () => {
+    const { guest, emit } = makeFakeGuest(302, "about:blank");
+    const dialogs = createBrowserJavaScriptDialogs({ now: () => 1_700_000_000_000 });
+    const dispose = dialogs.install(guest, { tabId: "tab-unparseable", isAgentOrBackground: () => true });
+
+    for (const badFrame of [
+      { url: "not a url ?token=leak", origin: "raw-unparsed-origin" },
+      { url: "data:text/html,<script>alert('secret')</script>", origin: "null" },
+      { url: "javascript:alert('secret')", origin: "" },
+      { url: "file:///Users/alice/secret.html", origin: "file://" },
+      { url: "about:blank", origin: "null" },
+    ]) {
+      emit(
+        "-run-dialog",
+        { dialogType: "confirm", messageText: "Check", defaultPromptText: "", frame: badFrame },
+        () => undefined,
+      );
+      const observed = dialogs.observedDialog(302);
+      assert.ok(observed);
+      assert.equal("origin" in observed, false, `must omit origin for ${JSON.stringify(badFrame)}`);
+      assert.equal("url" in observed, false, `must omit url for ${JSON.stringify(badFrame)}`);
+      assert.equal(dialogs.getState(302).open?.origin, "");
+      assert.equal(dialogs.getState(302).open?.url, undefined);
+      assert.equal(dialogs.answer(302, { accept: false }), true);
+    }
+
+    dispose();
+  });
+
+  it("captures sanitized senderFrame.url on sync prompt IPC and never borrows top-frame url for an origin-only subframe", () => {
+    const channel = (GuestProtocol as Record<string, string>)["PREVIEW_SYNC_PROMPT_CHANNEL"] ?? "preview:sync-prompt";
+    const { guest, ipc } = makeFakeGuest(303, "https://top.example/parent?secret=abc#top");
+    const dialogs = createBrowserJavaScriptDialogs({ now: () => 1_700_000_000_000 });
+    const dispose = dialogs.install(guest, { tabId: "tab-sync", isAgentOrBackground: () => true });
+
+    const ev1 = {
+      senderFrame: {
+        origin: "https://widget.example",
+        url: "https://widget.example/embed/form?api_key=supersecret#h",
+      },
+      returnValue: Symbol("unset") as unknown,
+    };
+    ipc.emitSync(channel, ev1, { message: "Code?", defaultPromptText: "" });
+    assert.deepEqual(dialogs.observedDialog(303), {
+      seq: 1,
+      type: "prompt",
+      message: "Code?",
+      origin: "https://widget.example",
+      url: "https://widget.example/embed/form",
+    });
+    assert.equal(dialogs.answer(303, { accept: false }), true);
+
+    // Origin-only subframe must preserve origin without guessing url from top-frame guest.getURL().
+    const ev2 = {
+      senderFrame: { origin: "https://other.example" },
+      returnValue: Symbol("unset") as unknown,
+    };
+    ipc.emitSync(channel, ev2, { message: "Other?", defaultPromptText: "" });
+    assert.deepEqual(dialogs.observedDialog(303), {
+      seq: 2,
+      type: "prompt",
+      message: "Other?",
+      origin: "https://other.example",
+    });
+    assert.equal(dialogs.answer(303, { accept: false }), true);
+    dispose();
+  });
+});

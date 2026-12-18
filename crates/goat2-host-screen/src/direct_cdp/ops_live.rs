@@ -19,13 +19,13 @@ use goat2_contracts::{
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
-const LIVE_FRAME_MIN_WIDTH: u64 = 16;
-const LIVE_FRAME_MAX_WIDTH: u64 = 960;
-const LIVE_FRAME_DEFAULT_QUALITY: u64 = 70;
+mod frame_cap;
+#[cfg(test)]
+mod frame_cap_tests;
+
+pub(crate) use self::frame_cap::LIVE_FRAME_MAX_BYTES;
 /// JPEG quality of the browser's own capture, before the frame is scaled and encoded again.
 const LIVE_CAPTURE_QUALITY: u64 = 90;
-/// The largest live frame (liveControl.ts LIVE_FRAME_MAX_BYTES).
-pub(crate) const LIVE_FRAME_MAX_BYTES: usize = 256 * 1024;
 /// Inserted text is cut to this many UTF-16 units (liveControl.ts MAX_TEXT_CHARS).
 const MAX_TEXT_UTF16: usize = 10_000;
 
@@ -80,30 +80,8 @@ async fn viewport(handle: &TabHandle) -> (u64, u64) {
     )
 }
 
-fn bounded(
-    request: &Map<String, Value>,
-    key: &str,
-    min: u64,
-    max: u64,
-    default: u64,
-) -> Option<u64> {
-    match request.get(key) {
-        None => Some(default),
-        Some(value) => value.as_u64().filter(|n| (min..=max).contains(n)),
-    }
-}
-
 async fn live_frame(handle: &TabHandle, request: &Map<String, Value>) -> Value {
-    let max_width = bounded(
-        request,
-        "maxWidth",
-        LIVE_FRAME_MIN_WIDTH,
-        LIVE_FRAME_MAX_WIDTH,
-        LIVE_FRAME_MAX_WIDTH,
-    );
-    let quality = bounded(request, "quality", 1, 100, LIVE_FRAME_DEFAULT_QUALITY);
-    let owner_ok = matches!(request.get("allowHumanOwner"), None | Some(Value::Bool(_)));
-    let (Some(max_width), Some(quality), true) = (max_width, quality, owner_ok) else {
+    let Some(params) = frame_cap::parse_live_frame_params(request) else {
         return refused("params_not_allowed");
     };
     let captured_at = std::time::SystemTime::now()
@@ -132,7 +110,14 @@ async fn live_frame(handle: &TabHandle, request: &Map<String, Value>) -> Value {
     let Ok(image) = image::load_from_memory_with_format(&captured, image::ImageFormat::Jpeg) else {
         return refused("unavailable");
     };
-    let Some(frame) = encode_live_jpeg(&image, viewport_width, max_width, quality as u8) else {
+    let Some(frame) = encode_live_jpeg_with_cap(
+        &image,
+        viewport_width,
+        params.max_width,
+        params.quality,
+        params.dpr,
+        params.max_bytes,
+    ) else {
         return refused("image_too_large");
     };
     let value = json!({
@@ -161,17 +146,45 @@ pub(crate) struct LiveJpeg {
 /// Scales the viewport image to at most `max_width` CSS pixels and encodes it as
 /// JPEG, lowering quality (55, 40, 28) and then the scale (4 steps of 3/4) until it fits
 /// [LIVE_FRAME_MAX_BYTES] (pageAdapter.ts screenshotLiveFrame). None when it never fits.
+#[cfg(test)]
 pub(crate) fn encode_live_jpeg(
     image: &image::DynamicImage,
     css_width: u64,
     max_width: u64,
     quality: u8,
 ) -> Option<LiveJpeg> {
+    encode_live_jpeg_with_cap(
+        image,
+        css_width,
+        max_width,
+        quality,
+        1.0,
+        LIVE_FRAME_MAX_BYTES,
+    )
+}
+
+/// DPR-aware live JPEG encoder bounded by `max_width` (capped to native capture resolution, never
+/// upscaled) and `max_bytes` (capped at [LIVE_FRAME_MAX_BYTES]).
+pub(crate) fn encode_live_jpeg_with_cap(
+    image: &image::DynamicImage,
+    css_width: u64,
+    max_width: u64,
+    quality: u8,
+    dpr: f64,
+    max_bytes: usize,
+) -> Option<LiveJpeg> {
     let rgb = image.to_rgb8();
     let css_width = css_width.max(1) as f64;
+    let byte_limit = max_bytes.clamp(frame_cap::LIVE_FRAME_MIN_BYTES, LIVE_FRAME_MAX_BYTES);
     // Device pixels per CSS pixel (the capture is at the page's device scale).
-    let dpr = (f64::from(rgb.width()) / css_width).max(f64::MIN_POSITIVE);
-    let css_height = f64::from(rgb.height()) / dpr;
+    let source_dpr = (f64::from(rgb.width()) / css_width).max(f64::MIN_POSITIVE);
+    let css_height = f64::from(rgb.height()) / source_dpr;
+    let requested_dpr = if dpr.is_finite() {
+        dpr.clamp(1.0, 3.0)
+    } else {
+        1.0
+    };
+    let max_scale = requested_dpr.min(source_dpr);
     let encode = |scale: f64, quality: u8| -> Option<LiveJpeg> {
         let width = ((css_width * scale).round() as u32).max(1);
         let height = ((css_height * scale).round() as u32).max(1);
@@ -190,11 +203,11 @@ pub(crate) fn encode_live_jpeg(
             height,
         })
     };
-    let mut scale = (max_width as f64 / css_width).min(1.0);
+    let mut scale = (max_width as f64 / css_width).min(max_scale);
     let mut quality = quality.clamp(1, 100);
     let mut frame = encode(scale, quality)?;
     for lower in [55, 40, 28] {
-        if frame.jpeg.len() <= LIVE_FRAME_MAX_BYTES {
+        if frame.jpeg.len() <= byte_limit {
             break;
         }
         if lower < quality {
@@ -203,7 +216,7 @@ pub(crate) fn encode_live_jpeg(
         }
     }
     for _ in 0..4 {
-        if frame.jpeg.len() <= LIVE_FRAME_MAX_BYTES {
+        if frame.jpeg.len() <= byte_limit {
             break;
         }
         let next = (16.0 / css_width).max(scale * 0.75);
@@ -213,7 +226,7 @@ pub(crate) fn encode_live_jpeg(
         scale = next;
         frame = encode(scale, quality)?;
     }
-    (frame.jpeg.len() <= LIVE_FRAME_MAX_BYTES).then_some(frame)
+    (frame.jpeg.len() <= byte_limit).then_some(frame)
 }
 
 async fn take_control(handle: &TabHandle) -> Value {

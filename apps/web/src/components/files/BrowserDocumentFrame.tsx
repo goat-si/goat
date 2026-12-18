@@ -44,8 +44,13 @@ import { FileSurfaceLoading } from "./fileSurfaceChrome";
 import { useOpenLink } from "~/browser/useOpenLink";
 import { ExpandedImageDialog } from "~/deferredExpandedImageDialog.ts";
 import type { ExpandedImagePreview } from "~/components/chat/ExpandedImagePreview";
+import {
+  confirmLiveVisualExternalLink,
+  currentHostOrigin,
+  reportLiveVisualOpenLinkFailure,
+  resolveSafeLiveVisualLink,
+} from "~/lib/liveVisual/liveVisualLinkGuard";
 import { useWindowFileDragActive } from "../../hooks/useWindowFileDragActive";
-import { toastManager } from "~/components/ui/toast";
 import {
   isEnvironmentUrlUnreachableError,
   openEnvironmentUrlExternally,
@@ -53,6 +58,7 @@ import {
 import { useHtmlRenderTheme } from "~/hooks/useHtmlRenderTheme";
 import { shortcutConflictKey } from "~/keybindings";
 import { useOpenChangeRequestLink } from "~/lib/openPullRequestLink";
+import { useLatestRef } from "~/lib/useLatest";
 import { readLocalApi } from "~/localApi";
 import { useWebT } from "~/timeline/webI18n";
 import { cn } from "~/lib/utils";
@@ -96,6 +102,27 @@ const HTML_RENDER_SHORTCUT_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
 export const isPdfPreviewFile = (path: string): boolean =>
   /\.pdf$/i.test(path.split(/[?#]/, 1)[0] ?? "");
 
+interface HtmlRenderDocumentIdentity {
+  readonly filePath: string | undefined;
+  readonly documentId: string | undefined;
+  readonly src: string;
+  readonly environmentId: ScopedThreadRef["environmentId"] | undefined;
+  readonly threadId: ScopedThreadRef["threadId"] | undefined;
+}
+
+function sameDocumentIdentity(
+  left: HtmlRenderDocumentIdentity,
+  right: HtmlRenderDocumentIdentity,
+): boolean {
+  return (
+    left.filePath === right.filePath &&
+    left.documentId === right.documentId &&
+    left.src === right.src &&
+    left.environmentId === right.environmentId &&
+    left.threadId === right.threadId
+  );
+}
+
 /**
  * Renders an HTML or PDF document from its URL. A document from disk or an attachment goes to the zero-exfiltration
  * viewer (DocumentViewerFrame): shown, never run, and nothing it names is fetched. An agent's HTML render runs its own
@@ -113,6 +140,7 @@ export function BrowserDocumentFrame(props: {
   /** Stable resource identity and revision; defaults to src for callers that reload on URL changes. */
   readonly documentKey?: string | undefined;
   readonly documentId?: string | undefined;
+  readonly filePath?: string | undefined;
   readonly pdfViewState?: PdfReadingPosition | undefined;
 }) {
   const key = props.documentKey ?? props.src;
@@ -136,6 +164,8 @@ export function BrowserDocumentFrame(props: {
       src={props.src}
       title={props.title}
       threadRef={props.threadRef}
+      documentId={props.documentId ?? props.documentKey}
+      filePath={props.filePath}
       className="min-h-0 flex-1"
     />
   ) : (
@@ -155,6 +185,8 @@ export function HtmlRenderDocument(props: {
   readonly title: string;
   readonly className?: string;
   readonly threadRef?: ScopedThreadRef | undefined;
+  readonly documentId?: string | undefined;
+  readonly filePath?: string | undefined;
   readonly onContentHeight?: (height: number) => void;
   readonly onRuntimeError?: ((error: GoatVizErrorMessage) => void) | undefined;
   /** Reports fullscreen changes so virtualized rows can stay mounted. */
@@ -164,6 +196,15 @@ export function HtmlRenderDocument(props: {
   const theme = useHtmlRenderTheme();
   const isDraggingFiles = useWindowFileDragActive();
   const frameRef = useRef<HTMLIFrameElement>(null);
+  const confirmingLinkRef = useRef(false);
+  const mountedRef = useRef(true);
+  const latestDocIdentityRef = useLatestRef<HtmlRenderDocumentIdentity>({
+    filePath: props.filePath,
+    documentId: props.documentId,
+    src: props.src,
+    environmentId: props.threadRef?.environmentId,
+    threadId: props.threadRef?.threadId,
+  });
   const [src] = useState(() => `${props.src.split("#", 1)[0]}${htmlRenderThemeFragment(theme)}`);
   const [loaded, setLoaded] = useState(false);
   const [expandedImage, setExpandedImage] = useState<ExpandedImagePreview | null>(null);
@@ -225,33 +266,65 @@ export function HtmlRenderDocument(props: {
   );
   const openChangeRequestLink = useOpenChangeRequestLink(props.threadRef);
   const openLink = useOpenLink(props.threadRef);
-  const reportOpenFailure = (cause: unknown) => {
-    if (isEnvironmentUrlUnreachableError(cause)) {
-      toastManager.add({ type: "error", title: t("chat.visualOpenFailed"), description: cause.message });
-    } else console.error(cause);
-  };
-  const open = useEffectEvent((url: string, modifiers: { metaKey: boolean; ctrlKey: boolean }) => {
-    if (modifiers.metaKey || modifiers.ctrlKey) {
-      void (
-        props.threadRef
-          ? openEnvironmentUrlExternally(props.threadRef.environmentId, url)
-          : readLocalApi()?.shell.openExternal(url)
-      )?.catch(reportOpenFailure);
-      return;
-    }
-    if (
-      props.threadRef !== undefined &&
-      openChangeRequestLink(
-        { ...modifiers, preventDefault: () => undefined, stopPropagation: () => undefined },
-        url,
-        undefined,
-        props.threadRef.environmentId,
+  const open = useEffectEvent(
+    (
+      url: string,
+      modifiers: { metaKey: boolean; ctrlKey: boolean },
+      onConfirmed?: () => void,
+    ) => {
+      const safeHref = resolveSafeLiveVisualLink(url);
+      if (safeHref === undefined || confirmingLinkRef.current) return;
+      const requestDocIdentity = latestDocIdentityRef.current;
+      const requestThreadRef = props.threadRef;
+      const openModifiers = { metaKey: modifiers.metaKey, ctrlKey: modifiers.ctrlKey };
+      const reportOpenFailure = (cause: unknown) =>
+        reportLiveVisualOpenLinkFailure(
+          cause,
+          t("chat.visualOpenFailed"),
+          isEnvironmentUrlUnreachableError,
+        );
+      confirmingLinkRef.current = true;
+      const localApi = readLocalApi();
+      void confirmLiveVisualExternalLink(
+        safeHref,
+        t("browser.permissions.openExternal"),
+        localApi ? (message, options) => localApi.dialogs.confirm(message, options) : undefined,
       )
-    ) {
-      return;
-    }
-    void openLink(url, { event: modifiers }).catch(reportOpenFailure);
-  });
+        .then((confirmed) => {
+          if (
+            !confirmed ||
+            !mountedRef.current ||
+            !sameDocumentIdentity(latestDocIdentityRef.current, requestDocIdentity)
+          ) {
+            return;
+          }
+          onConfirmed?.();
+          if (openModifiers.metaKey || openModifiers.ctrlKey) {
+            void (
+              requestThreadRef
+                ? openEnvironmentUrlExternally(requestThreadRef.environmentId, safeHref)
+                : readLocalApi()?.shell.openExternal(safeHref)
+            )?.catch(reportOpenFailure);
+            return;
+          }
+          if (
+            requestThreadRef !== undefined &&
+            openChangeRequestLink(
+              { ...openModifiers, preventDefault: () => undefined, stopPropagation: () => undefined },
+              safeHref,
+              undefined,
+              requestThreadRef.environmentId,
+            )
+          ) {
+            return;
+          }
+          void openLink(safeHref, { event: openModifiers }).catch(reportOpenFailure);
+        })
+        .finally(() => {
+          confirmingLinkRef.current = false;
+        });
+    },
+  );
   const { onFullscreenChange } = props;
   useEffect(() => {
     if (expandedImage === null) return;
@@ -273,15 +346,19 @@ export function HtmlRenderDocument(props: {
       return;
     }
     if (document.activeElement !== frame || navigator.userActivation?.isActive === false) return;
-    const goatLink = readGoatVizOpenLink(event.data);
+    const linkOptions = { currentOrigin: currentHostOrigin() ?? null };
+    const goatLink = readGoatVizOpenLink(event.data, linkOptions);
     if (goatLink !== undefined) {
       open(goatLink.href, goatLink);
       return;
     }
-    const linkRequest = readHtmlRenderLinkRequest(event.data);
+    const linkRequest = readHtmlRenderLinkRequest(event.data, linkOptions);
     if (linkRequest !== undefined) {
-      open(linkRequest.url, linkRequest);
-      frame.contentWindow?.postMessage(htmlRenderResult(linkRequest.id), "*");
+      open(linkRequest.url, linkRequest, () => {
+        if (frameRef.current === frame) {
+          frame.contentWindow?.postMessage(htmlRenderResult(linkRequest.id), "*");
+        }
+      });
       return;
     }
     const key = readHtmlRenderKeyDown(event.data);
@@ -300,13 +377,23 @@ export function HtmlRenderDocument(props: {
   });
   // Attach at commit because a fast page may post its initial height before passive effects run.
   useLayoutEffect(() => {
+    mountedRef.current = true;
     const frame = frameRef.current;
-    if (frame === null) return;
+    if (frame === null) {
+      return () => {
+        mountedRef.current = false;
+      };
+    }
     const onMessage = (event: MessageEvent) => {
-      if (event.source === frame.contentWindow) onFrameMessage(frame, event);
+      if (frame.contentWindow !== null && event.source === frame.contentWindow) {
+        onFrameMessage(frame, event);
+      }
     };
     window.addEventListener("message", onMessage);
-    return () => window.removeEventListener("message", onMessage);
+    return () => {
+      mountedRef.current = false;
+      window.removeEventListener("message", onMessage);
+    };
   }, []);
   return (
     <>

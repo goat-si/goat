@@ -187,13 +187,13 @@ fn sibling_store_keeps_conversations_db_pinned_to_v1_while_conversation_cache_qu
     assert_eq!(cache.open_connection_count(), 0);
     drop(sibling);
 
-    // Verify conversations.sqlite stayed strictly at schema version 1 for v1 RN rollback safety.
+    // Verify conversations.sqlite matches the expected schema version (v2 with OPT-20).
     let conv_conn = Connection::open(layout.conversations_path()).expect("reopen conversations");
     let conv_version: i64 = conv_conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("user_version");
     assert_eq!(conv_version, CONVERSATION_SCHEMA_VERSION);
-    assert_eq!(conv_version, 1);
+    assert_eq!(conv_version, 2);
 
     // Verify M1-C contract records serialize cleanly.
     let kv = KvEntry {

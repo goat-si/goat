@@ -25,10 +25,29 @@ public final class GoatConversationCacheModule: Module {
   }
 
   private static func seq(_ value: Double) throws -> UInt64 {
-    guard value >= 0, value <= 9_007_199_254_740_991, value.rounded() == value else {
+    guard value.isFinite, value >= 0, value <= 9_007_199_254_740_991, value.rounded() == value else {
       throw NSError(domain: "GoatConversationCache", code: 1, userInfo: [NSLocalizedDescriptionKey: "invalid seq"])
     }
     return UInt64(value)
+  }
+
+  private static func signedTimestamp(_ value: Double) throws -> Int64 {
+    guard value.isFinite, value >= -9_007_199_254_740_991, value <= 9_007_199_254_740_991, value.rounded() == value else {
+      throw NSError(domain: "GoatConversationCache", code: 5, userInfo: [NSLocalizedDescriptionKey: "invalid timestamp"])
+    }
+    return Int64(value)
+  }
+
+  private static func optionalTimestamp(_ value: Double?) throws -> Int64? {
+    guard let value else { return nil }
+    return try signedTimestamp(value)
+  }
+
+  private static func boundedLimit(_ value: Int, max maxValue: Int) throws -> UInt32 {
+    guard value >= 1 else {
+      throw NSError(domain: "GoatConversationCache", code: 6, userInfo: [NSLocalizedDescriptionKey: "invalid limit"])
+    }
+    return UInt32(min(value, maxValue))
   }
 
   public func definition() -> ModuleDefinition {
@@ -109,5 +128,200 @@ public final class GoatConversationCacheModule: Module {
     AsyncFunction("status") { () -> [String: Any]? in
       self.host?.status()
     }.runOnQueue(queue)
+
+    AsyncFunction("trimMemory") { () -> [String: Any] in
+      guard let report = self.host?.trimMemory() else {
+        return ["ran": false, "closedReaders": 0, "vacuumedPages": 0, "walBytesBefore": 0, "walBytesAfter": 0]
+      }
+      return [
+        "ran": report.ran,
+        "closedReaders": Double(report.closedReaders),
+        "vacuumedPages": Double(report.vacuumedPages),
+        "walBytesBefore": Double(report.walBytesBefore),
+        "walBytesAfter": Double(report.walBytesAfter),
+      ]
+    }.runOnQueue(queue)
+
+    AsyncFunction("getKv") { (key: String, nowMs: Double?) throws -> [String: Any]? in
+      let validatedNow = try Self.optionalTimestamp(nowMs)
+      do {
+        return try self.startedHost().getKv(key: key, nowMs: validatedNow)
+      } catch let error as ConversationCacheError where GoatConversationCacheHost.deferral(error) != nil {
+        return nil
+      }
+    }.runOnQueue(queue)
+
+    AsyncFunction("getKvBatch") { (keys: [String], nowMs: Double?) throws -> [[String: Any]] in
+      let validatedNow = try Self.optionalTimestamp(nowMs)
+      do {
+        return try self.startedHost().getKvBatch(keys: keys, nowMs: validatedNow)
+      } catch let error as ConversationCacheError where GoatConversationCacheHost.deferral(error) != nil {
+        return []
+      }
+    }.runOnQueue(queue)
+
+    AsyncFunction("listKvPrefix") { (prefix: String, afterKey: String?, nowMs: Double?, limit: Int) throws -> [[String: Any]] in
+      let validatedNow = try Self.optionalTimestamp(nowMs)
+      let validatedLimit = try Self.boundedLimit(limit, max: 1_024)
+      do {
+        return try self.startedHost().listKvPrefix(
+          prefix: prefix, afterKey: afterKey, nowMs: validatedNow, limit: validatedLimit
+        )
+      } catch let error as ConversationCacheError where GoatConversationCacheHost.deferral(error) != nil {
+        return []
+      }
+    }.runOnQueue(queue)
+
+    AsyncFunction("putKv") { (key: String, value: String, version: Double, updatedAtMs: Double, expiresAtMs: Double?, essential: Bool) throws -> [String: Any] in
+      let outcome = try self.startedHost().putKv(
+        key: key,
+        value: value,
+        version: try Self.seq(version),
+        updatedAtMs: try Self.signedTimestamp(updatedAtMs),
+        expiresAtMs: try Self.optionalTimestamp(expiresAtMs),
+        essential: essential
+      )
+      return Self.encodeOutcome(outcome)
+    }.runOnQueue(queue)
+
+    AsyncFunction("deleteKv") { (key: String, essential: Bool) throws -> [String: Any] in
+      Self.encodeOutcome(try self.startedHost().deleteKv(key: key, essential: essential))
+    }.runOnQueue(queue)
+
+    AsyncFunction("pruneExpiredKv") { (nowMs: Double, essential: Bool) throws -> [String: Any] in
+      Self.encodeOutcome(try self.startedHost().pruneExpiredKv(nowMs: try Self.signedTimestamp(nowMs), essential: essential))
+    }.runOnQueue(queue)
+
+    AsyncFunction("clearKvPrefix") { (prefix: String, essential: Bool) throws -> [String: Any] in
+      Self.encodeOutcome(try self.startedHost().clearKvPrefix(prefix: prefix, essential: essential))
+    }.runOnQueue(queue)
+
+    AsyncFunction("clearAllKv") { (essential: Bool) throws -> [String: Any] in
+      Self.encodeOutcome(try self.startedHost().clearAllKv(essential: essential))
+    }.runOnQueue(queue)
+
+    AsyncFunction("upsertShellCards") { (cards: [[String: Any]], essential: Bool) throws -> [String: Any] in
+      let decoded = try cards.map(Self.decodeCard)
+      return Self.encodeOutcome(try self.startedHost().upsertShellCards(decoded, essential: essential))
+    }.runOnQueue(queue)
+
+    AsyncFunction("deleteShellCards") { (keys: [[String: Any]], essential: Bool) throws -> [String: Any] in
+      let decoded = try keys.map(Self.decodeCardKey)
+      return Self.encodeOutcome(try self.startedHost().deleteShellCards(decoded, essential: essential))
+    }.runOnQueue(queue)
+
+    AsyncFunction("syncShellDelta") { (upserts: [[String: Any]], deletes: [[String: Any]], kvPuts: [[String: Any]], kvDeletes: [String], essential: Bool) throws -> [String: Any] in
+      let decodedUpserts = try upserts.map(Self.decodeCard)
+      let decodedDeletes = try deletes.map(Self.decodeCardKey)
+      let decodedKv = try kvPuts.map(Self.decodeKvEntry)
+      return Self.encodeOutcome(
+        try self.startedHost().syncShellDelta(
+          upserts: decodedUpserts,
+          deletes: decodedDeletes,
+          kvPuts: decodedKv,
+          kvDeletes: kvDeletes,
+          essential: essential
+        )
+      )
+    }.runOnQueue(queue)
+
+    AsyncFunction("clearShellMachine") { (machineId: String, essential: Bool) throws -> [String: Any] in
+      Self.encodeOutcome(try self.startedHost().clearShellMachine(machineId: machineId, essential: essential))
+    }.runOnQueue(queue)
+
+    AsyncFunction("clearAllShellCards") { (essential: Bool) throws -> [String: Any] in
+      Self.encodeOutcome(try self.startedHost().clearAllShellCards(essential: essential))
+    }.runOnQueue(queue)
+
+    AsyncFunction("queryShellCards") { (filter: [String: Any], cursor: [String: Any]?, limit: Int) throws -> [String: Any] in
+      let decodedFilter = Self.decodeFilter(filter)
+      let decodedCursor = try cursor.flatMap(Self.decodeCursor)
+      let validatedLimit = try Self.boundedLimit(limit, max: 256)
+      return try self.startedHost().queryShellCards(
+        filter: decodedFilter, cursor: decodedCursor, limit: validatedLimit
+      )
+    }.runOnQueue(queue)
+
+    AsyncFunction("shellSummary") { () throws -> [String: Any] in
+      try self.startedHost().shellSummary()
+    }.runOnQueue(queue)
+  }
+
+  private static func encodeOutcome(_ outcome: GoatConversationCacheHost.SaveOutcome) -> [String: Any] {
+    switch outcome {
+    case .saved:
+      return ["status": "saved"]
+    case let .deferred(reason):
+      return ["status": "deferred", "reason": reason]
+    }
+  }
+
+  private static func decodeCard(_ raw: [String: Any]) throws -> FfiShellCardRecord {
+    guard let machineId = raw["machineId"] as? String,
+          let threadId = raw["threadId"] as? String,
+          let projectId = raw["projectId"] as? String,
+          let title = raw["title"] as? String,
+          let status = raw["status"] as? String
+    else {
+      throw NSError(domain: "GoatConversationCache", code: 2, userInfo: [NSLocalizedDescriptionKey: "invalid shell card"])
+    }
+    let updatedAtMs = try Self.signedTimestamp((raw["updatedAtMs"] as? Double) ?? Double((raw["updatedAtMs"] as? Int) ?? 0))
+    let cardSeq = try Self.seq((raw["cardSeq"] as? Double) ?? Double((raw["cardSeq"] as? Int) ?? 0))
+    let payloadStr = (raw["payload"] as? String) ?? ""
+    return FfiShellCardRecord(
+      machineId: machineId,
+      threadId: threadId,
+      projectId: projectId,
+      parentThreadId: raw["parentThreadId"] as? String,
+      title: title,
+      status: status,
+      running: (raw["running"] as? Bool) ?? false,
+      needsYou: (raw["needsYou"] as? Bool) ?? false,
+      archived: (raw["archived"] as? Bool) ?? false,
+      updatedAtMs: updatedAtMs,
+      cardSeq: cardSeq,
+      payload: Data(payloadStr.utf8)
+    )
+  }
+
+  private static func decodeCardKey(_ raw: [String: Any]) throws -> FfiCacheShellCardKey {
+    guard let machineId = raw["machineId"] as? String, let threadId = raw["threadId"] as? String else {
+      throw NSError(domain: "GoatConversationCache", code: 3, userInfo: [NSLocalizedDescriptionKey: "invalid shell card key"])
+    }
+    return FfiCacheShellCardKey(machineId: machineId, threadId: threadId)
+  }
+
+  private static func decodeKvEntry(_ raw: [String: Any]) throws -> FfiCacheKvEntry {
+    guard let key = raw["key"] as? String, let value = raw["value"] as? String else {
+      throw NSError(domain: "GoatConversationCache", code: 4, userInfo: [NSLocalizedDescriptionKey: "invalid kv entry"])
+    }
+    let version = try Self.seq((raw["version"] as? Double) ?? Double((raw["version"] as? Int) ?? 1))
+    let updatedAtMs = try Self.signedTimestamp((raw["updatedAtMs"] as? Double) ?? Double((raw["updatedAtMs"] as? Int) ?? 0))
+    let expiresAtMs = try Self.optionalTimestamp(raw["expiresAtMs"] as? Double)
+    return FfiCacheKvEntry(
+      key: key,
+      value: Data(value.utf8),
+      version: version,
+      updatedAtMs: updatedAtMs,
+      expiresAtMs: expiresAtMs
+    )
+  }
+
+  private static func decodeFilter(_ raw: [String: Any]) -> FfiCardQueryFilter {
+    FfiCardQueryFilter(
+      machineId: raw["machineId"] as? String,
+      projectId: raw["projectId"] as? String,
+      parentThreadId: raw["parentThreadId"] as? String,
+      needsYou: raw["needsYou"] as? Bool,
+      running: raw["running"] as? Bool,
+      searchQuery: raw["searchQuery"] as? String,
+      archived: raw["archived"] as? Bool
+    )
+  }
+
+  private static func decodeCursor(_ raw: [String: Any]) throws -> FfiCardQueryCursor? {
+    guard let threadId = raw["threadId"] as? String, let machineId = raw["machineId"] as? String else { return nil }
+    let updatedAtMs = try Self.signedTimestamp((raw["updatedAtMs"] as? Double) ?? Double((raw["updatedAtMs"] as? Int) ?? 0))
+    return FfiCardQueryCursor(updatedAtMs: updatedAtMs, threadId: threadId, machineId: machineId)
   }
 }

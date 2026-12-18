@@ -38,6 +38,7 @@ mod card;
 mod follows;
 mod launcher;
 mod remote_id;
+mod shell;
 
 pub use card::{CardKey, ChildCard, LaunchedBy};
 pub use follows::{FollowedThread, FollowedThreadKey};
@@ -46,11 +47,16 @@ pub use remote_id::{
     REMOTE_MACHINE_ID_PREFIX, RemoteThreadId, child_list_key, decode_remote_machine_thread_id,
     decode_uri_component, encode_remote_machine_thread_id, encode_uri_component, js_trim,
 };
+pub use shell::{
+    CardQueryCursor, CardQueryFilter, MAX_SHELL_CARDS_PAGE, MachineCardSummary, ShellCardKey,
+    ShellCardRecord, ShellCardsPage, ShellSummary,
+};
 
 use card::{delegated_launch, launcher_dependency, view_equal};
 use follows::{FollowTold, Follows};
 use launcher::{LauncherOwners, Owner, normalize_environment_id};
 use remote_id::{child_list_key_of, trimmed_non_empty};
+use shell::ShellCardIndex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 
@@ -276,6 +282,7 @@ pub struct CardIndexes {
     delegated_by_launcher: BTreeMap<String, BTreeSet<CardKey>>,
     delegated_by_env: BTreeMap<String, BTreeSet<CardKey>>,
     follows: Follows,
+    shell_cards: ShellCardIndex,
     pending_child_lists: BTreeSet<String>,
     /// Each list's members when the frame (the calls since the last drain) first touched it.
     frame_before: BTreeMap<String, Option<Members>>,
@@ -307,6 +314,7 @@ impl CardIndexes {
             delegated_by_launcher: BTreeMap::new(),
             delegated_by_env: BTreeMap::new(),
             follows: Follows::default(),
+            shell_cards: ShellCardIndex::default(),
             pending_child_lists: BTreeSet::new(),
             frame_before: BTreeMap::new(),
             pending_bots: BTreeSet::new(),
@@ -415,7 +423,8 @@ impl CardIndexes {
         self.finish(changes)
     }
 
-    /// Forgets every card (`clearGoat2ThreadCards`): every non-empty child list is told.
+    /// Forgets every child-card entry (`clearGoat2ThreadCards`): every non-empty child list is told.
+    /// Does not clear the separate shell-card query index (use `clear_shell_cards` for that).
     pub fn clear_cards(&mut self) -> IndexNotifications {
         if self.cards.is_empty() {
             return IndexNotifications::default();
@@ -519,10 +528,43 @@ impl CardIndexes {
         }
     }
 
-    /// Memory pressure: releases the spare capacity of the follow lists. The card and child-list indexes are ordered
-    /// maps, which hold no spare capacity. Nothing held or pending changes.
+    /// Memory pressure: releases the spare capacity of the follow lists and shell card index. The child-list
+    /// indexes are ordered maps, which hold no spare capacity. Nothing held or pending changes.
     pub fn shrink_to_fit(&mut self) {
         self.follows.shrink_to_fit();
+        self.shell_cards.shrink_to_fit();
+    }
+
+    /// Delta-upserts shell cards into the secondary indexed view; identical cards are skipped.
+    /// Returns how many cards were inserted or modified.
+    pub fn upsert_shell_cards(&mut self, cards: Vec<ShellCardRecord>) -> u64 {
+        self.shell_cards.upsert_cards(cards)
+    }
+
+    /// Removes shell cards by `(machine_id, thread_id)`. Returns how many cards were removed.
+    pub fn remove_shell_cards(&mut self, keys: &[ShellCardKey]) -> u64 {
+        self.shell_cards.remove_cards(keys)
+    }
+
+    /// Removes every shell card from the secondary indexed view.
+    pub fn clear_shell_cards(&mut self) {
+        self.shell_cards.clear();
+    }
+
+    /// Cursor-paged indexed query over held shell cards, sorted deterministically by
+    /// `updated_at_ms DESC, thread_id ASC, machine_id ASC`.
+    pub fn query_cards(
+        &self,
+        filter: &CardQueryFilter,
+        cursor: Option<&CardQueryCursor>,
+        limit: u32,
+    ) -> ShellCardsPage {
+        self.shell_cards.query_cards(filter, cursor, limit)
+    }
+
+    /// Global and per-machine shell card counts in O(machines).
+    pub fn shell_summary(&self) -> ShellSummary {
+        self.shell_cards.shell_summary()
     }
 
     /// The card `thread_id` on machine `node_id`.
