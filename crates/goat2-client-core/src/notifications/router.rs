@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
-use crate::links::DeepLinkTarget;
+use crate::links::{DeepLinkTarget, validate_target};
 use crate::preferences::NotificationPrivacyMode;
 
 use super::{
@@ -186,28 +186,37 @@ impl NotificationCoordinator {
         privacy_mode: NotificationPrivacyMode,
         now_ms: u64,
     ) -> Result<NotificationDecision, NotificationError> {
-        // Project and validate payload first so malformed payloads fail before mutating dedup state.
         let projected = project_notification(incoming, privacy_mode)?;
+        Ok(self.evaluate_projected(projected, now_ms))
+    }
+
+    /// Evaluate an already-projected notification (allowing FFI handles to run `FullPreview`
+    /// redaction outside the coordinator mutex).
+    pub fn evaluate_projected(
+        &mut self,
+        projected: super::ProjectedNotification,
+        now_ms: u64,
+    ) -> NotificationDecision {
         let dedup_key = EventDedupKey::Alert {
             environment_id: projected.environment_id.clone(),
             event_id: projected.event_id.clone(),
         };
 
         if !self.seen_events.insert(dedup_key) {
-            return Ok(NotificationDecision {
+            return NotificationDecision {
                 action: NotificationActionKind::Ignore,
                 reason: NotificationDecisionReason::DuplicateEvent,
                 projected: None,
-            });
+            };
         }
 
         // Urgent approvals (`needs_you`) are NEVER suppressed by non-urgent coalesce windows.
         if projected.category == NotificationCategory::NeedsApproval {
-            return Ok(NotificationDecision {
+            return NotificationDecision {
                 action: NotificationActionKind::Display,
                 reason: NotificationDecisionReason::UrgentApprovalExempt,
                 projected: Some(projected),
-            });
+            };
         }
 
         let thread_key = ThreadFatigueKey {
@@ -219,11 +228,11 @@ impl NotificationCoordinator {
             && now_ms >= last_ms
             && now_ms - last_ms < self.coalesce_window_ms
         {
-            return Ok(NotificationDecision {
+            return NotificationDecision {
                 action: NotificationActionKind::SuppressFatigue,
                 reason: NotificationDecisionReason::CoalesceWindow,
                 projected: None,
-            });
+            };
         }
 
         if !self.last_thread_delivery_ms.contains_key(&thread_key)
@@ -238,11 +247,11 @@ impl NotificationCoordinator {
         }
         self.last_thread_delivery_ms.insert(thread_key, now_ms);
 
-        Ok(NotificationDecision {
+        NotificationDecision {
             action: NotificationActionKind::Display,
             reason: NotificationDecisionReason::DeliverNormal,
             projected: Some(projected),
-        })
+        }
     }
 
     /// Evaluate a cross-device dismissal frame or silent dismiss push.
@@ -375,8 +384,6 @@ impl NotificationCoordinator {
             return Ok(TapRouteOutcome::DeferredCatalogNotReady);
         }
 
-        self.handled_taps.insert(notification_id);
-
         let known_env = env_id.filter(|env| known_environments.contains(env));
 
         let target = match (tap.category, known_env) {
@@ -450,6 +457,13 @@ impl NotificationCoordinator {
             },
         };
 
+        // Validate the assembled target through the shared deep-link target validator BEFORE
+        // consuming `notification_id`, ensuring total consistency with `ColdStartLinkBuffer`.
+        validate_target(&target).map_err(|_| NotificationError::InvalidPayload {
+            reason: "routed notification target failed deep-link validation".into(),
+        })?;
+
+        self.handled_taps.insert(notification_id);
         Ok(TapRouteOutcome::Routed { target })
     }
 

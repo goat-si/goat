@@ -98,6 +98,73 @@ fn notification_handle_enforces_bundle_isolation_safe_generic_and_tap_routing() 
         .expect("dup");
     assert_eq!(dup.action, FfiNotificationActionKind::Ignore);
 
+    // Round 2 P1-1 & P1-2: Unicode URLs/headers and JSON arrays/escapes in FullPreview never
+    // panic, never poison the handle, and never retain credentials.
+    for (idx, body) in [
+        "https://host/서울?token=CANARY",
+        "note Cookie: café=CANARY",
+        "https://a:CANARY@host/é",
+        "https://a:CANARY)xyz@host/",
+        "https://a:CANARY'xyz@host/",
+        "https://[::1]/?%74oken=CANARY",
+        "https://x/,https://user:CANARY@host/",
+        "{\"token\":[\"CANARY\"]}",
+        "{\"to\\u006ben\":\"CANARY\"}",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let res = handle
+            .evaluate_incoming(
+                FfiIncomingNotification {
+                    event_id: format!("evt-utf8-{idx}"),
+                    source: FfiNotificationSource::LocalSocket,
+                    category: FfiNotificationCategory::NeedsApproval,
+                    environment_id: Some("env-1".into()),
+                    thread_id: Some("thr-1".into()),
+                    bot_id: None,
+                    request_id: Some(format!("req-u-{idx}")),
+                    raw_title: Some("Alert".into()),
+                    raw_subtitle: None,
+                    raw_body: Some((*body).into()),
+                    badge_count: None,
+                },
+                FfiNotificationPrivacyMode::FullPreview,
+                2000 + idx as u64,
+            )
+            .expect("must not panic or poison");
+        let projected_body = res.projected.expect("projected").body;
+        assert!(
+            !projected_body.contains("CANARY"),
+            "FullPreview leaked CANARY for {body:?}: {projected_body:?}"
+        );
+    }
+
+    // Subsequent unrelated SafeGeneric call still succeeds cleanly (handle is never poisoned).
+    assert_eq!(
+        handle
+            .evaluate_incoming(
+                FfiIncomingNotification {
+                    event_id: "evt-after-utf8".into(),
+                    source: FfiNotificationSource::RemotePush,
+                    category: FfiNotificationCategory::NeedsApproval,
+                    environment_id: Some("env-1".into()),
+                    thread_id: Some("thr-1".into()),
+                    bot_id: None,
+                    request_id: Some("req-after".into()),
+                    raw_title: None,
+                    raw_subtitle: None,
+                    raw_body: None,
+                    badge_count: None,
+                },
+                FfiNotificationPrivacyMode::SafeGeneric,
+                3000,
+            )
+            .expect("handle healthy")
+            .action,
+        FfiNotificationActionKind::Display
+    );
+
     // Live Activity respects SafeGeneric.
     let la = handle
         .evaluate_live_activity(

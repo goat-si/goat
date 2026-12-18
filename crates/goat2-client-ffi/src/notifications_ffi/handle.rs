@@ -2,7 +2,9 @@ use std::collections::BTreeSet;
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use goat2_client_core::notifications::NotificationCoordinator;
+use goat2_client_core::notifications::{
+    NotificationCoordinator, project_live_activity, project_notification,
+};
 
 use crate::core_platform_ffi::{FfiDeepLinkTarget, FfiNotificationPrivacyMode};
 
@@ -142,12 +144,12 @@ impl NotificationCoordinatorHandle {
         now_ms: u64,
     ) -> Result<FfiNotificationDecision, FfiNotificationError> {
         run_contained(|| {
-            let mut guard = lock_guard(&self.inner)?;
+            // Project and scrub payload BEFORE acquiring the coordinator lock so FullPreview
+            // redaction never holds the mutex or risks lock poisoning.
             let core_incoming = incoming.into();
-            guard
-                .evaluate_incoming(&core_incoming, privacy_mode.into(), now_ms)
-                .map(Into::into)
-                .map_err(Into::into)
+            let projected = project_notification(&core_incoming, privacy_mode.into())?;
+            let mut guard = lock_guard(&self.inner)?;
+            Ok(guard.evaluate_projected(projected, now_ms).into())
         })
     }
 
@@ -171,12 +173,11 @@ impl NotificationCoordinatorHandle {
         privacy_mode: FfiNotificationPrivacyMode,
     ) -> Result<FfiLiveActivityDecision, FfiNotificationError> {
         run_contained(|| {
-            let guard = lock_guard(&self.inner)?;
+            // Pure projection without holding the coordinator mutex.
             let core_input = input.into();
-            let (action, projected) =
-                guard.evaluate_live_activity(&core_input, privacy_mode.into());
+            let projected = project_live_activity(&core_input, privacy_mode.into());
             Ok(FfiLiveActivityDecision {
-                action: action.into(),
+                action: FfiNotificationActionKind::UpdateLiveActivity,
                 projected: projected.into(),
             })
         })

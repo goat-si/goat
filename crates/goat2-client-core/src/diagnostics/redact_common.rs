@@ -2,12 +2,10 @@
 
 /// Replacement marker substituted for all redacted secret values.
 pub const REDACTED_PLACEHOLDER: &str = "[REDACTED]";
+pub(super) const REDACTED_BYTES: &[u8] = REDACTED_PLACEHOLDER.as_bytes();
 
 /// Maximum byte size accepted for synchronous redaction before fail-closed truncation.
 pub const MAX_REDACT_INPUT_BYTES: usize = 64 * 1024;
-
-/// Maximum key length scanned in key-value/JSON pairs (keeps scanning strictly linear `O(n)`).
-pub(super) const MAX_KV_KEY_SCAN_BYTES: usize = 128;
 
 const SENSITIVE_KEY_EXACT: &[&str] = &[
     "auth",
@@ -118,11 +116,38 @@ pub(super) fn scan_quoted_value_fail_closed(bytes: &[u8], quote_start: usize) ->
     bytes.len()
 }
 
-/// Scan an unquoted token, recognizing `[REDACTED]` atomically so repeated redaction is
-/// idempotent (`Bearer [REDACTED]` never becomes `Bearer [REDACTED]]`).
-pub(super) fn scan_token_end(input: &str, bytes: &[u8], start: usize) -> usize {
-    if input[start..].starts_with(REDACTED_PLACEHOLDER) {
-        return start + REDACTED_PLACEHOLDER.len();
+/// Advance past a JSON array `[...]` or object `{...}` starting at `start`, respecting nested
+/// brackets and quoted strings. Fails closed to `bytes.len()` if truncated/unclosed.
+pub(super) fn scan_json_container_fail_closed(bytes: &[u8], start: usize) -> usize {
+    let mut idx = start;
+    let mut depth = 0usize;
+    while idx < bytes.len() {
+        match bytes[idx] {
+            b'"' | b'\'' => {
+                idx = scan_quoted_value_fail_closed(bytes, idx);
+            }
+            b'[' | b'{' => {
+                depth += 1;
+                idx += 1;
+            }
+            b']' | b'}' => {
+                depth = depth.saturating_sub(1);
+                idx += 1;
+                if depth == 0 {
+                    return idx;
+                }
+            }
+            _ => idx += 1,
+        }
+    }
+    bytes.len()
+}
+
+/// Scan an unquoted token, recognizing `[REDACTED]` atomically via byte comparison so repeated
+/// redaction is idempotent and never slices mid-UTF-8.
+pub(super) fn scan_token_end(bytes: &[u8], start: usize) -> usize {
+    if bytes[start..].starts_with(REDACTED_BYTES) {
+        return start + REDACTED_BYTES.len();
     }
     let mut idx = start;
     while idx < bytes.len() {
@@ -138,6 +163,52 @@ pub(super) fn scan_token_end(input: &str, bytes: &[u8], start: usize) -> usize {
         idx += 1;
     }
     idx
+}
+
+/// Decode JSON string escapes (including `\uXXXX` and simple escapes) in a quoted JSON key so
+/// obfuscated property names like `"to\u006ben"` are classified accurately.
+pub(super) fn decode_json_key_escapes(raw_inner: &str) -> String {
+    if !raw_inner.contains('\\') {
+        return raw_inner.to_owned();
+    }
+    let bytes = raw_inner.as_bytes();
+    let mut out = String::with_capacity(raw_inner.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+            match bytes[i + 1] {
+                b'"' => {
+                    out.push('"');
+                    i += 2;
+                    continue;
+                }
+                b'\\' => {
+                    out.push('\\');
+                    i += 2;
+                    continue;
+                }
+                b'/' => {
+                    out.push('/');
+                    i += 2;
+                    continue;
+                }
+                b'u' if i + 5 < bytes.len() => {
+                    if let Some(code) = decode_hex_u16(&bytes[i + 2..i + 6])
+                        && let Some(ch) = char::from_u32(u32::from(code))
+                    {
+                        out.push(ch);
+                        i += 6;
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let ch_len = next_char_len(raw_inner, i);
+        out.push_str(&raw_inner[i..i + ch_len]);
+        i += ch_len;
+    }
+    out
 }
 
 pub(super) fn percent_decode_ascii_lossy(raw: &str) -> String {
@@ -157,6 +228,17 @@ pub(super) fn percent_decode_ascii_lossy(raw: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+fn decode_hex_u16(slice: &[u8]) -> Option<u16> {
+    if slice.len() != 4 {
+        return None;
+    }
+    let b0 = u16::from(hex_nibble(slice[0])?);
+    let b1 = u16::from(hex_nibble(slice[1])?);
+    let b2 = u16::from(hex_nibble(slice[2])?);
+    let b3 = u16::from(hex_nibble(slice[3])?);
+    Some((b0 << 12) | (b1 << 8) | (b2 << 4) | b3)
 }
 
 fn decode_hex_pair(hi: u8, lo: u8) -> Option<u8> {

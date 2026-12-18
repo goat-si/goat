@@ -1,7 +1,8 @@
 use super::redact_common::{
-    MAX_KV_KEY_SCAN_BYTES, MAX_REDACT_INPUT_BYTES, REDACTED_PLACEHOLDER, is_key_boundary_before,
+    MAX_REDACT_INPUT_BYTES, REDACTED_PLACEHOLDER, decode_json_key_escapes, is_key_boundary_before,
     is_key_char, is_sensitive_key, is_word_boundary_before, next_char_len,
-    scan_quoted_value_fail_closed, scan_token_end, skip_ascii_ws, truncate_utf8,
+    scan_json_container_fail_closed, scan_quoted_value_fail_closed, scan_token_end, skip_ascii_ws,
+    truncate_utf8,
 };
 use super::url_redact::{redact_http_headers, redact_urls_in_text};
 
@@ -23,8 +24,8 @@ const KNOWN_SECRET_PREFIXES: &[&str] = &[
     "AKIA",
 ];
 
-/// Scrub all recognized secret classes from arbitrary diagnostic text deterministically in linear
-/// time (`O(n)`), bounding oversized inputs fail-closed.
+/// Scrub all recognized secret classes from arbitrary diagnostic text deterministically in strict
+/// linear time (`O(n)`), bounding oversized inputs fail-closed.
 pub fn redact_text(input: &str) -> String {
     if input.is_empty() {
         return String::new();
@@ -73,7 +74,6 @@ fn redact_pem_private_keys(input: &str) -> String {
                 continue;
             }
         }
-        // Truncated/unclosed PEM private key block: redact through the rest of the input.
         pos = bytes.len();
         break;
     }
@@ -86,6 +86,7 @@ fn redact_pem_private_keys(input: &str) -> String {
 
 fn redact_auth_schemes(input: &str) -> String {
     let lower = input.to_ascii_lowercase();
+    let lower_bytes = lower.as_bytes();
     let bytes = input.as_bytes();
     let mut out = String::with_capacity(input.len());
     let mut pos = 0;
@@ -94,7 +95,7 @@ fn redact_auth_schemes(input: &str) -> String {
         let mut matched = None;
         if is_word_boundary_before(bytes, pos) {
             for scheme in AUTH_SCHEMES {
-                if lower[pos..].starts_with(scheme)
+                if lower_bytes[pos..].starts_with(scheme.as_bytes())
                     && pos + scheme.len() < bytes.len()
                     && bytes[pos + scheme.len()].is_ascii_whitespace()
                 {
@@ -105,7 +106,7 @@ fn redact_auth_schemes(input: &str) -> String {
         }
         if let Some(scheme_len) = matched {
             let val_start = skip_ascii_ws(bytes, pos + scheme_len);
-            let val_end = scan_token_end(input, bytes, val_start);
+            let val_end = scan_token_end(bytes, val_start);
             if val_end > val_start {
                 out.push_str(&input[pos..val_start]);
                 out.push_str(REDACTED_PLACEHOLDER);
@@ -120,66 +121,87 @@ fn redact_auth_schemes(input: &str) -> String {
     out
 }
 
-fn redact_jwts(input: &str) -> String {
+/// Strictly linear single-pass JWT scanner: scans each maximal run of JWT characters
+/// (`[A-Za-z0-9_.-]+`) at most once, avoiding quadratic rescanning on repeated `eyJ-` inputs.
+pub(super) fn redact_jwts_counted(input: &str) -> (String, usize) {
     let bytes = input.as_bytes();
     let mut out = String::with_capacity(input.len());
     let mut pos = 0;
+    let mut steps = 0usize;
 
     while pos < bytes.len() {
-        if input[pos..].starts_with("eyJ")
-            && is_word_boundary_before(bytes, pos)
-            && let Some(end) = match_jwt_end(bytes, pos)
-        {
-            out.push_str(REDACTED_PLACEHOLDER);
-            pos = end;
+        if is_jwt_char(bytes[pos]) {
+            let run_start = pos;
+            while pos < bytes.len() && is_jwt_char(bytes[pos]) {
+                pos += 1;
+                steps += 1;
+            }
+            let token = &bytes[run_start..pos];
+            if is_compact_jwt(token) {
+                out.push_str(REDACTED_PLACEHOLDER);
+            } else {
+                out.push_str(&input[run_start..pos]);
+            }
             continue;
         }
         let ch = next_char_len(input, pos);
         out.push_str(&input[pos..pos + ch]);
         pos += ch;
+        steps += 1;
     }
-    out
+    (out, steps)
 }
 
-fn match_jwt_end(bytes: &[u8], start: usize) -> Option<usize> {
-    let mut idx = start;
+fn redact_jwts(input: &str) -> String {
+    redact_jwts_counted(input).0
+}
+
+fn is_jwt_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')
+}
+
+fn is_compact_jwt(token: &[u8]) -> bool {
+    if !token.starts_with(b"eyJ") {
+        return false;
+    }
     let mut parts = 0usize;
     let mut part_len = 0usize;
-    while idx < bytes.len() {
-        let b = bytes[idx];
-        if b.is_ascii_alphanumeric() || b == b'-' || b == b'_' {
-            part_len += 1;
-            idx += 1;
-        } else if b == b'.' && parts < 2 && part_len >= 4 {
+    for &b in token {
+        if b == b'.' {
+            if part_len < 4 || parts >= 2 {
+                return false;
+            }
             parts += 1;
             part_len = 0;
-            idx += 1;
         } else {
-            break;
+            part_len += 1;
         }
     }
-    if parts == 2 && part_len >= 4 {
-        Some(idx)
-    } else {
-        None
-    }
+    parts == 2 && part_len >= 4
 }
 
-fn redact_kv_secrets(input: &str) -> String {
+pub(super) fn redact_kv_secrets_counted(input: &str) -> (String, usize) {
     let bytes = input.as_bytes();
     let mut out = String::with_capacity(input.len());
     let mut pos = 0;
+    let mut steps = 0usize;
 
     while pos < bytes.len() {
         if bytes[pos] == b'"' {
-            if let Some((prefix_end, val_end, quote_char)) = match_quoted_kv(input, bytes, pos) {
+            let quote_end = scan_quoted_value_fail_closed(bytes, pos);
+            steps += quote_end.saturating_sub(pos);
+            if let Some((prefix_end, val_end, quote_char)) =
+                match_quoted_kv(input, bytes, pos, quote_end)
+            {
                 out.push_str(&input[pos..prefix_end]);
                 write_redacted_kv(&mut out, quote_char);
+                steps += val_end.saturating_sub(quote_end);
                 pos = val_end;
                 continue;
             }
-            out.push('"');
-            pos += 1;
+            // Advance past the entire quoted string in one linear step so scanning stays O(n).
+            out.push_str(&input[pos..quote_end]);
+            pos = quote_end;
             continue;
         }
 
@@ -187,16 +209,17 @@ fn redact_kv_secrets(input: &str) -> String {
             let mut key_end = pos;
             while key_end < bytes.len() && is_key_char(bytes[key_end]) {
                 key_end += 1;
+                steps += 1;
             }
             if let Some((prefix_end, val_end, quote_char)) =
                 match_unquoted_kv(input, bytes, pos, key_end)
             {
                 out.push_str(&input[pos..prefix_end]);
                 write_redacted_kv(&mut out, quote_char);
+                steps += val_end.saturating_sub(key_end);
                 pos = val_end;
                 continue;
             }
-            // Advance past the entire identifier in one step so scanning is strictly O(n).
             out.push_str(&input[pos..key_end]);
             pos = key_end;
             continue;
@@ -205,8 +228,13 @@ fn redact_kv_secrets(input: &str) -> String {
         let ch = next_char_len(input, pos);
         out.push_str(&input[pos..pos + ch]);
         pos += ch;
+        steps += 1;
     }
-    out
+    (out, steps)
+}
+
+fn redact_kv_secrets(input: &str) -> String {
+    redact_kv_secrets_counted(input).0
 }
 
 fn write_redacted_kv(out: &mut String, quote_char: Option<u8>) {
@@ -219,21 +247,21 @@ fn write_redacted_kv(out: &mut String, quote_char: Option<u8>) {
     }
 }
 
-fn match_quoted_kv(input: &str, bytes: &[u8], pos: usize) -> Option<(usize, usize, Option<u8>)> {
-    let key_start = pos + 1;
-    let mut key_end = key_start;
-    let scan_limit = (key_start + MAX_KV_KEY_SCAN_BYTES).min(bytes.len());
-    while key_end < scan_limit && is_key_char(bytes[key_end]) {
-        key_end += 1;
-    }
-    if key_end == key_start || key_end >= bytes.len() || bytes[key_end] != b'"' {
+fn match_quoted_kv(
+    input: &str,
+    bytes: &[u8],
+    quote_start: usize,
+    quote_end: usize,
+) -> Option<(usize, usize, Option<u8>)> {
+    if quote_end <= quote_start + 2 || bytes[quote_end - 1] != b'"' {
         return None;
     }
-    let key = &input[key_start..key_end];
-    if !is_sensitive_key(key) {
+    let raw_key = &input[quote_start + 1..quote_end - 1];
+    let decoded_key = decode_json_key_escapes(raw_key);
+    if !is_sensitive_key(raw_key) && !is_sensitive_key(&decoded_key) {
         return None;
     }
-    let sep_pos = skip_ascii_ws(bytes, key_end + 1);
+    let sep_pos = skip_ascii_ws(bytes, quote_end);
     if sep_pos >= bytes.len() || !matches!(bytes[sep_pos], b':' | b'=') {
         return None;
     }
@@ -241,20 +269,27 @@ fn match_quoted_kv(input: &str, bytes: &[u8], pos: usize) -> Option<(usize, usiz
     if val_start >= bytes.len() {
         return None;
     }
-    if matches!(bytes[val_start], b'"' | b'\'') {
-        let q = bytes[val_start];
-        let val_end = scan_quoted_value_fail_closed(bytes, val_start);
-        return Some((val_start, val_end, Some(q)));
-    }
-    // Also redact unquoted primitive values (e.g., `{"token": 12345}`) except `null`/`true`/`false`.
-    let val_end = scan_token_end(input, bytes, val_start);
-    if val_end > val_start {
-        let raw_val = &input[val_start..val_end];
-        if !matches!(raw_val, "null" | "true" | "false") {
-            return Some((val_start, val_end, None));
+    match bytes[val_start] {
+        b'"' | b'\'' => {
+            let q = bytes[val_start];
+            let val_end = scan_quoted_value_fail_closed(bytes, val_start);
+            Some((val_start, val_end, Some(q)))
+        }
+        b'[' | b'{' => {
+            let val_end = scan_json_container_fail_closed(bytes, val_start);
+            Some((val_start, val_end, Some(b'"')))
+        }
+        _ => {
+            let val_end = scan_token_end(bytes, val_start);
+            if val_end > val_start {
+                let raw_val = &input[val_start..val_end];
+                if !matches!(raw_val, "null" | "true" | "false") {
+                    return Some((val_start, val_end, None));
+                }
+            }
+            None
         }
     }
-    None
 }
 
 fn match_unquoted_kv(
@@ -275,7 +310,6 @@ fn match_unquoted_kv(
     if sep != b'=' && sep != b':' {
         return None;
     }
-    // For `:`, require whitespace after `:` so URL schemes (`https://`) are not treated as kv pairs.
     let val_start = if sep == b':' {
         if sep_pos + 1 >= bytes.len() || !bytes[sep_pos + 1].is_ascii_whitespace() {
             return None;
@@ -287,16 +321,25 @@ fn match_unquoted_kv(
     if val_start >= bytes.len() {
         return None;
     }
-    if matches!(bytes[val_start], b'"' | b'\'') {
-        let q = bytes[val_start];
-        let val_end = scan_quoted_value_fail_closed(bytes, val_start);
-        return Some((val_start, val_end, Some(q)));
+    match bytes[val_start] {
+        b'"' | b'\'' => {
+            let q = bytes[val_start];
+            let val_end = scan_quoted_value_fail_closed(bytes, val_start);
+            Some((val_start, val_end, Some(q)))
+        }
+        b'[' | b'{' => {
+            let val_end = scan_json_container_fail_closed(bytes, val_start);
+            Some((val_start, val_end, None))
+        }
+        _ => {
+            let val_end = scan_token_end(bytes, val_start);
+            if val_end > val_start {
+                Some((val_start, val_end, None))
+            } else {
+                None
+            }
+        }
     }
-    let val_end = scan_token_end(input, bytes, val_start);
-    if val_end > val_start {
-        return Some((val_start, val_end, None));
-    }
-    None
 }
 
 fn redact_known_prefixes(input: &str) -> String {
@@ -306,10 +349,10 @@ fn redact_known_prefixes(input: &str) -> String {
 
     while pos < bytes.len() {
         let mut matched = false;
-        if is_word_boundary_before(bytes, pos) {
+        if is_key_boundary_before(bytes, pos) {
             for prefix in KNOWN_SECRET_PREFIXES {
-                if input[pos..].starts_with(prefix) {
-                    let end = scan_token_end(input, bytes, pos);
+                if bytes[pos..].starts_with(prefix.as_bytes()) {
+                    let end = scan_token_end(bytes, pos);
                     if end >= pos + prefix.len() + 6 {
                         out.push_str(REDACTED_PLACEHOLDER);
                         pos = end;

@@ -393,6 +393,37 @@ fn tap_routing_defers_while_catalog_loading_and_deduplicates_once_routed() {
         })
     );
 
+    // Round 2 P2-1: Residual encoded traversal (`%2e%2e`) is rejected BEFORE consuming
+    // `notification_id`, so retrying with a valid thread_id succeeds.
+    let encoded_bad_tap = NotificationTap {
+        notification_id: "notif-tap-encoded".into(),
+        category: NotificationCategory::BotReply,
+        environment_id: Some("env-1".into()),
+        thread_id: Some("%2e%2e".into()),
+        bot_id: Some("bot-1".into()),
+        request_id: None,
+    };
+    assert!(matches!(
+        coord.route_tap_with_catalog(&encoded_bad_tap, &loaded_catalog, true),
+        Err(NotificationError::InvalidPayload { .. })
+    ));
+    let repaired_tap = NotificationTap {
+        thread_id: Some("thr-clean".into()),
+        ..encoded_bad_tap
+    };
+    assert_eq!(
+        coord
+            .route_tap_with_catalog(&repaired_tap, &loaded_catalog, true)
+            .expect("repaired tap must not be consumed as duplicate"),
+        TapRouteOutcome::Routed {
+            target: DeepLinkTarget::Bot {
+                environment_id: Some("env-1".into()),
+                bot_id: Some("bot-1".into()),
+                task_id: Some("thr-clean".into()),
+            }
+        }
+    );
+
     // Malformed path traversal in tap ID is rejected.
     let bad_tap = NotificationTap {
         notification_id: "notif-tap-3".into(),

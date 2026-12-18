@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use super::redactor::{redact_jwts_counted, redact_kv_secrets_counted};
 use super::{
     DiagnosticSeverity, DiagnosticsCollector, MAX_MESSAGE_BYTES, REDACTED_PLACEHOLDER, redact_text,
     redact_url,
@@ -54,15 +55,30 @@ fn redacts_p1_bypass_vectors_tabs_quotes_encoded_keys_commas_and_truncated_json(
         "Basic\tCANARY",
         "headers Cookie: sid=\"CANARY\"",
         "https://a:CANARY,xyz@host/path",
+        "https://a:CANARY)xyz@host/",
+        "https://a:CANARY'xyz@host/",
+        "https://[::1]/?%74oken=CANARY",
+        "https://x/,https://user:CANARY@host/",
         "https://host/?%74oken=CANARY&safe=ok",
+        "https://host/서울?token=CANARY",
+        "note Cookie: café=CANARY",
+        "https://a:CANARY@host/é",
         "{\"password\":\n\"CANARY\"}",
         "password = \"CANARY\"",
         "{\"token\":\"CANARY",
+        "{\"token\":[\"CANARY\"]}",
+        "{\"to\\u006ben\":\"CANARY\"}",
         "ws fail (Cookie: sid=CANARY; DPoP: CANARY) uri=goat2-approve:mesh/v1?c=CANARY",
     ];
+    let long_json_key = format!("{{\"{}Token\":\"CANARY\"}}", "a".repeat(124));
+    let all_vectors: Vec<&str> = vectors
+        .iter()
+        .copied()
+        .chain(std::iter::once(long_json_key.as_str()))
+        .collect();
 
     let mut collector = DiagnosticsCollector::new();
-    for (idx, raw) in vectors.iter().enumerate() {
+    for (idx, raw) in all_vectors.iter().enumerate() {
         let scrubbed = redact_text(raw);
         assert!(
             !scrubbed.contains("CANARY"),
@@ -109,11 +125,26 @@ fn classifies_sensitive_field_keys_before_truncation_and_scales_linearly() {
         .expect("export");
     assert!(!bundle.contains("FIELD_CANARY_999"));
 
-    // P1-3 linear-time regression: 16 KiB repeated hyphenated key must scrub cleanly without
-    // quadratic blowup.
-    let adversarial = format!("{}=CANARY_TAIL&token=CANARY_REAL", "x-".repeat(8192));
-    let scrubbed = redact_text(&adversarial);
-    assert!(!scrubbed.contains("CANARY_REAL"));
+    // P1-3 & P3-1 deterministic linear-time proof: both hyphenated KV inputs and repeated `eyJ-`
+    // JWT inputs must visit O(n) steps (<= 2 * len), never quadratic O(n^2).
+    let adversarial_kv = format!("{}=CANARY_TAIL&token=CANARY_REAL", "x-".repeat(8192));
+    let (kv_out, kv_steps) = redact_kv_secrets_counted(&adversarial_kv);
+    assert!(!kv_out.contains("CANARY_REAL"));
+    assert!(
+        kv_steps <= adversarial_kv.len() * 2,
+        "KV scanner exceeded linear step budget: steps={kv_steps} len={}",
+        adversarial_kv.len()
+    );
+
+    let adversarial_jwt = "eyJ-".repeat(8192);
+    let (_jwt_out, jwt_steps) = redact_jwts_counted(&adversarial_jwt);
+    assert!(
+        jwt_steps <= adversarial_jwt.len() * 2,
+        "JWT scanner exceeded linear step budget: steps={jwt_steps} len={}",
+        adversarial_jwt.len()
+    );
+    let full_jwt_scrub = redact_text(&format!("{adversarial_jwt} Bearer\tCANARY_END"));
+    assert!(!full_jwt_scrub.contains("CANARY_END"));
 }
 
 #[test]
