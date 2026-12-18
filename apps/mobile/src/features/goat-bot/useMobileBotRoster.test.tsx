@@ -750,7 +750,7 @@ it("never retries an unmatched previous owner's main or treats that stale list a
   }
 });
 
-it("retries a failed Hub roster once per owner even when the computer is unchanged", async () => {
+it("retries a failed Hub roster within its budget per owner, quietly until the budget is spent", async () => {
   vi.useFakeTimers();
   state.capabilities = { goatBotProfiles: true, goatBotMembers: true };
   state.failed = true;
@@ -765,20 +765,29 @@ it("retries a failed Hub roster once per owner even when the computer is unchang
   try {
     await show("1");
     expect(state.refresh).not.toHaveBeenCalled();
+    expect(value.rosterPending).toBe(true);
+    expect(value.loadingBots).toBe(true);
+    expect(value.error).toBeNull();
+    await act(async () => vi.advanceTimersByTimeAsync(2_000));
+    expect(state.refresh).toHaveBeenCalledTimes(1);
+    expect(value.error).toBeNull();
+    await act(async () => vi.advanceTimersByTimeAsync(4_000));
+    expect(state.refresh).toHaveBeenCalledTimes(2);
+    expect(value.loadingBots).toBe(false);
     expect(value.rosterPending).toBe(false);
     expect(value.error).toBe("Unavailable");
-    await act(async () => vi.advanceTimersByTimeAsync(2_000));
-    expect(state.refresh).toHaveBeenCalledTimes(1);
+    expect(value.canRetryBots).toBe(true);
     await show("1");
     await act(async () => vi.advanceTimersByTimeAsync(10_000));
-    expect(state.refresh).toHaveBeenCalledTimes(1);
-    await show("2");
-    await act(async () => vi.advanceTimersByTimeAsync(2_000));
     expect(state.refresh).toHaveBeenCalledTimes(2);
+    await show("2");
+    expect(value.error).toBeNull();
+    await act(async () => vi.advanceTimersByTimeAsync(2_000));
+    expect(state.refresh).toHaveBeenCalledTimes(3);
     state.cause = { _tag: "EnvironmentAuthorizationError" };
     await show("3");
     await act(async () => vi.advanceTimersByTimeAsync(10_000));
-    expect(state.refresh).toHaveBeenCalledTimes(2);
+    expect(state.refresh).toHaveBeenCalledTimes(3);
   } finally {
     vi.useRealTimers();
   }
@@ -956,14 +965,83 @@ it("shows the same Pool owner's last verified bots after remount while its read 
   expect(value.displayOnlyRefresh).toBe(true);
 });
 
-it("shows an honest roster failure instead of a channel delivery failure", async () => {
-  state.capabilities = { goatBotProfiles: true };
-  state.failed = true;
-  state.cause = { reason: "delivery_failed", rosterProblem: "timeout" };
-  root = createRoot(document.createElement("div"));
-  await act(async () => root?.render(<Probe />));
-  expect(value.error).toBe("Bots did not answer in time.");
-  expect(value.error).not.toBe("Could not deliver the channel message.");
+it("shows an honest roster failure instead of a channel delivery failure once its retries are spent", async () => {
+  vi.useFakeTimers();
+  try {
+    state.capabilities = { goatBotProfiles: true };
+    state.failed = true;
+    state.cause = { reason: "delivery_failed", rosterProblem: "timeout" };
+    root = createRoot(document.createElement("div"));
+    await act(async () => root?.render(<Probe />));
+    expect(value.error).toBeNull();
+    await act(async () => vi.advanceTimersByTimeAsync(2_000));
+    expect(value.error).toBeNull();
+    await act(async () => vi.advanceTimersByTimeAsync(4_000));
+    expect(state.refresh).toHaveBeenCalledTimes(2);
+    expect(value.error).toBe("Bots did not answer in time.");
+    expect(value.error).not.toBe("Could not deliver the channel message.");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// Owner report: on a slow first connection the Bots tab showed a failure while it was still
+// loading, and only the third attempt answered. A timed-out or dropped read the next automatic
+// attempt replaces must read as loading the whole time, and a real refusal still fails at once.
+it.each(["timeout", "unreachable"])("keeps a %s first read loading through its retries until one answers", async (problem) => {
+  vi.useFakeTimers();
+  try {
+    state.capabilities = { goatBotProfiles: true };
+    state.failed = true;
+    state.cause = { reason: "delivery_failed", rosterProblem: problem };
+    root = createRoot(document.createElement("div"));
+    const draw = () => act(async () => root?.render(<Probe />));
+    await draw();
+    const seen: Array<string | null> = [value.error];
+    expect(value.rosterPending).toBe(true);
+    expect(value.loadingBots).toBe(true);
+    await act(async () => vi.advanceTimersByTimeAsync(2_000));
+    seen.push(value.error);
+    expect(state.refresh).toHaveBeenCalledTimes(1);
+    // The second attempt is still failing: the third one is ahead, so nothing fails yet.
+    await draw();
+    seen.push(value.error);
+    expect(value.rosterPending).toBe(true);
+    await act(async () => vi.advanceTimersByTimeAsync(3_999));
+    seen.push(value.error);
+    expect(state.refresh).toHaveBeenCalledTimes(1);
+    state.failed = false;
+    state.cause = null;
+    state.bots = [{ botId: "main", role: "main", name: "Goaty", createdAt: "2026-11-01T00:00:00.000Z" }];
+    await draw();
+    seen.push(value.error);
+    expect(seen).toEqual([null, null, null, null, null]);
+    expect(value.bots.map((row) => row.profile?.name)).toEqual(["Goaty"]);
+    expect(value.rosterPending).toBe(false);
+    expect(value.loadingBots).toBe(false);
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect(state.refresh).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("fails a refused roster read at once, without automatic retries", async () => {
+  vi.useFakeTimers();
+  try {
+    state.capabilities = { goatBotProfiles: true };
+    state.failed = true;
+    state.cause = { code: "permission_denied" };
+    root = createRoot(document.createElement("div"));
+    await act(async () => root?.render(<Probe />));
+    expect(value.loadingBots).toBe(false);
+    expect(value.rosterPending).toBe(false);
+    expect(value.refusedBy).not.toBeNull();
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect(state.refresh).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("keeps the verified Pool roster through a partial answer and its retry", async () => {

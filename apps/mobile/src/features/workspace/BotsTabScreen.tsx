@@ -419,10 +419,17 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void; r
     ? demo.onlineMachineCount
     : fleetMachines.filter((machine) => machine.status === "online").length;
   const homeOffline = roster.environmentId !== null && roster.connected === false;
-  const timedOut = useRosterDeadline(onScreen && !demoEnabled && hasAnyMachine && !populated && (roster.waitingForRoster || roster.restoring || roster.membersUnknown));
+  // A read under way, its automatic retry or a connection being made is loading, never "did not answer".
+  const rosterBusy = roster.loadingBots || roster.connecting;
+  const timedOut = useRosterDeadline(
+    onScreen && !demoEnabled && hasAnyMachine && !populated && (roster.waitingForRoster || roster.restoring || roster.membersUnknown),
+    rosterBusy,
+  );
   const failure = roster.refusedBy ? goatBotRefusedText(roster.refusedBy) : roster.error ?? (timedOut ? gt("Bots did not answer in time.") : null);
   const listFailed = !!failure;
-  const retryList = !roster.refusedBy && roster.connected && (listFailed || roster.waitingForRoster) && roster.canRetryBots;
+  // While the roster retries by itself, a Try again button would only blink in and out.
+  const retryList = !roster.refusedBy && roster.connected && (listFailed || roster.waitingForRoster) && roster.canRetryBots &&
+    !roster.loadingBots;
   const loadingHome = (roster.connected && roster.membersUnknown) || roster.waitingForRoster;
   const syncing = homeOffline ? roster.connecting : workspace.state?.hasConnectingEnvironment;
   const checking = !demoEnabled && hasAnyMachine && !listFailed &&
@@ -851,7 +858,7 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void; r
 
         {/* The fleet can be online while the selected Bot Home is unreachable. */}
         {roster.displayOnlyRefresh && !demoEnabled && onScreen ? (
-          <RosterRefreshNotice failure={failure} retry={roster.canRetryBots ? roster.retryBots : null} />
+          <RosterRefreshNotice failure={failure} retry={roster.canRetryBots && !roster.loadingBots ? roster.retryBots : null} />
         ) : null}
         {pending && hasAnyMachine && onScreen ? (
           <RosterWait delay={offerRecovery ? 0 : 8_000}>

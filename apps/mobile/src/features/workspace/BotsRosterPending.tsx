@@ -5,16 +5,21 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { useSafeGT } from "../../i18n/safeGT";
 import { useAppActive } from "../../lib/appState";
 
-/** Bound an empty screen even if owner discovery never completes. */
-export function useRosterDeadline(waiting: boolean) {
+/**
+ * Bound an empty screen even if owner discovery never completes. The time counts only while nothing
+ * is in progress: a connection being made or a bot list read (or its automatic retry) that is
+ * still ahead has its own bound, and the roster reports that failure itself when it ends.
+ */
+export function useRosterDeadline(waiting: boolean, busy = false) {
+  const counting = waiting && !busy;
   const [expired, setExpired] = useState(false);
   // oxlint-disable-next-line goat/react-effect-budget -- One timer for the active empty roster.
   useEffect(() => {
-    if (!waiting) { setExpired(false); return; }
+    if (!counting) { setExpired(false); return; }
     const timer = setTimeout(() => setExpired(true), 3_000);
     return () => clearTimeout(timer);
-  }, [waiting]);
-  return waiting && expired;
+  }, [counting]);
+  return counting && expired;
 }
 
 /** A single deadline owned by the visible waiting state. Never delays data or user actions. */

@@ -1104,7 +1104,10 @@ it("shows mapped live cards on cold open and on timeout, without allowing partia
       Object.assign(new Error("Could not deliver the channel message."), { rosterProblem: "timeout" }),
     ))));
     expect(grid.bots.map(row => row.profile?.name)).toEqual(["GOAT"]);
-    expect(grid.error).toBe("Bots did not answer in time.");
+    // The automatic retry is still ahead: the kept rows read as refreshing, not failed
+    // (useMobileBotRoster.test.tsx covers the failure once the retries are spent).
+    expect(grid.error).toBeNull();
+    expect(grid.loadingBots).toBe(true);
     expect(grid.canRetryBots).toBe(true);
     await act(async () => refuseConnection(registry, env));
     expect(grid.bots).toEqual([]);

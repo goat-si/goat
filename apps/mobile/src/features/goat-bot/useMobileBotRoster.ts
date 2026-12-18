@@ -363,7 +363,27 @@ export function useMobileBotRoster(options?: {
   } : null;
   const rosterFailure = typeof problem?.rosterProblem === "string" || problem?.reason === "delivery_failed" ||
     profiles.error === "Could not deliver the channel message.";
-  const listError = profiles.isPending ? null : !rosterFailure ? profiles.error
+  const restarting = useComputerStartingOver(
+    profiles.error != null ? environmentId : null,
+    owner,
+  );
+  const retry =
+    (readable || restarting) && !denied && (profiles.error !== null || incomplete || staleResult) && !profiles.isPending
+      ? profiles.refresh
+      : null;
+  const settled = profiles.successResult !== null && !incomplete && !staleResult;
+  // A previous Hub's answer may be entirely filtered out on cutover. Never
+  // schedule work for the new owner on the strength of those unrelated rows.
+  const automaticRetry = staleResult || (incomplete && !matchedMain) ? null : retry;
+  // A failed read gets a short series of automatic retries per active Home and revision; an incomplete
+  // answer gets one immediate recheck. While one is still ahead the roster reads as loading: a slow or
+  // dropped first read must not flash a failure the next attempt is about to replace.
+  const [retries, setRetries] = useState<{ readonly session: object; readonly used: number } | null>(null);
+  const retriesUsed = retries?.session === rosterSession ? retries.used : 0;
+  const retryBudget = incomplete ? 1 : AUTOMATIC_RETRY_DELAYS_MS.length;
+  const retryAhead = active && connected && !settled && automaticRetry !== null && retriesUsed < retryBudget;
+  const loadingBots = profiles.isPending || retryAhead;
+  const listError = loadingBots ? null : !rosterFailure ? profiles.error
     : problem?.rosterProblem === "timeout" ? gt("Bots did not answer in time.")
     : problem?.rosterProblem === "unreachable" ? gt("Could not reach the computer.")
     : problem?.rosterProblem === "syncing" ? gt("Syncing your bots and recent activity.")
@@ -388,37 +408,24 @@ export function useMobileBotRoster(options?: {
           : { summary: null, bots: restoring || rosterPending || denied || (poolRoute && !displayBots) ? [] : full },
     [cachedHome, summary, restoring, rosterPending, denied, poolRoute, displayBots, full],
   );
-  const restarting = useComputerStartingOver(
-    profiles.error != null ? environmentId : null,
-    owner,
-  );
-  const retried = useRef<object | null>(null);
-  const retry =
-    (readable || restarting) && !denied && (profiles.error !== null || incomplete || staleResult) && !profiles.isPending
-      ? profiles.refresh
-      : null;
-  const settled = profiles.successResult !== null && !incomplete && !staleResult;
-  // A previous Hub's answer may be entirely filtered out on cutover. Never
-  // schedule work for the new owner on the strength of those unrelated rows.
-  const automaticRetry = staleResult || (incomplete && !matchedMain) ? null : retry;
-  // oxlint-disable-next-line goat/react-effect-budget -- Retry an incomplete or failed read once per active Home and revision. Cancel on background, unmount or refusal.
+  // oxlint-disable-next-line goat/react-effect-budget -- Retry an incomplete or failed read within its budget per active Home and revision. Cancel on background, unmount or refusal.
   useEffect(() => {
     if (!active || !connected || settled) {
-      retried.current = null;
+      setRetries(null);
       return;
     }
-    if (!automaticRetry || retried.current === rosterSession) return;
+    if (!automaticRetry || retriesUsed >= retryBudget) return;
     const run = () => {
-      retried.current = rosterSession;
+      setRetries({ session: rosterSession, used: retriesUsed + 1 });
       // Another mounted reader can have started this same query earlier in this
       // commit. Refresh replaces the in-flight request, so check the atom now.
       if (list && registry.get(list).waiting) return;
       automaticRetry();
     };
     if (incomplete) return run();
-    const timer = setTimeout(run, 2_000);
+    const timer = setTimeout(run, AUTOMATIC_RETRY_DELAYS_MS[retriesUsed]);
     return () => clearTimeout(timer);
-  }, [active, connected, rosterSession, automaticRetry, settled, incomplete, registry, list]);
+  }, [active, connected, rosterSession, automaticRetry, settled, incomplete, registry, list, retriesUsed, retryBudget]);
   // oxlint-disable-next-line goat/react-effect-budget -- Keep the environment's send queue to the members the roster lists as active.
   useEffect(() => {
     if (environmentId !== null && supportsMembers && bots !== undefined)
@@ -465,6 +472,8 @@ export function useMobileBotRoster(options?: {
       includeSlack && readable && slack.data?.some((connection) => connection.enabled) === true,
     error,
     canRetryBots: retry !== null,
+    /** A bot list read is under way or an automatic retry is still ahead: a waiting roster is loading, not failed. */
+    loadingBots,
     /** Every bot the list holds, hidden and deleted included; null before it has answered. */
     listedBots: bots ?? null,
     /** Reads the bot list again; null while a read is under way or none has answered yet. */
@@ -475,6 +484,8 @@ export function useMobileBotRoster(options?: {
 }
 
 const noSubscription = () => () => {};
+// Two automatic retries after a failed read (three attempts in all), the second one later.
+const AUTOMATIC_RETRY_DELAYS_MS = [2_000, 4_000] as const;
 const NO_IDS: readonly EnvironmentId[] = [];
 const noPreview = () => null;
 const EMPTY_LISTED_BOTS: ReadonlyArray<BotProfile> = [];
