@@ -1,0 +1,126 @@
+package si.goat.mobile.features.diagnostics
+
+import java.util.Locale
+import si.goat.mobile.core.ConnectionRouteKind
+
+enum class DiagnosticsHealthLevel(val label: String) {
+    HEALTHY("Healthy"),
+    DEGRADED("Degraded"),
+    CRITICAL("Critical"),
+}
+
+data class DiagnosticsRuntimeInfo(
+    val appVersion: String,
+    val buildNumber: String,
+    val flavorLabel: String,
+    val penChannelLabel: String,
+    val applicationId: String,
+    val activeRouteSummary: String,
+    val sqliteSuspensionSummary: String,
+)
+
+data class DiagnosticsStorageBreakdown(
+    val volatileRenderCacheBytes: Long,
+    val volatileMediaThumbnailBytes: Long,
+    val volatileOfflineThreadsBytes: Long,
+    val durableMetadataCount: Int,
+    val pairedMachineCredentialsCount: Int,
+    val lastClearedLabel: String? = null,
+) {
+    val totalVolatileBytes: Long
+        get() = volatileRenderCacheBytes + volatileMediaThumbnailBytes + volatileOfflineThreadsBytes
+
+    val formattedTotalVolatile: String
+        get() = formatBytes(totalVolatileBytes)
+
+    companion object {
+        fun formatBytes(bytes: Long): String {
+            if (bytes <= 0L) return "0 B"
+            val kb = bytes.toDouble() / 1024.0
+            if (kb < 1024.0) {
+                return String.format(Locale.US, "%.1f KB", kb)
+            }
+            val mb = kb / 1024.0
+            return String.format(Locale.US, "%.1f MB", mb)
+        }
+    }
+}
+
+data class DiagnosticsLogEntry(
+    val id: String,
+    val timestampLabel: String,
+    val subsystem: String,
+    val level: DiagnosticsHealthLevel,
+    val message: String,
+) {
+    companion object {
+        fun redacted(
+            id: String,
+            timestampLabel: String,
+            subsystem: String,
+            level: DiagnosticsHealthLevel,
+            rawMessage: String,
+        ): DiagnosticsLogEntry = DiagnosticsLogEntry(
+            id = id,
+            timestampLabel = timestampLabel,
+            subsystem = subsystem,
+            level = level,
+            message = DiagnosticsRedactor.redact(rawMessage),
+        )
+    }
+}
+
+data class DiagnosticsBundleSnapshot(
+    val runtime: DiagnosticsRuntimeInfo,
+    val connectionHealth: DiagnosticsHealthLevel,
+    val activeRouteKind: ConnectionRouteKind,
+    val activeLatencyMillis: Int?,
+    val cutoverPhaseLabel: String,
+    val storage: DiagnosticsStorageBreakdown,
+    val recentLogs: List<DiagnosticsLogEntry>,
+    val generatedAtLabel: String,
+    val isOffline: Boolean = false,
+)
+
+data class RedactedDiagnosticsExport(
+    val filename: String,
+    val payload: String,
+) {
+    val lineCount: Int
+        get() = payload.split('\n').size
+}
+
+sealed interface DiagnosticsLoadState {
+    data object Idle : DiagnosticsLoadState
+    data object Loading : DiagnosticsLoadState
+    data class Loaded(val snapshot: DiagnosticsBundleSnapshot) : DiagnosticsLoadState
+    data class Failed(val message: String) : DiagnosticsLoadState
+}
+
+sealed interface PendingDiagnosticsConfirmation {
+    val title: String
+    val message: String
+    val confirmButtonTitle: String
+
+    data class ClearVolatileCache(
+        val volatileFormattedSize: String,
+        val preservedCredentialsCount: Int,
+    ) : PendingDiagnosticsConfirmation {
+        override val title: String = "Clear volatile cache?"
+        override val message: String =
+            "Deletes $volatileFormattedSize of render caches, thumbnails, and offline thread snapshots. Preserves $preservedCredentialsCount paired host credential(s) and durable metadata."
+        override val confirmButtonTitle: String = "Clear Cache"
+    }
+}
+
+data class DiagnosticsUiState(
+    val loadState: DiagnosticsLoadState = DiagnosticsLoadState.Idle,
+    val pendingConfirmation: PendingDiagnosticsConfirmation? = null,
+    val lastExportedBundle: RedactedDiagnosticsExport? = null,
+    val isPerformingAction: Boolean = false,
+    val statusBannerMessage: String? = null,
+    val actionErrorMessage: String? = null,
+) {
+    val snapshot: DiagnosticsBundleSnapshot?
+        get() = (loadState as? DiagnosticsLoadState.Loaded)?.snapshot
+}
