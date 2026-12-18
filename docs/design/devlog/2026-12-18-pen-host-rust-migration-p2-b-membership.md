@@ -113,7 +113,7 @@ known_hosts (P2-I).
 
 On `goat/a0a91478`, base `ac4529f02a` (macOS, Go oracle built from this checkout):
 
-- `cargo test --locked -p goat2-pen-node -p goat2-pen-cli` -> exit 0: node lib 8, `failclosed` 7, `lanes` 6,
+- Final head (see the PR), after the last review fixes: `cargo test --locked -p goat2-pen-node -p goat2-pen-cli` -> exit 0: node lib 8, `failclosed` 7, `lanes` 6,
   `switch` 5, `p2b_membership` 20, `p2b_go_parity` 1; CLI lib 9 (new: Go duration parsing, `Resolve`),
   `checked_client` 2, `control` 3, `oracle` 1, `t3_control` 3.
 - `tests/p2b_membership.rs` (20 tests; real control socket, three nodes in one process, an in-memory dialer in P2-D's role with
@@ -184,6 +184,10 @@ restore paths; CHANGES REQUESTED for 3 P1 in the fixes, all taken (Decision 6): 
 pool-only and skipped D7a (`mesh/shares.go:102-107,221-245`; the store's `state_d7a` fixture); the start prune ran
 before `daemon.lock` (`daemon.go:657-678`); the join link was not registered with the gate (`mesh/join.go:289-305`).
 
+Second verification, same reviewer, on `2e89843203`: **APPROVE**, 0 P0 and 0 P1; drop-only changes go through
+`commit_mesh` and D7a, the start prune runs after `daemon.lock` and before ready, and the join link is registered for
+its whole session. Two P2s are fixed forward (Open Gaps 5 and 6).
+
 ## Open Gaps
 
 1. Integration (one PR after the five lanes land): `daemon.install(&MembershipLane::new(opts))` in
@@ -193,3 +197,10 @@ before `daemon.lock` (`daemon.go:657-678`); the join link was not registered wit
 2. `traffic.report` goes to P2-D with its traffic window.
 3. P2-A's `ls --until-revoked` can use `verbs/revoke.rs`'s `resolve` now.
 4. Bound invites (`invite.cancel`, `invite.status`, `invite.ack` and the bound fields) and `lock on` wait for P2-G.
+5. (P2, review) A drop-only shared replay that passes D7a but whose save fails is published without raising the set's
+   change count (the proto set counts additions only), so `retry_save` does not see it as unsaved; the next change or
+   the store's merge rule writes it. Fix in the proto crate's `merge` (P1-B's file) or by marking the file unsaved.
+6. (P2, review) The gate closes a join link from a spawned task, so `failing_closed_cuts_a_join_send_under_way`
+   proves that the close lands before the held send resumes; a send that resumes first in the same instant is not
+   covered.
+7. (P3, review) `invite --ttl` with an invalid value prints Go's error line without the flag usage Go prints after it.
