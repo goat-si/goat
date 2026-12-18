@@ -55,6 +55,8 @@ mod client_frame_machines;
 #[macro_use]
 mod client_frame_settings_projects;
 #[macro_use]
+mod client_frame_host_settings;
+#[macro_use]
 mod client_frame_providers_bots;
 #[macro_use]
 mod client_frame_threads_git;
