@@ -226,6 +226,8 @@ impl From<MemoryMutationStatus> for FfiMemoryMutationStatus {
 pub struct FfiPendingMemoryMutation {
     pub mutation_id: String,
     pub entry_id: String,
+    pub target_bucket: FfiMemoryBucket,
+    pub target_scope: FfiMemoryScope,
     pub expected_revision: String,
     pub kind: FfiMemoryMutationKind,
     pub status: FfiMemoryMutationStatus,
@@ -238,6 +240,8 @@ impl From<PendingMemoryMutation> for FfiPendingMemoryMutation {
         Self {
             mutation_id: v.mutation_id,
             entry_id: v.entry_id,
+            target_bucket: v.target_bucket.into(),
+            target_scope: v.target_scope.into(),
             expected_revision: v.expected_revision,
             kind: v.kind.into(),
             status: v.status.into(),
@@ -511,7 +515,7 @@ impl MemoryStoreHandle {
     }
 
     pub fn unsubscribe(&self, id: u64) -> Result<bool, FfiParityStoreError> {
-        self.cell.unsubscribe(id)
+        self.cell.unsubscribe(id, meta)
     }
 
     pub fn drain_changes(

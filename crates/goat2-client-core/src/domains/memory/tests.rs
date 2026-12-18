@@ -282,3 +282,118 @@ fn read_only_and_size_caps_are_enforced() {
         Err(MemoryDomainError::EmptyContent)
     );
 }
+
+#[test]
+fn target_bucket_scope_writability_and_incomplete_then_complete_hydration_fences() {
+    let mut store = MemoryStore::new("env-1");
+    store
+        .upsert_remote_entry(sample_entry(
+            "e1",
+            MemoryBucket::Shared,
+            MemoryScope::Workspace,
+            MemoryEntryKind::Rule,
+            "sha256:v1",
+            false,
+        ))
+        .expect("upsert shared e1");
+
+    // R2-P1-3 regression A: InFlight shared edit MUST NOT overwrite a bot-scoped entry with same ID+rev!
+    let shared_edit = store
+        .queue_edit("e1", "sha256:v1", "Shared", "shared text", vec![], 1_000)
+        .expect("queue shared edit");
+    store
+        .mark_mutation_in_flight(&shared_edit.mutation_id)
+        .expect("in flight");
+    store
+        .upsert_remote_entry(sample_entry(
+            "e1",
+            MemoryBucket::Bot {
+                bot_id: "bot-x".into(),
+            },
+            MemoryScope::Workspace,
+            MemoryEntryKind::Rule,
+            "sha256:v1",
+            false,
+        ))
+        .expect("replace with bot entry same id+rev");
+    assert!(matches!(
+        store.ack_mutation(&shared_edit.mutation_id, Some("sha256:v2"), 1_200),
+        Err(MemoryDomainError::RevisionMismatch { .. })
+    ));
+    assert_eq!(
+        store.entry("e1").expect("bot entry intact").content,
+        "Remembered content for e1"
+    );
+
+    // R2-P1-3 regression B: queued delete cannot dispatch after entry flips read-only at same rev!
+    let mut writable = sample_entry(
+        "e2",
+        MemoryBucket::Shared,
+        MemoryScope::Workspace,
+        MemoryEntryKind::Fact,
+        "sha256:r1",
+        false,
+    );
+    store.upsert_remote_entry(writable.clone()).expect("e2");
+    let queued_del = store
+        .queue_delete("e2", "sha256:r1", None, 2_000)
+        .expect("queue del");
+    writable.read_only = true;
+    store.upsert_remote_entry(writable).expect("flip read_only");
+    assert!(matches!(
+        store.mark_mutation_in_flight(&queued_del.mutation_id),
+        Err(MemoryDomainError::ReadOnlyEntry { .. })
+    ));
+
+    // R2-P2 regression: incomplete empty hydration followed by complete empty hydration invalidates queued delete;
+    // missing live entry on InFlight edit ACK returns NotFound instead of silently Committed.
+    let e3 = sample_entry(
+        "e3",
+        MemoryBucket::Shared,
+        MemoryScope::Personal,
+        MemoryEntryKind::Fact,
+        "sha256:z1",
+        false,
+    );
+    store.upsert_remote_entry(e3.clone()).expect("e3");
+    let del_e3 = store
+        .queue_delete("e3", "sha256:z1", None, 3_000)
+        .expect("queue del e3");
+    store
+        .hydrate_entries(vec![], true, Some("timeout".into()))
+        .expect("incomplete empty");
+    store
+        .hydrate_entries(vec![], false, None)
+        .expect("complete empty");
+    assert!(matches!(
+        store.mutation(&del_e3.mutation_id).expect("m").status,
+        MemoryMutationStatus::Failed { .. }
+    ));
+
+    store.upsert_remote_entry(e3).expect("re-add e3");
+    let edit_e3 = store
+        .queue_edit("e3", "sha256:z1", "T", "body", vec![], 4_000)
+        .expect("queue edit e3");
+    store
+        .mark_mutation_in_flight(&edit_e3.mutation_id)
+        .expect("in flight");
+    store.hydrate_entries(vec![], false, None).expect("removed");
+    assert!(matches!(
+        store.ack_mutation(&edit_e3.mutation_id, Some("sha256:z2"), 4_100),
+        Err(MemoryDomainError::NotFound { .. })
+    ));
+
+    // Oversized revision rejected so default 64 KiB drain stays bounded.
+    let huge_rev = "r".repeat(2_000);
+    assert!(matches!(
+        store.upsert_remote_entry(sample_entry(
+            "e4",
+            MemoryBucket::Shared,
+            MemoryScope::Workspace,
+            MemoryEntryKind::Fact,
+            &huge_rev,
+            false,
+        )),
+        Err(MemoryDomainError::InvalidEntryId { .. })
+    ));
+}

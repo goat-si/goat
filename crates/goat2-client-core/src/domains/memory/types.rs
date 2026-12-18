@@ -136,12 +136,14 @@ pub enum MemoryMutationStatus {
     Cancelled,
 }
 
-/// Queued edit or delete mutation with optimistic revision guard.
+/// Queued edit or delete mutation with immutable target identity and optimistic revision guard.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingMemoryMutation {
     pub mutation_id: String,
     pub entry_id: String,
+    pub target_bucket: MemoryBucket,
+    pub target_scope: MemoryScope,
     pub expected_revision: String,
     pub kind: MemoryMutationKind,
     pub status: MemoryMutationStatus,

@@ -12,8 +12,9 @@ use crate::domains::memory::types::{
 pub const MAX_MEMORY_CONTENT_BYTES: usize = 64 * 1024;
 /// Maximum number of active queued mutations before rejecting new writes.
 pub const MAX_MUTATION_QUEUE: usize = 128;
-/// Maximum UTF-8 bytes allowed for a memory entry identifier.
+/// Maximum UTF-8 bytes allowed for a memory entry identifier or revision token.
 const MAX_ENTRY_ID_BYTES: usize = 1_024;
+const MAX_REVISION_BYTES: usize = 1_024;
 /// Maximum retained undrained change events.
 const MAX_PENDING_CHANGES: usize = 2_048;
 
@@ -87,19 +88,26 @@ impl MemoryStore {
         let mut incoming = BTreeSet::new();
         for entry in entries {
             incoming.insert(entry.entry_id.clone());
-            self.flag_stale_mutations(&entry.entry_id, &entry.revision);
+            self.flag_stale_mutations(&entry.entry_id, &entry.bucket, entry.scope, &entry.revision);
             self.entries.insert(entry.entry_id.clone(), entry);
         }
-        let removed_ids: Vec<String> = self
-            .entries
-            .keys()
-            .filter(|id| !incoming.contains(*id))
-            .cloned()
-            .collect();
         self.entries.retain(|id, _| incoming.contains(id));
         if !incomplete {
-            for removed_id in removed_ids {
-                self.invalidate_removed_entry_mutations(&removed_id);
+            // Authoritative snapshot: fail EVERY queued mutation whose target entry is absent,
+            // even if the entry had already been evicted during an earlier incomplete hydration.
+            let missing_targets: Vec<String> = self
+                .mutations
+                .values()
+                .filter(|m| {
+                    matches!(m.status, MemoryMutationStatus::Queued)
+                        && !self.entries.contains_key(&m.entry_id)
+                })
+                .map(|m| m.entry_id.clone())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            for missing_id in missing_targets {
+                self.invalidate_removed_entry_mutations(&missing_id);
             }
         }
         self.search.incomplete = incomplete;
@@ -116,7 +124,7 @@ impl MemoryStore {
         self.validate_incoming_entry(&entry)?;
         let entry_id = entry.entry_id.clone();
         let rev = entry.revision.clone();
-        self.flag_stale_mutations(&entry_id, &rev);
+        self.flag_stale_mutations(&entry_id, &entry.bucket, entry.scope, &rev);
         self.entries.insert(entry_id.clone(), entry);
         self.push_change(MemoryChange::EntryUpserted {
             entry_id,
@@ -238,12 +246,20 @@ impl MemoryStore {
         }
     }
 
-    fn flag_stale_mutations(&mut self, entry_id: &str, actual_revision: &str) {
+    fn flag_stale_mutations(
+        &mut self,
+        entry_id: &str,
+        actual_bucket: &MemoryBucket,
+        actual_scope: MemoryScope,
+        actual_revision: &str,
+    ) {
         let mut updates = Vec::new();
         for mutation in self.mutations.values_mut() {
             if mutation.entry_id == entry_id
                 && matches!(mutation.status, MemoryMutationStatus::Queued)
-                && mutation.expected_revision != actual_revision
+                && (mutation.expected_revision != actual_revision
+                    || &mutation.target_bucket != actual_bucket
+                    || mutation.target_scope != actual_scope)
             {
                 let status = MemoryMutationStatus::Conflict {
                     actual_revision: actual_revision.to_owned(),
@@ -271,6 +287,11 @@ impl MemoryStore {
         if entry.entry_id.trim().is_empty() || entry.entry_id.len() > MAX_ENTRY_ID_BYTES {
             return Err(MemoryDomainError::InvalidEntryId {
                 reason: format!("entry_id must be 1..={MAX_ENTRY_ID_BYTES} bytes"),
+            });
+        }
+        if entry.revision.trim().is_empty() || entry.revision.len() > MAX_REVISION_BYTES {
+            return Err(MemoryDomainError::InvalidEntryId {
+                reason: format!("revision must be 1..={MAX_REVISION_BYTES} bytes"),
             });
         }
         Ok(())

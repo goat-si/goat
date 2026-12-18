@@ -435,7 +435,7 @@ impl GitWriteStore {
         self.emit_rpc(
             GitWriteAction::DiscardChanges,
             "git.discard",
-            json!({ "repoPath": self.repo_path, "paths": canonical }),
+            json!({ "repoPath": self.repo_path, "paths": canonical, "literalPathspec": true }),
         )
     }
 

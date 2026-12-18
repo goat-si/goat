@@ -164,6 +164,63 @@ fn wake_signal_panic_containment_reentrant_drain_and_reentrant_drop() {
     assert!(dropped_cleanly.load(Ordering::SeqCst));
 }
 
+/// R2-P1-4 regression: replacing a listener from inside the previous listener's foreign destructor
+/// while pending events exist MUST wake the replacement subscriber with zero lost wakes!
+struct ReplacementOnDropListener {
+    handle: Arc<GitWriteStoreHandle>,
+    replacement: Arc<RecordingListener>,
+}
+
+impl ParityChangeListener for ReplacementOnDropListener {
+    fn on_parity_changes(
+        &self,
+        _signal: FfiParityChangeSignal,
+    ) -> Result<(), FfiParityListenerError> {
+        Ok(())
+    }
+}
+
+impl Drop for ReplacementOnDropListener {
+    fn drop(&mut self) {
+        self.handle
+            .set_commit_draft("during-drop".into(), String::new(), false)
+            .expect("enqueue during drop");
+        self.handle
+            .subscribe(Arc::clone(&self.replacement) as Arc<dyn ParityChangeListener>)
+            .expect("subscribe replacement during drop");
+    }
+}
+
+#[test]
+fn replacement_subscriber_during_unsubscribe_destructor_receives_pending_wake() {
+    let handle = GitWriteStoreHandle::new("env-1".into(), "/repo".into());
+    let listener_b = Arc::new(RecordingListener::default());
+    let sub_a = {
+        let listener_a: Arc<dyn ParityChangeListener> = Arc::new(ReplacementOnDropListener {
+            handle: Arc::clone(&handle),
+            replacement: Arc::clone(&listener_b),
+        });
+        handle.subscribe(listener_a).expect("subscribe A")
+    };
+    // Enqueue change #1 without draining (wake_armed becomes false after waking A).
+    handle
+        .set_commit_draft("before-unsub".into(), String::new(), false)
+        .expect("enqueue 1");
+
+    // Unsubscribe A: A's destructor enqueues change #2 and subscribes B.
+    assert!(handle.unsubscribe(sub_a).expect("unsubscribe A"));
+
+    // B MUST have received a wake notification for the pending changes!
+    assert!(
+        !listener_b.signals.lock().expect("lock").is_empty(),
+        "replacement subscriber B missed pending wake during A's destructor"
+    );
+    let batch = handle
+        .drain_changes(default_parity_drain_batch_bytes())
+        .expect("drain");
+    assert_eq!(batch.changes.len(), 2);
+}
+
 #[test]
 fn concurrent_mutate_and_subscribe_never_loses_wake() {
     for _ in 0..200 {

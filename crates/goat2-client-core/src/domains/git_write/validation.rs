@@ -22,10 +22,15 @@ pub(crate) fn validate_repo_relative_path(path: &str) -> Result<(), GitWriteDoma
             reason: "drive-prefixed paths are forbidden".into(),
         });
     }
-    if path.starts_with(":(") || path == "." || path.starts_with("./") || path.starts_with(".\\") {
+    if path.starts_with(':')
+        || path == "."
+        || path.starts_with("./")
+        || path.starts_with(".\\")
+        || path.chars().any(|c| matches!(c, '*' | '?' | '['))
+    {
         return Err(GitWriteDomainError::InvalidPath {
             path: path.to_owned(),
-            reason: "ambiguous pathspecs and current-dir paths are forbidden".into(),
+            reason: "pathspec magic, glob wildcards, and current-dir paths are forbidden".into(),
         });
     }
     if path

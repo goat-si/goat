@@ -1,6 +1,6 @@
 //! Pure deterministic reducer for Live View sessions, fail-closed privacy curtain, and telemetry.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::contracts::{DEFAULT_DRAIN_BATCH_BYTES, RpcRequestSpec};
 use crate::domains::live_view::types::{
@@ -16,11 +16,35 @@ const FPS_WINDOW_SAMPLES: usize = 30;
 const MAX_PENDING_CHANGES: usize = 2_048;
 /// Maximum UTF-8 bytes allowed for a session identifier.
 const MAX_SESSION_ID_BYTES: usize = 1_024;
+/// Maximum revoked lease IDs tracked per session to fence delayed replays.
+pub(super) const MAX_REVOKED_LEASES: usize = 64;
 
 #[derive(Debug, Clone)]
 pub(super) struct SessionEntry {
     pub(super) session: LiveViewSession,
     pub(super) frame_timestamps_ms: VecDeque<u64>,
+    pub(super) has_privacy_watermark: bool,
+    pub(super) privacy_watermark_seq: u64,
+    pub(super) revoked_lease_ids: BTreeSet<String>,
+}
+
+impl SessionEntry {
+    pub(super) fn revoke_current_lease(&mut self) -> bool {
+        let had_lease = self.session.control_lease.holder != ControlLeaseHolder::None;
+        if let Some(id) = self.session.control_lease.lease_id.take() {
+            let trimmed = id.trim();
+            if !trimmed.is_empty() {
+                if self.revoked_lease_ids.len() >= MAX_REVOKED_LEASES
+                    && let Some(oldest) = self.revoked_lease_ids.iter().next().cloned()
+                {
+                    self.revoked_lease_ids.remove(&oldest);
+                }
+                self.revoked_lease_ids.insert(trimmed.to_owned());
+            }
+        }
+        self.session.control_lease = ControlLease::default();
+        had_lease
+    }
 }
 
 /// Deterministic store for Phone, Desktop, and Browser live view stream sessions.
@@ -103,6 +127,9 @@ impl LiveViewStore {
             SessionEntry {
                 session: session.clone(),
                 frame_timestamps_ms: VecDeque::new(),
+                has_privacy_watermark: false,
+                privacy_watermark_seq: 0,
+                revoked_lease_ids: BTreeSet::new(),
             },
         );
         self.push_change(LiveViewChange::SessionOpened {
@@ -127,11 +154,11 @@ impl LiveViewStore {
                 });
             };
             entry.session.status = status;
-            let cleared_lease = status != LiveViewSessionStatus::Streaming
-                && entry.session.control_lease.holder != ControlLeaseHolder::None;
-            if cleared_lease {
-                entry.session.control_lease = ControlLease::default();
-            }
+            let cleared_lease = if status != LiveViewSessionStatus::Streaming {
+                entry.revoke_current_lease()
+            } else {
+                false
+            };
             if matches!(
                 status,
                 LiveViewSessionStatus::Stopped | LiveViewSessionStatus::Error
@@ -169,11 +196,13 @@ impl LiveViewStore {
             };
             let mode_changed = entry.session.access_mode != mode;
             entry.session.access_mode = mode;
-            let cleared_lease = mode != LiveViewAccessMode::Control
-                && entry.session.control_lease.holder == ControlLeaseHolder::LocalOperator;
-            if cleared_lease {
-                entry.session.control_lease = ControlLease::default();
-            }
+            let cleared_lease = if mode != LiveViewAccessMode::Control
+                && entry.session.control_lease.holder == ControlLeaseHolder::LocalOperator
+            {
+                entry.revoke_current_lease()
+            } else {
+                false
+            };
             let engaged_curtain = if mode == LiveViewAccessMode::Off {
                 let curtain = PrivacyCurtainState::Engaged {
                     reason: PrivacyCurtainReason::AccessOff,
@@ -229,6 +258,12 @@ impl LiveViewStore {
         entry.session.privacy_curtain = effective;
         if !effective.is_clear() {
             entry.session.telemetry.frame_redacted = true;
+            if entry.session.telemetry.frames_received > 0 {
+                entry.has_privacy_watermark = true;
+                entry.privacy_watermark_seq = entry
+                    .privacy_watermark_seq
+                    .max(entry.session.telemetry.last_frame_seq);
+            }
         }
         self.push_change(LiveViewChange::PrivacyCurtainChanged {
             session_id: session_id.to_owned(),
@@ -245,7 +280,7 @@ impl LiveViewStore {
         session_id: &str,
         frame: LiveViewFrameTelemetryInput,
     ) -> Result<LiveViewTelemetry, LiveViewDomainError> {
-        let restrictive_curtain = {
+        let (prev_watermark_seq, restrictive_curtain) = {
             let Some(entry) = self.sessions.get_mut(session_id) else {
                 return Err(LiveViewDomainError::SessionNotFound {
                     session_id: session_id.to_owned(),
@@ -259,9 +294,14 @@ impl LiveViewStore {
                     session_id: session_id.to_owned(),
                 });
             }
+            let prev_watermark = entry
+                .has_privacy_watermark
+                .then_some(entry.privacy_watermark_seq);
             let incoming_curtain = effective_curtain(entry.session.access_mode, &frame);
-            if !incoming_curtain.is_clear() {
+            let changed_curtain = if !incoming_curtain.is_clear() {
                 entry.session.telemetry.frame_redacted = true;
+                entry.has_privacy_watermark = true;
+                entry.privacy_watermark_seq = entry.privacy_watermark_seq.max(frame.seq);
                 if entry.session.privacy_curtain != incoming_curtain {
                     entry.session.privacy_curtain = incoming_curtain;
                     Some(incoming_curtain)
@@ -270,7 +310,8 @@ impl LiveViewStore {
                 }
             } else {
                 None
-            }
+            };
+            (prev_watermark, changed_curtain)
         };
         if let Some(curtain) = restrictive_curtain {
             self.push_change(LiveViewChange::PrivacyCurtainChanged {
@@ -287,8 +328,9 @@ impl LiveViewStore {
                     session_id: session_id.to_owned(),
                 });
             };
-            let seq_stale = entry.session.telemetry.frames_received > 0
-                && frame.seq <= entry.session.telemetry.last_frame_seq;
+            let seq_stale = (entry.session.telemetry.frames_received > 0
+                && frame.seq <= entry.session.telemetry.last_frame_seq)
+                || prev_watermark_seq.is_some_and(|w| frame.seq <= w);
             if seq_stale {
                 entry.session.telemetry.frames_dropped =
                     entry.session.telemetry.frames_dropped.saturating_add(1);
@@ -301,6 +343,8 @@ impl LiveViewStore {
                 let next_curtain = effective_curtain(entry.session.access_mode, &frame);
                 let changed = entry.session.privacy_curtain != next_curtain;
                 entry.session.privacy_curtain = next_curtain;
+                entry.has_privacy_watermark = true;
+                entry.privacy_watermark_seq = entry.privacy_watermark_seq.max(frame.seq);
                 if entry.session.status == LiveViewSessionStatus::Connecting {
                     entry.session.status = LiveViewSessionStatus::Streaming;
                 }

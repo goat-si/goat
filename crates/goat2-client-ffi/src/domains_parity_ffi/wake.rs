@@ -421,21 +421,59 @@ impl<S> ParityStoreCell<S> {
         Ok(id)
     }
 
-    pub(crate) fn unsubscribe(&self, id: u64) -> Result<bool, FfiParityStoreError> {
-        // Extract foreign listener Arc out of the mutex BEFORE dropping it so foreign `Drop` /
-        // `uniffi_free` runs with zero locks held and can never deadlock on re-entry.
-        let removed_listener: Option<Arc<dyn ParityChangeListener>> = {
+    pub(crate) fn unsubscribe(
+        &self,
+        id: u64,
+        snapshot_meta: fn(&S) -> (u64, u64),
+    ) -> Result<bool, FfiParityStoreError> {
+        // 1. Extract foreign listener Arc out of the mutex BEFORE dropping it so foreign `Drop` /
+        //    `uniffi_free` runs with zero locks held and can never deadlock on re-entry.
+        let (removed_listener, gen_at_remove) = {
             let mut slot = self.lock_listener()?;
-            if slot.active.as_ref().is_some_and(|(cur, _)| *cur == id) {
+            let generation = slot.generation;
+            let removed = if slot.active.as_ref().is_some_and(|(cur, _)| *cur == id) {
                 slot.active.take().map(|(_, listener)| listener)
             } else {
                 None
-            }
+            };
+            (removed, generation)
         };
         let removed = removed_listener.is_some();
-        drop(removed_listener);
         if removed {
+            // 2. Re-arm wake BEFORE running the foreign destructor so any replacement subscriber
+            //    registered inside `Drop` immediately observes `wake_armed == true`.
             self.lock_state()?.wake_armed = true;
+        }
+        // 3. Drop the removed foreign listener outside every lock.
+        drop(removed_listener);
+
+        if removed {
+            // 4. Close the narrow window where a replacement subscriber registered between step 1
+            //    and step 2 (before `wake_armed` was re-armed): if a replacement is now active and
+            //    changes are pending, claim the armed wake and deliver it.
+            let replacement_installed = {
+                let slot = self.lock_listener()?;
+                slot.generation != gen_at_remove && slot.active.is_some()
+            };
+            if replacement_installed {
+                let pending_signal = {
+                    let mut guard = self.lock_state()?;
+                    let (revision, pending_changes) = snapshot_meta(&guard.store);
+                    if pending_changes > 0 && guard.wake_armed {
+                        guard.wake_armed = false;
+                        Some(FfiParityChangeSignal {
+                            domain: self.domain,
+                            revision,
+                            pending_changes,
+                        })
+                    } else {
+                        None
+                    }
+                };
+                if let Some(signal) = pending_signal {
+                    self.deliver_wake(signal, snapshot_meta)?;
+                }
+            }
         }
         Ok(removed)
     }

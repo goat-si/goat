@@ -41,8 +41,17 @@ fn staging_unstaging_and_commit_validation() {
     let mut store = GitWriteStore::new("env-1", "/repo/goat");
     store.apply_snapshot(sample_snapshot(false)).expect("snap");
 
-    // Path traversal, drive prefixes, current-dir, and git pathspec magic are rejected.
-    for unsafe_path in ["../etc/passwd", "C:\\out", ".", "./a.rs", ":(glob)**"] {
+    // Path traversal, drive prefixes, current-dir, and git pathspec magic/globs are rejected.
+    for unsafe_path in [
+        "../etc/passwd",
+        "C:\\out",
+        ".",
+        "./a.rs",
+        ":(glob)**",
+        ":!foo",
+        ":^foo",
+        "*.rs",
+    ] {
         assert!(
             matches!(
                 store.select_for_stage(&[unsafe_path.into()]),

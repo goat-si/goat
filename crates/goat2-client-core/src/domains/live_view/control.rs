@@ -5,8 +5,8 @@ use serde_json::json;
 use crate::contracts::RpcRequestSpec;
 use crate::domains::live_view::store::LiveViewStore;
 use crate::domains::live_view::types::{
-    ControlLease, ControlLeaseHolder, LiveViewChange, LiveViewDomainError, LiveViewInputAction,
-    ValidatedLiveViewInput,
+    ControlLease, ControlLeaseHolder, LiveViewAccessMode, LiveViewChange, LiveViewDomainError,
+    LiveViewInputAction, LiveViewSessionStatus, PrivacyCurtainState, ValidatedLiveViewInput,
 };
 use crate::domains::live_view::validation::validate_and_clamp_action;
 
@@ -28,7 +28,8 @@ impl LiveViewStore {
     }
 
     /// Apply a host-issued operator control lease state update.
-    /// Requires a non-empty `lease_id` when granting `LocalOperator` control.
+    /// Grants to `LocalOperator` require an active `Streaming` session, `Control` access mode,
+    /// clear privacy curtain, and a non-empty, non-revoked `lease_id`.
     pub fn apply_control_lease(
         &mut self,
         session_id: &str,
@@ -44,16 +45,39 @@ impl LiveViewStore {
                 reason: "control lease expires_at_ms must be greater than granted_at_ms".into(),
             });
         }
-        if lease.holder == ControlLeaseHolder::LocalOperator
-            && lease
+        if lease.holder == ControlLeaseHolder::LocalOperator {
+            if entry.session.status != LiveViewSessionStatus::Streaming {
+                return Err(LiveViewDomainError::SessionInactive {
+                    session_id: session_id.to_owned(),
+                });
+            }
+            if entry.session.access_mode != LiveViewAccessMode::Control {
+                return Err(LiveViewDomainError::AccessModeDenied {
+                    session_id: session_id.to_owned(),
+                    mode: entry.session.access_mode,
+                });
+            }
+            if let PrivacyCurtainState::Engaged { reason } = entry.session.privacy_curtain {
+                return Err(LiveViewDomainError::PrivacyCurtainActive {
+                    session_id: session_id.to_owned(),
+                    reason,
+                });
+            }
+            let Some(trimmed_id) = lease
                 .lease_id
                 .as_deref()
                 .map(str::trim)
-                .is_none_or(str::is_empty)
-        {
-            return Err(LiveViewDomainError::InvalidFrameMetadata {
-                reason: "local operator control lease requires a non-empty lease_id".into(),
-            });
+                .filter(|id| !id.is_empty())
+            else {
+                return Err(LiveViewDomainError::InvalidFrameMetadata {
+                    reason: "local operator control lease requires a non-empty lease_id".into(),
+                });
+            };
+            if entry.revoked_lease_ids.contains(trimmed_id) {
+                return Err(LiveViewDomainError::LeaseExpired {
+                    session_id: session_id.to_owned(),
+                });
+            }
         }
         let holder = lease.holder;
         let expires_at_ms = lease.expires_at_ms;
@@ -77,7 +101,7 @@ impl LiveViewStore {
             });
         };
         let lease_id = entry.session.control_lease.lease_id.clone();
-        entry.session.control_lease = ControlLease::default();
+        entry.revoke_current_lease();
         self.push_change(LiveViewChange::ControlLeaseChanged {
             session_id: session_id.to_owned(),
             holder: ControlLeaseHolder::None,
@@ -112,7 +136,7 @@ impl LiveViewStore {
                 || now_ms >= session.control_lease.expires_at_ms
             {
                 if let Some(entry) = self.sessions.get_mut(session_id) {
-                    entry.session.control_lease = ControlLease::default();
+                    entry.revoke_current_lease();
                 }
                 self.push_change(LiveViewChange::ControlLeaseChanged {
                     session_id: session_id.to_owned(),

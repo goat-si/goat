@@ -105,6 +105,94 @@ fn privacy_curtain_fails_closed_across_init_stale_frames_and_invalid_metadata() 
 }
 
 #[test]
+fn malformed_restrictive_frame_advances_watermark_and_delayed_lease_replay_is_fenced() {
+    let mut store = LiveViewStore::new("env-1");
+    store
+        .open_session(
+            "lv-2",
+            LiveViewTargetKind::PhoneDevice,
+            "ios-sim-2",
+            LiveViewAccessMode::Control,
+        )
+        .expect("open");
+    store
+        .ingest_frame_telemetry("lv-2", clear_frame(1, 1_000))
+        .expect("clear 1");
+    store
+        .apply_control_lease(
+            "lv-2",
+            ControlLease {
+                holder: ControlLeaseHolder::LocalOperator,
+                lease_id: Some("lease-pre-pause".into()),
+                granted_at_ms: 1_000,
+                expires_at_ms: 20_000,
+            },
+        )
+        .expect("lease");
+
+    // R2-P1-1 regression: malformed zero-width curtained seq 4 advances privacy watermark;
+    // delayed valid clear seq 3 MUST NOT reopen curtain!
+    let mut malformed4 = clear_frame(4, 1_400);
+    malformed4.frame_width = 0;
+    malformed4.curtain_engaged = Some(true);
+    malformed4.curtain_reason = Some(PrivacyCurtainReason::SecureField);
+    assert!(matches!(
+        store.ingest_frame_telemetry("lv-2", malformed4),
+        Err(LiveViewDomainError::InvalidFrameMetadata { .. })
+    ));
+    let delayed3 = store
+        .ingest_frame_telemetry("lv-2", clear_frame(3, 1_300))
+        .expect("delayed clear 3 dropped");
+    assert!(delayed3.frame_redacted);
+    assert_eq!(delayed3.frames_dropped, 1);
+    assert!(matches!(
+        store.prepare_input_action("lv-2", LiveViewInputAction::Tap { x: 10.0, y: 10.0 }, 1_500),
+        Err(LiveViewDomainError::PrivacyCurtainActive { .. })
+    ));
+    // Newer verified clear seq 5 lifts curtain cleanly.
+    let clear5 = store
+        .ingest_frame_telemetry("lv-2", clear_frame(5, 1_500))
+        .expect("clear 5");
+    assert!(!clear5.frame_redacted);
+
+    // R2-P1-2 regression: pause revokes `lease-pre-pause`; replaying it while paused OR after resume fails!
+    store
+        .set_session_status("lv-2", LiveViewSessionStatus::Paused)
+        .expect("pause");
+    assert!(matches!(
+        store.apply_control_lease(
+            "lv-2",
+            ControlLease {
+                holder: ControlLeaseHolder::LocalOperator,
+                lease_id: Some("lease-pre-pause".into()),
+                granted_at_ms: 1_000,
+                expires_at_ms: 20_000,
+            },
+        ),
+        Err(LiveViewDomainError::SessionInactive { .. })
+    ));
+    store
+        .set_session_status("lv-2", LiveViewSessionStatus::Streaming)
+        .expect("resume");
+    assert!(matches!(
+        store.apply_control_lease(
+            "lv-2",
+            ControlLease {
+                holder: ControlLeaseHolder::LocalOperator,
+                lease_id: Some("lease-pre-pause".into()),
+                granted_at_ms: 1_000,
+                expires_at_ms: 20_000,
+            },
+        ),
+        Err(LiveViewDomainError::LeaseExpired { .. })
+    ));
+    assert!(matches!(
+        store.prepare_input_action("lv-2", LiveViewInputAction::Tap { x: 10.0, y: 10.0 }, 1_600),
+        Err(LiveViewDomainError::ControlLeaseRequired { .. })
+    ));
+}
+
+#[test]
 fn telemetry_tracks_fps_drops_stale_and_emits_access_mode_change() {
     let mut store = LiveViewStore::new("env-1");
     store

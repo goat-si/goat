@@ -208,7 +208,7 @@ impl MediaStudioStoreHandle {
     }
 
     pub fn unsubscribe(&self, id: u64) -> Result<bool, FfiParityStoreError> {
-        self.cell.unsubscribe(id)
+        self.cell.unsubscribe(id, meta)
     }
 
     pub fn drain_changes(
