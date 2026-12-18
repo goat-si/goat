@@ -185,10 +185,11 @@ waiting for its request line (Go's `ctx` does the same through `wg.Wait`).
 
 On `goat/f2e4beb1`, base `ccac1f19f1` (macOS, Go 1.27.4 oracle built from this checkout):
 
-- `cargo test --locked -p goat2-pen-node -p goat2-pen-cli` -> exit 0: node lib 6, `tests/switch.rs` 5, `tests/lanes.rs` 4,
-  `tests/failclosed.rs` 4; CLI lib 7, `tests/control.rs` 3 and `tests/oracle.rs` (`t2_go_oracle`) unchanged and green,
-  `tests/t3_control.rs` 3.
-- T3 (`t3_go_and_rust_serve_the_same_home_alike`): one home founded by Go, then served by Rust from a copy; byte-equal
+- `cargo test --locked -p goat2-pen-node -p goat2-pen-cli` -> exit 0 on the final head: node lib 7, `tests/switch.rs` 5,
+  `tests/lanes.rs` 6, `tests/failclosed.rs` 7; CLI lib 7, `tests/control.rs` 3 and `tests/oracle.rs` (`t2_go_oracle`)
+  unchanged and green, `tests/checked_client.rs` 2, `tests/t3_control.rs` 3.
+- T3 (`t3_go_and_rust_serve_the_same_home_alike`): one home founded by Go with an owner record, plus Go's own `hostkeys`
+  record (host key, login user), then served by Rust from a copy; a verified `status` equals the plain one; byte-equal
   `status` (pid masked; Rust `impl` removed, Go `features` removed), `ls`, first `watch` line (`at` masked), first
   `watch.snapshot` frame (Rust `impl` removed), `unknown op` and `bad request` answers; byte-equal CLI output and exit
   codes for `ls`, `ls --json` (daemon and offline), `identity`, `identity --json`, `down` (`stopped pen`) and
@@ -213,7 +214,7 @@ On `goat/f2e4beb1`, base `ccac1f19f1` (macOS, Go 1.27.4 oracle built from this c
   -> exit 0.
 - `python3 scripts/check-layers.py --manifests` and `cargo metadata ... | python3 scripts/check-layers.py` -> `ok, 73
   crates, 0 without a layer, 0 layer violations`. `pnpm check:ratchets` -> exit 0, `rust-file-lines-over-1000` 132 / 134
-  (largest new file `crates/goat2-pen-cli/src/verbs/common.rs`, 605 lines). `node scripts/check-discipline.ts` -> 0
+  (largest new file `crates/goat2-pen-cli/src/verbs/common.rs`, 641 lines). `node scripts/check-discipline.ts` -> 0
   findings. No change to `Cargo.toml` or `Cargo.lock`.
 
 ## Review
