@@ -79,7 +79,14 @@ impl RelayService for Core {
         _peer: Peer,
     ) -> BoxFuture<'static, Response<Body>> {
         let path = req.uri().path().to_owned();
-        Box::pin(async move { Response::new(body(format!("admin {path}"))) })
+        let hung = Arc::clone(&self.hung);
+        Box::pin(async move {
+            if path == "/hang" {
+                hung.store(true, Ordering::SeqCst);
+                return std::future::pending().await;
+            }
+            Response::new(body(format!("admin {path}")))
+        })
     }
     fn close(&self) -> BoxFuture<'static, ()> {
         self.closed.store(true, Ordering::SeqCst);
@@ -231,7 +238,12 @@ async fn get(addr: SocketAddr, path: &str) -> String {
         .await
         .unwrap();
     let mut out = Vec::new();
-    let _ = tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut out)).await;
+    // A refused connection is closed at once (possibly reset); a served one answers. Either way the read ends.
+    let ended = tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut out)).await;
+    assert!(
+        ended.is_ok(),
+        "GET {path}: neither answered nor closed within 5 s"
+    );
     String::from_utf8_lossy(&out).into_owned()
 }
 
@@ -675,4 +687,37 @@ fn p3d_accept_errors_split_as_go_temporary() {
         ErrorKind::InvalidInput
     )));
     assert!(!temporary_accept_error(&IoError::from_raw_os_error(9)));
+}
+
+/// Review round 2: the admin listener still busy past the grace period while the public loop already ended must not
+/// await the public loop twice.
+#[tokio::test]
+async fn p3d_a_busy_admin_listener_past_the_grace_period_ends_serving_cleanly() {
+    let f = Arc::new(Factory::new());
+    let mut opts = ServeOptions::new("127.0.0.1:0", TlsMode::Plain);
+    opts.shutdown_grace = Duration::from_millis(200);
+    opts.admin_listen = "127.0.0.1:0".into();
+    let (admin_tx, admin_rx) = oneshot::channel();
+    opts.admin_ready = Some(Box::new(move |a| {
+        let _ = admin_tx.send(a);
+    }));
+    let r = start(opts, f.clone()).await;
+    let admin = admin_rx.await.unwrap();
+    // A request the admin handler never answers keeps the admin listener busy past the grace period.
+    let mut hung = TcpStream::connect(admin).await.unwrap();
+    hung.write_all(b"GET /hang HTTP/1.1\r\nHost: h\r\n\r\n")
+        .await
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !f.core.hung.load(Ordering::SeqCst) {
+        assert!(tokio::time::Instant::now() < deadline);
+        // discipline-allow: test-fixed-sleep poll interval inside a bounded deadline loop
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    r.stop.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), r.done)
+        .await
+        .expect("serving did not return")
+        .expect("serving panicked")
+        .unwrap();
 }

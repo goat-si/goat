@@ -506,18 +506,23 @@ where
     let saved = tokio::task::spawn_blocking(move || k.save(true))
         .await
         .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())));
-    let drain = async {
-        if serve_error.is_none() {
-            let _ = (&mut public).await;
-        }
-        while tasks.join_next().await.is_some() {}
-    };
-    if tokio::time::timeout_at(grace, drain).await.is_err() {
-        // Past the grace period every connection still open is dropped: aborting an accept loop drops the
-        // connection tasks it owns.
+    // The public loop is awaited at most once to its end: `public_done` records whether that happened.
+    let mut public_done = serve_error.is_some();
+    if !public_done && tokio::time::timeout_at(grace, &mut public).await.is_ok() {
+        public_done = true;
+    }
+    let tasks_done =
+        tokio::time::timeout_at(grace, async { while tasks.join_next().await.is_some() {} })
+            .await
+            .is_ok();
+    // Past the grace period every connection still open is dropped: aborting an accept loop drops the connection
+    // tasks it owns.
+    if !public_done {
         public.abort();
-        tasks.abort_all();
         let _ = public.await;
+    }
+    if !tasks_done {
+        tasks.abort_all();
         while tasks.join_next().await.is_some() {}
     }
     let saved =

@@ -184,28 +184,63 @@ fn parse_origin(s: &str) -> Option<OriginParts> {
     })
 }
 
-/// Go's `parseHost`: a bracketed IPv6 literal, or a name of URL host characters (any non-ASCII, ASCII letters and
-/// digits, `-._~!$&'()*+,;=:<>"`, and percent escapes of non-ASCII bytes or `%25`), then an optional numeric port.
-/// The host with its escapes decoded, as `u.Host`.
+/// Go's `parseHost` (Go 1.26, strict colons): a bracketed IPv6 literal (an RFC 6874 zone after `%25`) with an
+/// optional `:port`; else a name whose port starts at its first colon and must be digits; every ASCII byte one of
+/// letters, digits, `-._~!$&'()*+,;=:[]<>"`, and percent escapes only of non-ASCII bytes or `%25`. The host with its
+/// escapes decoded, as `u.Host`.
 fn go_parse_host(host: &str) -> Option<String> {
-    if let Some(inner) = host.strip_prefix('[') {
-        let close = inner.find(']')?;
-        let after = &inner[close + 1..];
-        if !after.is_empty() && !after.starts_with(':') {
+    if let Some(open) = host.rfind('[') {
+        let close = host.rfind(']')?;
+        if close < open {
             return None;
         }
-        if !after.bytes().skip(1).all(|b| b.is_ascii_digit()) {
+        let colon_port = &host[close + 1..];
+        if !valid_optional_port(colon_port) {
             return None;
         }
-        inner[..close].parse::<std::net::Ipv6Addr>().ok()?;
-        return Some(host.to_owned());
+        let hostname = &host[open + 1..close];
+        let unescaped = match hostname.find("%25") {
+            Some(z) => {
+                let addr = go_unescape(&hostname[..z], false)?;
+                let zone = go_unescape(&hostname[z..], true)?;
+                format!("{addr}{zone}")
+            }
+            None => go_unescape(hostname, false)?,
+        };
+        // netip.ParseAddr: an IPv6 address with an optional non-empty zone; IPv4 is not an IP-literal.
+        let (addr, zone) = match unescaped.split_once('%') {
+            Some((a, z)) => (a, Some(z)),
+            None => (unescaped.as_str(), None),
+        };
+        if zone.is_some_and(str::is_empty) || addr.parse::<std::net::Ipv6Addr>().is_err() {
+            return None;
+        }
+        return Some(format!("[{unescaped}]{colon_port}"));
     }
-    if let Some(i) = host.rfind(':')
-        && !host[i + 1..].bytes().all(|b| b.is_ascii_digit())
+    if let Some(i) = host.find(':')
+        && !valid_optional_port(&host[i..])
     {
         return None;
     }
-    let b = host.as_bytes();
+    go_unescape(host, false)
+}
+
+/// `validOptionalPort`: empty, or a colon and digits.
+fn valid_optional_port(port: &str) -> bool {
+    match port.strip_prefix(':') {
+        None => port.is_empty(),
+        Some(digits) => digits.bytes().all(|b| b.is_ascii_digit()),
+    }
+}
+
+/// The ASCII bytes Go's `shouldEscape` lets through in a host or a zone.
+fn host_byte(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:[]<>\"".contains(&c)
+}
+
+/// Go's `unescape` in `encodeHost` mode (or `encodeZone` when `zone`).
+fn go_unescape(s: &str, zone: bool) -> Option<String> {
+    let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
@@ -218,14 +253,20 @@ fn go_parse_host(host: &str) -> Option<String> {
             ) else {
                 return None;
             };
-            if hi < 8 && &b[i..i + 3] != b"%25" {
+            let v = (hi * 16 + lo) as u8;
+            let pct25 = &b[i..i + 3] == b"%25";
+            if !zone && hi < 8 && !pct25 {
                 return None;
             }
-            out.push((hi * 16 + lo) as u8);
+            if zone && !pct25 && v != b' ' && (v >= 0x80 || !host_byte(v)) {
+                // Go asks shouldEscape(v, encodeHost), which is true for every byte at or past 0x80 too.
+                return None;
+            }
+            out.push(v);
             i += 3;
             continue;
         }
-        if c < 0x80 && !(c.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:<>\"".contains(&c)) {
+        if c < 0x80 && !host_byte(c) {
             return None;
         }
         out.push(c);

@@ -130,6 +130,16 @@ each with a test that failed before the fix:
 - P2 the push HTTP client's pool release could wait past the request deadline; the connection tests could pass on
   a timed-out read or a sleep: fixed.
 
+Round 2, same reviewer, on `86a5d902`: REQUEST CHANGES, 1 P0, 1 P1, 1 P2; every round-1 regression case passed.
+
+- P0 shutdown awaited the public accept loop twice when it had ended and the admin listener was still busy at the
+  deadline (`JoinHandle polled after completion`): each is now awaited to its end at most once
+  (`p3d_a_busy_admin_listener_past_the_grace_period_ends_serving_cleanly` panics on the round-2 code).
+- P1 origins: Go 1.26's strict colons (`https://a:b:443`, `https://a:42:` refused) and RFC 6874 zones
+  (`https://[fe80::1%25eth0]:8443` accepted, `[1.2.3.4]` and an empty zone refused) are ported from
+  `net/url` `parseHost`; five more command lines in the differential test.
+- P2 the admission test's read helper now fails on a timeout.
+
 ## Verification Proofs
 
 See "Verification Proofs" in the PR for the exact head; on this branch:

@@ -160,6 +160,21 @@ fn p3d_ws_ticket_origins_parse_as_go() {
             "https://bücher.test"
         ]
     );
+    // Go 1.26's strict colons and RFC 6874 zones.
+    assert_eq!(
+        parse_ws_ticket_allowed_origins("https://[fe80::1%25eth0]:8443,https://a:,https://[::1]")
+            .unwrap(),
+        ["https://[fe80::1%eth0]:8443", "https://a:", "https://[::1]"]
+    );
+    for bad in [
+        "https://a:b:443",
+        "https://a:42:",
+        "https://[1.2.3.4]",
+        "https://[fe80::1%25]",
+        "https://[::1]x",
+    ] {
+        assert!(parse_ws_ticket_allowed_origins(bad).is_err(), "{bad}");
+    }
     for bad in [
         "https://x%zz.test",
         "https://x%41.test",

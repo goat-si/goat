@@ -269,6 +269,14 @@ fn p3d_bad_relay_serve_command_lines_match_go() {
         with(&["--ws-ticket-allowed-origins", "https://a.test?q=1"]),
         with(&["--ws-ticket-allowed-origins", "https://a.test:x"]),
         with(&["--ws-ticket-allowed-origins", "http://[::2]:80"]),
+        with(&["--ws-ticket-allowed-origins", "https://a:b:443"]),
+        with(&["--ws-ticket-allowed-origins", "https://a:42:"]),
+        with(&["--ws-ticket-allowed-origins", "https://[1.2.3.4]"]),
+        with(&["--ws-ticket-allowed-origins", "https://[fe80::1%25]"]),
+        with(&[
+            "--ws-ticket-allowed-origins",
+            "http://[fe80::1%25eth0]:8443",
+        ]),
         with(&["--entitlement-keys-file", &numeric_x]),
         with(&[
             "--quota-fps",
