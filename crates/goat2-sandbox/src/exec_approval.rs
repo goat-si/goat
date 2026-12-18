@@ -47,101 +47,106 @@ fn ct_eq_hex(a: &str, b: &str) -> bool {
     diff == 0
 }
 
-/// Skip a leading `env` wrapper (`/usr/bin/env`, `env`, `-i`, `-u VAR`, `KEY=VAL`, `--`) to locate
-/// the real invoked shell binary and its argument slice.
+/// Skip one or more leading `env` wrappers (`/usr/bin/env`, `env`, `-i`, `-u VAR`, `KEY=VAL`, `--`)
+/// to locate the real invoked shell binary and its argument slice.
 ///
-/// Fails closed on GNU `env -S` / `--split-string` or unknown `env` flags so attackers cannot
-/// smuggle login-shell invocations (`env -S "bash -lc 'evil'"`) past single-script pinning.
-fn unwrap_env_prefix<'a>(argv: &'a [&'a str]) -> Result<&'a [&'a str], ExecApprovalError> {
-    let Some(first) = argv.first().copied() else {
-        return Ok(argv);
-    };
-    let basename = Path::new(first)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or(first);
-    if basename != "env" {
-        return Ok(argv);
-    }
-    let mut idx = 1usize;
-    while idx < argv.len() {
-        let tok = argv[idx];
-        if tok == "--" {
-            return Ok(&argv[idx + 1..]);
+/// Fails closed on GNU `env -S`/`--split-string`, `env -a`/`--argv0` (which can spoof `argv[0]`
+/// into `-bash` to trigger login-shell mode), and any unknown `env` flag.
+fn unwrap_env_prefix<'a>(mut argv: &'a [&'a str]) -> Result<&'a [&'a str], ExecApprovalError> {
+    loop {
+        let Some(first) = argv.first().copied() else {
+            return Ok(argv);
+        };
+        let basename = Path::new(first)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(first);
+        if basename != "env" {
+            return Ok(argv);
         }
-        if tok == "-S"
-            || tok == "--split-string"
-            || tok.starts_with("-S")
-            || tok.starts_with("--split-string=")
-            || (tok.starts_with('-')
-                && !tok.starts_with("--")
-                && tok.len() > 2
-                && tok[1..].contains('S'))
-        {
-            return Err(ExecApprovalError::InvalidInput(
-                "env -S/--split-string is forbidden for single-script approval".into(),
-            ));
-        }
-        if matches!(
-            tok,
-            "-i" | "-" | "-0" | "-v" | "--ignore-environment" | "--null" | "--debug"
-        ) {
-            idx += 1;
-            continue;
-        }
-        if matches!(
-            tok,
-            "-u" | "-C"
-                | "--unset"
-                | "--chdir"
-                | "--argv0"
-                | "--block-signal"
-                | "--default-signal"
-                | "--ignore-signal"
-        ) {
-            if idx + 1 >= argv.len() {
+        let mut idx = 1usize;
+        while idx < argv.len() {
+            let tok = argv[idx];
+            if tok == "--" {
+                idx += 1;
+                break;
+            }
+            if tok == "-S"
+                || tok == "--split-string"
+                || tok.starts_with("-S")
+                || tok.starts_with("--split-string=")
+                || tok == "-a"
+                || tok == "--argv0"
+                || tok.starts_with("-a")
+                || tok.starts_with("--argv0=")
+                || (tok.starts_with('-')
+                    && !tok.starts_with("--")
+                    && tok.len() > 2
+                    && (tok[1..].contains('S') || tok[1..].contains('a')))
+            {
                 return Err(ExecApprovalError::InvalidInput(format!(
-                    "env option {tok:?} requires an argument"
+                    "env option {tok:?} is forbidden for single-script approval"
                 )));
             }
-            idx += 2;
-            continue;
+            if matches!(
+                tok,
+                "-i" | "-"
+                    | "-0"
+                    | "-v"
+                    | "--ignore-environment"
+                    | "--null"
+                    | "--debug"
+                    | "--block-signal"
+                    | "--default-signal"
+                    | "--ignore-signal"
+            ) {
+                idx += 1;
+                continue;
+            }
+            if matches!(tok, "-u" | "-C" | "--unset" | "--chdir") {
+                if idx + 1 >= argv.len() {
+                    return Err(ExecApprovalError::InvalidInput(format!(
+                        "env option {tok:?} requires an argument"
+                    )));
+                }
+                idx += 2;
+                continue;
+            }
+            if tok.starts_with("-u")
+                || tok.starts_with("-C")
+                || tok.starts_with("--unset=")
+                || tok.starts_with("--chdir=")
+                || tok.starts_with("--block-signal=")
+                || tok.starts_with("--default-signal=")
+                || tok.starts_with("--ignore-signal=")
+                || is_posix_env_assignment_token(tok)
+            {
+                idx += 1;
+                continue;
+            }
+            if tok.starts_with('-') {
+                return Err(ExecApprovalError::InvalidInput(format!(
+                    "unsupported env option {tok:?} is forbidden for single-script approval"
+                )));
+            }
+            break;
         }
-        if tok.starts_with("-u")
-            || tok.starts_with("-C")
-            || tok.starts_with("--unset=")
-            || tok.starts_with("--chdir=")
-            || tok.starts_with("--argv0=")
-            || tok.starts_with("--block-signal=")
-            || tok.starts_with("--default-signal=")
-            || tok.starts_with("--ignore-signal=")
-            || is_posix_env_assignment_token(tok)
-        {
-            idx += 1;
-            continue;
-        }
-        if tok.starts_with('-') {
-            return Err(ExecApprovalError::InvalidInput(format!(
-                "unsupported env option {tok:?} is forbidden for single-script approval"
-            )));
-        }
-        break;
+        argv = &argv[idx..];
     }
-    Ok(&argv[idx..])
 }
 
 /// Extract the exact raw script bytes when `argv` invokes a POSIX login shell with a single `-c`
 /// script (`sh -lc`, `bash -l -c`, `bash -e -l -c`, `bash --noprofile -l -c`, `bash -lce`,
-/// `bash -c -l`, `bash -o login -c`, `env bash -lc`, etc.).
+/// `bash +lc`, `bash -c -l`, `bash -o login -c`, `bash -oe errexit -l -c`, nested `env`, etc.).
 ///
 /// Security invariants:
-/// - Models real POSIX/bash boolean `-c` option parsing: scans all shell options (`-e`, `+e`,
-///   `-o`/`+o`/`-O`/`+O`, `--login`, `--norc`, `--noprofile`, `--rcfile`, combined flag clusters
-///   like `-lce`), stops option parsing at `--`, `-`, or the first non-option operand, and binds
-///   the first operand as the `-c` command string.
-/// - Fails closed on `env -S` / `--split-string`, malformed/ambiguous flag clusters containing `c`
-///   or `l`, missing `-c` script payload, or any trailing positional arguments (`$0`, `$1`, ...)
-///   after a login-shell `-c <script>`.
+/// - Models real POSIX/bash boolean `-c` option parsing across both `-` and `+` short flag
+///   clusters (every `o`/`O` in a cluster consumes one following option argument; `l` and `c`
+///   activate login/command mode under both `-` and `+` matching live bash behavior), long
+///   options (`--login`, `--norc`, `--noprofile`, `--rcfile`, `--init-file`), and `--`/`-`.
+/// - Fails closed on `env -S`/`--split-string`, `env -a`/`--argv0`, unknown `env` options,
+///   malformed/ambiguous flag clusters containing `c` or `l`, missing `-c` script payload, or any
+///   trailing positional arguments (`$0`, `$1`, ...) after a login-shell `-c <script>`.
 /// - Returns `Ok(None)` for non-shell or non-login shell commands.
 pub fn extract_login_shell_single_script(
     argv: &[&str],
@@ -186,69 +191,46 @@ pub fn extract_login_shell_single_script(
             continue;
         }
         if arg.starts_with("--") {
-            // Standard shell long options such as `--norc`, `--noprofile`, `--posix`, `--rcfile=...`.
             i += 1;
             continue;
         }
-        if matches!(arg, "-o" | "+o" | "-O" | "+O") {
-            let Some(&opt) = effective.get(i + 1) else {
-                return Err(ExecApprovalError::InvalidInput(format!(
-                    "shell {arg} flag requires an option name"
-                )));
-            };
-            if arg == "-o" && opt == "login" {
-                is_login = true;
-            }
-            i += 2;
-            continue;
-        }
-        if arg.starts_with("-o") && arg.len() > 2 {
-            if &arg[2..] == "login" {
-                is_login = true;
-            }
+        if arg == "-ologin" {
+            is_login = true;
             i += 1;
             continue;
         }
-        if (arg.starts_with("+o") || arg.starts_with("-O") || arg.starts_with("+O"))
-            && arg.len() > 2
-        {
-            i += 1;
-            continue;
-        }
-        if arg.starts_with('+') && arg.len() >= 2 {
-            i += 1;
-            continue;
-        }
-        if arg.starts_with('-') && arg.len() >= 2 {
+        if (arg.starts_with('-') || arg.starts_with('+')) && arg.len() >= 2 {
             let flags = &arg[1..];
-            if flags.bytes().all(|b| b.is_ascii_alphabetic()) {
-                if flags.contains('l') {
+            if !flags.bytes().all(|b| b.is_ascii_alphabetic()) {
+                if flags.contains('c') || flags.contains('l') {
+                    return Err(ExecApprovalError::InvalidInput(format!(
+                        "ambiguous shell option cluster {arg:?} is forbidden for single-script approval"
+                    )));
+                }
+                break;
+            }
+            let mut option_arg_kinds = Vec::new();
+            for ch in flags.chars() {
+                match ch {
+                    'l' => is_login = true,
+                    'c' => saw_c = true,
+                    'o' | 'O' => option_arg_kinds.push(ch),
+                    _ => {}
+                }
+            }
+            i += 1;
+            for kind in option_arg_kinds {
+                let Some(&opt) = effective.get(i) else {
+                    return Err(ExecApprovalError::InvalidInput(format!(
+                        "shell {arg} flag requires an option name"
+                    )));
+                };
+                if kind == 'o' && opt == "login" {
                     is_login = true;
                 }
-                if flags.contains('c') {
-                    saw_c = true;
-                }
-                if flags.ends_with('o') || flags.ends_with('O') {
-                    let Some(&opt) = effective.get(i + 1) else {
-                        return Err(ExecApprovalError::InvalidInput(format!(
-                            "shell {arg} flag requires an option name"
-                        )));
-                    };
-                    if flags.ends_with('o') && opt == "login" {
-                        is_login = true;
-                    }
-                    i += 2;
-                    continue;
-                }
                 i += 1;
-                continue;
             }
-            if flags.contains('c') || flags.contains('l') {
-                return Err(ExecApprovalError::InvalidInput(format!(
-                    "ambiguous shell option cluster {arg:?} is forbidden for single-script approval"
-                )));
-            }
-            break;
+            continue;
         }
         // First non-option operand stops shell option parsing.
         break;
