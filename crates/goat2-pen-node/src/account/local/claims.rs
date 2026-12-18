@@ -311,8 +311,6 @@ mod tests {
     fn refresh_delay_table() {
         let now = UNIX_EPOCH + Duration::from_secs(1_000_000);
         let lead = Duration::from_secs(300);
-        let at = |s: u64| UNIX_EPOCH + Duration::from_secs(s);
-        let _ = at;
         let cases: &[(&str, Duration, bool)] = &[
             // no claims: now
             (r#"{}"#, Duration::ZERO, true),

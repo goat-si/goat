@@ -60,12 +60,11 @@ pub(crate) fn poke_vouch(acct: &Account) {
 /// (`vouch.go:60-90`), called once this node is known to be a voucher.
 pub(crate) fn mesh_vouch_counts(
     acct: &Account,
-    account: &str,
+    _account: &str,
     v: &View,
 ) -> Result<MeshVouchStatus, String> {
     if empty(acct) {
         // An empty vouch journal: every other member is pending.
-        let _ = account;
         let me = &acct.core.keys().node_id;
         let pending = v.members.values().filter(|m| &m.node_id != me).count();
         return Ok(MeshVouchStatus {
