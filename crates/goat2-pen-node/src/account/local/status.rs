@@ -21,7 +21,7 @@ use super::super::client::{
     Client, ClientError, Ctx, DEFAULT_URL, EarlyAccessStatus, NO_SERVICE_YET, Sentinel,
     is_loopback_host, normalize_code, valid_early_access_code,
 };
-use super::entitlement::{
+use super::claims::{
     decode_entitlement_early_access, entitlement_allows_relay, entitlement_refuses_relay,
 };
 use super::seams;

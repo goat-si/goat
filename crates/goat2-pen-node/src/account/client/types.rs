@@ -741,7 +741,7 @@ mod tests {
         let (_, r) = unmarshal::<Token>(br#"{"mesh":5}"#);
         assert_eq!(
             r.unwrap_err(),
-            "json: cannot unmarshal number into Go struct field login.Token.mesh of type login.OfferedMesh"
+            "json: cannot unmarshal number into Go struct field Token.mesh of type login.OfferedMesh"
         );
         let (e, r) = unmarshal::<EntitlementRefreshResult>(
             br#"{"entitlement":"t","activeHosts":2,"activePhones":null,"maxHosts":0}"#,

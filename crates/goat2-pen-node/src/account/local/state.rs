@@ -472,4 +472,135 @@ mod tests {
         assert_eq!(String::from_utf8(y.encode()).unwrap(), empty);
         assert_eq!(trim_bytes(b" \n tok \r\n"), b"tok");
     }
+
+    /// Go's files and reads (tests/p2g_local_oracle.json, written by the Go daemon's own persist and load functions).
+    #[test]
+    fn go_oracle_files_and_reads() {
+        let f: serde_json::Value =
+            serde_json::from_str(include_str!("../../../tests/p2g_local_oracle.json")).unwrap();
+        let file = |name: &str| -> String {
+            f["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|x| x["name"] == name)
+                .unwrap()["bytes"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let full = LocalAccountState {
+            account_id: "acct_1".into(),
+            login_url: "https://auth.example".into(),
+            provider: "google".into(),
+            identities: vec![
+                AccountIdentity {
+                    provider: "google".into(),
+                    provider_sub: "g-1".into(),
+                    email: "a<b@example.com".into(),
+                    display_name: "A".into(),
+                    verified: true,
+                    linked_at: 1_700_000_000_000,
+                },
+                AccountIdentity {
+                    provider: "github".into(),
+                    provider_sub: "h-2".into(),
+                    ..AccountIdentity::default()
+                },
+            ],
+            push_device_ids: vec!["dev-1".into(), "dev:2".into()],
+            entitlement_raw: Zeroizing::new(b"secret-jwt".to_vec()),
+            mesh_vouched: true,
+        };
+        assert_eq!(
+            String::from_utf8(full.encode()).unwrap(),
+            file("account_state.json#0")
+        );
+        assert_eq!(
+            LocalAccountState::decode(file("account_state.json#0").as_bytes()).unwrap(),
+            full.without_secret()
+        );
+        let ent_only = LocalAccountState {
+            account_id: "a".into(),
+            entitlement_raw: Zeroizing::new(b"secret-jwt".to_vec()),
+            ..Default::default()
+        };
+        assert_eq!(
+            String::from_utf8(ent_only.encode()).unwrap(),
+            file("account_state.json#1")
+        );
+        assert_eq!(
+            String::from_utf8(LocalAccountState::default().encode()).unwrap(),
+            file("account_state.json#2")
+        );
+        assert_eq!(
+            trim_bytes(b" tok-1 \n"),
+            file("entitlement.token").as_bytes()
+        );
+        let intent = DeleteIntent {
+            account_id: "acct_1".into(),
+            login_url: "https://auth.example".into(),
+            started_at_ms: 1_700_000_000_000,
+            remote_deleted: false,
+        };
+        assert_eq!(
+            String::from_utf8(intent.encode()).unwrap(),
+            file("delete_intent.json#0")
+        );
+        let done = DeleteIntent {
+            remote_deleted: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            String::from_utf8(done.encode()).unwrap(),
+            file("delete_intent.json#1")
+        );
+        let dir = tempfile::Builder::new()
+            .prefix("p2g-local-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let home = Home::open_dir_with(
+            goat2_pen_proto::wire::ChannelTag::Release,
+            &dir.path().join("pen"),
+            Some(dir.path()),
+        )
+        .unwrap();
+        let reads = f["reads"].as_array().unwrap();
+        assert!(reads.len() >= 14);
+        for r in reads {
+            let _ = home.remove(ACCOUNT_STATE_FILE);
+            let _ = home.remove(ENTITLEMENT_TOKEN_FILE);
+            if let Some(s) = r["state"].as_str() {
+                home.write_atomic(ACCOUNT_STATE_FILE, s.as_bytes(), 0o600)
+                    .unwrap();
+            }
+            if let Some(t) = r["token"].as_str() {
+                home.write_atomic(ENTITLEMENT_TOKEN_FILE, t.as_bytes(), 0o600)
+                    .unwrap();
+            }
+            let (st, logs) = load_local_account_state(&home);
+            let loaded = match &st {
+                None => "null".to_owned(),
+                Some(st) => {
+                    let mut b = st.encode();
+                    b.pop();
+                    String::from_utf8(b).unwrap()
+                }
+            };
+            let what = r["state"].clone();
+            assert_eq!(loaded, r["loaded"].as_str().unwrap(), "{what}");
+            assert_eq!(
+                st.map(|s| s.entitlement()).unwrap_or_default(),
+                r["entitlement"].as_str().unwrap(),
+                "{what}"
+            );
+            let want: Vec<String> = r["logs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|l| l.as_str().unwrap().to_owned())
+                .collect();
+            assert_eq!(logs, want, "{what}");
+        }
+    }
 }

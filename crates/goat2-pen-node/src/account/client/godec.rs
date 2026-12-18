@@ -13,7 +13,7 @@ use goat2_pen_proto::strictjson::{self, Fields, Value};
 /// One decode: the top-level Go type's name, the JSON path of the field being decoded and the first error.
 pub(crate) struct Dec {
     top: &'static str,
-    path: Vec<&'static str>,
+    path: Vec<String>,
     pub(crate) err: Option<String>,
 }
 
@@ -37,21 +37,27 @@ impl Dec {
         }
     }
 
-    fn type_error(&mut self, value: String, field: &'static str, gotype: &str) {
+    fn record(&mut self, value: String, last: String, gotype: &str, element: bool) {
         if self.err.is_some() {
             return;
         }
         let mut path = self.path.clone();
-        path.push(field);
+        path.push(last);
         let path = path.join(".");
-        self.err = Some(if self.top.is_empty() && path.is_empty() {
-            format!("json: cannot unmarshal {value} into Go value of type {gotype}")
-        } else {
-            format!(
-                "json: cannot unmarshal {value} into Go struct field {}.{path} of type {gotype}",
-                self.top
-            )
-        });
+        // Go 1.27 (v1 on the v2 engine): a struct member is a "Go struct field", an element of a slice is not.
+        let into = if element { "" } else { "Go struct field " };
+        self.err = Some(format!(
+            "json: cannot unmarshal {value} into {into}{}.{path} of type {gotype}",
+            self.top
+        ));
+    }
+
+    fn type_error(&mut self, value: String, field: &str, gotype: &str) {
+        self.record(value, field.to_owned(), gotype, false);
+    }
+
+    fn element_error(&mut self, value: String, field: &str, index: usize, gotype: &str) {
+        self.record(value, format!("{field}.{index}"), gotype, true);
     }
 
     /// A `string` field.
@@ -160,7 +166,7 @@ impl Dec {
                         match it {
                             Value::Null => {}
                             Value::String(x) => x.clone_into(&mut s),
-                            it => self.type_error(kind(it).into(), name, "string"),
+                            it => self.element_error(kind(it).into(), name, i, "string"),
                         }
                         out.push(s);
                     }
@@ -173,7 +179,7 @@ impl Dec {
 
     /// Decodes a nested value under `name` (for errors' field path).
     pub(crate) fn nested(&mut self, name: &'static str, apply: impl FnOnce(&mut Dec)) {
-        self.path.push(name);
+        self.path.push(name.to_owned());
         apply(self);
         self.path.pop();
     }
@@ -195,7 +201,7 @@ impl Dec {
             match v {
                 Value::Null => {}
                 Value::Object(_) => {
-                    self.path.push(name);
+                    self.path.push(name.to_owned());
                     apply(self, v);
                     self.path.pop();
                 }
@@ -219,16 +225,20 @@ impl Dec {
                 Value::Array(items) => {
                     let prev = dst.take().unwrap_or_default();
                     let mut out = Vec::with_capacity(items.len());
-                    self.path.push(name);
+                    self.path.push(name.to_owned());
                     for (i, it) in items.iter().enumerate() {
                         let mut x = prev.get(i).cloned().unwrap_or_default();
                         match it {
                             Value::Null => {}
-                            Value::Object(_) => apply(self, it, &mut x),
+                            Value::Object(_) => {
+                                self.path.push(i.to_string());
+                                apply(self, it, &mut x);
+                                self.path.pop();
+                            }
                             it => {
                                 self.path.pop();
-                                self.type_error(kind(it).into(), name, gotype);
-                                self.path.push(name);
+                                self.element_error(kind(it).into(), name, i, gotype);
+                                self.path.push(name.to_owned());
                             }
                         }
                         out.push(x);
@@ -267,7 +277,7 @@ pub(crate) trait GoJson: Default {
 /// `json.Unmarshal(body, &out)`: the value (with every field that decoded) and the first error.
 pub(crate) fn unmarshal_into<T: GoJson>(body: &[u8], out: &mut T) -> Result<(), String> {
     let v = strictjson::parse(body).map_err(|e| e.to_string())?;
-    let mut d = Dec::new(T::NAME);
+    let mut d = Dec::new(T::NAME.rsplit('.').next().unwrap_or_default());
     match &v {
         Value::Null => {}
         Value::Object(_) => out.apply(&mut d, &v),

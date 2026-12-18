@@ -14,6 +14,7 @@
 //!
 //! Owner: lane P2-G (account), part `local`.
 
+mod claims;
 mod entitlement;
 mod logout;
 mod ops;
@@ -32,11 +33,12 @@ use goat2_pen_proto::control::answers::AccountMeshJoinStatus;
 
 // The API the other parts and the integrator use; `account/mod.rs` (the lead's) keeps this module private until then.
 #[allow(unused_imports)]
-pub use entitlement::{
-    EntitlementCell, EntitlementTiming, REFRESH_LEAD, REFRESH_MAX_BACKOFF, REFRESH_MIN_BACKOFF,
-    compute_entitlement_refresh_delay, decode_entitlement_early_access, decode_entitlement_timing,
-    entitlement_allows_relay, entitlement_refuses_relay,
+pub use claims::{
+    EntitlementTiming, compute_entitlement_refresh_delay, decode_entitlement_early_access,
+    decode_entitlement_timing, entitlement_allows_relay, entitlement_refuses_relay,
 };
+#[allow(unused_imports)]
+pub use entitlement::{EntitlementCell, REFRESH_LEAD, REFRESH_MAX_BACKOFF, REFRESH_MIN_BACKOFF};
 #[allow(unused_imports)]
 pub use logout::{
     PUSH_REVOKE_TIMEOUT, PushRevoker, new_http_push_revoker, push_revoke_context,
