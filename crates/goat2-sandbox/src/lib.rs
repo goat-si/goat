@@ -12,6 +12,7 @@ pub mod exec_reviewer;
 pub mod launch;
 pub mod limits;
 pub mod linux;
+mod login_shell_script;
 pub mod macos;
 pub mod permission_ceiling;
 pub mod policy;
