@@ -8,6 +8,7 @@ import UIKit
 /// - Keyed height cache across structural updates & scroll reuse, invalidated on itemWidth / theme / Dynamic Type
 final class FeedCollectionViewLayout: UICollectionViewLayout {
   static let estimatedHeight: CGFloat = 64
+  static let maxCachedHeights = 512
 
   private let sideInsets: FeedSideInsets
   /// Supplies the data source's `ExactRowID` for a given live index path item (never reads `model.rows` directly
@@ -29,8 +30,12 @@ final class FeedCollectionViewLayout: UICollectionViewLayout {
   private var needsFullRebuild = true
   private var pendingTailAppendCount = 0
 
-  /// Measured heights keyed by `ExactRowID` at `preparedItemWidth`.
+  /// Measured heights keyed by `ExactRowID` at `preparedItemWidth`, bounded to avoid unbounded growth.
   private var cachedHeights: [ExactRowID: CGFloat] = [:]
+  private var cachedHeightGeneration: [ExactRowID: UInt64] = [:]
+  private var cachedHeightOrder: [(id: ExactRowID, gen: UInt64)] = []
+  private var cachedHeightOrderHead = 0
+  private var nextCachedHeightGen: UInt64 = 0
 
   init(sideInsets: FeedSideInsets) {
     self.sideInsets = sideInsets
@@ -61,16 +66,60 @@ final class FeedCollectionViewLayout: UICollectionViewLayout {
 
   func invalidateHeight(for id: ExactRowID) {
     cachedHeights.removeValue(forKey: id)
+    cachedHeightGeneration.removeValue(forKey: id)
   }
 
   func invalidateAllHeights() {
     cachedHeights.removeAll(keepingCapacity: true)
+    cachedHeightGeneration.removeAll(keepingCapacity: true)
+    cachedHeightOrder.removeAll(keepingCapacity: true)
+    cachedHeightOrderHead = 0
     needsFullRebuild = true
     pendingTailAppendCount = 0
   }
 
+  /// Releases the height lookup dictionary on memory warning without disrupting active Fenwick heights.
+  func purgeCachedHeights() {
+    cachedHeights.removeAll(keepingCapacity: false)
+    cachedHeightGeneration.removeAll(keepingCapacity: false)
+    cachedHeightOrder.removeAll(keepingCapacity: false)
+    cachedHeightOrderHead = 0
+  }
+
+  var cachedHeightCount: Int { cachedHeights.count }
+  var cachedHeightOrderCountForTesting: Int { cachedHeightOrder.count - cachedHeightOrderHead }
+
   func cachedHeight(for id: ExactRowID) -> CGFloat? {
     cachedHeights[id]
+  }
+
+  private func recordCachedHeight(_ height: CGFloat, for id: ExactRowID) {
+    nextCachedHeightGen &+= 1
+    let gen = nextCachedHeightGen
+    cachedHeights[id] = height
+    cachedHeightGeneration[id] = gen
+    cachedHeightOrder.append((id: id, gen: gen))
+    while cachedHeights.count > Self.maxCachedHeights, cachedHeightOrderHead < cachedHeightOrder.count {
+      let entry = cachedHeightOrder[cachedHeightOrderHead]
+      cachedHeightOrderHead += 1
+      if cachedHeightGeneration[entry.id] == entry.gen {
+        cachedHeights.removeValue(forKey: entry.id)
+        cachedHeightGeneration.removeValue(forKey: entry.id)
+      }
+    }
+    if cachedHeightOrderHead >= Self.maxCachedHeights ||
+       cachedHeightOrder.count > Self.maxCachedHeights * 2 {
+      var compacted: [(id: ExactRowID, gen: UInt64)] = []
+      compacted.reserveCapacity(cachedHeights.count)
+      for i in cachedHeightOrderHead..<cachedHeightOrder.count {
+        let entry = cachedHeightOrder[i]
+        if cachedHeightGeneration[entry.id] == entry.gen {
+          compacted.append(entry)
+        }
+      }
+      cachedHeightOrder = compacted
+      cachedHeightOrderHead = 0
+    }
   }
 
   func height(at index: Int) -> CGFloat? {
@@ -84,7 +133,7 @@ final class FeedCollectionViewLayout: UICollectionViewLayout {
   func updateMeasuredHeight(at index: Int, exactId: ExactRowID?, to rawHeight: CGFloat) -> CGFloat? {
     let clamped = max(1, ceil(rawHeight))
     if let exactId {
-      cachedHeights[exactId] = clamped
+      recordCachedHeight(clamped, for: exactId)
     }
     guard index >= 0, index < itemCount else { return nil }
     let old = heights[index]
@@ -115,6 +164,9 @@ final class FeedCollectionViewLayout: UICollectionViewLayout {
     let itemW = max(0, boundsW - sideInsets.extraLeft - sideInsets.extraRight)
     if abs(itemW - preparedItemWidth) > 0.5 {
       cachedHeights.removeAll(keepingCapacity: true)
+      cachedHeightGeneration.removeAll(keepingCapacity: true)
+      cachedHeightOrder.removeAll(keepingCapacity: true)
+      cachedHeightOrderHead = 0
       needsFullRebuild = true
       pendingTailAppendCount = 0
     }

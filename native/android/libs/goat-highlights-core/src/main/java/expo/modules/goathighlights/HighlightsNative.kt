@@ -30,9 +30,18 @@ object HighlightsNative {
     return records
   }
 
+  /** Releases the cached wasm2c lexer instance and its linear memory; re-instantiated lazily. */
+  @Synchronized
+  fun trimMemory() {
+    nativeTrimMemory()
+  }
+
   @JvmStatic
   private external fun nativeTokenize(source: ByteArray, language: Int): Int
 
   @JvmStatic
   private external fun nativeCopyRecords(destination: ByteBuffer)
+
+  @JvmStatic
+  private external fun nativeTrimMemory()
 }

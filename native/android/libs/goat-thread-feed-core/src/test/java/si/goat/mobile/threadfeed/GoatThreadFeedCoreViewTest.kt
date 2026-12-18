@@ -20,6 +20,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.util.ReflectionHelpers
 
 /**
  * #5914: on Android the native feed kept its full size but showed no rows, because React Native drops the
@@ -473,5 +474,29 @@ class GoatThreadFeedCoreViewTest {
     assertEquals(1, answers.size)
     assertEquals(true, answers[0]["accepted"])
     assertEquals(1, list.childCount)
+  }
+
+  @Test
+  fun boundsMarkdownCachesAndClearsStateOnDisjointResetAndCleanup() {
+    val (feed, _) = mountFeed()
+    for (i in 0 until 160) {
+      feed.markdown("md-$i", "Paragraph **$i**")
+    }
+    val caches = ReflectionHelpers.getField<android.util.LruCache<String, MarkdownCache>>(feed, "markdownCaches")
+    assertTrue("markdownCaches must stay bounded <= 128, got ${caches.size()}", caches.size() <= 128)
+
+    send(feed, 0, """{"op":"insert","afterId":null,"rows":[${row("u1", "user", "Hi")}]}""")
+    val stableIds = ReflectionHelpers.getField<Map<String, Long>>(feed, "stableIds")
+    assertTrue("stableIds populated after insert", stableIds.isNotEmpty())
+
+    // Disjoint reset clears old stableIds and markdownCaches.
+    send(feed, 1, """{"op":"resetWindow","rows":[${row("u2", "user", "Next")}]}""")
+    assertFalse("old stableId removed on disjoint reset", stableIds.containsKey("u1"))
+
+    // Cleanup evicts caches and clears maps.
+    feed.markdown("md-cleanup", "Temp")
+    feed.cleanup()
+    assertEquals(0, caches.size())
+    assertTrue(stableIds.isEmpty())
   }
 }

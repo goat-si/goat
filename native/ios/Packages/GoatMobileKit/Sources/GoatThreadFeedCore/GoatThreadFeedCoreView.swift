@@ -40,9 +40,12 @@ public final class GoatThreadFeedCoreView: UIView, UICollectionViewDelegate, Fee
   private var backend: (any FeedReducerBackend)?
   private(set) var anchor = PinnedTailAnchor()
   let webViews = FeedWebViewPool()
+  public static let maxMarkdownCaches = 128
+
   let renderCache = FeedMarkdownRenderCache(capacity: 128)
   private(set) var theme = FeedTheme.fallback
   private var markdownCaches: [ExactRowID: MarkdownCache] = [:]
+  private var markdownCacheOrder: [ExactRowID] = []
   /// Off-screen rows whose text grew while unmounted; re-measured lazily on display or flushed on scrollToBottom.
   private var staleOffscreenRows: Set<ExactRowID> = []
   /// Local collapse state until React Native echoes it back through `updateItem`.
@@ -109,7 +112,51 @@ public final class GoatThreadFeedCoreView: UIView, UICollectionViewDelegate, Fee
     fatalError("init(coder:) is unused")
   }
 
-  deinit { observers.forEach(NotificationCenter.default.removeObserver) }
+  deinit {
+    observers.forEach(NotificationCenter.default.removeObserver)
+    let pool = webViews
+    let tearDownPool = {
+      pool.onEvicted = nil
+      pool.onMessage = nil
+      pool.onOpenLink = nil
+      pool.setPressure(.background)
+    }
+    if Thread.isMainThread {
+      tearDownPool()
+    } else {
+      DispatchQueue.main.async(execute: tearDownPool)
+    }
+  }
+
+  public var markdownCacheCountForTesting: Int { markdownCaches.count }
+  public var layoutCachedHeightCountForTesting: Int { feedLayout.cachedHeightCount }
+
+  private func storeMarkdownCache(_ cache: MarkdownCache, for key: ExactRowID) {
+    let isNew = markdownCaches[key] == nil
+    markdownCaches[key] = cache
+    if let existingIdx = markdownCacheOrder.firstIndex(of: key) {
+      markdownCacheOrder.remove(at: existingIdx)
+    }
+    markdownCacheOrder.append(key)
+    if isNew {
+      while markdownCaches.count > Self.maxMarkdownCaches, !markdownCacheOrder.isEmpty {
+        let evicted = markdownCacheOrder.removeFirst()
+        markdownCaches.removeValue(forKey: evicted)
+      }
+    }
+  }
+
+  private func removeMarkdownCache(for key: ExactRowID) {
+    if markdownCaches.removeValue(forKey: key) != nil,
+       let idx = markdownCacheOrder.firstIndex(of: key) {
+      markdownCacheOrder.remove(at: idx)
+    }
+  }
+
+  private func clearMarkdownCaches(keepingCapacity: Bool) {
+    markdownCaches.removeAll(keepingCapacity: keepingCapacity)
+    markdownCacheOrder.removeAll(keepingCapacity: keepingCapacity)
+  }
 
   public override func layoutSubviews() {
     super.layoutSubviews()
@@ -394,7 +441,7 @@ public final class GoatThreadFeedCoreView: UIView, UICollectionViewDelegate, Fee
       var appliedSnapshot: NSDiffableDataSourceSnapshot<Int, ExactRowID>
       if commands.reset {
         for id in commands.resetForgottenIds { forgetRow(id) }
-        markdownCaches.removeAll(keepingCapacity: true)
+        clearMarkdownCaches(keepingCapacity: true)
         collapsedOverrides.removeAll(keepingCapacity: true)
         renderCache.removeAll()
         staleOffscreenRows.removeAll(keepingCapacity: true)
@@ -437,7 +484,7 @@ public final class GoatThreadFeedCoreView: UIView, UICollectionViewDelegate, Fee
         if !diff.updated.isEmpty {
           let updatedKeys = diff.updated.map(ExactRowID.init)
           for key in updatedKeys {
-            markdownCaches[key] = nil
+            removeMarkdownCache(for: key)
             collapsedOverrides[key] = nil
             renderCache.remove(key)
             staleOffscreenRows.remove(key)
@@ -449,7 +496,7 @@ public final class GoatThreadFeedCoreView: UIView, UICollectionViewDelegate, Fee
         appliedSnapshot = baseSnapshot
         let updatedKeys = diff.updated.map(ExactRowID.init)
         for key in updatedKeys {
-          markdownCaches[key] = nil
+          removeMarkdownCache(for: key)
           collapsedOverrides[key] = nil
           renderCache.remove(key)
           staleOffscreenRows.remove(key)
@@ -504,7 +551,7 @@ public final class GoatThreadFeedCoreView: UIView, UICollectionViewDelegate, Fee
         renderCache.remove(key)
         if var cache = markdownCaches[key], cache.isInitialized {
           cache.append(text)
-          markdownCaches[key] = cache
+          storeMarkdownCache(cache, for: key)
         }
       case let .replace(id, lane, _, _, value):
         guard lane == .text else { continue }
@@ -512,7 +559,7 @@ public final class GoatThreadFeedCoreView: UIView, UICollectionViewDelegate, Fee
         renderCache.remove(key)
         if var cache = markdownCaches[key] {
           cache.replace(value)
-          markdownCaches[key] = cache
+          storeMarkdownCache(cache, for: key)
         }
       }
     }
@@ -610,7 +657,7 @@ public final class GoatThreadFeedCoreView: UIView, UICollectionViewDelegate, Fee
 
   private func forgetRow(_ id: String) {
     let key = ExactRowID(id)
-    markdownCaches[key] = nil
+    removeMarkdownCache(for: key)
     collapsedOverrides[key] = nil
     renderCache.remove(key)
     staleOffscreenRows.remove(key)
@@ -867,6 +914,8 @@ public final class GoatThreadFeedCoreView: UIView, UICollectionViewDelegate, Fee
         self.webViews.setPressure(pressure)
         if pressure != .normal {
           self.renderCache.removeAll()
+          self.clearMarkdownCaches(keepingCapacity: false)
+          self.feedLayout.purgeCachedHeights()
         }
       })
     }
@@ -929,11 +978,12 @@ public final class GoatThreadFeedCoreView: UIView, UICollectionViewDelegate, Fee
   func markdownSplit(rowId: String, text: String) -> (stable: [MarkdownBlock], tail: [MarkdownBlock], unchangedPrefix: Int, textVersion: UInt64) {
     let key = ExactRowID(rowId)
     if let existing = markdownCaches[key], existing.isInitialized {
+      storeMarkdownCache(existing, for: key)
       return (existing.stableBlocks, existing.tailBlocks, existing.unchangedPrefix, existing.version)
     }
     var cache = markdownCaches[key] ?? MarkdownCache()
     cache.replace(text)
-    markdownCaches[key] = cache
+    storeMarkdownCache(cache, for: key)
     return (cache.stableBlocks, cache.tailBlocks, cache.unchangedPrefix, cache.version)
   }
 }

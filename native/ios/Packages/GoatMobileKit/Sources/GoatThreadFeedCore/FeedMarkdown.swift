@@ -162,6 +162,22 @@ enum FeedMarkdown {
   }
 
   private static let punctuation = CharacterSet.punctuationCharacters.union(.symbols)
+  private static let sigilRegex = try? NSRegularExpression(
+    pattern: #"^(?:loop|cxc-loop|goat:[\w-]+|[A-Z_][A-Z0-9_]+)(?:\s+[a-zA-Z]+)*$"#
+  )
+
+  private static func isDoubleEmphasisStart(_ chars: [Unicode.Scalar], at start: Int, limit: Int) -> Bool {
+    guard start + 1 < limit else { return false }
+    let first = chars[start]
+    return (first == "*" || first == "_" || first == "~") && chars[start + 1] == first
+  }
+
+  private static func isWwwDot(_ chars: [Unicode.Scalar], at start: Int) -> Bool {
+    guard start + 3 < chars.count else { return false }
+    let c1 = chars[start + 1]
+    let c2 = chars[start + 2]
+    return (c1 == "w" || c1 == "W") && (c2 == "w" || c2 == "W") && chars[start + 3] == "."
+  }
 
   private static func runEnd(_ chars: [Unicode.Scalar], _ at: Int) -> Int {
     var end = at + 1
@@ -303,7 +319,7 @@ enum FeedMarkdown {
       if width == 1 {
         if chars[start + 1].properties.isWhitespace || chars[end - 2].properties.isWhitespace || body.contains("\n") { return false }
         if end < chars.count, chars[end].isASCII, CharacterSet.alphanumerics.contains(chars[end]) || chars[end] == "_" { return false }
-        if body.range(of: #"^(?:loop|cxc-loop|goat:[\w-]+|[A-Z_][A-Z0-9_]+)(?:\s+[a-zA-Z]+)*$"#, options: .regularExpression) != nil { return false }
+        if let sigilRegex, sigilRegex.firstMatch(in: body, range: NSRange(location: 0, length: (body as NSString).length)) != nil { return false }
       }
       tokens.append(Token(start: start, end: end, run: MarkdownRun(kind: .math, text: slice(start, end))))
       return true
@@ -356,7 +372,7 @@ enum FeedMarkdown {
         if c == "`" {
           tokens.append(Token(start: at, end: next, run: MarkdownRun(kind: .code, text: slice(end, close))))
         } else if !(end - at <= 2 && formula(at, next, end - at)), chars[close - 1].properties.isWhitespace ||
-                  (!chars[end..<close].contains("`") && !["**", "__", "~~"].contains(slice(end, min(end + 2, close)))) {
+                  (!chars[end..<close].contains("`") && !isDoubleEmphasisStart(chars, at: end, limit: close)) {
           at = end
           continue
         }
@@ -373,7 +389,7 @@ enum FeedMarkdown {
         }
       }
       if (c == ":" && chars[at...].starts(with: "://".unicodeScalars)) ||
-          ((c == "w" || c == "W") && at + 4 <= chars.count && slice(at, at + 4).lowercased() == "www.") {
+          ((c == "w" || c == "W") && isWwwDot(chars, at: at)) {
         while at < chars.count && !chars[at].properties.isWhitespace && chars[at] != "<" && chars[at] != ">" { at += 1 }
         continue
       }

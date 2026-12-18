@@ -39,3 +39,12 @@ JNIEXPORT void JNICALL Java_expo_modules_goathighlights_HighlightsNative_nativeC
   if (address == NULL || last_records == NULL || capacity < (jlong)byte_count) return;
   memcpy(address, last_records, byte_count);
 }
+
+JNIEXPORT void JNICALL Java_expo_modules_goathighlights_HighlightsNative_nativeTrimMemory(
+    JNIEnv* env, jclass clazz) {
+  (void)env;
+  (void)clazz;
+  last_records = NULL;
+  last_count = 0;
+  goat_highlights_trim_memory();
+}

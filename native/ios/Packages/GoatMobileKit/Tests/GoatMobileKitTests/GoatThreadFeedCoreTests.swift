@@ -39,4 +39,14 @@ struct GoatThreadFeedCoreTests {
     #expect(hasMathRun)
     #expect(hasCodeBlock)
   }
+
+  @Test("FeedMarkdown skips sigils, double-emphasis dollars, and www URLs")
+  func markdownSkipsSigilsAndUrls() {
+    let sigilRuns = FeedMarkdown.inline("Run $cxc-loop$ and $FOO_BAR$ with www.example.com/a_b_c")
+    #expect(sigilRuns.allSatisfy { $0.kind != .math })
+    #expect(sigilRuns.allSatisfy { !$0.italic })
+
+    let dollarBold = FeedMarkdown.inline("Price $**10**$ ok")
+    #expect(dollarBold.allSatisfy { $0.kind == .text && !$0.bold })
+  }
 }

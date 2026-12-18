@@ -2,6 +2,9 @@ import Foundation
 #if canImport(CGoatHighlights)
 import CGoatHighlights
 #endif
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// Thread-safe Swift wrapper over the C `goat_highlights_tokenize` engine (`CGoatHighlights`).
 ///
@@ -13,7 +16,25 @@ public final class GoatHighlightsTokenizer: @unchecked Sendable {
   /// Process-global lock matching the single static `w2c_highlights` C instance in `goat_highlights.c`.
   private static let lock = NSLock()
 
-  private init() {}
+  private init() {
+    #if canImport(UIKit)
+    NotificationCenter.default.addObserver(
+      forName: UIApplication.didReceiveMemoryWarningNotification,
+      object: nil,
+      queue: nil
+    ) { _ in
+      GoatHighlightsTokenizer.shared.trimMemory()
+    }
+    #endif
+  }
+
+  /// Releases the cached wasm2c lexer instance and its linear memory; the next
+  /// tokenization call re-instantiates it lazily.
+  public func trimMemory() {
+    Self.lock.withLock {
+      goat_highlights_trim_memory()
+    }
+  }
 
   /// Tokenizes `source` using @pierre/highlights `language` id into `(endUtf16, tokenId)` pairs.
   /// Returns `nil` when `language` is out of `UInt8` range or the C lexer rejects the input.

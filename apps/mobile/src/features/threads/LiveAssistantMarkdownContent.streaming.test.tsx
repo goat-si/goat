@@ -44,7 +44,7 @@ import { clearStreamingMarkdownChunksForTests } from "./streamingMarkdownChunks"
 const paragraph = (index: number) =>
   `Paragraph ${index} ${"explains one more step of the change in plain words. ".repeat(8)}`.trim();
 
-it("re-renders only the streaming tail of a long reply, then renders the finished reply whole", () => {
+it("re-renders only the streaming tail of a long reply and retains settled chunks smoothly when streaming ends", () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   clearStreamingMarkdownChunksForTests();
   rendered.length = 0;
@@ -84,18 +84,62 @@ it("re-renders only the streaming tail of a long reply, then renders the finishe
       "live-markdown metrics",
       JSON.stringify({ ticks, wholeDocumentChars, streamedChars, streamedRenders }),
     );
+    const streamingNodes = [...rootElement.querySelectorAll("[data-markdown]")];
+    expect(streamingNodes.length).toBeGreaterThan(1);
     // A reference defined in a later chunk still resolves in an earlier one.
-    const guide = [...rootElement.querySelectorAll("[data-markdown]")].find((node) =>
+    const guide = streamingNodes.find((node) =>
       node.textContent?.includes("See [the guide][guide]"),
     );
     expect(guide?.textContent).toContain("[guide]: https://example.com/guide");
 
+    const rendersBeforeEnd = rendered.length;
     act(() =>
       root.render(<LiveAssistantMarkdownContent {...props} fallbackText={reply} streaming={false} />),
     );
     const finished = [...rootElement.querySelectorAll("[data-markdown]")];
-    expect(finished).toHaveLength(1);
-    expect(finished[0]?.textContent).toBe(reply);
+    // Settled chunks remain mounted on stream end instead of unmounting and re-parsing the whole document.
+    expect(finished.length).toBe(streamingNodes.length);
+    const endAddedRenders = rendered.slice(rendersBeforeEnd);
+    const endAddedChars = endAddedRenders.reduce((sum, markdown) => sum + markdown.length, 0);
+    expect(endAddedRenders.length).toBeLessThanOrEqual(1);
+    expect(endAddedChars).toBeLessThan(reply.length / 2);
+    const finishedGuide = finished.find((node) =>
+      node.textContent?.includes("See [the guide][guide]"),
+    );
+    expect(finishedGuide?.textContent).toContain("[guide]: https://example.com/guide");
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("renders an already-settled reply as a single document when mounted without streaming", () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  clearStreamingMarkdownChunksForTests();
+  rendered.length = 0;
+  const blocks = Array.from({ length: 40 }, (_, index) => paragraph(index));
+  const reply = `${blocks.join("\n\n")}\n`;
+  const rootElement = document.createElement("div");
+  const root = createRoot(rootElement);
+  const props = {
+    detailRef: null,
+    projectedItem: undefined,
+    environmentId: EnvironmentId.make("test"),
+    markdownStyles: { nativeTextStyle: {} as never },
+    linkHandlers: {
+      onLinkPress: () => {},
+      fileContextMenu: () => undefined,
+      onFileContextMenuAction: () => {},
+    },
+    renderImage: () => null,
+  };
+  try {
+    act(() =>
+      root.render(<LiveAssistantMarkdownContent {...props} fallbackText={reply} streaming={false} />),
+    );
+    const nodes = [...rootElement.querySelectorAll("[data-markdown]")];
+    expect(nodes).toHaveLength(1);
+    expect(nodes[0]?.textContent).toBe(reply);
   } finally {
     act(() => root.unmount());
     vi.unstubAllGlobals();

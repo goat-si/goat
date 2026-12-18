@@ -79,6 +79,7 @@ private final class ComposerContextAccessibilityElement: UIAccessibilityElement 
 private final class ComposerTextView: UITextView {
   private static let pastedImageDirectoryName = "t3-composer-paste" // goat-rename: legacy
   private static let stalePastedImageAge: TimeInterval = 60 * 60
+  private static let pasteIOQueue = DispatchQueue(label: "si.goat.composer-editor.paste-io", qos: .utility)
   /// Room beside the text for the caret. Without it a line that fills the width (Hangul,
   /// kana and Han glyphs are all one em, so they often end flush) puts the caret on the
   /// clipped border instead of inside the box.
@@ -231,15 +232,26 @@ private final class ComposerTextView: UITextView {
 
     let images = pasteboard.images ?? []
     if !images.isEmpty {
-      let urls = images.compactMap(Self.writeTemporaryImage)
-      if !urls.isEmpty {
-        onPasteImages?(urls)
-        return
+      Self.pasteIOQueue.async { [weak self] in
+        let urls = Self.writeTemporaryImages(images)
+        DispatchQueue.main.async {
+          guard let self, !self.isReadOnly else { return }
+          if !urls.isEmpty {
+            self.onPasteImages?(urls)
+          } else if !self.interceptTextPaste(from: UIPasteboard.general) {
+            self.pastePlainFallback()
+          }
+        }
       }
+      return
     }
     if !interceptTextPaste(from: pasteboard) {
       super.paste(sender)
     }
+  }
+
+  private func pastePlainFallback() {
+    super.paste(nil)
   }
 
   func interceptTextPaste(from pasteboard: UIPasteboard) -> Bool {
@@ -349,14 +361,12 @@ private final class ComposerTextView: UITextView {
       }
     }
 
-    group.notify(queue: .main) { [weak self] in
-      guard let self, !self.isReadOnly else {
-        return
-      }
-      let urls = images.compactMap { $0 }.compactMap {
-        Self.writeTemporaryImage($0.data, fileExtension: $0.fileExtension)
-      }
-      if !urls.isEmpty {
+    group.notify(queue: Self.pasteIOQueue) { [weak self] in
+      let items = images.compactMap { $0 }
+      let urls = Self.writeTemporaryImages(items)
+      guard !urls.isEmpty else { return }
+      DispatchQueue.main.async {
+        guard let self, !self.isReadOnly else { return }
         self.onPasteImages?(urls)
       }
     }
@@ -432,11 +442,15 @@ private final class ComposerTextView: UITextView {
     return sourceOffset
   }
 
-  private static func writeTemporaryImage(_ image: UIImage) -> String? {
-    image.pngData().flatMap { writeTemporaryImage($0, fileExtension: "png") }
+  private static func writeTemporaryImages(_ images: [UIImage]) -> [String] {
+    let encoded = images.compactMap { image in
+      image.pngData().map { (data: $0, fileExtension: "png") }
+    }
+    return writeTemporaryImages(encoded)
   }
 
-  private static func writeTemporaryImage(_ data: Data, fileExtension: String) -> String? {
+  private static func writeTemporaryImages(_ items: [(data: Data, fileExtension: String)]) -> [String] {
+    guard !items.isEmpty else { return [] }
     let directory = FileManager.default.temporaryDirectory
       .appendingPathComponent(pastedImageDirectoryName, isDirectory: true)
     do {
@@ -445,11 +459,17 @@ private final class ComposerTextView: UITextView {
         withIntermediateDirectories: true
       )
       removeStaleTemporaryImages(in: directory)
-      let url = directory.appendingPathComponent("\(UUID().uuidString).\(fileExtension)")
-      try data.write(to: url, options: .atomic)
-      return url.absoluteString
+      var urls: [String] = []
+      urls.reserveCapacity(items.count)
+      for item in items {
+        let url = directory.appendingPathComponent("\(UUID().uuidString).\(item.fileExtension)")
+        if (try? item.data.write(to: url, options: .atomic)) != nil {
+          urls.append(url.absoluteString)
+        }
+      }
+      return urls
     } catch {
-      return nil
+      return []
     }
   }
 
@@ -504,9 +524,23 @@ public final class GoatComposerEditorCoreView: UIView, UITextViewDelegate, UITex
   private var nativeEventCount = 0
   /// The owner's last replacement this view applied; every edit event reports it.
   private var lastAppliedReplaceRevision = 0
+  private static let iconCacheCostLimit = 4 * 1024 * 1024
+  private static let iconCacheCountLimit = 64
+  private static let maxIconPixelDimension: CGFloat = 128
+  private static let iconRequestTimeoutSeconds: TimeInterval = 5.0
+  private static let iconIOQueue = DispatchQueue(label: "si.goat.composer-editor.icon-io", qos: .utility)
+
   private var lastContentSize = CGSize.zero
-  private var iconImages: [String: UIImage] = [:]
+  private let iconImages: NSCache<NSString, UIImage> = {
+    let cache = NSCache<NSString, UIImage>()
+    cache.totalCostLimit = GoatComposerEditorCoreView.iconCacheCostLimit
+    cache.countLimit = GoatComposerEditorCoreView.iconCacheCountLimit
+    return cache
+  }()
   private var pendingIconUris = Set<String>()
+  private var iconTasks: [String: URLSessionDataTask] = [:]
+  private var isRedrawingForLoadedIcon = false
+  private var memoryWarningObserver: NSObjectProtocol?
   private var chipsNeedMeasuredWidth = false
   private var hasDeferredChipRedraw = false
   private var hasDeferredForcedRebuild = false
@@ -568,6 +602,30 @@ public final class GoatComposerEditorCoreView: UIView, UITextViewDelegate, UITex
     addSubview(placeholderLabel)
     applyTypography()
     applyTheme()
+    memoryWarningObserver = NotificationCenter.default.addObserver(
+      forName: UIApplication.didReceiveMemoryWarningNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      self?.iconImages.removeAllObjects()
+    }
+  }
+
+  deinit {
+    if let observer = memoryWarningObserver {
+      NotificationCenter.default.removeObserver(observer)
+    }
+    for task in iconTasks.values {
+      task.cancel()
+    }
+    iconTasks.removeAll()
+    iconImages.removeAllObjects()
+  }
+
+  public var iconCacheCostLimitForTesting: Int { iconImages.totalCostLimit }
+
+  public func cachedIconImageForTesting(_ uri: String) -> UIImage? {
+    iconImages.object(forKey: uri as NSString)
   }
 
   @objc private func openContext(_ recognizer: UITapGestureRecognizer) {
@@ -1179,33 +1237,72 @@ public final class GoatComposerEditorCoreView: UIView, UITextViewDelegate, UITex
     }
   }
 
+  private static func downsampleIconIfNeeded(_ image: UIImage) -> UIImage {
+    let pixelW = image.size.width * image.scale
+    let pixelH = image.size.height * image.scale
+    let maxSide = max(pixelW, pixelH)
+    guard maxSide > maxIconPixelDimension else { return image }
+    let ratio = maxIconPixelDimension / maxSide
+    let targetSize = CGSize(width: max(1, floor(pixelW * ratio)), height: max(1, floor(pixelH * ratio)))
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = 1
+    format.opaque = false
+    return UIGraphicsImageRenderer(size: targetSize, format: format).image { _ in
+      image.draw(in: CGRect(origin: .zero, size: targetSize))
+    }
+  }
+
+  private static func imageCost(_ image: UIImage) -> Int {
+    let pixels = Int(ceil(image.size.width * image.scale) * ceil(image.size.height * image.scale))
+    return max(1, pixels * 4)
+  }
+
+  private func redrawChipsAfterIconLoad() {
+    isRedrawingForLoadedIcon = true
+    defer { isRedrawingForLoadedIcon = false }
+    redrawChips()
+  }
+
   private func iconImage(for uri: String) -> UIImage? {
-    if let image = iconImages[uri] {
+    if let image = iconImages.object(forKey: uri as NSString) {
       return image
     }
-    guard !pendingIconUris.contains(uri), let url = URL(string: uri) else {
+    // Avoid an eviction -> redraw -> reload -> eviction loop when a document's icon set exceeds the cache.
+    guard !isRedrawingForLoadedIcon, !pendingIconUris.contains(uri), let url = URL(string: uri) else {
       return nil
     }
 
-    if url.isFileURL, let image = UIImage(contentsOfFile: url.path) {
-      iconImages[uri] = image
-      return image
+    pendingIconUris.insert(uri)
+    if url.isFileURL {
+      let path = url.path
+      Self.iconIOQueue.async { [weak self] in
+        let image = UIImage(contentsOfFile: path).map(Self.downsampleIconIfNeeded)
+        DispatchQueue.main.async {
+          guard let self else { return }
+          self.pendingIconUris.remove(uri)
+          guard let image else { return }
+          self.iconImages.setObject(image, forKey: uri as NSString, cost: Self.imageCost(image))
+          self.redrawChipsAfterIconLoad()
+        }
+      }
+      return nil
     }
 
-    pendingIconUris.insert(uri)
-    URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
-      guard let self, let data, let image = UIImage(data: data) else {
-        DispatchQueue.main.async {
-          self?.pendingIconUris.remove(uri)
-        }
-        return
-      }
+    var request = URLRequest(url: url)
+    request.timeoutInterval = Self.iconRequestTimeoutSeconds
+    let task = URLSession.shared.dataTask(with: request) { [weak self] data, _, _ in
+      let image = data.flatMap(UIImage.init(data:)).map(Self.downsampleIconIfNeeded)
       DispatchQueue.main.async {
+        guard let self else { return }
+        self.iconTasks.removeValue(forKey: uri)
         self.pendingIconUris.remove(uri)
-        self.iconImages[uri] = image
-        self.redrawChips()
+        guard let image else { return }
+        self.iconImages.setObject(image, forKey: uri as NSString, cost: Self.imageCost(image))
+        self.redrawChipsAfterIconLoad()
       }
-    }.resume()
+    }
+    iconTasks[uri] = task
+    task.resume()
     return nil
   }
 

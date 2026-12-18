@@ -384,6 +384,28 @@ private let stillImage = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 
   UIColor.red.setFill()
   context.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
 }
+
+// Bounded NSCache (4 MiB) + off-main-thread file icon decode + memory warning eviction.
+do {
+  let iconUrl = FileManager.default.temporaryDirectory.appendingPathComponent("composer-icon-\(UUID().uuidString).png")
+  try! stillImage.pngData()!.write(to: iconUrl)
+  defer { try? FileManager.default.removeItem(at: iconUrl) }
+  let iconUri = iconUrl.absoluteString
+  let tokenJson = #"[{"type":"mention","source":"@icon","label":"icon","iconUri":"\#(iconUri)","start":0,"end":5}]"#
+  let view = makeEditor("@icon", tokensJson: tokenJson)
+  check(view.core.iconCacheCostLimitForTesting == 4 * 1024 * 1024, "icon cache cost limit must be 4 MiB")
+  // File icon decode runs asynchronously on utility queue, not synchronously on main thread.
+  check(view.core.cachedIconImageForTesting(iconUri) == nil, "file icon should decode asynchronously off main thread")
+  let deadline = Date().addingTimeInterval(5.0)
+  while view.core.cachedIconImageForTesting(iconUri) == nil && Date() < deadline {
+    RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+  }
+  check(view.core.cachedIconImageForTesting(iconUri) != nil, "async file icon decode populated NSCache")
+  NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+  check(view.core.cachedIconImageForTesting(iconUri) == nil, "memory warning evicted chip icon cache")
+  print("Bounded async chip icon cache and memory warning eviction passed")
+}
+
 private let pasteEditor = ComposerTextView()
 pasteEditor.onPasteImages = { uris in
   let urls = uris.compactMap(URL.init(string:))

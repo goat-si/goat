@@ -18,4 +18,15 @@ struct GoatHighlightsCoreTests {
     #expect(GoatHighlightsTokenizer.shared.tokenize("let x = 1", language: -1) == nil)
     #expect(GoatHighlightsTokenizer.shared.tokenize("let x = 1", language: 256) == nil)
   }
+
+  @Test("trimMemory resets lexer instance and lazily re-instantiates identically")
+  func trimMemoryAndReinstantiates() {
+    let source = "const answer = 42;\n"
+    let before = GoatHighlightsTokenizer.shared.tokenize(source, language: 1)
+    #expect(before != nil)
+    GoatHighlightsTokenizer.shared.trimMemory()
+    GoatHighlightsTokenizer.shared.trimMemory()
+    let after = GoatHighlightsTokenizer.shared.tokenize(source, language: 1)
+    #expect(after == before)
+  }
 }

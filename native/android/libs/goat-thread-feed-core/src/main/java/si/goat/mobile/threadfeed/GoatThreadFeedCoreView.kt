@@ -30,6 +30,7 @@ private fun tailPayload(lane: FeedLane): TailPayload =
 
 private const val LOG_TAG = "GoatThreadFeed"
 private const val BLOCK_TEXT_CACHE_MAX_CHARS = 256 * 1024
+private const val MAX_MARKDOWN_CACHES = 128
 
 /**
  * The native thread / GOAT Bot feed: every row is a native view; React Native only sends row batches and
@@ -78,7 +79,7 @@ open class GoatThreadFeedCoreView(context: Context) : FrameLayout(context), Feed
   final override var theme: FeedTheme = FeedTheme.FALLBACK
     private set
   override val webViews = FeedWebViewPool(context)
-  private val markdownCaches = HashMap<String, MarkdownCache>()
+  private val markdownCaches = LruCache<String, MarkdownCache>(MAX_MARKDOWN_CACHES)
   private val blockTextCache = object : LruCache<Any, CharSequence>(BLOCK_TEXT_CACHE_MAX_CHARS) {
     override fun sizeOf(key: Any, value: CharSequence): Int = maxOf(1, value.length)
   }
@@ -137,6 +138,7 @@ open class GoatThreadFeedCoreView(context: Context) : FrameLayout(context), Feed
     override fun onTrimMemory(level: Int) {
       if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
         FeedMath.shared.trimMemory()
+        markdownCaches.evictAll()
         blockTextCache.evictAll()
         markdownViewPool.clear()
       }
@@ -146,6 +148,7 @@ open class GoatThreadFeedCoreView(context: Context) : FrameLayout(context), Feed
     @Deprecated("Deprecated in Java")
     override fun onLowMemory() {
       FeedMath.shared.trimMemory()
+      markdownCaches.evictAll()
       blockTextCache.evictAll()
       markdownViewPool.clear()
       webViews.setPressure(WebViewPressure.MEMORY_WARNING)
@@ -284,8 +287,11 @@ open class GoatThreadFeedCoreView(context: Context) : FrameLayout(context), Feed
   fun cleanup() {
     // shutdown() (not shutdownNow()) lets a queued batch run, so its promise is still answered.
     clearPendingFramePosts()
+    markdownCaches.evictAll()
     blockTextCache.evictAll()
     markdownViewPool.clear()
+    collapsedOverrides.clear()
+    stableIds.clear()
     decoder.shutdown()
     webViews.suspendViews()
   }
@@ -446,7 +452,7 @@ open class GoatThreadFeedCoreView(context: Context) : FrameLayout(context), Feed
         }
         if (singleAppend != null && singleAppendPrev != null) {
           val next = model.rows.getOrNull(singleAppend.position)?.text?.value
-          if (next != null) markdownCaches[singleAppend.id]?.markExactAppend(singleAppendPrev, next)
+          if (next != null) markdownCaches.get(singleAppend.id)?.markExactAppend(singleAppendPrev, next)
         }
         update(beforeCount, delta)
         if (held != null) {
@@ -473,7 +479,8 @@ open class GoatThreadFeedCoreView(context: Context) : FrameLayout(context), Feed
       collapsedOverrides.clear()
       if (commands.resetKeptSameKindCount == 0) {
         // Completely disjoint reset (e.g. thread switch): O(1) range replace and full cache clear.
-        markdownCaches.clear()
+        markdownCaches.evictAll()
+        stableIds.clear()
         if (beforeCount > 0) adapter.notifyItemRangeRemoved(0, beforeCount)
         if (model.rows.isNotEmpty()) adapter.notifyItemRangeInserted(0, model.rows.size)
       } else {
@@ -727,7 +734,7 @@ open class GoatThreadFeedCoreView(context: Context) : FrameLayout(context), Feed
   }
 
   override fun markdown(rowId: String, text: String): Pair<List<MarkdownBlock>, Int> {
-    val cache = markdownCaches.getOrPut(rowId) { MarkdownCache() }
+    val cache = markdownCaches.get(rowId) ?: MarkdownCache().also { markdownCaches.put(rowId, it) }
     val blocks = cache.update(text)
     return blocks to cache.unchangedPrefix
   }

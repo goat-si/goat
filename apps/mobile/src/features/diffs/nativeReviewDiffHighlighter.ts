@@ -1,4 +1,5 @@
 import { tokenizeCode, type HighlightScheme, type TokenizedCode } from "../../lib/highlights";
+import { registerMemoryWarningEviction } from "../../lib/memoryWarningHooks";
 import type { NativeReviewDiffFile, NativeReviewDiffSource } from "./nativeReviewDiffTypes";
 import type { NativeReviewDiffRow, NativeReviewDiffToken } from "./nativeReviewDiffSurface";
 import { diffHighlightTraceId, traceDiffHighlight } from "./nativeReviewDiffTrace";
@@ -51,6 +52,13 @@ const MAX_TOKEN_CACHE_ENTRIES = 8;
 const tokenCacheKeys = new WeakMap<object, object>();
 const tokenCache = new Map<object, { language: string; tokens: TokenizedCode }>();
 let tokenCacheBytes = 0;
+
+function clearNativeReviewDiffTokenCache(): void {
+  tokenCache.clear();
+  tokenCacheBytes = 0;
+}
+
+registerMemoryWarningEviction(clearNativeReviewDiffTokenCache);
 
 function getTokenCacheKey(context: object): object {
   let key = tokenCacheKeys.get(context);

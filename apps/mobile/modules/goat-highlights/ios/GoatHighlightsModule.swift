@@ -4,6 +4,10 @@ public final class GoatHighlightsModule: Module {
   public func definition() -> ModuleDefinition {
     Name("GoatHighlights")
 
+    OnDestroy {
+      GoatHighlightsTokenizer.shared.trimMemory()
+    }
+
     Function("tokenize") { (source: String, language: Int) -> ArrayBuffer? in
       var source = source
       return source.withUTF8 { utf8 in
@@ -18,6 +22,10 @@ public final class GoatHighlightsModule: Module {
           return buffer
         }
       }
+    }
+
+    Function("trimMemory") {
+      GoatHighlightsTokenizer.shared.trimMemory()
     }
   }
 }
