@@ -59,7 +59,8 @@ PEN_HOST = ("goat2-host-mesh", "goat2-host", "goat2-mesh")
 # The Pen daemon, relay, session, wire and stream packages and the phone library are also what the phone's
 # Rust transport talks to: its Go/Rust interop harness (goat2-client-ffi tests/pen_go_interop.rs) runs on them,
 # and its interop tests build the reference Go responder (pen/internal/interoptest over pen/internal/phoneoracle).
-# The transport also embeds pen/internal/relays/*.txt (src/pen/wire.rs include_str!).
+# goat2-pen-proto embeds pen/internal/relays/*.txt (src/pen/wire.rs include_str!), which the phone transport
+# re-exports since gate X-1.
 PEN_PHONE = (*PEN_HOST, "goat2-mobile-transport", "goat2-client-ffi")
 # The Rust Pen host port (docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md, "Target architecture"):
 # each Go package maps to the goat2-pen-* crate that ports it. goat2-pen-cli's differential harness (D8) runs the Go
@@ -74,7 +75,8 @@ CROSS_BOUNDARY_PATH_CRATES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("packages/secret-redaction/", ("goat2-secret-redaction",)),
     ("apps/server/", ("goat2-host-device",)),
     ("pen/conformance-vectors/host/", (PEN_PROTO, PEN_STORE, PEN_NET, PEN_DISCOVERY)),
-    # 01-03 and 05 pin the proto facade, 04 the race plan in goat2-pen-net.
+    # 01-03 and 05 pin the shared proto modules (goat2-pen-proto, re-exported by the phone transport), 04 the race
+    # plan in goat2-pen-net and the phone's pathrace.
     ("pen/conformance-vectors/", (*PEN_PHONE, PEN_PROTO, PEN_NET)),
     # mesh.json and owner.json pin the mesh store, stream.json the splice.
     ("pen/protocol/", (*PEN_PHONE, PEN_PROTO, PEN_STORE, PEN_NET)),
@@ -117,6 +119,13 @@ PR_TEST_COMPANIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("goat2-mobile-transport", ("goat2-client-ffi",)),
     # The Rust Pen node is driven end to end by goat2-pen-cli's process-level harness against Go (D8).
     ("goat2-pen-node", ("goat2-pen-cli",)),
+)
+
+# The same for one source folder: since gate X-1 goat2-pen-proto's src/pen/ holds the phone's identity, noise, wire,
+# stream and login modules, which the phone's vector tests (goat2-mobile-transport tests/pen_conformance_vectors.rs)
+# and its FFI harness still pin. Its host-only modules and the host vectors do not reach the phone.
+PR_TEST_PATH_COMPANIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("crates/goat2-pen-proto/src/pen/", ("goat2-mobile-transport", "goat2-client-ffi")),
 )
 
 # Implicit cross-crate edges not declared in Cargo.toml (verified `include_str!`
@@ -452,6 +461,10 @@ def plan_pr_rust_tests(
 ) -> dict[str, list[str]]:
     """Cargo commands per PR test shard, for the touched crates only (no reverse dependencies)."""
     touched = select_from_changed_paths(paths, crate_dirs, rdeps, force_workspace=False, include_rdeps=False)["touched"]
+    changed = [p.strip().removeprefix("./") for p in paths]
+    for prefix, companions in PR_TEST_PATH_COMPANIONS:
+        if any(path.startswith(prefix) for path in changed):
+            touched = sorted(set(touched) | {c for c in companions if c in crate_dirs})
     for key, companions in PR_TEST_COMPANIONS:
         if key in touched:
             touched = sorted(set(touched) | {c for c in companions if c in crate_dirs})

@@ -13,16 +13,16 @@
 //! - [failback]: Live failback of a relay socket to the node's primary relay (injectable clock, coalesced).
 //! - [account]: The account phone admission (one raw `phone-admit` record each way, SAS check).
 //! - [client]: Async WebSocket-over-Pen client with platform-selected TLS and binary/Z1 hook.
+//!
+//! [identity], [noise], [wire], [stream] and [login] live in `goat2-pen-proto` since gate X-1
+//! (`docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md`, D3) and are re-exported here unchanged.
 
 pub mod account;
 pub mod client;
 pub mod direct_hints;
 pub mod failback;
-pub mod identity;
-pub mod login;
 pub mod magicnames;
-pub mod noise;
 pub mod pathrace;
 pub mod session;
-pub mod stream;
-pub mod wire;
+
+pub use goat2_pen_proto::pen::{identity, login, noise, stream, wire};
