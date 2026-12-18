@@ -15,7 +15,9 @@ use goat2_pen_net::conn::Link;
 use goat2_pen_proto::identity::{PenIdentity, fill_random};
 use goat2_pen_proto::mesh::b64;
 use goat2_pen_proto::mesh::lines::Msg;
-use goat2_pen_proto::mesh::record::{Card, NONCE_BYTES, Record, RecordFields, TYPE_ADMIT, VIA_GOOGLE};
+use goat2_pen_proto::mesh::record::{
+    Card, NONCE_BYTES, Record, RecordFields, TYPE_ADMIT, VIA_GOOGLE,
+};
 use goat2_pen_proto::mesh::set::{ERR_FULL, ERR_NOT_MEMBER, RecordSet};
 use goat2_pen_proto::mesh::sync::{VERSION, VERSION_SHARED, take};
 use goat2_pen_proto::mesh::view::{Member, View};
@@ -82,7 +84,12 @@ pub(crate) trait AccountAdmission: Send + Sync {
         false
     }
     /// `QueueWithQR`: queues and mints a QR challenge and a 6-digit verify code for the joining machine only.
-    fn queue_with_qr(&self, _card: &Card, _c: &Claim, _device_os: &str) -> Result<QueuedQr, String> {
+    fn queue_with_qr(
+        &self,
+        _card: &Card,
+        _c: &Claim,
+        _device_os: &str,
+    ) -> Result<QueuedQr, String> {
         Err("qr queue not supported".into())
     }
     /// Whether `RefreshQR` is set.
@@ -306,7 +313,14 @@ pub(crate) async fn serve_account(
         }
         Ok(())
     };
-    let admitted = admit_account(a.id(), a.store(), &card, &claim, a.now_ms(), Some(&mut decide));
+    let admitted = admit_account(
+        a.id(),
+        a.store(),
+        &card,
+        &claim,
+        a.now_ms(),
+        Some(&mut decide),
+    );
     let admitted = match admitted {
         Ok(x) => x,
         Err(AdmitError::Refused(e)) if e == LOCKED_NOW => {
@@ -469,6 +483,9 @@ pub(crate) fn admitted_cleanly(v: &View, own: &View, k: &str) -> bool {
     false
 }
 
+/// `AdmitAccount`'s `decide`: a refusal on the view under the store's lock, before the signature.
+pub(crate) type Decide<'a> = &'a mut dyn FnMut(&View) -> Result<(), String>;
+
 /// `admitted`: the member an admit made, and the admit.
 #[derive(Debug, Clone)]
 pub(crate) struct Admitted {
@@ -504,7 +521,7 @@ pub(crate) fn admit_account(
     card: &Card,
     c: &Claim,
     now_ms: i64,
-    decide: Option<&mut dyn FnMut(&View) -> Result<(), String>>,
+    decide: Option<Decide<'_>>,
 ) -> Result<Admitted, AdmitError> {
     let f = RecordFields {
         card: Some(card.clone()),

@@ -29,13 +29,25 @@ async fn join(
     fx: &Fx,
     joiner: &PenIdentity,
     assertion: &Value,
-) -> (Result<AccountResult, SessionError>, Result<AccountOutcome, JoinError>) {
+) -> (
+    Result<AccountResult, SessionError>,
+    Result<AccountOutcome, JoinError>,
+) {
     let (m, j) = link_pair();
     let deadline = Instant::now() + DEADLINE;
-    let a = fx.acct.admission_for(None, "wss://relay.example:443", joiner.noise_pub_b64());
+    let a = fx
+        .acct
+        .admission_for(None, "wss://relay.example:443", joiner.noise_pub_b64());
     tokio::join!(
         serve_account(&m, joiner.noise_pub(), &a, deadline),
-        account_join(&j, joiner, ChannelTag::Release, "node-b", assertion, deadline),
+        account_join(
+            &j,
+            joiner,
+            ChannelTag::Release,
+            "node-b",
+            assertion,
+            deadline
+        ),
     )
 }
 
@@ -54,7 +66,10 @@ async fn an_unlocked_bound_mesh_admits_via_google_and_sends_its_set() {
     let served = served.unwrap();
     let joined = joined.unwrap();
     let m = served.admitted.expect("admitted");
-    assert_eq!((m.name.as_str(), m.via.as_str(), m.email.as_str()), ("node-b", VIA_GOOGLE, EMAIL));
+    assert_eq!(
+        (m.name.as_str(), m.via.as_str(), m.email.as_str()),
+        ("node-b", VIA_GOOGLE, EMAIL)
+    );
     assert_eq!(m.node_id, b.node_id());
     assert_eq!(joined.mesh_id, fx.store.mesh_id());
     assert_eq!(joined.records.len(), fx.set().len());
@@ -62,9 +77,18 @@ async fn an_unlocked_bound_mesh_admits_via_google_and_sends_its_set() {
     assert!(fx.store.view().members.contains_key(&b.sign_pub_b64()));
     // the admit names the assertion's hash
     let admit = fx.set().records().into_iter().find(|r| {
-        r.b.card.as_ref().is_some_and(|c| c.c.sign_pub == b.sign_pub_b64())
+        r.b.card
+            .as_ref()
+            .is_some_and(|c| c.c.sign_pub == b.sign_pub_b64())
     });
-    assert!(admit.unwrap().b.assertion.as_deref().is_some_and(|h| !h.is_empty()));
+    assert!(
+        admit
+            .unwrap()
+            .b
+            .assertion
+            .as_deref()
+            .is_some_and(|h| !h.is_empty())
+    );
     // a second join of the same machine: already a member
     let (_, again) = join(&fx, &b, &assertion(&ident(9), &b, SUB, T0)).await;
     assert_eq!(refused(&again).0, "already a member");
@@ -89,12 +113,25 @@ async fn a_locked_mesh_queues_the_request_with_a_qr_challenge() {
     assert_eq!(joined.qr_challenge.len(), 22);
     assert_eq!(joined.qr_request_id.len(), 22);
     let code = joined.qr_verify_code.as_bytes();
-    assert!(code.len() == 7 && code[3] == b' ' && code.iter().enumerate().all(|(i, c)| i == 3 || c.is_ascii_digit()));
+    assert!(
+        code.len() == 7
+            && code[3] == b' '
+            && code
+                .iter()
+                .enumerate()
+                .all(|(i, c)| i == 3 || c.is_ascii_digit())
+    );
     let p = fx.acct.admission.pending.all(fx.now());
     assert_eq!(p.len(), 1);
     let p = &p[0];
-    assert_eq!((p.sub.as_str(), p.issuer.as_str(), p.email.as_str()), (SUB, LOGIN, EMAIL));
-    assert_eq!(p.kid, goat2_pen_proto::login::login_kid(ident(9).sign_pub()));
+    assert_eq!(
+        (p.sub.as_str(), p.issuer.as_str(), p.email.as_str()),
+        (SUB, LOGIN, EMAIL)
+    );
+    assert_eq!(
+        p.kid,
+        goat2_pen_proto::login::login_kid(ident(9).sign_pub())
+    );
     assert_eq!(p.device_os, go_os());
     // the relay URL as Go's sanitizeIPRegion reads it: no port to split off, so it stays
     assert_eq!(p.observed_remote_addr, "wss://relay.example:443");
@@ -104,7 +141,10 @@ async fn a_locked_mesh_queues_the_request_with_a_qr_challenge() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
-        let mode = std::fs::metadata(fx.home.path(PENDING_FILE)).unwrap().permissions().mode();
+        let mode = std::fs::metadata(fx.home.path(PENDING_FILE))
+            .unwrap()
+            .permissions()
+            .mode();
         assert_eq!(mode & 0o777, 0o600);
     }
     assert!(!fx.store.view().members.contains_key(&b.sign_pub_b64()));
@@ -119,11 +159,17 @@ async fn a_locked_mesh_queues_the_request_with_a_qr_challenge() {
     );
     let out = out.unwrap();
     assert_eq!(served.unwrap().queued_id, fp[..9]);
-    assert_eq!((out.queued_id.as_str(), out.queued_by.as_str()), (&fp[..9], "node-a"));
+    assert_eq!(
+        (out.queued_id.as_str(), out.queued_by.as_str()),
+        (&fp[..9], "node-a")
+    );
     assert_ne!(out.qr_challenge, joined.qr_challenge);
     assert_ne!(out.qr_request_id, joined.qr_request_id);
     let p = fx.acct.admission.pending.all(fx.now()).remove(0);
-    assert_eq!((p.qr_challenge, p.request_id), (out.qr_challenge, out.qr_request_id));
+    assert_eq!(
+        (p.qr_challenge, p.request_id),
+        (out.qr_challenge, out.qr_request_id)
+    );
 
     // a machine nobody queued has nothing to refresh
     let c = ident(4);
@@ -133,10 +179,7 @@ async fn a_locked_mesh_queues_the_request_with_a_qr_challenge() {
         serve_account(&m, c.noise_pub(), &a, deadline),
         refresh_account_qr(&j, deadline)
     );
-    assert_eq!(
-        refused(&out).0,
-        "no pending join request for this device"
-    );
+    assert_eq!(refused(&out).0, "no pending join request for this device");
 }
 
 #[tokio::test]
@@ -149,21 +192,37 @@ async fn refusals_name_their_reason() {
     assert_eq!(refused(&r).0, "login: assertion for another Google account");
     // another login key
     let (_, r) = join(&fx, &b, &assertion(&ident(7), &b, SUB, T0)).await;
-    assert_eq!(refused(&r).0, "login: assertion is not signed by this login key");
+    assert_eq!(
+        refused(&r).0,
+        "login: assertion is not signed by this login key"
+    );
     // an assertion for another machine's keys
     let (_, r) = join(&fx, &b, &assertion(&login, &ident(5), SUB, T0)).await;
     assert_eq!(refused(&r).0, "the assertion is not for this session's key");
     // expired, and from the future
     let (_, r) = join(&fx, &b, &assertion(&login, &b, SUB, T0 - 661_000)).await;
-    assert!(refused(&r).0.starts_with("clock skew or an expired sign-in"));
+    assert!(
+        refused(&r)
+            .0
+            .starts_with("clock skew or an expired sign-in")
+    );
     let (_, r) = join(&fx, &b, &assertion(&login, &b, SUB, T0 + 61_000)).await;
-    assert!(refused(&r).0.starts_with("clock skew: the assertion was issued in the future"));
+    assert!(
+        refused(&r)
+            .0
+            .starts_with("clock skew: the assertion was issued in the future")
+    );
     // malformed
-    let junk = goat2_pen_proto::strictjson::parse(b"{\"body\":\"x\",\"sig\":\"y\",\"z\":1}").unwrap();
+    let junk =
+        goat2_pen_proto::strictjson::parse(b"{\"body\":\"x\",\"sig\":\"y\",\"z\":1}").unwrap();
     let (_, r) = join(&fx, &b, &junk).await;
     assert_eq!(refused(&r).0, "malformed assertion");
     // denied for 24 hours
-    fx.acct.admission.pending.deny_key(&b.sign_pub_b64(), fx.now()).unwrap();
+    fx.acct
+        .admission
+        .pending
+        .deny_key(&b.sign_pub_b64(), fx.now())
+        .unwrap();
     let (_, r) = join(&fx, &b, &assertion(&login, &b, SUB, T0)).await;
     assert_eq!(refused(&r).0, DENIED);
     // revoked
@@ -198,8 +257,10 @@ async fn an_unbound_mesh_refuses_account_joins() {
 
 #[tokio::test]
 async fn a_joiner_that_sends_nothing_is_closed_4408() {
-    let mut opts = super::super::Options::default();
-    opts.account_wait = Duration::from_millis(50);
+    let opts = super::super::Options {
+        account_wait: Duration::from_millis(50),
+        ..super::super::Options::default()
+    };
     let fx = Fx::new(Setup {
         opts,
         ..Setup::default()
@@ -212,7 +273,13 @@ async fn a_joiner_that_sends_nothing_is_closed_4408() {
     assert_eq!(j.recv().await.unwrap_err().code(), close_code::TIMEOUT);
     // the session's own deadline passing first is its context error, no 4408
     let (m, _j) = link_pair();
-    let res = serve_account(&m, b.noise_pub(), &a, Instant::now() + Duration::from_millis(20)).await;
+    let res = serve_account(
+        &m,
+        b.noise_pub(),
+        &a,
+        Instant::now() + Duration::from_millis(20),
+    )
+    .await;
     assert_eq!(res.unwrap_err().msg, "context deadline exceeded");
 }
 
@@ -221,17 +288,35 @@ async fn check(
     fx: &Fx,
     b: &PenIdentity,
     held: Vec<goat2_pen_proto::mesh::record::Record>,
-) -> (Result<AccountResult, SessionError>, Result<Vec<Msg>, SessionError>) {
+) -> (
+    Result<AccountResult, SessionError>,
+    Result<Vec<Msg>, SessionError>,
+) {
     let (m, j) = link_pair();
     let deadline = Instant::now() + DEADLINE;
     let a = fx.acct.admission_for(None, "", b.noise_pub_b64());
     let raw = assertion(&ident(9), b, SUB, T0);
     let joiner = async {
         let mut c = Lines::new(&j, deadline);
-        c.write(&Msg { t: "check".into(), assertion: Some(raw.clone()), ..Msg::default() }).await?;
-        c.write(&Msg { t: "hello".into(), pen: "1.1".into(), have: Some(Vec::new()), ..Msg::default() }).await?;
+        c.write(&Msg {
+            t: "check".into(),
+            assertion: Some(raw.clone()),
+            ..Msg::default()
+        })
+        .await?;
+        c.write(&Msg {
+            t: "hello".into(),
+            pen: "1.1".into(),
+            have: Some(Vec::new()),
+            ..Msg::default()
+        })
+        .await?;
         c.write_records(&held).await?;
-        c.write(&Msg { t: "done".into(), ..Msg::default() }).await?;
+        c.write(&Msg {
+            t: "done".into(),
+            ..Msg::default()
+        })
+        .await?;
         let mut got = Vec::new();
         loop {
             let m = c.read().await?;
@@ -254,16 +339,39 @@ async fn a_check_answers_records_only_to_a_machine_its_records_admit() {
     assert!(served.is_err());
     let got = got.unwrap();
     assert_eq!(got[0].t, "hello");
-    assert_eq!(got.last().unwrap().reason, "with the records it holds this machine is still not a member here");
+    assert_eq!(
+        got.last().unwrap().reason,
+        "with the records it holds this machine is still not a member here"
+    );
     // an admit by this member that this member has not stored yet (signed on a copy)
     let mut copy = fx.set();
-    let card = goat2_pen_proto::mesh::record::Card::make(&b, ChannelTag::Release, &copy.mesh_id.clone(), &ident(1).node_id(), &"A".repeat(22), "node-b").unwrap();
-    copy.append(&ident(1), goat2_pen_proto::mesh::record::TYPE_ADMIT, T0, &goat2_pen_proto::mesh::record::RecordFields { card: Some(card), ..Default::default() }).unwrap();
+    let card = goat2_pen_proto::mesh::record::Card::make(
+        &b,
+        ChannelTag::Release,
+        &copy.mesh_id.clone(),
+        &ident(1).node_id(),
+        &"A".repeat(22),
+        "node-b",
+    )
+    .unwrap();
+    copy.append(
+        &ident(1),
+        goat2_pen_proto::mesh::record::TYPE_ADMIT,
+        T0,
+        &goat2_pen_proto::mesh::record::RecordFields {
+            card: Some(card),
+            ..Default::default()
+        },
+    )
+    .unwrap();
     let (served, got) = check(&fx, &b, copy.records()).await;
     assert_eq!(served.unwrap(), AccountResult::default());
     let got = got.unwrap();
     assert_eq!(got.last().unwrap().t, "done");
-    let sent: usize = got.iter().map(|m| m.records.as_ref().map_or(0, Vec::len)).sum();
+    let sent: usize = got
+        .iter()
+        .map(|m| m.records.as_ref().map_or(0, Vec::len))
+        .sum();
     assert_eq!(sent, fx.set().len());
     // nothing the joiner sent was stored
     assert!(!fx.store.view().members.contains_key(&b.sign_pub_b64()));
@@ -278,7 +386,10 @@ async fn a_fifth_account_session_evicts_the_oldest_unasserted_one_4429() {
         held.push((slots.reserve(&m).unwrap(), m, j));
     }
     // the first asserted: the second is the oldest evictable
-    held[0].0.asserted.store(true, std::sync::atomic::Ordering::SeqCst);
+    held[0]
+        .0
+        .asserted
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     let (m5, _j5) = link_pair();
     let fifth = slots.reserve(&m5).unwrap();
     assert_eq!(held[1].2.recv().await.unwrap_err().code(), close_code::CAPS);
@@ -287,7 +398,9 @@ async fn a_fifth_account_session_evicts_the_oldest_unasserted_one_4429() {
     for (s, _, _) in &held {
         s.asserted.store(true, std::sync::atomic::Ordering::SeqCst);
     }
-    fifth.asserted.store(true, std::sync::atomic::Ordering::SeqCst);
+    fifth
+        .asserted
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     let (m6, _j6) = link_pair();
     assert!(slots.reserve(&m6).is_none());
     slots.release(&fifth);

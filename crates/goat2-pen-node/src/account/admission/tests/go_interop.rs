@@ -18,7 +18,9 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use goat2_pen_net::conn::{Link, LinkError, close_code};
 use goat2_pen_proto::mesh::b64;
-use goat2_pen_proto::mesh::record::{Account as MeshAccount, LoginKey, RecordFields, TYPE_ACCOUNT, TYPE_LOCK};
+use goat2_pen_proto::mesh::record::{
+    Account as MeshAccount, LoginKey, RecordFields, TYPE_ACCOUNT, TYPE_LOCK,
+};
 use goat2_pen_proto::mesh::set::from_join;
 use goat2_pen_proto::strictjson;
 use goat2_pen_proto::wire::ChannelTag;
@@ -177,7 +179,11 @@ func TestP2GInterop(t *testing.T) {
 
 fn target_tmp() -> PathBuf {
     let exe = std::env::current_exe().unwrap();
-    exe.ancestors().nth(3).unwrap().join("tmp").join("p2g-admission")
+    exe.ancestors()
+        .nth(3)
+        .unwrap()
+        .join("tmp")
+        .join("p2g-admission")
 }
 
 fn build_oracle() -> PathBuf {
@@ -186,7 +192,10 @@ fn build_oracle() -> PathBuf {
 }
 
 fn build() -> PathBuf {
-    let pen = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../pen").canonicalize().unwrap();
+    let pen = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../pen")
+        .canonicalize()
+        .unwrap();
     let dir = target_tmp();
     std::fs::create_dir_all(&dir).unwrap();
     let src = dir.join("zz_p2g_interop_test.go");
@@ -195,7 +204,8 @@ fn build() -> PathBuf {
     let target = pen.join("internal/mesh/zz_p2g_interop_test.go");
     std::fs::write(
         &overlay,
-        serde_json::to_vec(&json!({"Replace": {target.to_str().unwrap(): src.to_str().unwrap()}})).unwrap(),
+        serde_json::to_vec(&json!({"Replace": {target.to_str().unwrap(): src.to_str().unwrap()}}))
+            .unwrap(),
     )
     .unwrap();
     let bin = dir.join("mesh-interop.test");
@@ -228,7 +238,9 @@ impl Link for ChildLink {
             let w = g.as_mut().ok_or(LinkError::closed(close_code::NORMAL))?;
             let mut f = u32::try_from(p.len()).unwrap().to_be_bytes().to_vec();
             f.extend_from_slice(p);
-            w.write_all(&f).await.map_err(|_| LinkError::closed(close_code::ABNORMAL))
+            w.write_all(&f)
+                .await
+                .map_err(|_| LinkError::closed(close_code::ABNORMAL))
         })
     }
     fn recv(&self) -> BoxFuture<'_, Result<Vec<u8>, LinkError>> {
@@ -260,7 +272,10 @@ struct GoChild {
 
 /// Starts the oracle in `mode`; its link, and its setup frame (awaited before any deadline of the test).
 async fn start(bin: &Path, mode: &str, env: &[(&str, String)]) -> (GoChild, Arc<ChildLink>, J) {
-    let out = tempfile::Builder::new().prefix("p2g-interop-").tempdir().unwrap();
+    let out = tempfile::Builder::new()
+        .prefix("p2g-interop-")
+        .tempdir()
+        .unwrap();
     let home = out.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
     let mut fds = [0i32; 2];
@@ -327,7 +342,10 @@ async fn start(bin: &Path, mode: &str, env: &[(&str, String)]) -> (GoChild, Arc<
         rx: Mutex::new(rx),
     });
     // The child's ready signal: its setup frame (bounded generously; no test deadline runs before it).
-    let setup = tokio::time::timeout(Duration::from_secs(120), link.recv()).await.unwrap().unwrap();
+    let setup = tokio::time::timeout(Duration::from_secs(120), link.recv())
+        .await
+        .unwrap()
+        .unwrap();
     let setup: J = serde_json::from_slice(&setup).unwrap();
     (GoChild { child, out }, link, setup)
 }
@@ -335,9 +353,13 @@ async fn start(bin: &Path, mode: &str, env: &[(&str, String)]) -> (GoChild, Arc<
 impl GoChild {
     /// Waits for the child's own exit and reads its result.
     async fn result(mut self) -> J {
-        let st = tokio::time::timeout(Duration::from_secs(60), self.child.wait()).await.unwrap().unwrap();
+        let st = tokio::time::timeout(Duration::from_secs(60), self.child.wait())
+            .await
+            .unwrap()
+            .unwrap();
         assert!(st.success(), "the Go oracle failed");
-        serde_json::from_slice(&std::fs::read(self.out.path().join("result.json")).unwrap()).unwrap()
+        serde_json::from_slice(&std::fs::read(self.out.path().join("result.json")).unwrap())
+            .unwrap()
     }
 }
 
@@ -350,26 +372,47 @@ async fn go_serve_account_admits_and_queues_this_initiator() {
     let bin = build_oracle();
     for locked in [false, true] {
         let b = ident(2);
-        let mut env = vec![("P2G_SIGN", b.sign_pub_b64()), ("P2G_NOISE", b.noise_pub_b64())];
+        let mut env = vec![
+            ("P2G_SIGN", b.sign_pub_b64()),
+            ("P2G_NOISE", b.noise_pub_b64()),
+        ];
         if locked {
             env.push(("P2G_LOCKED", "1".into()));
         }
         let (go, link, setup) = start(&bin, "member", &env).await;
         let raw = assertion_value(&setup);
         let deadline = Instant::now() + Duration::from_secs(30);
-        let out = account_join(link.as_ref(), &b, ChannelTag::Release, "node-b", &raw, deadline).await.unwrap();
+        let out = account_join(
+            link.as_ref(),
+            &b,
+            ChannelTag::Release,
+            "node-b",
+            &raw,
+            deadline,
+        )
+        .await
+        .unwrap();
         link.close(close_code::NORMAL).await;
         let res = go.result().await;
         assert_eq!(res["err"], "", "{res}");
         if locked {
-            assert_eq!((out.queued_id.as_str(), out.queued_by.as_str()), ("GOQUEUED", "go-member"));
+            assert_eq!(
+                (out.queued_id.as_str(), out.queued_by.as_str()),
+                ("GOQUEUED", "go-member")
+            );
             assert_eq!(res["queued"], "GOQUEUED");
         } else {
             assert_eq!(out.mesh_id, setup["meshId"].as_str().unwrap());
             let mut set = from_join(ChannelTag::Release, &out.mesh_id, &out.records).unwrap();
             let m = set.view().members.get(&b.sign_pub_b64()).cloned().unwrap();
-            assert_eq!((m.name.as_str(), m.via.as_str(), m.email.as_str()), ("node-b", "google", EMAIL));
-            assert_eq!((res["admitted"].as_str(), res["via"].as_str()), (Some("node-b"), Some("google")));
+            assert_eq!(
+                (m.name.as_str(), m.via.as_str(), m.email.as_str()),
+                ("node-b", "google", EMAIL)
+            );
+            assert_eq!(
+                (res["admitted"].as_str(), res["via"].as_str()),
+                (Some("node-b"), Some("google"))
+            );
         }
     }
 }
@@ -389,17 +432,42 @@ async fn go_account_join_is_admitted_and_queued_by_this_member() {
             account_id: String::new(),
             provider: String::new(),
         };
-        let fx = Fx::new(Setup { bound: false, unlocked: false, ..Setup::default() });
+        let fx = Fx::new(Setup {
+            bound: false,
+            unlocked: false,
+            ..Setup::default()
+        });
         // Go issued its assertion on the wall clock.
-        let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
-        fx.clock.store(i64::try_from(wall).unwrap(), std::sync::atomic::Ordering::SeqCst);
-        fx.sign(TYPE_ACCOUNT, &RecordFields { bind: Some(binding), ..RecordFields::default() });
+        let wall = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis();
+        fx.clock.store(
+            i64::try_from(wall).unwrap(),
+            std::sync::atomic::Ordering::SeqCst,
+        );
+        fx.sign(
+            TYPE_ACCOUNT,
+            &RecordFields {
+                bind: Some(binding),
+                ..RecordFields::default()
+            },
+        );
         if !locked {
             fx.sign(TYPE_LOCK, &RecordFields::default());
         }
         let noise = b64::decode_key(setup["noisePub"].as_str().unwrap()).unwrap();
-        let a = fx.acct.admission_for(None, "", setup["noisePub"].as_str().unwrap().to_owned());
-        let res = serve_account(link.as_ref(), &noise, &a, Instant::now() + Duration::from_secs(30)).await.unwrap();
+        let a = fx
+            .acct
+            .admission_for(None, "", setup["noisePub"].as_str().unwrap().to_owned());
+        let res = serve_account(
+            link.as_ref(),
+            &noise,
+            &a,
+            Instant::now() + Duration::from_secs(30),
+        )
+        .await
+        .unwrap();
         link.close(close_code::NORMAL).await;
         let r = go.result().await;
         assert_eq!(r["err"], "", "{r}");

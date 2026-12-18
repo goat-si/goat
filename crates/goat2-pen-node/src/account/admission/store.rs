@@ -18,9 +18,9 @@ use goat2_pen_net::conn::Link;
 use goat2_pen_proto::identity::PenIdentity;
 use goat2_pen_proto::mesh::lines::{CloseWith, LineReader, Msg, encode_line, records_lines};
 use goat2_pen_proto::mesh::record::{Record, RecordFields};
+use goat2_pen_proto::mesh::set::ERR_NOT_MEMBER;
 #[cfg(test)]
 use goat2_pen_proto::mesh::set::RecordSet;
-use goat2_pen_proto::mesh::set::ERR_NOT_MEMBER;
 use goat2_pen_proto::mesh::view::View;
 use goat2_pen_proto::wire::ChannelTag;
 use tokio::time::Instant;
@@ -99,16 +99,32 @@ impl AccountStore for CoreStore {
         self.0.channel()
     }
     fn mesh_id(&self) -> String {
-        self.0.mesh.lock().unwrap_or_else(|e| e.into_inner()).set.mesh_id.clone()
+        self.0
+            .mesh
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set
+            .mesh_id
+            .clone()
     }
     fn view(&self) -> Arc<View> {
         self.0.view()
     }
     fn records(&self) -> Vec<Record> {
-        self.0.mesh.lock().unwrap_or_else(|e| e.into_inner()).set.records()
+        self.0
+            .mesh
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set
+            .records()
     }
     fn hashes(&self) -> Vec<String> {
-        self.0.mesh.lock().unwrap_or_else(|e| e.into_inner()).set.hashes()
+        self.0
+            .mesh
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set
+            .hashes()
     }
     fn missing_from(&self, have: &[String]) -> Vec<Record> {
         self.0
@@ -119,7 +135,12 @@ impl AccountStore for CoreStore {
             .missing_from(have)
     }
     fn shares(&self) -> bool {
-        self.0.mesh.lock().unwrap_or_else(|e| e.into_inner()).set.shares
+        self.0
+            .mesh
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set
+            .shares
     }
     fn do_as_member(
         &self,
@@ -290,10 +311,7 @@ impl<'a> Lines<'a> {
     }
 
     /// `Read` until `until`: a bad line closes the link 4400; `None` when `until` passed first.
-    pub(crate) async fn read_until(
-        &mut self,
-        until: Instant,
-    ) -> Option<Result<Msg, SessionError>> {
+    pub(crate) async fn read_until(&mut self, until: Instant) -> Option<Result<Msg, SessionError>> {
         loop {
             match self.reader.next_line() {
                 Ok(Some(m)) => return Some(Ok(m)),

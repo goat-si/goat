@@ -21,13 +21,12 @@ use goat2_pen_store::pending::Pending;
 
 use super::approve::{ApproveResult, DELETING, JOINING_APPROVE, OLDER_PEN};
 use super::assertion::{
-    JoinApproval, decode_key, decode_key32, device_pub_key_hash, mesh_join_approve_v1,
-    same_secret, strict_b64_decode,
+    JoinApproval, decode_key, decode_key32, device_pub_key_hash, mesh_join_approve_v1, same_secret,
+    strict_b64_decode,
 };
 use super::desk::Counted;
 use super::pending::{
-    DEFAULT_QR_TTL_MS, random_token128, random_verify_code6, sanitize_device_os,
-    sanitize_ip_region,
+    DEFAULT_QR_TTL_MS, random_token128, random_verify_code6, sanitize_device_os, sanitize_ip_region,
 };
 use super::protocol::{AdmitError, Claim, QueuedQr};
 use crate::account::Account;
@@ -131,7 +130,11 @@ impl Account {
 
     /// `refreshPendingQR`: rotates the QR challenge and verify code of the queued machine whose Noise key is
     /// `remote_noise` (the session's key authenticates it). Runs under the store's lock.
-    pub(crate) fn refresh_pending_qr(&self, remote_noise: &str, v: &View) -> Result<QueuedQr, String> {
+    pub(crate) fn refresh_pending_qr(
+        &self,
+        remote_noise: &str,
+        v: &View,
+    ) -> Result<QueuedQr, String> {
         if self.is_account_deleting() {
             return Err(DELETING.into());
         }
@@ -181,7 +184,9 @@ impl Account {
         same_pending_binding(v, p)?;
         let me = &self.core.keys().node_id;
         if approve {
-            if p.mesh_id != v.mesh_id || (!p.approver_node_id.is_empty() && &p.approver_node_id != me) {
+            if p.mesh_id != v.mesh_id
+                || (!p.approver_node_id.is_empty() && &p.approver_node_id != me)
+            {
                 return Err("mesh_or_approver_mismatch".into());
             }
         } else if !p.mesh_id.is_empty() && p.mesh_id != v.mesh_id {
@@ -190,14 +195,20 @@ impl Account {
         if v.revoked.contains_key(&p.sign_pub) {
             return Err("this key was revoked".into());
         }
-        let mut card = p.card.clone().ok_or_else(|| "pending card invalid".to_owned())?;
+        let mut card = p
+            .card
+            .clone()
+            .ok_or_else(|| "pending card invalid".to_owned())?;
         card.verify(self.core.channel())
             .map_err(|_| "pending card invalid".to_owned())
     }
 
     /// `inspectAccountQR`: checks a scanned QR challenge and answers the sanitized metadata a phone shows before it
     /// approves; never the verify code, the card or the assertion.
-    pub(crate) fn inspect_account_qr(&self, req: &Request) -> Result<AccountQrInspectResult, String> {
+    pub(crate) fn inspect_account_qr(
+        &self,
+        req: &Request,
+    ) -> Result<AccountQrInspectResult, String> {
         if self.is_account_deleting() {
             return Err(DELETING.into());
         }
@@ -208,7 +219,11 @@ impl Account {
             return Err("requestId, joinChallenge, and newDevicePubKeyHash are required".into());
         }
         let now = self.core.now_ms();
-        let _save = self.shared.acct_save.lock().unwrap_or_else(|e| e.into_inner());
+        let _save = self
+            .shared
+            .acct_save
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if self.is_account_deleting() {
             return Err(DELETING.into());
         }
@@ -267,7 +282,10 @@ impl Account {
     /// `approveAccountQR`: verifies a trusted phone's signature over `MeshJoinApproveV1` rebuilt from this node's
     /// state, burns the single-use challenge (one wrong verify code burns it too) and admits the machine (via google,
     /// for mixed-version meshes).
-    pub(crate) async fn approve_account_qr(self: &Arc<Self>, req: &Request) -> Result<ApproveResult, String> {
+    pub(crate) async fn approve_account_qr(
+        self: &Arc<Self>,
+        req: &Request,
+    ) -> Result<ApproveResult, String> {
         if self.is_account_deleting() {
             return Err(DELETING.into());
         }
@@ -317,7 +335,11 @@ impl Account {
         if !(-QR_APPROVAL_MAX_SKEW_MS..=QR_APPROVAL_MAX_SKEW_MS).contains(&skew) {
             return Err("qr_approval_timestamp_skew: approvedAtMs outside +/-60s window".into());
         }
-        let save = self.shared.acct_save.lock().unwrap_or_else(|e| e.into_inner());
+        let save = self
+            .shared
+            .acct_save
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if self.is_account_deleting() {
             return Err(DELETING.into());
         }
@@ -408,7 +430,8 @@ impl Account {
         }
         let member = self.admit_pending(&p, now).map_err(|e| match e {
             AdmitError::NotMember => {
-                "this machine is not a member of the mesh, so its approval would not count".to_owned()
+                "this machine is not a member of the mesh, so its approval would not count"
+                    .to_owned()
             }
             e => e.to_string(),
         })?;

@@ -46,6 +46,9 @@ pub(crate) const TOO_MANY_WATCHERS: &str = "too many pending watchers";
 /// The refusals `checkAssertion` and `refreshQRForNoise` share for a denied key.
 pub(crate) const DENIED: &str = "a member denied this machine; it may ask again after 24 hours";
 
+/// One `pending.watch`: its key, the stream of lines and the first line.
+pub(crate) type Watch = (u64, mpsc::Receiver<Vec<u8>>, Vec<u8>);
+
 /// The book's memory (Go's `pendingBook` fields under `mu`).
 #[derive(Debug, Default)]
 pub(crate) struct State {
@@ -147,7 +150,12 @@ impl PendingBook {
     }
 
     /// `addWithQR`: `add`, counted against the QR rate limit when `rate_limit_qr`.
-    pub(crate) fn add_with_qr(&self, p: Pending, now: i64, rate_limit_qr: bool) -> Result<(), String> {
+    pub(crate) fn add_with_qr(
+        &self,
+        p: Pending,
+        now: i64,
+        rate_limit_qr: bool,
+    ) -> Result<(), String> {
         let mut st = self.lock();
         st.prune(now);
         if rate_limit_qr {
@@ -256,7 +264,10 @@ impl PendingBook {
     }
 
     /// `denyKey`: a 24-hour denial of `sign_pub` without a queued request (a denied phone admission).
-    #[allow(dead_code, reason = "the local part's phone admissions call it once connected")]
+    #[allow(
+        dead_code,
+        reason = "the local part's phone admissions call it once connected"
+    )]
     pub(crate) fn deny_key(&self, sign_pub: &str, now: i64) -> Result<(), String> {
         if sign_pub.is_empty() {
             return Ok(());
@@ -282,7 +293,10 @@ impl PendingBook {
     }
 
     /// `clearAll`: every request and denial goes; the number of requests there were.
-    #[allow(dead_code, reason = "the joiner's account deletion calls it once connected")]
+    #[allow(
+        dead_code,
+        reason = "the joiner's account deletion calls it once connected"
+    )]
     pub(crate) fn clear_all(&self) -> Result<usize, String> {
         let mut st = self.lock();
         let n = st.list().len();
@@ -297,7 +311,7 @@ impl PendingBook {
     }
 
     /// The watch of `watchPending`: a key, the stream of lines and the first line; at most eight at once.
-    pub(crate) fn watch(&self, now: i64) -> Result<(u64, mpsc::Receiver<Vec<u8>>, Vec<u8>), String> {
+    pub(crate) fn watch(&self, now: i64) -> Result<Watch, String> {
         let mut st = self.lock();
         if st.watchers.len() >= MAX_WATCHERS {
             return Err(TOO_MANY_WATCHERS.into());

@@ -48,7 +48,12 @@ pub(super) fn binding_of(login: &PenIdentity, sub: &str) -> MeshAccount {
 }
 
 /// An assertion of the login key for `joiner`'s keys, issued at `iat_ms`, as its wire JSON.
-pub(super) fn assertion(login: &PenIdentity, joiner: &PenIdentity, sub: &str, iat_ms: i64) -> Value {
+pub(super) fn assertion(
+    login: &PenIdentity,
+    joiner: &PenIdentity,
+    sub: &str,
+    iat_ms: i64,
+) -> Value {
     let iat = iat_ms / 1000;
     let body = serde_json::to_vec(&serde_json::json!({
         "v": 1, "iss": LOGIN, "kid": login_kid(login.sign_pub()), "sub": sub, "email": EMAIL,
@@ -94,26 +99,42 @@ impl Default for Setup {
 
 impl Fx {
     pub(super) fn new(s: Setup) -> Fx {
-        let dir = tempfile::Builder::new().prefix("p2g-adm-").tempdir().unwrap();
-        let home =
-            Home::open_dir_with(ChannelTag::Release, &dir.path().join("pen"), Some(dir.path())).unwrap();
+        let dir = tempfile::Builder::new()
+            .prefix("p2g-adm-")
+            .tempdir()
+            .unwrap();
+        let home = Home::open_dir_with(
+            ChannelTag::Release,
+            &dir.path().join("pen"),
+            Some(dir.path()),
+        )
+        .unwrap();
         let a = ident(1);
-        let mut set = MeshFile::found(&home, 1, &a, "node-a", T0 - 10_000).unwrap().set;
+        let mut set = MeshFile::found(&home, 1, &a, "node-a", T0 - 10_000)
+            .unwrap()
+            .set;
         if s.bound {
-            set.append(&a, TYPE_ACCOUNT, T0 - 9_000, &RecordFields {
-                bind: Some(binding_of(&ident(9), SUB)),
-                ..RecordFields::default()
-            })
+            set.append(
+                &a,
+                TYPE_ACCOUNT,
+                T0 - 9_000,
+                &RecordFields {
+                    bind: Some(binding_of(&ident(9), SUB)),
+                    ..RecordFields::default()
+                },
+            )
             .unwrap();
         }
         if s.unlocked {
-            set.append(&a, TYPE_LOCK, T0 - 8_000, &RecordFields::default()).unwrap();
+            set.append(&a, TYPE_LOCK, T0 - 8_000, &RecordFields::default())
+                .unwrap();
         }
         let clock = Arc::new(AtomicI64::new(T0));
         let log = Arc::new(Mutex::new(Vec::new()));
         let mut o = Options::new(home.clone());
         let c = Arc::clone(&clock);
-        o.now = Arc::new(move || UNIX_EPOCH + Duration::from_millis(c.load(Ordering::SeqCst) as u64));
+        o.now =
+            Arc::new(move || UNIX_EPOCH + Duration::from_millis(c.load(Ordering::SeqCst) as u64));
         let l = Arc::clone(&log);
         o.log = Arc::new(move |m: &str| l.lock().unwrap().push(m.to_owned()));
         let keys = NodeKeys {
@@ -122,7 +143,12 @@ impl Fx {
             noise_pub: a.noise_pub_b64(),
             fingerprint: a.fingerprint(),
         };
-        let core = Arc::new(Core::new(&o, keys, Config::default(), MeshFile::new(set.clone())));
+        let core = Arc::new(Core::new(
+            &o,
+            keys,
+            Config::default(),
+            MeshFile::new(set.clone()),
+        ));
         let opts = AccountOptions {
             admission: s.opts,
             ..AccountOptions::default()
@@ -159,14 +185,22 @@ impl Fx {
     /// Signs a record of the member into the set (a merge from elsewhere, for the decisions under test).
     pub(super) fn sign(&self, typ: &str, f: &RecordFields) {
         let at = self.now();
-        self.store.0.lock().unwrap().append(&ident(1), typ, at, f).unwrap();
+        self.store
+            .0
+            .lock()
+            .unwrap()
+            .append(&ident(1), typ, at, f)
+            .unwrap();
     }
 
     pub(super) fn revoke(&self, sign_pub: &str) {
-        self.sign(TYPE_REVOKE, &RecordFields {
-            subjects: Some(vec![sign_pub.to_owned()]),
-            ..RecordFields::default()
-        });
+        self.sign(
+            TYPE_REVOKE,
+            &RecordFields {
+                subjects: Some(vec![sign_pub.to_owned()]),
+                ..RecordFields::default()
+            },
+        );
     }
 
     pub(super) fn set(&self) -> RecordSet {
@@ -187,7 +221,10 @@ pub(super) fn link_pair() -> (BoxConn, BoxConn) {
 pub(super) async fn until(mut f: impl FnMut() -> bool) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     while !f() {
-        assert!(tokio::time::Instant::now() < deadline, "condition not reached in time");
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "condition not reached in time"
+        );
         // discipline-allow: test-fixed-sleep bounded poll of a condition, never a sleep then read
         tokio::time::sleep(Duration::from_millis(5)).await;
     }

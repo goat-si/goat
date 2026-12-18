@@ -2,8 +2,8 @@
 //! nothing here starts a host or reads a live data home.
 
 mod books;
+mod decisions;
 mod fixture;
 mod go_interop;
 mod go_oracle;
 mod protocol;
-mod decisions;

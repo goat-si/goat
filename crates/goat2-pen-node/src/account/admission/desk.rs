@@ -64,7 +64,9 @@ impl Slots {
             let mut list = self.lock();
             let mut victim = None;
             if list.len() >= MAX_ACCOUNT_SESSIONS {
-                let i = list.iter().position(|s| !s.asserted.load(Ordering::SeqCst))?;
+                let i = list
+                    .iter()
+                    .position(|s| !s.asserted.load(Ordering::SeqCst))?;
                 victim = Some(list.remove(i));
             }
             let slot = Arc::new(Slot {
@@ -131,16 +133,18 @@ impl Desk for AccountDesk {
     fn serve(&self, _core: Arc<Core>, served: Served) -> BoxFuture<'static, ()> {
         let acct = self.0.upgrade();
         Box::pin(async move {
-            let ticket = served
-                .ticket
-                .and_then(|t| t.downcast::<SlotTicket>().ok());
+            let ticket = served.ticket.and_then(|t| t.downcast::<SlotTicket>().ok());
             let Some(acct) = acct else {
                 served.session.close(close_code::NOT_ADMITTED).await;
                 return;
             };
             let observed = sanitize_ip_region(&served.relay);
-            acct.serve_account(served.session, ticket.as_ref().map(|t| Arc::clone(&t.slot)), &observed)
-                .await;
+            acct.serve_account(
+                served.session,
+                ticket.as_ref().map(|t| Arc::clone(&t.slot)),
+                &observed,
+            )
+            .await;
             drop(ticket);
         })
     }
@@ -229,7 +233,8 @@ impl AccountAdmission for Admission<'_> {
     }
     fn refresh(&self) -> Option<BoxFuture<'_, ()>> {
         Some(Box::pin(async move {
-            let _ = tokio::time::timeout(ACCOUNT_REFRESH_TIMEOUT, self.acct.push_to(self.others())).await;
+            let _ = tokio::time::timeout(ACCOUNT_REFRESH_TIMEOUT, self.acct.push_to(self.others()))
+                .await;
         }))
     }
 }

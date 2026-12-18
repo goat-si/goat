@@ -113,7 +113,8 @@ pub(crate) async fn account_join(
             }
             "records" => {
                 got += m.records.as_ref().map_or(0, Vec::len);
-                out.records.extend(m.records.into_iter().flatten().flatten());
+                out.records
+                    .extend(m.records.into_iter().flatten().flatten());
                 if got > MAX_RECORDS {
                     link.close(close_code::CRYPTO).await;
                     return Err(SessionError::other("account join: more than 4096 records").into());

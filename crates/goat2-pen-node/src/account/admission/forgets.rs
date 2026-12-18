@@ -103,7 +103,10 @@ impl ForgetBook {
     }
 
     /// `clearAll`: every queued forget and notice goes; how many were queued.
-    #[allow(dead_code, reason = "the joiner's account deletion calls it once connected")]
+    #[allow(
+        dead_code,
+        reason = "the joiner's account deletion calls it once connected"
+    )]
     pub(crate) fn clear_all(&self) -> Result<usize, String> {
         let mut st = self.lock();
         let n = st.list.len();
@@ -121,7 +124,10 @@ impl ForgetBook {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ForgetError {
     /// The service answered something but 200 (the local part's client makes it).
-    #[allow(dead_code, reason = "the local part's login client answers it once connected")]
+    #[allow(
+        dead_code,
+        reason = "the local part's login client answers it once connected"
+    )]
     Http { status: u16, body: String },
     /// No answer (network, timeout, a part not connected yet).
     Other(String),
@@ -186,10 +192,8 @@ const FORGET_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) async fn forget_loop(acct: Arc<Account>, mut stop: StopSignal) {
     let opts = &acct.opts.admission;
     let book = &acct.admission.forgets;
-    let forgetter: Arc<dyn LoginForget> = opts
-        .forget
-        .clone()
-        .unwrap_or_else(|| Arc::new(SeamForget));
+    let forgetter: Arc<dyn LoginForget> =
+        opts.forget.clone().unwrap_or_else(|| Arc::new(SeamForget));
     let mut wait = opts.forget_first_retry;
     loop {
         let mut left = 0usize;
@@ -207,14 +211,20 @@ pub(crate) async fn forget_loop(acct: Arc<Account>, mut stop: StopSignal) {
             // A failed save keeps the change in memory; after a restart the forget is sent again, which the service
             // answers the same way.
             if let Err(e) = book.mark_refused(&f, refused) {
-                acct.core.log(&format!("login forget {}: saving {FORGETS_FILE}: {e}", f.node_id));
+                acct.core.log(&format!(
+                    "login forget {}: saving {FORGETS_FILE}: {e}",
+                    f.node_id
+                ));
             }
             if last {
                 if let Err(e) = &res {
                     acct.core.log(&format!("login forget {}: {e}", f.node_id));
                 }
                 if let Err(e) = book.done(&f) {
-                    acct.core.log(&format!("login forget {}: saving {FORGETS_FILE}: {e}", f.node_id));
+                    acct.core.log(&format!(
+                        "login forget {}: saving {FORGETS_FILE}: {e}",
+                        f.node_id
+                    ));
                 }
             }
             acct.refresh_ls_extras();
@@ -225,7 +235,8 @@ pub(crate) async fn forget_loop(acct: Arc<Account>, mut stop: StopSignal) {
                 continue;
             }
             if let Err(e) = &res {
-                acct.core.log(&format!("login forget {}: {e}; retrying", f.node_id));
+                acct.core
+                    .log(&format!("login forget {}: {e}; retrying", f.node_id));
             }
             left += 1;
         }

@@ -24,7 +24,8 @@ use crate::account::Account;
 use crate::runtime::CommitError;
 
 /// The refusal of an admission while this node joins another mesh.
-pub(crate) const JOINING_APPROVE: &str = "this node is joining another mesh; approve after that ends";
+pub(crate) const JOINING_APPROVE: &str =
+    "this node is joining another mesh; approve after that ends";
 const JOINING_BIND: &str = "this node is joining another mesh; bind after that ends";
 pub(crate) const DELETING: &str = "account deletion is in progress";
 pub(crate) const OLDER_PEN: &str = "this request was queued by an older pen and does not say which login service and key it signed in with; on the new machine run goat2-pen login again, then approve the new request";
@@ -141,8 +142,15 @@ impl Account {
             }
             Ok(())
         };
-        admit_account(&self.id, self.mesh_store().as_ref(), card, &claim, now, Some(&mut decide))
-            .map(|a| a.member)
+        admit_account(
+            &self.id,
+            self.mesh_store().as_ref(),
+            card,
+            &claim,
+            now,
+            Some(&mut decide),
+        )
+        .map(|a| a.member)
     }
 
     /// The mesh admissions sign through: the core's single writer.
@@ -215,7 +223,8 @@ impl Account {
             }
             return Ok(None);
         }
-        self.require_v11("the mesh's account binding changes").await?;
+        self.require_v11("the mesh's account binding changes")
+            .await?;
         // A binding lets account joins in: never while an outgoing code join may replace this mesh, and never between
         // its last solo check and its adoption (the admission lock; the record is signed locally).
         if self.joining_out() {
@@ -249,7 +258,11 @@ impl Account {
         };
         if switched {
             {
-                let _save = self.shared.acct_save.lock().unwrap_or_else(|e| e.into_inner());
+                let _save = self
+                    .shared
+                    .acct_save
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
                 self.bump_acct_gen_locked();
                 let _ = self.admission.pending.clear_qr_challenges();
                 if let Some(c) = self.hooks.clients()
@@ -302,7 +315,9 @@ impl Account {
         let fs: Vec<PendingForget> = v
             .revoked
             .iter()
-            .filter(|(k, m)| !old.revoked.contains_key(*k) && !m.node_id.is_empty() && &m.node_id != me)
+            .filter(|(k, m)| {
+                !old.revoked.contains_key(*k) && !m.node_id.is_empty() && &m.node_id != me
+            })
             .map(|(_, m)| PendingForget {
                 node_id: m.node_id.clone(),
                 login_url: b.login_url.clone(),
@@ -321,7 +336,10 @@ impl Account {
     // sign-out and phone admissions). Unused until the lead connects those parts' seams to them.
 
     /// `d.forgets.add(fs)`.
-    #[allow(dead_code, reason = "called by the joiner and local parts once connected")]
+    #[allow(
+        dead_code,
+        reason = "called by the joiner and local parts once connected"
+    )]
     pub(crate) fn forgets_add(&self, fs: &[PendingForget]) -> Result<(), String> {
         let res = self.admission.forgets.add(fs);
         self.refresh_ls_extras();
@@ -329,7 +347,10 @@ impl Account {
     }
 
     /// `d.forgets.clearAll()`.
-    #[allow(dead_code, reason = "called by the joiner and local parts once connected")]
+    #[allow(
+        dead_code,
+        reason = "called by the joiner and local parts once connected"
+    )]
     pub(crate) fn forgets_clear_all(&self) -> Result<usize, String> {
         let res = self.admission.forgets.clear_all();
         self.refresh_ls_extras();
@@ -337,7 +358,10 @@ impl Account {
     }
 
     /// `d.pending.clearAll()`.
-    #[allow(dead_code, reason = "called by the joiner and local parts once connected")]
+    #[allow(
+        dead_code,
+        reason = "called by the joiner and local parts once connected"
+    )]
     pub(crate) fn pending_clear_all(&self) -> Result<usize, String> {
         let res = self.admission.pending.clear_all();
         self.refresh_ls_extras();
@@ -345,21 +369,33 @@ impl Account {
     }
 
     /// `d.pending.clearQRChallenges()`.
-    #[allow(dead_code, reason = "called by the joiner and local parts once connected")]
+    #[allow(
+        dead_code,
+        reason = "called by the joiner and local parts once connected"
+    )]
     pub(crate) fn pending_clear_qr_challenges(&self) -> Result<(), String> {
         self.admission.pending.clear_qr_challenges()
     }
 
     /// `d.pending.denyKey(signPub, d.now())`.
-    #[allow(dead_code, reason = "called by the joiner and local parts once connected")]
+    #[allow(
+        dead_code,
+        reason = "called by the joiner and local parts once connected"
+    )]
     pub(crate) fn pending_deny_key(&self, sign_pub: &str) -> Result<(), String> {
-        self.admission.pending.deny_key(sign_pub, self.core.now_ms())
+        self.admission
+            .pending
+            .deny_key(sign_pub, self.core.now_ms())
     }
 
     /// `d.pending.isDenied(signPub, d.now())`.
-    #[allow(dead_code, reason = "called by the joiner and local parts once connected")]
+    #[allow(
+        dead_code,
+        reason = "called by the joiner and local parts once connected"
+    )]
     pub(crate) fn pending_is_denied(&self, sign_pub: &str) -> bool {
-        self.admission.pending.is_denied(sign_pub, self.core.now_ms())
+        self.admission
+            .pending
+            .is_denied(sign_pub, self.core.now_ms())
     }
 }
-

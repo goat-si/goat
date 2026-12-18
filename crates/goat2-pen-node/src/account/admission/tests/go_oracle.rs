@@ -170,7 +170,11 @@ func TestP2GOracle(t *testing.T) {
 /// `<target>/<profile>/deps/<name>`.
 fn target_tmp() -> PathBuf {
     let exe = std::env::current_exe().unwrap();
-    exe.ancestors().nth(3).unwrap().join("tmp").join("p2g-admission")
+    exe.ancestors()
+        .nth(3)
+        .unwrap()
+        .join("tmp")
+        .join("p2g-admission")
 }
 
 /// Builds the oracle (the daemon package's tests with the overlay file) into the target's `tmp` folder.
@@ -185,7 +189,8 @@ fn build_oracle() -> PathBuf {
     let target = pen.join("internal/daemon/zz_p2g_oracle_test.go");
     std::fs::write(
         &overlay,
-        serde_json::to_vec(&json!({"Replace": {target.to_str().unwrap(): src.to_str().unwrap()}})).unwrap(),
+        serde_json::to_vec(&json!({"Replace": {target.to_str().unwrap(): src.to_str().unwrap()}}))
+            .unwrap(),
     )
     .unwrap();
     let bin = dir.join("daemon-oracle.test");
@@ -213,10 +218,21 @@ fn pending_json(p: &Pending) -> J {
     serde_json::from_slice(&goat2_pen_proto::strictjson::encode(&p.to_value())).unwrap()
 }
 
+/// One step of the script on this part's book.
+type Step = Box<dyn Fn(&PendingBook) -> Result<(), String>>;
+
 /// A request as the joiner's machine `n` queues it, with or without QR fields.
 fn request(n: u8, at: i64, qr: bool) -> Pending {
     let id = ident(n);
-    let mut card = goat2_pen_proto::mesh::record::Card::make(&id, ChannelTag::Release, "mesh", &ident(1).node_id(), &"A".repeat(22), &format!("node-{n}")).unwrap();
+    let mut card = goat2_pen_proto::mesh::record::Card::make(
+        &id,
+        ChannelTag::Release,
+        "mesh",
+        &ident(1).node_id(),
+        &"A".repeat(22),
+        &format!("node-{n}"),
+    )
+    .unwrap();
     card.verify(ChannelTag::Release).unwrap();
     let fp = id.fingerprint();
     let mut p = Pending {
@@ -225,9 +241,17 @@ fn request(n: u8, at: i64, qr: bool) -> Pending {
         name: format!("node-{n}"),
         node_id: id.node_id(),
         sign_pub: id.sign_pub_b64(),
-        email: if n % 2 == 0 { "a&b<c>@example.com".into() } else { String::new() },
+        email: if n.is_multiple_of(2) {
+            "a&b<c>@example.com".into()
+        } else {
+            String::new()
+        },
         sub: SUB.into(),
-        account_id: if n % 3 == 0 { "acct-1".into() } else { String::new() },
+        account_id: if n.is_multiple_of(3) {
+            "acct-1".into()
+        } else {
+            String::new()
+        },
         kid: "kid12345".into(),
         issuer: LOGIN.into(),
         assertion: "hash".into(),
@@ -253,14 +277,23 @@ fn request(n: u8, at: i64, qr: bool) -> Pending {
 #[test]
 fn the_books_files_and_helpers_match_go() {
     let bin = build_oracle();
-    let work = tempfile::Builder::new().prefix("p2g-oracle-").tempdir().unwrap();
+    let work = tempfile::Builder::new()
+        .prefix("p2g-oracle-")
+        .tempdir()
+        .unwrap();
     let go_out = work.path().join("go");
     let rs_out = work.path().join("rs");
     std::fs::create_dir_all(&go_out).unwrap();
     // the script
     let mut psteps = Vec::new();
-    let mut rs_pending: Vec<Box<dyn Fn(&PendingBook) -> Result<(), String>>> = Vec::new();
-    for (n, at, qr) in [(2u8, 1000i64, false), (3, 900, true), (4, 1100, true), (5, 950, false), (2, 1200, true)] {
+    let mut rs_pending: Vec<Step> = Vec::new();
+    for (n, at, qr) in [
+        (2u8, 1000i64, false),
+        (3, 900, true),
+        (4, 1100, true),
+        (5, 950, false),
+        (2, 1200, true),
+    ] {
         let p = request(n, at, qr);
         psteps.push(json!({"op": "add", "now": 2000, "p": pending_json(&p), "qr": qr}));
         rs_pending.push(Box::new(move |b| b.add_with_qr(p.clone(), 2000, qr)));
@@ -276,14 +309,27 @@ fn the_books_files_and_helpers_match_go() {
             if op == "deny" {
                 b.deny_key(&key, now)
             } else {
-                b.remove(&Pending { sign_pub: key.clone(), ..Pending::default() }, deny, now)
+                b.remove(
+                    &Pending {
+                        sign_pub: key.clone(),
+                        ..Pending::default()
+                    },
+                    deny,
+                    now,
+                )
             }
         }));
     }
     psteps.push(json!({"op": "clearqr"}));
     rs_pending.push(Box::new(|b| b.clear_qr_challenges()));
-    let f1 = PendingForget { node_id: ident(2).node_id(), login_url: LOGIN.into() };
-    let f2 = PendingForget { node_id: ident(3).node_id(), login_url: "https://other.example".into() };
+    let f1 = PendingForget {
+        node_id: ident(2).node_id(),
+        login_url: LOGIN.into(),
+    };
+    let f2 = PendingForget {
+        node_id: ident(3).node_id(),
+        login_url: "https://other.example".into(),
+    };
     let fj = |f: &PendingForget| json!({"nodeId": f.node_id, "loginUrl": f.login_url});
     let fsteps = vec![
         json!({"op": "add", "fs": [fj(&f1), fj(&f2), fj(&f1)]}),
@@ -291,10 +337,39 @@ fn the_books_files_and_helpers_match_go() {
         json!({"op": "refused", "f": fj(&f2), "on": true}),
         json!({"op": "done", "f": fj(&f2)}),
     ];
-    let sanitize = ["", " 1.2.3.4:443 ", "[::1]:80", "[::1]", "direct", "https://relay.example", "wss://relay.example:443", "a\u{7}b\u{85}c", "host:1:2", "[a]b:1", &"é".repeat(40)];
-    let device = ["  iOS 17/Pro  ", "Darwin", "İstanbul-1.2_3", &"x".repeat(40)];
-    let fps = ["ABCD EF01 2345 6789 ABCD EF01 2345 6789 ABCD EF01", "ABCD EF01 9999 6789 ABCD EF01 2345 6789 ABCD EF02", "1234 5678 2345 6789 ABCD EF01 2345 6789 ABCD EF01"];
-    let args = ["abcdef01", " 1234 5678 ", "ABCDEF0123456789ABCDEF0123456789ABCDEF01", "zzzzzzzz", "abc", "a\"b", "ß234567"];
+    let sanitize = [
+        "",
+        " 1.2.3.4:443 ",
+        "[::1]:80",
+        "[::1]",
+        "direct",
+        "https://relay.example",
+        "wss://relay.example:443",
+        "a\u{7}b\u{85}c",
+        "host:1:2",
+        "[a]b:1",
+        &"é".repeat(40),
+    ];
+    let device = [
+        "  iOS 17/Pro  ",
+        "Darwin",
+        "İstanbul-1.2_3",
+        &"x".repeat(40),
+    ];
+    let fps = [
+        "ABCD EF01 2345 6789 ABCD EF01 2345 6789 ABCD EF01",
+        "ABCD EF01 9999 6789 ABCD EF01 2345 6789 ABCD EF02",
+        "1234 5678 2345 6789 ABCD EF01 2345 6789 ABCD EF01",
+    ];
+    let args = [
+        "abcdef01",
+        " 1234 5678 ",
+        "ABCDEF0123456789ABCDEF0123456789ABCDEF01",
+        "zzzzzzzz",
+        "abc",
+        "a\"b",
+        "ß234567",
+    ];
     let (s, n, ph) = (ident(2), ident(3), ident(8));
     let t = json!({
         "MeshID": "mesh-1", "AccountID": "acct", "Approver": ident(1).node_id(), "RequestID": "req",
@@ -319,12 +394,21 @@ fn the_books_files_and_helpers_match_go() {
         .env("P2G_OUT", &go_out)
         .args(["-test.run", "^TestP2GOracle$", "-test.count", "1"]);
     let out = cmd.output().unwrap();
-    assert!(out.status.success(), "oracle: {}", String::from_utf8_lossy(&out.stdout));
-    let go: J = serde_json::from_slice(&std::fs::read(go_out.join("results.json")).unwrap()).unwrap();
+    assert!(
+        out.status.success(),
+        "oracle: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let go: J =
+        serde_json::from_slice(&std::fs::read(go_out.join("results.json")).unwrap()).unwrap();
     // Rust, the same script
-    let home = Home::open_dir_with(ChannelTag::Release, &rs_out.join("pen"), Some(&rs_out)).unwrap();
+    let home =
+        Home::open_dir_with(ChannelTag::Release, &rs_out.join("pen"), Some(&rs_out)).unwrap();
     let book = PendingBook::load(&home).unwrap();
-    let errs: Vec<String> = rs_pending.iter().map(|f| f(&book).err().unwrap_or_default()).collect();
+    let errs: Vec<String> = rs_pending
+        .iter()
+        .map(|f| f(&book).err().unwrap_or_default())
+        .collect();
     assert_eq!(json!(errs), go["pendingErrs"]);
     let fb = ForgetBook::load(&home).unwrap();
     fb.add(&[f1.clone(), f2.clone(), f1.clone()]).unwrap();
@@ -334,18 +418,31 @@ fn the_books_files_and_helpers_match_go() {
     for name in [PENDING_FILE, "forgets.json"] {
         let g = std::fs::read(go_out.join("pen").join(name)).unwrap();
         let r = std::fs::read(rs_out.join("pen").join(name)).unwrap();
-        assert_eq!(String::from_utf8(r).unwrap(), String::from_utf8(g).unwrap(), "{name}");
+        assert_eq!(
+            String::from_utf8(r).unwrap(),
+            String::from_utf8(g).unwrap(),
+            "{name}"
+        );
     }
     let refused: Vec<J> = fb.refused_list().iter().map(fj).collect();
     assert_eq!(J::Array(refused), go["refused"]);
     let views: Vec<PendingView> = book.views(3000);
     assert_eq!(serde_json::to_value(&views).unwrap(), go["views"]);
-    assert_eq!(String::from_utf8(pending_json_line(&book.all(3000))).unwrap(), go["watch"].as_str().unwrap());
+    assert_eq!(
+        String::from_utf8(pending_json_line(&book.all(3000))).unwrap(),
+        go["watch"].as_str().unwrap()
+    );
     let san: Vec<String> = sanitize.iter().map(|x| sanitize_ip_region(x)).collect();
     assert_eq!(json!(san), go["sanitize"]);
     let dev: Vec<String> = device.iter().map(|x| sanitize_device_os(x)).collect();
     assert_eq!(json!(dev), go["device"]);
-    let list: Vec<Pending> = fps.iter().map(|f| Pending { fingerprint: (*f).into(), ..Pending::default() }).collect();
+    let list: Vec<Pending> = fps
+        .iter()
+        .map(|f| Pending {
+            fingerprint: (*f).into(),
+            ..Pending::default()
+        })
+        .collect();
     let matched: Vec<String> = args
         .iter()
         .map(|a| match match_pending(&list, a) {
@@ -373,5 +470,8 @@ fn the_books_files_and_helpers_match_go() {
     let hex: String = tr.iter().map(|b| format!("{b:02x}")).collect();
     assert_eq!(go["transcriptErr"], "");
     assert_eq!(hex, go["transcript"].as_str().unwrap());
-    assert_eq!(device_pub_key_hash(s.sign_pub(), n.noise_pub()), go["hash"].as_str().unwrap());
+    assert_eq!(
+        device_pub_key_hash(s.sign_pub(), n.noise_pub()),
+        go["hash"].as_str().unwrap()
+    );
 }
