@@ -107,6 +107,24 @@ fn every_connection_is_wal_persistent_without_close_checkpoint() {
                 .expect("db_config"),
             "{name}: NO_CKPT_ON_CLOSE"
         );
+        // Bounded memory and WAL on every connection: journal_size_limit is per connection in SQLite.
+        let cache_size: i64 = conn
+            .query_row("PRAGMA cache_size", [], |r| r.get(0))
+            .expect("cache_size");
+        assert_eq!(cache_size, -crate::connection::PAGE_CACHE_KIB, "{name}");
+        let journal_limit: i64 = conn
+            .query_row("PRAGMA journal_size_limit", [], |r| r.get(0))
+            .expect("journal_size_limit");
+        assert_eq!(journal_limit, config.journal_size_limit_bytes, "{name}");
+        let mmap: i64 = conn
+            .query_row("PRAGMA mmap_size", [], |r| r.get(0))
+            .unwrap_or(0);
+        assert_eq!(mmap, 0, "{name}");
+        // SQLite PRAGMA auto_vacuum: 2 = INCREMENTAL (set before the schema of a new file).
+        let auto_vacuum: i64 = conn
+            .query_row("PRAGMA auto_vacuum", [], |r| r.get(0))
+            .expect("auto_vacuum");
+        assert_eq!(auto_vacuum, 2, "{name}");
     }
     let query_only: i64 = reader
         .conn()
@@ -387,5 +405,46 @@ fn background_again_after_a_deferred_resume_ends_quiescent() {
         cache.open_connection_count(),
         0,
         "nothing reopened in the background"
+    );
+}
+
+/// A checkpoint the writer starts after replying to a write is not admitted work, so no drain waits for it. A
+/// zero-budget quiesce (the background task's expiration) must still close at once: the close cancels and interrupts
+/// it instead of waiting behind it. Before, close waited for the checkpoint, however long it ran.
+#[test]
+fn a_zero_budget_quiesce_never_waits_for_a_post_commit_checkpoint() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = CacheConfig {
+        journal_size_limit_bytes: 1,
+        ..CacheConfig::default()
+    };
+    let cache = ClientCache::open(dir.path().join("cache.sqlite"), 1, config).expect("open");
+    let (parked_tx, parked_rx) = mpsc::channel();
+    let (seen_tx, seen_rx) = mpsc::channel();
+    cache.set_maintenance_hook(Some(Box::new(move |cancelled| {
+        let _ = parked_tx.send(());
+        // Stands for a long checkpoint: runs until the writer is cancelled (bounded at PARK_PROOF).
+        let until = std::time::Instant::now() + PARK_PROOF;
+        while !cancelled() && std::time::Instant::now() < until {
+            std::thread::yield_now();
+        }
+        let _ = seen_tx.send(cancelled());
+    })));
+    cache
+        .write(1, WriteClass::Essential, baseline("s", 1))
+        .expect("write");
+    parked_rx
+        .recv_timeout(PARK_PROOF)
+        .expect("the writer reached its post-commit checkpoint");
+    let started = std::time::Instant::now();
+    let report = cache.quiesce_and_close(1, 0);
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(2), "the drain waited {took:?}");
+    assert_eq!(report.outcome, QuiesceOutcome::Closed);
+    assert_eq!(report.open_connections_after, 0);
+    assert_eq!(report.checkpoint, None);
+    assert!(
+        seen_rx.recv_timeout(PARK_PROOF).expect("hook finished"),
+        "the checkpoint was cancelled"
     );
 }

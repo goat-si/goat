@@ -475,6 +475,27 @@ export function extractRustFunctionsFromSource(text: string): RustFnBlock[] {
   return extractRustFunctions(maskedNoStrings, maskedWithStrings);
 }
 
+/**
+ * Extract Rust functions from a helper module and pre-resolve intra-module pragma reachability
+ * so cross-module/cross-crate callers see transitive pragma writes inside that helper module
+ * without leaking the helper's internal callee names into the caller's namespace.
+ */
+export function extractResolvedRustModuleFunctions(text: string): RustFnBlock[] {
+  const fns = extractRustFunctionsFromSource(text);
+  const byName = new Map<string, RustFnBlock[]>();
+  for (const fn of fns) {
+    const list = byName.get(fn.name);
+    if (list) list.push(fn);
+    else byName.set(fn.name, [fn]);
+  }
+  return fns.map((fn) => ({
+    ...fn,
+    hasLimitWrite: rustFnReaches(fn, byName, (f) => f.hasLimitWrite),
+    hasAutoVacWrite: rustFnReaches(fn, byName, (f) => f.hasAutoVacWrite),
+    calls: new Set<string>(),
+  }));
+}
+
 function extractRustFunctions(codeNoStrings: string, codeWithStrings: string): RustFnBlock[] {
   const fns: RustFnBlock[] = [];
   const fnRe = /\bfn\s+([A-Za-z_][A-Za-z0-9_]*)\b/gu;
@@ -513,8 +534,15 @@ function extractRustFunctions(codeNoStrings: string, codeWithStrings: string): R
     const bodyNoStrings = codeNoStrings.slice(openBrace + 1, end - 1);
     const walMatch = SQLITE_WAL_PRAGMA_RE.exec(bodyWithStrings);
     const calls = new Set<string>();
-    for (const c of bodyNoStrings.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\s*(?:::<[^>]*>)?\s*\(/gu)) {
-      if (c[1] !== undefined) calls.add(c[1]);
+    for (const c of bodyNoStrings.matchAll(
+      /\b(?:([A-Za-z_][A-Za-z0-9_]*)\s*::\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*(?:::<[^>]*>)?\s*\(/gu,
+    )) {
+      if (c[2] !== undefined) {
+        calls.add(c[2]);
+        if (c[1] !== undefined) {
+          calls.add(`${c[1]}::${c[2]}`);
+        }
+      }
     }
     fns.push({
       name,

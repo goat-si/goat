@@ -44,6 +44,8 @@ internal class FeedMath(
   private val pending = LinkedHashMap<FormulaKey, MutableSet<FeedMathSpan>>()
   private val main = Handler(Looper.getMainLooper())
 
+  fun trimMemory() { cache.evictAll() }
+
   fun image(key: FormulaKey, target: FeedMathSpan): FormulaImage? {
     cache.get(key)?.let { return it }
     val view = target.current() ?: return null

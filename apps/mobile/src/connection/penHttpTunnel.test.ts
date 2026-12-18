@@ -1721,6 +1721,80 @@ describe("retirement round 2", () => {
     expect(mocks.files.has(selfUri)).toBe(true);
     expect(peekPenAssetCache(penTarget, "/api/assets/t/same.png")).toBe(selfUri);
   });
+
+  it("fences orphaned fetches, route retries, and concurrency slots on resetPenMediaCacheForTests", async () => {
+    // 1. Saturate all concurrency slots with two hung fetches and suspend a third at key read.
+    const hung1 = deferred<never>();
+    const hung2 = deferred<never>();
+    mocks.fetchToSink.mockImplementationOnce(() => hung1.promise).mockImplementationOnce(() => hung2.promise);
+    const stuck1 = fetchPenAssetToCache({ target: penTarget, relativeUrl: "/api/assets/hung-1.png" });
+    const stuck2 = fetchPenAssetToCache({ target: penTarget, relativeUrl: "/api/assets/hung-2.png" });
+    stuck1.catch(() => undefined);
+    stuck2.catch(() => undefined);
+    await waitUntil("both concurrency slots occupied", () => mocks.fetchToSink.mock.calls.length === 2);
+
+    const orphanKeyReadStarted = deferred<void>();
+    const delayedKey = deferred<string>();
+    mocks.getItemAsync.mockImplementationOnce(() => {
+      orphanKeyReadStarted.resolve();
+      return delayedKey.promise;
+    });
+    const orphaned = fetchPenAssetToCache({ target: penTarget, relativeUrl: "/api/assets/orphan.png" });
+    orphaned.catch(() => undefined);
+    await orphanKeyReadStarted.promise;
+
+    // Also leave a route registration in flight across both cache + services switch resets.
+    const pendingRoute = deferred<string>();
+    mocks.registerMediaProxyRoute.mockImplementationOnce(() => pendingRoute.promise);
+    const orphanedRoute = resolvePenMediaStreamUrl({
+      target: penTarget,
+      relativeUrl: "/api/assets/orphan-video.mp4",
+    });
+    orphanedRoute.catch(() => undefined);
+    await waitUntil("orphaned route registration in flight", () => mocks.registerMediaProxyRoute.mock.calls.length === 1);
+
+    // 2. Reset test cache + services switch state (simulating next test's afterEach/beforeEach).
+    resetPenMediaCacheForTests();
+    resetPenServicesSwitchForTests();
+    penServicesLaunch({
+      kv: createMemoryKvBackend(),
+      isDurable: () => true,
+      isForeground: () => true,
+      subscribeAppState: () => ({ remove: () => undefined }),
+      native: () => ({ HttpMedia: { version: () => 1 } }),
+      reportError: (error) => {
+        throw error;
+      },
+    });
+    mocks.getItemAsync.mockReset().mockResolvedValue("A".repeat(43));
+    mocks.registerMediaProxyRoute.mockReset().mockResolvedValueOnce(
+      "http://127.0.0.1:51234/m/cap/fresh-route/video.mp4",
+    );
+    mocks.fetchToSink.mockReset().mockImplementationOnce(async (opts: { sinkPath: string }) => {
+      mocks.files.set(opts.sinkPath, new Uint8Array([1, 2, 3, 4]));
+      return { status: 200, headers: {}, contentType: "image/png", bytesWritten: 4 };
+    });
+
+    // 3. Resume pre-reset tasks; neither may call the next test's mocks or retry into them.
+    delayedKey.resolve("A".repeat(43));
+    await expect(orphaned).rejects.toThrow(/aborted/i);
+    pendingRoute.resolve("http://127.0.0.1:51234/m/cap/stale-route/video.mp4");
+    await expect(orphanedRoute).rejects.toThrow(/aborted/i);
+    expect(mocks.getItemAsync).not.toHaveBeenCalled();
+    expect(mocks.fetchToSink).not.toHaveBeenCalled();
+    expect(mocks.registerMediaProxyRoute).not.toHaveBeenCalled();
+
+    // 4. Fresh fetch must succeed immediately despite the two pre-reset hung slots.
+    const freshUri = await fetchPenAssetToCache({ target: penTarget, relativeUrl: "/api/assets/fresh.png" });
+    expect(freshUri).toMatch(/^file:\/\/\/cache\/goat-pen-media-cache\/.+\.png$/);
+    expect(mocks.fetchToSink).toHaveBeenCalledTimes(1);
+
+    // Settling pre-reset hung fetches afterward must not corrupt the active slot count or cache.
+    hung1.reject(new Error("abandoned"));
+    hung2.reject(new Error("abandoned"));
+    await expect(stuck1).rejects.toThrow();
+    await expect(stuck2).rejects.toThrow();
+  });
 });
 
 describe("Pen media disk cache across launches", () => {
