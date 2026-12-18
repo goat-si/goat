@@ -343,7 +343,7 @@ export const createTabLife = (deps: {
     const sync = () => syncState(true);
     const syncNavigation = () => {
       syncState(false, true);
-      if (store.get().get(tabId)?.controller === "human") cookieFlush.schedule(tabId);
+      if (!isAgentOwnedTab(tabId)) cookieFlush.schedule(tabId);
     };
     const syncInPageNavigation = () => syncState(false);
     const restoreRecordingCursor = () => deps.screencast.restoreRecordingCursor(tabId, wc);
@@ -452,7 +452,7 @@ export const createTabLife = (deps: {
       try { detachLifecycle(); } catch { /* destroyed guest */ }
       try {
         cancelFaviconCapture();
-        cookieFlush.dispose();
+        void cookieFlush.flushPendingNow().finally(() => cookieFlush.dispose());
         detachSchemeGuard?.();
         if (popups && popupLifecycles.get(tabId) === popups) popupLifecycles.delete(tabId);
         popups?.dispose();

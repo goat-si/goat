@@ -26,10 +26,6 @@ export interface QuitTrace {
 
 const MAX_QUIT_TRACE_EVENTS = 64;
 
-/**
- * Structured quit-trace recorder for diagnosing desktop quit, update-relaunch, and host-stop
- * sequencing without leaking secrets or paths.
- */
 export function createQuitTrace(options: {
   readonly trigger: QuitTraceTrigger;
   readonly log?: (line: string) => void;
@@ -40,52 +36,25 @@ export function createQuitTrace(options: {
   const now = options.now ?? Date.now;
   const startedAt = now();
   const events: QuitTraceEvent[] = [];
-
   return {
     traceId,
     trigger: options.trigger,
     mark(phase: string, detail?: string): QuitTraceEvent {
       const elapsedMs = Math.max(0, Math.round(now() - startedAt));
-      const event: QuitTraceEvent = {
-        traceId,
-        trigger: options.trigger,
-        phase,
-        elapsedMs,
-        ...(detail !== undefined && detail.length > 0 ? { detail } : {}),
-      };
+      const event: QuitTraceEvent = { traceId, trigger: options.trigger, phase, elapsedMs, ...(detail ? { detail } : {}) };
       if (events.length >= MAX_QUIT_TRACE_EVENTS) events.shift();
       events.push(event);
-      options.log?.(
-        `quit-trace[${traceId}] trigger=${options.trigger} phase=${phase} elapsedMs=${elapsedMs}${detail ? ` detail=${detail}` : ""}`,
-      );
+      options.log?.(`quit-trace[${traceId}] trigger=${options.trigger} phase=${phase} elapsedMs=${elapsedMs}${detail ? ` detail=${detail}` : ""}`);
       return event;
     },
     snapshot: () => [...events],
   };
 }
 
-const UNEXPECTED_STOP_PHASES = new Set<HostState["phase"]>([
-  "crash-loop",
-  "exited",
-  "start-timeout",
-  "stuck",
-]);
+const UNEXPECTED_STOP_PHASES = new Set<HostState["phase"]>(["crash-loop", "exited", "start-timeout", "stuck"]);
 
-/**
- * Decides whether a `HostState` transition should surface a `desktop-host-stopped` alert.
- * Suppresses false `desktop-host-stopped` events during intentional restarts (`restart()`,
- * `replaceAttached()`), intentional shutdown (`stopping` / `stopped`), or when transitioning
- * out of an intentional restart back to `starting`/`ready`.
- */
 export function shouldEmitDesktopHostStopped(previous: HostState, next: HostState): boolean {
-  if (previous.phase === next.phase) return false;
-  if (next.intentionalRestart === true || previous.intentionalRestart === true) {
-    if (next.phase === "restarting" || next.phase === "stopping" || next.phase === "stopped" || next.phase === "starting" || next.phase === "ready") {
-      return false;
-    }
-  }
-  if (next.phase === "stopping" || next.phase === "stopped" || next.phase === "starting" || next.phase === "ready" || next.phase === "restarting") {
-    return false;
-  }
+  if (previous.phase === next.phase || next.intentionalRestart || previous.intentionalRestart || next.intentionalStop) return false;
+  if (next.phase === "stopped") return previous.phase === "ready" || previous.phase === "starting";
   return UNEXPECTED_STOP_PHASES.has(next.phase);
 }

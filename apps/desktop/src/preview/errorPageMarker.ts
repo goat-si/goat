@@ -61,11 +61,14 @@ export function installGuestNavigationSchemeGuard(
       options.onBlocked?.(kind, targetUrl);
     };
   const onNavigate = makeGuard("will-navigate");
+  const onFrameNavigate = makeGuard("will-navigate");
   const onRedirect = makeGuard("will-redirect");
   wc.on("will-navigate", onNavigate as (...args: never[]) => void);
+  wc.on("will-frame-navigate", onFrameNavigate as (...args: never[]) => void);
   wc.on("will-redirect", onRedirect as (...args: never[]) => void);
   return () => {
     wc.off("will-navigate", onNavigate as (...args: never[]) => void);
+    wc.off("will-frame-navigate", onFrameNavigate as (...args: never[]) => void);
     wc.off("will-redirect", onRedirect as (...args: never[]) => void);
   };
 }

@@ -7,12 +7,13 @@ import {
 } from "./oauthCallbackGate.ts";
 
 describe("oauthCallbackGate (Workstream 1c)", () => {
-  it("extracts own custom scheme from applicationUrl and ignores http/https", () => {
+  it("extracts own custom scheme from applicationUrl and pins http/https dev servers to goat2-dev", () => {
     assert.equal(ownCustomSchemeOf("goat2://app/"), "goat2");
     assert.equal(ownCustomSchemeOf("goat2-nightly://app/"), "goat2-nightly");
     assert.equal(ownCustomSchemeOf("goat2-dev://app/"), "goat2-dev");
     assert.equal(ownCustomSchemeOf("goat2-preview://app/"), "goat2-preview");
-    assert.equal(ownCustomSchemeOf("http://localhost:5733/"), null);
+    assert.equal(ownCustomSchemeOf("http://localhost:5733/"), "goat2-dev");
+    assert.equal(ownCustomSchemeOf("file:///index.html"), null);
   });
 
   it("checks exact origin including custom schemes where URL.origin is null", () => {

@@ -47,6 +47,8 @@ export interface HostState {
   readonly lastError: string | null;
   /** True during an intentional restart or attached-host replacement; suppresses false desktop-host-stopped alerts. */
   readonly intentionalRestart?: boolean;
+  /** True during an intentional clean stop() shutdown; suppresses false desktop-host-stopped alerts. */
+  readonly intentionalStop?: boolean;
 }
 
 /** What "Restart GOAT host" did with an attached host. */

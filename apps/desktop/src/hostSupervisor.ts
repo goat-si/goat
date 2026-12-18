@@ -328,7 +328,7 @@ export class HostSupervisor {
         this.#set({ mode: "attached", owner: decision === "detached" ? "service" : null });
       } else if (child?.pid !== undefined) {
         // The host stopped itself or could not be asked; the group signal ends what is left, then its engines.
-        this.#set({ phase: "stopping" });
+        this.#set({ phase: "stopping", intentionalStop: true });
         const pgid = child.pid;
         const empty = await (this.#opts.killGroup ?? killGroup)(pgid, this.#opts.stopGraceMs ?? 5_000, this.#opts.killWaitMs, { leaderExited: exitSeen(child) });
         if (empty) {
@@ -343,7 +343,7 @@ export class HostSupervisor {
       // A crash cleanup that was already running finishes before we report stopped.
       await this.#recovering;
       // An attached host was never ours: only disconnected.
-      this.#set({ phase: "stopped", pid: null, mode: null });
+      this.#set({ phase: "stopped", pid: null, mode: null, intentionalStop: true });
     })();
     return this.#stopPromise;
   }
@@ -980,7 +980,7 @@ export class HostSupervisor {
 
   #set(patch: Partial<HostState>): void {
     const previous = this.#state;
-    const normalizedPatch = patch.phase === "ready" ? { ...patch, intentionalRestart: false } : patch;
+    const normalizedPatch = patch.phase === "ready" ? { ...patch, intentionalRestart: false, intentionalStop: false } : patch;
     this.#state = { ...previous, ...normalizedPatch };
     this.#opts.onState?.(this.#state);
     if (shouldEmitDesktopHostStopped(previous, this.#state)) {

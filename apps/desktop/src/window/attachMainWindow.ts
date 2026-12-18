@@ -5,7 +5,7 @@ import {
   MIN_MAIN_WINDOW_WIDTH,
   normalBoundsOnWindowDisplay,
 } from "./mainWindowPlacement.ts";
-import { createMainWindowNavigationGuard } from "./rendererNavigation.ts";
+import { createMainWindowNavigationGuard, isTrustedMainFrameWindowOpen } from "./rendererNavigation.ts";
 import { MAIN_WINDOW_BOUNDS_PERSIST_DEBOUNCE_MS } from "./rendererLoadPolicy.ts";
 import { DOC_VIEWER_PARTITION } from "../security/docViewerScheme.ts";
 import { isAllowedGuestAttachUrl } from "../preview/guestUrlPolicy.ts";
@@ -155,23 +155,13 @@ export function attachMainWindowNavigation(
   windowExternalOpeners.set(win, openExternalIfSafe);
   win.on("page-title-updated", (event) => event.preventDefault());
   win.webContents.setWindowOpenHandler((details) => {
-    const topUrl = typeof win.webContents.getURL === "function" ? win.webContents.getURL() : undefined;
-    const isTopOrigin = topUrl === undefined || topUrl === "" || isAppUrl(topUrl);
-    const hasUserDisposition =
-      details.disposition === undefined ||
-      details.disposition === "foreground-tab" ||
-      details.disposition === "background-tab" ||
-      details.disposition === "new-window" ||
-      details.disposition === "default";
-    if (isTopOrigin && hasUserDisposition) {
-      void openExternalIfSafe(details.url);
-    } else {
-      log("stopped untrusted window.open outside app origin; nothing was opened");
-    }
+    if (isTrustedMainFrameWindowOpen(win.webContents, details as never, isAppUrl)) void openExternalIfSafe(details.url);
+    else log("stopped untrusted window.open");
     return { action: "deny" };
   });
   const guard = createMainWindowNavigationGuard({ isAppUrl, openExternal: openExternalIfSafe, log });
   win.webContents.on("will-navigate", guard("navigate"));
+  win.webContents.on("will-frame-navigate", guard("navigate") as never);
   win.webContents.on("will-redirect", guard("redirect"));
 }
 

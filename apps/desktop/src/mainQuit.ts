@@ -85,12 +85,12 @@ export function createMainQuit(ctx: MainQuitContext): {
 
   function finishWillQuit(event: Electron.Event): void {
     const trace = ensureTrace("user");
-    trace.mark("will-quit", `installed=${ctx.isInstalled()} previewClosed=${previewClosedForQuit}`);
+    trace.mark("will-quit", `${ctx.isInstalled()}:${previewClosedForQuit}`);
     if (!ctx.isInstalled()) {
       ctx.abandonSubsystems();
       ctx.backgroundThrottling.releaseAll();
       ctx.powerGuard.releaseAll();
-      trace.mark("will-quit-uninstalled-complete");
+      trace.mark("will-quit-done");
       return;
     }
     const updater = ctx.updater();
@@ -150,7 +150,7 @@ export function createMainQuit(ctx: MainQuitContext): {
           ? "update"
           : "user";
       const trace = ensureTrace(trigger);
-      trace.mark("before-quit", `hostStopped=${hostStopped} quitting=${quitting} phase=${ctx.supervisor.state.phase}`);
+      trace.mark("before-quit", `${ctx.supervisor.state.phase}`);
       if (hostStopped) return;
       event.preventDefault();
       if (!ctx.isInstalled()) ctx.abandonSubsystems();

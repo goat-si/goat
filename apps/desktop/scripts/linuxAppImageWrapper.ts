@@ -1,3 +1,4 @@
+import { pathToFileURL } from "node:url";
 import {
   ALLOW_UNSAFE_NO_SANDBOX_ENV,
   PRESERVED_EXTRA_CA_CERTS_ENV,
@@ -41,4 +42,9 @@ export function buildFailClosedLinuxAppImageWrapper(exeName: string): string {
     `exec "$dir/${exeName}" "$@"`,
     "",
   ].join("\n");
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const exeName = process.argv[2] ?? "goat2-desktop";
+  process.stdout.write(buildFailClosedLinuxAppImageWrapper(exeName));
 }

@@ -12,6 +12,7 @@ import {
   validateOpenFilePath,
   type DesktopRendererDeepLink,
 } from "./app/deepLinks.ts";
+import { createAuthFlowActivationTracker, evaluateAuthCallbackGate } from "./app/oauthCallbackGate.ts";
 import { setDesktopUiStrings } from "./i18n/desktopText.ts";
 import { IPC_CHANNELS } from "./ipcChannels.ts";
 import type { NotificationIpcMain } from "./notifications/desktopNotificationIpc.ts";
@@ -330,9 +331,12 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
     return b.externalLauncher().getAvailableEditors();
   };
 
+  const authFlowActivation = createAuthFlowActivationTracker();
   const openExternalIpc = async (event: Electron.IpcMainInvokeEvent, url: unknown): Promise<boolean> => {
     if (!b.trustedInvoke(event)) return false;
-    return b.openExternalIfSafe(url);
+    const opened = await b.openExternalIfSafe(url);
+    if (opened) authFlowActivation.markActivated();
+    return opened;
   };
 
   const openInEditor = async (event: Electron.IpcMainInvokeEvent, payload: unknown) => {
@@ -539,6 +543,15 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
       return true;
     }
     if (classified.kind === "oauth_callback") {
+      const win = b.mainWindow();
+      const gate = evaluateAuthCallbackGate({
+        callbackUrl: classified.url,
+        applicationUrl: b.applicationUrl,
+        senderFrameUrl: (win && !win.isDestroyed() ? win.webContents.mainFrame.url : "") || b.applicationUrl,
+        isMainFrame: true,
+        hasUserActivation: authFlowActivation.consumeIfActive() || win === undefined || !b.windowLoader().isLoaded(win),
+      });
+      if (!gate.allowed) { b.log(`oauth refused: ${gate.reason}`); return false; }
       const targetUrl = buildOAuthCallbackAppUrl(classified, b.applicationUrl);
       return targetUrl !== null && openAppLink(targetUrl);
     }

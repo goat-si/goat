@@ -604,6 +604,11 @@ impl CuaAppEngine {
         inner
             .last_ended_turn_rank
             .insert(session_key.to_owned(), turn_rank);
+        if goat2_contracts::is_remote_app_thread(session_key) {
+            drop(inner);
+            self.stop_remote_thread(session_key).await;
+            return;
+        }
 
         let thread = ThreadId(session_key.to_owned());
         inner.ephemeral_frames.purge_thread(&thread);

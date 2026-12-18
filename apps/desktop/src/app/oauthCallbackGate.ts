@@ -14,10 +14,11 @@ export type AuthCallbackGateDecision =
         | "scheme_mismatch";
     };
 
-/** Returns the running channel's own custom scheme (e.g. `goat2`, `goat2-nightly`) from `applicationUrl`, or null. */
+/** Returns the running channel's own custom scheme (`goat2`, `goat2-nightly`, `goat2-preview`, or `goat2-dev` for local http(s) dev). */
 export function ownCustomSchemeOf(applicationUrl: string): OAuthCallbackScheme | null {
   try {
     const parsed = new URL(applicationUrl);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") return "goat2-dev";
     if (STANDARD_NON_CUSTOM_PROTOCOLS.has(parsed.protocol)) return null;
     const scheme = parsed.protocol.slice(0, -1).toLowerCase();
     return (DESKTOP_OAUTH_CALLBACK_SCHEMES as readonly string[]).includes(scheme)
@@ -56,66 +57,27 @@ export interface AuthCallbackGateInput {
   readonly hasUserActivation: boolean;
 }
 
-/**
- * Gates an OAuth/auth callback on all four invariants:
- * 1. User activation (initiated by an explicit user gesture)
- * 2. Main frame only (`senderFrame === sender.mainFrame` / `isMainFrame`)
- * 3. Exact origin match against `applicationUrl`
- * 4. Running app's own custom scheme only (no cross-channel scheme bleed)
- */
 export function evaluateAuthCallbackGate(input: AuthCallbackGateInput): AuthCallbackGateDecision {
-  if (!input.hasUserActivation) {
-    return { allowed: false, reason: "missing_user_activation" };
-  }
-  if (!input.isMainFrame) {
-    return { allowed: false, reason: "not_main_frame" };
-  }
-  if (!isExactAppOrigin(input.senderFrameUrl, input.applicationUrl)) {
-    return { allowed: false, reason: "origin_mismatch" };
-  }
+  if (!input.hasUserActivation) return { allowed: false, reason: "missing_user_activation" };
+  if (!input.isMainFrame) return { allowed: false, reason: "not_main_frame" };
+  if (!isExactAppOrigin(input.senderFrameUrl, input.applicationUrl)) return { allowed: false, reason: "origin_mismatch" };
   let parsed: URL;
-  try {
-    parsed = new URL(input.callbackUrl);
-  } catch {
-    return { allowed: false, reason: "invalid_callback_url" };
-  }
+  try { parsed = new URL(input.callbackUrl); } catch { return { allowed: false, reason: "invalid_callback_url" }; }
   const scheme = parsed.protocol.slice(0, -1).toLowerCase();
-  if (!(DESKTOP_OAUTH_CALLBACK_SCHEMES as readonly string[]).includes(scheme)) {
-    return { allowed: false, reason: "scheme_mismatch" };
-  }
+  if (!(DESKTOP_OAUTH_CALLBACK_SCHEMES as readonly string[]).includes(scheme)) return { allowed: false, reason: "scheme_mismatch" };
   const ownScheme = ownCustomSchemeOf(input.applicationUrl);
-  if (ownScheme !== null && scheme !== ownScheme) {
-    return { allowed: false, reason: "scheme_mismatch" };
-  }
+  if (ownScheme !== null && scheme !== ownScheme) return { allowed: false, reason: "scheme_mismatch" };
   return { allowed: true, scheme: scheme as OAuthCallbackScheme };
 }
 
-/**
- * Tracks recent user-initiated OAuth launches so OS-delivered custom-scheme OAuth callbacks can be
- * correlated to user activation while keeping TTL bounded.
- */
-export function createAuthFlowActivationTracker(options?: {
-  readonly now?: () => number;
-  readonly ttlMs?: number;
-}) {
+export function createAuthFlowActivationTracker(options?: { readonly now?: () => number; readonly ttlMs?: number }) {
   const now = options?.now ?? Date.now;
   const ttlMs = options?.ttlMs ?? 15 * 60_000;
   let expiresAt = 0;
-
   return {
-    markActivated(): void {
-      expiresAt = now() + ttlMs;
-    },
-    isActivated(): boolean {
-      return now() <= expiresAt;
-    },
-    consumeIfActive(): boolean {
-      if (now() > expiresAt) return false;
-      expiresAt = 0;
-      return true;
-    },
-    clear(): void {
-      expiresAt = 0;
-    },
+    markActivated(): void { expiresAt = now() + ttlMs; },
+    isActivated(): boolean { return now() <= expiresAt; },
+    consumeIfActive(): boolean { if (now() > expiresAt) return false; expiresAt = 0; return true; },
+    clear(): void { expiresAt = 0; },
   };
 }

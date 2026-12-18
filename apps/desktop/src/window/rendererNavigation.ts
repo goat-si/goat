@@ -56,27 +56,28 @@ export function isSameOriginRendererNavigation(input: {
  * whether a person's gesture caused it, so that part of OS-LAUNCH is still open (docs/backlog/P2.md). A redirect
  * is never the person's gesture, so it is stopped and nothing opens (OS-LAUNCH, docs/design/os-side-effects.md).
  */
+export function isTrustedMainFrameWindowOpen(
+  contents: { readonly mainFrame?: { readonly url: string }; getURL?: () => string },
+  details: { readonly disposition?: string; readonly frame?: { readonly url: string } | null; readonly userGesture?: boolean },
+  isAppUrl: (url: string | undefined) => boolean,
+): boolean {
+  const topUrl = typeof contents.getURL === "function" ? contents.getURL() : undefined;
+  if (typeof topUrl !== "string" || topUrl.length === 0 || !isAppUrl(topUrl)) return false;
+  if (details.frame !== undefined && (details.frame === null || details.frame !== contents.mainFrame || !isAppUrl(details.frame.url))) return false;
+  if (details.userGesture === false) return false;
+  return details.disposition === "foreground-tab" || details.disposition === "new-window" || details.disposition === "default";
+}
+
 export function createMainWindowNavigationGuard(deps: {
   readonly isAppUrl: (url: string) => boolean;
   readonly openExternal: (url: string) => unknown;
   readonly log: (message: string) => void;
-}): (
-  kind: "navigate" | "redirect",
-) => (event: { preventDefault(): void; readonly isMainFrame?: boolean }, url: string) => void {
+}): (kind: "navigate" | "redirect") => (event: { preventDefault(): void; readonly isMainFrame?: boolean }, url: string) => void {
   return (kind) => (event, url) => {
-    if (event.isMainFrame === false) {
-      if (!deps.isAppUrl(url)) {
-        event.preventDefault();
-        deps.log("stopped a subframe navigation away from the app; nothing was opened");
-      }
-      return;
-    }
     if (deps.isAppUrl(url)) return;
     event.preventDefault();
-    if (kind === "navigate") {
-      void deps.openExternal(url);
-      return;
-    }
+    if (event.isMainFrame === false) { deps.log("stopped subframe navigation"); return; }
+    if (kind === "navigate") { void deps.openExternal(url); return; }
     deps.log("stopped a redirect away from the app; nothing was opened");
   };
 }

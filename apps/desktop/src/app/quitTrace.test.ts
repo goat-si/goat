@@ -21,17 +21,21 @@ const baseState = (overrides: Partial<HostState> = {}): HostState => ({
 });
 
 describe("quitTrace & desktop-host-stopped suppression (Workstream 3d)", () => {
-  it("suppresses false desktop-host-stopped during intentional restart and clean shutdown", () => {
+  it("suppresses false desktop-host-stopped during intentional restart (including exited) and clean shutdown", () => {
     const ready = baseState({ phase: "ready" });
     const intentionalRestarting = baseState({ phase: "restarting", pid: null, intentionalRestart: true });
+    const exitedDuringIntentionalRestart = baseState({ phase: "exited", pid: null, intentionalRestart: true });
     const startingAfterRestart = baseState({ phase: "starting", pid: 2345, intentionalRestart: true });
-    const stopping = baseState({ phase: "stopping", pid: null });
-    const stopped = baseState({ phase: "stopped", pid: null });
+    const stopping = baseState({ phase: "stopping", pid: null, intentionalStop: true });
+    const stoppedClean = baseState({ phase: "stopped", pid: null, intentionalStop: true });
 
     assert.equal(shouldEmitDesktopHostStopped(ready, intentionalRestarting), false);
+    assert.equal(shouldEmitDesktopHostStopped(intentionalRestarting, exitedDuringIntentionalRestart), false);
     assert.equal(shouldEmitDesktopHostStopped(intentionalRestarting, startingAfterRestart), false);
     assert.equal(shouldEmitDesktopHostStopped(ready, stopping), false);
-    assert.equal(shouldEmitDesktopHostStopped(stopping, stopped), false);
+    assert.equal(shouldEmitDesktopHostStopped(stopping, stoppedClean), false);
+    // Unexpected transition from ready -> stopped without intentionalStop must still emit
+    assert.equal(shouldEmitDesktopHostStopped(ready, baseState({ phase: "stopped", pid: null })), true);
   });
 
   it("emits desktop-host-stopped on unexpected crashes, timeouts, and stuck groups", () => {

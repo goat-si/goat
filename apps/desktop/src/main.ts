@@ -404,6 +404,7 @@ const supervisor = new HostSupervisor({
   getPasskeyBridgeConnection: () => (subsystemsInstalled ? passkeyBridgeServer.getConnection() : null),
   output: hostLog,
   log,
+  onHostStopped: (state) => log(`desktop-host-stopped: phase=${state.phase} exit=${state.lastExit ?? "none"}`),
   onState: (state) => {
     updateTitles(state);
     if (hostReady(state)) syncCliShimsOnce(state);

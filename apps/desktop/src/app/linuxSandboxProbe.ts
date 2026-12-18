@@ -83,3 +83,39 @@ export function resolvePreservedLinuxExtraCaCerts(
   if (!trimmed.startsWith("/") || CONTROL_CHAR_PATTERN.test(trimmed)) return undefined;
   return trimmed;
 }
+
+/** Runs the fail-closed Linux sandbox & preserved-CA startup diagnostic probe asynchronously. */
+export async function logLinuxStartupSandboxStatus(
+  execPath: string,
+  argv: ReadonlyArray<string>,
+  env: Readonly<Record<string, string | undefined>>,
+  log: (line: string) => void,
+): Promise<void> {
+  const [{ access, lstat }, { constants }, { dirname, join }] = await Promise.all([
+    import("node:fs/promises"),
+    import("node:fs"),
+    import("node:path"),
+  ]);
+  const helperPath = join(dirname(execPath), "chrome-sandbox");
+  let chromeSandbox: LinuxChromeSandboxStat = {
+    exists: false, isSymlink: false, isFile: false, executable: false, uid: -1, mode: 0,
+  };
+  try {
+    const st = await lstat(helperPath);
+    let executable = false;
+    try { await access(helperPath, constants.X_OK); executable = true; } catch { executable = false; }
+    chromeSandbox = {
+      exists: true, isSymlink: st.isSymbolicLink(), isFile: st.isFile(), executable, uid: st.uid, mode: st.mode,
+    };
+  } catch { /* chrome-sandbox absent */ }
+  const verdict = evaluateLinuxSandboxProbe({
+    platform: "linux",
+    chromeSandbox,
+    userNamespacesAvailable: !argv.includes("--no-sandbox"),
+    env,
+  });
+  if (!verdict.allowed) log(`linux sandbox probe: ${verdict.diagnostic}`);
+  if (resolvePreservedLinuxExtraCaCerts(env) !== undefined) {
+    log("linux startup: preserved NODE_EXTRA_CA_CERTS path detected");
+  }
+}
