@@ -89,12 +89,15 @@ final class DiffViewerViewModelTests: XCTestCase {
 
         // Verify CutoverGatedGoatCoreClient blocks M4-A calls while Keychain cutover is locked
         let lockedProvider = FakeProtectedDataProvider(available: false)
+        let lockedGate = ProtectedDataGate(provider: lockedProvider)
         let reader = LegacyExpoSecureStoreReader(
             accessGroup: GoatAppIdentity.productionCutover.keychainAccessGroup,
             backend: InMemoryKeychainBackend(),
-            protectedDataGate: ProtectedDataGate(provider: lockedProvider)
+            protectedDataGate: lockedGate
         )
-        let gate = BootstrapCutoverGate(migrator: LegacyExpoSecureStoreMigrator(reader: reader))
+        let gate = BootstrapCutoverGate(
+            migrator: LegacyExpoSecureStoreMigrator(reader: reader, protectedDataGate: lockedGate)
+        )
         let gatedClient = CutoverGatedGoatCoreClient(underlying: PreviewGoatCoreClient(), cutoverGate: gate)
         let gatedDiff = DiffViewerViewModel(client: gatedClient)
         await gatedDiff.load()
