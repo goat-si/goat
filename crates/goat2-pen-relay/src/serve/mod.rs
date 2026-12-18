@@ -21,7 +21,9 @@
 use std::sync::Arc;
 
 pub mod acme;
+pub mod conn;
 pub mod files;
+pub mod flags;
 pub mod keys;
 pub mod mempressure;
 pub mod meter;
