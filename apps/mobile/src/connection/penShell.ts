@@ -135,7 +135,7 @@ export async function goFreeLanCandidates(nodeId: string): Promise<string[]> {
 
 /**
  * A node's direct candidates from the shell: LAN discovery's live ones, and the addresses the node told this phone on
- * earlier sessions under this noise key (the Rust hint store, read only: it claims and loads nothing). Hints only, so a
+ * earlier sessions under this noise key (the Rust hint store, read only: it never claims or starts a load, and waits at most 300 ms for one under way). Hints only, so a
  * shell that is missing or fails gives none, and a build from before L3-A gives LAN discovery's alone.
  */
 export async function goFreeDirectCandidates(nodeId: string, noisePub: string): Promise<{ lan: string[]; cached: string[] }> {

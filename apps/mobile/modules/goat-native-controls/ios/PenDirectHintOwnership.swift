@@ -46,7 +46,7 @@ public final class PenDirectHintOwnership: @unchecked Sendable {
   }
 
   /// The direct addresses a node told this phone on earlier sessions under this noise key (identity-bound), read from the
-  /// Rust provider without claiming or loading anything: a pairing dial adds them, as GoatPen's did (mobile Pen L3-A).
+  /// Rust provider without claiming anything (it waits at most 300 ms for the file load a claim started): a pairing dial adds them, as GoatPen's did (mobile Pen L3-A).
   /// Hints only, so no provider or an unreadable answer gives none.
   public func cachedDirect(nodeId: String, noisePubB64: String) -> [String] {
     guard let provider = rustProvider else { return [] }
