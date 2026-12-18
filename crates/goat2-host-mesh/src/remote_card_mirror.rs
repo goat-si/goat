@@ -177,16 +177,15 @@ fn apply(cache: &mut RemoteCardCache, untrusted: &mut HashSet<String>, change: M
             cards,
         } => {
             let node = &machine.node_id;
-            let result = cache
-                .atomic_replace_machine_with_generation(
-                    node,
-                    epoch.as_str(),
-                    epoch.as_str(),
-                    seq,
-                    &cards,
-                )
-                .and_then(|_| cache.set_machine_name(node, &machine.name))
-                .and_then(|_| cache.evict_lru_cards(node, REMOTE_CARDS_CAP).map(|_| ()));
+            let result = cache.replace_peer_snapshot(
+                node,
+                epoch.as_str(),
+                epoch.as_str(),
+                seq,
+                &cards,
+                &machine.name,
+                REMOTE_CARDS_CAP,
+            );
             if let Err(error) = result {
                 invalidate(cache, untrusted, node, &error);
             } else {
@@ -204,17 +203,22 @@ fn apply(cache: &mut RemoteCardCache, untrusted: &mut HashSet<String>, change: M
             if untrusted.contains(node) {
                 return;
             }
-            let result = cache
-                .load_machine_cursor(node)
-                .and_then(|cursor| {
-                    let generation = cursor
-                        .and_then(|c| c.generation)
-                        .filter(|g| !g.is_empty())
-                        .ok_or(CacheError::SnapshotRequired)?;
-                    cache.apply_delta(node, &generation, epoch.as_str(), seq, &cards, &removals)
-                })
-                .and_then(|_| cache.set_machine_name(node, &machine.name))
-                .and_then(|_| cache.evict_lru_cards(node, REMOTE_CARDS_CAP).map(|_| ()));
+            let result = cache.load_machine_cursor(node).and_then(|cursor| {
+                let generation = cursor
+                    .and_then(|c| c.generation)
+                    .filter(|g| !g.is_empty())
+                    .ok_or(CacheError::SnapshotRequired)?;
+                cache.apply_peer_delta(
+                    node,
+                    &generation,
+                    epoch.as_str(),
+                    seq,
+                    &cards,
+                    &removals,
+                    &machine.name,
+                    REMOTE_CARDS_CAP,
+                )
+            });
             if let Err(error) = result {
                 invalidate(cache, untrusted, node, &error);
             }
