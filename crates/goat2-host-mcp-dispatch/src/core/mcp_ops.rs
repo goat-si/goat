@@ -1198,7 +1198,16 @@ impl McpHost for McpSurface {
             &caller_project_id,
             caller.thread_id.as_str(),
             args,
-            Some(self.webhook_event_classifier()),
+            Some(
+                self.bot_state()
+                    .scheduled_tasks()
+                    .event_classifier_or_default(
+                        self.providers_service(),
+                        self.settings_store(),
+                        &self.options().data_dir,
+                        goat2_host_core::core::instructions::extract_reasoning_effort,
+                    ),
+            ),
         )
         .await
     }

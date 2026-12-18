@@ -269,6 +269,53 @@ pub fn webhook_routing_patch(
     })
 }
 
+/// The trigger part of a `schedule.update`, as the service takes it.
+#[derive(Debug, Default)]
+pub struct ScheduleUpdateTrigger {
+    /// The stored schedule to write; none when the update names no trigger or only routing.
+    pub schedule: Option<crate::scheduled_tasks::StoredSchedule>,
+    pub preserve_webhook_filters: bool,
+    pub preserve_webhook_dedupe: bool,
+    pub webhook_secret: Option<Option<String>>,
+    pub webhook_signature_secret_ref: Option<Option<String>>,
+    pub webhook_routing_patch: Option<crate::scheduled_tasks::WebhookRoutingPatch>,
+}
+
+/// Converts a `schedule.update` trigger (moved out of goat2-host-core `schedule_writes.rs`). A webhook
+/// trigger keeps omitted filters and dedupe and clears the signature when it is omitted or null;
+/// a routing-only trigger (B-06) leaves the stored trigger, signature included, as it is, and its
+/// routing fields become a patch the service applies under its lock.
+pub fn schedule_update_trigger(
+    trigger: Option<&crate::mcp::schedule::ScheduleTriggerInput>,
+) -> ScheduleUpdateTrigger {
+    let Some(trigger) = trigger else {
+        return ScheduleUpdateTrigger::default();
+    };
+    let webhook_routing_patch = webhook_routing_patch(trigger);
+    if trigger.is_routing_only() {
+        return ScheduleUpdateTrigger {
+            webhook_routing_patch,
+            ..Default::default()
+        };
+    }
+    let (schedule, secret, secret_ref) = convert_schedule_trigger(trigger);
+    let is_webhook = trigger.kind == crate::mcp::schedule::ScheduleTriggerKind::Webhook;
+    let signature_cleared = is_webhook && !matches!(trigger.signature, Some(Some(_)));
+    let (webhook_secret, webhook_signature_secret_ref) = if signature_cleared {
+        (Some(None), Some(None))
+    } else {
+        (secret.map(Some), secret_ref.map(Some))
+    };
+    ScheduleUpdateTrigger {
+        schedule: Some(schedule),
+        preserve_webhook_filters: is_webhook && trigger.filters.is_none(),
+        preserve_webhook_dedupe: is_webhook && trigger.dedupe.is_none(),
+        webhook_secret,
+        webhook_signature_secret_ref,
+        webhook_routing_patch,
+    }
+}
+
 /// `schedule.test_filter` (B-06): dry-runs a webhook task's admission on a sample without
 /// recording a delivery or firing anything. `caller_project_id` scopes saved tasks;
 /// `caller_thread_id` stands in for the bound thread of an unsaved `post` preview.

@@ -7,12 +7,12 @@ use serde_json::json;
 use crate::api::{ErrorCode, SurfaceResult};
 use crate::core::Host;
 use crate::core::peer_exec::err;
-use goat2_host_ports::core::mcp_ops::webhook_routing_patch;
 use goat2_host_ports::core::mcp_ops::{
     convert_notification_policy, convert_schedule_trigger, normalize_runtime_mode,
     runtime_mode_rank, schedule_error_to_surface,
 };
 pub use goat2_host_ports::core::mcp_ops::{schedule_create_refusal, schedule_update_refusal};
+use goat2_host_ports::core::mcp_ops::{schedule_update_trigger, webhook_routing_patch};
 use goat2_host_ports::scheduled_tasks::derive_schedule_title;
 
 impl Host {
@@ -371,47 +371,7 @@ impl Host {
             None
         };
 
-        // B-06 routing fields are a field-level patch the service applies to the routing as stored,
-        // inside its locked update (omitted fields keep theirs; no earlier copy is written back).
-        let webhook_routing_patch = args.schedule.as_ref().and_then(webhook_routing_patch);
-        let (
-            schedule,
-            preserve_webhook_filters,
-            preserve_webhook_dedupe,
-            webhook_secret,
-            webhook_signature_secret_ref,
-        ) = match &args.schedule {
-            None => (None, false, false, None, None),
-            // Only routing fields: the stored trigger (signature included) stays as it is.
-            Some(trigger) if trigger.is_routing_only() => (None, false, false, None, None),
-            Some(trigger) => {
-                let (sched, secret, secret_ref) = convert_schedule_trigger(trigger);
-                let is_wh = matches!(
-                    trigger.kind,
-                    goat2_host_ports::mcp::schedule::ScheduleTriggerKind::Webhook
-                );
-                let preserve_filters = is_wh && trigger.filters.is_none();
-                let preserve_dedupe = is_wh && trigger.dedupe.is_none();
-                let sig_cleared = is_wh
-                    && match &trigger.signature {
-                        None | Some(None) => true,
-                        Some(Some(_)) => false,
-                    };
-                let (wh_secret, wh_secret_ref) = if sig_cleared {
-                    (Some(None), Some(None))
-                } else {
-                    (secret.map(Some), secret_ref.map(Some))
-                };
-                (
-                    Some(sched),
-                    preserve_filters,
-                    preserve_dedupe,
-                    wh_secret,
-                    wh_secret_ref,
-                )
-            }
-        };
-
+        let trigger = schedule_update_trigger(args.schedule.as_ref());
         let req = crate::scheduled_tasks::UpdateTaskRequest {
             id: args.scheduled_task_id,
             caller_project_id: Some(caller_project_id),
@@ -420,16 +380,16 @@ impl Host {
             enabled: args.enabled,
             bound_thread_id,
             fresh_session: args.fresh_session,
-            schedule,
+            schedule: trigger.schedule,
             notification_policy: args.notification_policy.map(convert_notification_policy),
-            preserve_webhook_filters,
-            preserve_webhook_dedupe,
-            webhook_secret,
-            webhook_signature_secret_ref,
+            preserve_webhook_filters: trigger.preserve_webhook_filters,
+            preserve_webhook_dedupe: trigger.preserve_webhook_dedupe,
+            webhook_secret: trigger.webhook_secret,
+            webhook_signature_secret_ref: trigger.webhook_signature_secret_ref,
             creator_runtime_mode: updated_creator_runtime_mode,
             gate_script: args.gate_script,
             gate_timeout_ms: args.gate_timeout_ms,
-            webhook_routing_patch,
+            webhook_routing_patch: trigger.webhook_routing_patch,
             ..Default::default()
         };
         let protected = self.bot_binding(existing.bound_thread_id.as_deref())

@@ -318,6 +318,27 @@ impl EventClassifier for ProviderEventClassifier {
     }
 }
 
+impl super::ScheduledTaskService {
+    /// The installed classifier, else the production one on this host's background
+    /// text-generation model (moved down from goat2-host-core `Host::webhook_event_classifier`).
+    pub fn event_classifier_or_default(
+        &self,
+        providers: &Arc<Providers>,
+        settings: &Arc<SettingsStore>,
+        data_dir: &std::path::Path,
+        reasoning_effort: ReasoningEffortOf,
+    ) -> Arc<dyn EventClassifier> {
+        self.event_classifier().unwrap_or_else(|| {
+            Arc::new(ProviderEventClassifier::new(
+                Arc::clone(providers),
+                Arc::clone(settings),
+                ProviderEventClassifier::workdir_in(data_dir),
+                reasoning_effort,
+            ))
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

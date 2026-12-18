@@ -1,6 +1,7 @@
 //! Background ticker loop and non-blocking Host dispatch runner for scheduled tasks.
 
 mod dispatch;
+mod thread_defaults;
 mod watch;
 mod webhook;
 

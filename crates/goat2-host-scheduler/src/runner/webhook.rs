@@ -161,7 +161,12 @@ impl Runner {
             None => None,
             Some(filter) => {
                 // The classifier is a model call: no store lock is held across it.
-                let classifier = host.webhook_event_classifier();
+                let classifier = host.scheduled_tasks().event_classifier_or_default(
+                    host.providers_service(),
+                    host.settings_store(),
+                    &host.options().data_dir,
+                    crate::core::instructions::extract_reasoning_effort,
+                );
                 let decision =
                     semantic_filter::evaluate(classifier.as_ref(), filter, delivery, &nonce).await;
                 // The task may have been deleted, disabled or edited while the model answered.
