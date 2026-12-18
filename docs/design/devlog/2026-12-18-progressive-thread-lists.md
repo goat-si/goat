@@ -42,9 +42,10 @@ Owner ask: list screens load a little at a time. A collapsed group shows only it
     `card_page` entry with `parentThreadId`. A `children` read pages 25 at a time with a scoped cursor.
   - A hidden thread that stops being quiet goes out live. Remote machines get their own hidden sets.
   - The host advertises `launch_pages/1` and `host_status.launchPages`.
-- Host mesh (`crates/goat2-host-mesh/src/remote_links.rs`):
-  - `REMOTE_CARDS_CAP` drops from 5,000 to 1,500.
-  - Startup restores only each machine's newest 1,500 cached cards (keyset page), still in change order.
+- Host mesh (`crates/goat2-host-mesh/src/remote_links.rs`): `REMOTE_CARDS_CAP` drops from 5,000 to 1,500.
+  - Startup still restores the whole cached set, and the hub's cap trims it with its truncation tracking.
+  - The mirror already trims the SQLite cache to the same cap (`remote_card_mirror.rs`), so a restore holds at most
+    1,500 cards per machine after the first sync.
 - Shared client (`packages/goat2-client`):
   - The pager gains `launchPage`/`nextChildren`.
   - Desktop sends `set_push` when the host serves push and handles `cards_changed` and delta cursors.
@@ -95,3 +96,23 @@ Owner ask: list screens load a little at a time. A collapsed group shows only it
 - Typechecks for web, client, client-runtime and mobile: clean.
 - `pnpm lint:oxlint`, `node scripts/check-discipline.ts` (0 findings) and `git diff --check`: clean.
 - NOT RUN: iOS Simulator and web screenshots (the coordinator captures them). Load test on real hardware.
+
+## Review round 1 (gpt-6.3-astra, high, on 1f02eec8e8): 1 P0, 8 P1, all fixed
+
+- P0: desktop sent `launchChildren` on reconnect before that connection's host advertised it. Each connection now
+  learns launch pages from its own `host_status`. A refusal (`bad_frame`) falls back for the rest of that
+  connection, and the earlier cards subscription is ended (`packages/goat2-client/src/hostClient/connection.ts`).
+- P1 unreachable children: the host hides only threads a client folds:
+  - a plain launch, not a delegated task, not organized and not unread;
+  - launched by a launcher on the same machine (`environmentId` null) that is held and not archived
+    (`folded_launcher` in `project_pages.rs`).
+- P1 unread cap and P1 hidden rows above the cursor: any change to a hidden launched thread now sends it live, locally
+  and for remote machines.
+- P1 restore: the keyset restore is reverted (see above). Restoring only the newest cards lost the older ones for good,
+  because the link resumes from the saved cursor.
+- P1 stalled settled paging: `ProjectCardPager.getSnapshot()` holds only project and search pages again. Launch pages
+  have `getLaunchSnapshot()`, so no project reader pages them.
+- P1 stale fold on unpin: the incremental sidebar pass treats any linked card as a family change.
+- P1 phone search: a transport whose launchers hold back threads searches titles unscoped.
+- P1 expansion showing 10: opening a mobile group with fewer than 25 threads reads a launch page.
+- Each fix has a test that fails on the reviewed code.
