@@ -143,3 +143,34 @@ passed, 0 failed; `-p goat2-host-mcp-dispatch --lib bot::work_ledger_tests` 92/9
 under cargo load (`utf8.test.ts` 8 MiB case; 3/3 when rerun alone), `botNotifyDedup.test.ts` with
 72 + 109 shared vectors, typecheck clean; `apps/web` `src/bot-home` + `src/host` Vitest 1031/1031
 (incl. `botReplySanitizer.test.ts` 9/9); check-ratchets exit 0; check-layers ok.
+
+
+## 2026-12-18 (later still): BOT-VERIFIER-ASTRA stream leaks on PR #6384
+
+Reported by the fleet hub on head `4fbecc2db2`; fixed in one more commit on the same branch.
+
+- A GOAT wake after a space behind the tag (`<USER_REQUEST> [GOAT watchdog: ...]`) streamed out
+  byte by byte: `envelope_line` / `envelopeLine` now read a tag followed by a space and a GOAT wake
+  as internal, and a tag whose GOAT wake is still arriving (`<USER_REQUEST> [GO`) is held.
+- An echo longer than 16 KiB was released: the tail bound is gone; an echo is held however long.
+- Slack streamed the held echo before an answer: `stream_visible_start` (goat2-host-kit) gives
+  where the answer starts after a placeholder line and an echo, and Slack's `flush` opens the
+  stream there (the durable record counts the skipped echo as shown).
+- WebSocket viewers keep the raw, offset-consistent text when an answer follows a held echo
+  (`streams.rs` offsets are the item's UTF-16 positions, shared by live appends and replays); the
+  web sanitizer now takes a leading placeholder line and the closed internal blocks after it out
+  of a reply that goes on with an answer (`apps/web/src/bot-home/botReplySanitizer.ts`, authorized
+  by the hub), and reads `<tag> [GOAT ...` as internal.
+- The stream holds moved to `push/silence_stream.rs` (`silence.rs` 875 lines).
+
+Red on `4fbecc2db2` (observed): `stream_hold_never_lets_an_echo_out` (hold emitted
+`"NO_REPLY\n<USER_REQUEST> ["`), 2 shared vectors in Vitest (the >16 KiB echo, `<USER_REQUEST> [GO`),
+the new web sanitizer test (whole text with the watchdog returned).
+Green (observed): `cargo test -p goat2-host-kit -p goat2-engine-acp -p goat2-host-bot -p goat2-host-ws
+-p goat2-host-slack -p goat2-host-scheduler` 49 binaries, 2436 passed, 0 failed (incl. the new Slack
+test `a_leaked_turn_echo_never_reaches_a_slack_stream`); clippy `-D warnings` (host-kit, host-bot,
+host-slack) clean; `@goat2/client` 2608/2608, typecheck clean; `botReplySanitizer.test.ts` 11/11;
+`apps/web` `src/bot-home` + `src/host` + `src/timeline` 1600/1602 (the two failures,
+`ProofTimelineCard` blob URL and `checkpointRollback.guards` timing, touch no changed file;
+`ProofTimelineCard` fails alone too); oxlint clean; check-ratchets exit 0; check-layers ok.
+NOT RUN: Slack test red on the old code; mobile tests; `cargo test --workspace`.

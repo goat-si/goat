@@ -243,3 +243,55 @@ fn stream_hold_releases_text_after_a_closed_envelope_without_loss() {
     }
     assert_eq!(echo.finish(), None);
 }
+
+/// Verifier findings on #6384 (stream leaks): a GOAT wake after a space behind the tag, and an echo
+/// longer than 16 KiB, are held to the end, byte by byte; a held echo before an answer releases the
+/// answer, and [stream_visible_start] says where it starts (Slack streams from there).
+#[test]
+fn stream_hold_never_lets_an_echo_out() {
+    let spaced = "NO_REPLY\n<USER_REQUEST> [GOAT watchdog: STALLED] internal</USER_REQUEST>";
+    assert!(is_no_reply_placeholder(spaced));
+    let mut hold = BotNoReplyStreamHold::new();
+    for ch in spaced.chars() {
+        assert_eq!(
+            hold.push(&ch.to_string()),
+            StreamHoldAction::Holding,
+            "{ch:?}"
+        );
+    }
+    assert_eq!(hold.finish(), None);
+
+    let mut long = BotNoReplyStreamHold::new();
+    assert_eq!(
+        long.push("NO_REPLY\n<USER_REQUEST>\n[GOAT watchdog: STALLED] "),
+        StreamHoldAction::Holding
+    );
+    for _ in 0..40 {
+        assert_eq!(long.push(&"x".repeat(1024)), StreamHoldAction::Holding);
+    }
+    assert_eq!(long.push("\n</USER_REQUEST>"), StreamHoldAction::Holding);
+    assert_eq!(long.finish(), None);
+
+    let answered = "NO_REPLY\n<USER_REQUEST>\n[GOAT watchdog: STALLED] internal\n</USER_REQUEST>\nThe result is ready.";
+    assert!(!is_no_reply_placeholder(answered));
+    assert_eq!(
+        &answered[stream_visible_start(answered)..],
+        "The result is ready."
+    );
+    let after_close = "NO_REPLY\nuser\n<USER_REQUEST>\nhi\n</USER_REQUEST> The result is ready.";
+    assert_eq!(
+        &after_close[stream_visible_start(after_close)..],
+        " The result is ready."
+    );
+    for whole in [
+        "Hello",
+        "NO_REPLY\nActually, the build passed.",
+        "NO_REPLY",
+        "NO_REPLY\n<USER_REQUEST>\nstill open",
+        // A whole tag with text after it on its line is prose, not an envelope.
+        "NO_REPLY\nuser\n<USER_REQUEST>hi</USER_REQUEST> The result is ready.",
+        "The <USER_REQUEST> tag.\nuser\n<USER_REQUEST>x</USER_REQUEST>\nmore",
+    ] {
+        assert_eq!(stream_visible_start(whole), 0, "{whole:?}");
+    }
+}

@@ -58,7 +58,9 @@ function structuralLeakedOpenTag(
       return openTag;
     }
     if (strongContext && trimmedLine.startsWith(openTag)) return openTag;
-    if (trimmedLine.startsWith(`${openTag}[GOAT `)) return openTag;
+    if (trimmedLine.startsWith(openTag) && trimmedLine.slice(openTag.length).trimStart().startsWith("[GOAT ")) {
+      return openTag;
+    }
   }
   return null;
 }
@@ -85,6 +87,8 @@ export function sanitizeBotAssistantText(text: string): string {
   const lines = text.split(/\r?\n/);
   let fence: string | null = null;
   let trailingStart: number | null = null;
+  // Line ranges [start, end) of the leaked blocks taken out, also those real prose follows.
+  const removed: Array<readonly [number, number]> = [];
 
   let i = 0;
   while (i < lines.length) {
@@ -119,6 +123,7 @@ export function sanitizeBotAssistantText(text: string): string {
         isPartialEnvelopeTail(nextTrimmed);
       if (nextIsOpen) {
         if (trailingStart === null) trailingStart = i;
+        const blockStart = i;
         // Consume the immediately following envelope line with strongContext = true.
         const openTag = structuralLeakedOpenTag(nextTrimmed, true);
         const closeTag = openTag !== null ? LEAKED_CLOSE_BY_OPEN[openTag] : undefined;
@@ -130,6 +135,7 @@ export function sanitizeBotAssistantText(text: string): string {
             if (candidate === closeTag || candidate.endsWith(closeTag)) break;
           }
         }
+        removed.push([blockStart, i]);
         continue;
       }
       if (nextIsPartialEof) {
@@ -147,9 +153,11 @@ export function sanitizeBotAssistantText(text: string): string {
     const openTag = structuralLeakedOpenTag(trimmed, trailingStart !== null);
     if (openTag !== null) {
       if (trailingStart === null) trailingStart = i;
+      const blockStart = i;
       const closeTag = LEAKED_CLOSE_BY_OPEN[openTag];
       if (closeTag !== undefined && trimmed.endsWith(closeTag)) {
         i += 1;
+        removed.push([blockStart, i]);
         continue;
       }
       i += 1;
@@ -160,6 +168,7 @@ export function sanitizeBotAssistantText(text: string): string {
           break;
         }
       }
+      removed.push([blockStart, i]);
       continue;
     }
     // Partial trailing tag streaming right after an already-stripped block (e.g. `</USER_REQUEST>\n<ADDIT`).
@@ -172,8 +181,39 @@ export function sanitizeBotAssistantText(text: string): string {
     i += 1;
   }
 
+  // A reply that opens with a placeholder line and leaked blocks before its answer keeps only the answer: a
+  // reset trailing span used to return the whole text, watchdog included (verifier finding on #6384).
+  const answerStart = answerAfterLeadingSilentBlocks(lines, removed);
+  if (answerStart !== null) {
+    const keptEnd = trailingStart ?? lines.length;
+    return lines.slice(answerStart, keptEnd).join("\n").trimEnd();
+  }
   if (trailingStart === null) return text;
   return lines.slice(0, trailingStart).join("\n").trimEnd();
+}
+
+/**
+ * The line where the answer starts when `lines` open with a placeholder line (NO_REPLY) followed only by blank lines and
+ * leaked blocks taken out (`removed`, in order) before it; null otherwise (other text keeps its blocks as before).
+ */
+function answerAfterLeadingSilentBlocks(
+  lines: readonly string[],
+  removed: ReadonlyArray<readonly [number, number]>,
+): number | null {
+  let k = 0;
+  while (k < lines.length && (lines[k] ?? "").trim().length === 0) k += 1;
+  if (k >= lines.length || !isBotNoReplyPlaceholder(lines[k] ?? "")) return null;
+  k += 1;
+  let sawBlock = false;
+  for (const [start, end] of removed) {
+    while (k < start && (lines[k] ?? "").trim().length === 0) k += 1;
+    if (k !== start) break;
+    k = end;
+    sawBlock = true;
+  }
+  if (!sawBlock) return null;
+  while (k < lines.length && (lines[k] ?? "").trim().length === 0) k += 1;
+  return k < lines.length ? k : null;
 }
 
 /**
@@ -242,7 +282,7 @@ function isStructuralInternalTag(
     const closeTag = INTERNAL_TAG_CLOSERS[openTag];
     if (closeTag !== undefined && trimmed.startsWith(openTag) && trimmed.endsWith(closeTag)) return openTag;
     if (strongContext && trimmed.startsWith(openTag)) return openTag;
-    if (trimmed.startsWith(`${openTag}[GOAT `)) return openTag;
+    if (trimmed.startsWith(openTag) && trimmed.slice(openTag.length).trimStart().startsWith("[GOAT ")) return openTag;
   }
   return null;
 }

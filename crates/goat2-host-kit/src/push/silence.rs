@@ -156,10 +156,6 @@ enum TurnEcho {
     Internal,
 }
 
-/// The most of a leaked turn echo after a marker line that is classified (and held while
-/// streaming); a longer tail is an answer.
-const ECHO_TAIL_MAX_BYTES: usize = 16 * 1024;
-
 /// What a line of a leaked turn echo is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Envelope<'a> {
@@ -223,7 +219,12 @@ fn envelope_line(line: &str) -> Option<Envelope<'_>> {
             .trim()
             .is_empty()
             .then_some(Envelope::Whole(name)),
-        None if after.starts_with(char::is_whitespace) => None,
+        // A space after the tag is prose, unless a GOAT wake follows it (`<USER_REQUEST> [GOAT ...`).
+        None if after.starts_with(char::is_whitespace)
+            && !after.trim_start().starts_with(GOAT_WAKE_PREFIX) =>
+        {
+            None
+        }
         None => Some(Envelope::OpenWithText(name)),
     }
 }
@@ -252,6 +253,14 @@ fn may_start_echo_line(partial: &str, after_role: bool) -> bool {
             TURN_ECHO_TAGS.iter().any(|t| prefix_of(t, name))
         })
         || GOAT_WAKE_PREFIX.starts_with(p)
+        || p.strip_prefix('<').is_some_and(|rest| {
+            // A tag whose GOAT wake is still arriving (`<USER_REQUEST> [GO`).
+            template_tag_name(rest).is_some_and(|name| {
+                rest[name.len()..]
+                    .strip_prefix('>')
+                    .is_some_and(|after| GOAT_WAKE_PREFIX.starts_with(after.trim_start()))
+            })
+        })
 }
 
 /// Classifies `rest`, what follows a no-reply marker line. It is a leaked turn echo when all of
@@ -262,9 +271,16 @@ fn may_start_echo_line(partial: &str, after_role: bool) -> bool {
 /// become internal, and a tag with text whose closing tag has not come yet, are internal for now;
 /// on a final text the latter is prose unless its closing tag follows.
 fn classify_turn_echo(rest: &str, streaming: bool) -> TurnEcho {
-    if rest.len() > ECHO_TAIL_MAX_BYTES {
-        return TurnEcho::No;
-    }
+    classify_turn_echo_at(rest, streaming).0
+}
+
+/// [classify_turn_echo], with where the answer starts in `rest` when it is one after internal
+/// text (the byte offset of its first line, for [stream_visible_start]).
+fn classify_turn_echo_at(rest: &str, streaming: bool) -> (TurnEcho, Option<usize>) {
+    // Where `raw` (a part of `rest`) starts in it, once internal text came before it.
+    let answer_at = |raw: &str, internal: bool| {
+        internal.then(|| raw.as_ptr() as usize - rest.as_ptr() as usize)
+    };
     let mut open_block: Option<&str> = None;
     let mut after_role = false;
     let mut internal = false;
@@ -304,7 +320,7 @@ fn classify_turn_echo(rest: &str, streaming: bool) -> TurnEcho {
             && !streaming
             && find_close_tag(&rest[offset..], name).is_none()
         {
-            return TurnEcho::No;
+            return (TurnEcho::No, answer_at(raw, internal));
         }
         match envelope {
             Some(Envelope::Open(name) | Envelope::OpenWithText(name)) => open_block = Some(name),
@@ -314,21 +330,39 @@ fn classify_turn_echo(rest: &str, streaming: bool) -> TurnEcho {
                 if streaming && may_start_echo_line(raw, after_role) {
                     break;
                 }
-                return TurnEcho::No;
+                return (TurnEcho::No, answer_at(raw, internal));
             }
             None if is_turn_echo_role_line(line) => {
                 after_role = true;
                 continue;
             }
-            None => return TurnEcho::No,
+            None => return (TurnEcho::No, answer_at(raw, internal)),
         }
         internal = true;
         after_role = false;
     }
     if internal {
-        TurnEcho::Internal
+        (TurnEcho::Internal, None)
     } else {
-        TurnEcho::Pending
+        (TurnEcho::Pending, None)
+    }
+}
+
+/// Where the answer starts in a streamed bot reply that opens with a placeholder line and a
+/// leaked turn echo before its answer (`NO_REPLY\n<USER_REQUEST>...</USER_REQUEST>\nThe result
+/// is ready.`): the byte offset of the answer's first line, so a live stream (Slack) shows only
+/// the answer. 0 for any other reply: one without an echo keeps every byte (verifier finding on
+/// #6384).
+pub fn stream_visible_start(text: &str) -> usize {
+    let Some((first, rest)) = first_unit_and_rest(text) else {
+        return 0;
+    };
+    if !is_whole_placeholder(first) {
+        return 0;
+    }
+    match classify_turn_echo_at(rest, true) {
+        (TurnEcho::No, Some(at)) => rest.as_ptr() as usize - text.as_ptr() as usize + at,
+        _ => 0,
     }
 }
 
@@ -824,113 +858,9 @@ fn could_be_marker_then_echo_prefix(buf: &str) -> bool {
     )
 }
 
-/// Holds the opening prefix of a streamed bot reply while it still matches any no-reply
-/// placeholder prefix ([could_be_no_reply_placeholder_prefix]), releasing immediately on
-/// divergence with zero data loss and suppressing confirmed placeholders on completion.
-#[derive(Debug, Default)]
-pub struct BotNoReplyStreamHold {
-    buffer: String,
-    passed_through: bool,
-    confirmed_silent: bool,
-}
-
-impl BotNoReplyStreamHold {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn is_holding(&self) -> bool {
-        !self.passed_through
-    }
-
-    pub fn push(&mut self, chunk: &str) -> StreamHoldAction {
-        if self.passed_through {
-            return StreamHoldAction::Emit(chunk.to_owned());
-        }
-        if self.confirmed_silent {
-            return StreamHoldAction::Holding;
-        }
-        self.buffer.push_str(chunk);
-        if starts_with_confirmed_silent(&self.buffer) {
-            self.confirmed_silent = true;
-            self.buffer.clear();
-            return StreamHoldAction::Holding;
-        }
-        if could_be_no_reply_placeholder_prefix(&self.buffer) {
-            return StreamHoldAction::Holding;
-        }
-        self.passed_through = true;
-        StreamHoldAction::Emit(std::mem::take(&mut self.buffer))
-    }
-
-    /// Finalizes the stream: returns `None` when the complete reply is a no-reply placeholder
-    /// (suppressed), `Some("")` when already passed through, or `Some(remaining)` when a genuine
-    /// short reply (e.g. `"No"`) must still be flushed.
-    pub fn finish(mut self) -> Option<String> {
-        if self.confirmed_silent {
-            return None;
-        }
-        if self.passed_through {
-            return Some(String::new());
-        }
-        if is_no_reply_placeholder(&self.buffer) {
-            None
-        } else {
-            Some(std::mem::take(&mut self.buffer))
-        }
-    }
-}
-
-/// State of a [`SilenceMarkerStreamHold`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StreamHoldAction {
-    /// Still holding buffered prefix; do not emit to chat yet.
-    Holding,
-    /// Prefix diverged from every silent marker; emit the buffered + new text immediately.
-    Emit(String),
-}
-
-/// Holds the opening prefix of a streamed scheduled-run reply while it still matches a silent
-/// marker, releasing immediately on any non-matching character and deciding on completion.
-#[derive(Debug, Default)]
-pub struct SilenceMarkerStreamHold {
-    buffer: String,
-    passed_through: bool,
-}
-
-impl SilenceMarkerStreamHold {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn push(&mut self, chunk: &str) -> StreamHoldAction {
-        if self.passed_through {
-            return StreamHoldAction::Emit(chunk.to_owned());
-        }
-        self.buffer.push_str(chunk);
-        if could_be_silent_prefix(&self.buffer)
-            && (self.buffer.len() <= STREAM_HOLD_MAX_BYTES
-                || self.buffer.trim_start().starts_with(SILENT_PREFIX))
-        {
-            return StreamHoldAction::Holding;
-        }
-        self.passed_through = true;
-        StreamHoldAction::Emit(std::mem::take(&mut self.buffer))
-    }
-
-    /// Finalizes the stream: returns `None` when the complete reply is silent (suppressed),
-    /// or `Some(remaining)` when buffered text must still be emitted.
-    pub fn finish(mut self) -> Option<String> {
-        if self.passed_through {
-            return Some(String::new());
-        }
-        if is_silent_reply(&self.buffer) {
-            None
-        } else {
-            Some(std::mem::take(&mut self.buffer))
-        }
-    }
-}
+#[path = "silence_stream.rs"]
+mod stream;
+pub use stream::{BotNoReplyStreamHold, SilenceMarkerStreamHold, StreamHoldAction};
 
 #[cfg(test)]
 #[path = "silence_tests.rs"]

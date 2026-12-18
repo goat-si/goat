@@ -203,3 +203,20 @@ describe("botReplySanitizer (NO_REPLY + leaked prompt XML guard + Rust parity)",
     ).toEqual(["NO_REPLY\n실제 답변입니다."]);
   });
 });
+
+describe("botReplySanitizer: closed internal blocks before an answer (verifier findings on #6384)", () => {
+  it("strips a leading NO_REPLY and the closed watchdog block, keeping only the answer after it", () => {
+    const text = "NO_REPLY\n<USER_REQUEST>\n[GOAT watchdog: STALLED] internal\n</USER_REQUEST>\nThe result is ready.";
+    expect(sanitizeBotAssistantText(text)).toBe("The result is ready.");
+    expect(isSuppressedBotAssistantReply(text)).toBe(false);
+    expect(couldBeSuppressedBotAssistantReplyPrefix(text)).toBe(false);
+  });
+
+  it("hides a GOAT wake after a space behind the tag at every streamed length", () => {
+    const text = "NO_REPLY\n<USER_REQUEST> [GOAT watchdog: STALLED] internal</USER_REQUEST>";
+    expect(isSuppressedBotAssistantReply(text)).toBe(true);
+    for (let len = 1; len <= text.length; len++) {
+      expect(couldBeSuppressedBotAssistantReplyPrefix(text.slice(0, len)), `len=${len}`).toBe(true);
+    }
+  });
+});

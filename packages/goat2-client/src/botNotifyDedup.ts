@@ -228,21 +228,17 @@ function mayStartEchoLine(partial: string, afterRole: boolean): boolean {
     if (name.startsWith("/")) name = name.slice(1);
     if (TURN_ECHO_TAGS.some((tag) => asciiPrefixOfLower(name, tag))) return true;
   }
-  return GOAT_WAKE_PREFIX.startsWith(body);
+  if (GOAT_WAKE_PREFIX.startsWith(body)) return true;
+  // A tag whose GOAT wake is still arriving ("<USER_REQUEST> [GO").
+  if (!body.startsWith("<")) return false;
+  const name = templateTagName(body.slice(1));
+  if (name === null) return false;
+  const after = body.slice(1 + name.length);
+  return after.startsWith(">") && GOAT_WAKE_PREFIX.startsWith(after.slice(1).trimStart());
 }
 
 /** How far what follows a no-reply marker line is a leaked turn echo ({@link classifyTurnEcho}). */
 type TurnEcho = "no" | "pending" | "internal";
-/** The most of a leaked turn echo after a marker line that is classified; a longer tail is an answer. */
-const ECHO_TAIL_MAX_BYTES = 16 * 1024;
-
-/** Whether `rest` is longer than {@link ECHO_TAIL_MAX_BYTES} in UTF-8 (cheap for long texts: their length decides). */
-function echoTailTooLong(rest: string): boolean {
-  if (rest.length > ECHO_TAIL_MAX_BYTES) return true;
-  if (rest.length * 3 <= ECHO_TAIL_MAX_BYTES) return false;
-  return utf8ByteLength(rest, ECHO_TAIL_MAX_BYTES) > ECHO_TAIL_MAX_BYTES;
-}
-
 /** The template tag name at the start of `rest` (after "<" or "</"), delimited by ">" or a space. */
 function templateTagName(rest: string): string | null {
   let end = 0;
@@ -296,7 +292,8 @@ function envelopeLine(text: string): Envelope | null {
   if (after.trim().length === 0) return { kind: "open", name };
   const end = findCloseTag(after, name);
   if (end >= 0) return after.slice(end).trim().length === 0 ? { kind: "whole", name } : null;
-  if (isSpace(after.charAt(0))) return null;
+  // A space after the tag is prose, unless a GOAT wake follows it ("<USER_REQUEST> [GOAT ...").
+  if (isSpace(after.charAt(0)) && !after.trimStart().startsWith(GOAT_WAKE_PREFIX)) return null;
   return { kind: "openWithText", name };
 }
 
@@ -308,7 +305,6 @@ function envelopeLine(text: string): Envelope | null {
  * internal for now; on a final text the latter is prose unless its closing tag follows. Host twin: `classify_turn_echo`.
  */
 function classifyTurnEcho(rest: string, streaming: boolean): TurnEcho {
-  if (echoTailTooLong(rest)) return "no";
   let openBlock: string | null = null;
   let afterRole = false;
   let internal = false;
@@ -422,7 +418,7 @@ export function isBotNoReplyPlaceholder(text: string): boolean {
 /**
  * A streamed reply that starts with a complete placeholder line may still be a leaked turn echo as a whole: held until
  * text that is not internal comes (then all of it shows) or the reply ends. Never decided early: an answer may follow a
- * closed envelope. Bounded by {@link ECHO_TAIL_MAX_BYTES}.
+ * closed envelope. An echo is held however long it is (verifier finding on #6384).
  */
 function couldBeMarkerThenEchoPrefix(text: string): boolean {
   const split = firstUnitAndRest(text);
