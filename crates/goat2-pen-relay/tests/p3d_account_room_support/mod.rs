@@ -347,6 +347,9 @@ impl Drop for QuotaHandle {
     }
 }
 
+/// A port the room attached ("meter" or "quota"), the account and the grant's policy fields.
+pub type Attached = (&'static str, String, GrantPolicy);
+
 pub struct FakeHost {
     pub limits: Limits,
     pub max_per_source: usize,
@@ -355,7 +358,7 @@ pub struct FakeHost {
     pub meter: Option<Arc<FakeMeter>>,
     pub quota: Option<FakeQuota>,
     /// What the room asked to attach a meter and a quota for: the account and the grant's policy fields.
-    pub attached: Arc<Mutex<Vec<(&'static str, String, GrantPolicy)>>>,
+    pub attached: Arc<Mutex<Vec<Attached>>>,
 }
 
 impl FakeHost {
