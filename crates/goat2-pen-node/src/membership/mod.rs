@@ -50,7 +50,7 @@ pub use leave::{
 pub use lines::{MeshLink, SessionError};
 pub use node::{JoinOutcome, MESH_SESSION_TIMEOUT, Membership};
 pub use ops::{LOCK_ON_REFUSED, OPS};
-pub use push::{MemberDialer, NO_DIALER};
+pub use push::{MemberDialer, NO_DIALER, STALE_PUSH};
 pub use sync::serve_mesh_owned;
 
 use crate::runtime::bus::StopSignal;
@@ -171,6 +171,8 @@ impl Lane for MembershipLane {
         }
         ops::register(&m, at)?;
         at.invites(Arc::new(LiveInvites(Arc::downgrade(&m))));
+        // the start's prune runs before the daemon serves (daemon.go:678)
+        prune(&m);
         let every = self.opts.prune_every;
         at.task(Box::new(move |_core, stop| {
             Box::pin(prune_loop(m, every, stop))
@@ -179,17 +181,20 @@ impl Lane for MembershipLane {
     }
 }
 
-/// `pruneInvites` at start and every `every`: an unused invite does not keep its secret in offers.json past its expiry.
+/// `pruneInvites`: an unused invite does not keep its secret in offers.json past its expiry.
+fn prune(m: &Membership) {
+    if let Err(e) = m.book().prune(m.core.now_ms()) {
+        m.core.log(&format!("offers.json: {e}"));
+    }
+}
+
+/// [`prune`] every `every` while the daemon runs.
 async fn prune_loop(m: Arc<Membership>, every: Duration, mut stop: StopSignal) {
-    // the first tick is at once: the start's prune (daemon.go:678)
     let mut t = tokio::time::interval(every);
+    t.tick().await;
     loop {
         tokio::select! {
-            _ = t.tick() => {
-                if let Err(e) = m.book().prune(m.core.now_ms()) {
-                    m.core.log(&format!("offers.json: {e}"));
-                }
-            }
+            _ = t.tick() => prune(&m),
             _ = stop.stopped() => return,
         }
     }

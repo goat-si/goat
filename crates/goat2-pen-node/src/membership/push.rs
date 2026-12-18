@@ -28,6 +28,8 @@ use crate::runtime::Core;
 /// What a member answers when this node has no session dialer.
 pub const NO_DIALER: &str =
     "goat2-pen-rust cannot open sessions to members yet (no session dialer is installed)";
+/// A push whose member or mesh this node no longer has.
+pub const STALE_PUSH: &str = "this node's mesh changed during the push";
 
 /// The sessions this lane opens; P2-D implements it (Go's `openMemberPathsFallback` and `OpenAny` with the Noise
 /// initiator). Errors carry the close code that ended the attempt (Go's `relay.CodeOf`).
@@ -124,6 +126,14 @@ impl Membership {
         let Some(dialer) = self.dialer() else {
             return format!("error: {NO_DIALER}");
         };
+        // the push belongs to the mesh it was asked in: a member of that mesh, synced only while it is this node's
+        let pinned = {
+            let v = self.core.view();
+            if !v.members.contains_key(&m.sign_pub) {
+                return format!("error: {STALE_PUSH}");
+            }
+            v.mesh_id.clone()
+        };
         let deadline = Instant::now() + limit;
         let opened = tokio::time::timeout_at(deadline, dialer.open_mesh(&self.core, m)).await;
         let (link, used) = match opened {
@@ -136,7 +146,14 @@ impl Membership {
             return format!("error: this node failed closed: {r}");
         }
         let r = self
-            .sync(link.as_ref(), &m.noise_pub, Side::Initiator, None, deadline)
+            .sync(
+                link.as_ref(),
+                &m.noise_pub,
+                Side::Initiator,
+                Some(&pinned),
+                None,
+                deadline,
+            )
             .await;
         link.close(close_code::NORMAL).await;
         match r {

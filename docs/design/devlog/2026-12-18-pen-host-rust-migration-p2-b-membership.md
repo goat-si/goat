@@ -78,13 +78,18 @@ Files (the lane's scope only): `crates/goat2-pen-node/src/membership/**`, `crate
    `noteMemberRelay`; without it, the configured relays.
 6. **Pinned sessions, kept pools, a clean book swap, gated terminal steps** (review round 1). A sync session is
    pinned to the mesh it began in: once a join or adopt replaced the mesh it reads, sends and merges nothing more and
-   closes 4401 (Go's session keeps the store it was given). A records line whose records only wait in the pool is
-   committed too, so they survive until their signer's admit promotes them; a failed save of such a line does not fail
-   the session (nothing saved changed). A replacement first swaps in a retired, empty invite book (old invites admit
-   nobody while it is decided; the old book comes back if the commit fails), and if the old offers.json cannot be
-   removed afterwards the node fails closed, since a restart would load the old mesh's invites for the new one. Pushes
-   dial nobody once the node failed closed, and leave checks the state after its push and again under the mesh writer
-   (which the fail-closed transition takes) before it deletes the keys.
+   closes 4401 (Go's session keeps the store it was given). A push is also pinned to the mesh it was
+   asked in: its member must still be one of that mesh when the session starts, or it sends nothing (`STALE_PUSH`),
+   and every session checks that its peer is a member of the pinned view before its hello. A records line whose
+   records only wait in the pool is kept in place under the writer (no save, no publication), so they survive until
+   their signer's admit promotes them. A replacement fences the old invite book (it writes nothing more; an empty
+   retired book serves the lookups), removes offers.json before the new mesh is saved, and only then replaces: if the
+   invites cannot be removed nothing is replaced, and if the replacement fails they are written back, so a restart
+   never finds the old mesh's invites beside the new mesh. Pushes dial nobody once the node failed closed; a token join
+   checks the state after the admission barrier, after the dial and before it sends its card (so a failed-closed node
+   makes the inviter burn nothing); leave checks the state after its push and again under the mesh writer (which the
+   fail-closed transition takes) before it deletes the keys. The start's invite prune runs at install, before the
+   daemon serves.
 7. **CLI.** Verbs talk only to a Rust daemon over P2-A's checked connection. `join` needs a running daemon: Go's
    offline join plus a background `up` is impossible before Phase 4 (D6), so the verb says how to start one. `leave`
    never removes a service (D6; mode `none`). `invite --ttl` parses Go durations with a string flag (its `-h` line
@@ -107,9 +112,9 @@ known_hosts (P2-I).
 On `goat/a0a91478`, base `ac4529f02a` (macOS, Go oracle built from this checkout):
 
 - `cargo test --locked -p goat2-pen-node -p goat2-pen-cli` -> exit 0: node lib 8, `failclosed` 7, `lanes` 6,
-  `switch` 5, `p2b_membership` 15, `p2b_go_parity` 1; CLI lib 9 (new: Go duration parsing, `Resolve`),
+  `switch` 5, `p2b_membership` 17, `p2b_go_parity` 1; CLI lib 9 (new: Go duration parsing, `Resolve`),
   `checked_client` 2, `control` 3, `oracle` 1, `t3_control` 3.
-- `tests/p2b_membership.rs` (15 tests; real control socket, three nodes in one process, an in-memory dialer in P2-D's role with
+- `tests/p2b_membership.rs` (17 tests; real control socket, three nodes in one process, an in-memory dialer in P2-D's role with
   the responder's admission through `Core::admit` and the join PSK checked against the token): invite `--wait` then
   join answers `admitted`; a second join is pushed to the first joiner before it returns; rename and push are taken by
   both members; revoking B closes the handles A and C admitted for B with `NotMember`, the revoke reaches C, B's later
@@ -121,13 +126,18 @@ On `goat/a0a91478`, base `ac4529f02a` (macOS, Go oracle built from this checkout
   record, `lock` off signs once; a waited invite that expires answers `{"t":"expired"}` with the expiry written first; `leave` answers `{"results":null}`, stops with `Left`, deletes the four files and
   writes `left`. Review round 1 added: a record sent one line before its signer's admit is pooled and promoted
   (in memory and on disk); a session waiting for its peer's hello when the node joins another mesh sends nothing of the
-  new mesh and closes 4401; when the old offers.json cannot be removed the node fails closed and the old invite's join
-  PSK is gone; a leave whose first dial fails the node closed keeps identity.json and writes no `left`, and a
+  new mesh and closes 4401; when offers.json stays readable but cannot be removed the join is refused and mesh.json and
+  offers.json on disk are still the old pair; when the new mesh cannot be saved the old invites are written back; a
+  successful join leaves no old invite on disk or in memory; a push whose dial was held open while the node revoked
+  its peer and joined another mesh sends nothing (`STALE_PUSH`) and the peer's records are unchanged; a token join
+  whose node fails closed during the dial sends no card and the inviter's invite stays live; a leave whose first dial fails the node closed keeps identity.json and writes no `left`, and a
   failed-closed node's pushes dial nobody; a member's own leave is taken with its session kept open until the done (the
   gate closes nothing); a used token is refused with Go's 4401 text and the joiner's mesh is unchanged.
 - Mutation proofs (each reverted after): abandoning pool-only commits makes the pool test fail (X admitted, its
   rename lost: `node-x`); dropping the session pin makes the stale-session test fail (1874 bytes of the new mesh
-  sent).
+  sent); skipping the write-back of old invites fails the replacement test; removing the
+  session's start check makes the held push report `taken`; removing the join's fail-closed gates lets the inviter burn
+  its invite.
 - `tests/p2b_go_parity.rs`: a home founded by Go (`up --foreground --name t3node --relay https://relay.example
   --owner "T3 Owner"`) and its copy served by Rust answer byte-equal (pid, `updatedAt`, `expiresAt` masked) to
   `name` (invalid, same, new), `owner` (invalid, same, new), `revoke` (unknown, compromised unknown, self), `push`,
@@ -153,6 +163,14 @@ fail-closed transition after they began (`push.go:70-119`, `ops.go:83-132`). Its
 saves are serialized (`cfgSave`), invites are pruned at start (`daemon.go:678`), the CLI `join` creates no identity and
 clears no left marker (the daemon joins), the join record budget counts null entries as Go does, and the self-revoke
 and negative paths have tests.
+
+Code review round 2, same reviewer, on `c2ddf5fd09`: CHANGES REQUESTED, 3 P1, confirmed the pool and push/leave
+fixes. All taken (Decision 6): offers.json was removed only after the replacement, so a readable but undeletable file
+could survive a restart beside the new mesh (`ops.go:281-311`, `accept.go:73-81`); a dial pending across a
+replacement pinned the new mesh (`push.go:165-170`, `accept.go:211-218`); a join kept dialing and sent its card after
+the node failed closed (`ops.go:208-231`, `mesh/join.go:300-305`). P2s taken: the start prune runs before the daemon
+serves, and pool-only lines no longer save or set `saveError`. P3 left: `invite --ttl` with an invalid value prints
+Go's error line without Go's flag usage after it.
 
 ## Open Gaps
 

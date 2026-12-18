@@ -52,6 +52,19 @@ struct Took {
     full: bool,
 }
 
+/// What a line that may store nothing did.
+enum Pooled {
+    /// The mesh was replaced since the session began.
+    Stale,
+    FailedClosed,
+    /// Nothing stored: the pool kept what waits for its signer's admit.
+    Kept {
+        full: bool,
+    },
+    /// The line stores records: it goes through the writer's commit.
+    Stores,
+}
+
 /// `carriesPeerRevoke`: whether a batch merged on a peer's own session holds that peer's revoke (a revoke naming it,
 /// or a compromised revoke after which it is no longer a member). `v` is the view after the batch.
 fn carries_peer_revoke(v: &View, noise: &str, added: &[Record]) -> bool {
@@ -72,6 +85,25 @@ fn carries_peer_revoke(v: &View, noise: &str, added: &[Record]) -> bool {
 }
 
 impl Membership {
+    /// A line that stores nothing changes no saved record and no view: it is kept in place under the writer (the pool
+    /// keeps records waiting for their signer's admit), with no save and no publication.
+    fn keep_pooled(&self, pinned: &str, recs: &[Record]) -> Pooled {
+        let mut w = self.core.mesh.lock().unwrap_or_else(|e| e.into_inner());
+        if w.set.mesh_id != pinned {
+            return Pooled::Stale;
+        }
+        if self.core.fail_closed().is_some() {
+            return Pooled::FailedClosed;
+        }
+        let mut probe = w.set.clone();
+        let merged = probe.merge(recs);
+        if !merged.added.is_empty() {
+            return Pooled::Stores;
+        }
+        w.set = probe;
+        Pooled::Kept { full: merged.full }
+    }
+
     /// The mesh writer's state while it is still the mesh `pinned` names; none once it was replaced.
     fn pinned_mesh(&self, pinned: &str) -> Option<MutexGuard<'_, MeshFile>> {
         let m = self.core.mesh.lock().unwrap_or_else(|e| e.into_inner());
@@ -91,7 +123,7 @@ impl Membership {
         let noise = b64::encode(peer);
         let deadline = Instant::now() + MESH_SESSION_TIMEOUT;
         match self
-            .sync(link, &noise, Side::Responder, deferred, deadline)
+            .sync(link, &noise, Side::Responder, None, deferred, deadline)
             .await
         {
             Err(e) if e.code == 0 => {
@@ -112,25 +144,38 @@ impl Membership {
     }
 
     /// One sync session with the member whose Noise key (base64url) is `peer`, until `deadline`, pinned to the mesh
-    /// this node is in when it starts.
+    /// this node is in when it starts. `expect` (a push's) is the mesh the session was asked for; when this node is in
+    /// another one by now, or `peer` is no member of it, the session sends nothing and ends.
     pub(crate) async fn sync(
         &self,
         link: &dyn Link,
         peer: &str,
         side: Side,
+        expect: Option<&str>,
         deferred: Option<&AtomicBool>,
         deadline: Instant,
     ) -> Result<(), SessionError> {
         let mut lines = Lines::new(link, deadline);
-        let (pinned, hello) = {
+        let start = {
             let m = self.core.mesh.lock().unwrap_or_else(|e| e.into_inner());
-            let hello = Msg {
-                t: "hello".into(),
-                pen: announce(&m.set, &self.announce()),
-                have: Some(m.set.hashes()),
-                ..Msg::default()
-            };
-            (m.set.mesh_id.clone(), hello)
+            let current = expect.is_none_or(|e| e == m.set.mesh_id);
+            let member = m.set.compute_view().member_by_noise(peer).is_some();
+            (current && member).then(|| {
+                let hello = Msg {
+                    t: "hello".into(),
+                    pen: announce(&m.set, &self.announce()),
+                    have: Some(m.set.hashes()),
+                    ..Msg::default()
+                };
+                (m.set.mesh_id.clone(), hello)
+            })
+        };
+        let Some((pinned, hello)) = start else {
+            link.close(close_code::NOT_ADMITTED).await;
+            return Err(match side {
+                Side::Initiator => SessionError::other(super::push::STALE_PUSH),
+                Side::Responder => SessionError::closed(close_code::NOT_ADMITTED),
+            });
         };
         lines.write(&hello).await?;
         let (mut sent_done, mut got_hello, mut received) = (false, false, 0usize);
@@ -223,11 +268,17 @@ impl Membership {
         if recs.is_empty() {
             return Ok(());
         }
+        match self.keep_pooled(pinned, &recs) {
+            Pooled::Stale => return Err(lines.close(close_code::NOT_ADMITTED).await),
+            Pooled::FailedClosed => return Err(lines.close(close_code::NOT_KEPT).await),
+            Pooled::Kept { full: true } => return Err(lines.close(close_code::MESH_FULL).await),
+            Pooled::Kept { full: false } => return Ok(()),
+            Pooled::Stores => {}
+        }
         let res = self.core.commit_mesh(|mf| {
             if mf.set.mesh_id != pinned {
                 return Err(STALE.to_owned());
             }
-            // committed even when nothing is stored: records waiting for their signer's admit stay in the pool
             let merged = mf.set.merge(&recs);
             if let Some(d) = deferred
                 && !merged.added.is_empty()
@@ -248,7 +299,7 @@ impl Membership {
                         "mesh holds {n} records: new members, names, locks and bindings are refused (revokes until {MAX_RECORDS}); start a new mesh"
                     ));
                 }
-                // a failed save of records received fails the sync; a line that stored nothing has nothing unsaved
+                // a failed save of records received fails the sync
                 if c.save_error.is_some() && c.value.added {
                     return Err(lines.close(close_code::NOT_KEPT).await);
                 }

@@ -23,7 +23,7 @@ use futures_util::future::BoxFuture;
 use goat2_pen_net::conn::{Link, LinkError, pipe};
 use goat2_pen_node::membership::{
     LOCK_ON_REFUSED, MemberDialer, Membership, MembershipLane, MembershipOptions, MeshLink,
-    NO_RELAYS,
+    NO_RELAYS, STALE_PUSH,
 };
 use goat2_pen_node::runtime::ports::{LinkDriver, RelayPlan};
 use goat2_pen_node::runtime::{CloseWhy, Live};
@@ -39,6 +39,7 @@ use goat2_pen_proto::tokens::invite::InviteToken;
 use goat2_pen_proto::wire::{ChannelTag, close_code};
 use goat2_pen_store::mesh_file::{JOINED_FILE, MeshFile};
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 
 const RELAY: &str = "wss://relay-a.example";
 
@@ -57,6 +58,9 @@ impl Lane for NoLinks {
     }
 }
 
+// A held dial: the node, then the notices that it got there and that it may go on.
+type Hold = (String, Arc<Notify>, Arc<Notify>);
+
 /// The nodes of one test, by node id.
 #[derive(Default)]
 struct Net {
@@ -67,6 +71,10 @@ struct Net {
     sweeps: AtomicUsize,
     /// The node whose next mesh dial first fails it closed (a refused batch arriving meanwhile).
     fail_on_dial: Mutex<Option<String>>,
+    /// The node whose next join dial fails it closed.
+    fail_on_join: Mutex<Option<String>>,
+    /// The node whose next mesh dial waits: it says it got there, then waits for the release.
+    hold: Mutex<Option<Hold>>,
 }
 
 impl Net {
@@ -90,6 +98,20 @@ impl MemberDialer for PipeDialer {
     ) -> BoxFuture<'a, Result<(MeshLink, String), LinkError>> {
         Box::pin(async move {
             self.0.dials.fetch_add(1, Ordering::SeqCst);
+            let held = {
+                let mut h = self.0.hold.lock().unwrap();
+                if h.as_ref()
+                    .is_some_and(|(n, _, _)| *n == core.keys().node_id)
+                {
+                    h.take()
+                } else {
+                    None
+                }
+            };
+            if let Some((_, reached, release)) = held {
+                reached.notify_one();
+                release.notified().await;
+            }
             {
                 let mut f = self.0.fail_on_dial.lock().unwrap();
                 if f.as_deref() == Some(core.keys().node_id.as_str()) {
@@ -138,6 +160,13 @@ impl MemberDialer for PipeDialer {
         _name: &'a str,
     ) -> BoxFuture<'a, Result<MeshLink, LinkError>> {
         Box::pin(async move {
+            {
+                let mut f = self.0.fail_on_join.lock().unwrap();
+                if f.as_deref() == Some(core.keys().node_id.as_str()) {
+                    *f = None;
+                    core.enter_fail_closed("a refused batch arrived (test)");
+                }
+            }
             let inviter = node_id(&tok.sign_pub);
             let peer = self
                 .0
@@ -737,17 +766,21 @@ async fn a_record_ahead_of_its_signers_admit_waits_in_the_pool() {
 #[tokio::test]
 async fn a_session_ends_once_its_mesh_is_replaced() {
     let net = Arc::new(Net::default());
-    let (a, c) = (node(&net, &[RELAY]).await, node(&net, &[RELAY]).await);
+    let (a, b) = (node(&net, &[RELAY]).await, node(&net, &[RELAY]).await);
+    let c = node(&net, &[RELAY]).await;
+    join(&a, &b, "node-b").await;
     let (l, y) = pipe();
     let m = a.m();
-    let peer = noise_of(&c.run.core);
+    let peer = noise_of(&b.run.core);
     let served = tokio::spawn(async move {
         let y: MeshLink = y;
         m.serve_mesh(y.as_ref(), &peer, None).await
     });
     let l: MeshLink = l;
     read_hello(l.as_ref()).await;
-    // while the session waits for the initiator's hello, A joins C's mesh
+    // while B's session waits for B's hello: A revokes B (alone again) and joins C's mesh
+    let b_key = b.run.core.keys().sign_pub.clone();
+    a.ask(json!({"op": "revoke", "subject": b_key})).await;
     let token = c.ask(json!({"op": "invite", "ttlMs": 60000})).await["token"]
         .as_str()
         .unwrap()
@@ -781,10 +814,18 @@ async fn a_session_ends_once_its_mesh_is_replaced() {
     assert_eq!(served.await.unwrap(), close_code::NOT_ADMITTED);
 }
 
+async fn token_of(c: &Node) -> String {
+    c.ask(json!({"op": "invite", "ttlMs": 60000})).await["token"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
 #[tokio::test]
-async fn a_replaced_mesh_whose_invites_stay_on_disk_admits_nobody() {
+async fn an_old_invite_never_survives_beside_a_new_mesh() {
     let net = Arc::new(Net::default());
     let (a, c) = (node(&net, &[RELAY]).await, node(&net, &[RELAY]).await);
+    let (c2, c3) = (node(&net, &[RELAY]).await, node(&net, &[RELAY]).await);
     let old = a.ask(json!({"op": "invite", "ttlMs": 60000})).await["token"]
         .as_str()
         .unwrap()
@@ -793,29 +834,133 @@ async fn a_replaced_mesh_whose_invites_stay_on_disk_admits_nobody() {
     let old = invite_id(ChannelTag::Release, old.secret.as_slice());
     let joiner = noise_of(&c.run.core);
     assert!(a.m().join_psk(&old, &joiner).is_some());
-    // offers.json becomes a folder holding a file: removing it fails while every other write works
-    std::fs::remove_file(a.s.path("offers.json")).unwrap();
-    std::fs::create_dir(a.s.path("offers.json")).unwrap();
-    std::fs::write(a.s.path("offers.json").join("x"), b"x").unwrap();
+    let mesh = a.run.core.view().mesh_id.clone();
+    // 1. offers.json stays readable but cannot be removed: nothing is replaced, the old invite still works, and what
+    //    a restart would load (mesh.json, offers.json) is still the old pair
+    let mode = Mode::set(a.s.home.dir(), 0o500);
+    let e = a
+        .ask(json!({"op": "join", "token": token_of(&c).await, "name": "node-a2"}))
+        .await;
+    drop(mode);
+    let e = e["error"].as_str().unwrap();
+    assert!(
+        e.contains("could not be removed") && e.contains("not adopted"),
+        "{e}"
+    );
+    assert!(a.run.core.fail_closed().is_none());
+    assert_eq!(a.run.core.view().mesh_id, mesh);
+    assert!(a.m().join_psk(&old, &joiner).is_some());
+    let disk = MeshFile::load(&a.s.home).unwrap().unwrap();
+    assert_eq!(disk.set.mesh_id, mesh);
+    assert!(
+        a.s.home
+            .load_offers()
+            .unwrap()
+            .by_id
+            .iter()
+            .any(|x| x.id == old)
+    );
+    // 2. the old invites are removed but the new mesh cannot be saved: the invites are written back, the old mesh stays
+    std::fs::remove_file(a.s.path("mesh.json")).unwrap();
+    std::fs::create_dir(a.s.path("mesh.json")).unwrap();
+    std::fs::write(a.s.path("mesh.json").join("x"), b"x").unwrap();
+    let e = a
+        .ask(json!({"op": "join", "token": token_of(&c2).await, "name": "node-a2"}))
+        .await;
+    let e = e["error"].as_str().unwrap();
+    assert!(
+        !e.contains("join refused") && !e.contains("could not be removed"),
+        "{e}"
+    );
+    assert_eq!(a.run.core.view().mesh_id, mesh);
+    assert!(a.m().join_psk(&old, &joiner).is_some());
+    assert!(
+        a.s.home
+            .load_offers()
+            .unwrap()
+            .by_id
+            .iter()
+            .any(|x| x.id == old)
+    );
+    // 3. a join that succeeds leaves no old invite on disk or in memory
+    std::fs::remove_dir_all(a.s.path("mesh.json")).unwrap();
+    let ls = a
+        .ask(json!({"op": "join", "token": token_of(&c3).await, "name": "node-a2"}))
+        .await;
+    assert_eq!(ls["members"].as_array().unwrap().len(), 2, "{ls}");
+    assert!(a.m().join_psk(&old, &joiner).is_none());
+    assert!(!a.s.path("offers.json").exists());
+    assert_ne!(
+        MeshFile::load(&a.s.home).unwrap().unwrap().set.mesh_id,
+        mesh
+    );
+}
+
+#[tokio::test]
+async fn a_push_dialed_before_a_replacement_sends_nothing_of_the_new_mesh() {
+    let net = Arc::new(Net::default());
+    let (a, b, c) = (
+        node(&net, &[RELAY]).await,
+        node(&net, &[RELAY]).await,
+        node(&net, &[RELAY]).await,
+    );
+    join(&a, &b, "node-b").await;
+    let (reached, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    *net.hold.lock().unwrap() = Some((
+        a.run.core.keys().node_id.clone(),
+        Arc::clone(&reached),
+        Arc::clone(&release),
+    ));
+    let m = a.m();
+    let push = tokio::spawn(async move { m.push_all().await });
+    tokio::time::timeout(WAIT, reached.notified())
+        .await
+        .unwrap();
+    // while the dial to B is open: A revokes B, then joins C's mesh
+    let b_key = b.run.core.keys().sign_pub.clone();
+    a.ask(json!({"op": "revoke", "subject": b_key})).await;
     let token = c.ask(json!({"op": "invite", "ttlMs": 60000})).await["token"]
         .as_str()
         .unwrap()
         .to_owned();
-    let e = a
-        .ask(json!({"op": "join", "token": token, "name": "node-a2"}))
+    let ls = a
+        .ask(json!({"op": "join", "token": token, "name": "node-a"}))
+        .await;
+    assert_eq!(ls["members"].as_array().unwrap().len(), 2, "{ls}");
+    let before = b.run.core.records();
+    release.notify_one();
+    let res = tokio::time::timeout(WAIT, push)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(res[0].result, format!("error: {STALE_PUSH}"), "{res:?}");
+    assert_eq!(b.run.core.records(), before);
+    assert_eq!(b.names(), ["node-a", "node-b"]);
+}
+
+#[tokio::test]
+async fn a_join_that_fails_closed_midway_burns_no_invite() {
+    let net = Arc::new(Net::default());
+    let (a, c) = (node(&net, &[RELAY]).await, node(&net, &[RELAY]).await);
+    let token = a.ask(json!({"op": "invite", "ttlMs": 60000})).await["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    *net.fail_on_join.lock().unwrap() = Some(c.run.core.keys().node_id.clone());
+    let e = c
+        .ask(json!({"op": "join", "token": token, "name": "node-c"}))
         .await;
     assert!(
         e["error"]
             .as_str()
             .unwrap()
-            .contains("could not be removed"),
+            .starts_with("this node failed closed: "),
         "{e}"
     );
-    assert!(a.run.core.fail_closed().unwrap().contains("offers.json"));
-    assert!(
-        a.m().join_psk(&old, &joiner).is_none(),
-        "the old mesh's invite admits nobody"
-    );
+    // the inviter got no card: its invite is still live and it admitted nobody
+    until(|| a.m().book().any_live(a.run.core.now_ms())).await;
+    assert_eq!(a.names(), ["node-a"]);
 }
 
 #[tokio::test]

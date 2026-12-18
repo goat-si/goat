@@ -184,6 +184,13 @@ impl InviteBook {
         self.lock().retired = true;
     }
 
+    /// Undoes [`InviteBook::retire`] after a replacement that did not happen, writing the book back to offers.json.
+    pub fn reopen(&self, now: i64) -> Result<(), String> {
+        let mut st = self.lock();
+        st.retired = false;
+        self.save(&mut st, now)
+    }
+
     /// `CreateNotify`: a plain invite valid for `ttl_ms`, saved; `sig` is attached to it. A failed write is returned
     /// and the invite is never handed out (Go keeps it in memory, where nothing can learn its secret).
     pub fn create(&self, ttl_ms: i64, now: i64, sig: Option<Signals>) -> Result<Invite, String> {

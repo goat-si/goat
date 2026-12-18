@@ -78,6 +78,7 @@ pub(crate) async fn join_session(
     ch: goat2_pen_proto::wire::ChannelTag,
     name: &str,
     deadline: Instant,
+    failed_closed: &(dyn Fn() -> Option<String> + Sync),
 ) -> Result<(String, Vec<Record>), JoinError> {
     let mut c = Lines::new(link, deadline);
     let m = c.read().await?;
@@ -93,6 +94,11 @@ pub(crate) async fn join_session(
     }
     let card = Card::make(id, ch, &m.mesh, &m.inviter, &m.nonce, name)
         .map_err(|e| SessionError::other(e.0))?;
+    // D7a: a node that failed closed meanwhile sends no card, so the inviter burns nothing
+    if let Some(r) = failed_closed() {
+        link.close(close_code::NORMAL).await;
+        return Err(SessionError::other(format!("this node failed closed: {r}")).into());
+    }
     c.write(&Msg {
         t: "card".into(),
         card: Some(card),
@@ -390,6 +396,8 @@ impl Membership {
             return Err(format!("invalid name {}", go_quote(name.as_bytes())));
         }
         let _end = self.begin_outgoing_join().await?;
+        // D7a: the node may have failed closed while the join waited for admissions under way
+        self.not_failed_closed()?;
         let now = self.core.view();
         if now.members.len() > 1 || now.mesh_id != v.mesh_id {
             return Err(already_in_mesh(now.members.len()));
@@ -400,13 +408,20 @@ impl Membership {
             .open_join(&self.core, &self.id, &tok, &name)
             .await
             .map_err(|e| join_error(&JoinError::Session(e.into())))?;
+        if let Err(e) = self.not_failed_closed() {
+            link.close(close_code::NORMAL).await;
+            return Err(e);
+        }
         let deadline = Instant::now() + MESH_SESSION_TIMEOUT;
+        let core = Arc::clone(&self.core);
+        let gate = move || core.fail_closed();
         let joined = join_session(
             link.as_ref(),
             &self.id,
             self.core.channel(),
             &name,
             deadline,
+            &gate,
         )
         .await;
         let (mesh_id, recs) = joined.map_err(|e| join_error(&e))?;
@@ -466,27 +481,33 @@ impl Membership {
         relays: Option<Vec<String>>,
         name: &str,
     ) -> Result<(), String> {
-        // the old mesh's invites admit nobody from here on: a placeholder that holds none and writes nothing serves
-        // the lookups (join PSKs) until the replacement is decided
+        // The old mesh's invites go before the new mesh is saved, so no restart can find them beside it. The old book
+        // is fenced first (it writes nothing more, and a placeholder that holds none serves the lookups); if the
+        // invites cannot be removed nothing is replaced, and if the replacement fails they are written back.
         let home = self.core.home().clone();
         let old = self.swap_book(InviteBook::retired(&home));
+        old.retire();
+        let restore = |why: String| {
+            if let Err(e) = old.reopen(self.core.now_ms()) {
+                self.core.log(&format!(
+                    "offers.json: the old mesh's invites were not written back: {e}"
+                ));
+            }
+            self.set_book(Arc::clone(&old));
+            why
+        };
+        if let Err(e) = home.remove(OFFERS_FILE) {
+            return Err(restore(format!(
+                "{} could not be removed ({e}); the new mesh was not adopted",
+                home.path(OFFERS_FILE).display()
+            )));
+        }
         if let Err(e) = self.core.replace_mesh(move |m| {
             *m = store;
             m.adopt();
             Ok(())
         }) {
-            self.set_book(old);
-            return Err(e.to_string());
-        }
-        old.retire();
-        if let Err(e) = home.remove(OFFERS_FILE) {
-            // a restart would load the old mesh's invites for the new one: admit nobody until the file is gone
-            let why = format!(
-                "{} of the replaced mesh could not be removed ({e}); remove it, then start the node again",
-                home.path(OFFERS_FILE).display()
-            );
-            self.core.enter_fail_closed(&why);
-            return Err(why);
+            return Err(restore(e.to_string()));
         }
         self.swap_book(InviteBook::load(&home)?);
         let changed = relays

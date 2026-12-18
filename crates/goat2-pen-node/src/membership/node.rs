@@ -134,6 +134,14 @@ impl Membership {
         *lock(&self.book) = b;
     }
 
+    /// An error when the node failed closed (D7a).
+    pub(crate) fn not_failed_closed(&self) -> Result<(), String> {
+        match self.core.fail_closed() {
+            Some(r) => Err(format!("this node failed closed: {r}")),
+            None => Ok(()),
+        }
+    }
+
     /// This node's signPub (its key in the view).
     pub fn self_key(&self) -> &str {
         &self.core.keys().sign_pub
