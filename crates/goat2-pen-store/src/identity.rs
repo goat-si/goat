@@ -8,7 +8,6 @@ use goat2_pen_proto::mesh::b64;
 use goat2_pen_proto::strictjson::{Fields, Value};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-use crate::atomic::ZeroizingValue;
 use crate::dirs::Home;
 use crate::error::{Result, StoreError};
 
@@ -75,10 +74,10 @@ impl IdentityFile {
 
     /// `ident.FromSeeds` of the decoded seeds.
     pub fn identity(&self) -> Result<PenIdentity> {
-        // Wrap decoded key buffers immediately so every error path (corrupt base64, wrong length,
-        // or invalid key material) wipes any bytes already decoded.
-        let seed_raw = b64::decode(&self.sign_seed).map(Zeroizing::new);
-        let np_raw = b64::decode(&self.noise_priv).map(Zeroizing::new);
+        // Decode directly into zeroizing, preallocated buffers so every error path (corrupt
+        // base64, wrong length, or invalid key material) wipes any bytes already decoded.
+        let seed_raw = b64::decode_zeroizing(&self.sign_seed);
+        let np_raw = b64::decode_zeroizing(&self.noise_priv);
         let (Some(seed_raw), Some(np_raw)) = (seed_raw, np_raw) else {
             return Err(StoreError::Refused(
                 "state: identity.json is corrupt".into(),
@@ -98,7 +97,7 @@ impl IdentityFile {
 impl Home {
     /// `LoadIdentity`: `None` when there is no identity.json.
     pub fn load_identity(&self) -> Result<Option<PenIdentity>> {
-        match self.read_json_zeroizing(IDENTITY_FILE)? {
+        match self.read_json(IDENTITY_FILE)? {
             None => Ok(None),
             Some(v) => IdentityFile::from_value(&v)?.identity().map(Some),
         }
@@ -134,8 +133,39 @@ impl Home {
         }
         let id = PenIdentity::generate().map_err(|e| StoreError::Refused(e.to_string()))?;
         let file = IdentityFile::of(&id);
-        let val = ZeroizingValue::new(file.to_value());
+        let val = file.to_value();
         self.write_json(IDENTITY_FILE, &val, 0o600)?;
         Ok((id, true))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zeroize_overwrites_backing_string_bytes_in_place() {
+        let mut file = IdentityFile {
+            sign_seed: "SIGN_SEED_BACKING_BYTES_CHECK".into(),
+            noise_priv: "NOISE_PRIV_BACKING_BYTES_CHECK".into(),
+        };
+        let seed_len = file.sign_seed.len();
+        let noise_len = file.noise_priv.len();
+        file.zeroize();
+        assert!(file.sign_seed.is_empty());
+        assert!(file.noise_priv.is_empty());
+        // Verify the still-live String allocations were actually overwritten with 0u8 (not just .clear()).
+        // SAFETY: `String::zeroize` writes `0u8` via volatile writes to `0..old_len` before setting len to 0
+        // while keeping the heap allocation alive.
+        let seed_vec = unsafe { file.sign_seed.as_mut_vec() };
+        assert!(seed_vec.capacity() >= seed_len);
+        for slot in &seed_vec.spare_capacity_mut()[..seed_len] {
+            assert_eq!(unsafe { slot.assume_init_read() }, 0u8);
+        }
+        let noise_vec = unsafe { file.noise_priv.as_mut_vec() };
+        assert!(noise_vec.capacity() >= noise_len);
+        for slot in &noise_vec.spare_capacity_mut()[..noise_len] {
+            assert_eq!(unsafe { slot.assume_init_read() }, 0u8);
+        }
     }
 }

@@ -23,7 +23,8 @@ use goat2_pen_proto::strictjson::{self, Value};
 use goat2_pen_proto::wire::ChannelTag;
 use zeroize::Zeroizing;
 
-use crate::atomic::{ZeroizingValue, read_file};
+use crate::atomic::read_file_zeroizing;
+use crate::error::sanitize_json_msg;
 use crate::mesh_file::{JOINED_FILE, MESH_FILE, StoreFile};
 use crate::pending::{PENDING_FILE, PendingFile};
 
@@ -80,8 +81,8 @@ fn refuse(file: &str, reason: impl Into<String>) -> Refusal {
 
 /// Reads `name` in `dir`: `Ok(None)` only when it definitely does not exist.
 fn read(dir: &Path, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, Refusal> {
-    match read_file(&dir.join(name)) {
-        Ok(b) => Ok(Some(Zeroizing::new(b))),
+    match read_file_zeroizing(&dir.join(name)) {
+        Ok(b) => Ok(Some(b)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(refuse(name, format!("unreadable ({e})"))),
     }
@@ -135,14 +136,21 @@ pub fn check_merge(set: &RecordSet, incoming: &[Record]) -> Result<(), Refusal> 
 /// The startup probe of D7a: `Ok(())` when `dir` holds no account or deletion state; otherwise the first file found.
 pub fn check_home(dir: &Path, ch: ChannelTag) -> Result<(), Refusal> {
     if let Some(b) = read(dir, ACCOUNT_STATE_FILE)? {
-        let v = ZeroizingValue::new(
-            strictjson::parse(&b)
-                .map_err(|e| refuse(ACCOUNT_STATE_FILE, format!("does not parse ({e})")))?,
-        );
-        let account = Zeroizing::new(match &*v {
+        let v = strictjson::parse(&b).map_err(|e| {
+            refuse(
+                ACCOUNT_STATE_FILE,
+                format!("does not parse ({})", sanitize_json_msg(&e.to_string())),
+            )
+        })?;
+        let account = Zeroizing::new(match &v {
             Value::Object(_) => strictjson::Fields::of(&v, &["accountId"])
                 .and_then(|f| f.string("accountId"))
-                .map_err(|e| refuse(ACCOUNT_STATE_FILE, format!("does not decode ({e})")))?,
+                .map_err(|e| {
+                    refuse(
+                        ACCOUNT_STATE_FILE,
+                        format!("does not decode ({})", sanitize_json_msg(&e.to_string())),
+                    )
+                })?,
             Value::Null => String::new(),
             _ => return Err(refuse(ACCOUNT_STATE_FILE, "does not decode")),
         });
@@ -156,12 +164,18 @@ pub fn check_home(dir: &Path, ch: ChannelTag) -> Result<(), Refusal> {
         }
     }
     if let Some(b) = read(dir, PENDING_FILE)? {
-        let v = ZeroizingValue::new(
-            strictjson::parse(&b)
-                .map_err(|e| refuse(PENDING_FILE, format!("does not parse ({e})")))?,
-        );
-        let f = PendingFile::from_value(&v)
-            .map_err(|e| refuse(PENDING_FILE, format!("does not decode ({e})")))?;
+        let v = strictjson::parse(&b).map_err(|e| {
+            refuse(
+                PENDING_FILE,
+                format!("does not parse ({})", sanitize_json_msg(&e.to_string())),
+            )
+        })?;
+        let f = PendingFile::from_value(&v).map_err(|e| {
+            refuse(
+                PENDING_FILE,
+                format!("does not decode ({})", sanitize_json_msg(&e.to_string())),
+            )
+        })?;
         if f.holds_any() {
             return Err(refuse(
                 PENDING_FILE,

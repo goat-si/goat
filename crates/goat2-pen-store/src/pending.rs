@@ -7,7 +7,6 @@ use goat2_pen_proto::mesh::Card;
 use goat2_pen_proto::strictjson::{Fields, Value};
 use zeroize::{Zeroize as _, ZeroizeOnDrop};
 
-use crate::atomic::ZeroizingValue;
 use crate::dirs::Home;
 use crate::error::{Result, StoreError};
 
@@ -52,6 +51,14 @@ impl std::fmt::Debug for Pending {
     }
 }
 
+impl Drop for Pending {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
+    }
+}
+
+impl ZeroizeOnDrop for Pending {}
+
 const NAMES: &[&str] = &[
     "id",
     "fingerprint",
@@ -83,27 +90,30 @@ fn e(x: impl std::fmt::Display) -> StoreError {
     StoreError::json(PENDING_FILE, x)
 }
 
-/// Drop guard that wipes a partially decoded [`Pending`] if decoding fails before ownership transfers.
-struct PendingGuard(Pending);
-
-impl PendingGuard {
-    fn into_inner(mut self) -> Pending {
-        std::mem::take(&mut self.0)
-    }
-}
-
-impl Drop for PendingGuard {
-    fn drop(&mut self) {
-        self.0.zeroize_secrets();
-    }
-}
-
 impl Pending {
     /// Zeroizes sensitive credential fields (`assertion`, `qr_challenge`, `verify_code`).
     pub fn zeroize_secrets(&mut self) {
         self.assertion.zeroize();
         self.qr_challenge.zeroize();
         self.verify_code.zeroize();
+    }
+
+    /// Zeroizes QR challenge and verification code in place and marks the challenge used.
+    pub fn clear_qr(&mut self) {
+        self.qr_challenge.zeroize();
+        self.verify_code.zeroize();
+        self.qr_expires_at = 0;
+        self.qr_used = true;
+    }
+
+    /// Replaces the QR challenge and verification code, wiping the previous buffers first.
+    pub fn replace_qr(&mut self, challenge: String, verify_code: String, expires_at: i64) {
+        self.qr_challenge.zeroize();
+        self.verify_code.zeroize();
+        self.qr_challenge = challenge;
+        self.verify_code = verify_code;
+        self.qr_expires_at = expires_at;
+        self.qr_used = false;
     }
 
     /// Go's `json.Unmarshal` into `Pending`.
@@ -117,32 +127,33 @@ impl Pending {
             };
         }
         let s = |n| f.string(n).map_err(e);
-        let mut guard = PendingGuard(Pending::default());
-        guard.0.id = s("id")?;
-        guard.0.fingerprint = s("fingerprint")?;
-        guard.0.name = s("name")?;
-        guard.0.node_id = s("nodeId")?;
-        guard.0.sign_pub = s("signPub")?;
-        guard.0.email = s("email")?;
-        guard.0.sub = s("sub")?;
-        guard.0.account_id = s("accountId")?;
-        guard.0.kid = s("kid")?;
-        guard.0.issuer = s("issuer")?;
-        guard.0.assertion = s("assertion")?;
-        guard.0.at = f.i64("at").map_err(e)?;
-        guard.0.card = card;
-        guard.0.request_id = s("requestId")?;
-        guard.0.qr_challenge = s("qrChallenge")?;
-        guard.0.qr_expires_at = f.i64("qrExpiresAt").map_err(e)?;
-        guard.0.qr_used = f.bool("qrUsed").map_err(e)?;
-        guard.0.verify_code = s("verifyCode")?;
-        guard.0.device_os = s("deviceOs")?;
-        guard.0.observed_remote_addr = s("observedRemoteAddr")?;
-        guard.0.host_fingerprint = s("hostFingerprint")?;
-        guard.0.mesh_id = s("meshId")?;
-        guard.0.approver_node_id = s("approverNodeId")?;
-        guard.0.acct_gen = f.u64("acctGen").map_err(e)?;
-        Ok(guard.into_inner())
+        // Populate incrementally: `Drop for Pending` wipes any already-decoded secrets on error.
+        let mut out = Pending::default();
+        out.id = s("id")?;
+        out.fingerprint = s("fingerprint")?;
+        out.name = s("name")?;
+        out.node_id = s("nodeId")?;
+        out.sign_pub = s("signPub")?;
+        out.email = s("email")?;
+        out.sub = s("sub")?;
+        out.account_id = s("accountId")?;
+        out.kid = s("kid")?;
+        out.issuer = s("issuer")?;
+        out.assertion = s("assertion")?;
+        out.at = f.i64("at").map_err(e)?;
+        out.card = card;
+        out.request_id = s("requestId")?;
+        out.qr_challenge = s("qrChallenge")?;
+        out.qr_expires_at = f.i64("qrExpiresAt").map_err(e)?;
+        out.qr_used = f.bool("qrUsed").map_err(e)?;
+        out.verify_code = s("verifyCode")?;
+        out.device_os = s("deviceOs")?;
+        out.observed_remote_addr = s("observedRemoteAddr")?;
+        out.host_fingerprint = s("hostFingerprint")?;
+        out.mesh_id = s("meshId")?;
+        out.approver_node_id = s("approverNodeId")?;
+        out.acct_gen = f.u64("acctGen").map_err(e)?;
+        Ok(out)
     }
 
     /// `Pending`'s JSON in Go's field order.
@@ -221,18 +232,14 @@ impl PendingFile {
     pub fn from_value(v: &Value) -> Result<Self> {
         let f = Fields::of(v, &["pending", "denied"]).map_err(e)?;
         let mut out = PendingFile::default();
-        // Wrap decoded elements in `PendingGuard` while the list is collected so an error on a
-        // later element still wipes secrets decoded from earlier elements.
-        let guarded = f
+        // `Pending` implements `Drop`, so any partial list drops and wipes earlier items if a later item fails.
+        out.pending = f
             .list("pending", |p| match p {
-                Value::Null => Ok(PendingGuard(Pending::default())),
+                Value::Null => Ok(Pending::default()),
                 p => Pending::from_value(p)
-                    .map(PendingGuard)
                     .map_err(|x| goat2_pen_proto::strictjson::Error(x.to_string())),
             })
             .map_err(e)?;
-        out.pending =
-            guarded.map(|items| items.into_iter().map(PendingGuard::into_inner).collect());
         out.denied = f
             .map("denied", |d| match d {
                 Value::Null => Ok(0),
@@ -302,7 +309,7 @@ impl PendingBook {
 impl Home {
     /// The raw file (for the D7a check), `None` when absent.
     pub fn read_pending_file(&self) -> Result<Option<PendingFile>> {
-        self.read_json_zeroizing(PENDING_FILE)?
+        self.read_json(PENDING_FILE)?
             .map(|v| PendingFile::from_value(&v))
             .transpose()
     }
@@ -329,7 +336,40 @@ impl Home {
     /// `saveLocked`: under the state lock.
     pub fn save_pending(&self, b: &PendingBook) -> Result<()> {
         let _g = self.lock()?;
-        let val = ZeroizingValue::new(b.to_value());
+        let val = b.to_value();
         self.write_json(PENDING_FILE, &val, 0o600)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_zeroize_and_clear_qr_overwrite_backing_bytes_in_place() {
+        let mut p = Pending::default();
+        p.assertion = "JWT_ASSERTION_BACKING_BYTES".into();
+        p.qr_challenge = "QR_CHALLENGE_BACKING_BYTES".into();
+        p.verify_code = "VERIFY_CODE_BACKING".into();
+        let a_len = p.assertion.len();
+        let q_len = p.qr_challenge.len();
+        let v_len = p.verify_code.len();
+        p.clear_qr();
+        assert!(p.qr_challenge.is_empty() && p.verify_code.is_empty() && p.qr_used);
+        // SAFETY: `String::zeroize` writes `0u8` via volatile writes to `0..old_len` while retaining the live buffer.
+        for (s, len) in [(&mut p.qr_challenge, q_len), (&mut p.verify_code, v_len)] {
+            let vec = unsafe { s.as_mut_vec() };
+            assert!(vec.capacity() >= len);
+            for slot in &vec.spare_capacity_mut()[..len] {
+                assert_eq!(unsafe { slot.assume_init_read() }, 0u8);
+            }
+        }
+        p.zeroize_secrets();
+        assert!(p.assertion.is_empty());
+        let a_vec = unsafe { p.assertion.as_mut_vec() };
+        assert!(a_vec.capacity() >= a_len);
+        for slot in &a_vec.spare_capacity_mut()[..a_len] {
+            assert_eq!(unsafe { slot.assume_init_read() }, 0u8);
+        }
     }
 }

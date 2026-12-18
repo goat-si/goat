@@ -18,6 +18,8 @@
 
 use std::fmt;
 
+use zeroize::{Zeroize as _, ZeroizeOnDrop};
+
 /// A parsed JSON value. Objects keep their members in input order, duplicates included.
 ///
 /// Parsing, cloning, writing and dropping never recurse, so a value nested as deep as Go allows (10000 levels) cannot
@@ -118,21 +120,38 @@ impl Clone for Value {
 impl Drop for Value {
     fn drop(&mut self) {
         let mut stack: Vec<Value> = match self {
-            Value::Array(a) if !a.is_empty() => std::mem::take(a),
-            Value::Object(m) if !m.is_empty() => {
-                std::mem::take(m).into_iter().map(|(_, v)| v).collect()
+            Value::Null | Value::Bool(_) => return,
+            Value::Number(s) | Value::String(s) => {
+                s.zeroize();
+                return;
             }
+            Value::Array(a) if !a.is_empty() => std::mem::take(a),
+            Value::Object(m) if !m.is_empty() => std::mem::take(m)
+                .into_iter()
+                .map(|(mut k, v)| {
+                    k.zeroize();
+                    v
+                })
+                .collect(),
             _ => return,
         };
         while let Some(mut v) = stack.pop() {
             match &mut v {
+                Value::Null | Value::Bool(_) => {}
+                Value::Number(s) | Value::String(s) => s.zeroize(),
                 Value::Array(a) => stack.append(a),
-                Value::Object(m) => stack.extend(std::mem::take(m).into_iter().map(|(_, v)| v)),
-                _ => {}
+                Value::Object(m) => {
+                    for (mut k, val) in std::mem::take(m) {
+                        k.zeroize();
+                        stack.push(val);
+                    }
+                }
             }
         }
     }
 }
+
+impl ZeroizeOnDrop for Value {}
 
 /// A JSON syntax, type or strictness error. The text names the problem; Go's exact wording is not reproduced.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -154,9 +173,9 @@ mod fields;
 mod read;
 mod write;
 
-pub use fields::{Fields, std_b64_decode, std_b64_encode};
+pub use fields::{Fields, std_b64_decode, std_b64_decode_zeroizing, std_b64_encode};
 pub use read::{exact_keys, fold_eq, keys, parse, unmarshal_exact, unmarshal_nested, utf8_valid};
-pub use write::{encode, encode_indent, write_string};
+pub use write::{encode, encode_indent, encode_indent_zeroizing_line, write_string};
 
 #[cfg(test)]
 mod tests {

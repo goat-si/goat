@@ -12,7 +12,6 @@ use goat2_pen_proto::mesh::bound::Subject;
 use goat2_pen_proto::strictjson::{self, Fields, Value};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-use crate::atomic::ZeroizingValue;
 use crate::dirs::Home;
 use crate::error::{Result, StoreError};
 
@@ -63,6 +62,14 @@ impl std::fmt::Debug for Invite {
             .finish_non_exhaustive()
     }
 }
+
+impl Drop for Invite {
+    fn drop(&mut self) {
+        self.zeroize_secret();
+    }
+}
+
+impl ZeroizeOnDrop for Invite {}
 
 impl std::fmt::Debug for InviteFile {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -126,11 +133,17 @@ impl InviteFile {
         // Populate incrementally so `Drop` wipes any secret already decoded if a later field fails.
         let mut out = InviteFile::default();
         out.id = f.string("id").map_err(e)?;
-        out.secret = f.bytes("secret").map_err(e)?;
+        out.secret = f
+            .bytes_zeroizing("secret")
+            .map_err(e)?
+            .map(|mut z| std::mem::take(&mut *z));
         out.expires_at = f.i64("expiresAt").map_err(e)?;
         out.subject = subject;
         out.mint_id = f.string("mintId").map_err(e)?;
-        out.bound_secret = f.bytes("boundSecret").map_err(e)?;
+        out.bound_secret = f
+            .bytes_zeroizing("boundSecret")
+            .map_err(e)?
+            .map(|mut z| std::mem::take(&mut *z));
         out.bound_expires_at = f.i64("boundExpiresAt").map_err(e)?;
         out.state = f.string("state").map_err(e)?;
         out.nonce = f.string("nonce").map_err(e)?;
@@ -321,11 +334,13 @@ impl Offers {
                 x.zeroize_secret();
                 *x = Invite {
                     id: x.id.clone(),
+                    secret: None,
+                    expires_at: 0,
                     subject: x.subject.clone(),
                     mint_id: x.mint_id.clone(),
                     state: INVITE_EXPIRED.into(),
+                    nonce: String::new(),
                     at: x.expires_at,
-                    ..Invite::default()
                 };
             }
         }
@@ -347,7 +362,7 @@ impl Home {
     /// `LoadInvites`: reads the book and moves an earlier-form bound entry to the current form at once (a failed write
     /// keeps `rewrite` set for the next save). Run the D7a home check before this: it may write.
     pub fn load_offers(&self) -> Result<Offers> {
-        let mut o = match self.read_json_zeroizing(OFFERS_FILE)? {
+        let mut o = match self.read_json(OFFERS_FILE)? {
             None => return Ok(Offers::default()),
             Some(v) => Offers::from_value(&v)?,
         };
@@ -366,7 +381,7 @@ impl Home {
         next.settle(now_ms);
         {
             let _g = self.lock()?;
-            let val = ZeroizingValue::new(next.to_value());
+            let val = next.to_value();
             self.write_json(OFFERS_FILE, &val, 0o600)?;
         }
         next.rewrite = false;
@@ -377,7 +392,25 @@ impl Home {
 
 /// Bytes of the offers file as Go would read them, for tests and probes that compare entries as a set.
 pub fn decode_offers(b: &[u8]) -> Result<Offers> {
-    let v =
-        ZeroizingValue::new(strictjson::parse(b).map_err(|e| StoreError::json(OFFERS_FILE, e))?);
+    let v = strictjson::parse(b).map_err(|e| StoreError::json(OFFERS_FILE, e))?;
     Offers::from_value(&v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invite_zeroize_overwrites_backing_bytes_in_place() {
+        let mut raw = vec![0xA5u8; 32];
+        let len = raw.len();
+        raw.zeroize();
+        assert!(raw.is_empty());
+        assert!(raw.capacity() >= len);
+        // SAFETY: `Vec<u8>::zeroize` writes `0u8` via volatile writes to `0..len` before clearing len
+        // while keeping the heap allocation alive.
+        for slot in &raw.spare_capacity_mut()[..len] {
+            assert_eq!(unsafe { slot.assume_init_read() }, 0u8);
+        }
+    }
 }

@@ -6,56 +6,14 @@
 //! `ReadJSON`), `rename_unix.go`, `rename_windows.go`, `retry.go`.
 
 use std::fs::{self, File};
-use std::io::{self, Write as _};
+use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use goat2_pen_proto::strictjson::{self, Value};
-use zeroize::{Zeroize as _, ZeroizeOnDrop, Zeroizing};
+use zeroize::Zeroizing;
 
 use crate::dirs::Home;
 use crate::error::{Result, StoreError};
-
-/// A parsed or constructed `strictjson::Value` whose strings, numbers and object keys are wiped iteratively on drop.
-pub(crate) struct ZeroizingValue(Value);
-
-impl ZeroizingValue {
-    pub(crate) fn new(v: Value) -> Self {
-        Self(v)
-    }
-
-    pub(crate) fn wipe_value(root: &mut Value) {
-        let mut stack = vec![std::mem::replace(root, Value::Null)];
-        while let Some(mut v) = stack.pop() {
-            match &mut v {
-                Value::Null | Value::Bool(_) => {}
-                Value::Number(s) | Value::String(s) => s.zeroize(),
-                Value::Array(items) => stack.append(items),
-                Value::Object(entries) => {
-                    for (mut k, val) in std::mem::take(entries) {
-                        k.zeroize();
-                        stack.push(val);
-                    }
-                }
-            }
-        }
-    }
-}
-
-impl std::ops::Deref for ZeroizingValue {
-    type Target = Value;
-
-    fn deref(&self) -> &Value {
-        &self.0
-    }
-}
-
-impl Drop for ZeroizingValue {
-    fn drop(&mut self) {
-        Self::wipe_value(&mut self.0);
-    }
-}
-
-impl ZeroizeOnDrop for ZeroizingValue {}
 
 /// `os.CreateTemp(dir, prefix+"*")`: a new file with a random suffix, mode 0600.
 pub(crate) fn create_temp(dir: &Path, prefix: &str) -> io::Result<(PathBuf, File)> {
@@ -122,6 +80,45 @@ pub fn read_file(path: &Path) -> io::Result<Vec<u8>> {
     )
 }
 
+/// Like [`read_file`], reading directly into [`Zeroizing`] storage from the first byte so partial reads on I/O error
+/// and buffer growth never leave unzeroized copies of secret-bearing files on the heap.
+pub(crate) fn read_file_zeroizing(path: &Path) -> io::Result<Zeroizing<Vec<u8>>> {
+    retry_transient(
+        || read_file_zeroizing_once(path),
+        |e| e.kind() != io::ErrorKind::NotFound && transient(e),
+    )
+}
+
+fn read_file_zeroizing_once(path: &Path) -> io::Result<Zeroizing<Vec<u8>>> {
+    let mut f = File::open(path)?;
+    // Cap initial hint to avoid huge allocations on special files; ordinary state files are small.
+    let hint = f
+        .metadata()
+        .ok()
+        .and_then(|m| usize::try_from(m.len()).ok())
+        .map_or(0, |n| n.min(16 * 1024 * 1024));
+    let mut out = Zeroizing::new(Vec::with_capacity(hint));
+    let mut chunk = Zeroizing::new([0u8; 8192]);
+    loop {
+        match f.read(chunk.as_mut_slice()) {
+            Ok(0) => return Ok(out),
+            Ok(n) => {
+                if out.len().saturating_add(n) > out.capacity() {
+                    // Grow into a fresh Zeroizing buffer so the previous allocation is wiped before freeing.
+                    let needed = out.len().saturating_add(n);
+                    let next_cap = out.capacity().saturating_mul(2).max(needed);
+                    let mut grown = Zeroizing::new(Vec::with_capacity(next_cap));
+                    grown.extend_from_slice(&out);
+                    out = grown;
+                }
+                out.extend_from_slice(&chunk[..n]);
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 #[cfg(unix)]
 fn set_mode(f: &File, perm: u32) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
@@ -155,11 +152,10 @@ impl Home {
 
     /// `WriteJSON`: `v` as `json.MarshalIndent(v, "", "  ")` plus LF, atomically.
     ///
-    /// The encoded JSON buffer is zeroized before returning (including on I/O errors) so secret-bearing files
-    /// (`identity.json`, `offers.json`, `pending.json`) leave no plaintext copy in heap memory.
+    /// Serializes into a pre-sized [`Zeroizing`] buffer (including the trailing LF, without intermediate
+    /// reallocations) and wipes it before returning, including on I/O errors.
     pub fn write_json(&self, name: &str, v: &Value, perm: u32) -> Result<()> {
-        let mut b = Zeroizing::new(strictjson::encode_indent(v));
-        b.push(b'\n');
+        let b = strictjson::encode_indent_zeroizing_line(v);
         self.write_atomic(name, &b, perm)
     }
 
@@ -174,50 +170,62 @@ impl Home {
 
     /// `ReadJSON`'s read and syntax check: the parsed value, `None` when the file does not exist. The caller's typed
     /// decode reports type errors with [`StoreError::json`].
+    ///
+    /// Raw file bytes are read into [`Zeroizing`] storage from the first byte and wiped after parsing (and on error);
+    /// the returned `strictjson::Value` wipes its strings, numbers and object keys on drop.
     pub fn read_json(&self, name: &str) -> Result<Option<Value>> {
-        let Some(b) = self.read_bytes(name)? else {
-            return Ok(None);
+        let b = match read_file_zeroizing(&self.path(name)) {
+            Ok(b) => b,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
         };
-        let b = Zeroizing::new(b);
         strictjson::parse(&b)
             .map(Some)
             .map_err(|e| StoreError::json(name, e))
-    }
-
-    /// Like [`Home::read_json`], returning a [`ZeroizingValue`] that wipes every parsed string and key on drop.
-    pub(crate) fn read_json_zeroizing(&self, name: &str) -> Result<Option<ZeroizingValue>> {
-        Ok(self.read_json(name)?.map(ZeroizingValue::new))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zeroize::ZeroizeOnDrop;
 
     fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
 
     #[test]
-    fn zeroizing_value_wipes_nested_strings_numbers_and_keys_without_recursion() {
-        assert_zeroize_on_drop::<ZeroizingValue>();
-        let mut v = Value::Object(vec![
-            ("secret".into(), Value::String("top-secret-value".into())),
+    fn value_is_zeroize_on_drop_and_encode_indent_line_has_zero_reallocations() {
+        assert_zeroize_on_drop::<Value>();
+        let v = Value::Object(vec![
+            ("signSeed".into(), Value::String("secret-seed-value".into())),
             (
                 "nested".into(),
                 Value::Array(vec![
                     Value::Number("123456".into()),
-                    Value::Object(vec![("k".into(), Value::String("inner-secret".into()))]),
+                    Value::Object(vec![(
+                        "k".into(),
+                        Value::String("line\n<tag>&\"quote\"\u{2028}".into()),
+                    )]),
                 ]),
             ),
         ]);
-        ZeroizingValue::wipe_value(&mut v);
-        assert_eq!(v, Value::Null);
+        let mut expected = strictjson::encode_indent(&v);
+        expected.push(b'\n');
+        let got = strictjson::encode_indent_zeroizing_line(&v);
+        assert_eq!(got.as_slice(), expected.as_slice());
+        assert_eq!(
+            got.capacity(),
+            got.len(),
+            "encode_indent_zeroizing_line must pre-size without reallocating"
+        );
+    }
 
-        // Deeply nested arrays wipe iteratively without overflowing the stack.
-        let mut deep = Value::String("deep-secret".into());
-        for _ in 0..2_000 {
-            deep = Value::Array(vec![deep]);
-        }
-        let guard = ZeroizingValue::new(deep);
-        drop(guard);
+    #[test]
+    fn read_file_zeroizing_reads_small_and_multi_chunk_files() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let p = dir.path().join("big.json");
+        let payload = vec![b'A'; 20_000];
+        fs::write(&p, &payload).expect("write");
+        let got = read_file_zeroizing(&p).expect("read");
+        assert_eq!(got.as_slice(), payload.as_slice());
     }
 }
