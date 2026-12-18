@@ -87,7 +87,8 @@ Baseline: `goat2` at `d4f84aa894` (#6269, L2-D-wire), 2026-12-18; P1-0 to P1-E a
   `relay/check.rs`); `pipe`, `forward`, `service` (P2-E); `login`, `logout`, `lock`, `approve`, `deny`,
   `account` (P2-G); `dashboard` with the browser helper, `ssh_config` (P2-I). `verbs/common.rs` (P2-A) ports the
   shared helpers of `pen/internal/cli/common.go` (flags, state, daemon options) and `qrlabel.go` (used by `ls` and
-  `login`); `pipe.rs` (P2-E) takes only `Stdin` and `sessionStopSignals` from `common.go`. `verbs/mod.rs` belongs
+  `login`) and the shared `Stdin` (read by `pipe`, `login` and `service register`); `pipe.rs` (P2-E) takes only
+  `sessionStopSignals` from `common.go`. `verbs/mod.rs` belongs
   to the P2-A integrator, so a lane ports a verb by editing only its own file.
 - **CI mapping** (`scripts/ci-select-rust-crates.py`): `pen/internal/daemon/` (which includes the dashboard assets
   the node embeds) and `pen/internal/relayserver/` add `goat2-pen-node`, the same precedent as `goat2-pen-net`,
@@ -131,7 +132,8 @@ On the P2-0 branch, base `d4f84aa894` (the PR carries the exact head):
   workspace-wide (the effect P1-0 recorded); no other line changes.
 - `git diff --cached --stat Cargo.lock` -> 39 added lines: the `goat2-pen-node` package and two lines in
   `goat2-pen-cli` (`goat2-pen-node`, `chrono`).
-- `pnpm check:ratchets` -> exit 0, `rust-file-lines-over-1000` 132 / 134 (largest new `.rs` file 118 lines).
+- `pnpm check:ratchets` -> exit 0, `rust-file-lines-over-1000` 132 / 134 (largest new or changed `.rs` file:
+  `verbs/mod.rs`, 123 lines).
   `git diff --check` -> clean. `node scripts/check-discipline.ts` on the commit: in the PR body.
 
 NOT RUN: a native Windows or Linux build of `goat2-pen-node` (macOS only here; the stubs hold no code, and the
@@ -149,13 +151,17 @@ and fixed:
   `chrono`.
 - P1: `shared.go` had three owners and its start check none; `pipe.rs` claimed all of `common.go`. P2-A now owns
   `shared.go` (keeps `CheckConfig`, delegates named symbols to B, C and G), and the new `verbs/common.rs` (P2-A)
-  ports `common.go` except `Stdin` and `sessionStopSignals` (P2-E) plus `qrlabel.go`.
+  ports `common.go` except `sessionStopSignals` (P2-E) plus `qrlabel.go`.
 - P1: the devlog named `github.com/coder/websocket` as a production import; only three daemon tests import it.
 
 P2 items were fixed in the same pass: `Win32_System_RemoteDesktop` for the CLI and the browser helper moved to P2-I's
 `dashboard`; a `PR_TEST_COMPANIONS` entry so a node-only PR also runs the CLI harness; `Invocation` carries
 `require_pq`. The reviewer confirmed 0 lost selections over 751 Go paths, no forbidden path touched, and no
 `goat2-host*` or `quinn` for node and CLI on macOS, Linux and Windows.
+
+Round 2, same reviewer, on `5a5f82c116`: APPROVE, 0 P0 and 0 P1. Its P2 and P3 items are fixed here: the shared
+`Stdin` (read by `pipe`, `login` and `service register`) moved to P2-A's `verbs/common.rs`; the `goat2-pen-cli`
+crate doc now states the Phase 2 ownership split; the largest changed file is `verbs/mod.rs` at 123 lines.
 
 ## Open Gaps
 
