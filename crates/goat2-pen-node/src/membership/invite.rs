@@ -161,7 +161,7 @@ async fn await_join(
     let mut stop = m.core.stop_signal();
     let until = |ms: i64| Duration::from_millis(u64::try_from(ms).unwrap_or(0));
     let mut expiry = Box::pin(tokio::time::sleep(until(r.expires_at - m.core.now_ms())));
-    let burned = loop {
+    loop {
         tokio::select! {
             o = &mut outcome => {
                 if let Ok(o) = o {
@@ -174,7 +174,7 @@ async fn await_join(
                     let _ = writer.write(&plain(InviteOutcome::Cancelled)).await;
                     return;
                 }
-                Ended::Burned => break true,
+                Ended::Burned => break,
             },
             () = &mut expiry => match book.wait_expiry(id, &sig, || m.core.now_ms()) {
                 Err(e) => {
@@ -185,7 +185,7 @@ async fn await_join(
                 Ok(ExpiryState::Live(left)) => {
                     expiry = Box::pin(tokio::time::sleep(until(left)));
                 }
-                Ok(ExpiryState::Ended(s)) if s == INVITE_BURNED => break true,
+                Ok(ExpiryState::Ended(s)) if s == INVITE_BURNED => break,
                 Ok(ExpiryState::Ended(s)) => {
                     let o = if s == INVITE_CANCELLED { InviteOutcome::Cancelled } else { InviteOutcome::Expired };
                     let _ = writer.write(&plain(o)).await;
@@ -195,8 +195,7 @@ async fn await_join(
             () = reader.gone() => return,
             _ = stop.stopped() => return,
         }
-    };
-    debug_assert!(burned);
+    }
     // a join used the invite: its outcome is the answer, for as long as that join may run
     tokio::select! {
         o = &mut outcome => {

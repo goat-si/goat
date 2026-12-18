@@ -353,6 +353,27 @@ async fn owner_name_and_invite_answers() {
 async fn bound_invite_lines_are_refused_without_effect() {
     let net = Arc::new(Net::default());
     let a = node(&net, &[RELAY]).await;
+    bound_lines_refused(&a).await;
+}
+
+#[tokio::test]
+async fn a_waited_invite_that_expires_says_so_and_leaves_no_secret() {
+    let net = Arc::new(Net::default());
+    let a = node(&net, &[RELAY]).await;
+    let mut c = Client::verified(&a.s.sock()).await;
+    c.send(b"{\"op\":\"invite\",\"ttlMs\":200,\"wait\":true}\n")
+        .await;
+    assert!(c.json().await["token"].as_str().is_some());
+    assert_eq!(c.json().await, json!({"t": "expired"}));
+    assert!(!a.m().book().any_live(a.run.core.now_ms()));
+    let saved = a.s.home.load_offers().unwrap();
+    assert!(
+        saved.by_id.is_empty(),
+        "the expiry was written before it was answered"
+    );
+}
+
+async fn bound_lines_refused(a: &Node) {
     for line in [
         &b"{\"op\":\"invite\",\"subject\":null}\n"[..],
         b"{\"op\":\"invite\",\"mintId\":null,\"ttlMs\":60000}\n",

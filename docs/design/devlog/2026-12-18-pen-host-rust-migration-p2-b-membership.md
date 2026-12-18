@@ -98,9 +98,9 @@ known_hosts (P2-I).
 On `goat/a0a91478`, base `ac4529f02a` (macOS, Go oracle built from this checkout):
 
 - `cargo test --locked -p goat2-pen-node -p goat2-pen-cli` -> exit 0: node lib 8, `failclosed` 7, `lanes` 6,
-  `switch` 5, `p2b_membership` 9, `p2b_go_parity` 1; CLI lib 9 (new: Go duration parsing, `Resolve`),
+  `switch` 5, `p2b_membership` 10, `p2b_go_parity` 1; CLI lib 9 (new: Go duration parsing, `Resolve`),
   `checked_client` 2, `control` 3, `oracle` 1, `t3_control` 3.
-- `tests/p2b_membership.rs` (real control socket, three nodes in one process, an in-memory dialer in P2-D's role with
+- `tests/p2b_membership.rs` (10 tests; real control socket, three nodes in one process, an in-memory dialer in P2-D's role with
   the responder's admission through `Core::admit` and the join PSK checked against the token): invite `--wait` then
   join answers `admitted`; a second join is pushed to the first joiner before it returns; rename and push are taken by
   both members; revoking B closes the handles A and C admitted for B with `NotMember`, the revoke reaches C, B's later
