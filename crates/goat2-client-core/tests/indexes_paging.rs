@@ -208,3 +208,51 @@ fn core_shrink_keeps_every_text_and_change() {
         after.len()
     );
 }
+
+#[test]
+fn the_newest_activity_compares_fractional_seconds_by_time() {
+    let mut indexes = CardIndexes::new(None);
+    let mut whole = child_of("p", "whole");
+    whole.latest_run_completed_at = Some("2026-12-18T10:00:00Z".to_owned());
+    let mut later = child_of("p", "later");
+    later.latest_run_completed_at = Some("2026-12-18T10:00:00.5Z".to_owned());
+    let mut earlier = child_of("p", "earlier");
+    earlier.latest_run_completed_at = Some("2026-12-18T09:59:59.999Z".to_owned());
+    indexes.record_cards(vec![whole, later, earlier]);
+    assert_eq!(
+        indexes
+            .child_cards_summary("p")
+            .latest_activity_at
+            .as_deref(),
+        Some("2026-12-18T10:00:00.5Z")
+    );
+}
+
+#[test]
+fn a_card_moved_into_the_list_is_told_so_the_reader_starts_over() {
+    // A card recorded early under another parent, then moved here after the reader's first page.
+    let mut indexes = CardIndexes::new(None);
+    indexes.record_cards(vec![child_of("other", "moved")]);
+    indexes.record_cards((0..6).map(|i| child_of("p", &format!("c{i}"))).collect());
+    let first = indexes.child_cards_page("p", None, 3);
+    assert_eq!(first.cards.len(), 3);
+    indexes.drain_notifications();
+    indexes.record_cards(vec![child_of("p", "moved")]);
+    let told = indexes.drain_notifications();
+    assert!(
+        told.child_lists
+            .contains(&goat2_client_core::indexes::child_list_key("p"))
+    );
+    let mut all = Vec::new();
+    let mut after = None;
+    loop {
+        let page = indexes.child_cards_page("p", after, 3);
+        all.extend(ids(&page.cards));
+        match page.next_cursor {
+            Some(next) => after = Some(next),
+            None => break,
+        }
+    }
+    assert!(all.contains(&"moved".to_owned()));
+    assert_eq!(all.len(), 7);
+}

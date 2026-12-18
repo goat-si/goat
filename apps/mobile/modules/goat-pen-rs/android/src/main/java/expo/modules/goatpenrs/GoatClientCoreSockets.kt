@@ -92,14 +92,21 @@ class GoatClientCoreSockets(
     for (socketId in sockets.keys.toList()) detach(socketId)
   }
 
-  fun trimMemory() {
+  /**
+   * Memory pressure: every attached socket's engine gives back its spare memory ([ClientCoreEngine.trimMemory]). Call it
+   * off the main thread. Returns how many engines were trimmed.
+   */
+  fun trimMemory(): Int {
+    var trimmed = 0
     for ((id, attached) in sockets.entries) {
       try {
         attached.engine.trimMemory()
+        trimmed++
       } catch (error: Exception) {
         onError(id, error)
       }
     }
+    return trimmed
   }
 
   // NativeFrameSink (the socket's reader thread)

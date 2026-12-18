@@ -195,7 +195,12 @@ fn a_pinned_reader_never_stalls_writes_and_the_wal_shrinks_once_it_lets_go() {
         .expect("write after release");
     // The writer checkpoints right after it replies: wait for it (bounded).
     wait_for_wal_at_most(&db, SMALL_LIMIT as u64, "the pin let go");
-    assert!(cache.stats().wal_truncations >= 1);
+    // The file is cut inside the checkpoint, before the writer counts the truncation: wait for the count too.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while cache.stats().wal_truncations == 0 {
+        assert!(Instant::now() < deadline, "no truncation counted");
+        std::thread::yield_now();
+    }
 }
 
 #[test]
@@ -313,4 +318,33 @@ fn a_pinned_reader_is_counted_as_an_incomplete_checkpoint() {
             .expect("write while pinned");
     }
     assert!(cache.stats().incomplete_checkpoints > 0);
+}
+
+#[test]
+fn reopening_while_another_process_holds_the_write_lock_still_reads() {
+    let (_dir, db, cache) = open_with_limit(4 * 1024 * 1024);
+    cache
+        .write(1, WriteClass::Essential, baseline("s", 0, "b"))
+        .expect("baseline");
+    assert_eq!(
+        cache.quiesce_and_close(1, 1_000).outcome,
+        QuiesceOutcome::Closed
+    );
+    // Another process takes the write lock while this one is in the background.
+    let other = rusqlite::Connection::open(&db).expect("other process");
+    other
+        .execute_batch("BEGIN IMMEDIATE")
+        .expect("hold the write lock");
+    assert_eq!(
+        cache.resume_writes(2),
+        goat2_client_cache::LifecycleOutcome::Applied
+    );
+    // Reopening (writer connection, schema check, pragmas) must not need the write lock: the read still works.
+    let snap = cache
+        .load_scope(2, ReadClass::Required, "s")
+        .expect("read while another process writes")
+        .value
+        .expect("scope");
+    assert_eq!(snap.baseline, b"b");
+    other.execute_batch("ROLLBACK").expect("release");
 }

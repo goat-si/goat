@@ -407,3 +407,44 @@ fn background_again_after_a_deferred_resume_ends_quiescent() {
         "nothing reopened in the background"
     );
 }
+
+/// A checkpoint the writer starts after replying to a write is not admitted work, so no drain waits for it. A
+/// zero-budget quiesce (the background task's expiration) must still close at once: the close cancels and interrupts
+/// it instead of waiting behind it. Before, close waited for the checkpoint, however long it ran.
+#[test]
+fn a_zero_budget_quiesce_never_waits_for_a_post_commit_checkpoint() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = CacheConfig {
+        journal_size_limit_bytes: 1,
+        ..CacheConfig::default()
+    };
+    let cache = ClientCache::open(dir.path().join("cache.sqlite"), 1, config).expect("open");
+    let (parked_tx, parked_rx) = mpsc::channel();
+    let (seen_tx, seen_rx) = mpsc::channel();
+    cache.set_maintenance_hook(Some(Box::new(move |cancelled| {
+        let _ = parked_tx.send(());
+        // Stands for a long checkpoint: runs until the writer is cancelled (bounded at PARK_PROOF).
+        let until = std::time::Instant::now() + PARK_PROOF;
+        while !cancelled() && std::time::Instant::now() < until {
+            std::thread::yield_now();
+        }
+        let _ = seen_tx.send(cancelled());
+    })));
+    cache
+        .write(1, WriteClass::Essential, baseline("s", 1))
+        .expect("write");
+    parked_rx
+        .recv_timeout(PARK_PROOF)
+        .expect("the writer reached its post-commit checkpoint");
+    let started = std::time::Instant::now();
+    let report = cache.quiesce_and_close(1, 0);
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(2), "the drain waited {took:?}");
+    assert_eq!(report.outcome, QuiesceOutcome::Closed);
+    assert_eq!(report.open_connections_after, 0);
+    assert_eq!(report.checkpoint, None);
+    assert!(
+        seen_rx.recv_timeout(PARK_PROOF).expect("hook finished"),
+        "the checkpoint was cancelled"
+    );
+}

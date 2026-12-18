@@ -5,7 +5,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -23,6 +23,9 @@ const CHECKPOINT_EVERY: u32 = 128;
 
 /// SQLite `PRAGMA auto_vacuum` value of INCREMENTAL.
 const AUTO_VACUUM_INCREMENTAL: i64 = 2;
+/// Past the close deadline, the writer is interrupted again this often until its connection is closed (an interrupt
+/// that lands between two statements is cleared when the next one starts).
+const REINTERRUPT_EVERY: Duration = Duration::from_millis(5);
 
 pub(crate) enum Command {
     Write {
@@ -99,15 +102,30 @@ impl WriterHandle {
     }
 
     /// Optionally runs a TRUNCATE checkpoint (never waiting on a reader), closes the connection and joins the thread.
-    /// Returns after the connection is closed.
-    pub(crate) fn close(mut self, checkpoint: bool) -> Option<CheckpointResult> {
+    /// Returns after the connection is closed. The writer may still be running a checkpoint it started after replying
+    /// to the last write (no drain waits for that one): at `deadline` it is cancelled (the close checkpoint is skipped)
+    /// and interrupted until it closes, so a background drain never outlives its budget by more than one interrupt.
+    pub(crate) fn close(mut self, checkpoint: bool, deadline: Instant) -> Option<CheckpointResult> {
         let (reply, result) = mpsc::sync_channel(1);
         let checkpoint = if self
             .sender
             .send(Command::Close { checkpoint, reply })
             .is_ok()
         {
-            result.recv().ok().flatten()
+            loop {
+                let now = Instant::now();
+                let wait = if now >= deadline {
+                    self.cancel.cancel_and_interrupt();
+                    REINTERRUPT_EVERY
+                } else {
+                    deadline - now
+                };
+                match result.recv_timeout(wait) {
+                    Ok(checkpoint) => break checkpoint,
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => break None,
+                }
+            }
         } else {
             None
         };
@@ -155,7 +173,12 @@ fn run(
                 // checkpoint copies frames back but never shrinks the persisted -wal file, and SQLite cuts it to
                 // journal_size_limit only when a later write can restart the log: a large baseline or a reader that
                 // pinned the log let it grow without bound. Past the limit, TRUNCATE resets it to zero bytes.
-                if cancel.is_cancelled() || !committed {
+                if !committed {
+                    continue;
+                }
+                #[cfg(test)]
+                shared.run_maintenance_hook(&|| cancel.is_cancelled());
+                if cancel.is_cancelled() {
                     continue;
                 }
                 if limit.is_some_and(|limit| wal_bytes(&wal) > limit) {

@@ -20,6 +20,8 @@ pub use page::{KeysetCursor, RemoteCardFilter, RemoteCardPage, RemoteCardRow, Re
 
 pub const MAX_TOMBSTONES_PER_MACHINE: i64 = 4096;
 const SCHEMA_VERSION: i64 = 1;
+/// How long a peer write waits for another connection's write lock.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, thiserror::Error)]
 pub enum CacheError {
@@ -85,7 +87,7 @@ impl RemoteCardCache {
     /// Opens a dedicated cache file. A failed migration or unknown version leaves data intact.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let mut conn = Connection::open(path)?;
-        conn.busy_timeout(Duration::from_secs(5))?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
         conn.pragma_update(None, "foreign_keys", true)?;
         // Check the schema before changing persistent journal mode, then repeat under the write lock.
         schema_version(&conn)?;
@@ -107,20 +109,31 @@ impl RemoteCardCache {
         Ok(Self { conn, writes: 0 })
     }
 
-    // Run on the caller's writer thread before a write, so failures cannot follow a commit.
+    // Run on the caller's writer thread before a write, so failures cannot follow a commit. Best effort: a busy or
+    // failed pass never fails the peer change it runs before, it is retried on the next write.
     fn maintain_periodically(&mut self) -> Result<()> {
         self.writes += 1;
         let interval = if cfg!(test) { 1 } else { 64 };
         if self.writes >= interval {
             self.writes = 0;
-            self.conn.execute_batch("PRAGMA incremental_vacuum(256)")?;
-            let (busy, _, _): (i64, i64, i64) =
-                self.conn
-                    .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
-                        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-                    })?;
-            // Readers can delay truncation; retry on the next maintenance interval.
-            if busy != 0 {
+            // incremental_vacuum frees one page per step: step it until it is done (at most 256 pages per pass).
+            let vacuumed = (|| -> rusqlite::Result<()> {
+                let mut stmt = self.conn.prepare("PRAGMA incremental_vacuum(256)")?;
+                let mut rows = stmt.query([])?;
+                while rows.next()?.is_some() {}
+                Ok(())
+            })();
+            // TRUNCATE without a busy handler: a reader holding WAL frames makes it report busy at once instead of
+            // stalling this peer write for the 5 s busy timeout.
+            self.conn.busy_timeout(Duration::ZERO)?;
+            let checkpoint = self
+                .conn
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                    row.get::<_, i64>(0)
+                });
+            self.conn.busy_timeout(BUSY_TIMEOUT)?;
+            // A busy, interrupted or failed pass runs again on the next write.
+            if vacuumed.is_err() || !matches!(checkpoint, Ok(0)) {
                 self.writes = interval - 1;
             }
         }
@@ -804,22 +817,53 @@ mod hygiene_tests {
                 .len()
                 > 32768
         );
-        for seq in 0..150 {
-            cache
-                .apply_delta("node", "gen", "epoch", seq, &[], &[])
-                .unwrap();
-        }
+        assert!(
+            before <= 256,
+            "one maintenance pass frees up to 256 pages: {before}"
+        );
+        // One write runs one maintenance pass (every write in tests): it frees every free page, not one per pass.
+        cache
+            .apply_delta("node", "gen", "epoch", 0, &[], &[])
+            .unwrap();
         let after: i64 = cache
             .conn
             .pragma_query_value(None, "freelist_count", |r| r.get(0))
             .unwrap();
-        assert!(after < before, "freelist {before} -> {after}");
+        assert_eq!(after, 0, "freelist {before} -> {after}");
         assert!(
             std::fs::metadata(path.with_extension("sqlite-wal"))
                 .unwrap()
                 .len()
                 <= 32768
         );
+    }
+
+    #[test]
+    fn a_pinned_reader_never_stalls_peer_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cache.sqlite");
+        let mut cache = RemoteCardCache::open(&path).unwrap();
+        cache
+            .apply_delta("node", "gen", "epoch", 0, &[], &[])
+            .unwrap();
+        // Another connection (a reader in this process or another) holds a read transaction open.
+        let pin = Connection::open(&path).unwrap();
+        pin.execute_batch("BEGIN").unwrap();
+        let _: i64 = pin
+            .query_row("SELECT COUNT(*) FROM sqlite_master", [], |row| row.get(0))
+            .unwrap();
+        for seq in 1..4 {
+            let started = std::time::Instant::now();
+            cache
+                .apply_delta("node", "gen", "epoch", seq, &[], &[])
+                .unwrap();
+            assert!(
+                started.elapsed() < Duration::from_secs(1),
+                "delta {seq} waited {:?} for the pinned reader",
+                started.elapsed()
+            );
+        }
+        pin.execute_batch("COMMIT").unwrap();
     }
 
     #[test]

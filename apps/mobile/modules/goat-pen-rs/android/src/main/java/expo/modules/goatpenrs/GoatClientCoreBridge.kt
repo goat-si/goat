@@ -8,8 +8,9 @@ import expo.modules.goatpenrs.core.ClientCoreEngine
 import expo.modules.goatpenrs.core.ListenerException
 import expo.modules.goatpenrs.core.TransportActivity
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.ThreadFactory
 import java.util.concurrent.atomic.AtomicReference
@@ -21,15 +22,32 @@ private class BridgeThreadFactory(private val thread: AtomicReference<Thread?>) 
   }
 }
 
-private class WeakChangeListener(private val target: WeakForwarder<GoatClientCoreBridge>) : ChangeListener {
-  override fun onChangesAvailable(signal: ChangeSignal) {
-    if (!target.invoke { it.onChangesAvailable(signal) }) throw ListenerException.Failed("bridge collected")
-  }
-}
+/**
+ * What the engine holds for a bridge: forwards through a weak reference, so the engine never keeps the bridge alive.
+ * The first call that finds the bridge collected (its owner dropped it without close()) unsubscribes this listener:
+ * a change listener left subscribed would keep the engine taking raw frames that nobody drains. The engine is held
+ * weakly too, so the listener (held by the engine) forms no cycle with it. Listener calls run with no engine lock
+ * held, so unsubscribing from inside one is allowed.
+ */
+private class WeakBridgeListener(
+  private val target: WeakForwarder<GoatClientCoreBridge>,
+  engine: ClientCoreEngine,
+) : ChangeListener, ActivityListener {
+  private val engine = java.lang.ref.WeakReference(engine)
+  @Volatile var id: ULong? = null
 
-private class WeakActivityListener(private val target: WeakForwarder<GoatClientCoreBridge>) : ActivityListener {
+  private fun released(): Nothing {
+    id?.let { subscription -> runCatching { engine.get()?.unsubscribe(subscription) } }
+    id = null
+    throw ListenerException.Failed("bridge collected")
+  }
+
+  override fun onChangesAvailable(signal: ChangeSignal) {
+    if (!target.invoke { it.onChangesAvailable(signal) }) released()
+  }
+
   override fun onTransportActivity(activity: TransportActivity) {
-    if (!target.invoke { it.onTransportActivity(activity) }) throw ListenerException.Failed("bridge collected")
+    if (!target.invoke { it.onTransportActivity(activity) }) released()
   }
 }
 
@@ -51,24 +69,27 @@ class GoatClientCoreBridge(
   private val onError: (Throwable) -> Unit,
 ) : ChangeListener, ActivityListener, AutoCloseable {
   private val workerThread = AtomicReference<Thread?>()
-  private val worker: ExecutorService = Executors.newSingleThreadExecutor(BridgeThreadFactory(workerThread))
+  // One worker at a time (FIFO, so drains and heartbeats keep their order) that exits after 30 s idle: a bridge its
+  // owner dropped without close() leaves no thread behind once the engine no longer reaches it.
+  private val worker: ExecutorService =
+    ThreadPoolExecutor(0, 1, 30, TimeUnit.SECONDS, LinkedBlockingQueue(), BridgeThreadFactory(workerThread))
   // start() holds it across engine.subscribe and close() takes it for the ids, so a close() racing start() sees them.
   private val lock = Any()
   @Volatile private var closed = false
   private var changeId: ULong? = null
   private var activityId: ULong? = null
   private val forwarder = WeakForwarder(this)
-  private val changeListener = WeakChangeListener(forwarder)
-  private val activityListener = WeakActivityListener(forwarder)
+  private val changeListener = WeakBridgeListener(forwarder, engine)
+  private val activityListener = WeakBridgeListener(forwarder, engine)
 
   /** Subscribe for the heartbeat and, with onBatch, as the engine's change listener (pending changes drain at once). */
   fun start() {
     synchronized(lock) {
       if (closed || activityId != null) return
       try {
-        activityId = engine.subscribeActivity(activityListener)
+        activityId = engine.subscribeActivity(activityListener).also { activityListener.id = it }
         if (onBatch == null) return
-        changeId = engine.subscribe(changeListener)
+        changeId = engine.subscribe(changeListener).also { changeListener.id = it }
       } catch (error: Throwable) {
         close()
         throw error

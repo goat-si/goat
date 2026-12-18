@@ -39,7 +39,13 @@ pub(crate) struct Shared {
     tx_times: Mutex<TxTimes>,
     #[cfg(test)]
     tx_hook: Mutex<Option<Box<dyn FnMut() + Send>>>,
+    /// Runs on the writer thread right before its post-commit checkpoint, with the writer's "cancelled" test.
+    #[cfg(test)]
+    maintenance_hook: Mutex<Option<MaintenanceHook>>,
 }
+
+#[cfg(test)]
+pub(crate) type MaintenanceHook = Box<dyn FnMut(&dyn Fn() -> bool) + Send>;
 
 struct State {
     phase: Phase,
@@ -89,9 +95,11 @@ impl ReadSlot {
 }
 
 impl Inner {
-    fn close(mut self, checkpoint: bool) -> Option<CheckpointResult> {
+    /// Closes every connection. The writer gets until `deadline` to finish what it runs now (a write's post-commit
+    /// checkpoint, the close checkpoint); past it, it is cancelled and interrupted until its connection is closed.
+    fn close(mut self, checkpoint: bool, deadline: Instant) -> Option<CheckpointResult> {
         self.idle_readers.clear();
-        self.writer.close(checkpoint)
+        self.writer.close(checkpoint, deadline)
     }
 }
 
@@ -137,6 +145,13 @@ impl Shared {
     pub(crate) fn run_tx_hook(&self) {
         if let Some(hook) = lock(&self.tx_hook).as_mut() {
             hook();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn run_maintenance_hook(&self, cancelled: &dyn Fn() -> bool) {
+        if let Some(hook) = lock(&self.maintenance_hook).as_mut() {
+            hook(cancelled);
         }
     }
 
@@ -207,6 +222,8 @@ impl ClientCache {
             tx_times: Mutex::new(TxTimes::default()),
             #[cfg(test)]
             tx_hook: Mutex::new(None),
+            #[cfg(test)]
+            maintenance_hook: Mutex::new(None),
         });
         let cache = ClientCache { shared };
         {
@@ -506,8 +523,9 @@ impl ClientCache {
         let left = st.drain.deadline.saturating_duration_since(Instant::now());
         let checkpoint = !st.drain.expired && left >= MIN_CHECKPOINT_BUDGET.max(budget / 4);
         st.closing = inner.as_ref().map(|inner| inner.writer.canceller());
+        let close_by = st.drain.deadline;
         drop(st);
-        let checkpoint = inner.and_then(|inner| inner.close(checkpoint));
+        let checkpoint = inner.and_then(|inner| inner.close(checkpoint, close_by));
         let mut st = lock(&self.shared.state);
         st.closing = None;
         let closed = self.open_connection_count() == 0;
@@ -702,6 +720,11 @@ impl ClientCache {
     }
 
     #[cfg(test)]
+    pub(crate) fn set_maintenance_hook(&self, hook: Option<MaintenanceHook>) {
+        *lock(&self.shared.maintenance_hook) = hook;
+    }
+
+    #[cfg(test)]
     pub(crate) fn resume_pending(&self) -> bool {
         lock(&self.shared.state).drain.resume_pending
     }
@@ -759,7 +782,8 @@ impl Drop for ClientCache {
             st.inner.take()
         };
         if let Some(inner) = inner {
-            inner.close(false);
+            // Nothing waits for a dropped cache: whatever the writer runs now is interrupted at once.
+            inner.close(false, Instant::now());
         }
     }
 }

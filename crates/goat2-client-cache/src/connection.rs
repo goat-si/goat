@@ -104,10 +104,14 @@ fn configure(conn: &Connection, role: Role, config: &CacheConfig) -> Result<(), 
     conn.pragma_update(None, "cache_size", -PAGE_CACHE_KIB)?;
     conn.pragma_update(None, "journal_size_limit", config.journal_size_limit_bytes)?;
     if role == Role::Writer {
-        // Takes effect only on a file with no table yet (ensure_schema runs after this); an older file keeps its mode
-        // and `incremental_vacuum` is then a no-op. Converting one would need a VACUUM of the whole file, which is not
-        // bounded by the suspension deadline, so it is not done here.
-        conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+        // Only on a brand-new, empty file (ensure_schema creates the tables after this). On an existing file the pragma
+        // starts a write transaction, so a reopen would fail while another process holds the write lock; an older
+        // file keeps its mode and `incremental_vacuum` is then a no-op (converting it needs a VACUUM of the whole file,
+        // which no suspension deadline bounds).
+        let pages: i64 = conn.query_row("PRAGMA page_count", [], |row| row.get(0))?;
+        if pages == 0 {
+            conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+        }
     }
     let mode: String = match role {
         Role::Writer => conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?,
