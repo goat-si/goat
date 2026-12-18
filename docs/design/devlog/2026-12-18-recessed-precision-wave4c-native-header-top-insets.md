@@ -1,0 +1,63 @@
+# 2026-12-18 — Recessed Precision Wave 4C: Exhaustive Mobile Native-Header Top-Inset Fix, Double-Padding Fix & 103-Route Contract Gate
+
+- **Branch / Base:** `origin/goat2` (`c004b72b986`)
+- **Work Class:** `C3` (Broad mobile navigation/layout contract across 103 registered routes, shared native inset helper, pre-iOS 26 compatibility, permanent contract gate, Release Hermes iOS Simulator proof)
+- **Trigger:** Real-device report (`IMG_3434.png` / `IMG_3435.png`) + Astra 103-route audit (`thr_c4980c13968c0b20ebae5f37638eab31`)
+
+## Root Cause
+
+In iOS V5 (`apps/mobile/src/native/createV5StackNavigator.ios.tsx:255-272`), `<V5StackHeader>` and `<NativeColumnContent>` are **siblings** inside `Stack.Screen` even when `headerTransparent: false` (`SOLID_HEADER_OPTIONS`). `NativeColumnContent.ios.tsx:27-36` wraps children in `<SafeAreaProvider>` and `<SafeAreaView edges={["left", "right"]}>`, forwarding UIKit's `safeAreaInsets.top` (`statusBar + UINavigationBar`) via safe area and `HeaderHeightContext`, without shifting the screen body down. Consequently, any native-header screen whose body omits top-inset ownership (or gates top clearance on `NATIVE_LIQUID_GLASS_SUPPORTED`) renders its top ~100pt underneath the native header at resting `y = 0`, only revealing it on pull-down. Conversely, `ConnectionsNewRouteScreen` combines `contentInsetAdjustmentBehavior="automatic"` with manual `headerHeight + 8` top padding, causing double top padding.
+
+## Phase P — 4-Layer Vertical Wiring Table
+
+| Layer | Target Files | Change |
+|---|---|---|
+| **1. Core Primitive** | `apps/mobile/src/native/NativeHeaderTopInset.tsx`, `apps/mobile/src/native/headerHeightBridge.{ts,ios.tsx}`, `apps/mobile/src/native/native-column-layout-metrics-context.ts`, `apps/mobile/src/components/ui/TransitionRows.tsx`, `apps/mobile/src/components/RenderErrorBoundary.tsx` | Synchronous `View` + `paddingTop` iOS-only top-inset helper reading `columnMetrics?.safeArea.top ?? headerHeight ?? insets.top` (preserving measured `0`) and zeroing `top` in downstream `SafeAreaInsetsContext`, `HeaderHeightContext`, and `NativeColumnLayoutMetricsContext` (`0` on Android / `enabled={false}` / nested); opt-in `insetTop`/`insetFallbackTop` on `TransitionRows`/`AfterFirstPaint`; `NativeScrollView` + `automatic` on global `RenderFailureView`. |
+| **2. Confirmed P1 Screens** | `ArtifactViewerScreen.tsx`, `ArtifactsBrowser.tsx`, `MobileMediaStudioScreen.tsx`, `AttachmentFileScreen.tsx`, `ZipArchiveView.tsx`, `AttachmentDocumentBody.tsx`, `SourceFileSurface.tsx`, `FileMarkdownPreview.tsx`, `ArchiveHtmlPreview.tsx`, `DelimitedFilePreview.tsx`, `HtmlRenderWebView.tsx`, `WorkspaceFileWebPreview.tsx`, `ThreadFilesRouteScreen.tsx`, `SettingsMemoryRouteScreen.tsx`, `MemoryV2Screen.tsx`, `ScheduledTaskPickerScreens.tsx`, `thread-route-fallback.tsx`, `NewTaskDraftRouteScreen.tsx` | Single top-inset owner per iOS screen body: single-scroll -> `NativeScrollView` / `ScreenScrollView` + `automatic`; fixed-top / composite / banner / error / denied / fallback -> `NativeHeaderTopInset` once with inner `contentInsetAdjustmentBehavior="never"` / `headerInsetTop={0}` / `topInsetHandled`. Embedded `ArtifactsBrowser` (`LibraryTabScreen`) gets `0` extra padding. |
+| **3. Pre-iOS 26, First-Frame & Double-Padding** | `ThreadRouteScreen.tsx`, `GoatBotScreen.tsx`, `HomeScreen.tsx`, `ThreadTerminalRouteScreen.tsx`, `SettingsLegalDocumentRouteScreen.tsx`, `PullRequestRouteScreen.tsx`, `deferred-route-screens.ts`, `NativeColumnContent.ios.tsx`, `ConnectionsNewRouteScreen.tsx` (+ test) | Decouple top-inset overlap from `NATIVE_LIQUID_GLASS_SUPPORTED` on iOS (`Thread`, `GoatBot`, `Home`) while preserving scroll anchors, end-follow, and keyboard inset math; match `GoatBot` `showChatSwitcher` + `hasAlertRequestBanner` to actual rendered chrome; eliminate first-frame `0` in `Terminal`/`PullRequest`/`pageScreen`; wrap `SettingsLegal` & PR file banners/fallbacks once; remove `ConnectionsNew`/`Pair` manual `headerHeight + 8` double-padding (keeping `automatic` + `paddingTop: 8`). |
+| **4. Contract Gate, Docs & Simulator Proof** | `apps/mobile/src/navigation/nativeHeaderTopInset.test.ts`, `apps/mobile/src/native/NativeHeaderTopInset.test.tsx`, `DESIGN.md`, `.agents/skills/goat2/references/design-system.md`, Release Hermes `GOAT2Dev.app` on `GOAT Dev iPhone` | Permanent 103-route (`95` `Stack.tsx` [94 release + 1 dev `ComponentCatalog`] + `8` `goat-settings-screens.ts`) + branch contract test; docs sync for iOS V5 Sibling-Header Top-Inset Contract; untouched resting `y = 0` & pull-down-release Release Hermes simulator screenshots uploaded to PR. |
+
+## Phase A — Pre-Build Audit Findings Resolved
+
+- **Astra (`thr_74c3104caf4353e16d31f8ef4dab5e8e`)** & **Opus (`thr_82c2ca089bde8d054829c918e637b8d8`)** both returned `CHANGES_REQUIRED` (0 P0; 4 P1 each), all incorporated into Phase B:
+  1. Replaced Fabric `SafeAreaView` (which initializes state to `0` on every mount/branch swap) with synchronous `View` + `paddingTop` in `NativeHeaderTopInset`, preserving `0` as a valid measured inset and separating `flex={false}` fixed rows from full-screen `flex-1` wrappers.
+  2. Propagated zeroed `top` into `SafeAreaInsetsContext`, `HeaderHeightContext` (via platform-split `headerHeightBridge.{ts,ios.tsx}`), and `NativeColumnLayoutMetricsContext`, plus a nesting guard preventing double-padding even under nested wrappers.
+  3. Propagated `topInsetHandled` through `FileHeader`/`ThreadFilesRouteScreen`, `AttachmentFileScreen`, `ZipEntryView`, `AttachmentDocumentBody`, `HtmlRenderWebView`, `WorkspaceFileWebPreview`, `FileMarkdownPreview`, `ArchiveHtmlPreview`, `DelimitedFilePreview`, and `SourceFileSurface` (`JavaScriptSourceFileSurface` + `NativeSourceFileSurface`).
+  4. Kept `ThreadRouteScreen` `usesAutomaticContentInsets={Platform.OS === "ios"}` (same path as `NewTaskDraftScreen`) so top, bottom safe-area overcount, keyboard, and `ThreadConversationFind` stay in sync; aligned `GoatBotScreen` `showChatSwitcher` and `hasAlertRequestBanner` to rendered chrome; routed `MemoryV2Screen` `topBanner` into all 3 scroll branches (including `!online`) and wrapped `MemoryConnected` on `error`; fixed global `RenderFailureView` with `NativeScrollView` + `automatic`; applied `AfterFirstPaint` `insetFallbackTop` to fallback only.
+  5. Hardware honesty: local Mac has only iOS 27.0 simulator runtime, so real pre-iOS 26 (`<= 25`) runtime verification will be explicitly recorded under `NOT RUN:`.
+
+## Phase C — Static, Test, C-Gate & Release Hermes iOS Simulator Verification
+
+### C-Gate Reviews (Parallel Full-Access Astra + Opus)
+- **Round 1 (`CHANGES_REQUIRED`, 0 P0 / 4 P1 combined):**
+  1. *Astra P1-1 + Opus P1-1*: `NativeHeaderTopInset` changed its React provider tree shape when `enabled` toggled, risking `MemoryEditor` draft loss, `WorkspaceFileWebPreview` error-reload loops, and `MemoryBootstrapRefresh` loops. Fixed by rendering a permanently stable provider tree (`SafeAreaInsetsContext` + `NativeHeaderTopInsetConsumedContext` + `NativeHeaderHeightProvider` + `NativeColumnLayoutMetricsContext`) that updates values in place; proved with a rerender test in `apps/mobile/src/native/NativeHeaderTopInset.test.tsx` (1 mount / 0 cleanups across `enabled: false -> true -> false`).
+  2. *Opus P1-2*: Zeroing `SafeAreaInsetsContext` inside `MobileMediaStudioScreen` leaked into full-screen `Modal` children (`MobileMediaViewer`, `MobileMediaProvidersSheet`). Fixed by moving both modals outside `</NativeHeaderTopInset></SafeAreaView>`.
+  3. *Astra P1-2*: iPad split primary column (`WorkspaceRootScreen` `sidebarPicker`) already padded top and zeroed safe-area `top`, but `HomeScreen` empty state read unzeroed `columnMetrics.safeArea.top`. Fixed by propagating `NativeHeaderTopInsetConsumedContext`, zeroed `NativeHeaderHeightProvider`, and zeroed `NativeColumnLayoutMetricsContext` from `WorkspaceRootScreen` and honoring `useNativeHeaderTopInsetConsumed()` in `HomeScreen`.
+  4. *Astra P1-3*: `PullRequestRouteScreen` `hasTopBanner` omitted `diffUnavailable`/`loadingDiff`/`result.error`, causing double top inset when `PullRequestReadStatus` rendered alongside `NativeDiffView` or empty states. Fixed via `hasReadStatusBanner` + `hasAnyTopBanner`.
+  5. *P2 polish*: aligned `GoatBotScreen` `hasAlertRequestBanner` with `MobileGoatBotAlertRequest` (`session.historyEnvironmentId !== null && taskId !== undefined`); strengthened `apps/mobile/src/navigation/nativeHeaderTopInset.test.ts` with real `Deferred.*` -> `deferred-route-screens.ts` screen-binding checks, `no-native-header` option checks, `Connections`/`ComponentCatalog` classification, active 5-return check for `ThreadTerminal`, modal-outside-wrapper check for `MobileMediaStudioScreen`, and `WorkspaceRootScreen`/`PullRequestRouteScreen`/`Connections` invariants; kept `ThreadFilesRouteScreen.tsx` below 1,000 lines for ratchets.
+- **Round 2:**
+  - **Opus (`thr_82c2ca089bde8d054829c918e637b8d8`)**: **APPROVED** (0 P0, 0 P1).
+  - **Astra (`thr_74c3104caf4353e16d31f8ef4dab5e8e`)**: **APPROVED** (0 P0, 0 P1; independently verified live React mount=1 / cleanup=0 across `enabled` toggle and 4-step WebView error/retry).
+
+### Release Hermes iOS Simulator Verification (Resting `y = 0` Proof)
+- Built ad-hoc signed Release Hermes `GOAT2Dev.app` for `iphonesimulator` (`arm64`) with `GoatPen.xcframework` (`dev` channel) and `GoatClientCoreFFI.xcframework` (`goat-pen-rs`, 574 UniFFI symbols verified).
+- Paired shared `GOAT Dev iPhone` (iOS 27.0) against an isolated seeded scratch GOAT Dev host (`scripts/mobile-paired-e2e.ts`) over real Pen 2, seeded a 3-version pinned Markdown artifact (`v1 -> v2 -> v3`, pinned `v3`), and drove every UI step + screenshot via GOAT Phone Use (`device.open` + `screen.phone()`):
+  1. **`ArtifactViewerScreen` untouched initial resting `y = 0` (before any pull-down)**: header title/subtitle at `y = 62..106`; `Markdown / v3 of 3 · Latest / Live` cleanly below at `y = 135`, version chips `v3 / v2 / v1` at `y = 172`, `Version 3 · replace` + `Unpin` at `y = 209..218`, Markdown H1 at `y = 277` — zero clipping (fixes `IMG_3434.png`).
+  2. **`ArtifactViewerScreen` after pull-down and release**: returns to identical pixel coordinates (`Markdown` at `y = 135`, `v3 / v2 / v1` at `y = 172`, `Unpin` at `y = 209`).
+  3. **`LibraryTabScreen` embedded `ArtifactsBrowser`**: zero extra top padding inside Library (`Live` at `y = 227`, filter chips at `y = 254`).
+  4. **`MobileMediaStudioScreen` untouched resting `y = 0`**: `All / Images / Videos / Saved` filter bar sits cleanly below the solid native header at `y = 123`.
+  5. **`Pair` / `ConnectionsNewRouteScreen` formSheet at 0.72 detent AND expanded full height**: `Pair with this machine?` card sits cleanly below the native sheet header with zero double padding and zero clipping at both detents.
+  6. **`SettingsMemoryRouteScreen` untouched resting `y = 0`**: intro copy and environment picker row start cleanly at `y = 116` below the `Memory` header.
+  7. **`GoatBotScreen` & `ThreadDetailScreen` (`fix` thread) resting**: messages and timestamps sit cleanly below the native header with zero overlap or double gap.
+
+### Static & Automated Checks
+- `bash scripts/disk-preflight.sh`: PASS
+- `pnpm --filter @goat/mobile typecheck`: PASS (0 errors)
+- Targeted `@goat/mobile` Vitest suites (incl. `nativeHeaderTopInset.test.ts`, `NativeHeaderTopInset.test.tsx`, `Sheet.headerInset.test.ts`, `ConnectionsNewRouteScreen.test.tsx`, `ArtifactViewerScreen.integration.test.tsx`, `ArtifactsBrowser.test.tsx`, `MobileMediaStudioScreen.test.tsx`, `SettingsMemoryRouteScreen.test.tsx`, `MemoryV2Screen.test.tsx`, `ThreadDetailScreen.test.tsx`, `ThreadRouteScreen.test.tsx`, `thread-route-fallback.test.tsx`, `GoatBotScreen.test.tsx`, `ZipArchiveView.test.tsx`, `ThreadFileScreen.folder.test.tsx`, `FileSourceSurface.test.tsx`, `HtmlRenderWebView.test.tsx`, `LibraryTabScreen.test.tsx`, `HomeRouteScreen.apk.test.tsx`, `PullRequestsRouteScreen.test.tsx`, `reactCompilerCoverage.test.ts`, `i18n/catalogs.test.ts`, `platformExportsCoverage.test.ts`, `hermesRuntimeSafety.test.ts`): PASS
+- `pnpm check:ratchets`: PASS (0 regressions)
+- `node scripts/check-discipline.ts origin/goat2 HEAD`: PASS (`discipline: 0 finding(s)`)
+
+### NOT RUN
+- `NOT RUN:` Real pre-iOS 26 (`iOS <= 25`) simulator/device runtime verification (only iOS 27.0 simulator runtime is installed on this build Mac).
+- `NOT RUN:` Live iPad split-view simulator run and live Android emulator/device runtime run (verified statically + unit/render tests only; `ci:mobile` covers Android/mobile CI checks).
+- `NOT RUN:` Live push-transition frame-by-frame video recording.

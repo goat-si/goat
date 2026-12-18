@@ -34,6 +34,12 @@ import {
   useNativeColumnLayoutMetrics,
   useNativeLayoutMetrics,
 } from "../../native/native-layout-metrics";
+import { NativeColumnLayoutMetricsContext } from "../../native/native-column-layout-metrics-context";
+import {
+  NativeHeaderHeightProvider,
+  useNativeHeaderHeightContext,
+} from "../../native/headerHeightBridge";
+import { NativeHeaderTopInsetConsumedContext } from "../../native/NativeHeaderTopInset";
 import { HomeRouteScreen } from "../home/deferredHomeRouteScreen";
 import { dispatchHardwareKeyboardCommand } from "../keyboard/hardwareKeyboardCommands";
 import { WorkspaceConnectionTitle } from "../home/WorkspaceConnectionTitle";
@@ -289,6 +295,7 @@ function WorkspaceRootBody(props: {
       (nativeMetrics !== null && nativeMetrics.verticalBarEdge !== "none"));
   const width = columnMetrics?.width ?? windowWidth;
   const insets = useSafeAreaInsets();
+  const parentHeaderHeight = useNativeHeaderHeightContext();
   const bottomBarInset = useDuoBottomBarInset();
   const workspace = useWorkspaceTabs()!;
   const { state, dispatch } = workspace;
@@ -464,53 +471,67 @@ function WorkspaceRootBody(props: {
             ]}
           />
         )}
-        <SafeAreaInsetsContext
-          value={
-            sidebarPicker
-              ? { ...insets, top: 0 }
-              : compactTabs && !usesMuseDock
-                ? { ...insets, bottom: 0 }
-                : insets
-          }
-        >
-          {settingsOpen ? (
-            <WorkspaceTabBody tab="settings" onOpenAccountMenu={openAccountMenu}>
-              <DeferredSettingsRouteScreen />
-            </WorkspaceTabBody>
-          ) : enabled.length === 0 ? (
-            <WorkspaceNoTabs />
-          ) : state.selectedTab === "bots" ? (
-            <WorkspaceTabBody tab="bots" onOpenAccountMenu={openAccountMenu}>
-              <BotsTabScreen onOpenAccountMenu={openAccountMenu} rosterWidth={width} />
-            </WorkspaceTabBody>
-          ) : state.selectedTab === "threads" ? (
-            demoEnabled ? (
-              <DeferredThreadsTabDemoView onOpenAccountMenu={openAccountMenu} onNewTask={startNewTask} />
-            ) : usesCustomHeader ? (
-              <View className="flex-1">
-                <ThreadsTabHeader onOpenAccountMenu={openAccountMenu} />
-                {/* The header above already takes the top safe area. */}
-                <SafeAreaInsetsContext value={{ ...insets, top: 0 }}>
-                  <WorkspaceTabHeaderAboveContext value>
-                    <WorkspaceTabBody tab="threads" onOpenAccountMenu={openAccountMenu}>
-                      <HomeRouteScreen onNewTerminal={openTerminalLauncher} />
-                    </WorkspaceTabBody>
-                  </WorkspaceTabHeaderAboveContext>
-                </SafeAreaInsetsContext>
-              </View>
-            ) : (
-              <HomeRouteScreen />
-            )
-          ) : state.selectedTab === "inbox" ? (
-            <WorkspaceTabBody tab="inbox" onOpenAccountMenu={openAccountMenu}>
-              <DeferredInboxTabScreen onOpenAccountMenu={openAccountMenu} />
-            </WorkspaceTabBody>
-          ) : (
-            <WorkspaceTabBody tab="library" onOpenAccountMenu={openAccountMenu}>
-              <DeferredLibraryTabScreen onOpenAccountMenu={openAccountMenu} />
-            </WorkspaceTabBody>
-          )}
-        </SafeAreaInsetsContext>
+        <NativeHeaderTopInsetConsumedContext value={sidebarPicker}>
+          <NativeHeaderHeightProvider value={sidebarPicker ? 0 : parentHeaderHeight}>
+            <NativeColumnLayoutMetricsContext
+              value={
+                sidebarPicker && columnMetrics
+                  ? { ...columnMetrics, safeArea: { ...columnMetrics.safeArea, top: 0 } }
+                  : columnMetrics
+              }
+            >
+              <SafeAreaInsetsContext
+                value={
+                  sidebarPicker
+                    ? { ...insets, top: 0 }
+                    : compactTabs && !usesMuseDock
+                      ? { ...insets, bottom: 0 }
+                      : insets
+                }
+              >
+                {settingsOpen ? (
+                  <WorkspaceTabBody tab="settings" onOpenAccountMenu={openAccountMenu}>
+                    <DeferredSettingsRouteScreen />
+                  </WorkspaceTabBody>
+                ) : enabled.length === 0 ? (
+                  <WorkspaceNoTabs />
+                ) : state.selectedTab === "bots" ? (
+                  <WorkspaceTabBody tab="bots" onOpenAccountMenu={openAccountMenu}>
+                    <BotsTabScreen onOpenAccountMenu={openAccountMenu} rosterWidth={width} />
+                  </WorkspaceTabBody>
+                ) : state.selectedTab === "threads" ? (
+                  demoEnabled ? (
+                    <DeferredThreadsTabDemoView onOpenAccountMenu={openAccountMenu} onNewTask={startNewTask} />
+                  ) : usesCustomHeader ? (
+                    <View className="flex-1">
+                      <ThreadsTabHeader onOpenAccountMenu={openAccountMenu} />
+                      {/* The header above already takes the top safe area. */}
+                      <SafeAreaInsetsContext value={{ ...insets, top: 0 }}>
+                        <NativeHeaderTopInsetConsumedContext value>
+                          <WorkspaceTabHeaderAboveContext value>
+                            <WorkspaceTabBody tab="threads" onOpenAccountMenu={openAccountMenu}>
+                              <HomeRouteScreen onNewTerminal={openTerminalLauncher} />
+                            </WorkspaceTabBody>
+                          </WorkspaceTabHeaderAboveContext>
+                        </NativeHeaderTopInsetConsumedContext>
+                      </SafeAreaInsetsContext>
+                    </View>
+                  ) : (
+                    <HomeRouteScreen />
+                  )
+                ) : state.selectedTab === "inbox" ? (
+                  <WorkspaceTabBody tab="inbox" onOpenAccountMenu={openAccountMenu}>
+                    <DeferredInboxTabScreen onOpenAccountMenu={openAccountMenu} />
+                  </WorkspaceTabBody>
+                ) : (
+                  <WorkspaceTabBody tab="library" onOpenAccountMenu={openAccountMenu}>
+                    <DeferredLibraryTabScreen onOpenAccountMenu={openAccountMenu} />
+                  </WorkspaceTabBody>
+                )}
+              </SafeAreaInsetsContext>
+            </NativeColumnLayoutMetricsContext>
+          </NativeHeaderHeightProvider>
+        </NativeHeaderTopInsetConsumedContext>
         {showsRootSidebarBar ? (
           <DeferredWorkspaceSidebarTabs />
         ) : null}

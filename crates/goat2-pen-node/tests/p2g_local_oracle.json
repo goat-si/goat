@@ -1,0 +1,482 @@
+{
+  "files": [
+    {
+      "name": "account_state.json#0",
+      "bytes": "{\n  \"accountId\": \"acct_1\",\n  \"loginUrl\": \"https://auth.example\",\n  \"provider\": \"google\",\n  \"account_identities\": [\n    {\n      \"provider\": \"google\",\n      \"providerSub\": \"g-1\",\n      \"email\": \"a\\u003cb@example.com\",\n      \"displayName\": \"A\",\n      \"verified\": true,\n      \"linkedAt\": 1700000000000\n    },\n    {\n      \"provider\": \"github\",\n      \"providerSub\": \"h-2\"\n    }\n  ],\n  \"pushDeviceIds\": [\n    \"dev-1\",\n    \"dev:2\"\n  ],\n  \"meshVouched\": true\n}\n"
+    },
+    {
+      "name": "account_state.json#1",
+      "bytes": "{\n  \"accountId\": \"a\"\n}\n"
+    },
+    {
+      "name": "account_state.json#2",
+      "bytes": "{}\n"
+    },
+    {
+      "name": "entitlement.token",
+      "bytes": "tok-1"
+    },
+    {
+      "name": "delete_intent.json#0",
+      "bytes": "{\n  \"accountId\": \"acct_1\",\n  \"loginUrl\": \"https://auth.example\",\n  \"startedAtMs\": 1700000000000,\n  \"remoteDeleted\": false\n}\n"
+    },
+    {
+      "name": "delete_intent.json#1",
+      "bytes": "{\n  \"startedAtMs\": 0,\n  \"remoteDeleted\": true\n}\n"
+    }
+  ],
+  "reads": [
+    {
+      "state": "{\"ACCOUNTID\":\"x\",\"accountId\":null,\"pushDeviceIds\":[\"a\",null],\"account_identities\":[{\"provider\":\"p\",\"PROVIDERSUB\":\"s\",\"linkedAt\":5},null],\"meshVouched\":true,\"extra\":{\"y\":1}}",
+      "token": " t1 \n",
+      "loaded": "{\n  \"accountId\": \"x\",\n  \"account_identities\": [\n    {\n      \"provider\": \"p\",\n      \"providerSub\": \"s\",\n      \"linkedAt\": 5\n    },\n    {\n      \"provider\": \"\",\n      \"providerSub\": \"\"\n    }\n  ],\n  \"pushDeviceIds\": [\n    \"a\",\n    \"\"\n  ],\n  \"meshVouched\": true\n}",
+      "entitlement": "t1",
+      "logs": []
+    },
+    {
+      "state": "{\"accountId\":5,\"provider\":\"p\"}",
+      "token": null,
+      "loaded": "null",
+      "entitlement": "",
+      "logs": [
+        "account_state.json: state: account_state.json: json: cannot unmarshal number into Go struct field LocalAccountState.accountId of type string"
+      ]
+    },
+    {
+      "state": "{\"accountId\":5}",
+      "token": "t2",
+      "loaded": "{}",
+      "entitlement": "t2",
+      "logs": [
+        "account_state.json: state: account_state.json: json: cannot unmarshal number into Go struct field LocalAccountState.accountId of type string"
+      ]
+    },
+    {
+      "state": "[1]",
+      "token": null,
+      "loaded": "null",
+      "entitlement": "",
+      "logs": [
+        "account_state.json: state: account_state.json: json: cannot unmarshal array into Go value of type daemon.LocalAccountState"
+      ]
+    },
+    {
+      "state": "{\"pushDeviceIds\":\"x\"}",
+      "token": null,
+      "loaded": "null",
+      "entitlement": "",
+      "logs": [
+        "account_state.json: state: account_state.json: json: cannot unmarshal string into Go struct field LocalAccountState.pushDeviceIds of type []string"
+      ]
+    },
+    {
+      "state": null,
+      "token": "  \n",
+      "loaded": "null",
+      "entitlement": "",
+      "logs": []
+    },
+    {
+      "state": "{\"account_identities\":[{\"verified\":\"yes\"}]}",
+      "token": null,
+      "loaded": "null",
+      "entitlement": "",
+      "logs": [
+        "account_state.json: state: account_state.json: json: cannot unmarshal string into Go struct field LocalAccountState.account_identities.0.verified of type bool"
+      ]
+    },
+    {
+      "state": "{\"provider\":\"ſome\",\"loginurl\":\"u\",\"LoginUrl\":\"v\"}",
+      "token": null,
+      "loaded": "{\n  \"loginUrl\": \"v\",\n  \"provider\": \"ſome\"\n}",
+      "entitlement": "",
+      "logs": []
+    },
+    {
+      "state": "null",
+      "token": "t3",
+      "loaded": "{}",
+      "entitlement": "t3",
+      "logs": []
+    },
+    {
+      "state": "{\"pushDeviceIds\":[\"a\",5]}",
+      "token": null,
+      "loaded": "null",
+      "entitlement": "",
+      "logs": [
+        "account_state.json: state: account_state.json: json: cannot unmarshal number into LocalAccountState.pushDeviceIds.1 of type string"
+      ]
+    },
+    {
+      "state": "{\"account_identities\":[{},5]}",
+      "token": null,
+      "loaded": "null",
+      "entitlement": "",
+      "logs": [
+        "account_state.json: state: account_state.json: json: cannot unmarshal number into LocalAccountState.account_identities.1 of type login.AccountIdentity"
+      ]
+    },
+    {
+      "state": "{\"account_identities\":[{\"linkedAt\":1.5}]}",
+      "token": null,
+      "loaded": "null",
+      "entitlement": "",
+      "logs": [
+        "account_state.json: state: account_state.json: json: cannot unmarshal number 1.5 into Go struct field LocalAccountState.account_identities.0.linkedAt of type int64"
+      ]
+    },
+    {
+      "state": "{\"meshVouched\":1,\"accountId\":\"late\"}",
+      "token": null,
+      "loaded": "null",
+      "entitlement": "",
+      "logs": [
+        "account_state.json: state: account_state.json: json: cannot unmarshal number into Go struct field LocalAccountState.meshVouched of type bool"
+      ]
+    },
+    {
+      "state": "{\"account_identities\":{}}",
+      "token": null,
+      "loaded": "null",
+      "entitlement": "",
+      "logs": [
+        "account_state.json: state: account_state.json: json: cannot unmarshal object into Go struct field LocalAccountState.account_identities of type []login.AccountIdentity"
+      ]
+    }
+  ],
+  "delays": [
+    {
+      "claims": "{}",
+      "delayNs": 0,
+      "needsNow": true
+    },
+    {
+      "claims": "{\"relayAllowed\":false,\"exp\":2000000}",
+      "delayNs": 0,
+      "needsNow": true
+    },
+    {
+      "claims": "{\"relayAllowed\":true}",
+      "delayNs": 0,
+      "needsNow": false
+    },
+    {
+      "claims": "{\"iat\":1000000,\"exp\":1001800}",
+      "delayNs": 1500000000000,
+      "needsNow": false
+    },
+    {
+      "claims": "{\"iat\":1000000,\"exp\":1000360}",
+      "delayNs": 240000000000,
+      "needsNow": false
+    },
+    {
+      "claims": "{\"exp\":1000600}",
+      "delayNs": 300000000000,
+      "needsNow": false
+    },
+    {
+      "claims": "{\"iat\":999000,\"exp\":1000200}",
+      "delayNs": 0,
+      "needsNow": true
+    },
+    {
+      "claims": "{\"exp\":999999,\"relayAllowed\":true}",
+      "delayNs": 0,
+      "needsNow": true
+    },
+    {
+      "claims": "{\"iat\":2000000,\"exp\":1000400}",
+      "delayNs": 100000000000,
+      "needsNow": false
+    },
+    {
+      "claims": "{\"iat\":1000000,\"exp\":1000001}",
+      "delayNs": 666666667,
+      "needsNow": false
+    },
+    {
+      "claims": "{\"exp\":-5,\"relayAllowed\":true}",
+      "delayNs": 0,
+      "needsNow": false
+    },
+    {
+      "claims": "{\"exp\":\"x\"}",
+      "delayNs": 0,
+      "needsNow": true
+    },
+    {
+      "claims": "[]",
+      "delayNs": 0,
+      "needsNow": true
+    },
+    {
+      "claims": "\u003cempty token\u003e",
+      "delayNs": 0,
+      "needsNow": true
+    }
+  ],
+  "claims": [
+    {
+      "claims": "{\"tier\":\"ultra\",\"relayAllowed\":true,\"capBytes\":0,\"allowProxy\":true}",
+      "iat": 0,
+      "exp": 0,
+      "relayAllowed": true,
+      "hasRelayFlag": true,
+      "ok": true,
+      "allows": true,
+      "refuses": false,
+      "early": {
+        "status": "earlyAccess",
+        "relayAllowed": true,
+        "tier": "ultra",
+        "maxHosts": 100,
+        "allowProxy": false
+      }
+    },
+    {
+      "claims": "{\"tier\":\"pro\",\"relayAllowed\":true}",
+      "iat": 0,
+      "exp": 0,
+      "relayAllowed": true,
+      "hasRelayFlag": true,
+      "ok": true,
+      "allows": true,
+      "refuses": false,
+      "early": {
+        "status": "earlyAccess",
+        "relayAllowed": true,
+        "tier": "pro",
+        "maxHosts": 15,
+        "maxPhones": 5,
+        "allowProxy": false,
+        "monthlyCapBytes": 1073741824000
+      }
+    },
+    {
+      "claims": "{\"tier\":\"free\",\"relayAllowed\":true}",
+      "iat": 0,
+      "exp": 0,
+      "relayAllowed": true,
+      "hasRelayFlag": true,
+      "ok": true,
+      "allows": true,
+      "refuses": false,
+      "early": {
+        "status": "earlyAccess",
+        "relayAllowed": true,
+        "tier": "free",
+        "maxHosts": 3,
+        "maxPhones": 2,
+        "allowProxy": false,
+        "monthlyCapBytes": 214748364800
+      }
+    },
+    {
+      "claims": "{\"tier\":\"waitlist\",\"relayAllowed\":false}",
+      "iat": 0,
+      "exp": 0,
+      "relayAllowed": false,
+      "hasRelayFlag": true,
+      "ok": true,
+      "allows": false,
+      "refuses": true,
+      "early": {
+        "status": "waitlist",
+        "relayAllowed": false,
+        "tier": "waitlist",
+        "allowProxy": false
+      }
+    },
+    {
+      "claims": "{\"tier\":\"waitlist\"}",
+      "iat": 0,
+      "exp": 0,
+      "relayAllowed": false,
+      "hasRelayFlag": false,
+      "ok": false,
+      "allows": false,
+      "refuses": false,
+      "early": {
+        "status": "waitlist",
+        "relayAllowed": false,
+        "tier": "waitlist",
+        "allowProxy": false
+      }
+    },
+    {
+      "claims": "{\"tier\":\" PRO \",\"hostsUsed\":2,\"phonesUsed\":0,\"monthlyCapBytes\":7,\"capBytes\":9}",
+      "iat": 0,
+      "exp": 0,
+      "relayAllowed": false,
+      "hasRelayFlag": false,
+      "ok": false,
+      "allows": false,
+      "refuses": false,
+      "early": {
+        "status": "earlyAccess",
+        "relayAllowed": true,
+        "tier": "pro",
+        "hostsUsed": 2,
+        "maxHosts": 15,
+        "phonesUsed": 0,
+        "maxPhones": 5,
+        "allowProxy": false,
+        "monthlyCapBytes": 7
+      }
+    },
+    {
+      "claims": "{\"capBytes\":9}",
+      "iat": 0,
+      "exp": 0,
+      "relayAllowed": false,
+      "hasRelayFlag": false,
+      "ok": false,
+      "allows": false,
+      "refuses": false,
+      "early": {
+        "status": "earlyAccess",
+        "relayAllowed": true,
+        "tier": "free",
+        "maxHosts": 3,
+        "maxPhones": 2,
+        "allowProxy": false,
+        "monthlyCapBytes": 9
+      }
+    },
+    {
+      "claims": "{\"relayAllowed\":false,\"tier\":\"pro\",\"status\":\"active\"}",
+      "iat": 0,
+      "exp": 0,
+      "relayAllowed": false,
+      "hasRelayFlag": true,
+      "ok": true,
+      "allows": false,
+      "refuses": true,
+      "early": {
+        "status": "waitlist",
+        "relayAllowed": false,
+        "tier": "pro",
+        "allowProxy": false
+      }
+    },
+    {
+      "claims": "{\"tier\":\"pro\",\"status\":\" early_access \",\"maxHosts\":4}",
+      "iat": 0,
+      "exp": 0,
+      "relayAllowed": false,
+      "hasRelayFlag": false,
+      "ok": false,
+      "allows": false,
+      "refuses": false,
+      "early": {
+        "status": "earlyAccess",
+        "relayAllowed": true,
+        "tier": "pro",
+        "maxHosts": 4,
+        "maxPhones": 5,
+        "allowProxy": false,
+        "monthlyCapBytes": 1073741824000
+      }
+    },
+    {
+      "claims": "{\"tier\":\"team\",\"relayAllowed\":true,\"status\":\"custom\"}",
+      "iat": 0,
+      "exp": 0,
+      "relayAllowed": true,
+      "hasRelayFlag": true,
+      "ok": true,
+      "allows": true,
+      "refuses": false,
+      "early": {
+        "status": "custom",
+        "relayAllowed": true,
+        "tier": "team",
+        "allowProxy": false
+      }
+    },
+    {
+      "claims": "{\"exp\":5}",
+      "iat": 0,
+      "exp": 5,
+      "relayAllowed": false,
+      "hasRelayFlag": false,
+      "ok": true,
+      "allows": false,
+      "refuses": false,
+      "early": null
+    },
+    {
+      "claims": "{\"iat\":1,\"exp\":2,\"relayAllowed\":true}",
+      "iat": 1,
+      "exp": 2,
+      "relayAllowed": true,
+      "hasRelayFlag": true,
+      "ok": true,
+      "allows": true,
+      "refuses": false,
+      "early": {
+        "status": "earlyAccess",
+        "relayAllowed": true,
+        "tier": "free",
+        "maxHosts": 3,
+        "maxPhones": 2,
+        "allowProxy": false,
+        "monthlyCapBytes": 214748364800
+      }
+    },
+    {
+      "claims": "{\"iat\":1,\"exp\":2,\"relayAllowed\":null}",
+      "iat": 1,
+      "exp": 2,
+      "relayAllowed": false,
+      "hasRelayFlag": false,
+      "ok": true,
+      "allows": false,
+      "refuses": false,
+      "early": null
+    },
+    {
+      "claims": "{\"maxHosts\":1.5,\"tier\":\"pro\"}",
+      "iat": 0,
+      "exp": 0,
+      "relayAllowed": false,
+      "hasRelayFlag": false,
+      "ok": false,
+      "allows": false,
+      "refuses": false,
+      "early": null
+    },
+    {
+      "claims": "{\"Tier\":\"pro\",\"RELAYALLOWED\":true,\"EXP\":7}",
+      "iat": 0,
+      "exp": 7,
+      "relayAllowed": true,
+      "hasRelayFlag": true,
+      "ok": true,
+      "allows": true,
+      "refuses": false,
+      "early": {
+        "status": "earlyAccess",
+        "relayAllowed": true,
+        "tier": "pro",
+        "maxHosts": 15,
+        "maxPhones": 5,
+        "allowProxy": false,
+        "monthlyCapBytes": 1073741824000
+      }
+    },
+    {
+      "claims": "not json",
+      "iat": 0,
+      "exp": 0,
+      "relayAllowed": false,
+      "hasRelayFlag": false,
+      "ok": false,
+      "allows": false,
+      "refuses": false,
+      "early": null
+    }
+  ]
+}

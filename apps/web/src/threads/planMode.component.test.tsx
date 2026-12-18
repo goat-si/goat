@@ -605,7 +605,23 @@ it("updates a displayed command failure when the language changes", async () => 
 });
 
 describe("thread persistence", () => {
-  const toggle = (host: HTMLElement) => host.querySelector<HTMLButtonElement>('button[data-persistence-toggle="composer"]');
+  // Composer controls v23: the rail shows Persistent as ∞ in the effort slot; the switch itself is the ∞ circle in the
+  // effort popover (and atop the picker's fader).
+  const railInfinity = (host: HTMLElement) => host.querySelector<HTMLButtonElement>("button[data-model-effort][data-persistent]");
+  const effortPanelToggle = async (host: HTMLElement) => {
+    if (!document.querySelector("[data-effort-layer]")) await act(async () => host.querySelector<HTMLButtonElement>("[data-model-effort]")!.click());
+    return document.querySelector<HTMLButtonElement>("[data-effort-layer] [data-persistence-toggle]");
+  };
+  const closeEffort = async (host: HTMLElement) => {
+    if (document.querySelector("[data-effort-layer]")) await act(async () => host.querySelector<HTMLButtonElement>("[data-model-effort]")!.click());
+  };
+  const persistenceLocked = async (host: HTMLElement) => {
+    const rail = host.querySelector<HTMLButtonElement>("[data-model-effort]");
+    if (!rail || rail.disabled) return true;
+    const locked = (await effortPanelToggle(host))?.disabled === true;
+    await closeEffort(host);
+    return locked;
+  };
   const catchUp = (transport: ScriptedTransport, card: ThreadCard) => {
     const sub = transport.sent.find((frame): frame is Extract<ClientFrame, { type: "subscribe_thread" }> => frame.type === "subscribe_thread")!;
     act(() => transport.emit({ type: "thread_caught_up", subId: sub.subId, threadId: card.id, cursor: { epoch: card.epoch, seq: card.appliedSeq } }));
@@ -618,18 +634,18 @@ describe("thread persistence", () => {
   };
   it("toggles a draft both ways and starts only the opted-in draft with persistence", async () => {
     const { host, transport } = mountThreadColumn({ card: null, persistence: true });
-    expect(toggle(host)).toBeNull();
-    const effort = host.querySelector<HTMLButtonElement>("[data-model-effort]")!;
-    const optIn = async () => {
-      await act(async () => effort.click());
-      await act(async () => document.querySelector<HTMLButtonElement>("[data-effort-layer] [data-persistence-toggle]")!.click());
-      await act(async () => effort.click());
-      expect(toggle(host)?.getAttribute("aria-pressed")).toBe("true");
+    expect(railInfinity(host)).toBeNull();
+    const flip = async () => {
+      const toggle = (await effortPanelToggle(host))!;
+      await act(async () => toggle.click());
+      await closeEffort(host);
     };
-    await optIn();
-    act(() => toggle(host)!.click());
-    expect(toggle(host)).toBeNull();
-    await optIn();
+    await flip();
+    expect(railInfinity(host)).not.toBeNull();
+    await flip();
+    expect(railInfinity(host)).toBeNull();
+    await flip();
+    expect(railInfinity(host)).not.toBeNull();
     write("Continue the task");
     await enter(host);
     expect(transport.sent.find((frame) => frame.type === "start_thread")).toMatchObject({
@@ -639,10 +655,10 @@ describe("thread persistence", () => {
 
   it("hides unsupported persistence even when the saved selection predates a catalog downgrade", async () => {
     const { host, transport, renderCard, changeCommands } = mountThreadColumn({});
-    expect(toggle(host)).toBeNull();
+    expect(railInfinity(host)).toBeNull();
     renderCard(persistentCard());
     catchUp(transport, startedCard());
-    expect(toggle(host)).toBeNull();
+    expect(railInfinity(host)).toBeNull();
     expect(host.querySelector("[data-persistence-status]")).toBeNull();
     for (const trigger of ["[data-model-effort]", "[data-model-chip-trigger]"]) {
       await act(async () => host.querySelector<HTMLButtonElement>(trigger)!.click());
@@ -654,7 +670,7 @@ describe("thread persistence", () => {
   it("unlocks after a live model update without waiting for another replay cursor", async () => {
     const card = startedCard();
     const { host, transport, renderCard, changeCommands } = mountThreadColumn({ card, persistence: true });
-    expect(toggle(host)).toBeNull();
+    expect(railInfinity(host)).toBeNull();
     await act(async () => host.querySelector<HTMLButtonElement>("[data-model-effort]")!.click());
     expect(document.querySelector<HTMLButtonElement>("[data-effort-layer] [data-persistence-toggle]")?.disabled).toBe(true);
     const sub = catchUp(transport, card);
@@ -670,14 +686,14 @@ describe("thread persistence", () => {
         line: { v: 1, seq: 3, at: card.updatedAt, type: "thread.changed", modelSelection: change.modelSelection! } });
       transport.emit({ type: "command_result", reqId: change.reqId, ok: true });
     });
-    expect(toggle(host)?.disabled).toBe(true);
+    expect(panel.disabled).toBe(true);
     const next = startedCard({ appliedSeq: 3, cardSeq: 3, engine: { ...card.engine, modelSelection: change.modelSelection! } });
     renderCard(next);
-    expect(toggle(host)?.getAttribute("aria-pressed")).toBe("true");
-    expect(toggle(host)?.disabled).toBe(false);
+    expect(railInfinity(host)).not.toBeNull();
+    expect(panel.disabled).toBe(false);
     expect(panel.getAttribute("aria-pressed")).toBe("true");
     renderCard({ ...next, epoch: "different-epoch" });
-    expect(toggle(host)?.disabled).toBe(true);
+    expect(panel.disabled).toBe(true);
   });
 
   it("keeps goal and stop controls independent and restores pause after a refusal", async () => {
@@ -706,7 +722,7 @@ describe("thread persistence", () => {
     }
     renderCard({ ...card, fenced: { at: card.updatedAt, reason: "log_write_failed" } });
     expect(action("Pause")).toBeUndefined();
-    expect(toggle(host)?.disabled).toBe(true);
+    expect(await persistenceLocked(host)).toBe(true);
     renderCard(card);
     await act(async () => action("Stop")!.click());
     expect(transport.sent.filter((frame) => frame.type === "stop_thread")).toMatchObject([{ threadId: card.id }]);
@@ -742,8 +758,8 @@ describe("thread persistence", () => {
     const { host, transport, renderCard, changeCommands } = mountThreadColumn({ card, persistence: true });
     catchUp(transport, card);
     const action = (name: string) => [...host.querySelectorAll<HTMLButtonElement>("[data-persistence-status] button")].find((b) => b.textContent === name);
-    expect(toggle(host)?.disabled).toBe(true);
-    act(() => toggle(host)!.click());
+    expect(railInfinity(host)).not.toBeNull();
+    expect(await persistenceLocked(host)).toBe(true);
     expect(changeCommands()).toEqual([]);
     expect(action("Stop")?.disabled).toBe(false);
     expect(action("Pause")?.disabled).toBe(false);

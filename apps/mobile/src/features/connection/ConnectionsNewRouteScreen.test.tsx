@@ -327,20 +327,22 @@ it("fills both fields from a pasted pairing link and preserves code on address e
 
 registerPenPairingScreenTests({ setup, harness, MockPenPairingBusyError });
 
-it("dismisses the keyboard on drag and clears the measured sheet header at the top", () => {
+it("dismisses the keyboard on drag and relies on automatic content insets without double-padding the header", () => {
   using screen = setup();
   harness.headerHeight = 72;
   screen.rerender();
   expect(harness.scrollProps).toMatchObject({
+    contentInsetAdjustmentBehavior: "automatic",
     keyboardDismissMode: "on-drag",
-    contentContainerStyle: expect.objectContaining({ paddingTop: 80 }),
+    contentContainerStyle: expect.objectContaining({ paddingTop: 8 }),
   });
 });
 
-it("opens the iOS pairing sheet without a header height context and keeps the 64pt top inset", () => {
+it("opens the iOS pairing sheet without a header height context and avoids manual double top padding", () => {
   using screen = setup();
   expect(screen.container.textContent).not.toContain("Couldn't find the header height");
   expect(harness.scrollProps).toMatchObject({
-    contentContainerStyle: expect.objectContaining({ paddingTop: 64 }),
+    contentInsetAdjustmentBehavior: "automatic",
+    contentContainerStyle: expect.objectContaining({ paddingTop: 8 }),
   });
 });

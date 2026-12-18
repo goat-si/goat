@@ -1,7 +1,7 @@
 import { useState } from "react";
-import { Platform, View } from "react-native";
+import { View } from "react-native";
 import { WebView } from "react-native-webview";
-import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
+import { SafeAreaView } from "react-native-safe-area-context";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -13,7 +13,7 @@ import { ControlPill } from "../../components/ui/ControlPill";
 import { useHardwareBack } from "../../lib/backHandler";
 import { isAllowedExternalUrl, tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { isPdfPreviewUri } from "../../lib/pdfPreview";
-import { useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
+import { NativeHeaderTopInset } from "../../native/NativeHeaderTopInset";
 
 const withoutFragment = (url: string): string => url.split("#", 1)[0] ?? "";
 
@@ -83,19 +83,33 @@ export function evaluateWorkspaceFileNavigation(
   return { action: "block" };
 }
 
-export function WorkspaceFileWebPreview(props: { readonly uri: string | null }) {
+export function WorkspaceFileWebPreview(props: {
+  readonly uri: string | null;
+  readonly topInsetHandled?: boolean;
+}) {
   const gt = useSafeGT();
   if (props.uri === null) {
-    return <FilePreviewLoading message={gt("Preparing preview…")} background="card" />;
+    return (
+      <NativeHeaderTopInset enabled={!props.topInsetHandled} className="flex-1 bg-card">
+        <FilePreviewLoading message={gt("Preparing preview…")} background="card" />
+      </NativeHeaderTopInset>
+    );
   }
-  return <DocumentWebPreview key={props.uri} uri={props.uri} />;
+  return (
+    <DocumentWebPreview
+      key={props.uri}
+      uri={props.uri}
+      topInsetHandled={props.topInsetHandled}
+    />
+  );
 }
 
-function DocumentWebPreview(props: { readonly uri: string }) {
+function DocumentWebPreview(props: {
+  readonly uri: string;
+  readonly topInsetHandled?: boolean;
+}) {
   const gt = useSafeGT();
-  const insets = useSafeAreaInsets();
-  const columnMetrics = useNativeColumnLayoutMetrics();
-  const pdfTopInset = Platform.OS === "ios" ? (columnMetrics?.safeArea.top ?? insets.top) : 0;
+  const parentHandled = Boolean(props.topInsetHandled);
   const [loadProgress, setLoadProgress] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [linkedPdf, setLinkedPdf] = useState<string | null>(null);
@@ -107,16 +121,19 @@ function DocumentWebPreview(props: { readonly uri: string }) {
 
   if (isPdfPreviewUri(props.uri)) {
     return (
-      <View className="flex-1" style={{ paddingTop: pdfTopInset }}>
+      <NativeHeaderTopInset enabled={!parentHandled} className="flex-1">
         <PdfPreview uri={props.uri} />
-      </View>
+      </NativeHeaderTopInset>
     );
   }
+
+  const wrapTopChrome = Boolean(loadError !== null && !parentHandled);
+  const webViewInsetHandled = parentHandled || loadError !== null;
 
   return (
     <View className="relative flex-1 bg-card">
       {linkedPdf ? (
-        <View className="flex-1" style={{ paddingTop: pdfTopInset }}>
+        <NativeHeaderTopInset enabled={!parentHandled} className="flex-1">
           <PdfPreview key={linkedPdf} uri={linkedPdf} />
           <SafeAreaView edges={["bottom"]} className="border-t border-border px-4 py-2">
             <ControlPill
@@ -125,9 +142,13 @@ function DocumentWebPreview(props: { readonly uri: string }) {
               onPress={() => setLinkedPdf(null)}
             />
           </SafeAreaView>
-        </View>
+        </NativeHeaderTopInset>
       ) : null}
-      <View className="flex-1" style={linkedPdf ? { display: "none" } : undefined}>
+      <NativeHeaderTopInset
+        enabled={wrapTopChrome}
+        className="flex-1"
+        style={linkedPdf ? { display: "none" } : undefined}
+      >
         {loadProgress > 0 && loadProgress < 1 ? <LoadingStrip progress={loadProgress} /> : null}
         {loadError ? (
           <View className="border-b border-border bg-card px-4 py-2">
@@ -137,7 +158,7 @@ function DocumentWebPreview(props: { readonly uri: string }) {
         ) : null}
         <WebView
           source={{ uri: props.uri }}
-          contentInsetAdjustmentBehavior="automatic"
+          contentInsetAdjustmentBehavior={webViewInsetHandled ? "never" : "automatic"}
           // react-native-webview@14.0.1 WebViewShared.tsx::createOnShouldStartLoadWithRequest uses
           // originWhitelist as a Linking.openURL escape hatch (not a deny policy): any non-matching
           // URL skips onShouldStartLoadWithRequest and calls Linking.openURL directly. Keep ["*"]
@@ -186,7 +207,7 @@ function DocumentWebPreview(props: { readonly uri: string }) {
           )}
           style={{ flex: 1, backgroundColor: "transparent" }}
         />
-      </View>
+      </NativeHeaderTopInset>
     </View>
   );
 }

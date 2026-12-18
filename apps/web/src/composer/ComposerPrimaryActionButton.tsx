@@ -3,6 +3,7 @@ import type { LiveVoiceMode } from "@goat2/contracts-rs";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { composerStopButtonProps } from "../threads/usePersistentComposerStop.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
+import "../providers/composerControls.css";
 
 export interface ComposerPrimaryActionStopState {
   readonly isStopping: boolean;
@@ -47,12 +48,13 @@ const FIXED_BUTTON_BASE_STYLE: CSSProperties = {
   color: "var(--goat2-primary-ink, #FFFFFF)",
   display: "inline-flex",
   flexShrink: 0,
-  height: 28,
+  height: 26,
   justifyContent: "center",
   margin: 0,
-  minWidth: 28,
+  minWidth: 26,
   padding: 0,
-  width: 28,
+  position: "relative",
+  width: 26,
 };
 
 function LiveWaveformGlyph() {
@@ -78,10 +80,11 @@ function LiveWaveformGlyph() {
 }
 
 /**
- * Single persistent 28x28 circular primary action button for every GOAT 2 composer
+ * Single persistent 26x26 circular primary action button for every GOAT 2 composer (composer controls v23; coarse
+ * pointers keep a 44px hit area through a transparent overlay in providers/composerControls.css)
  * (ThreadColumn, BotChat, AgentDetail). Morphs smoothly across Live (empty idle),
  * Live Active (empty while Orb is active -> focus Orb), Send (draft/attachments),
- * Stop, and Stopping with an identical 28x28 footprint (0.0px horizontal shift).
+ * Stop, and Stopping with an identical 26x26 footprint (0.0px horizontal shift).
  */
 export function ComposerPrimaryActionButton({
   mode,

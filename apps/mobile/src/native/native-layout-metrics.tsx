@@ -3,6 +3,9 @@ import { Platform } from "react-native";
 import { deriveDeviceType, isDuoDevice, type DeviceType } from "../lib/device-type";
 import type { NativeLayoutMetrics } from "../lib/reserved-regions";
 import { NativeLayoutObserver } from "./NativeLayoutObserver";
+import { NativeColumnLayoutMetricsContext } from "./native-column-layout-metrics-context";
+
+export { NativeColumnLayoutMetricsContext };
 
 const IS_PAD = Platform.OS === "ios" && Platform.isPad;
 
@@ -15,8 +18,6 @@ const DeviceTypeContext = createContext<DeviceType>(
 // iPhones running iOS 27.1 or later; consumers stop waiting at this deadline.
 export const NATIVE_METRICS_TIMEOUT_MS = 1000;
 const NativeLayoutMetricsDeadlineContext = createContext<number>(0);
-// Column reservations come from UIKit's layout, outside the resizing navigator.
-export const NativeColumnLayoutMetricsContext = createContext<NativeLayoutMetrics | null>(null);
 
 // The latest metrics outside React, for decisions made before the first screen renders.
 let latestMetrics: NativeLayoutMetrics | null = null;

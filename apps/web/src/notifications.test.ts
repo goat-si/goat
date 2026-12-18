@@ -925,6 +925,7 @@ describe("Slice N-0 cross-surface notification fixes", () => {
     const state = {
       cards: { "bot-main": card("bot-main", { kind: "bot", botId: "builder" }) },
       bots,
+      cardsCaughtUp: true,
     };
     expect(
       threadsOnScreen(

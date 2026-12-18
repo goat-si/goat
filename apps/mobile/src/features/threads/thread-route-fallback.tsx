@@ -9,6 +9,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { NonBlockingSyncStrip, ThreadDetailSkeleton } from "../../components/ui/ShimmerSkeleton";
+import { NativeHeaderTopInset } from "../../native/NativeHeaderTopInset";
 import { useSafeGT } from "../../i18n/safeGT";
 import { cn } from "../../lib/cn";
 import { scopedThreadKey } from "../../lib/scopedEntities";
@@ -164,7 +165,7 @@ export function ThreadHydratingShell(props: {
 
   return (
     <ThreadRouteFallbackLayout title={title} hydrating>
-      <View
+      <NativeHeaderTopInset
         className="flex-1 bg-screen"
         style={{ paddingBottom: Math.max(insets.bottom, 12) }}
       >
@@ -233,7 +234,7 @@ export function ThreadHydratingShell(props: {
             ) : null}
           </View>
         </View>
-      </View>
+      </NativeHeaderTopInset>
     </ThreadRouteFallbackLayout>
   );
 }

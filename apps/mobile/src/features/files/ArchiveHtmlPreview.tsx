@@ -1,7 +1,7 @@
-import { ScrollView } from "react-native";
 import { AppText } from "../../components/ui/AppText";
 import { useSafeGT } from "../../i18n/safeGT";
 import { decodeHtmlEntities } from "../../lib/markdownDocument";
+import { NativeScrollView as ScrollView } from "../../native/NativeScrollViewMarker";
 
 // Extract readable text only. Never hand archive bytes to a browser or a Markdown
 // parser: even an ordinary image or link could otherwise resolve outside the entry.
@@ -41,10 +41,21 @@ function archiveHtmlText(html: string): string {
   );
 }
 
-export function ArchiveHtmlPreview({ html }: { readonly html: string }) {
+export function ArchiveHtmlPreview({
+  html,
+  topInsetHandled,
+}: {
+  readonly html: string;
+  readonly topInsetHandled?: boolean;
+}) {
   const gt = useSafeGT();
   return (
-    <ScrollView className="flex-1 bg-sheet" contentContainerClassName="p-4">
+    <ScrollView
+      className="flex-1 bg-sheet"
+      contentInsetAdjustmentBehavior={topInsetHandled ? "never" : "automatic"}
+      automaticallyAdjustsScrollIndicatorInsets={!topInsetHandled}
+      contentContainerClassName="p-4"
+    >
       <AppText selectable className="text-base leading-relaxed text-foreground">
         {archiveHtmlText(html) || gt("No preview for this file")}
       </AppText>

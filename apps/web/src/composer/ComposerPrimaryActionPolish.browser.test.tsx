@@ -162,16 +162,16 @@ describe("Micro-polish Chromium regressions: Composer Send/Stop stability & Pinn
     }
 
     const base = snapshots.get("send-disabled")!;
-    expect(base.buttonRect.width).toBe(28);
-    expect(base.buttonRect.height).toBe(28);
+    expect(base.buttonRect.width).toBe(26);
+    expect(base.buttonRect.height).toBe(26);
     expect(base.transitionProperty).toContain("background-color");
 
     for (const phase of phases) {
       const snap = snapshots.get(phase)!;
       // Same persistent <button> DOM instance stays mounted across all Send <-> Stop transitions.
       expect(snap.buttonNode, `phase=${phase} should reuse the same DOM button`).toBe(base.buttonNode);
-      expect(snap.buttonRect.width, `phase=${phase} width`).toBe(28);
-      expect(snap.buttonRect.height, `phase=${phase} height`).toBe(28);
+      expect(snap.buttonRect.width, `phase=${phase} width`).toBe(26);
+      expect(snap.buttonRect.height, `phase=${phase} height`).toBe(26);
       expect(Math.abs(snap.buttonRect.left - base.buttonRect.left), `phase=${phase} button left drift`).toBe(0);
       expect(Math.abs(snap.buttonRect.right - base.buttonRect.right), `phase=${phase} button right drift`).toBe(0);
       expect(Math.abs(snap.micRect.left - base.micRect.left), `phase=${phase} mic left drift`).toBe(0);

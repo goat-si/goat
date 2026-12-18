@@ -80,21 +80,28 @@ describe("ModelChip IME guards (W7-3c)", () => {
     expect(trigger?.getAttribute("aria-expanded")).toBe("true");
   });
 
-  it("opens the composer effort segmented control without a native select or range slider", () => {
+  it("opens the compact effort popover with one horizontal slider and no native select or range input", () => {
     const onChange = vi.fn();
     render(<ProvidersProvider port={makePort(entries)}><ModelChip selection={initialSelection} onChange={onChange} label="Thread" /></ProvidersProvider>);
     const trigger = document.querySelector<HTMLButtonElement>("button[data-model-effort]");
     expect(trigger).not.toBeNull();
     expect(document.querySelector("select[data-model-effort]")).toBeNull();
     act(() => trigger!.click());
-    expect(document.querySelector('[data-effort-layer] input[type="range"]')).toBeNull();
-    expect(document.querySelectorAll('[data-effort-layer] [role="radiogroup"] [role="radio"]').length).toBeGreaterThanOrEqual(2);
+    expect(document.querySelector('[data-effort-layer] input[type="range"], [data-effort-layer] [role="radiogroup"]')).toBeNull();
+    const slider = document.querySelector<HTMLElement>('[data-effort-layer] [role="slider"]')!;
+    expect(slider.getAttribute("aria-orientation")).toBe("horizontal");
+    expect(slider.getAttribute("aria-valuetext")).toBe("High");
+    expect(document.querySelector("[data-effort-level]")?.textContent).toBe("High");
+    // Keyboard steps commit one change each and stay on the slider.
+    act(() => { slider.dispatchEvent(keyDownEvent("ArrowLeft")); });
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ options: expect.arrayContaining([{ id: "reasoningEffort", value: "medium" }]) }));
     act(() => document.dispatchEvent(keyDownEvent("Escape")));
     expect(document.querySelector("[data-effort-layer]")).toBeNull();
     expect(document.activeElement).toBe(trigger);
   });
 
-  it("moves focus to the active effort radio on open and keeps user focus across pending changes", async () => {
+  it("moves focus to the effort slider on open and keeps user focus across pending changes", async () => {
     let setApplying!: (value: boolean) => void;
     const port = makePort(entries);
     function Harness() {
@@ -106,7 +113,7 @@ describe("ModelChip IME guards (W7-3c)", () => {
     const trigger = document.querySelector<HTMLButtonElement>("[data-model-effort]")!;
     trigger.focus();
     await act(async () => { trigger.click(); });
-    const activeRadio = document.querySelector<HTMLButtonElement>('[data-effort-layer] [role="radio"][aria-checked="true"]')!;
+    const activeRadio = document.querySelector<HTMLElement>('[data-effort-layer] [role="slider"]')!;
     expect(document.activeElement).toBe(activeRadio);
     act(() => setApplying(true));
     expect(document.activeElement).toBe(activeRadio);
@@ -165,26 +172,6 @@ describe("ModelChip IME guards (W7-3c)", () => {
     expect(trigger.getAttribute("aria-description")).toBe("Applying model change…");
   });
 
-  it("offers opt-in below the effort slider and only shows an active composer toggle", () => {
-    const port = makePort(entries);
-    function Chip() {
-      const [enabled, set] = useState(false);
-      return <ModelChip selection={initialSelection} onChange={vi.fn()} label="Thread"
-        persistence={{ enabled, supported: true, disabled: false, toggle: () => set(!enabled) }} />;
-    }
-    render(<ProvidersProvider port={port}><Chip /></ProvidersProvider>);
-    const bar = () => document.querySelector('[data-persistence-toggle="composer"]');
-    expect(bar()).toBeNull();
-    act(() => document.querySelector<HTMLButtonElement>("[data-model-effort]")!.click());
-    const row = document.querySelector<HTMLButtonElement>("[data-effort-layer] [data-persistence-toggle]")!;
-    expect(row.getAttribute("aria-pressed")).toBe("false");
-    act(() => row.click());
-    expect(bar()?.getAttribute("aria-pressed")).toBe("true");
-    expect(row.getAttribute("aria-pressed")).toBe("true");
-    act(() => row.click());
-    expect(bar()).toBeNull();
-  });
-
   it("never exposes persistence in generic model or effort controls", async () => {
     const altered = structuredClone(entries);
     const model = altered.find((entry) => entry.instanceId === initialSelection.instanceId)!.probe.models.find((item) => item.slug === initialSelection.model)!;
@@ -199,18 +186,35 @@ describe("ModelChip IME guards (W7-3c)", () => {
     expect(document.querySelector('[aria-label="Persistence mode"]')).toBeNull();
   });
 
-  it("shows the provider's Fast Mode switch and changes only that option", () => {
+  it("shows the rail bolt only off Standard and cycles a Fast Mode switch back to Standard in one click", () => {
     const altered = structuredClone(entries);
     const model = altered.find((entry) => entry.instanceId === "codex")!.probe.models.find((item) => item.slug === initialSelection.model)!;
-    model.capabilities!.optionDescriptors!.push({ type: "boolean", id: "fastMode", label: "Fast Mode", currentValue: false });
+    model.capabilities!.optionDescriptors = [
+      ...model.capabilities!.optionDescriptors!.filter((d) => d.id !== "serviceTier"),
+      { type: "boolean", id: "fastMode", label: "Fast Mode", currentValue: false },
+    ];
     const onChange = vi.fn();
-    render(<ProvidersProvider port={makePort(altered)}><ModelChip selection={initialSelection} onChange={onChange} label="Thread" /></ProvidersProvider>);
+    function Chip() {
+      const [selection, set] = useState<Selection>(initialSelection);
+      return <ModelChip selection={selection} onChange={(next) => { onChange(next); set(next); }} label="Thread" />;
+    }
+    render(<ProvidersProvider port={makePort(altered)}><Chip /></ProvidersProvider>);
+    // Standard: no bolt on the rail.
+    expect(document.querySelector("[data-model-speed-cycle]")).toBeNull();
     act(() => document.querySelector<HTMLButtonElement>("[data-model-effort]")!.click());
-    const toggle = document.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Fast Mode"]')!;
-    expect(toggle.getAttribute("aria-checked")).toBe("false");
-    act(() => toggle.click());
-    expect(onChange).toHaveBeenCalledTimes(1);
-    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ options: expect.arrayContaining([{ id: "fastMode", value: true }]) }));
+    act(() => document.querySelector<HTMLButtonElement>('[data-effort-corner="speed"]')!.click());
+    act(() => document.querySelector<HTMLButtonElement>('[data-effort-subcard="speed"] [data-choice-row="fast"]')!.click());
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ options: [{ id: "fastMode", value: true }] }));
+    const bolt = document.querySelector<HTMLButtonElement>("[data-model-speed-cycle]")!;
+    expect(bolt.getAttribute("data-model-speed-cycle")).toBe("fast");
+    expect(bolt.getAttribute("data-model-chip-speed")).toBe("fast");
+    expect(bolt.querySelector('[data-speed-glyph="fast"]')).not.toBeNull();
+    act(() => document.dispatchEvent(keyDownEvent("Escape")));
+    act(() => bolt.click());
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ options: [{ id: "fastMode", value: false }] }));
+    // One click changed the speed, opened nothing, and Standard hides the bolt again.
+    expect(document.querySelector("[data-effort-layer], [data-model-panel]")).toBeNull();
+    expect(document.querySelector("[data-model-speed-cycle]")).toBeNull();
   });
 
   it("ignores document Escape during IME composition (isComposing: true and keyCode: 229) without closing the popover", () => {
@@ -383,17 +387,12 @@ describe("ModelChip CSS tokens & zero raw hex literals (W7-3c)", () => {
     const signInDot = document.querySelector<HTMLElement>('[data-status-dot="sign-in"]');
     expect(signInDot?.style.backgroundColor).toBe("var(--goat2-status-info, #2F6FED)");
 
-    // EffortRow segmented control replaces the vertical slider column.
-    expect(document.querySelector('[data-effort-column], [data-model-panel] input[type="range"]')).toBeNull();
-    const effortActive = document.querySelector<HTMLElement>('[data-effort-row] [role="radio"][aria-checked="true"]');
-    expect(effortActive).not.toBeNull();
-    expect(effortActive?.style.backgroundColor).toContain("--surface-row-active");
-
-    // TraitSwitch thumb shadow token.
-    const switchBtn = document.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="Cyber Access"]');
-    const switchThumb = switchBtn?.querySelector<HTMLElement>("span") ?? null;
-    expect(switchThumb).not.toBeNull();
-    expect(switchThumb?.style.boxShadow).toBe("var(--goat2-shadow-switch-thumb)");
+    // v23: the vertical fader carries the effort, and a boolean option is a footer dropdown (no switch).
+    expect(document.querySelector('[data-model-panel] input[type="range"]')).toBeNull();
+    expect(document.querySelector('[data-effort-column] [role="slider"]')?.getAttribute("aria-valuetext")).toBe("High");
+    expect(document.querySelector('button[role="switch"]')).toBeNull();
+    const cyber = document.querySelector<HTMLButtonElement>('[data-option-dropdown="cyberAccess"]');
+    expect(cyber?.textContent).toContain("Cyber Access");
 
     // NeedsYouPanel failure alert uses --goat2-danger token (open Claude's needs-you tab first under single-tab view).
     const claudeTab = document.querySelector<HTMLButtonElement>('button[aria-label="Claude (needs you)"]');
@@ -466,10 +465,10 @@ describe("ModelChip CSS tokens & zero raw hex literals (W7-3c)", () => {
       expect(icon.style.getPropertyValue("--goat2-icon-dark")).not.toBe("");
     }
 
-    // Active rail button uses tonal raised surface token.
-    const activeBtn = rail?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]');
+    // The active rail tile is styled by composerControls.css (tonal tile, no side accent bar).
+    const activeBtn = rail?.querySelector<HTMLButtonElement>('button[data-rail-btn][aria-pressed="true"]');
     expect(activeBtn).not.toBeNull();
-    expect(activeBtn?.style.backgroundColor).toContain("--surface-row-active");
+    expect(activeBtn?.style.backgroundColor).toBe("");
 
     // Needs-you rail button keeps dimmed icon at 0.55 opacity and StatusDot at full opacity with matching rail ring.
     const statusDot = rail?.querySelector<HTMLElement>("[data-status-dot]");
@@ -574,7 +573,7 @@ describe("ModelPicker single-tab UX & Favorites (GOAT 1 parity)", () => {
     }
   });
 
-  it("does not hijack ArrowUp/ArrowDown when focus is on the Effort segmented control", () => {
+  it("does not hijack ArrowUp/ArrowDown when focus is on the effort fader", () => {
     render(
       <ProvidersProvider port={makePort(entries)}>
         <ModelPicker
@@ -587,7 +586,7 @@ describe("ModelPicker single-tab UX & Favorites (GOAT 1 parity)", () => {
       </ProvidersProvider>,
     );
 
-    const effortRadio = document.querySelector<HTMLButtonElement>('[data-effort-row] [role="radio"][aria-checked="true"]')!;
+    const effortRadio = document.querySelector<HTMLElement>('[data-effort-column] [role="slider"]')!;
     effortRadio.focus();
     const firstRow = document.querySelector<HTMLButtonElement>("button[data-model-row]:not(:disabled)");
     act(() => { effortRadio.dispatchEvent(keyDownEvent("ArrowUp")); });

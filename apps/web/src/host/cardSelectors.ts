@@ -90,6 +90,8 @@ interface BotIndex {
   readonly cardsByBot: Map<string, ThreadCard>;
   readonly botKeys: Set<string>;
   readonly rows: WeakMap<Record<string, BotProfile>, BotRowData[]>;
+  /** Rows before the host's roster answer is complete: profiles only (see botRows). */
+  readonly profileRows: WeakMap<Record<string, BotProfile>, BotRowData[]>;
   readonly previous: WeakRef<BotIndex> | undefined;
 }
 // Tokens link only one publication back; index values never contain a raw card map or a prior index.
@@ -138,7 +140,7 @@ function getBotIndex(cards: Record<string, ThreadCard>): BotIndex {
       }
     }
   }
-  const index: BotIndex = { cardsByBot, botKeys, rows: new WeakMap<Record<string, BotProfile>, BotRowData[]>(), previous: previous ? new WeakRef(previous) : undefined };
+  const index: BotIndex = { cardsByBot, botKeys, rows: new WeakMap<Record<string, BotProfile>, BotRowData[]>(), profileRows: new WeakMap<Record<string, BotProfile>, BotRowData[]>(), previous: previous ? new WeakRef(previous) : undefined };
   botIndexes.set(rev.token, new WeakRef(index));
   botIndexesByCards.set(cards, { token: rev.token, index });
   return index;
@@ -190,14 +192,24 @@ function getCardIndex(cards: Record<string, ThreadCard>, localNodeId: string | n
   return index;
 }
 
-export function botRows(state: HostState): BotRowData[] {
+/**
+ * The bots Bot Home, the rail and the palette show. A bot's name, face, purpose and role come from its profile. A
+ * session card whose profile has not arrived stands in for its bot (card title, a face from its id) only once the
+ * host's roster answer is complete (`cardsCaughtUp`): the host sends every card at once but every bot only after its
+ * restart recovery (cards_answer.rs, P4-B), and after an app update the renderer has no cached profiles (the card cache
+ * is keyed by the credential each host start makes). Before that answer such a card made a stand-in row that then
+ * snapped into the configured bot, so it makes none and Bot Home shows its loading state.
+ */
+export function botRows(state: Pick<HostState, "cards" | "bots" | "cardsCaughtUp">): BotRowData[] {
   const index = getBotIndex(state.cards);
-  const cached = index.rows.get(state.bots);
+  const settled = state.cardsCaughtUp;
+  const rowsOf = (i: BotIndex) => settled ? i.rows : i.profileRows;
+  const cached = rowsOf(index).get(state.bots);
   if (cached) return cached;
   const { cardsByBot } = index;
   const ids = new Set<string>();
   for (const botId in state.bots) ids.add(botId);
-  for (const botId of cardsByBot.keys()) ids.add(botId);
+  if (settled) for (const botId of cardsByBot.keys()) ids.add(botId);
   const rows: BotRowData[] = [];
   for (const botId of ids) {
     const bot = state.bots[botId];
@@ -216,13 +228,30 @@ export function botRows(state: HostState): BotRowData[] {
       card,
     });
   }
-  const previous = index.previous?.deref()?.rows.get(state.bots);
+  const previousIndex = index.previous?.deref();
+  const previous = previousIndex && rowsOf(previousIndex).get(state.bots);
   const result = previous && previous.length === rows.length && rows.every((row, i) => {
     const old = previous[i];
     return old !== undefined && row.botId === old.botId && row.threadId === old.threadId && row.name === old.name && row.purpose === old.purpose && row.face === old.face && row.role === old.role && row.state === old.state && row.line === old.line && row.updatedAt === old.updatedAt && row.card === old.card;
   }) ? previous : rows;
-  index.rows.set(state.bots, result);
+  rowsOf(index).set(state.bots, result);
   return result;
+}
+
+/** Where a send to a bot goes: its profile's session, else its local session card. A routing lookup, so it uses the
+ * card before the roster answer is complete too (botRows does not show such a bot yet). */
+export function botSessionThreadIdOf(state: Pick<HostState, "cards" | "bots">, botId: string): string | null {
+  const bot = state.bots[botId];
+  if (bot) return bot.sessionThreadId;
+  return getBotIndex(state.cards).cardsByBot.get(botId)?.id ?? null;
+}
+
+/** The bot whose session thread this is (its profile's, else a local session card's whose profile has not arrived).
+ * A routing lookup, like botSessionThreadIdOf. */
+export function botIdOfSessionThread(state: Pick<HostState, "cards" | "bots">, threadId: string): string | null {
+  for (const botId in state.bots) if (state.bots[botId]?.sessionThreadId === threadId) return botId;
+  for (const [botId, card] of getBotIndex(state.cards).cardsByBot) if (card.id === threadId && !state.bots[botId]) return botId;
+  return null;
 }
 
 /** Worker threads started or launched by a thread (parent or launchedBy), sorted needs_you -> failed -> running -> done (newest first).

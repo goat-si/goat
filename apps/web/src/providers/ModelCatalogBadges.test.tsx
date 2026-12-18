@@ -2,7 +2,7 @@
 import { act, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
-import { ComposerExtraOptions, ModelCapabilityPills, ProviderLoginBadge } from "./ModelCatalogBadges.tsx";
+import { ModelCapabilityPills, ProviderLoginBadge } from "./ModelCatalogBadges.tsx";
 import type { ServerProviderEntry, ServerProviderModel } from "./wire.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -112,63 +112,4 @@ describe("ModelCatalogBadges", () => {
     await view.unmount();
   });
 
-  it("renders and updates extra non-reasoning option descriptors in ComposerExtraOptions", async () => {
-    const onPick = vi.fn();
-    const model: ServerProviderModel = {
-      slug: "gpt-6.1-terra",
-      name: "GPT 6.1 Terra",
-      isCustom: false,
-      capabilities: {
-        optionDescriptors: [
-          {
-            type: "select",
-            id: "cyberAccessProgram",
-            label: "Cyber Access",
-            currentValue: "standard",
-            options: [
-              { id: "standard", label: "Standard", isDefault: true },
-              { id: "daybreakBlue", label: "Daybreak Blue" },
-            ],
-          },
-          {
-            type: "boolean",
-            id: "webSearch",
-            label: "Web Search",
-            currentValue: false,
-          },
-        ],
-      },
-    };
-    const view = await mount(
-      <ComposerExtraOptions
-        selection={{ instanceId: "codex", model: "gpt-6.1-terra" }}
-        model={model}
-        disabled={false}
-        onPick={onPick}
-      />,
-    );
-    const blueButton = [...view.container.querySelectorAll<HTMLButtonElement>("button")].find(
-      (b) => b.textContent === "Daybreak Blue",
-    );
-    expect(blueButton).toBeDefined();
-    await act(async () => {
-      blueButton?.click();
-    });
-    expect(onPick).toHaveBeenCalledWith({
-      instanceId: "codex",
-      model: "gpt-6.1-terra",
-      options: [{ id: "cyberAccessProgram", value: "daybreakBlue" }],
-    });
-    const switchBtn = view.container.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="Web Search"]');
-    expect(switchBtn).not.toBeNull();
-    await act(async () => {
-      switchBtn?.click();
-    });
-    expect(onPick).toHaveBeenCalledWith({
-      instanceId: "codex",
-      model: "gpt-6.1-terra",
-      options: [{ id: "webSearch", value: true }],
-    });
-    await view.unmount();
-  });
 });

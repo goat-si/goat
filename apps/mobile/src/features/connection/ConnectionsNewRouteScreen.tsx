@@ -149,7 +149,7 @@ export function ConnectionsNewRouteScreen({
     (params.autoConnect === "1" || params.autoConnect === "true");
 
   const insets = useSafeAreaInsets();
-  const headerHeight = use(HeaderHeightContext) ?? 56; // iOS Pair sheets have no header context; 56pt is its glass header.
+  const headerHeight = use(HeaderHeightContext);
   const [hostInput, setHostInput] = useState("");
   const [codeInput, setCodeInput] = useState("");
   const [lastEditedManualField, setLastEditedManualField] = useState<"hub" | "pen">("hub");
@@ -337,8 +337,8 @@ export function ConnectionsNewRouteScreen({
     Keyboard.dismiss();
     const currentY = scrollOffsetYRef.current;
     const isSheet = routeName === "ConnectionsNew" || routeName === "Pair";
-    const fallbackTopY =
-      Platform.OS === "ios" && insets.top > 0 ? -(isSheet ? 56 : insets.top + 56) : 0;
+    const fallbackTop = headerHeight ?? (insets.top > 0 ? (isSheet ? 56 : insets.top + 56) : 0);
+    const fallbackTopY = Platform.OS === "ios" && fallbackTop > 0 ? -fallbackTop : 0;
     const restTopY = scrollTopRestYRef.current ?? fallbackTopY;
     if (currentY === null) {
       if (!fromManualField) return;
@@ -860,7 +860,7 @@ export function ConnectionsNewRouteScreen({
           className="flex-1"
           contentContainerStyle={{
             paddingHorizontal: 16,
-            paddingTop: Platform.OS === "ios" && (routeName === "ConnectionsNew" || routeName === "Pair") ? headerHeight + 8 : 8,
+            paddingTop: 8,
             paddingBottom: Math.max(insets.bottom, 18) + 18,
           }}
         >

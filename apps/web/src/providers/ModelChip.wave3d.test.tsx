@@ -1,16 +1,15 @@
 // @vitest-environment jsdom
 // Wave 3D Recessed Precision regression guards covering:
-// - EffortSegmentedControl radiogroup keyboard nav, IME guard, aria-disabled retention & description
 // - ModelCapabilityPills borderless 12px tabular-nums context + hover-reveal modalities
 // - ProviderLoginBadge calm inline dot + text (zero border/pill box)
-// - ModelPicker tonal rail, 28x28 tiles, outer-corner StatusDot, hover-reveal star, zero sliders
+// - The v23 3-column ModelPicker: rail, raised card with dropdown footer, vertical fader, no check marks
 // - Runtime mode / ComposerTriggerMenu / CodexArtifactTemplateCard / Thread Details anti-slop & 12px invariants
 import fs from "node:fs";
 import path from "node:path";
 import { act, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
-import { EffortSegmentedControl, ModelCapabilityPills, ProviderLoginBadge } from "./ModelCatalogBadges.tsx";
+import { ModelCapabilityPills, ProviderLoginBadge } from "./ModelCatalogBadges.tsx";
 import { ModelPicker } from "./ModelChip.tsx";
 import { ProvidersProvider } from "./context.tsx";
 import { demoProviderEntries } from "../host/fakeProviders.ts";
@@ -42,103 +41,6 @@ function readWebSrc(relPath: string): string {
 }
 
 describe("Wave 3D Recessed Precision — Model Picker, Effort, Runtime Mode & Thread Details", () => {
-  it("drives EffortSegmentedControl via ArrowLeft/ArrowRight/Home/End, honors IME composition, and blocks writes when disabled", async () => {
-    const onSelect = vi.fn();
-    const steps = [
-      { id: "low", label: "Low", description: "Fast responses" },
-      { id: "medium", label: "Medium", description: "Balanced reasoning" },
-      { id: "high", label: "High", description: "Deeper analysis" },
-      { id: "xhigh", label: "Max", description: "Maximum reasoning depth" },
-    ];
-    const view = await mount(
-      <EffortSegmentedControl
-        steps={steps}
-        selectedIndex={1}
-        ariaLabel="Reasoning effort"
-        onSelect={onSelect}
-      />,
-    );
-
-    const group = view.container.querySelector<HTMLElement>('[role="radiogroup"]')!;
-    const radios = [...view.container.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
-    expect(radios).toHaveLength(4);
-    expect(radios[1]?.getAttribute("aria-checked")).toBe("true");
-    expect(radios[1]?.tabIndex).toBe(0);
-    expect(radios[0]?.tabIndex).toBe(-1);
-
-    // ArrowRight selects next step and moves focus.
-    radios[1]?.focus();
-    await act(async () => {
-      group.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
-    });
-    expect(onSelect).toHaveBeenLastCalledWith("high");
-    expect(document.activeElement).toBe(radios[2]);
-
-    // End jumps to last step; Home jumps to first.
-    await act(async () => {
-      group.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true, cancelable: true }));
-    });
-    expect(onSelect).toHaveBeenLastCalledWith("xhigh");
-    await act(async () => {
-      group.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true }));
-    });
-    expect(onSelect).toHaveBeenLastCalledWith("low");
-
-    // IME composing keydown is ignored.
-    onSelect.mockClear();
-    await act(async () => {
-      const imeEvent = new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true });
-      Object.defineProperty(imeEvent, "isComposing", { value: true });
-      group.dispatchEvent(imeEvent);
-    });
-    expect(onSelect).not.toHaveBeenCalled();
-
-    await view.unmount();
-
-    // Disabled state uses aria-disabled (keeps focusable) and blocks both click and keyboard mutations/focus moves.
-    const disabledSelect = vi.fn();
-    const disabledView = await mount(
-      <EffortSegmentedControl
-        steps={steps}
-        selectedIndex={2}
-        ariaLabel="Reasoning effort"
-        disabled
-        onSelect={disabledSelect}
-      />,
-    );
-    const disabledGroup = disabledView.container.querySelector<HTMLElement>('[role="radiogroup"]')!;
-    const disabledRadios = [...disabledView.container.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
-    expect(disabledRadios[2]?.disabled).toBe(false);
-    expect(disabledRadios[2]?.getAttribute("aria-disabled")).toBe("true");
-    disabledRadios[2]?.focus();
-    await act(async () => {
-      disabledGroup.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
-    });
-    expect(document.activeElement).toBe(disabledRadios[2]);
-    await act(async () => {
-      disabledRadios[0]?.click();
-    });
-    expect(disabledSelect).not.toHaveBeenCalled();
-    await disabledView.unmount();
-
-    // Clamping at boundaries: ArrowRight at Max does not wrap back to Low.
-    const clampSelect = vi.fn();
-    const clampView = await mount(
-      <EffortSegmentedControl
-        steps={steps}
-        selectedIndex={3}
-        ariaLabel="Reasoning effort"
-        onSelect={clampSelect}
-      />,
-    );
-    const clampGroup = clampView.container.querySelector<HTMLElement>('[role="radiogroup"]')!;
-    await act(async () => {
-      clampGroup.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
-    });
-    expect(clampSelect).not.toHaveBeenCalled();
-    await clampView.unmount();
-  });
-
   it("renders borderless 12px tabular-nums context window and borderless hover-reveal modalities without pill boxes", async () => {
     const model: ServerProviderModel = {
       slug: "claude-opus-5-5",
@@ -172,7 +74,7 @@ describe("Wave 3D Recessed Precision — Model Picker, Effort, Runtime Mode & Th
     await badgeView.unmount();
   });
 
-  it("renders ModelPicker with tonal rail, 28x28 tiles, outer-corner StatusDot, hover-reveal stars, and footer EffortRow", async () => {
+  it("renders the v23 3-column picker: scrolling rail with + anchored, one raised card with a dropdown footer, a vertical fader and no check marks", async () => {
     const entries = demoProviderEntries("2026-12-18T00:00:00Z");
     const port: HostProviderPort = {
       subscribe: (listener: (list: ReadonlyArray<ServerProviderEntry>) => void) => {
@@ -189,45 +91,60 @@ describe("Wave 3D Recessed Precision — Model Picker, Effort, Runtime Mode & Th
         <ModelPicker
           entries={entries}
           selection={{ instanceId: "codex", model: "gpt-6.1-sol" }}
-          width={406}
+          width={420}
           onPick={onPick}
           onClose={vi.fn()}
         />
       </ProvidersProvider>,
     );
 
+    // Fixed silhouette: the tray holds rail, raised card and fader at a fixed size.
+    const tray = view.container.querySelector<HTMLElement>("[data-model-tray]")!;
+    expect(tray.style.width).toBe("420px");
+    expect(tray.style.height).toBe("360px");
+    expect([...tray.children].map((c) => [c.hasAttribute("data-model-rail"), c.hasAttribute("data-model-hero"), c.hasAttribute("data-effort-column")]))
+      .toEqual([[true, false, false], [false, true, false], [false, false, true]]);
+
+    // Rail: no divider or side accent; providers scroll, + stays outside the scroller at the bottom.
     const rail = view.container.querySelector<HTMLElement>("[data-model-rail]")!;
     expect(rail.style.borderRight).toBe("");
-    expect(rail.style.backgroundColor).toContain("--surface-bevel-outer");
-
-    const railTile = rail.querySelector<HTMLButtonElement>("[data-rail-btn]")!;
-    expect(railTile.style.width).toBe("28px");
-    expect(railTile.style.height).toBe("28px");
-    expect(railTile.style.borderRadius).toBe("8px");
-
+    expect(rail.querySelector("[data-model-rail-scroll] [data-rail-add]")).toBeNull();
+    expect(rail.lastElementChild?.hasAttribute("data-rail-add")).toBe(true);
     const statusDot = rail.querySelector<HTMLElement>("[data-status-dot]")!;
     expect(statusDot.style.right).toBe("2px");
     expect(statusDot.style.top).toBe("2px");
 
-    // Zero chunky sliders in the model picker; segmented EffortRow sits in footer.
-    expect(view.container.querySelector('input[type="range"], [data-effort-column]')).toBeNull();
-    expect(view.container.querySelector('[data-effort-row] [role="radiogroup"]')).not.toBeNull();
-
-    // Unstarred rows carry data-model-fav="false" for pure CSS hover reveal.
+    // The selected row has no check mark; unstarred rows keep data-model-fav="false" for the CSS hover reveal.
+    const selected = view.container.querySelector<HTMLElement>('[data-model-row-item][data-selected="true"]')!;
+    expect(selected.querySelector("svg path[d^='M20 6']")).toBeNull();
+    expect(selected.querySelector("[data-check-glyph]")).toBeNull();
     expect(view.container.querySelectorAll('[data-model-fav="false"]').length).toBeGreaterThan(0);
 
-    // ArrowUp/ArrowDown while focused on Speed row keeps focus on Speed button and never jumps to model list.
-    const fastBtn = [...view.container.querySelectorAll<HTMLButtonElement>("[data-speed-row] button")].find(
-      (btn) => btn.textContent?.includes("Fast"),
-    )!;
-    expect(fastBtn).toBeDefined();
-    fastBtn.focus();
+    // Footer: speed and the other options are dropdowns, no switches or segmented pills.
+    const footer = view.container.querySelector<HTMLElement>("[data-model-hero] [data-model-footer]")!;
+    expect(footer.querySelector('[role="switch"], [role="radiogroup"]')).toBeNull();
+    const speed = footer.querySelector<HTMLButtonElement>("[data-speed-dropdown]")!;
+    expect(speed.textContent).toContain("Standard");
+
+    // The fader is one vertical slider; no range input anywhere.
+    const fader = view.container.querySelector<HTMLElement>('[data-effort-column] [role="slider"]')!;
+    expect(fader.getAttribute("aria-orientation")).toBe("vertical");
+    expect(fader.getAttribute("aria-valuetext")).toBe("High");
+    expect(view.container.querySelector('input[type="range"]')).toBeNull();
+
+    // Arrow keys on the speed dropdown open its menu and never jump to the model list or pick anything.
+    speed.focus();
     await act(async () => {
-      fastBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }));
-      fastBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+      speed.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }));
     });
-    expect(document.activeElement).toBe(fastBtn);
+    const menu = footer.querySelector<HTMLElement>("[data-footer-dropdown-menu]")!;
+    expect(menu).not.toBeNull();
+    expect(document.activeElement?.getAttribute("data-choice-row")).toBe("default");
     expect(onPick).not.toHaveBeenCalled();
+    const fast = menu.querySelector<HTMLButtonElement>('[data-choice-row="fast"]')!;
+    await act(async () => fast.click());
+    expect(onPick).toHaveBeenCalledWith(expect.objectContaining({ options: expect.arrayContaining([{ id: "serviceTier", value: "fast" }]) }));
+    expect(footer.querySelector("[data-footer-dropdown-menu]")).toBeNull();
 
     await view.unmount();
   });

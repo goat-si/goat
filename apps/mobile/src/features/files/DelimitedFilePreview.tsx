@@ -37,6 +37,7 @@ const DelimitedRow = memo(function DelimitedRow(props: {
 
 export function DelimitedFilePreview(props: {
   readonly table: ReturnType<typeof parseDelimitedPreview>;
+  readonly topInsetHandled?: boolean;
 }) {
   const gt = useSafeGT();
   const { width: windowWidth } = useWindowDimensions();
@@ -57,7 +58,7 @@ export function DelimitedFilePreview(props: {
         <LegendList
           renderScrollComponent={Platform.OS === "ios" ? NativeScrollView : undefined}
           className="flex-1"
-          contentInsetAdjustmentBehavior="automatic"
+          contentInsetAdjustmentBehavior={props.topInsetHandled ? "never" : "automatic"}
           data={props.table.rows}
           keyExtractor={(_row, rowIndex) => String(rowIndex)}
           getItemType={(_row, rowIndex) => (rowIndex === 0 ? "header" : "row")}

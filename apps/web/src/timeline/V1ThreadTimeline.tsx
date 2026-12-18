@@ -562,6 +562,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   const isThreadFindActive = useThreadFindStore((state) => enableFind && state.threadKey === threadKey);
   const {
     liveFollowEnabled,
+    isAtEnd,
     showScrollToEnd,
     attachTimelineViewport,
     handleIsAtEndChange,
@@ -570,6 +571,9 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
     isPostSendGuarded,
   } = useTimelineFollow({ threadKey, listRef, pending, suspended: isThreadFindActive });
   const scrollToEndVisible = showScrollToEnd && contentOverflows && !isThreadFindActive;
+  // The bottom fade (lift-entry.css) hints at more conversation below; at the end, or while live follow pins the end,
+  // it would only fade the last message (#6317).
+  const moreBelow = contentOverflows && !isAtEnd && !liveFollowEnabled;
   const scrollToEndPlacement = useScrollToEndClearance({
     composerArea,
     visible: scrollToEndVisible,
@@ -788,6 +792,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
           ref={rootRef}
           data-goat2-timeline-root=""
           data-bot-calm-timeline={variant === "bot" ? "" : undefined}
+          data-timeline-more-below={moreBelow ? "" : undefined}
           className={variant === "bot" ? "goat-bot-prose relative flex min-h-0 min-w-0 flex-1 flex-col" : "relative flex min-h-0 min-w-0 flex-1 flex-col"}
         >
           <LazyThreadFind enabled={enableFind} threadKey={threadKey} historyThreadId={isRemoteThread ? null : threadId} items={projected.visibleTurnItems} cwd={cwd} skills={skills ?? messageSkills} {...threadFindHistory(history, foldedTurns, foldPages)} onLoadOlderBatch={client ? () => client.readOlder(threadId, 500) : undefined} onExpandFoldedTurn={client ? (runId) => client.expandFoldedTurn(threadId, runId) : undefined} onFindInThread={client ? (q, signal) => client.findInThread(threadId, q, { includeInherited: true, signal }) : null} foldedTurns={foldedTurns} oldestLoadedSeq={lines[0]?.seq} composedThreadId={composed ? threadId : undefined} connected={connected}>

@@ -13,13 +13,13 @@ export type ClientPresencePayload = Omit<FrameOf<ClientFrame, "set_client_presen
 export interface PresenceClient {
   setClientPresence(input: ClientPresencePayload): void;
   subscribeConnection(listener: () => void): () => void;
-  getSnapshot(): { readonly state: Pick<HostState, "cards" | "bots"> };
+  getSnapshot(): { readonly state: Pick<HostState, "cards" | "bots" | "cardsCaughtUp"> };
 }
 
 export interface ClientPresenceDeps {
   readonly client: PresenceClient;
   readonly ui: UiStore;
-  readonly openThreadIds: (ui: UiState, state: Pick<HostState, "cards" | "bots">) => string[];
+  readonly openThreadIds: (ui: UiState, state: Pick<HostState, "cards" | "bots" | "cardsCaughtUp">) => string[];
   readonly isDesktop: () => boolean;
   readonly bannersDeliverable: () => boolean;
   readonly heartbeatMs?: number;

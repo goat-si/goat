@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { botRows, botTaskBucket, compareBotTasks, sortBotTasks, workerThreads } from "./cardSelectors.ts";
+import { botIdOfSessionThread, botRows, botSessionThreadIdOf, botTaskBucket, compareBotTasks, sortBotTasks, workerThreads } from "./cardSelectors.ts";
 import { publishCardRevision } from "./cardRevisions.ts";
 import { emptyState, type HostState } from "./store.ts";
 import type { ThreadCard } from "./wire.ts";
@@ -36,11 +36,41 @@ function makeCard(id: string, patch: Partial<ThreadCard> = {}): ThreadCard {
   } as ThreadCard;
 }
 
+/** A host whose roster answer is complete (cards_caught_up): a session card without a profile has its own row. */
 function stateWith(cards: ThreadCard[]): HostState {
   const map: Record<string, ThreadCard> = {};
   for (const c of cards) map[c.id] = c;
-  return { ...emptyState(), cards: map };
+  return { ...emptyState(), cards: map, cardsCaughtUp: true };
 }
+
+describe("botRows before the host's roster answer is complete (desktop update, owner 2026-12-18)", () => {
+  const profile = { botId: "b-7", name: "Atlas", purpose: "Runs my week", role: "main" as const, sessionThreadId: "t-7", face: { shape: "hex", color: "moss", goat: false }, defaultModelSelection: { instanceId: "codex", model: "gpt-6.1-sol" } };
+  const session = makeCard("t-7", { kind: "bot", botId: "b-7", title: "GOAT" });
+
+  it("makes no stand-in row from a session card whose profile has not arrived", () => {
+    const recovering: HostState = { ...emptyState(), cards: { [session.id]: session } };
+    expect(recovering.cardsCaughtUp).toBe(false);
+    expect(botRows(recovering)).toEqual([]);
+    // Routing still finds the session (a send waits for caught-up anyway; it must not lose its thread).
+    expect(botSessionThreadIdOf(recovering, "b-7")).toBe("t-7");
+    expect(botIdOfSessionThread(recovering, "t-7")).toBe("b-7");
+  });
+
+  it("shows the configured bot as soon as its profile arrives, before and after caught-up alike", () => {
+    const withProfile: HostState = { ...emptyState(), cards: { [session.id]: session }, bots: { "b-7": profile } };
+    const before = botRows(withProfile);
+    expect(before).toHaveLength(1);
+    expect(before[0]).toMatchObject({ botId: "b-7", name: "Atlas", purpose: "Runs my week", role: "main", face: profile.face, threadId: "t-7", card: session });
+    expect(botRows(withProfile)).toBe(before);
+    expect(botRows({ ...withProfile, cardsCaughtUp: true })).toEqual(before);
+  });
+
+  it("keeps the card-only row once the answer is complete, and drops it again while a new answer is under way", () => {
+    const settled: HostState = { ...emptyState(), cards: { [session.id]: session }, cardsCaughtUp: true };
+    expect(botRows(settled)).toMatchObject([{ botId: "b-7", name: "GOAT", face: null, threadId: "t-7" }]);
+    expect(botRows({ ...settled, cardsCaughtUp: false })).toEqual([]);
+  });
+});
 
 describe("cardSelectors workerThreads & bot task priority", () => {
   it("preserves projections across unrelated publications and updates them for relevant cards", () => {

@@ -5,7 +5,8 @@ import { getBrowseDirectoryPath } from "@goat2/client-runtime/state/projects";
 import { maskMarkdownFrontmatter } from "@goat2/client/markdown-frontmatter";
 import { useState } from "react";
 import { StackActions, useNavigation } from "@react-navigation/native";
-import { RefreshControl, ScrollView, View } from "react-native";
+import { RefreshControl, View } from "react-native";
+import { NativeScrollView as ScrollView } from "../../native/NativeScrollViewMarker";
 
 import { tryOpenEnvironmentUrl } from "../../lib/openEnvironmentUrl";
 import { FONT_FAMILIES } from "../../lib/fontFamilies";
@@ -87,6 +88,7 @@ export function FileMarkdownPreview(props: {
   readonly markdown: string;
   readonly relativePath: string;
   readonly threadId: ThreadId | null;
+  readonly topInsetHandled?: boolean;
   readonly onRefresh?: () => Promise<void> | void;
 }) {
   const navigation = useNavigation();
@@ -230,7 +232,8 @@ export function FileMarkdownPreview(props: {
   return (
     <ScrollView
       className="flex-1 bg-sheet"
-      contentInsetAdjustmentBehavior="automatic"
+      contentInsetAdjustmentBehavior={props.topInsetHandled ? "never" : "automatic"}
+      automaticallyAdjustsScrollIndicatorInsets={!props.topInsetHandled}
       contentContainerStyle={{ padding: 18 }}
       refreshControl={
         props.onRefresh ? (

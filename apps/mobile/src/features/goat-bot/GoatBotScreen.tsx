@@ -89,7 +89,6 @@ import {
   goatBotChatItemType,
 } from "./goatBotAtTag";
 import { triggerGoatBotSelectionHaptic } from "./goatBotHaptics";
-import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../native/native-glass";
 import {
   startOpeningDetail,
   useSelectWorkspaceDetail,
@@ -288,16 +287,16 @@ export function GoatBotScreen(props: GoatBotScreenProps & { readonly directRoste
       composerPadding.closed +
       (composerPadding.open - composerPadding.closed) * keyboard.progress.value,
   }));
-  // A glass header is transparent: the list reaches under it and UIKit insets it, so the header's
-  // scroll-edge effect covers the rows. Anything pinned above the list starts below that header.
-  // An opaque header already sits above the content.
+  // On iOS V5, both translucent (iOS 26+) and opaque (pre-iOS 26) native headers are siblings of
+  // the column body and overlap y = 0. The list reaches under the header and UIKit insets it;
+  // anything pinned above the list starts below that header.
   const headerHeight = useContext(HeaderHeightContext) ?? insets.top + IOS_NAV_BAR_HEIGHT;
   // Transient connecting uses the zero-shift horizontal sweep below the cached chat instead of a flow banner.
   const isConnecting = session.availability === "connecting" && session.refusedBy === null;
   const hasBanner =
     session.availability !== "ready" && !isConnecting && !modelPolicy.replacesBanner;
   const homeError = homeSettings.error;
-  const topInset = Platform.OS === "ios" && NATIVE_LIQUID_GLASS_SUPPORTED ? headerHeight : 0;
+  const topInset = Platform.OS === "ios" ? headerHeight : 0;
   const [homeOpen, setHomeOpen] = useState(false);
   const { recovery, generation } = useBotDraftRecovery();
   const denied = session.refusedBy != null || session.availability === "permission";
@@ -321,7 +320,9 @@ export function GoatBotScreen(props: GoatBotScreenProps & { readonly directRoste
   const chatTabsEnabled = Boolean(
     !refreshingRoster && chatBot && chatTabs && (session.chatTabsSupported || chatTabs.supported),
   );
-  const showChatSwitcher = Boolean(chatTabsEnabled && chatTabs && chatTabs.chats.length > 1);
+  const showChatSwitcher = Boolean(
+    chatBot && chatTabs && (session.chatTabsSupported || chatTabs.supported) && chatTabs.chats.length > 1,
+  );
   const onNewChat = !session.relayed && chatTabsEnabled && chatTabs ? chatTabs.open : undefined;
   const newChatDisabled = Boolean(chatTabs?.busy);
   const reopenChat =
@@ -339,19 +340,6 @@ export function GoatBotScreen(props: GoatBotScreenProps & { readonly directRoste
       proactiveState.briefings.some(
         (b) => b.status === "unread" && matchesProactiveBotId(b.botId, mainBotId),
       ));
-  // On iOS 26 Liquid Glass, apply header clearance above the feed ONLY when pinned top chrome
-  // exists; otherwise leave paddingTop at 0 so the feed scrolls under the glass nav bar.
-  const hasIosTopChrome =
-    taskId !== undefined ||
-    member?.state === "deleted" ||
-    hasBanner ||
-    Boolean(homeError) ||
-    showChatSwitcher ||
-    hasPoolFailover ||
-    hasUnreadProactiveBriefing;
-  const topChromeInset =
-    Platform.OS === "android" ? insets.top : hasIosTopChrome ? topInset : 0;
-  const feedTopOverlayOffset = Platform.OS === "ios" && !hasIosTopChrome ? topInset : 0;
   // The home sheet never opens over a keyboard left up behind it.
   const openHome = useCallback(() => {
     composerPaneRef.current?.dismiss();
@@ -537,6 +525,26 @@ export function GoatBotScreen(props: GoatBotScreenProps & { readonly directRoste
     });
   }, [caughtUp, reducedMotion]);
   const attentionIndex = useMobileAttentionScroll(listRef, unread.items, props.attentionRequest);
+  const hasAlertRequestBanner =
+    attentionIndex < 0 &&
+    props.attentionRequest !== undefined &&
+    session.historyEnvironmentId !== null &&
+    taskId !== undefined;
+  // Apply header clearance above the feed ONLY when pinned top chrome actually renders; otherwise
+  // leave paddingTop at 0 so the feed reaches under the iOS V5 sibling header and UIKit/native
+  // feed insets align the resting top.
+  const hasIosTopChrome =
+    taskId !== undefined ||
+    member?.state === "deleted" ||
+    hasBanner ||
+    Boolean(homeError) ||
+    showChatSwitcher ||
+    hasAlertRequestBanner ||
+    hasPoolFailover ||
+    hasUnreadProactiveBriefing;
+  const topChromeInset =
+    Platform.OS === "android" ? insets.top : hasIosTopChrome ? topInset : 0;
+  const feedTopOverlayOffset = Platform.OS === "ios" && !hasIosTopChrome ? topInset : 0;
   // Earlier messages load as the person drags up toward the top, and the rows they read hold still.
   const historyControls = useGoatBotHistoryControls(session.historyEnvironmentId, session.threadId);
   const earlierHistory = useGoatBotEarlierHistory({
@@ -1122,7 +1130,9 @@ export function GoatBotScreen(props: GoatBotScreenProps & { readonly directRoste
             {homeError}
           </Text>
         ) : null}
-        {chatBot && chatTabs ? <MobileBotChatSwitcher bot={chatBot} tabs={chatTabs} hostSupports={session.chatTabsSupported} /> : null}
+        {showChatSwitcher && chatBot && chatTabs ? (
+          <MobileBotChatSwitcher bot={chatBot} tabs={chatTabs} hostSupports={session.chatTabsSupported} />
+        ) : null}
         <MobileGoatBotAlertRequest
           requestId={attentionIndex < 0 ? props.attentionRequest : undefined}
           environmentId={session.historyEnvironmentId}

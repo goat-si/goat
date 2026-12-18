@@ -1,5 +1,5 @@
-import { botThreadKey } from "../host/cardSelectors.ts";
-import { botRows, type HostState } from "../host/store.ts";
+import { botIdOfSessionThread, botThreadKey } from "../host/cardSelectors.ts";
+import type { HostState } from "../host/store.ts";
 import { poolMainRows, type PoolSnapshot } from "../bot-home/poolMainBot.ts";
 import type { UiState } from "../ui-state/uiState.ts";
 import { notificationRoute } from "./cards.ts";
@@ -31,6 +31,6 @@ export function openThreadPatch(
       ? { mode: "bots", botId: route.botId, panelThreadId: null }
       : { mode: "bots", botId: route.botId, panelThreadId: threadId, panelOpen: true };
   }
-  const bot = botRows(state as HostState).find((r) => r.threadId === threadId);
-  return bot ? { mode: "bots", botId: bot.botId, panelThreadId: null } : { mode: "threads", threadId };
+  const botId = botIdOfSessionThread(state, threadId);
+  return botId ? { mode: "bots", botId, panelThreadId: null } : { mode: "threads", threadId };
 }

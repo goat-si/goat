@@ -16,7 +16,7 @@ import { fetch } from "expo/fetch";
 import { File } from "expo-file-system";
 import { useNavigation, usePreventRemove } from "@react-navigation/native";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { Keyboard, Platform, Pressable, ScrollView, TextInput, View } from "react-native";
+import { Keyboard, Platform, Pressable, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { PierreEntryIcon } from "../../components/PierreEntryIcon";
@@ -28,6 +28,7 @@ import { EmptyState } from "../../components/ui/EmptyState";
 import { Progress } from "../../components/ui/Progress";
 import { Toolbar } from "../../components/ui/Toolbar";
 import { useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
+import { NativeHeaderTopInset } from "../../native/NativeHeaderTopInset";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
 import * as Dialog from "../../components/ui/Dialog";
@@ -585,7 +586,7 @@ export function ZipArchiveView(props: {
           }}
         />
       ) : (
-        <View className="flex-1" style={{ paddingTop: headerInset }}>
+        <NativeHeaderTopInset className="flex-1">
           {state.status === "loading" ? (
             props.isLocal || state.receivedBytes === 0 ? (
               <FilePreviewLoading message={gt("Opening ZIP...")} />
@@ -600,7 +601,7 @@ export function ZipArchiveView(props: {
           ) : (
             <ZipArchiveFailure failure={state.failure} onRetry={retry} onSave={props.onSave} />
           )}
-        </View>
+        </NativeHeaderTopInset>
       )}
       {selected ? (
         <View className="absolute inset-0">
@@ -849,55 +850,64 @@ function ZipEntryView(props: {
           </Toolbar.Menu>
         </Toolbar>
       )}
-      {showSwitch && text ? <FileModeSwitch rendered={rendered} onChange={setRendered} /> : null}
-      {content.status === "failed" ? (
-        <ScrollView contentContainerClassName="flex-grow items-center justify-center px-6">
-          <EmptyState
-            variant="plain"
-            title={content.title}
-            detail={content.message}
-            action={
-              <Button
-                tone="primary"
-                label={gt("Save file")}
-                loading={busy === "save"}
-                onPress={save}
-              />
-            }
+      <NativeHeaderTopInset enabled={Boolean(showSwitch && text)} className="flex-1">
+        {showSwitch && text ? <FileModeSwitch rendered={rendered} onChange={setRendered} /> : null}
+        {content.status === "failed" ? (
+          <NativeScrollView
+            contentInsetAdjustmentBehavior={showSwitch && text ? "never" : "automatic"}
+            contentContainerClassName="flex-grow items-center justify-center px-6"
+          >
+            <EmptyState
+              variant="plain"
+              title={content.title}
+              detail={content.message}
+              action={
+                <Button
+                  tone="primary"
+                  label={gt("Save file")}
+                  loading={busy === "save"}
+                  onPress={save}
+                />
+              }
+            />
+          </NativeScrollView>
+        ) : viewerKind && uri && !viewerOpen ? (
+          // Closing the viewer stays here so Save and Add to chat remain reachable.
+          <NativeHeaderTopInset
+            enabled={!(showSwitch && text)}
+            className="flex-1 items-center justify-center bg-sheet px-6"
+          >
+            <EmptyState
+              title={viewerError ? gt("No preview for this file") : entry.name}
+              detail={viewerError ?? gt("Open it in the file viewer, save it, or add it to chat.")}
+              actionLabel={gt("Open in file viewer")}
+              onAction={openViewer}
+            />
+          </NativeHeaderTopInset>
+        ) : (
+          <AttachmentDocumentBody
+            document={{
+              kind,
+              activeMode,
+              uri,
+              content: text,
+              table,
+              error: null,
+              needsText: isText,
+              retry: () => setRevision((value) => value + 1),
+              revision,
+            }}
+            name={entry.name}
+            environmentId={props.environmentId}
+            htmlRender={false}
+            archiveHtml={previewKind === "html"}
+            topInsetHandled={Platform.OS === "ios" && Boolean(showSwitch && text)}
+            nativeViewer={viewerKind ? (uri ? "open" : "pending") : null}
+            nativeError={null}
+            onOpenNative={openViewer}
           />
-        </ScrollView>
-      ) : viewerKind && uri && !viewerOpen ? (
-        // Closing the viewer stays here so Save and Add to chat remain reachable.
-        <View className="flex-1 items-center justify-center bg-sheet px-6">
-          <EmptyState
-            title={viewerError ? gt("No preview for this file") : entry.name}
-            detail={viewerError ?? gt("Open it in the file viewer, save it, or add it to chat.")}
-            actionLabel={gt("Open in file viewer")}
-            onAction={openViewer}
-          />
-        </View>
-      ) : (
-        <AttachmentDocumentBody
-          document={{
-            kind,
-            activeMode,
-            uri,
-            content: text,
-            table,
-            error: null,
-            needsText: isText,
-            retry: () => setRevision((value) => value + 1),
-            revision,
-          }}
-          name={entry.name}
-          environmentId={props.environmentId}
-          htmlRender={false}
-          archiveHtml={previewKind === "html"}
-          nativeViewer={viewerKind ? (uri ? "open" : "pending") : null}
-          nativeError={null}
-          onOpenNative={openViewer}
-        />
-      )}
+        )}
+      </NativeHeaderTopInset>
       {viewerKind && uri && viewerOpen ? (
         <FilePreviewModal
           source={{ kind: viewerKind, name: entry.name, mimeType, uri }}

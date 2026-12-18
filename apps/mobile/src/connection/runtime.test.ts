@@ -118,6 +118,7 @@ import {
   MAX_PERSISTED_THREAD_BASELINE_TOTAL_BYTES,
   MAX_SHELL_BASELINE_BYTES,
   MAX_THREAD_BASELINE_BYTES,
+  MOBILE_BOT_ROSTER_WAIT_MS,
   MOBILE_HYBRID_SOCKET_CAP_ENABLED,
   createMobileGoat2CursorPersistence,
   flushGoat2CursorPersistenceSync,
@@ -336,6 +337,12 @@ const makeMobileRegistryHarness = (options: {
   });
 
 describe("mobile connection runtime governor + registry coordination", () => {
+  it("gives every bot roster read the phone's longer budget at startup", async () => {
+    const { goat2BotRosterListWaitMs } = await import("@goat2/client-runtime/connection");
+    expect(MOBILE_BOT_ROSTER_WAIT_MS).toBe(15_000);
+    expect(goat2BotRosterListWaitMs()).toBe(MOBILE_BOT_ROSTER_WAIT_MS);
+  });
+
   it("re-exports the hybrid cap switch in lockstep with governor-instance", () => {
     expect(MOBILE_HYBRID_SOCKET_CAP_ENABLED).toBe(false);
     expect(isMobileHybridSocketCapEnabled({})).toBe(false);

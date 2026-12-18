@@ -139,6 +139,8 @@ describe("dark mode surface tokens", () => {
       "threads/StatusBanners.tsx",
       "threads/ContextUsageRing.tsx",
       "providers/ModelChip.tsx",
+      "providers/ModelPickerPanel.tsx",
+      "providers/ComposerEffortPopover.tsx",
       "providers/ProviderDetail.tsx",
       "composer/V1ThreadComposer.tsx",
       "composer/ComposerPromptEditor.tsx",
@@ -191,6 +193,10 @@ describe("dark mode surface tokens", () => {
 
     const modelChip = readSrc("providers/ModelChip.tsx");
     expect(modelChip).toContain("var(--goat2-surface-muted, #F3F3F3)");
-    expect(modelChip).toContain("var(--goat2-popover, #FFFFFF)");
+    // Composer controls v23: the picker tray, raised card and effort popover take their surfaces from theme tokens.
+    const composerControls = readSrc("providers/composerControls.css");
+    expect(composerControls).toContain("background-color: var(--surface-popover);");
+    expect(composerControls).toContain("background-color: var(--surface-bevel-outer);");
+    expect(composerControls).not.toMatch(/#[0-9A-Fa-f]{3,8}\b/);
   });
 });

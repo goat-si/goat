@@ -47,6 +47,7 @@ export {
   setDefaultGoat2ShellCursorPersistence,
   type Goat2ShellCursorPersistence,
 } from "../goat2/shellMethod.ts";
+export { goat2BotRosterListWaitMs, setGoat2BotRosterListWaitMs } from "../goat2/botMethods.ts";
 export {
   retireGoat2ThreadCursor,
   setDefaultGoat2ThreadCursorPersistence,

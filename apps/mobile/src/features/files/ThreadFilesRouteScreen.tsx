@@ -59,7 +59,7 @@ import { useFileTreeEntries } from "./useFileTreeEntries";
 import { useWorkspaceNewFolder } from "./useWorkspaceNewFolder";
 import { preloadWorkspaceFileContents } from "./preload-workspace-file";
 import { FileSourceSurface } from "./FileSourceSurface";
-import { useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
+import { NativeHeaderTopInset } from "../../native/NativeHeaderTopInset";
 import { ThreadFileNavigatorPane } from "./thread-file-navigator-pane";
 import { FileHeader, FilesBrowserHeader } from "./ThreadFilesHeaders";
 import { FilesUnavailable } from "./FilesUnavailable";
@@ -140,14 +140,13 @@ function FileContent(props: {
   // Reopening a mutable host file must not reuse a poster from an earlier visit.
   const gt = useSafeGT();
   const thumbnailInstanceId = useId();
-  const insets = useSafeAreaInsets();
-  const columnMetrics = useNativeColumnLayoutMetrics();
 
   const isMarkdown = isMarkdownPreviewFile(props.relativePath);
   const delimiter = filePreviewDelimiter({ name: props.relativePath });
   const isBrowserFile = isWorkspaceBrowserPreviewPath(props.relativePath);
-  const reservedHeaderInset =
-    Platform.OS === "ios" && props.truncated && !props.hasModeSwitch ? (columnMetrics?.safeArea.top ?? insets.top) : 0;
+  const modeSwitchHandledTop = Platform.OS === "ios" && props.hasModeSwitch;
+  const wrapTruncatedTop = props.truncated && !props.hasModeSwitch;
+  const innerTopHandled = modeSwitchHandledTop || (Platform.OS === "ios" && props.truncated);
   const isImageFile = isWorkspaceImagePreviewPath(props.relativePath);
   const isVideoFile = isVideoPreviewFile(props.relativePath);
   const isAudioFile = isAudioPreviewFile(props.relativePath);
@@ -186,10 +185,11 @@ function FileContent(props: {
     );
   }
 
+  if (props.activeMode === "preview" && (isBrowserFile || (isImageFile && isSvgImagePreviewFile(props.relativePath)))) {
+    return <WorkspaceFileWebPreview uri={props.previewUri} topInsetHandled={modeSwitchHandledTop} />;
+  }
+
   if (props.activeMode === "preview" && isImageFile) {
-    if (isSvgImagePreviewFile(props.relativePath)) {
-      return <WorkspaceFileWebPreview uri={props.previewUri} />;
-    }
     return (
       <WorkspaceFileImagePreview
         accessibilityLabel={basename(props.relativePath)}
@@ -198,10 +198,6 @@ function FileContent(props: {
         onRetry={props.onRetryPreview}
       />
     );
-  }
-
-  if (props.activeMode === "preview" && isBrowserFile) {
-    return <WorkspaceFileWebPreview uri={props.previewUri} />;
   }
 
   if (props.fileError && props.fileContents === null) {
@@ -217,14 +213,21 @@ function FileContent(props: {
   }
 
   return (
-    <View className="flex-1 bg-sheet" style={{ paddingTop: reservedHeaderInset }}>
+    <NativeHeaderTopInset
+      enabled={wrapTruncatedTop}
+      className="flex-1 bg-sheet"
+      style={wrapTruncatedTop ? undefined : { paddingTop: 0 }}
+    >
       {props.truncated ? (
         <FilePreviewNotice title={gt("Partial file")}>
           {gt("Preview limited to the first 1 MB of a truncated file.")}
         </FilePreviewNotice>
       ) : null}
       {props.activeMode === "preview" && delimiter ? (
-        <DelimitedFilePreview table={parseDelimitedPreview(props.fileContents, delimiter)} />
+        <DelimitedFilePreview
+          table={parseDelimitedPreview(props.fileContents, delimiter)}
+          topInsetHandled={innerTopHandled}
+        />
       ) : props.activeMode === "preview" && isMarkdown ? (
         <FileMarkdownPreview
           cwd={props.cwd}
@@ -232,6 +235,7 @@ function FileContent(props: {
           markdown={props.fileContents}
           relativePath={props.relativePath}
           threadId={props.threadId}
+          topInsetHandled={innerTopHandled}
           onRefresh={props.onRefresh}
         />
       ) : (
@@ -245,7 +249,7 @@ function FileContent(props: {
           onRefresh={props.onRefresh}
         />
       )}
-    </View>
+    </NativeHeaderTopInset>
   );
 }
 

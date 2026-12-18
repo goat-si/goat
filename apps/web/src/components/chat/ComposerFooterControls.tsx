@@ -33,6 +33,8 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
   runtimeModeOptions: ReadonlyArray<RuntimeModeOption>;
   size?: "sm" | "xs";
   hidden?: boolean;
+  /** Composer controls v23: the permission control shows only its icon; the name stays for screen readers and the tooltip. */
+  labelHidden?: boolean;
   onToggleInteractionMode: () => void;
   onRuntimeModeChange: (mode: RuntimeMode) => void;
 }) {
@@ -100,6 +102,7 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
                 showChevron={false}
                 className={cn(
                   isFullAccess && "text-(--fg-primary)",
+                  props.labelHidden && "px-1.5",
                 )}
               />
             }
@@ -109,7 +112,7 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
               size={size}
               className={isFullAccess ? "text-current" : undefined}
             />
-            <SelectValue data-composer-control-label>{m(runtimeModeOption.label)}</SelectValue>
+            <SelectValue data-composer-control-label className={props.labelHidden ? "sr-only" : undefined}>{m(runtimeModeOption.label)}</SelectValue>
           </TooltipTrigger>
           <SelectPopup alignItemWithTrigger={false} className="p-1" {...composerFloatingLayerProps}>
             {props.runtimeModeOptions.map((option) => {

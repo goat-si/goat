@@ -38,7 +38,7 @@ export function NativeColumnContent(props: {
                     Keep a static surface during handoff and never evaluate an idle page's body. */}
                 {tab === null ? props.children : (
                   <>
-                    {!visible ? <TransitionRows /> : null}
+                    {!visible ? <TransitionRows insetTop /> : null}
                     {tab.prewarming ? null : (
                       <Activity mode={visible ? "visible" : "hidden"}>{props.children}</Activity>
                     )}

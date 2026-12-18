@@ -2,6 +2,7 @@ import { Component, useState, type ReactNode } from "react";
 import { ScrollView, View } from "react-native";
 
 import { useSafeGT } from "../i18n/safeGT";
+import { NativeHeaderTopInset } from "../native/NativeHeaderTopInset";
 import { AppText as Text } from "./ui/AppText";
 import { Button } from "./ui/Button";
 import { copyTextWithHaptic } from "../lib/copyTextWithHaptic";
@@ -95,13 +96,15 @@ export function RenderFailureView(
   const preview = errorDetailsPreview(props.details);
   const location = errorDetailsLocation(props.details);
   return (
-    <ScrollView
-      className="flex-1 bg-screen"
-      contentContainerClassName="flex-grow items-center justify-center gap-5 px-6 py-8"
-      contentContainerStyle={
-        props.bottomInset ? { paddingBottom: 32 + props.bottomInset } : undefined
-      }
-    >
+    <NativeHeaderTopInset className="flex-1 bg-screen">
+      <ScrollView
+        contentInsetAdjustmentBehavior="never"
+        className="flex-1 bg-screen"
+        contentContainerClassName="flex-grow items-center justify-center gap-5 px-6 py-8"
+        contentContainerStyle={
+          props.bottomInset ? { paddingBottom: 32 + props.bottomInset } : undefined
+        }
+      >
       <Text accessibilityRole="header" className="text-center text-xl font-goat-bold">
         {title}
       </Text>
@@ -139,6 +142,7 @@ export function RenderFailureView(
           ) : null}
         </View>
       ) : null}
-    </ScrollView>
+      </ScrollView>
+    </NativeHeaderTopInset>
   );
 }

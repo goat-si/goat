@@ -27,6 +27,7 @@ import type { AppBarAction } from "../../components/ui/AppBar.types";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { useSafeGT } from "../../i18n/safeGT";
+import { NativeHeaderTopInset } from "../../native/NativeHeaderTopInset";
 import { openSettings } from "../settings/settings-navigation";
 import { sanitizeMobileMediaError } from "./displayFormat";
 import { MEDIA_STUDIO_MOTION, mediaTimingConfig } from "./motion";
@@ -113,7 +114,7 @@ export function MobileMediaStudioScreen({ route }: StaticScreenProps<{ environme
       <View className="flex-1 bg-screen">
         <AppBar title={gt("Media")} sidebar={false} onBack={() => navigation.goBack()} />
         <SafeAreaView className="flex-1" edges={["bottom", "left", "right"]}>
-          <View className="flex-1 items-center justify-center gap-3 px-6">
+          <NativeHeaderTopInset className="flex-1 items-center justify-center gap-3 px-6">
             <View className="size-12 items-center justify-center rounded-2xl border border-border bg-card-alt">
               <SymbolView name="photo" size={24} tintColorClassName="accent-icon-muted" />
             </View>
@@ -121,7 +122,7 @@ export function MobileMediaStudioScreen({ route }: StaticScreenProps<{ environme
             <Text className="text-center text-sm text-foreground-muted">
               {gt("Connect to a GOAT host to browse your library and generate media.")}
             </Text>
-          </View>
+          </NativeHeaderTopInset>
         </SafeAreaView>
       </View>
     );
@@ -195,6 +196,7 @@ export function MobileMediaStudioContent({ controller }: { readonly controller: 
         actions={headerActions}
       />
       <SafeAreaView className="bg-screen" style={{ flex: 1 }} edges={["left", "right"]}>
+      <NativeHeaderTopInset className="flex-1">
 
       <View className="flex-row gap-2 px-4 py-2">
         {MEDIA_LIBRARY_FILTERS.map((filter) => {
@@ -223,6 +225,7 @@ export function MobileMediaStudioContent({ controller }: { readonly controller: 
         {/* One gallery entry holds the masonry columns; extraData re-renders it as the library, the clock and picking change. */}
         <LegendList
           recycleItems
+          contentInsetAdjustmentBehavior="never"
           estimatedItemSize={192}
           extraData={{ state, now, picking }}
           style={{ flex: 1 }}
@@ -334,6 +337,8 @@ export function MobileMediaStudioContent({ controller }: { readonly controller: 
           />
         </View>
       </KeyboardAvoidingView>
+      </NativeHeaderTopInset>
+      </SafeAreaView>
 
       {providersOpen ? (
         <MobileMediaProvidersSheet controller={controller} onClose={() => setProvidersOpen(false)} />
@@ -363,7 +368,6 @@ export function MobileMediaStudioContent({ controller }: { readonly controller: 
           }}
         />
       ) : null}
-      </SafeAreaView>
     </View>
   );
 }

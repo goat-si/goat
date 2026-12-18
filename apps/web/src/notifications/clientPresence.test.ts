@@ -23,7 +23,7 @@ describe("startClientPresence", () => {
         connListeners.add(listener);
         return () => connListeners.delete(listener);
       },
-      getSnapshot: () => ({ state: { cards: {}, bots: {} } }),
+      getSnapshot: () => ({ state: { cards: {}, bots: {}, cardsCaughtUp: true } }),
     };
 
     vi.spyOn(document, "hasFocus").mockReturnValue(true);

@@ -70,7 +70,7 @@ import {
   useNativeColumnLayoutMetrics,
   useNativeLayoutMetrics,
 } from "../../native/native-layout-metrics";
-import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../native/native-glass";
+import { IOS_NAV_BAR_HEIGHT } from "../../lib/layoutMetrics";
 import { useNativeWorkspaceColumnsSupported } from "../../native/NativeWorkspaceColumns";
 import { useThreadSearch } from "../../state/queries";
 import { requestThreadMessageJump } from "../threads/threadMessageJump";
@@ -120,6 +120,8 @@ import { useFabScroll } from "./FabScrollContext";
 import { holdLaunchSplashForHomeRows, settleLaunchSplashHomeRows } from "./home-launch-splash";
 import { useWorkspaceTabs } from "../workspace/WorkspaceTabsContext";
 import { WorkspaceTabHeaderAboveContext } from "../workspace/workspace-tab-header-context";
+import { useNativeHeaderHeightContext } from "../../native/headerHeightBridge";
+import { useNativeHeaderTopInsetConsumed } from "../../native/NativeHeaderTopInset";
 import { ThreadListFilters } from "./ThreadListFilters";
 import { DecisionInboxRow } from "../decisions/DecisionInboxRow";
 import { useRetryEnvironment } from "../connection/useRetryEnvironment";
@@ -272,6 +274,7 @@ function HomeThreadList(props: HomeScreenProps) {
   const [initialScrollOffset] = useState(() => workspace?.getScrollOffset("threads") ?? 0);
   const primaryColumn = use(NativePrimaryColumnContext);
   const tabHeaderAbove = use(WorkspaceTabHeaderAboveContext);
+  const topInsetConsumed = useNativeHeaderTopInsetConsumed();
   const usesAndroidSheetChrome = Platform.OS === "android" && !tabHeaderAbove;
   const contentBackground = primaryColumn ? "bg-drawer" : "bg-screen";
   const containerClassName = cn(
@@ -286,6 +289,7 @@ function HomeThreadList(props: HomeScreenProps) {
   const openSwipeableRef = useRef<SwipeableMethods | null>(null);
   const homeScrollGesture = useNativeGesture();
   const insets = useSafeAreaInsets();
+  const headerHeight = useNativeHeaderHeightContext();
   const { fabClearance } = useAndroidControlSizing();
   const screenMetrics = useNativeLayoutMetrics();
   const contentSideInsets = usesNativeWorkspaceColumns
@@ -864,7 +868,10 @@ function HomeThreadList(props: HomeScreenProps) {
                 : tabHeaderAbove && workspace && workspace.bottomClearance > 0
                   ? workspace.bottomClearance
                   : Math.max(insets.bottom, 24),
-            paddingTop: NATIVE_LIQUID_GLASS_SUPPORTED && !tabHeaderAbove ? insets.top + 72 : 0,
+            paddingTop:
+              Platform.OS === "ios" && !tabHeaderAbove && !topInsetConsumed
+                ? (columnMetrics?.safeArea.top ?? headerHeight ?? insets.top + IOS_NAV_BAR_HEIGHT)
+                : 0,
             paddingLeft: (emptyState.showSkeleton ? 0 : 32) + (contentSideInsets?.left ?? 0),
             paddingRight: (emptyState.showSkeleton ? 0 : 32) + (contentSideInsets?.right ?? 0),
           }}

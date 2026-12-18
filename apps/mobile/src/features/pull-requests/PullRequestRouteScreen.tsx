@@ -67,6 +67,7 @@ import { useWorkspaceSidebarHeaderItem } from "../layout/useWorkspaceSidebarHead
 import { useAndroidWorkspaceBack } from "../workspace/useAndroidWorkspaceNavigation";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
+import { NativeHeaderTopInset } from "../../native/NativeHeaderTopInset";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { usePullRequestConnected } from "./usePullRequestConnected";
 import { usePullRequestLiveChecks } from "./usePullRequestLiveChecks";
@@ -170,7 +171,7 @@ export function PullRequestRouteScreen({ route }: StaticScreenProps<PullRequestP
   ) : (
     <View className="flex-1 bg-screen">
       <NativeStackScreenOptions options={{ title: `#${route.params.number}` }} />
-      <TransitionRows />
+      <TransitionRows insetTop />
     </View>
   );
 }
@@ -810,9 +811,9 @@ export function PullRequestFileRouteScreen(props: PullRequestFileRouteProps) {
       {Platform.OS === "android" ? (
         <AndroidScreenHeader title={title} onBack={() => navigation.goBack()} />
       ) : null}
-      <View className="flex-1 items-center justify-center">
+      <NativeHeaderTopInset className="flex-1 items-center justify-center">
         <AppActivityIndicator accessibilityLabel={gt("Loading changes")} />
-      </View>
+      </NativeHeaderTopInset>
     </View>
   );
 }
@@ -1032,6 +1033,9 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
         : gt("{count} tests hidden", { count: filter.hiddenCount })
       : null;
   const headerBaseLabel = `${commit ? commit.slice(0, 7) : `#${route.params.number}`} · ${headerFileCountLabel}`;
+  const hasTopBanner = Boolean(replacingDraftId || viewed.error || staleDiff);
+  const hasReadStatusBanner = Boolean(diffUnavailable || loadingDiff || result.error);
+  const hasAnyTopBanner = hasTopBanner || hasReadStatusBanner;
   return (
     <View className={Platform.OS === "android" ? "flex-1 bg-header" : "flex-1 bg-screen"}>
       <NativeStackScreenOptions
@@ -1152,34 +1156,35 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
           ) : null}
         </Toolbar.Menu>
       </Toolbar>
-      {replacingDraftId ? (
-        <Text className="px-4 py-2 text-xs text-foreground-muted">
-          {gt("Select a current line, then choose “Move draft to this line” from its menu.")}
-        </Text>
-      ) : null}
-      {viewed.error ? (
-        <Text className="px-4 py-2 text-xs text-danger-foreground">{viewed.error}</Text>
-      ) : null}
-      {staleDiff ? (
-        <View
-          className="flex-row items-center gap-2 px-4 py-2"
-          style={{ paddingTop: Platform.OS === "ios" ? insets.top + 8 : 8 }}
-        >
-          <Text className="min-w-0 flex-1 text-xs text-foreground-muted">
-            {gt("The branch changed. Reload before adding line comments.")}
-          </Text>
-          <Button
-            label={gt("Reload changes")}
-            onPress={() => {
-              if (resetOnReload) navigation.setParams(resetOnReload);
-              result.refresh();
-              setDiffHead({ scopeKey, sha: detail.data?.headSha ?? null });
-              jumpStarted.current = false;
-              setSelectedRowId(null);
-              setCollapsedIds(EMPTY_IDS);
-            }}
-          />
-        </View>
+      {hasTopBanner ? (
+        <NativeHeaderTopInset flex={false}>
+          {replacingDraftId ? (
+            <Text className="px-4 py-2 text-xs text-foreground-muted">
+              {gt("Select a current line, then choose “Move draft to this line” from its menu.")}
+            </Text>
+          ) : null}
+          {viewed.error ? (
+            <Text className="px-4 py-2 text-xs text-danger-foreground">{viewed.error}</Text>
+          ) : null}
+          {staleDiff ? (
+            <View className="flex-row items-center gap-2 px-4 py-2">
+              <Text className="min-w-0 flex-1 text-xs text-foreground-muted">
+                {gt("The branch changed. Reload before adding line comments.")}
+              </Text>
+              <Button
+                label={gt("Reload changes")}
+                onPress={() => {
+                  if (resetOnReload) navigation.setParams(resetOnReload);
+                  result.refresh();
+                  setDiffHead({ scopeKey, sha: detail.data?.headSha ?? null });
+                  jumpStarted.current = false;
+                  setSelectedRowId(null);
+                  setCollapsedIds(EMPTY_IDS);
+                }}
+              />
+            </View>
+          ) : null}
+        </NativeHeaderTopInset>
       ) : null}
       <View
         className={
@@ -1190,15 +1195,15 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
         collapsable={false}
         style={{ marginHorizontal: Platform.OS === "android" && layout.usesSplitView ? 4 : 0 }}
       >
-        {diffUnavailable || loadingDiff || result.error ? (
-          <View style={{ paddingTop: Platform.OS === "ios" && !staleDiff ? insets.top : 0 }}>
+        {hasReadStatusBanner ? (
+          <NativeHeaderTopInset enabled={!hasTopBanner} flex={false}>
             <PullRequestReadStatus
               pending={loadingDiff}
               error={result.error}
               unavailable={diffUnavailable}
               terminology={terminology}
             />
-          </View>
+          </NativeHeaderTopInset>
         ) : null}
         {NativeDiffView && data.rows.length && !seekingFile ? (
           <View className="flex-1" collapsable={false}>
@@ -1273,7 +1278,7 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
               appearanceScheme={themeAppearance}
               rowHeight={nativeReviewDiffStyle.rowHeight}
               contentWidth={NATIVE_REVIEW_DIFF_CONTENT_WIDTH}
-              contentInsetTop={Platform.OS === "ios" ? (staleDiff ? 0 : insets.top) : undefined}
+              contentInsetTop={Platform.OS === "ios" ? (hasAnyTopBanner ? 0 : insets.top) : undefined}
               contentInsetBottom={Platform.OS === "android" ? toolbarHeight : insets.bottom}
               contentResetKey={`pull-request:${route.params.environmentId}:${route.params.repository}:${route.params.number}:${commit ?? "all"}`}
             />
@@ -1283,22 +1288,24 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
           !result.isPending &&
           !result.error &&
           !seekingFile ? (
-          <View style={{ paddingTop: Platform.OS === "ios" ? insets.top : 0 }}>
+          <NativeHeaderTopInset enabled={!hasAnyTopBanner} flex={false}>
             <EmptyState
               title={gt("Only test files changed")}
               detail={gt("Test files are hidden from this review.")}
               action={<Button label={gt("Show test files")} tone="contrast" onPress={filter.showAll} />}
               variant="plain"
             />
-          </View>
+          </NativeHeaderTopInset>
         ) : !result.isPending && !result.error && !seekingFile ? (
-          <EmptyState
-            title={gt("Diff unavailable")}
-            detail={gt("Open this {singular} on its provider to view the changes.", {
-              singular: terminology.singular,
-            })}
-            variant="plain"
-          />
+          <NativeHeaderTopInset enabled={!hasAnyTopBanner} flex={false}>
+            <EmptyState
+              title={gt("Diff unavailable")}
+              detail={gt("Open this {singular} on its provider to view the changes.", {
+                singular: terminology.singular,
+              })}
+              variant="plain"
+            />
+          </NativeHeaderTopInset>
         ) : null}
         {result.nextCursor && result.isPending && data.rows.length && !seekingFile ? (
           <View className="flex-row items-center justify-center gap-2 py-2">

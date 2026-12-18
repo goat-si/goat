@@ -21,15 +21,18 @@ export { openThreadPatch };
 /** Threads on screen: thread mode's thread; in inbox mode the selected detail thread; in bot mode the bot's chat, worker
  * panel, and split thread. The Pool's main bot on another desktop (poolMain) is the main row there, under its
  * machine-scoped key. */
-export function threadsOnScreen(ui: UiState, state: Pick<HostState, "cards" | "bots">, poolMain: PoolSnapshot = null): string[] {
+export function threadsOnScreen(ui: UiState, state: Pick<HostState, "cards" | "bots" | "cardsCaughtUp">, poolMain: PoolSnapshot = null): string[] {
   if (ui.mode === "threads") return ui.threadId ? [ui.threadId] : [];
   if (ui.mode === "inbox") {
     const selected = activeInboxThreadId();
     return selected ? [selected] : [];
   }
   if (ui.mode !== "bots") return [];
-  const rows = poolMain ? poolMainRows(state.cards, poolMain) : botRows(state as HostState);
-  const bot = rows.find((r) => r.botId === ui.botId) ?? rows.find((r) => r.role === "main");
+  const rows = poolMain ? poolMainRows(state.cards, poolMain) : botRows(state);
+  // As the workspace selects (usePoolSelection): before the local roster is complete, a selected bot not here yet is
+  // waited for instead of falling back to main.
+  const waiting = !poolMain && !state.cardsCaughtUp && Boolean(ui.botId);
+  const bot = rows.find((r) => r.botId === ui.botId) ?? (waiting ? undefined : rows.find((r) => r.role === "main"));
   const ids: string[] = [];
   const key = bot && botThreadKey(bot);
   if (key) ids.push(key);
@@ -135,7 +138,20 @@ export function ThreadNotifications({ ui }: { ui: UiStore }) {
     const stopPresence = startClientPresence({
       client,
       ui,
-      subscribeRoster: poolMainReaderFor(client).subscribe,
+      subscribeRoster: (onChange) => {
+        const stopPool = poolMainReaderFor(client).subscribe(onChange);
+        // Standalone, the bot on screen follows the local profiles and the roster answer (botRows): after a host
+        // restart they arrive after the cards, so presence is told again when they change.
+        const roster = () => { const { bots, cardsCaughtUp } = client.getSnapshot().state; return { bots, cardsCaughtUp }; };
+        let seen = roster();
+        const stopLocal = client.subscribe(() => {
+          const next = roster();
+          if (next.bots === seen.bots && next.cardsCaughtUp === seen.cardsCaughtUp) return;
+          seen = next;
+          onChange();
+        });
+        return () => { stopLocal(); stopPool(); };
+      },
       openThreadIds: (uiState, state) => threadsOnScreen(uiState, state, poolMain()),
       isDesktop: () => Boolean(window.goat2Desktop),
       bannersDeliverable: () =>

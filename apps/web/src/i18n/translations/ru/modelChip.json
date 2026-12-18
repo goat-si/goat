@@ -1,4 +1,5 @@
 {
+  "modelChip.changeModel": "Сменить модель ({model})",
   "modelChip.deferred.cancel": "Отмена",
   "modelChip.deferred.cancelAria": "Отменить отложенное переключение на {model}",
   "modelChip.deferred.notice": "Переключение на {model} в следующем ходе",
@@ -18,5 +19,18 @@
   "modelChip.effort.ultrafast": "Сверхбыстрый",
   "modelChip.effort.xhigh": "Очень высокий",
   "modelChip.error.changeFailed": "Не удалось сменить модель.",
-  "modelChip.remoteLocked": "Этот тред выполняется на {machine}. Меняйте его модель на той машине."
+  "modelChip.noReasoning": "У этой модели нет уровней рассуждения",
+  "modelChip.off": "Выкл",
+  "modelChip.on": "Вкл",
+  "modelChip.options": "Параметры",
+  "modelChip.persistent": "Постоянно",
+  "modelChip.remoteLocked": "Этот тред выполняется на {machine}. Меняйте его модель на той машине.",
+  "modelChip.short.medium": "Сред",
+  "modelChip.short.minimal": "Мин",
+  "modelChip.short.persistent": "Пост",
+  "modelChip.short.ultracode": "Ультра",
+  "modelChip.short.xhigh": "Макс",
+  "modelChip.speed.cycle": "Скорость: {speed}. Нажмите, чтобы переключить",
+  "modelChip.speed.fastHint": "Быстрее ответы, больше расход",
+  "modelChip.speed.standardHint": "Обычная скорость"
 }

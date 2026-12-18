@@ -1,4 +1,5 @@
 {
+  "modelChip.changeModel": "更换模型 ({model})",
   "modelChip.deferred.cancel": "取消",
   "modelChip.deferred.cancelAria": "取消切换到 {model} 的待处理操作",
   "modelChip.deferred.notice": "下一轮将切换到 {model}",
@@ -18,5 +19,18 @@
   "modelChip.effort.ultrafast": "极速",
   "modelChip.effort.xhigh": "超高",
   "modelChip.error.changeFailed": "无法更改模型。",
-  "modelChip.remoteLocked": "此线程在 {machine} 上运行。请在那台设备上更改其模型。"
+  "modelChip.noReasoning": "此模型没有推理档位",
+  "modelChip.off": "关",
+  "modelChip.on": "开",
+  "modelChip.options": "选项",
+  "modelChip.persistent": "持续",
+  "modelChip.remoteLocked": "此线程在 {machine} 上运行。请在那台设备上更改其模型。",
+  "modelChip.short.medium": "中",
+  "modelChip.short.minimal": "最低",
+  "modelChip.short.persistent": "持续",
+  "modelChip.short.ultracode": "Ultra",
+  "modelChip.short.xhigh": "超高",
+  "modelChip.speed.cycle": "速度：{speed}。点击切换",
+  "modelChip.speed.fastHint": "响应更快，用量更多",
+  "modelChip.speed.standardHint": "默认速度"
 }
