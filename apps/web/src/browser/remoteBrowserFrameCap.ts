@@ -118,23 +118,48 @@ function readQuantizedDevicePixelRatio(): number {
 
 function subscribeDevicePixelRatio(onChange: () => void): () => void {
   if (typeof window === "undefined") return () => undefined;
-  window.addEventListener("resize", onChange);
+  let active = true;
   let media: MediaQueryList | null = null;
-  const onMediaChange = () => {
-    onChange();
-  };
-  if (typeof window.matchMedia === "function") {
-    const current = Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
-    media = window.matchMedia(`(resolution: ${current}dppx)`);
-    if (typeof media.addEventListener === "function") {
-      media.addEventListener("change", onMediaChange);
-    }
-  }
-  return () => {
-    window.removeEventListener("resize", onChange);
+
+  const detachMedia = () => {
     if (media && typeof media.removeEventListener === "function") {
       media.removeEventListener("change", onMediaChange);
     }
+    media = null;
+  };
+
+  const attachMedia = () => {
+    detachMedia();
+    if (!active || typeof window.matchMedia !== "function") return;
+    const current =
+      typeof window.devicePixelRatio === "number" &&
+      Number.isFinite(window.devicePixelRatio) &&
+      window.devicePixelRatio > 0
+        ? window.devicePixelRatio
+        : 1;
+    const nextMedia = window.matchMedia(`(resolution: ${current}dppx)`);
+    if (typeof nextMedia.addEventListener === "function") {
+      media = nextMedia;
+      media.addEventListener("change", onMediaChange);
+    }
+  };
+
+  const onMediaChange = () => {
+    attachMedia();
+    onChange();
+  };
+
+  const onResize = () => {
+    attachMedia();
+    onChange();
+  };
+
+  window.addEventListener("resize", onResize);
+  attachMedia();
+  return () => {
+    active = false;
+    window.removeEventListener("resize", onResize);
+    detachMedia();
   };
 }
 

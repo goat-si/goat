@@ -102,7 +102,7 @@ impl BrowserViewerAsk {
         let desired_width = match (cap.css_width, max_width) {
             (Some(css), Some(explicit_max)) => scale_width_by_dpr(css, dpr).min(explicit_max),
             (Some(css), None) => scale_width_by_dpr(css, dpr),
-            (None, Some(explicit_max)) => scale_width_by_dpr(explicit_max, dpr),
+            (None, Some(explicit_max)) => explicit_max,
             (None, None) => scale_width_by_dpr(DEFAULT_BROWSER_MAX_WIDTH, dpr),
         };
         let budget_width_cap = byte_budget_max_width(max_bytes).min(fps_budget_max_width(max_fps));

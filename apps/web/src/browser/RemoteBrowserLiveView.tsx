@@ -236,10 +236,13 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread, frame
       .catch(() => undefined);
   };
 
-  const stableDispatchRaw = useStableCallback(dispatchRawLiveInput);
+  const dispatchCoalescedLiveInput = useStableCallback((inputEvent: LiveViewInputEvent) => {
+    if (!inControl) return;
+    dispatchRawLiveInput(inputEvent);
+  });
 
   const sendImmediateLiveInput = (inputEvent: LiveViewInputEvent) => {
-    inputCoalescer.flush(stableDispatchRaw);
+    inputCoalescer.flush(dispatchCoalescedLiveInput);
     dispatchRawLiveInput(inputEvent);
   };
 
@@ -256,8 +259,8 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread, frame
     if (!wasDragging) return;
     safeReleasePointerCapture(targetNode, prevDrag?.pointerId ?? null);
     if (canSendCleanup && prevDrag) {
-      inputCoalescer.flush(stableDispatchRaw);
-      stableDispatchRaw(buildDragRecoveryMouseUp(prevDrag, point, modifiers));
+      inputCoalescer.flush(dispatchCoalescedLiveInput);
+      dispatchCoalescedLiveInput(buildDragRecoveryMouseUp(prevDrag, point, modifiers));
     }
   };
 
@@ -279,7 +282,7 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread, frame
 
   const handleReleaseControl = () => {
     if (!client || !liveControlTarget || controlBusy) return;
-    inputCoalescer.flush(stableDispatchRaw);
+    inputCoalescer.flush(dispatchCoalescedLiveInput);
     draggingRef.current = false;
     activeDragRef.current = null;
     resetLiveImeGuard(imeGuard);
@@ -401,7 +404,7 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread, frame
             draggingRef={draggingRef}
             activeDragRef={activeDragRef}
             onFocusInteractiveSink={focusInteractiveSink}
-            onDispatchRawInput={stableDispatchRaw}
+            onDispatchRawInput={dispatchCoalescedLiveInput}
             onSendImmediateInput={sendImmediateLiveInput}
             onClearOrRecoverDrag={clearOrRecoverDrag}
             onSafeReleasePointerCapture={safeReleasePointerCapture}

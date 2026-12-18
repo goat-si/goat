@@ -119,7 +119,7 @@ function createFakeClient() {
       typeof prop !== "string" || prop === "then" ? undefined : prop in target ? target[prop] : () => () => undefined,
   });
 
-  return { client, previewSubs, inputCalls };
+  return { client, previewSubs, inputCalls, emitControl };
 }
 
 let rafQueue: Array<{ id: number; cb: FrameRequestCallback }> = [];
@@ -362,5 +362,65 @@ describe("G2-LVW-4 RemoteBrowserLiveView rAF coalescing, drag recovery, and DPR 
       maxWidth: 960,
       frameIntervalMs: 125,
     });
+  });
+
+  it("drops queued rAF wheel/move input when inControl flips false before animation frame fires", async () => {
+    const { fake, stage } = await mountInteractive(1);
+
+    await act(async () => {
+      stage.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, clientX: 400, clientY: 400, deltaX: 0, deltaY: 90 }));
+    });
+    expect(fake.inputCalls).toHaveLength(0);
+
+    // Control is revoked while stage stays mounted before rAF runs.
+    await act(async () => {
+      fake.emitControl({
+        threadId: "t-perf",
+        surface: "browser",
+        tabId: "tab-1",
+        controller: "anotherViewer",
+        canOperate: false,
+        generation: 99,
+      });
+    });
+
+    await act(async () => flushRaf());
+    expect(fake.inputCalls).toHaveLength(0);
+  });
+
+  it("re-arms DPR matchMedia listener across consecutive DPR transitions without resize", async () => {
+    const mediaListeners = new Map<string, Set<() => void>>();
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = ((query: string) => {
+      const set = mediaListeners.get(query) ?? new Set<() => void>();
+      mediaListeners.set(query, set);
+      return {
+        matches: true,
+        media: query,
+        addEventListener: (_type: string, fn: () => void) => set.add(fn),
+        removeEventListener: (_type: string, fn: () => void) => set.delete(fn),
+      } as unknown as MediaQueryList;
+    }) as typeof window.matchMedia;
+
+    try {
+      const { fake } = await mountInteractive(1);
+      expect(fake.previewSubs.at(-1)?.input).toMatchObject({ maxWidth: 960, frameIntervalMs: 125 });
+
+      // Transition 1: 1 -> 1.5 via matchMedia only (no resize).
+      await act(async () => {
+        setDpr(1.5);
+        for (const fn of [...(mediaListeners.get("(resolution: 1dppx)") ?? [])]) fn();
+      });
+      expect(fake.previewSubs.at(-1)?.input).toMatchObject({ maxWidth: 1440, frameIntervalMs: 125 });
+
+      // Transition 2: 1.5 -> 2 via re-armed matchMedia (no resize).
+      await act(async () => {
+        setDpr(2);
+        for (const fn of [...(mediaListeners.get("(resolution: 1.5dppx)") ?? [])]) fn();
+      });
+      expect(fake.previewSubs.at(-1)?.input).toMatchObject({ maxWidth: 1920, frameIntervalMs: 167 });
+    } finally {
+      window.matchMedia = origMatchMedia;
+    }
   });
 });

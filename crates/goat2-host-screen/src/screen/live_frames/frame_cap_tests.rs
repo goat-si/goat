@@ -123,6 +123,19 @@ fn browser_viewer_ask_negotiates_dpr_hd_strictly_bounded_by_byte_and_fps_budgets
     assert_eq!(high_fps.max_width, LEGACY_BROWSER_MAX_WIDTH);
     assert_eq!(high_fps.frame_interval_ms, 125);
 
+    // Explicit max_width without css_width acts as a physical ceiling and is NEVER multiplied by dpr.
+    let explicit_ceiling = BrowserViewerAsk::clamped_with_frame_cap(
+        Some(800),
+        Some(125),
+        Some(BrowserFrameCap {
+            css_width: None,
+            dpr: 2.0,
+            max_bytes: None,
+            max_fps: None,
+        }),
+    );
+    assert_eq!(explicit_ceiling.max_width, 800);
+
     // Non-finite or sub-1 DPR safely sanitizes to 1.0.
     assert_eq!(sanitize_dpr(f32::NAN), 1.0);
     assert_eq!(sanitize_dpr(f32::INFINITY), 1.0);
@@ -145,4 +158,116 @@ fn validates_per_viewer_custom_byte_budget_fail_closed() {
     });
     assert!(worker::validate_live_frame_value_with_budget(&val, 1, 0, 960, 64 * 1024).is_none());
     assert!(worker::validate_live_frame_value_with_budget(&val, 1, 0, 960, 96 * 1024).is_some());
+}
+
+struct StaticBytesPort {
+    payload_b64: String,
+    width: u32,
+    height: u32,
+}
+
+#[async_trait]
+impl BrowserLiveFramePort for StaticBytesPort {
+    fn enabled(&self) -> bool {
+        true
+    }
+
+    fn thread_key(&self, thread_id: &ThreadId) -> Option<String> {
+        Some(format!("goat2-local:{}", thread_id.as_str()))
+    }
+
+    fn resolve_live_tab(&self, thread_id: &ThreadId, tab_id: Option<&str>) -> Option<ScreenTabRef> {
+        Some(ScreenTabRef {
+            thread_id: ThreadId::new(format!("goat2-local:{}", thread_id.as_str())),
+            tab_id: goat2_contracts::screen_relay::ScreenRelayTabId::new(
+                tab_id.unwrap_or("tab-1"),
+            )?,
+            generation: 1,
+        })
+    }
+
+    fn forget_live_tab(&self, _thread_id: &ThreadId, _tab_id: &str) {}
+
+    async fn send_live_frame(
+        &self,
+        _thread_id: &ThreadId,
+        _request: ScreenTabRequest,
+        _deadline: Instant,
+    ) -> TabSend {
+        TabSend::Answered(ScreenTabOutcome::Ok {
+            tab_ref: None,
+            value: goat2_contracts::screen_relay::ScreenRelayValue::new(json!({
+                "mimeType": "image/jpeg",
+                "base64": self.payload_b64,
+                "width": self.width,
+                "height": self.height,
+                "capturedAt": 12345
+            })),
+            receipt: None,
+            truncated: false,
+        })
+    }
+}
+
+#[tokio::test]
+async fn multi_viewer_tight_max_bytes_does_not_poison_healthy_coviewer() {
+    let mut jpeg = vec![0xAAu8; 100 * 1024];
+    jpeg[0] = 0xFF;
+    jpeg[1] = 0xD8;
+    let port = Arc::new(StaticBytesPort {
+        payload_b64: base64::engine::general_purpose::STANDARD.encode(&jpeg),
+        width: 960,
+        height: 540,
+    });
+    let hub = BrowserLiveFramesHub::new(port);
+
+    let mut rx_full = hub.subscribe(BrowserPreviewWatch {
+        thread_id: ThreadId::new("t-shared"),
+        tab_id: Some("tab-1".into()),
+        ask: BrowserViewerAsk::clamped_with_frame_cap(
+            Some(960),
+            Some(100),
+            Some(BrowserFrameCap {
+                css_width: None,
+                dpr: 1.0,
+                max_bytes: Some(256 * 1024),
+                max_fps: None,
+            }),
+        ),
+    });
+    let mut rx_tight = hub.subscribe(BrowserPreviewWatch {
+        thread_id: ThreadId::new("t-shared"),
+        tab_id: Some("tab-1".into()),
+        ask: BrowserViewerAsk::clamped_with_frame_cap(
+            Some(960),
+            Some(100),
+            Some(BrowserFrameCap {
+                css_width: None,
+                dpr: 1.0,
+                max_bytes: Some(64 * 1024),
+                max_fps: None,
+            }),
+        ),
+    });
+
+    let (ev_full, _, _) = tokio::time::timeout(Duration::from_secs(2), rx_full.next_stamped())
+        .await
+        .expect("full-budget viewer timeout")
+        .expect("full-budget viewer ended");
+    assert!(
+        matches!(ev_full, PreviewFrameEvent::Frame { width: 960, .. }),
+        "healthy viewer within 256 KiB budget must still receive frame, got {ev_full:?}"
+    );
+
+    let (ev_tight, _, _) = tokio::time::timeout(Duration::from_secs(2), rx_tight.next_stamped())
+        .await
+        .expect("tight-budget viewer timeout")
+        .expect("tight-budget viewer ended");
+    assert_eq!(
+        ev_tight,
+        PreviewFrameEvent::Unavailable {
+            reason: PreviewFrameNoPicture::CaptureFailed
+        },
+        "only the viewer whose 64 KiB budget was exceeded should receive CaptureFailed"
+    );
 }

@@ -131,15 +131,9 @@ impl BrowserLiveFramesHub {
                 thread_id: entry.watch.thread_id.clone(),
                 tab_id: entry.watch.tab_id.clone(),
                 max_width: entry.watch.ask.max_width,
-                max_bytes: entry.watch.ask.max_bytes,
                 viewer_ids: Vec::new(),
             });
-            group.max_bytes = group.max_bytes.min(entry.watch.ask.max_bytes);
-            let byte_cap_width = byte_budget_max_width(group.max_bytes);
-            group.max_width = group
-                .max_width
-                .max(entry.watch.ask.max_width)
-                .min(byte_cap_width);
+            group.max_width = group.max_width.max(entry.watch.ask.max_width);
             group.viewer_ids.push(id);
         }
 
@@ -202,15 +196,20 @@ impl BrowserLiveFramesHub {
                 let age_ms =
                     u64::try_from(captured_done.saturating_duration_since(now).as_millis())
                         .unwrap_or(0);
-                match validate_live_frame_value_with_budget(
+                match validate_live_frame_value_with_len(
                     val.as_value(),
                     seq,
                     age_ms,
                     target.max_width,
-                    target.max_bytes,
                 ) {
-                    Some(event) => {
-                        self.deliver_frame(&target.viewer_ids, event, gen_before, captured_done);
+                    Some((event, frame_bytes)) => {
+                        self.deliver_frame(
+                            &target.viewer_ids,
+                            event,
+                            frame_bytes,
+                            gen_before,
+                            captured_done,
+                        );
                     }
                     None => {
                         self.deliver_unavailable(
@@ -303,6 +302,7 @@ impl BrowserLiveFramesHub {
         &self,
         viewer_ids: &[u64],
         event: PreviewFrameEvent,
+        frame_bytes: usize,
         generation: u64,
         at: Instant,
     ) {
@@ -311,8 +311,17 @@ impl BrowserLiveFramesHub {
             if let Some(entry) = viewers.get_mut(id) {
                 let interval = Duration::from_millis(u64::from(entry.watch.ask.frame_interval_ms));
                 entry.next_due_at = Some(at + interval);
-                entry.last_unavailable = None;
-                entry.queue.push_frame(event.clone(), generation);
+                if frame_bytes > entry.watch.ask.max_bytes {
+                    let reason = PreviewFrameNoPicture::CaptureFailed;
+                    let should_send = entry.last_unavailable != Some(reason);
+                    entry.last_unavailable = Some(reason);
+                    if should_send {
+                        entry.queue.push_unavailable(reason, generation);
+                    }
+                } else {
+                    entry.last_unavailable = None;
+                    entry.queue.push_frame(event.clone(), generation);
+                }
             }
         }
     }
@@ -361,7 +370,6 @@ pub(super) struct GroupedTarget {
     thread_id: ThreadId,
     tab_id: Option<String>,
     max_width: u32,
-    max_bytes: usize,
     viewer_ids: Vec<u64>,
 }
 
@@ -383,8 +391,8 @@ pub(super) fn validate_live_frame_value(
     )
 }
 
-/// Validates a `live_frame` JSON payload strictly fail-closed against the negotiated width and
-/// per-frame byte budgets. Never reads or retains `url`, `title`, or any page text.
+/// Validates a `live_frame` JSON payload strictly fail-closed against a custom per-frame byte cap.
+#[cfg(test)]
 pub(super) fn validate_live_frame_value_with_budget(
     val: &serde_json::Value,
     seq: u64,
@@ -392,6 +400,20 @@ pub(super) fn validate_live_frame_value_with_budget(
     target_max_width: u32,
     target_max_bytes: usize,
 ) -> Option<PreviewFrameEvent> {
+    let (event, decoded_len) =
+        validate_live_frame_value_with_len(val, seq, age_ms, target_max_width)?;
+    (decoded_len <= target_max_bytes.min(limits::PREVIEW_FRAME_MAX_BYTES)).then_some(event)
+}
+
+/// Validates a `live_frame` JSON payload at the hub ceiling (`PREVIEW_FRAME_MAX_BYTES`) and
+/// returns both the event and decoded JPEG byte length so individual viewers can enforce their
+/// own `max_bytes` budgets without poisoning co-viewers on the same tab.
+pub(super) fn validate_live_frame_value_with_len(
+    val: &serde_json::Value,
+    seq: u64,
+    age_ms: u64,
+    target_max_width: u32,
+) -> Option<(PreviewFrameEvent, usize)> {
     let obj = val.as_object()?;
     if obj.get("mimeType")?.as_str()? != "image/jpeg" {
         return None;
@@ -406,8 +428,11 @@ pub(super) fn validate_live_frame_value_with_budget(
     let decoded = base64::engine::general_purpose::STANDARD
         .decode(data)
         .ok()?;
-    let max_bytes = target_max_bytes.min(limits::PREVIEW_FRAME_MAX_BYTES);
-    if decoded.len() < 2 || decoded.len() > max_bytes || decoded[0] != 0xFF || decoded[1] != 0xD8 {
+    let decoded_len = decoded.len();
+    if !(2..=limits::PREVIEW_FRAME_MAX_BYTES).contains(&decoded_len)
+        || decoded[0] != 0xFF
+        || decoded[1] != 0xD8
+    {
         return None;
     }
     let captured_at = match obj.get("capturedAt") {
@@ -430,20 +455,23 @@ pub(super) fn validate_live_frame_value_with_budget(
         .and_then(|v| v.as_u64())
         .and_then(|n| u32::try_from(n).ok())
         .filter(|&h| (1..=16_384).contains(&h));
-    Some(PreviewFrameEvent::Frame {
-        seq,
-        mime: PreviewFrameMime::ImageJpeg,
-        width,
-        height,
-        viewport_width,
-        viewport_height,
-        data: data.to_owned(),
-        captured_at: Some(captured_at),
-        age_ms: Some(age_ms),
-        cursor: None,
-        cursor_state: None,
-        window_id: None,
-    })
+    Some((
+        PreviewFrameEvent::Frame {
+            seq,
+            mime: PreviewFrameMime::ImageJpeg,
+            width,
+            height,
+            viewport_width,
+            viewport_height,
+            data: data.to_owned(),
+            captured_at: Some(captured_at),
+            age_ms: Some(age_ms),
+            cursor: None,
+            cursor_state: None,
+            window_id: None,
+        },
+        decoded_len,
+    ))
 }
 
 pub(super) fn now_millis() -> u64 {
