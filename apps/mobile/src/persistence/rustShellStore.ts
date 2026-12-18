@@ -86,8 +86,8 @@ export interface RustShellCardSync {
   ) => Promise<RustShellSaveOutcome>;
   /**
    * Incrementally upserts/deletes live UI shell cards under `environmentId`'s serialized queue and
-   * updates `envKeysManifestKey(environmentId)` atomically so `clearMachine(environmentId)` removes
-   * 100% of live-only local and remote cards (zero surviving cards after environment clear/logout).
+   * updates the sharded owned-keys index for `environmentId` atomically so `clearMachine(environmentId)`
+   * removes 100% of live-only local and remote cards (zero surviving cards after environment clear/logout).
    */
   readonly upsertLiveCards?: (
     environmentId: string,
@@ -767,7 +767,7 @@ export function createRustShellCardSync(
     if (upserts.length === 0 && deletes.length === 0) {
       return { status: "saved" };
     }
-    const owned = await ensureKnownState(environmentId, startEpoch);
+    const knownState = await ensureKnownState(environmentId, startEpoch);
     if (
       activeGlobalClears > 0 ||
       moduleGlobalClearsInFlight > 0 ||
@@ -776,65 +776,164 @@ export function createRustShellCardSync(
     ) {
       return { status: "deferred", reason: "stale-clear-revision" };
     }
-    const workingState = new Map<string, RustShellCardRecord | null>(owned);
-    const totalChunks = Math.max(
-      1,
-      Math.ceil(upserts.length / RUST_SHELL_MAX_CARDS_PER_TX),
-      Math.ceil(deletes.length / RUST_SHELL_MAX_CARDS_PER_TX),
-    );
-    for (let idx = 0; idx < totalChunks; idx += 1) {
-      if (
-        activeGlobalClears > 0 ||
-        moduleGlobalClearsInFlight > 0 ||
-        globalClearEpoch !== startEpoch ||
-        isStaleClearRev()
-      ) {
-        return { status: "deferred", reason: "stale-clear-revision" };
+    const workingCards = new Map<string, RustShellCardRecord | null>(knownState.cards);
+    const index = knownState.index;
+    const orderedDeletes = groupDeleteKeysByShard(deletes, index);
+    const maxShardOpsPerChunk = Math.max(1, RUST_SHELL_ENV_KEYS_MAX_TX_OPS - 1);
+
+    try {
+      // Single atomic transaction when combined live upserts + deletes and bounded shard KV ops fit in one tx.
+      if (upserts.length + orderedDeletes.length <= RUST_SHELL_MAX_CARDS_PER_TX) {
+        const singleStager = index.beginTx();
+        for (const card of upserts) singleStager.stageAdd(card.machineId, card.threadId);
+        for (const key of orderedDeletes) singleStager.stageRemove(key.machineId, key.threadId);
+        const plan = singleStager.buildPlan(nowMs());
+        if (
+          plan.shardBytes <= RUST_SHELL_ENV_KEYS_MAX_TX_BYTES &&
+          plan.kvOpCount <= RUST_SHELL_ENV_KEYS_MAX_TX_OPS
+        ) {
+          if (
+            activeGlobalClears > 0 ||
+            moduleGlobalClearsInFlight > 0 ||
+            globalClearEpoch !== startEpoch ||
+            isStaleClearRev()
+          ) {
+            return { status: "deferred", reason: "stale-clear-revision" };
+          }
+          const outcome = await native.syncShellDelta(
+            upserts,
+            orderedDeletes,
+            plan.kvPuts,
+            plan.kvDeletes,
+            essential,
+          );
+          if (outcome.status !== "saved") return outcome;
+          plan.commit();
+          for (const card of upserts) {
+            // Store `null` for live index-only records so a subsequent full baseline sync still writes full payload.
+            const ck = compositeCardKey(card.machineId, card.threadId);
+            if (!workingCards.has(ck)) workingCards.set(ck, null);
+          }
+          for (const key of orderedDeletes) {
+            workingCards.delete(compositeCardKey(key.machineId, key.threadId));
+          }
+          // Record committed keys in `syncedByEnv` BEFORE checking stale clearRevision so a queued
+          // `clearMachine` running next in `runExclusive` always sees and deletes what just committed!
+          if (globalClearEpoch === startEpoch) {
+            syncedByEnv.set(environmentId, { cards: new Map(workingCards), index });
+          }
+          if (globalClearEpoch !== startEpoch || isStaleClearRev()) {
+            return { status: "deferred", reason: "stale-clear-revision" };
+          }
+          options?.onCommit?.();
+          return { status: "saved" };
+        }
       }
-      const upChunk = upserts.slice(
-        idx * RUST_SHELL_MAX_CARDS_PER_TX,
-        (idx + 1) * RUST_SHELL_MAX_CARDS_PER_TX,
-      );
-      const delChunk = deletes.slice(
-        idx * RUST_SHELL_MAX_CARDS_PER_TX,
-        (idx + 1) * RUST_SHELL_MAX_CARDS_PER_TX,
-      );
-      if (upChunk.length === 0 && delChunk.length === 0) continue;
-      for (const card of upChunk) {
-        // Store `null` for live index-only records so a subsequent full baseline sync still writes full payload.
-        const ck = compositeKey(card.machineId, card.threadId);
-        if (!workingState.has(ck)) workingState.set(ck, null);
+
+      let upsertIdx = 0;
+      while (upsertIdx < upserts.length) {
+        if (
+          activeGlobalClears > 0 ||
+          moduleGlobalClearsInFlight > 0 ||
+          globalClearEpoch !== startEpoch ||
+          isStaleClearRev()
+        ) {
+          return { status: "deferred", reason: "stale-clear-revision" };
+        }
+        const stager = index.beginTx();
+        const upChunk: Array<RustShellCardRecord> = [];
+        while (upsertIdx < upserts.length && upChunk.length < RUST_SHELL_MAX_CARDS_PER_TX) {
+          const card = upserts[upsertIdx]!;
+          const cost = stager.estimateAddCost(card.machineId, card.threadId);
+          if (
+            upChunk.length > 0 &&
+            (stager.kvOpCount + cost.ops > maxShardOpsPerChunk ||
+              stager.shardBytes + cost.bytes > RUST_SHELL_ENV_KEYS_MAX_TX_BYTES)
+          ) {
+            break;
+          }
+          stager.stageAdd(card.machineId, card.threadId);
+          upChunk.push(card);
+          upsertIdx += 1;
+        }
+        const plan = stager.buildPlan(nowMs());
+        const outcome = await native.syncShellDelta(
+          upChunk,
+          [],
+          plan.kvPuts,
+          plan.kvDeletes,
+          essential,
+        );
+        if (outcome.status !== "saved") return outcome;
+        plan.commit();
+        for (const card of upChunk) {
+          // Store `null` for live index-only records so a subsequent full baseline sync still writes full payload.
+          const ck = compositeCardKey(card.machineId, card.threadId);
+          if (!workingCards.has(ck)) workingCards.set(ck, null);
+        }
+        if (globalClearEpoch === startEpoch) {
+          syncedByEnv.set(environmentId, { cards: new Map(workingCards), index });
+        }
+        if (globalClearEpoch !== startEpoch || isStaleClearRev()) {
+          return { status: "deferred", reason: "stale-clear-revision" };
+        }
       }
-      for (const key of delChunk) {
-        workingState.delete(compositeKey(key.machineId, key.threadId));
+
+      let deleteIdx = 0;
+      while (deleteIdx < orderedDeletes.length) {
+        if (
+          activeGlobalClears > 0 ||
+          moduleGlobalClearsInFlight > 0 ||
+          globalClearEpoch !== startEpoch ||
+          isStaleClearRev()
+        ) {
+          return { status: "deferred", reason: "stale-clear-revision" };
+        }
+        const stager = index.beginTx();
+        const delChunk: Array<RustShellCardKey> = [];
+        while (deleteIdx < orderedDeletes.length && delChunk.length < RUST_SHELL_MAX_CARDS_PER_TX) {
+          const key = orderedDeletes[deleteIdx]!;
+          const cost = stager.estimateRemoveCost(key.machineId, key.threadId);
+          if (
+            delChunk.length > 0 &&
+            (stager.kvOpCount + cost.ops > maxShardOpsPerChunk ||
+              stager.shardBytes + cost.bytes > RUST_SHELL_ENV_KEYS_MAX_TX_BYTES)
+          ) {
+            break;
+          }
+          stager.stageRemove(key.machineId, key.threadId);
+          delChunk.push(key);
+          deleteIdx += 1;
+        }
+        const plan = stager.buildPlan(nowMs());
+        const outcome = await native.syncShellDelta(
+          [],
+          delChunk,
+          plan.kvPuts,
+          plan.kvDeletes,
+          essential,
+        );
+        if (outcome.status !== "saved") return outcome;
+        plan.commit();
+        for (const key of delChunk) {
+          workingCards.delete(compositeCardKey(key.machineId, key.threadId));
+        }
+        if (globalClearEpoch === startEpoch) {
+          syncedByEnv.set(environmentId, { cards: new Map(workingCards), index });
+        }
+        if (globalClearEpoch !== startEpoch || isStaleClearRev()) {
+          return { status: "deferred", reason: "stale-clear-revision" };
+        }
       }
-      const kvPuts: Array<RustShellKvEntry> =
-        workingState.size > 0
-          ? [
-              {
-                key: envKeysManifestKey(environmentId),
-                value: encodeOwnedKeysManifest(workingState),
-                version: 2,
-                updatedAtMs: nowMs(),
-                expiresAtMs: null,
-              },
-            ]
-          : [];
-      const kvDeletes: Array<string> =
-        workingState.size === 0 ? [envKeysManifestKey(environmentId)] : [];
-      const outcome = await native.syncShellDelta(upChunk, delChunk, kvPuts, kvDeletes, essential);
-      if (outcome.status !== "saved") return outcome;
-      // Record committed keys in `syncedByEnv` BEFORE checking stale clearRevision so a queued
-      // `clearMachine` running next in `runExclusive` always sees and deletes what just committed!
-      if (globalClearEpoch === startEpoch) {
-        syncedByEnv.set(environmentId, new Map(workingState));
-      }
-      if (globalClearEpoch !== startEpoch || isStaleClearRev()) {
-        return { status: "deferred", reason: "stale-clear-revision" };
-      }
+
+      options?.onCommit?.();
+      return { status: "saved" };
+    } catch (cause) {
+      // Force persisted reconciliation on the next sync so partial progress is never lost.
+      syncedByEnv.delete(environmentId);
+      options?.onError?.("upsertLiveCards", cause);
+      throw cause;
     }
-    options?.onCommit?.();
-    return { status: "saved" };
   };
 
   return {

@@ -90,21 +90,50 @@ export function useRustShellCardQuery(input: {
   readonly failed: boolean;
   readonly usedRust: boolean;
 } {
+  const machineId = input.filter.machineId ?? null;
+  const projectId = input.filter.projectId ?? null;
+  const parentThreadId = input.filter.parentThreadId ?? null;
+  const needsYou = input.filter.needsYou ?? null;
+  const running = input.filter.running ?? null;
+  const searchQuery = input.filter.searchQuery ?? null;
+  const archived = input.filter.archived ?? null;
+  const cursorUpdatedAtMs = input.cursor?.updatedAtMs ?? null;
+  const cursorThreadId = input.cursor?.threadId ?? null;
+  const cursorMachineId = input.cursor?.machineId ?? null;
   const limit = input.limit ?? RUST_SHELL_DEFAULT_PAGE_LIMIT;
+  const fallbackCards = input.fallbackCards;
   const { store, storeRevision } = useActiveRustShellStoreState();
-  const requestKey = JSON.stringify([input.filter, input.cursor ?? null, limit, storeRevision]);
+
+  const normalizedFilter = useMemo<RustCardQueryFilter>(
+    () => ({
+      machineId,
+      projectId,
+      parentThreadId,
+      needsYou,
+      running,
+      searchQuery,
+      archived,
+    }),
+    [machineId, projectId, parentThreadId, needsYou, running, searchQuery, archived],
+  );
+  const normalizedCursor = useMemo<RustCardQueryCursor | null>(
+    () =>
+      cursorUpdatedAtMs !== null && cursorThreadId !== null && cursorMachineId !== null
+        ? {
+            updatedAtMs: cursorUpdatedAtMs,
+            threadId: cursorThreadId,
+            machineId: cursorMachineId,
+          }
+        : null,
+    [cursorUpdatedAtMs, cursorThreadId, cursorMachineId],
+  );
+  const requestKey = JSON.stringify([normalizedFilter, normalizedCursor, limit, storeRevision]);
   const fallbackPage = useMemo(
     () =>
       store !== null
         ? null
-        : queryCardsInMemoryFallback(
-            input.fallbackCards ?? [],
-            input.filter,
-            input.cursor ?? null,
-            limit,
-          ),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- requestKey captures filter/cursor/limit structurally
-    [store, input.fallbackCards, requestKey],
+        : queryCardsInMemoryFallback(fallbackCards ?? [], normalizedFilter, normalizedCursor, limit),
+    [store, fallbackCards, normalizedFilter, normalizedCursor, limit],
   );
   const [state, setState] = useState<{
     readonly key: string | null;
@@ -122,7 +151,7 @@ export function useRustShellCardQuery(input: {
     if (store === null) return;
     let cancelled = false;
     void store.query
-      .queryCards(input.filter, input.cursor ?? null, limit)
+      .queryCards(normalizedFilter, normalizedCursor, limit)
       .then((page) => {
         if (!cancelled) {
           setState({ key: requestKey, store, status: "ready", page });
@@ -141,8 +170,7 @@ export function useRustShellCardQuery(input: {
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- requestKey captures filter/cursor/limit/storeRevision structurally
-  }, [store, requestKey]);
+  }, [store, normalizedFilter, normalizedCursor, limit, requestKey]);
 
   if (store === null) {
     return {
@@ -176,12 +204,10 @@ export function useRustShellSummary(input?: {
 } {
   const { store, storeRevision } = useActiveRustShellStoreState();
   const requestRevision = `${storeRevision}:${input?.revision ?? 0}`;
+  const fallbackCards = input?.fallbackCards;
   const fallbackSummary = useMemo(
-    () =>
-      store !== null
-        ? null
-        : summarizeCardsInMemoryFallback(input?.fallbackCards ?? []),
-    [store, input?.fallbackCards],
+    () => (store !== null ? null : summarizeCardsInMemoryFallback(fallbackCards ?? [])),
+    [store, fallbackCards],
   );
   const [state, setState] = useState<{
     readonly revision: string | null;
@@ -218,7 +244,6 @@ export function useRustShellSummary(input?: {
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- requestRevision captures storeRevision and caller revision
   }, [store, requestRevision]);
 
   if (store === null) {
@@ -309,13 +334,23 @@ export function useRustShellThreadListQuery(input: {
   readonly hasMore: boolean;
   readonly loadMore: () => void;
 } {
+  const { environmentId, searchQuery, liveThreads, threadByKey } = input;
+  const projectRefsKey = JSON.stringify(input.projectRefs ?? null);
+  const normalizedProjectRefs = useMemo<ReadonlyArray<RustShellProjectScopeRef> | null>(
+    () =>
+      projectRefsKey === "null"
+        ? null
+        : (JSON.parse(projectRefsKey) as ReadonlyArray<RustShellProjectScopeRef>),
+    [projectRefsKey],
+  );
+  const trimmedSearchQuery = searchQuery.trim();
   const { store, storeRevision } = useActiveRustShellStoreState();
   const clearRevision = store?.getClearRevision?.() ?? 0;
   const baseLimit = input.limit ?? RUST_SHELL_DEFAULT_PAGE_LIMIT;
   const scopeKey =
     store === null
       ? null
-      : JSON.stringify([input.environmentId, input.projectRefs ?? null, input.searchQuery.trim()]);
+      : JSON.stringify([environmentId, normalizedProjectRefs, trimmedSearchQuery]);
   const [extraBudget, setExtraBudget] = useState<{ readonly scopeKey: string | null; readonly extra: number }>({
     scopeKey,
     extra: 0,
@@ -329,9 +364,9 @@ export function useRustShellThreadListQuery(input: {
 
   // Keep Rust's indexed view synchronized incrementally with live UI thread shells.
   useEffect(() => {
-    if (store === null || input.liveThreads === undefined) return;
-    void syncLiveShellThreadsToRustIndex(store, input.liveThreads).catch(() => undefined);
-  }, [store, input.liveThreads, clearRevision]);
+    if (store === null || liveThreads === undefined) return;
+    void syncLiveShellThreadsToRustIndex(store, liveThreads).catch(() => undefined);
+  }, [store, liveThreads, clearRevision]);
 
   const [state, setState] = useState<{
     readonly key: string | null;
@@ -351,11 +386,11 @@ export function useRustShellThreadListQuery(input: {
     if (store === null || requestKey === null) return;
     let cancelled = false;
     void queryRustShellThreadPage(store, {
-      environmentId: input.environmentId,
-      projectRefs: input.projectRefs,
-      searchQuery: input.searchQuery,
+      environmentId,
+      projectRefs: normalizedProjectRefs,
+      searchQuery: trimmedSearchQuery,
       limit: effectiveLimit,
-      threadByKey: input.threadByKey,
+      threadByKey,
     })
       .then((page) => {
         if (!cancelled) {
@@ -376,8 +411,16 @@ export function useRustShellThreadListQuery(input: {
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- requestKey captures scope/limit/revision structurally
-  }, [store, requestKey, input.threadByKey]);
+  }, [
+    store,
+    requestKey,
+    scopeKey,
+    environmentId,
+    normalizedProjectRefs,
+    trimmedSearchQuery,
+    effectiveLimit,
+    threadByKey,
+  ]);
 
   const loadMore = useCallback(() => {
     if (store === null || scopeKey === null) return;

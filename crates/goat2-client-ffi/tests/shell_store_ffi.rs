@@ -184,7 +184,7 @@ fn background_suspend_and_trim_memory_keep_zero_leaked_locks_and_preserve_10k_ca
         .put_kv(
             gen_id,
             CacheWriteClass::Essential,
-            FfiKvEntry {
+            FfiCacheKvEntry {
                 key: "goat.catalog.metadata.v2".into(),
                 value: br#"{"schemaVersion":2}"#.to_vec(),
                 version: 1,
