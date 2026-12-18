@@ -363,6 +363,13 @@ pub fn resolve_on_host(
     }
 }
 
+/// Resolve the default provider's native CLI without applying any instance environment or auth.
+#[cfg(windows)]
+pub fn default_cli_path() -> io::Result<PathBuf> {
+    let options = crate::engine::instance_options(&crate::CodexEngineOptions::default(), None);
+    resolve_on_host(&options.program, std::env::var_os("PATH").as_deref(), None)
+}
+
 /// With no provider override, keep a usable PATH install first. A refused wrapper is never run.
 /// When PATH holds nothing GOAT can start and std would find no native `codex.exe`, the
 /// alternatives are OpenAI's standalone install (`standalone`, [standalone_install]), whose folder
