@@ -496,13 +496,48 @@ fn read_line(
 /// Opens `<home>/control.sock` and runs the implementation check on it: only a Rust daemon passes; a Go daemon is
 /// refused before it gets anything but the check line.
 pub(super) fn dial_checked(home: &Home) -> Result<Dialed, String> {
+    dial_checked_kind(home).map_err(|f| match f {
+        CheckFailure::Go(e) | CheckFailure::Other(e) => e,
+    })
+}
+
+/// Why the implementation check did not pass.
+enum CheckFailure {
+    /// A Go daemon answered (no `"impl":"rust"`).
+    Go(String),
+    /// Anything else: a broken or late answer.
+    Other(String),
+}
+
+/// What the implementation check found, for the service code's probes (Go's `daemon.CallWithin(status)`).
+pub(super) enum DialAnswer {
+    /// A Rust daemon passed the check (its pid).
+    Rust(i64),
+    /// A Go daemon answered; the text names it.
+    Go(String),
+    /// Nothing listens, or nothing usable answered.
+    None,
+}
+
+/// One implementation check on the node's control socket, the connection then closed without a request.
+pub(super) fn dial_answer(home: &Home) -> DialAnswer {
+    match dial_checked_kind(home) {
+        Ok(Dialed::Rust(c)) => DialAnswer::Rust(c.pid()),
+        Ok(Dialed::NotRunning) | Err(CheckFailure::Other(_)) => DialAnswer::None,
+        Err(CheckFailure::Go(e)) => DialAnswer::Go(e),
+    }
+}
+
+fn dial_checked_kind(home: &Home) -> Result<Dialed, CheckFailure> {
     let path = home.path("control.sock");
     let mut stream = match connect(&path) {
         Ok(s) => s,
         // Go's Dial turns every dial error into ErrNotRunning.
         Err(_) => return Ok(Dialed::NotRunning),
     };
-    let bad = |e: &dyn std::fmt::Display| format!("daemon implementation check failed: {e}");
+    let bad = |e: &dyn std::fmt::Display| {
+        CheckFailure::Other(format!("daemon implementation check failed: {e}"))
+    };
     stream
         .set_write_timeout(Some(CHECK_DEADLINE))
         .map_err(|e| bad(&e))?;
@@ -522,11 +557,11 @@ pub(super) fn dial_checked(home: &Home) -> Result<Dialed, String> {
         .and_then(|v| v.as_object().cloned())
         .ok_or_else(|| bad(&"invalid response"))?;
     if status.get("impl").and_then(|v| v.as_str()) != Some("rust") {
-        return Err(format!(
+        return Err(CheckFailure::Go(format!(
             "the daemon at {} is Go {} (no \"impl\":\"rust\" in its status); goat2-pen-rust drives only a Rust daemon",
             path.display(),
             goat2_pen_store::dirs::binary(home.channel())
-        ));
+        )));
     }
     // A Rust daemon answers the check and then waits for the request: bytes after the line, read with it or queued
     // on the socket, or its end, are not one.

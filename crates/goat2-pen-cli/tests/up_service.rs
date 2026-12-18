@@ -64,7 +64,11 @@ fn up_no_service_starts_a_detached_daemon_that_answers_and_down_stops_it() {
     let _down = Down(&home);
     let out = home.cli(&["up", "--no-service"]);
     let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
-    assert_eq!(out.status.code(), Some(0), "stdout {stdout}\nstderr {stderr}");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout {stdout}\nstderr {stderr}"
+    );
     assert!(stdout.starts_with("node         "), "{stdout}");
     assert!(stdout.contains("\nfingerprint  "), "{stdout}");
     assert!(stdout.contains("\nmesh         "), "{stdout}");
