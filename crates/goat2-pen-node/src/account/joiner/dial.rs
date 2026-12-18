@@ -62,6 +62,7 @@ pub struct DialCtx {
 }
 
 /// The joiner's dials (see the module docs).
+// discipline-allow: suppression-reason the dialer's methods mirror Go's OpenAccount and OpenMesh argument lists
 #[allow(clippy::too_many_arguments)]
 pub trait AccountDialer: Send + Sync {
     /// `OpenAny(ctx, relays, nodeID, session.Initiate(KindAccount, nodeID, noise, id, nil, {V:1, Stream:"account",
@@ -212,6 +213,7 @@ pub(crate) async fn initiate(
 impl NetAccountDialer {
     /// `OpenAny`: races the relays left, runs the handshake on the winner, and on a handshake failure that is not the
     /// node's refusal (4401), a crypto failure (4400) or the caller's cancel, drops that relay and races the rest.
+    // discipline-allow: suppression-reason Go's OpenAny takes these dial arguments one by one
     #[allow(clippy::too_many_arguments)]
     async fn open_any(
         &self,

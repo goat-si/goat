@@ -332,6 +332,7 @@ impl Account {
 
     /// `redeemDeviceCode`: polls `st`'s device code until the sign-in finishes or `deadline` passes, then registers
     /// and binds the account, or joins the account's other mesh. `redeemed`: the service handed the token out.
+    // discipline-allow: suppression-reason Go's redeemDeviceCode takes these arguments one by one
     #[allow(clippy::too_many_arguments)]
     async fn redeem_device_code(
         &self,

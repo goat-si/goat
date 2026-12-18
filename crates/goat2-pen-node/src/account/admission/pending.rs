@@ -176,6 +176,7 @@ impl PendingBook {
 
     /// `refreshQRForNoise`: rotates the QR challenge and verify code of the queued machine whose Noise key is
     /// `noise_pub`, after `check` accepted its request; a failed save keeps the old challenge.
+    // discipline-allow: suppression-reason Go's refreshQRForNoise takes these arguments one by one; a struct would only rename them
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn refresh_qr_for_noise(
         &self,

@@ -93,6 +93,7 @@ async fn device_flow_register_refresh_vouch_forget_and_delete() {
         c.poll(&ctx(), &id, &st.device_code).await.unwrap(),
         (None, true)
     );
+    // discipline-allow: test-fixed-sleep logintest's device-flow poll interval (2 s) must pass before the next poll is answered; no child readiness is waited on
     tokio::time::sleep(Duration::from_millis(2100)).await;
     assert_eq!(
         c.poll(&ctx(), &id, &st.device_code).await.unwrap_err(),

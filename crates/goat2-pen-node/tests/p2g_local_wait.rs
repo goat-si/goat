@@ -109,6 +109,7 @@ async fn serve(script: Script) -> (String, Arc<Mutex<Vec<Seen>>>) {
                     s.len() - 1
                 };
                 let r = script(&req, idx);
+                // discipline-allow: test-fixed-sleep the scripted in-process service's answer delay is the behavior under test
                 tokio::time::sleep(r.delay).await;
                 let mut out = format!(
                     "HTTP/1.1 {} X\r\nContent-Length: {}\r\nConnection: close\r\n",
@@ -197,6 +198,7 @@ async fn a_poll_out_when_the_wait_ends_is_still_read_and_a_cancel_drops_it() {
     );
     let (ctx, cancel) = Ctx::background().with_cancel();
     tokio::spawn(async move {
+        // discipline-allow: test-fixed-sleep the cancel lands while the wait under test runs; the service is in-process, no child
         tokio::time::sleep(Duration::from_millis(300)).await;
         cancel.cancel();
     });

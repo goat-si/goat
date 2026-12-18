@@ -441,6 +441,7 @@ impl Flights {
     /// leader stopped without a final outcome. `ctx` is the caller's context; `redeem` gets the flight's, which ends on
     /// `ctx` or a fence, never on the deadline. `fill` completes a waiter's successful result (Go reads
     /// `AccountStatus` there). `now` is the daemon clock in ms.
+    // discipline-allow: suppression-reason Go's completeDeviceOnce takes these arguments one by one
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn complete_device_once<R, Fut>(
         &self,

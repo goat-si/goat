@@ -748,6 +748,7 @@ impl JoinCtx<'_> {
     }
 
     /// `checkListed`: asks `m` over kind 0x04 whether the records `s` holds make this node a member there.
+    // discipline-allow: suppression-reason Go's checkListed takes these arguments one by one
     #[allow(clippy::too_many_arguments)]
     async fn check_listed(
         &self,
