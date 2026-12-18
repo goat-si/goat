@@ -166,6 +166,8 @@ pub struct SidecarBridge {
     dirty_threads: Mutex<HashSet<String>>,
     /// Slots whose owner was already alerted since they last started.
     alerted: Mutex<HashSet<String>>,
+    /// Why a slot's latest launch could not register its stream (shown until the next start).
+    launch_errors: Mutex<HashMap<String, String>>,
     shutdown_tx: watch::Sender<bool>,
     slot_tuning: Option<fn(&mut SidecarSlotConfig)>,
 }
@@ -207,6 +209,7 @@ impl SidecarBridge {
             replay_locks: Mutex::new(HashMap::new()),
             dirty_threads: Mutex::new(HashSet::new()),
             alerted: Mutex::new(HashSet::new()),
+            launch_errors: Mutex::new(HashMap::new()),
             shutdown_tx,
             slot_tuning,
         }))
@@ -470,10 +473,16 @@ impl SidecarBridge {
         if self.is_shut_down() {
             return Err("sidecar bridge is shut down".into());
         }
-        self.db.ensure_endpoint(&m.slot_id, &m.base_url, now_ms())?;
+        // The credential is checked before anything of an older endpoint is retired.
         let token = self
             .load_token(m)?
             .ok_or_else(|| "sidecar slot has no bearer token for its base URL".to_owned())?;
+        self.cancel_launch(&m.slot_id).await;
+        self.db.ensure_endpoint(&m.slot_id, &m.base_url, now_ms())?;
+        self.launch_errors
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&m.slot_id);
         self.alerted
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -517,6 +526,10 @@ impl SidecarBridge {
             Ok(started) => started,
             Err(err) => {
                 tracing::warn!(slot_id = %m.slot_id, %err, "sidecar slot did not start");
+                self.launch_errors
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .insert(m.slot_id.clone(), err.to_string());
                 return;
             }
         };
@@ -539,8 +552,23 @@ impl SidecarBridge {
     }
 
     /// Stops a running slot. `notify_sidecar` sends `POST /shutdown` first.
+    /// Stops a superseded launch (replaying or waiting for the lock) before anything replaces
+    /// or clears its state; an aborted replay leaves its row Pending (replayed idempotently).
+    async fn cancel_launch(&self, slot_id: &str) {
+        let launch = self
+            .launches
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(slot_id);
+        if let Some(handle) = launch {
+            handle.abort();
+            let _ = handle.await;
+        }
+    }
+
     async fn stop_slot(&self, slot_id: &str, notify_sidecar: bool) {
         self.bump_generation(slot_id);
+        self.cancel_launch(slot_id).await;
         if notify_sidecar {
             if let Err(err) = self.registry.unregister_and_stop(slot_id).await {
                 tracing::debug!(slot_id = %slot_id, %err, "sidecar stop did not finish cleanly");
@@ -598,9 +626,26 @@ impl SidecarBridge {
 
     pub(crate) fn view(&self, m: &SidecarSlotManifest) -> SidecarSlotView {
         let has_token = self.load_token(m).ok().flatten().is_some();
+        let launching = self
+            .launches
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&m.slot_id)
+            .is_some_and(|h| !h.is_finished());
+        let launch_error = self
+            .launch_errors
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&m.slot_id)
+            .cloned();
+        let summary = match self.registry.get(&m.slot_id) {
+            Some(slot) => Some(slot.summary()),
+            None if launching => Some(placeholder_summary(m, SidecarSlotState::Starting, None)),
+            None => launch_error.map(|e| placeholder_summary(m, SidecarSlotState::Failed, Some(e))),
+        };
         SidecarSlotView {
             settings: m.settings(has_token),
-            summary: self.registry.get(&m.slot_id).map(|s| s.summary()),
+            summary,
             pending_inbound: self.db.pending_inbound_count(&m.slot_id),
             last_receipt: self.db.last_receipt(&m.slot_id),
         }
@@ -664,8 +709,14 @@ impl SidecarBridge {
         self.stop_slot(&slot_id, false).await;
         let name = bearer_secret_name(&slot_id);
         let previous_token = self.secrets.get(&name).ok().flatten();
-        let saved = match &new_token {
-            Some(token) => serde_json::to_vec(&BoundToken {
+        let restore_previous = |this: &Self| {
+            let _ = match &previous_token {
+                Some(bytes) => this.secrets.set(&name, bytes),
+                None => this.secrets.remove(&name),
+            };
+        };
+        if let Some(token) = &new_token {
+            let written = serde_json::to_vec(&BoundToken {
                 base_url: merged.base_url.clone(),
                 token: token.expose().to_owned(),
             })
@@ -674,24 +725,28 @@ impl SidecarBridge {
                 self.secrets
                     .set(&name, &bytes)
                     .map_err(|e| format!("sidecar bearer token: {e}"))
-            }),
-            None => Ok(()),
+            });
+            if let Err(err) = written {
+                restore_previous(self);
+                if let Some(old) = existing.as_ref().filter(|e| e.enabled)
+                    && let Err(restart) = self.start_slot(old).await
+                {
+                    tracing::warn!(slot_id = %slot_id, err = %restart, "previous sidecar slot did not restart");
+                }
+                return Err(UnifiedChannelError::Internal(err));
+            }
         }
-        .and_then(|()| self.manifests.save(&merged));
         // A save that failed after the rename (only the directory sync failed) has published
         // the new manifest: it is kept as the slot's settings, never rolled back under it.
-        let saved = saved.or_else(|err| match self.manifests.load(&slot_id) {
-            Ok(Some(on_disk)) if on_disk == merged => {
+        let saved = self.manifests.save(&merged).or_else(|err| match self.manifests.load(&slot_id) {
+            Ok(Some(on_disk)) if on_disk == merged && existing.as_ref() != Some(&merged) => {
                 tracing::warn!(slot_id = %slot_id, %err, "sidecar manifest saved but not synced");
                 Ok(())
             }
             _ => Err(err),
         });
         if let Err(err) = saved {
-            let _ = match &previous_token {
-                Some(bytes) => self.secrets.set(&name, bytes),
-                None => self.secrets.remove(&name),
-            };
+            restore_previous(self);
             if let Some(old) = existing.as_ref().filter(|e| e.enabled)
                 && let Err(restart) = self.start_slot(old).await
             {
@@ -785,6 +840,29 @@ impl SidecarBridge {
             connection_id: slot_id.to_owned(),
             remote_revoke_warning: None,
         })
+    }
+}
+
+/// Status of a slot whose stream is not registered yet (starting) or could not be (failed).
+fn placeholder_summary(
+    m: &SidecarSlotManifest,
+    state: SidecarSlotState,
+    last_error: Option<String>,
+) -> goat2_contracts::SidecarSlotSummary {
+    goat2_contracts::SidecarSlotSummary {
+        id: m.slot_id.clone(),
+        display_name: m.display_name.clone(),
+        base_url: m.base_url.clone(),
+        state,
+        healthy: false,
+        backpressure_policy: m.backpressure_policy,
+        consecutive_failures: 0,
+        reconnect_count: 0,
+        events_received: 0,
+        events_dropped: 0,
+        last_event_id: None,
+        last_heartbeat_ms: None,
+        last_error,
     }
 }
 

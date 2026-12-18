@@ -5,6 +5,7 @@
 use std::path::Path;
 use std::sync::Mutex;
 
+use goat2_contracts::SidecarEventEnvelope;
 use goat2_contracts::{
     SidecarDeliveryFailureReason, SidecarDeliveryReceipt, SidecarDeliveryReceiptState,
 };
@@ -100,6 +101,8 @@ pub enum InboundBegin {
     Pending(PendingInbound),
     /// Already final: a duplicate.
     Done,
+    /// The generation's endpoint is no longer the slot's endpoint: nothing was written.
+    StaleEndpoint,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -268,41 +271,55 @@ impl SidecarStateDb {
     }
 
     /// Writes a `Pending` row for a new dedup key (`INSERT OR IGNORE`), or reports what an
-    /// existing row says.
+    /// existing row says, only while `endpoint` is the slot's recorded endpoint (checked in the
+    /// same transaction): a generation of an older endpoint never writes into the new one's
+    /// ledger.
     pub fn begin_inbound(
         &self,
-        slot_id: &str,
+        envelope: &SidecarEventEnvelope,
         dedup_key: &str,
-        event_id: Option<&str>,
-        event_type: &str,
-        payload: &serde_json::Value,
+        endpoint: &str,
         now_ms: i64,
     ) -> Result<InboundBegin, String> {
-        let conn = self.conn();
-        let inserted = conn
+        let mut conn = self.conn();
+        let tx = conn.transaction().map_err(err)?;
+        if !endpoint_is(&tx, &envelope.slot_id, endpoint)? {
+            return Ok(InboundBegin::StaleEndpoint);
+        }
+        let inserted = tx
             .execute(
                 "INSERT OR IGNORE INTO sidecar_inbound_ledger
                  (slot_id, dedup_key, event_id, event_type, payload, state, attempts, created_at_ms, updated_at_ms)
                  VALUES (?1, ?2, ?3, ?4, ?5, 'Pending', 0, ?6, ?6)",
-                params![slot_id, dedup_key, event_id, event_type, payload.to_string(), now_ms],
+                params![
+                    envelope.slot_id,
+                    dedup_key,
+                    envelope.event_id,
+                    envelope.event_type,
+                    envelope.payload.to_string(),
+                    now_ms
+                ],
             )
             .map_err(err)?;
-        if inserted == 1 {
-            return Ok(InboundBegin::New);
-        }
-        let (state, row) = conn
-            .query_row(
-                "SELECT state, dedup_key, event_id, event_type, payload, attempts, thread_id, route_bot
-                 FROM sidecar_inbound_ledger WHERE slot_id = ?1 AND dedup_key = ?2",
-                params![slot_id, dedup_key],
-                |r| Ok((r.get::<_, String>(0)?, pending_row(r, 1)?)),
-            )
-            .map_err(err)?;
-        Ok(if state == "Pending" {
-            InboundBegin::Pending(row)
+        let begin = if inserted == 1 {
+            InboundBegin::New
         } else {
-            InboundBegin::Done
-        })
+            let (state, row) = tx
+                .query_row(
+                    "SELECT state, dedup_key, event_id, event_type, payload, attempts, thread_id, route_bot
+                     FROM sidecar_inbound_ledger WHERE slot_id = ?1 AND dedup_key = ?2",
+                    params![envelope.slot_id, dedup_key],
+                    |r| Ok((r.get::<_, String>(0)?, pending_row(r, 1)?)),
+                )
+                .map_err(err)?;
+            if state == "Pending" {
+                InboundBegin::Pending(row)
+            } else {
+                InboundBegin::Done
+            }
+        };
+        tx.commit().map_err(err)?;
+        Ok(begin)
     }
 
     /// Counts one more failed admission attempt of a `Pending` row and returns the new count.
@@ -356,7 +373,7 @@ impl SidecarStateDb {
         dedup_key: &str,
         outcome: InboundOutcome,
         thread_id: Option<&str>,
-        cursor: Option<&str>,
+        cursor: Option<(&str, &str)>,
         now_ms: i64,
     ) -> Result<(), String> {
         let mut conn = self.conn();
@@ -367,16 +384,22 @@ impl SidecarStateDb {
             params![slot_id, dedup_key, outcome.as_str(), thread_id, now_ms],
         )
         .map_err(err)?;
-        if let Some(id) = cursor {
-            commit_cursor_in(&tx, slot_id, id, now_ms)?;
+        if let Some((id, endpoint)) = cursor {
+            commit_cursor_in(&tx, slot_id, id, endpoint, now_ms)?;
         }
         tx.commit().map_err(err)
     }
 
     /// Commits `event_id` as the slot's resume point (a duplicate already final).
-    pub fn commit_cursor(&self, slot_id: &str, event_id: &str, now_ms: i64) -> Result<(), String> {
+    pub fn commit_cursor(
+        &self,
+        slot_id: &str,
+        event_id: &str,
+        endpoint: &str,
+        now_ms: i64,
+    ) -> Result<(), String> {
         let conn = self.conn();
-        commit_cursor_in(&conn, slot_id, event_id, now_ms)
+        commit_cursor_in(&conn, slot_id, event_id, endpoint, now_ms)
     }
 
     pub fn committed_cursor(&self, slot_id: &str) -> Result<Option<String>, String> {
@@ -707,17 +730,29 @@ impl SidecarStateDb {
     }
 }
 
+fn endpoint_is(conn: &Connection, slot_id: &str, endpoint: &str) -> Result<bool, String> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sidecar_endpoint WHERE slot_id = ?1 AND base_url = ?2)",
+        params![slot_id, endpoint],
+        |r| r.get(0),
+    )
+    .map_err(err)
+}
+
+/// Commits the resume point only while `endpoint` is the slot's recorded endpoint.
 fn commit_cursor_in(
     conn: &Connection,
     slot_id: &str,
     event_id: &str,
+    endpoint: &str,
     now_ms: i64,
 ) -> Result<(), String> {
     conn.execute(
-        "INSERT INTO sidecar_cursor (slot_id, committed_last_event_id, updated_at_ms) VALUES (?1, ?2, ?3)
+        "INSERT INTO sidecar_cursor (slot_id, committed_last_event_id, updated_at_ms)
+         SELECT ?1, ?2, ?3 WHERE EXISTS(SELECT 1 FROM sidecar_endpoint WHERE slot_id = ?1 AND base_url = ?4)
          ON CONFLICT(slot_id) DO UPDATE SET committed_last_event_id = excluded.committed_last_event_id,
          updated_at_ms = excluded.updated_at_ms",
-        params![slot_id, event_id, now_ms],
+        params![slot_id, event_id, now_ms, endpoint],
     )
     .map(|_| ())
     .map_err(err)

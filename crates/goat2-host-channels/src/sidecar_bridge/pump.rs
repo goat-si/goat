@@ -163,24 +163,21 @@ impl SidecarBridge {
         let now = now_ms();
         // Step 4 (receipt half): record the event as Pending before anything else, so a crash
         // from here on replays it, and a duplicate stops here.
-        let begin = self.db.begin_inbound(
-            &slot_id,
-            &key,
-            received.event_id.as_deref(),
-            &received.event_type,
-            &received.payload,
-            now,
-        );
+        let begin = self.db.begin_inbound(&received, &key, endpoint, now);
         let (envelope, pinned_route, prior_attempts) = match begin {
             Ok(InboundBegin::Done) => {
                 if let Some(c) = cursor.as_deref()
-                    && let Err(err) = self.db.commit_cursor(&slot_id, c, now)
+                    && let Err(err) = self.db.commit_cursor(&slot_id, c, endpoint, now)
                 {
                     tracing::warn!(slot_id = %slot_id, %err, "could not commit sidecar cursor");
                 }
                 return Ok(());
             }
             Ok(InboundBegin::New) => (received, None, 0),
+            Ok(InboundBegin::StaleEndpoint) => {
+                tracing::info!(slot_id = %slot_id, "event of an older sidecar endpoint generation dropped");
+                return Err(Halt::NotRecorded);
+            }
             // The recorded event is the one admitted, never a different copy under the same key.
             Ok(InboundBegin::Pending(stored)) => (
                 SidecarEventEnvelope {
@@ -204,7 +201,7 @@ impl SidecarBridge {
                     &key,
                     outcome,
                     thread_id,
-                    cursor.as_deref(),
+                    cursor.as_deref().map(|c| (c, endpoint)),
                     now_ms(),
                 )
                 .map_err(|err| {

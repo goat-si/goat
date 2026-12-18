@@ -427,6 +427,18 @@ export interface UseBotChannelsHostResult {
 
 const TRANSITIONAL_REFRESH_MS = 2_000;
 
+/** A sidecar slot that is on but not settled yet (starting, reconnecting, stopping, or not reported). */
+function hasTransitionalSidecar(slots: readonly SidecarSlotView[]): boolean {
+  return slots.some(
+    (slot) =>
+      slot.settings.enabled &&
+      (slot.summary === undefined ||
+        slot.summary.state === "starting" ||
+        slot.summary.state === "disconnected" ||
+        slot.summary.state === "stopping"),
+  );
+}
+
 function hasTransitionalConnection(state: BotChannelHostState): boolean {
   return (
     state.kind === "ready" &&
@@ -462,7 +474,9 @@ export function useBotChannelsHost(override: BotChannelHostPort | null | undefin
     }
     let live = true;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let sidecarsSettling = false;
     const runLoad = async () => {
+      sidecarsSettling = false;
       const epochAtStart = mutationEpochRef.current;
       const next = await loader.load();
       if (!live || mutationEpochRef.current !== epochAtStart) return;
@@ -477,6 +491,7 @@ export function useBotChannelsHost(override: BotChannelHostPort | null | undefin
             const slots = await loader.listSidecarSlots();
             if (!live || mutationEpochRef.current !== epochAtStart) return;
             setSidecars({ kind: "ready", slots });
+            sidecarsSettling = hasTransitionalSidecar(slots);
           }
         } catch (error: unknown) {
           if (!live || mutationEpochRef.current !== epochAtStart) return;
@@ -486,7 +501,7 @@ export function useBotChannelsHost(override: BotChannelHostPort | null | undefin
           setSidecars({ kind: "error", message });
         }
       }
-      if (hasTransitionalConnection(next)) {
+      if (hasTransitionalConnection(next) || sidecarsSettling) {
         timer = setTimeout(() => {
           timer = null;
           if (live) void runLoad();
@@ -535,6 +550,8 @@ export function useBotChannelsHost(override: BotChannelHostPort | null | undefin
         const next = idx < 0 ? [...slots, updated] : slots.map((slot, index) => (index === idx ? updated : slot));
         return { kind: "ready", slots: next };
       });
+      // The slot starts in the background: load again until it settles.
+      setAttempt((n) => n + 1);
     },
     removeSidecarSlot: (slotId) => {
       mutationEpochRef.current += 1;

@@ -167,6 +167,11 @@ fn bridge_tuned(
             &bound_token(&m.base_url, TOKEN),
         )
         .unwrap();
+    // As a start of the slot would: its endpoint is recorded.
+    bridge
+        .db
+        .ensure_endpoint(&m.slot_id, &m.base_url, 0)
+        .unwrap();
     let dyn_sink: Arc<dyn UnifiedChannelInboundSink> = sink.clone();
     *bridge.inbound_sink.write().unwrap() = Some(dyn_sink);
     bridge
@@ -545,11 +550,15 @@ async fn pending_rows_recover_to_delivered_and_a_failed_admission_keeps_the_curs
             bridge
                 .db
                 .begin_inbound(
-                    "relay",
+                    &envelope(
+                        "relay",
+                        Some("c3"),
+                        "message.inbound",
+                        msg("alice", "three"),
+                        3
+                    ),
                     "evt:c3",
-                    Some("c3"),
-                    "message.inbound",
-                    &msg("alice", "three"),
+                    EP,
                     now_ms()
                 )
                 .unwrap(),
@@ -938,11 +947,15 @@ async fn pending_rows_replay_before_the_stream_opens_on_start() {
         bridge
             .db
             .begin_inbound(
-                "relay",
+                &envelope(
+                    "relay",
+                    Some("p1"),
+                    "message.inbound",
+                    msg("alice", "held"),
+                    1,
+                ),
                 "evt:p1",
-                Some("p1"),
-                "message.inbound",
-                &msg("alice", "held"),
+                &m.base_url,
                 1,
             )
             .unwrap();
@@ -1564,7 +1577,7 @@ async fn a_new_base_url_needs_the_token_again_and_drops_the_old_endpoint_state()
         .db
         .ensure_endpoint("relay", "http://127.0.0.1:9", 1)
         .unwrap();
-    bridge.db.commit_cursor("relay", "old-1", 1).unwrap();
+    bridge.db.commit_cursor("relay", "old-1", EP, 1).unwrap();
     let input = SidecarSlotInput {
         slot_id: "relay".into(),
         display_name: "Relay".into(),
@@ -1897,7 +1910,8 @@ async fn an_event_of_an_older_endpoint_generation_is_never_decided_by_newer_sett
             .inbound_state("relay", "evt:o1")
             .unwrap()
             .as_deref(),
-        Some("Pending")
+        None,
+        "an older endpoint's generation writes nothing"
     );
 }
 
@@ -2167,4 +2181,157 @@ async fn an_oversized_2xx_is_accepted_once_and_a_failing_endpoint_is_retried_on_
         (SidecarDeliveryReceiptState::PendingSend, 1)
     );
     bridge.shutdown().await;
+}
+
+// ---------------------------------------------------------------- C-gate round 4 regressions
+
+#[tokio::test]
+async fn a_replay_blocked_across_an_endpoint_change_never_reaches_the_new_endpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let (base, _mock) = start_mock(Vec::new()).await;
+    let sink = Arc::new(FakeSink::default());
+    let m = manifest("relay", &base);
+    let bridge = bridge_with(dir.path(), &m, &sink);
+    bridge
+        .db
+        .begin_inbound(
+            &envelope(
+                "relay",
+                Some("old-1"),
+                "message.inbound",
+                msg("alice", "old"),
+                1,
+            ),
+            "evt:old-1",
+            &base,
+            1,
+        )
+        .unwrap();
+    let held = sink.hold.lock().await;
+    bridge.start(sink.clone());
+    // The launch is replaying old-1 and waits inside the host admission.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let input = SidecarSlotInput {
+        slot_id: "relay".into(),
+        display_name: "Relay".into(),
+        base_url: "http://127.0.0.1:10".into(),
+        enabled: true,
+        target_bot_id: None,
+        effective_runtime_mode: None,
+        allowed_sender_ids: None,
+        open_dm: None,
+        allow_attachments: None,
+        backpressure_policy: None,
+        events_path: None,
+        health_path: None,
+        outbound_path: None,
+        shutdown_path: None,
+        bearer_token: Some(SecretPlaintext::new("sc_tok_second_endpoint_7")),
+    };
+    let saved = bridge.upsert_slot(input).await;
+    drop(held);
+    let BotChannelResult::SidecarSlot { slot } = saved.unwrap() else {
+        panic!()
+    };
+    assert!(
+        slot.summary.is_some(),
+        "a started slot reports its state at once"
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        sink.delivered().is_empty(),
+        "the old endpoint's event never reaches the new one"
+    );
+    assert_eq!(bridge.db.pending_inbound_count("relay"), 0);
+    assert_eq!(bridge.db.inbound_state("relay", "evt:old-1").unwrap(), None);
+    bridge.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_manifest_without_its_token_never_retires_the_endpoint_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let sink = Arc::new(FakeSink::default());
+    let m = manifest("relay", EP);
+    let bridge = bridge_with(dir.path(), &m, &sink);
+    bridge
+        .db
+        .begin_inbound(
+            &envelope(
+                "relay",
+                Some("keep-1"),
+                "message.inbound",
+                msg("alice", "keep"),
+                1,
+            ),
+            "evt:keep-1",
+            EP,
+            1,
+        )
+        .unwrap();
+    bridge.db.commit_cursor("relay", "keep-0", EP, 1).unwrap();
+    // A manifest naming another endpoint without a token bound to it (a hand edit, a crash).
+    let moved = SidecarSlotManifest {
+        base_url: "http://127.0.0.1:12".into(),
+        ..m.clone()
+    };
+    bridge.manifests.save(&moved).unwrap();
+    assert!(bridge.start_slot(&moved).await.is_err());
+    assert_eq!(bridge.db.pending_inbound_count("relay"), 1);
+    assert_eq!(
+        bridge.db.committed_cursor("relay").unwrap().as_deref(),
+        Some("keep-0")
+    );
+    // Restoring the manifest finds everything as it was.
+    bridge.manifests.save(&m).unwrap();
+    assert!(bridge.load_token(&m).unwrap().is_some());
+    assert_eq!(bridge.db.pending_inbound_count("relay"), 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_token_write_is_reported_and_keeps_the_previous_token() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let sink = Arc::new(FakeSink::default());
+    let mut m = manifest("relay", EP);
+    m.enabled = false;
+    let bridge = bridge_with(dir.path(), &m, &sink);
+    let secrets_dir = dir.path().join("channels/sidecars/secrets");
+    std::fs::set_permissions(&secrets_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    // Privileged users write anyway: nothing to prove then.
+    let probe = secrets_dir.join("probe");
+    let writable = std::fs::write(&probe, b"x").is_ok();
+    let _ = std::fs::remove_file(&probe);
+    if !writable {
+        let input = SidecarSlotInput {
+            slot_id: "relay".into(),
+            display_name: m.display_name.clone(),
+            base_url: EP.into(),
+            enabled: false,
+            target_bot_id: m.target_bot_id.clone(),
+            effective_runtime_mode: None,
+            allowed_sender_ids: None,
+            open_dm: None,
+            allow_attachments: None,
+            backpressure_policy: None,
+            events_path: None,
+            health_path: None,
+            outbound_path: None,
+            shutdown_path: None,
+            bearer_token: Some(SecretPlaintext::new("sc_tok_rotated_but_unwritable")),
+        };
+        assert!(matches!(
+            bridge.upsert_slot(input).await,
+            Err(UnifiedChannelError::Internal(_))
+        ));
+    }
+    std::fs::set_permissions(&secrets_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(
+        bridge
+            .load_token(&m)
+            .unwrap()
+            .map(|t| t.expose().to_owned())
+            .as_deref(),
+        Some(TOKEN)
+    );
 }

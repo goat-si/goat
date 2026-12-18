@@ -66,10 +66,9 @@ Other event types reach an injectable app event sink, which B-05 can wire from a
   same transaction. Bot turns bind `client_request_id = sidecar:<slot>:<key>`;
   (5) dispatch.
 - **Committed cursor.** `SidecarSlot` takes an optional `SidecarCursorProvider` and reads it
-  on every connect and reconnect, at boot and mid-run. A queue drop would leave a gap behind a
-  later commit, so the pump discards the queue and reconnects from the committed cursor whenever
-  `events_dropped` grows. `Pending` rows replay before the slot's stream opens on start, and
-  every 15 s after that. Admission gives up after 8 failed attempts (`Failed`).
+  on every connect and reconnect, at boot and mid-run. `Pending` rows replay before the slot's
+  stream opens. Admission gives up after 8 counted failed attempts (`Failed`). Drops and
+  ordering are covered under "C-gate review log" below.
 - **Outbound.** `request_id = sha256(thread_id \0 run_id \0 reply_seq)`. Run ids come from a
   new `read_thread_reply_items` sink method; the default implementation reports none. Rows are
   persisted as `PendingSend` in the same transaction that advances the reply cursor, before any
@@ -77,7 +76,7 @@ Other event types reach an injectable app event sink, which B-05 can wire from a
   `externalMessageId` (at most 128 ASCII characters) and `accepted`. `accepted: false`
   and non-retryable 4xx statuses fail the row as `Rejected`. A 401/403 fails it as
   `Unauthorized`, alerts the owner through the app sink, and stops the flush; there is no retry
-  loop. Transport errors keep `PendingSend` and retry every 5 s with the same id.
+  loop. Transport errors keep `PendingSend` and retry on a per-row backoff with the same id.
 - **Deviation from the spec: slot state after a 401/403.** The existing `SidecarSlot` already
   moves to `Failed` and halts its stream on a 401/403, which is stricter than `Degraded`. It
   was kept, so no credential retries happen until the owner reconnects or updates the token.
@@ -97,6 +96,57 @@ Other event types reach an injectable app event sink, which B-05 can wire from a
 - **Runtime gate.** Like Discord and Telegram connections, enabled slots start whenever the
   host opens the unified channels manager. `host_status.sidecars` (management from Settings) is
   on only while `bot_channels_enabled` is on.
+
+## C-gate review log (Astra 6.3, high / default)
+
+| Round | Head | Verdict | Fixed in |
+|---|---|---|---|
+| 1 | `8a76809240` | FAIL (6 P0, 8 P1) | `019e456e0d` |
+| 2 | `019e456e0d` | FAIL (5 P0, 7 P1) | `3cb5ec494b` |
+| 3 | `3cb5ec494b` | FAIL (3 P0, 6 P1) | `1d4cfa7d1b` |
+
+Decisions taken in response (each has a regression test in
+`crates/goat2-host-channels/src/sidecar_bridge/tests.rs`):
+
+- **Strict in-order admission.** An event that cannot be recorded, decided or admitted ends
+  the slot generation. After a backoff (500 ms × 2^attempts, at most 30 s), the next generation
+  replays the `Pending` rows first and stops at the first one that still fails. Only then does
+  it resume the stream from the committed cursor. The cursor therefore only moves over a
+  contiguous prefix of final events. This replaces the round-1 position that the ledger alone
+  made a skipped cursor safe.
+- **Drops.** Bridge slots end their SSE task at the first queue drop
+  (`SidecarSlotConfig::stop_stream_on_drop`). Every queued event precedes the gap and is
+  processed, then a fresh generation resumes. Each generation makes progress, so there is no
+  overflow livelock.
+- **Generations.** Every start and stop of a slot takes a new generation number. Launches,
+  pumps and postponed restarts act only for the current one, and a slot that stopped on rejected
+  credentials is never restarted automatically. Replays run outside the data-dir lock under a
+  per-slot replay mutex, and registration happens under the lock. A per-data-dir lock, a
+  `ready` handover barrier and a predecessor chain make a manager replacement complete before
+  any settings op runs.
+- **Credentials.** The bearer token is stored as `{baseUrl, token}` and used only with that
+  endpoint. Any partial write, crash between writes, rollback or hand-edited manifest fails
+  closed. A token must be entered again for a new slot, a replaced unreadable manifest or a new
+  base URL. The token is redacted from inbound data (raw and after JSON decoding), SSE ids, event
+  types and ack bodies at the transport boundary. A token-bearing upsert is refused before a
+  Pen 2 relay and again at peer admission.
+- **Endpoint epochs.** The first start records the slot's endpoint. A start on another endpoint
+  drops the old inbound ledger, cursor and conversation routes and fails held replies, in one
+  transaction; a failure keeps the slot stopped. Thread ids hash slot, endpoint, bot and
+  conversation, and replies read across an endpoint change queue nothing. An event is decided
+  only by the settings of the endpoint generation that read it.
+- **Identity and routing.** An event's SSE identity is its own frame's id; long or non-ASCII ids
+  are keyed by their hash. Only an id the client can send back as `Last-Event-ID` becomes the
+  cursor. The inbound row pins its route (thread and bot) before the first dispatch. Direct
+  conversations reply to their sender; group conversations reply to the conversation, and their
+  confirmations must name an allowed sender.
+- **Sends.** A non-JSON or oversized 2xx counts as accepted with no metadata. An oversized
+  request is permanent (`Rejected`). Transient failures back off per row (1 s × 2^attempts,
+  at most 60 s) and give up after 20 attempts.
+- **Read classification.** `list_sidecar_slots` is a read for bot-write fencing and for remote
+  reads.
+- **Outside this slice.** On `origin/goat2`, `ConfigureByob` messenger credentials take the same
+  Pen 2 relay path. Reported to the hub; not changed here.
 
 ## Active Branches/SHAs
 
