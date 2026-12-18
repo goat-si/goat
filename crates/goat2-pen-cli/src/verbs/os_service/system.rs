@@ -118,8 +118,9 @@ pub(super) fn exe_path() -> Result<PathBuf, String> {
 
 /// Whether `name` is an executable file in PATH (Go's exec.LookPath for launchctl).
 fn in_path(name: &str) -> bool {
-    std::env::var_os("PATH")
-        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file()))
+    std::env::var_os("PATH").is_some_and(|p| {
+        goat2_engine_api::path_env::split_paths(&p).any(|d| d.join(name).is_file())
+    })
 }
 
 impl Sys for System {

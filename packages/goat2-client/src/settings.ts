@@ -72,6 +72,8 @@ const defaults = {
   snoozeLimitedThreads: false,
   autoResumeLimitedThreads: false,
   keepAwakeWhileAgentsWork: true,
+  // Labs (Phase 4a-1): the Pen implementation; go, the host's default, which settings.json does not write.
+  penImpl: "go",
   automaticRuntimeUpdates: true,
   automaticServerUpdates: true,
   computerUseEnabled: true,
