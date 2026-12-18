@@ -1,12 +1,34 @@
 import type { EnvironmentId } from "@goat2/contracts";
 import { utf8ByteLength as sharedUtf8ByteLength } from "@goat2/client";
 
+import {
+  HOT_SHELL_EVICTION_CANDIDATES_SQL,
+  THREAD_BASELINE_INDEX_KEY,
+  planHotShellEviction,
+  type HotShellEvictionCandidate,
+} from "./hot-shell-eviction";
+import {
+  parseThreadBaselineIndex,
+  serializeThreadBaselineIndex,
+} from "../connection/thread-baseline-retention";
+
+export { planHotShellEviction, type HotShellEvictionCandidate } from "./hot-shell-eviction";
+
 export const HOT_SHELL_SCHEMA_VERSION = 1 as const;
 export const HOT_SHELL_MAX_BYTES = 256 * 1024;
 export const HOT_SHELL_MAX_MACHINES = 30;
 export const HOT_SHELL_MAX_CARDS = 50;
 export const HOT_SHELL_DATABASE_NAME = "goat-hot-shell.db";
 export const HOT_SHELL_SNAPSHOT_KEY = "hot-shell:v1";
+/** WAL bytes SQLite keeps after a checkpoint resets the log. */
+export const HOT_SHELL_JOURNAL_SIZE_LIMIT_BYTES = 2 * 1024 * 1024;
+/**
+ * Key and value bytes of the whole store. Past it a trim evicts cache entries (never preferences,
+ * drafts, cursors on their own or revocation records), least recently written first.
+ */
+export const HOT_SHELL_KV_MAX_BYTES = 6 * 1024 * 1024;
+/** Free pages one trim returns to the file system. */
+const HOT_SHELL_INCREMENTAL_VACUUM_MAX_PAGES = 512;
 
 export type CompactMachineStatus = "online" | "idle" | "sleeping" | "offline" | "error";
 export type CompactRouteKind = "direct" | "relayed" | "via-home" | "none";
@@ -72,11 +94,24 @@ export interface HotShellKvStore {
   readonly flushBatchAsync?: (
     entries: ReadonlyArray<readonly [key: string, value: string | null]>,
   ) => Promise<void>;
+  /** Keeps the store under its byte budget, returns free pages and empties the WAL (SQLite only). */
+  readonly trimSync?: (options?: HotShellTrimOptions) => HotShellTrimResult;
+}
+
+export interface HotShellTrimOptions {
+  /** Default HOT_SHELL_KV_MAX_BYTES. */
+  readonly maxBytes?: number;
+}
+
+export interface HotShellTrimResult {
+  readonly bytesBefore: number;
+  readonly evictedKeys: ReadonlyArray<string>;
 }
 
 export interface SyncSqliteDatabaseLike {
   readonly execSync: (sql: string) => void;
   readonly getFirstSync: <T>(sql: string, ...params: ReadonlyArray<string | number>) => T | null;
+  readonly getAllSync?: <T>(sql: string, ...params: ReadonlyArray<string | number>) => Array<T>;
   readonly runSync: (sql: string, ...params: ReadonlyArray<string | number>) => unknown;
   readonly runAsync?: (sql: string, ...params: ReadonlyArray<string | number>) => Promise<unknown>;
   readonly withTransactionAsync?: (task: () => Promise<void>) => Promise<void>;
@@ -135,11 +170,15 @@ export function createMemoryKvBackend(): HotShellKvStore {
 }
 
 export function createSqliteSyncKvBackend(database: SyncSqliteDatabaseLike): HotShellKvStore {
+  // auto_vacuum first: a new file takes it only before its first table.
   database.execSync(
-    `PRAGMA journal_mode = WAL;
+    `PRAGMA auto_vacuum = INCREMENTAL;
+     PRAGMA journal_mode = WAL;
      PRAGMA synchronous = NORMAL;
      PRAGMA busy_timeout = 5000;
      PRAGMA temp_store = MEMORY;
+     PRAGMA journal_size_limit = ${HOT_SHELL_JOURNAL_SIZE_LIMIT_BYTES};
+     PRAGMA cache_size = -2000;
      CREATE TABLE IF NOT EXISTS hot_shell_kv (
        key TEXT PRIMARY KEY NOT NULL,
        value TEXT NOT NULL,
@@ -265,7 +304,49 @@ export function createSqliteSyncKvBackend(database: SyncSqliteDatabaseLike): Hot
     }
   };
 
+  const getAllSync = database.getAllSync;
+  const trimSync = (options?: HotShellTrimOptions): HotShellTrimResult => {
+    const maxBytes = options?.maxBytes ?? HOT_SHELL_KV_MAX_BYTES;
+    // octet_length reads record headers only; no value is copied into JS.
+    const total =
+      database.getFirstSync<{ readonly bytes: number }>(
+        "SELECT COALESCE(SUM(octet_length(key) + octet_length(value)), 0) AS bytes FROM hot_shell_kv",
+      )?.bytes ?? 0;
+    let evictedKeys: Array<string> = [];
+    if (total > maxBytes && typeof getAllSync === "function") {
+      const candidates = getAllSync.call(
+        database,
+        HOT_SHELL_EVICTION_CANDIDATES_SQL,
+      ) as Array<HotShellEvictionCandidate>;
+      const plan = planHotShellEviction(candidates, total - maxBytes);
+      evictedKeys = plan.keys;
+      const writes: Array<readonly [string, string | null]> = plan.keys.map((key) => [key, null]);
+      if (plan.threadKeys.length > 0) {
+        const gone = new Set(plan.threadKeys);
+        const rawIndex = database.getFirstSync<{ readonly value: string }>(
+          "SELECT value FROM hot_shell_kv WHERE key = ?",
+          THREAD_BASELINE_INDEX_KEY,
+        )?.value;
+        if (rawIndex !== undefined) {
+          const index = parseThreadBaselineIndex(rawIndex, 0);
+          writes.push([
+            THREAD_BASELINE_INDEX_KEY,
+            serializeThreadBaselineIndex(index.filter((entry) => !gone.has(entry.key))),
+          ]);
+        }
+      }
+      flushBatchSync(writes);
+    }
+    const mode = database.getFirstSync<{ readonly auto_vacuum: number }>("PRAGMA auto_vacuum");
+    if (mode?.auto_vacuum === 2) {
+      database.execSync(`PRAGMA incremental_vacuum(${HOT_SHELL_INCREMENTAL_VACUUM_MAX_PAGES});`);
+    }
+    database.execSync("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA shrink_memory;");
+    return { bytesBefore: total, evictedKeys };
+  };
+
   return {
+    trimSync,
     getStringSync: (key) => {
       const cached = readCache.get(key);
       if (cached !== undefined) {
@@ -642,7 +723,24 @@ export const defaultHotShellKvStore: HotShellKvStore = {
       else kv.setStringSync(key, value);
     }
   },
+  trimSync: (options) =>
+    getDefaultHotShellStore().kv.trimSync?.(options) ?? { bytesBefore: 0, evictedKeys: [] },
 };
+
+/**
+ * Keeps goat-hot-shell.db under HOT_SHELL_KV_MAX_BYTES and folds its WAL back into the file. Best
+ * effort (a locked database waits for the next trim); in-memory storage has nothing to trim.
+ */
+export function trimHotShellStorage(options?: HotShellTrimOptions): HotShellTrimResult | null {
+  const kv = getDefaultHotShellStore().kv;
+  if (kv.trimSync === undefined) return null;
+  try {
+    return kv.trimSync(options);
+  } catch (cause) {
+    console.warn("[hot-shell-store] trim failed; the next trim retries", cause);
+    return null;
+  }
+}
 
 /**
  * Synchronous Frame-0 L1 hot-shell read (0 awaits).

@@ -2,6 +2,8 @@ import { DatabaseSync } from "node:sqlite";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
 
 import {
+  HOT_SHELL_JOURNAL_SIZE_LIMIT_BYTES,
+  HOT_SHELL_KV_MAX_BYTES,
   HOT_SHELL_MAX_BYTES,
   HOT_SHELL_MAX_CARDS,
   HOT_SHELL_MAX_MACHINES,
@@ -11,8 +13,10 @@ import {
   createHotShellStore,
   createSqliteSyncKvBackend,
   isDurableHotShellStorageAvailable,
+  planHotShellEviction,
   readHotShellSnapshotSync,
   resetHotShellStoreForTests,
+  trimHotShellStorage,
   updateHotShellComposerDraftSync,
   utf8ByteLength,
   writeHotShellSnapshotSync,
@@ -302,5 +306,155 @@ describe("hot-shell-store (L1 synchronous snapshot)", () => {
     } finally {
       resetHotShellStoreForTests();
     }
+  });
+});
+
+describe("hot-shell storage bounds", () => {
+  async function fileStore() {
+    const { mkdtempSync, rmSync, statSync, existsSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const folder = mkdtempSync(join(tmpdir(), "goat-hot-shell-"));
+    const file = join(folder, "goat-hot-shell.db");
+    const db = new DatabaseSync(file);
+    const adapter: SyncSqliteDatabaseLike = {
+      execSync: (sql) => {
+        db.exec(sql);
+      },
+      getFirstSync: <T>(sql: string, ...params: ReadonlyArray<string | number>) =>
+        (db.prepare(sql).get(...params) ?? null) as T | null,
+      getAllSync: <T>(sql: string, ...params: ReadonlyArray<string | number>) =>
+        db.prepare(sql).all(...params) as Array<T>,
+      runSync: (sql, ...params) => db.prepare(sql).run(...params),
+    };
+    return {
+      db,
+      kv: createSqliteSyncKvBackend(adapter),
+      walBytes: () => (existsSync(file + "-wal") ? statSync(file + "-wal").size : 0),
+      remove: () => {
+        if (db.isOpen) db.close();
+        rmSync(folder, { recursive: true, force: true });
+      },
+    };
+  }
+
+  it("bounds the WAL and page cache and turns on incremental auto-vacuum", async () => {
+    const store = await fileStore();
+    try {
+      expect(HOT_SHELL_JOURNAL_SIZE_LIMIT_BYTES).toBe(2 * 1024 * 1024);
+      expect(store.db.prepare("PRAGMA journal_size_limit").get()).toMatchObject({
+        journal_size_limit: 2 * 1024 * 1024,
+      });
+      expect(store.db.prepare("PRAGMA cache_size").get()).toMatchObject({ cache_size: -2000 });
+      expect(store.db.prepare("PRAGMA auto_vacuum").get()).toMatchObject({ auto_vacuum: 2 });
+    } finally {
+      store.remove();
+    }
+  });
+
+  it("evicts cache entries past 6 MiB, cheapest first, and never preferences or revocation records", async () => {
+    expect(HOT_SHELL_KV_MAX_BYTES).toBe(6 * 1024 * 1024);
+    const store = await fileStore();
+    try {
+      const { kv, db } = store;
+      const at = (key: string, updatedAt: number) =>
+        db.prepare("UPDATE hot_shell_kv SET updated_at = ? WHERE key = ?").run(updatedAt, key);
+      const mib = "x".repeat(1024 * 1024);
+      // Kept: preferences, drafts, display revocation epochs and query fences, the display index.
+      kv.setStringSync("goat.catalog.metadata.v2", mib);
+      kv.setStringSync('display:v1:epoch:"env-a"', "3");
+      kv.setStringSync("display:v1", "[]");
+      // Evictable cache entries, oldest first within each kind.
+      kv.setStringSync('display:v1["env-a","diff"]', mib);
+      at('display:v1["env-a","diff"]', 5);
+      kv.setStringSync("artifacts:v1:env-a:text:art:v1:sha", mib);
+      at("artifacts:v1:env-a:text:art:v1:sha", 6);
+      kv.setStringSync("goat2:thread-baseline:env-a:thr-1", mib);
+      kv.setStringSync("goat2:thread-cursor:env-a:thr-1", "{}");
+      at("goat2:thread-baseline:env-a:thr-1", 1);
+      kv.setStringSync("goat2:thread-baseline:env-a:channel-bot:main", mib);
+      kv.setStringSync("goat2:thread-cursor:env-a:channel-bot:main", "{}");
+      at("goat2:thread-baseline:env-a:channel-bot:main", 0);
+      kv.setStringSync(
+        "goat2:thread-baseline-index",
+        JSON.stringify([["env-a:channel-bot:main", 1, 1], ["env-a:thr-1", 1, 0]]),
+      );
+      kv.setStringSync("goat2:shell-index:env-b", mib);
+      kv.setStringSync("goat2:shell-index:env-b:0", mib);
+      kv.setStringSync("goat2:shell-cursor:env-b", "{}");
+      at("goat2:shell-index:env-b", 0);
+
+      // About 8 MiB: two units must go. Display copy and artifact text are cheapest.
+      const first = kv.trimSync!();
+      expect(first.bytesBefore).toBeGreaterThan(HOT_SHELL_KV_MAX_BYTES);
+      expect(first.evictedKeys).toEqual(['display:v1["env-a","diff"]', "artifacts:v1:env-a:text:art:v1:sha"]);
+      expect(kv.getStringSync('display:v1["env-a","diff"]')).toBeNull();
+      expect(kv.getStringSync('display:v1:epoch:"env-a"')).toBe("3");
+      expect(kv.getStringSync("display:v1")).toBe("[]");
+
+      // A tighter budget reaches ordinary threads (with their cursor) before bots and shell indexes.
+      const second = kv.trimSync!({ maxBytes: 4 * 1024 * 1024 + 4096 });
+      expect(second.evictedKeys).toEqual(["goat2:thread-cursor:env-a:thr-1", "goat2:thread-baseline:env-a:thr-1"]);
+      expect(kv.getStringSync("goat2:thread-cursor:env-a:thr-1")).toBeNull();
+      expect(JSON.parse(kv.getStringSync("goat2:thread-baseline-index") ?? "[]")).toEqual([
+        ["env-a:channel-bot:main", 1, 1],
+      ]);
+
+      // Then the bot conversation, then a whole shell index with its chunks and cursor.
+      const third = kv.trimSync!({ maxBytes: 1024 * 1024 + 4096 });
+      expect(third.evictedKeys).toEqual([
+        "goat2:thread-cursor:env-a:channel-bot:main",
+        "goat2:thread-baseline:env-a:channel-bot:main",
+        "goat2:shell-cursor:env-b",
+        "goat2:shell-index:env-b",
+        "goat2:shell-index:env-b:0",
+      ]);
+      expect(kv.getStringSync("goat2:shell-index:env-b:0")).toBeNull();
+      expect(kv.getStringSync("goat.catalog.metadata.v2")).toBe(mib);
+    } finally {
+      store.remove();
+    }
+  });
+
+  it("folds the WAL back into the file and returns free pages on trim", async () => {
+    const store = await fileStore();
+    try {
+      const payload = "y".repeat(64 * 1024);
+      for (let i = 0; i < 64; i++) store.kv.setStringSync("goat2:thread-baseline:env:thr-" + i, payload);
+      for (let i = 0; i < 64; i++) store.kv.deleteKeySync("goat2:thread-baseline:env:thr-" + i);
+      expect(store.walBytes()).toBeGreaterThan(0);
+      const free = () => (store.db.prepare("PRAGMA freelist_count").get() as { freelist_count: number }).freelist_count;
+      const before = free();
+      expect(before).toBeGreaterThan(0);
+      store.kv.trimSync!();
+      expect(store.walBytes()).toBe(0);
+      expect(free()).toBeLessThan(before);
+    } finally {
+      store.remove();
+    }
+  });
+
+  it("has nothing to trim in memory", () => {
+    resetHotShellStoreForTests();
+    expect(trimHotShellStorage()).toBeNull();
+  });
+
+  it("plans whole units: a chunk without its header belongs to no index", () => {
+    const plan = planHotShellEviction(
+      [
+        { key: "goat2:shell-index:env:with:colons", bytes: 10, updatedAt: 1 },
+        { key: "goat2:shell-index:env:with:colons:0", bytes: 10, updatedAt: 1 },
+        { key: "goat2:shell-baseline:env:with:colons", bytes: 10, updatedAt: 9 },
+        { key: "unrelated:key", bytes: 1_000, updatedAt: 0 },
+      ],
+      1,
+    );
+    expect(plan.keys).toEqual([
+      "goat2:shell-cursor:env:with:colons",
+      "goat2:shell-index:env:with:colons",
+      "goat2:shell-index:env:with:colons:0",
+      "goat2:shell-baseline:env:with:colons",
+    ]);
+    expect(plan.bytes).toBe(30);
   });
 });
