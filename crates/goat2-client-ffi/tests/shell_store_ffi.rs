@@ -5,8 +5,8 @@
 use std::collections::BTreeSet;
 
 use goat2_client_ffi::{
-    CacheReadClass, CacheWriteClass, CardIndexes, ConversationCache, FfiCardQueryCursor,
-    FfiCardQueryFilter, FfiCacheKvEntry, FfiCacheShellCardKey, FfiShellCardRecord,
+    CacheReadClass, CacheWriteClass, CardIndexes, ConversationCache, FfiCacheKvEntry,
+    FfiCacheShellCardKey, FfiCardQueryCursor, FfiCardQueryFilter, FfiShellCardRecord,
     default_conversation_cache_config,
 };
 

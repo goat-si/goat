@@ -621,33 +621,53 @@ export function useRustShellCardQuery(input: {
   readonly failed: boolean;
   readonly usedRust: boolean;
 } {
+  const machineId = input.filter.machineId ?? null;
+  const projectId = input.filter.projectId ?? null;
+  const parentThreadId = input.filter.parentThreadId ?? null;
+  const needsYou = input.filter.needsYou ?? null;
+  const running = input.filter.running ?? null;
+  const searchQuery = input.filter.searchQuery ?? null;
+  const archived = input.filter.archived ?? null;
+  const cursorUpdatedAtMs = input.cursor?.updatedAtMs ?? null;
+  const cursorThreadId = input.cursor?.threadId ?? null;
+  const cursorMachineId = input.cursor?.machineId ?? null;
   const limit = input.limit ?? RUST_SHELL_DEFAULT_PAGE_LIMIT;
+  const fallbackCards = input.fallbackCards;
   const { store, storeRevision } = useActiveRustShellStoreState();
-  const requestKey = JSON.stringify([input.filter, input.cursor ?? null, limit, storeRevision]);
-  const fallbackPage = useMemo(
-    () =>
-      store !== null
-        ? null
-        : queryCardsInMemoryFallback(
-            input.fallbackCards ?? [],
-            input.filter,
-            input.cursor ?? null,
-            limit,
-          ),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- requestKey captures filter/cursor/limit structurally
-    [store, input.fallbackCards, requestKey],
+
+  const normalizedFilter = useMemo<RustCardQueryFilter>(
+    () => ({
+      machineId,
+      projectId,
+      parentThreadId,
+      needsYou,
+      running,
+      searchQuery,
+      archived,
+    }),
+    [machineId, projectId, parentThreadId, needsYou, running, searchQuery, archived],
   );
+  const normalizedCursor = useMemo<RustCardQueryCursor | null>(
+    () =>
+      cursorUpdatedAtMs !== null && cursorThreadId !== null && cursorMachineId !== null
+        ? {
+            updatedAtMs: cursorUpdatedAtMs,
+            threadId: cursorThreadId,
+            machineId: cursorMachineId,
+          }
+        : null,
+    [cursorUpdatedAtMs, cursorThreadId, cursorMachineId],
+  );
+  const requestKey = JSON.stringify([normalizedFilter, normalizedCursor, limit, storeRevision]);
   const [state, setState] = useState<{
     readonly key: string | null;
     readonly store: typeof store;
     readonly status: "idle" | "ready" | "error";
-    readonly source: "rust" | "fallback";
     readonly page: RustShellCardsPage;
   }>(() => ({
     key: null,
     store,
     status: "idle",
-    source: store === null ? "fallback" : "rust",
     page: EMPTY_RUST_SHELL_PAGE,
   }));
 
@@ -655,33 +675,18 @@ export function useRustShellCardQuery(input: {
     if (store === null) return;
     let cancelled = false;
     void store.query
-      .queryCards(input.filter, input.cursor ?? null, limit)
+      .queryCards(normalizedFilter, normalizedCursor, limit)
       .then((page) => {
         if (!cancelled) {
-          setState({ key: requestKey, store, status: "ready", source: "rust", page });
+          setState({ key: requestKey, store, status: "ready", page });
         }
       })
       .catch(() => {
-        if (cancelled) return;
-        if (input.fallbackCards !== undefined) {
-          setState({
-            key: requestKey,
-            store,
-            status: "ready",
-            source: "fallback",
-            page: queryCardsInMemoryFallback(
-              input.fallbackCards,
-              input.filter,
-              input.cursor ?? null,
-              limit,
-            ),
-          });
-        } else {
+        if (!cancelled) {
           setState({
             key: requestKey,
             store,
             status: "error",
-            source: "rust",
             page: EMPTY_RUST_SHELL_PAGE,
           });
         }
@@ -689,8 +694,19 @@ export function useRustShellCardQuery(input: {
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- requestKey captures filter/cursor/limit/storeRevision structurally
-  }, [store, requestKey]);
+  }, [store, normalizedFilter, normalizedCursor, limit, requestKey]);
+
+  const settled =
+    store !== null && state.store === store && state.key === requestKey && state.status !== "idle";
+  const useFallback =
+    store === null || (settled && state.status === "error" && fallbackCards !== undefined);
+  const fallbackPage = useMemo(
+    () =>
+      useFallback
+        ? queryCardsInMemoryFallback(fallbackCards ?? [], normalizedFilter, normalizedCursor, limit)
+        : null,
+    [useFallback, fallbackCards, normalizedFilter, normalizedCursor, limit],
+  );
 
   if (store === null) {
     return {
@@ -700,12 +716,19 @@ export function useRustShellCardQuery(input: {
       usedRust: false,
     };
   }
-  const settled = state.store === store && state.key === requestKey && state.status !== "idle";
+  if (settled && state.status === "error" && fallbackCards !== undefined) {
+    return {
+      page: fallbackPage ?? EMPTY_RUST_SHELL_PAGE,
+      isPending: false,
+      failed: false,
+      usedRust: false,
+    };
+  }
   return {
     page: settled ? state.page : EMPTY_RUST_SHELL_PAGE,
     isPending: !settled,
     failed: settled && state.status === "error",
-    usedRust: settled ? state.source === "rust" : false,
+    usedRust: settled && state.status === "ready",
   };
 }
 
@@ -724,24 +747,16 @@ export function useRustShellSummary(input?: {
 } {
   const { store, storeRevision } = useActiveRustShellStoreState();
   const requestRevision = `${storeRevision}:${input?.revision ?? 0}`;
-  const fallbackSummary = useMemo(
-    () =>
-      store !== null
-        ? null
-        : summarizeCardsInMemoryFallback(input?.fallbackCards ?? []),
-    [store, input?.fallbackCards],
-  );
+  const fallbackCards = input?.fallbackCards;
   const [state, setState] = useState<{
     readonly revision: string | null;
     readonly store: typeof store;
     readonly status: "idle" | "ready" | "error";
-    readonly source: "rust" | "fallback";
     readonly summary: RustShellSummary;
   }>(() => ({
     revision: null,
     store,
     status: "idle",
-    source: store === null ? "fallback" : "rust",
     summary: EMPTY_RUST_SHELL_SUMMARY,
   }));
 
@@ -752,25 +767,15 @@ export function useRustShellSummary(input?: {
       .shellSummary()
       .then((summary) => {
         if (!cancelled) {
-          setState({ revision: requestRevision, store, status: "ready", source: "rust", summary });
+          setState({ revision: requestRevision, store, status: "ready", summary });
         }
       })
       .catch(() => {
-        if (cancelled) return;
-        if (input?.fallbackCards !== undefined) {
-          setState({
-            revision: requestRevision,
-            store,
-            status: "ready",
-            source: "fallback",
-            summary: summarizeCardsInMemoryFallback(input.fallbackCards),
-          });
-        } else {
+        if (!cancelled) {
           setState({
             revision: requestRevision,
             store,
             status: "error",
-            source: "rust",
             summary: EMPTY_RUST_SHELL_SUMMARY,
           });
         }
@@ -778,8 +783,19 @@ export function useRustShellSummary(input?: {
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- requestRevision captures storeRevision and caller revision
   }, [store, requestRevision]);
+
+  const settled =
+    store !== null &&
+    state.store === store &&
+    state.revision === requestRevision &&
+    state.status !== "idle";
+  const useFallback =
+    store === null || (settled && state.status === "error" && fallbackCards !== undefined);
+  const fallbackSummary = useMemo(
+    () => (useFallback ? summarizeCardsInMemoryFallback(fallbackCards ?? []) : null),
+    [useFallback, fallbackCards],
+  );
 
   if (store === null) {
     return {
@@ -789,12 +805,18 @@ export function useRustShellSummary(input?: {
       usedRust: false,
     };
   }
-  const settled =
-    state.store === store && state.revision === requestRevision && state.status !== "idle";
+  if (settled && state.status === "error" && fallbackCards !== undefined) {
+    return {
+      summary: fallbackSummary ?? EMPTY_RUST_SHELL_SUMMARY,
+      isPending: false,
+      failed: false,
+      usedRust: false,
+    };
+  }
   return {
     summary: settled ? state.summary : EMPTY_RUST_SHELL_SUMMARY,
     isPending: !settled,
     failed: settled && state.status === "error",
-    usedRust: settled ? state.source === "rust" : false,
+    usedRust: settled && state.status === "ready",
   };
 }

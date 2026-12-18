@@ -8,7 +8,7 @@
 
 use crate::error::ClientCoreError;
 use crate::shell_store_ffi::{
-    FfiCardQueryCursor, FfiCardQueryFilter, FfiCacheShellCardKey, FfiShellCardRecord,
+    FfiCacheShellCardKey, FfiCardQueryCursor, FfiCardQueryFilter, FfiShellCardRecord,
     FfiShellCardsPage, FfiShellSummary,
 };
 use goat2_client_core::{

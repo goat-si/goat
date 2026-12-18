@@ -7,8 +7,8 @@ use crate::cache::{
     CacheReadClass, CacheWriteClass, CacheWriteReceipt, ConversationCache, ConversationCacheError,
 };
 use crate::shell_store_ffi::{
-    FfiCardQueryCursor, FfiCardQueryFilter, FfiCacheKvEntry, FfiCacheShellCardKey, FfiShellCardRecord,
-    FfiShellCardsPage, FfiShellSummary,
+    FfiCacheKvEntry, FfiCacheShellCardKey, FfiCardQueryCursor, FfiCardQueryFilter,
+    FfiShellCardRecord, FfiShellCardsPage, FfiShellSummary,
 };
 
 #[uniffi::export]
@@ -76,7 +76,11 @@ impl ConversationCache {
     ) -> Result<Vec<FfiCacheKvEntry>, ConversationCacheError> {
         let cache = self.cache_for(generation, kind == CacheReadClass::Required)?;
         let stamped = cache.get_kv_batch(generation, kind.into(), &keys, now_ms)?;
-        Ok(stamped.value.into_iter().map(FfiCacheKvEntry::from).collect())
+        Ok(stamped
+            .value
+            .into_iter()
+            .map(FfiCacheKvEntry::from)
+            .collect())
     }
 
     /// Lists live KV entries whose keys start with `prefix` (strictly after `after_key` when paginating),
@@ -99,7 +103,11 @@ impl ConversationCache {
             now_ms,
             limit,
         )?;
-        Ok(stamped.value.into_iter().map(FfiCacheKvEntry::from).collect())
+        Ok(stamped
+            .value
+            .into_iter()
+            .map(FfiCacheKvEntry::from)
+            .collect())
     }
 
     /// Deletes one KV entry by key.
