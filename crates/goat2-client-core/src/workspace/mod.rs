@@ -1,41 +1,42 @@
-//! Workspace shell, Bots roster, Inbox, Fleet, Projects, and Usage projectors (`M1-D`).
+//! Workspace shell, Projects/Folders, Thread List, and Thread Detail Session projectors (`M1-D`).
 //!
 //! Disjoint lane ownership: `M1-D` owns `crates/goat2-client-core/src/workspace/**` and
-//! `crates/goat2-client-ffi/src/workspace_ffi.rs`.
+//! `crates/goat2-client-ffi/src/workspace_ffi/**`.
+//!
+//! Pure deterministic state machines with zero FFI, I/O, clock, or async dependencies so the exact
+//! same reducers run on iOS, Android, and Web/WASM.
 
-use crate::contracts::CoreContractError;
-use serde::{Deserialize, Serialize};
-use thiserror::Error;
+pub mod core;
+pub mod filters;
+pub mod projects;
+pub mod queue;
+pub mod session_types;
+pub mod streaming;
+pub mod thread_list;
+pub mod thread_session;
+pub mod types;
 
-/// Top-level workspace tabs shared between iOS (`TabView`/`NavigationSplitView`) and Android (`NavigationBar`/`Rail`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WorkspaceTab {
-    Bots,
-    Threads,
-    Inbox,
-    Library,
-}
+#[cfg(test)]
+mod tests_list;
+#[cfg(test)]
+mod tests_session;
 
-/// Filter parameters for querying projected workspace thread cards.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ThreadListFilter {
-    pub environment_id: Option<String>,
-    pub project_id: Option<String>,
-    pub search_query: Option<String>,
-    pub include_archived: bool,
-    pub include_snoozed: bool,
-    pub limit: Option<u32>,
-}
-
-/// Typed error surface for `M1-D` workspace projection operations.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
-pub enum WorkspaceError {
-    #[error("invalid workspace query `{field}`: {reason}")]
-    InvalidQuery { field: String, reason: String },
-    #[error("workspace item `{id}` was not found")]
-    NotFound { id: String },
-    #[error(transparent)]
-    Contract(#[from] CoreContractError),
-}
+pub use core::WorkspaceCore;
+pub use filters::{
+    compare_threads, derive_thread_section, effective_thread_status, matches_filter, priority_rank,
+};
+pub use projects::{ProjectRegistry, physical_project_key};
+pub use queue::WorkspaceChangeQueue;
+pub use session_types::{
+    ApprovalResponseCapability, AskOption, AskQuestion, ConversationItem, ConversationItemKind,
+    FocusState, PendingApprovalCard, PendingAskCard, StreamApplyOutcome, StreamApplyStatus,
+    StreamingDelta, ThreadSessionKey, ThreadSessionSnapshot, TurnLifecycleStatus, WorkspaceStats,
+};
+pub use streaming::AppliedTextDelta;
+pub use thread_list::WorkspaceProjection;
+pub use thread_session::{MAX_SESSION_ITEMS, ThreadSessionStore};
+pub use types::{
+    OwnershipFilter, ProjectGroupView, ProjectGroupingMode, ProjectKey, ProjectRecord,
+    ThreadListFilter, ThreadListSnapshot, ThreadSection, ThreadSortMode, ThreadStatus,
+    ThreadSummary, WorkspaceChange, WorkspaceChangeBatch, WorkspaceError, WorkspaceTab,
+};
