@@ -1,31 +1,19 @@
-//! Mutating Git operations: stage, unstage, commit, branch switch, and confirmation flows (`M1-G2`).
+//! Mutating Git operations: stage, unstage, commit, branch/worktree, and confirmation flows (`M1-H2`).
 //!
-//! Disjoint lane ownership: `M1-G2` owns `crates/goat2-client-core/src/domains/git_write/**` and
-//! `crates/goat2-client-ffi/src/domains_parity_ffi.rs`.
+//! Disjoint lane ownership: `M1-H2` owns `crates/goat2-client-core/src/domains/git_write/**` and
+//! `crates/goat2-client-ffi/src/domains_parity_ffi*`.
 
-use crate::domains::DomainError;
-use serde::{Deserialize, Serialize};
-use thiserror::Error;
+mod confirmation;
+mod store;
+mod types;
+mod validation;
 
-/// Mutating Git command category requiring explicit confirmation or repository state checks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum GitWriteAction {
-    Stage,
-    Unstage,
-    Commit,
-    CheckoutBranch,
-    CreateBranch,
-    DiscardChanges,
-}
+#[cfg(test)]
+mod tests;
 
-/// Typed error surface for `M1-G2` Git write operations.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
-pub enum GitWriteDomainError {
-    #[error("git write rejected: working tree has unresolved conflicts")]
-    MergeConflict,
-    #[error("git commit message cannot be empty")]
-    EmptyCommitMessage,
-    #[error(transparent)]
-    Domain(#[from] DomainError),
-}
+pub use confirmation::CONFIRMATION_TTL_MS;
+pub use store::{GitWriteStore, MAX_COMMIT_BODY_BYTES, MAX_COMMIT_SUBJECT_CHARS};
+pub use types::{
+    GitCommitDraft, GitConfirmationChallenge, GitFileStatus, GitRepoSnapshot, GitWorkingFile,
+    GitWorktreeSummary, GitWriteAction, GitWriteChange, GitWriteChangeBatch, GitWriteDomainError,
+};

@@ -1,8 +1,22 @@
-//! UniFFI megazord seam for `M1-G2` (Parity domains: PRs, files, Git writes, notes, memory,
-//! Media Studio, and Browser/Device Live View).
+//! UniFFI megazord seam for `M1-H2` (Full-Parity Domain Stores: Git write, Notes, Memory,
+//! Media Studio, and Live View).
 //!
-//! Disjoint lane ownership: `M1-G2` owns `crates/goat2-client-ffi/src/domains_parity_ffi.rs`.
+//! Disjoint lane ownership: `M1-H2` owns `crates/goat2-client-ffi/src/domains_parity_ffi.rs` and
+//! `crates/goat2-client-ffi/src/domains_parity_ffi/**`.
 //! Registered via `pub mod` in `lib.rs` (UniFFI exports items directly without root glob re-exports).
+
+mod git_write;
+mod live_view;
+mod live_view_input;
+mod live_view_types;
+mod media_studio;
+mod media_studio_types;
+mod memory;
+mod notes;
+mod wake;
+
+#[cfg(test)]
+mod tests;
 
 pub use goat2_client_core::domains::files::FilesDomainError;
 pub use goat2_client_core::domains::git_write::GitWriteDomainError;
@@ -11,3 +25,37 @@ pub use goat2_client_core::domains::media_studio::MediaStudioDomainError;
 pub use goat2_client_core::domains::memory::MemoryDomainError;
 pub use goat2_client_core::domains::notes::NotesDomainError;
 pub use goat2_client_core::domains::prs::PullRequestDomainError;
+
+pub use git_write::{
+    FfiGitCommitDraft, FfiGitConfirmationChallenge, FfiGitFileStatus, FfiGitRepoSnapshot,
+    FfiGitWorkingFile, FfiGitWorktreeSummary, FfiGitWriteAction, FfiGitWriteChange,
+    FfiGitWriteChangeBatch, GitWriteStoreHandle,
+};
+pub use live_view::{
+    FfiControlLease, FfiControlLeaseHolder, FfiLiveViewAccessMode, FfiLiveViewChange,
+    FfiLiveViewChangeBatch, FfiLiveViewFrameTelemetryInput, FfiLiveViewInputAction,
+    FfiLiveViewPointerButton, FfiLiveViewSession, FfiLiveViewSessionStatus, FfiLiveViewTargetKind,
+    FfiLiveViewTelemetry, FfiPrivacyCurtainReason, FfiPrivacyCurtainState,
+    FfiValidatedLiveViewInput, LiveViewStoreHandle,
+};
+pub use media_studio::{
+    FfiEnqueuedMediaJob, FfiMediaAsset, FfiMediaAssetKind, FfiMediaAssetSource, FfiMediaDeletePlan,
+    FfiMediaExportState, FfiMediaGalleryFilter, FfiMediaGenerationJob, FfiMediaJobStatus,
+    FfiMediaPreviewCacheEntry, FfiMediaPreviewCacheStats, FfiMediaStudioChange,
+    FfiMediaStudioChangeBatch, MediaStudioStoreHandle,
+};
+pub use memory::{
+    FfiMemoryBucket, FfiMemoryChange, FfiMemoryChangeBatch, FfiMemoryEntry, FfiMemoryEntryKind,
+    FfiMemoryMutationKind, FfiMemoryMutationStatus, FfiMemoryScope, FfiMemorySearchState,
+    FfiPendingMemoryMutation, MemoryStoreHandle,
+};
+pub use notes::{
+    FfiNoteConflict, FfiNoteConflictOutcome, FfiNoteConflictResolution, FfiNoteDraft,
+    FfiNoteFilter, FfiNoteItemKind, FfiNoteRecord, FfiNotesChange, FfiNotesChangeBatch,
+    NotesStoreHandle,
+};
+pub use wake::{
+    FfiParityChangeSignal, FfiParityDomain, FfiParityListenerError, FfiParityRpcRequest,
+    FfiParityStoreError, MAX_PARITY_DRAIN_BYTES, MIN_PARITY_DRAIN_BYTES, ParityChangeListener,
+    default_parity_drain_batch_bytes,
+};

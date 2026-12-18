@@ -1,28 +1,21 @@
-//! Media Studio generation jobs, provider options, and gallery asset controller (`M1-G2`).
+//! Media Studio gallery, aspect/model job progress tracker, bounded preview cache, and export/delete (`M1-H2`).
 //!
-//! Disjoint lane ownership: `M1-G2` owns `crates/goat2-client-core/src/domains/media_studio/**` and
-//! `crates/goat2-client-ffi/src/domains_parity_ffi.rs`.
+//! Disjoint lane ownership: `M1-H2` owns `crates/goat2-client-core/src/domains/media_studio/**` and
+//! `crates/goat2-client-ffi/src/domains_parity_ffi*`.
 
-use crate::domains::DomainError;
-use serde::{Deserialize, Serialize};
-use thiserror::Error;
+mod store;
+mod types;
+mod validation;
 
-/// Lifecycle state of a media generation job.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MediaJobStatus {
-    Queued,
-    Running,
-    Completed,
-    Failed,
-    Cancelled,
-}
+#[cfg(test)]
+mod tests;
 
-/// Typed error surface for `M1-G2` Media Studio domain operations.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
-pub enum MediaStudioDomainError {
-    #[error("media job `{job_id}` was not found")]
-    JobNotFound { job_id: String },
-    #[error(transparent)]
-    Domain(#[from] DomainError),
-}
+pub use store::{
+    DEFAULT_PREVIEW_CACHE_MAX_BYTES, DEFAULT_PREVIEW_CACHE_MAX_ENTRIES, MediaStudioStore,
+};
+pub use types::{
+    MediaAsset, MediaAssetKind, MediaAssetSource, MediaDeletePlan, MediaExportState,
+    MediaGalleryFilter, MediaGenerationJob, MediaJobStatus, MediaPreviewCacheEntry,
+    MediaPreviewCacheStats, MediaStudioChange, MediaStudioChangeBatch, MediaStudioDomainError,
+};
+pub use validation::MAX_MEDIA_PROMPT_CHARS;

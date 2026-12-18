@@ -1,32 +1,16 @@
-//! Notes CRUD, conflict resolution, and note-to-work handoff controller (`M1-G2`).
+//! Notes & Artifacts catalog, optimistic concurrency, filtering, and conflict resolution (`M1-H2`).
 //!
-//! Disjoint lane ownership: `M1-G2` owns `crates/goat2-client-core/src/domains/notes/**` and
-//! `crates/goat2-client-ffi/src/domains_parity_ffi.rs`.
+//! Disjoint lane ownership: `M1-H2` owns `crates/goat2-client-core/src/domains/notes/**` and
+//! `crates/goat2-client-ffi/src/domains_parity_ffi*`.
 
-use crate::domains::DomainError;
-use serde::{Deserialize, Serialize};
-use thiserror::Error;
+mod store;
+mod types;
 
-/// Resolution strategy when a note edit conflicts with a newer host revision.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum NoteConflictResolution {
-    KeepLocal,
-    KeepRemote,
-    SaveAsCopy,
-}
+#[cfg(test)]
+mod tests;
 
-/// Typed error surface for `M1-G2` notes domain operations.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
-pub enum NotesDomainError {
-    #[error(
-        "note `{note_id}` revision conflict (expected {expected_version}, got {actual_version})"
-    )]
-    RevisionConflict {
-        note_id: String,
-        expected_version: u64,
-        actual_version: u64,
-    },
-    #[error(transparent)]
-    Domain(#[from] DomainError),
-}
+pub use store::{MAX_NOTE_BODY_BYTES, MAX_NOTE_TITLE_CHARS, NotesStore};
+pub use types::{
+    NoteConflict, NoteConflictOutcome, NoteConflictResolution, NoteDraft, NoteFilter, NoteItemKind,
+    NoteRecord, NotesChange, NotesChangeBatch, NotesDomainError,
+};

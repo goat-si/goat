@@ -1,26 +1,24 @@
-//! Browser Live View and Phone/Device CUA preview stream & control queue (`M1-G2`).
+//! Phone/Desktop/Browser live stream session state, fail-closed privacy curtain, operator control lease,
+//! telemetry, and coordinate-clamped input validation (`M1-H2`).
 //!
-//! Disjoint lane ownership: `M1-G2` owns `crates/goat2-client-core/src/domains/live_view/**` and
-//! `crates/goat2-client-ffi/src/domains_parity_ffi.rs`.
+//! Disjoint lane ownership: `M1-H2` owns `crates/goat2-client-core/src/domains/live_view/**` and
+//! `crates/goat2-client-ffi/src/domains_parity_ffi*`.
 
-use crate::domains::DomainError;
-use serde::{Deserialize, Serialize};
-use thiserror::Error;
+mod store;
+mod types;
+mod validation;
 
-/// Target surface rendered by a live preview stream.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LiveViewTargetKind {
-    BrowserTab,
-    DesktopApp,
-    PhoneDevice,
-}
+#[cfg(test)]
+mod tests;
 
-/// Typed error surface for `M1-G2` Live View domain operations.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
-pub enum LiveViewDomainError {
-    #[error("live view session `{session_id}` is not active")]
-    SessionInactive { session_id: String },
-    #[error(transparent)]
-    Domain(#[from] DomainError),
-}
+pub use store::LiveViewStore;
+pub use types::{
+    ControlLease, ControlLeaseHolder, LiveViewAccessMode, LiveViewChange, LiveViewChangeBatch,
+    LiveViewDomainError, LiveViewFrameTelemetryInput, LiveViewInputAction, LiveViewPointerButton,
+    LiveViewSession, LiveViewSessionStatus, LiveViewTargetKind, LiveViewTelemetry,
+    PrivacyCurtainReason, PrivacyCurtainState, ValidatedLiveViewInput,
+};
+pub use validation::{
+    MAX_LIVE_VIEW_DIMENSION, MAX_LIVE_VIEW_SCROLL_DELTA, MAX_LIVE_VIEW_SWIPE_DURATION_MS,
+    MAX_LIVE_VIEW_TEXT_CHARS, MIN_LIVE_VIEW_SWIPE_DURATION_MS,
+};
