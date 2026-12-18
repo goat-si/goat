@@ -447,13 +447,14 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void; r
   const pinComputer = roster.environmentId === null ? "" : String(roster.environmentId);
   const customPinnedIds = useMobileBotPinnedIds(pinComputer);
   const floatingDockClearance = useWorkspaceFloatingDockClearance();
-  const workspaceBottomClearance = useWorkspaceTabs()?.bottomClearance;
+  const workspaceTabs = useWorkspaceTabs();
   const bottomClearance = resolveWorkspaceTabBottomClearance({
     platform: Platform.OS,
     bottomInset: insets.bottom,
     showsComposer: true,
+    usesFloatingDock: Platform.OS === "android" ? undefined : workspaceTabs?.usesFloatingDock,
     workspaceBottomClearance:
-      Platform.OS === "android" ? floatingDockClearance : workspaceBottomClearance,
+      Platform.OS === "android" ? floatingDockClearance : workspaceTabs?.bottomClearance,
   });
 
   const environmentLabelById = new Map<string, string>();

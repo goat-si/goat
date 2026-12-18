@@ -178,7 +178,11 @@ export function resolveWorkspaceTabBottomClearance(input: {
     }
     return input.workspaceBottomClearance ?? Math.max(input.bottomInset, 16);
   }
-  if (input.workspaceBottomClearance !== undefined && input.workspaceBottomClearance > 0) {
+  if (
+    input.usesFloatingDock === false &&
+    input.workspaceBottomClearance !== undefined &&
+    input.workspaceBottomClearance > 0
+  ) {
     return input.workspaceBottomClearance;
   }
   return museDockBottomClearance({

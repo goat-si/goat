@@ -374,8 +374,13 @@ function WorkspaceRootBody(props: {
               ? keyboardHeight + 64
               : Math.max(insets.bottom, 12) + workspaceToolbarHeight(tab.searchMode) + 16;
   const context = useMemo(
-    () => ({ ...workspace, bottomClearance, bottomSafeArea: insets.bottom }),
-    [workspace, bottomClearance, insets.bottom],
+    () => ({
+      ...workspace,
+      bottomClearance,
+      bottomSafeArea: insets.bottom,
+      usesFloatingDock: usesMuseDock,
+    }),
+    [workspace, bottomClearance, insets.bottom, usesMuseDock],
   );
 
   const nativeTitle = settingsOpen

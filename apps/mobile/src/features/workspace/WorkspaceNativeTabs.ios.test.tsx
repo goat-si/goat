@@ -204,14 +204,27 @@ describe("Wave 4A pre-iOS 26 Recessed Precision helpers", () => {
       platform: "ios",
       bottomInset: 20,
       showsComposer: true,
+      usesFloatingDock: false,
       workspaceBottomClearance: 100,
     });
     expect(ipadClearance).toBe(100);
+
+    const phoneWithContext = resolveWorkspaceTabBottomClearance({
+      platform: "ios",
+      bottomInset: 34,
+      showsComposer: true,
+      usesFloatingDock: true,
+      workspaceBottomClearance: 16,
+    });
+    expect(phoneWithContext).toBe(
+      museDockBottomClearance({ bottomInset: 34, showsComposer: true }),
+    );
 
     const phoneFallback = resolveWorkspaceTabBottomClearance({
       platform: "ios",
       bottomInset: 34,
       showsComposer: true,
+      workspaceBottomClearance: 16,
     });
     expect(phoneFallback).toBe(museDockBottomClearance({ bottomInset: 34, showsComposer: true }));
   });

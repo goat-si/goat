@@ -342,13 +342,14 @@ export function InboxTabScreen(props: { readonly onOpenAccountMenu: () => void }
   const demo = useMobilePreviewDemoState();
 
   const floatingDockClearance = useWorkspaceFloatingDockClearance();
-  const workspaceBottomClearance = useWorkspaceTabs()?.bottomClearance;
+  const workspaceTabs = useWorkspaceTabs();
   const bottomClearance = resolveWorkspaceTabBottomClearance({
     platform: Platform.OS,
     bottomInset: insets.bottom,
     showsComposer: false,
+    usesFloatingDock: Platform.OS === "android" ? undefined : workspaceTabs?.usesFloatingDock,
     workspaceBottomClearance:
-      Platform.OS === "android" ? floatingDockClearance : workspaceBottomClearance,
+      Platform.OS === "android" ? floatingDockClearance : workspaceTabs?.bottomClearance,
   });
 
   const badgeCount = liveInboxBadgeCount({
