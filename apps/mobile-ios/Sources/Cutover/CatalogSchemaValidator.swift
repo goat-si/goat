@@ -4,7 +4,9 @@ import Foundation
 /// (`LocalCatalogMetadataEnvelope`, `schemaVersion == 2`),
 /// `packages/client-runtime/src/platform/storageDocument.ts:19-38,281-342`
 /// (`ConnectionCatalogDocument` / `ConnectionCatalogStorageDocument`, `schemaVersion == 1`),
-/// `packages/goat2-client/runtime/connection/{model,catalog}.ts`, and `authorization/tokenStore.ts`.
+/// `packages/contracts/src/{baseSchemas,desktopSshTarget,relay,connectionCatalog}.ts`,
+/// `packages/goat2-client/runtime/connection/{model,catalog}.ts`,
+/// `packages/client-runtime/src/connection/pullRequestRoutingPermissions.ts`, and `authorization/tokenStore.ts`.
 public enum CatalogSchemaValidator {
     public struct ValidatedV2Envelope: Sendable, Equatable {
         public let credentialIDs: [String]
@@ -48,6 +50,12 @@ public enum CatalogSchemaValidator {
         guard exactInt(obj["schemaVersion"]) == 1 else {
             return .failure(.decodingFailed(key: "catalog.v1", description: "Catalog document requires exact schemaVersion == 1"))
         }
+        if let hubValue = obj["hub"] {
+            guard let hubObj = hubValue as? [String: Any],
+                  isNonBlankString(hubObj["environmentId"]) else {
+                return .failure(.decodingFailed(key: "catalog.v1", description: "Invalid hub object in catalog document"))
+            }
+        }
         guard let targets = obj["targets"] as? [Any], targets.allSatisfy(isValidPersistedTarget) else {
             return .failure(.decodingFailed(key: "catalog.v1", description: "Invalid targets array in catalog document"))
         }
@@ -60,14 +68,21 @@ public enum CatalogSchemaValidator {
         guard let dpopTokens = obj["remoteDpopTokens"] as? [Any], dpopTokens.allSatisfy(isValidRemoteDpopToken) else {
             return .failure(.decodingFailed(key: "catalog.v1", description: "Invalid remoteDpopTokens array in catalog document"))
         }
-        if let disabled = obj["disabledEnvironmentIds"], exactStringArray(disabled) == nil {
-            return .failure(.decodingFailed(key: "catalog.v1", description: "Invalid disabledEnvironmentIds array"))
+        if let permissions = obj["githubRoutingPermissions"] {
+            guard let arr = permissions as? [Any], arr.allSatisfy(isValidPullRequestRoutingPermission) else {
+                return .failure(.decodingFailed(key: "catalog.v1", description: "Invalid githubRoutingPermissions array"))
+            }
+        }
+        if let disabled = obj["disabledEnvironmentIds"] {
+            guard let arr = disabled as? [Any], arr.allSatisfy(isNonBlankString) else {
+                return .failure(.decodingFailed(key: "catalog.v1", description: "Invalid disabledEnvironmentIds array"))
+            }
         }
         if let hubTargets = obj["hubProxyTargets"] {
             guard let arr = hubTargets as? [Any],
                   arr.allSatisfy({ entry in
                       guard let dict = entry as? [String: Any],
-                            exactInt(dict["index"]) != nil,
+                            isFiniteNonBoolNumber(dict["index"]),
                             let value = dict["value"] as? [String: Any],
                             value["_tag"] as? String == "HubProxyConnectionTarget" else { return false }
                       return isValidPersistedTarget(value)
@@ -79,7 +94,7 @@ public enum CatalogSchemaValidator {
             guard let arr = hubProfiles as? [Any],
                   arr.allSatisfy({ entry in
                       guard let dict = entry as? [String: Any],
-                            exactInt(dict["index"]) != nil,
+                            isFiniteNonBoolNumber(dict["index"]),
                             let value = dict["value"] as? [String: Any],
                             value["_tag"] as? String == "HubProxyConnectionProfile" else { return false }
                       return isValidConnectionProfile(value)
@@ -90,12 +105,12 @@ public enum CatalogSchemaValidator {
         return .success(())
     }
 
-    // MARK: - Element Validators
+    // MARK: - Element & Nested Contract Validators
 
     private static func isValidPersistedTarget(_ element: Any) -> Bool {
         guard let obj = element as? [String: Any],
               let tag = obj["_tag"] as? String,
-              let envID = obj["environmentId"] as? String, !envID.isEmpty,
+              isNonBlankString(obj["environmentId"]),
               obj["label"] is String else {
             return false
         }
@@ -125,22 +140,73 @@ public enum CatalogSchemaValidator {
         guard let obj = element as? [String: Any],
               let tag = obj["_tag"] as? String,
               obj["connectionId"] is String,
-              let envID = obj["environmentId"] as? String, !envID.isEmpty,
+              isNonBlankString(obj["environmentId"]),
               obj["label"] is String else {
             return false
         }
         switch tag {
         case "BearerConnectionProfile":
-            return obj["httpBaseUrl"] is String && obj["wsBaseUrl"] is String
+            guard obj["httpBaseUrl"] is String, obj["wsBaseUrl"] is String else { return false }
+            if let learned = obj["learned"] {
+                guard exactBool(learned) == true else { return false }
+            }
+            if let auth = obj["authorization"] {
+                guard auth as? String == "t3-connect" else { return false }
+            }
+            if let network = obj["network"] {
+                guard network as? String == "tailscale" else { return false }
+            }
+            return true
+
         case "SshConnectionProfile":
-            return obj["target"] is [String: Any]
+            guard isValidDesktopSshTarget(obj["target"]) else { return false }
+            if let addedBy = obj["addedBy"] {
+                guard isValidConnectionAddedBy(addedBy) else { return false }
+            }
+            return true
+
         case "HubProxyConnectionProfile":
-            return obj["hubEnvironmentId"] is String
-                && obj["hubConnectionId"] is String
-                && obj["nodeId"] is String
+            guard isNonBlankString(obj["hubEnvironmentId"]),
+                  obj["hubConnectionId"] is String,
+                  obj["nodeId"] is String else {
+                return false
+            }
+            if let hubLabel = obj["hubLabel"], !(hubLabel is String) {
+                return false
+            }
+            return true
+
         default:
             return false
         }
+    }
+
+    private static func isValidDesktopSshTarget(_ value: Any?) -> Bool {
+        guard let obj = value as? [String: Any],
+              obj["alias"] is String,
+              obj["hostname"] is String,
+              let usernameVal = obj["username"],
+              let portVal = obj["port"] else {
+            return false
+        }
+        let validUsername = (usernameVal is NSNull) || (usernameVal is String)
+        let validPort = (portVal is NSNull) || isFiniteNonBoolNumber(portVal)
+        return validUsername && validPort
+    }
+
+    private static func isValidConnectionAddedBy(_ value: Any?) -> Bool {
+        guard let obj = value as? [String: Any],
+              obj["kind"] as? String == "agent",
+              obj["at"] is String else {
+            return false
+        }
+        if let threadId = obj["threadId"], !isNonBlankString(threadId) {
+            return false
+        }
+        if let client = obj["client"], !isNonBlankString(client) {
+            return false
+        }
+        return true
     }
 
     private static func isValidStoredCredential(_ element: Any) -> Bool {
@@ -163,9 +229,9 @@ public enum CatalogSchemaValidator {
 
     private static func isValidRemoteDpopToken(_ element: Any) -> Bool {
         guard let obj = element as? [String: Any],
-              let envID = obj["environmentId"] as? String, !envID.isEmpty,
+              isNonBlankString(obj["environmentId"]),
               obj["label"] is String,
-              obj["endpoint"] is [String: Any],
+              isValidRelayManagedEndpoint(obj["endpoint"]),
               obj["accessToken"] is String,
               isFiniteNonBoolNumber(obj["expiresAtEpochMs"]),
               obj["dpopThumbprint"] is String else {
@@ -175,6 +241,28 @@ public enum CatalogSchemaValidator {
             return false
         }
         return true
+    }
+
+    private static func isValidRelayManagedEndpoint(_ value: Any?) -> Bool {
+        guard let obj = value as? [String: Any],
+              isNonBlankString(obj["httpBaseUrl"]),
+              isNonBlankString(obj["wsBaseUrl"]),
+              let providerKind = obj["providerKind"] as? String else {
+            return false
+        }
+        return providerKind == "manual"
+            || providerKind == "cloudflare_tunnel"
+            || providerKind == "goat_relay"
+    }
+
+    private static func isValidPullRequestRoutingPermission(_ element: Any) -> Bool {
+        guard let obj = element as? [String: Any],
+              isNonBlankString(obj["environmentId"]),
+              obj["connectionKey"] is String,
+              let permission = obj["permission"] as? String else {
+            return false
+        }
+        return permission == "off" || permission == "read" || permission == "read-write"
     }
 
     // MARK: - Primitive JSON Validators
@@ -187,10 +275,22 @@ public enum CatalogSchemaValidator {
         return num.intValue
     }
 
+    private static func exactBool(_ value: Any?) -> Bool? {
+        guard let num = value as? NSNumber, CFGetTypeID(num) == CFBooleanGetTypeID() else {
+            return nil
+        }
+        return num.boolValue
+    }
+
     private static func isFiniteNonBoolNumber(_ value: Any?) -> Bool {
         guard let num = value as? NSNumber else { return false }
         if CFGetTypeID(num) == CFBooleanGetTypeID() { return false }
         return num.doubleValue.isFinite
+    }
+
+    private static func isNonBlankString(_ value: Any?) -> Bool {
+        guard let str = value as? String else { return false }
+        return !str.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     static func exactStringArray(_ value: Any?) -> [String]? {

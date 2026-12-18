@@ -326,6 +326,20 @@ final class CutoverSQLiteAndRaceTests: XCTestCase {
             "{\"schemaVersion\":1,\"targets\":[],\"profiles\":[],\"credentials\":[false],\"remoteDpopTokens\":[]}",
             "{\"schemaVersion\":1,\"targets\":[],\"profiles\":[],\"credentials\":[{\"connectionId\":\"c1\",\"token\":\"missing-credential-wrapper\"}],\"remoteDpopTokens\":[]}",
             "{\"schemaVersion\":1,\"targets\":[],\"profiles\":[],\"credentials\":[],\"remoteDpopTokens\":[{}]}",
+            // Nested SSH target & remote DPoP endpoint contract negatives
+            "{\"schemaVersion\":1,\"targets\":[],\"profiles\":[{\"_tag\":\"SshConnectionProfile\",\"connectionId\":\"c1\",\"environmentId\":\"e1\",\"label\":\"Mac\",\"target\":{}}],\"credentials\":[],\"remoteDpopTokens\":[]}",
+            "{\"schemaVersion\":1,\"targets\":[],\"profiles\":[{\"_tag\":\"SshConnectionProfile\",\"connectionId\":\"c1\",\"environmentId\":\"e1\",\"label\":\"Mac\",\"target\":{\"alias\":\"a\",\"hostname\":\"h\",\"username\":null,\"port\":\"22\"}}],\"credentials\":[],\"remoteDpopTokens\":[]}",
+            "{\"schemaVersion\":1,\"targets\":[],\"profiles\":[],\"credentials\":[],\"remoteDpopTokens\":[{\"environmentId\":\"e1\",\"label\":\"L\",\"endpoint\":{\"httpBaseUrl\":\"https://a\",\"wsBaseUrl\":\"wss://a\",\"providerKind\":\"unknown\"},\"accessToken\":\"t\",\"expiresAtEpochMs\":1000,\"dpopThumbprint\":\"dp\"}]}",
+            // Optional field negatives: hub:{}, blank disabled ID, whitespace env ID, invalid learned/auth/network/hubLabel/addedBy/githubRoutingPermissions
+            "{\"schemaVersion\":1,\"hub\":{},\"targets\":[],\"profiles\":[],\"credentials\":[],\"remoteDpopTokens\":[]}",
+            "{\"schemaVersion\":1,\"targets\":[],\"profiles\":[],\"credentials\":[],\"remoteDpopTokens\":[],\"disabledEnvironmentIds\":[\"   \"]}",
+            "{\"schemaVersion\":1,\"targets\":[{\"_tag\":\"RelayConnectionTarget\",\"environmentId\":\"  \",\"label\":\"L\"}],\"profiles\":[],\"credentials\":[],\"remoteDpopTokens\":[]}",
+            "{\"schemaVersion\":1,\"targets\":[],\"profiles\":[{\"_tag\":\"BearerConnectionProfile\",\"connectionId\":\"c1\",\"environmentId\":\"e1\",\"label\":\"L\",\"httpBaseUrl\":\"https://a\",\"wsBaseUrl\":\"wss://a\",\"learned\":false}],\"credentials\":[],\"remoteDpopTokens\":[]}",
+            "{\"schemaVersion\":1,\"targets\":[],\"profiles\":[{\"_tag\":\"BearerConnectionProfile\",\"connectionId\":\"c1\",\"environmentId\":\"e1\",\"label\":\"L\",\"httpBaseUrl\":\"https://a\",\"wsBaseUrl\":\"wss://a\",\"authorization\":\"bad\"}],\"credentials\":[],\"remoteDpopTokens\":[]}",
+            "{\"schemaVersion\":1,\"targets\":[],\"profiles\":[{\"_tag\":\"BearerConnectionProfile\",\"connectionId\":\"c1\",\"environmentId\":\"e1\",\"label\":\"L\",\"httpBaseUrl\":\"https://a\",\"wsBaseUrl\":\"wss://a\",\"network\":\"lan\"}],\"credentials\":[],\"remoteDpopTokens\":[]}",
+            "{\"schemaVersion\":1,\"targets\":[],\"profiles\":[{\"_tag\":\"HubProxyConnectionProfile\",\"connectionId\":\"c1\",\"environmentId\":\"e1\",\"label\":\"L\",\"hubEnvironmentId\":\"h1\",\"hubConnectionId\":\"hc1\",\"nodeId\":\"n1\",\"hubLabel\":123}],\"credentials\":[],\"remoteDpopTokens\":[]}",
+            "{\"schemaVersion\":1,\"targets\":[],\"profiles\":[{\"_tag\":\"SshConnectionProfile\",\"connectionId\":\"c1\",\"environmentId\":\"e1\",\"label\":\"L\",\"target\":{\"alias\":\"a\",\"hostname\":\"h\",\"username\":null,\"port\":22},\"addedBy\":{\"kind\":\"user\",\"at\":\"2026-01-01T00:00:00Z\"}}],\"credentials\":[],\"remoteDpopTokens\":[]}",
+            "{\"schemaVersion\":1,\"targets\":[],\"profiles\":[],\"credentials\":[],\"remoteDpopTokens\":[],\"githubRoutingPermissions\":[{\"environmentId\":\"e1\",\"connectionKey\":\"k\",\"permission\":\"admin\"}]}",
         ]
         for invalidDoc in malformedCatalogDocs {
             let badMonoBackend = InMemoryKeychainBackend()
