@@ -34,6 +34,17 @@ read from code at the baseline:
 
 ## Decisions
 
+Who skips the card: a full-access run the person stands behind. `full_access_person_run` in
+`crates/goat2-host-core/src/grants.rs` requires full-access, no Plan mode, and the same
+input-provenance rule full-access computer use already uses (`is_full_access_cua_run`). Scheduled
+runs, unattended host wakes (PR watch, background wait), untrusted bots and agent-dispatched
+inputs with no person's full-access run behind them (a Pen 2 peer launch's first turn included)
+keep their card. A child whose whole chain traces back to the person's full-access turn
+qualifies, as it does for computer use. The rule applies to the gates this branch lifts
+(`bot.create`, `bot.update`, `machine.trust`, `provider.login` with Aside, `terminal.*`,
+`ssh.host_add` first-time keys). Gates that already ran directly in full-access keep doing so
+for every full-access caller.
+
 Boundary that still needs a person in every runtime mode, FullAccess included:
 
 | Boundary | Where | Why it stays |
@@ -53,9 +64,17 @@ Boundary that still needs a person in every runtime mode, FullAccess included:
 - `storage.clean` and `machine.decommission` were not on the owner's allow list and both delete
   data that cannot be restored, so they keep their card alongside `project.delete`. Decided by
   the implementing agent; the owner can move them.
-- Decline carry-over: when a thread is raised to FullAccess in the middle of a run, a scope the
-  person declined earlier in that run stays refused (`capability_denied`). Other scopes run
-  directly.
+- Decline carry-over (`declined_in_run`): when a thread is raised to full-access in the middle
+  of a run, a scope the person declined earlier in that run stays refused (`capability_denied`).
+  This covers the scope's retry attempts and any Decline of the same tool inside a code cell
+  (cell requests record the tool path, not the exact scope, so the match is by tool). It applies
+  to every full-access shortcut, including the existing extra-write (`ssh.host_prepare`, PR
+  actions, `process.*`) and schedule gates.
+- Mode change during the check: after the log read, each shortcut re-reads the thread's mode and
+  refuses with `runtime_mode_changed` if it left full-access or entered Plan mode. A downgrade that
+  lands after that point does not stop the call already passing, as before for the existing
+  full-access shortcuts. Holding the thread's change fence across the whole operation was
+  rejected: a `bot.update` that changes its own session thread's mode would wait on itself.
 - `terminal:operate` already required FullAccess, so its approval card no longer appears in any
   mode. `terminal:read` outside FullAccess still asks, with Approve / Always allow / Decline.
 - SSH first-time keys: in FullAccess on a top-level owner thread, `ssh.host_add` approves the
@@ -89,6 +108,15 @@ Regression tests added or rewritten:
 - `mcp::ssh_connect::tests::ssh_host_add_in_full_access_pins_a_first_time_key_without_a_review`
 - `goat2-host` `tests/agent_grants.rs`, `tests/mcp_control_extended.rs`,
   `tests/remote_settings_mcp.rs`, `tests/pending_request_mcp.rs` updated to the new rule.
+
+## Review
+
+- Round 1 (`gpt-6.3-astra`, high, default tier) on `f74acee146`: P1s on caller provenance
+  (any full-access caller, a Pen 2 peer launch included, skipped the card), Plan mode on
+  `terminal:read`, Declines given inside a code cell, missing Decline checks on the extra-write
+  and schedule gates, and mode downgrade races; P2 on the SSH test accepting a failed pin; P3 on
+  the `ssh.host_add` catalog text. All fixed as above except the residual downgrade window, which
+  is narrowed (mode re-read after the slow checks) and documented.
 
 ## Open Gaps
 

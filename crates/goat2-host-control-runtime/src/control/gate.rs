@@ -11,18 +11,20 @@
 //!   `clientRequestId`.
 //! - `bot.create`, `bot.update`: dedicated single-call scope `bot.write`
 //!   (`bot.write:create:<digest>` and `bot.write:update:<botId>:<digest>`). Inside
-//!   `RuntimeMode::FullAccess`, executes directly (respecting any prior same-run `Decline`);
-//!   outside `full-access`, requires explicit single-call person approval, offers `Accept` /
+//!   `RuntimeMode::FullAccess`, executes directly for a run the person stands behind
+//!   (`lifted_for_person_full_access`; respecting any prior same-run `Decline`); other runs and
+//!   modes require explicit single-call person approval, offer `Accept` /
 //!   `Decline` only (never `AcceptForSession`, and never silently covered by a prior
-//!   `settings.write` "Always allow"), and names `botId` in the `bot.update` approval prompt.
+//!   `settings.write` "Always allow"), and name `botId` in the `bot.update` approval prompt.
 //! - `machine.forget`: isolated scope `machine.forget` (`Accept` / `Decline` only; never silently
 //!   covered by a prior `settings.write` "Always allow"). Inside `RuntimeMode::FullAccess`,
 //!   executes directly.
 //! - `machine.trust`: isolated single-call scope `machine.trust:<penNodeId>:<deviceId>`. Inside
-//!   `RuntimeMode::FullAccess`, executes directly (respecting any prior same-run `Decline`);
-//!   outside `full-access`, requires explicit person approval, offers `Accept` / `Decline` only
+//!   `RuntimeMode::FullAccess`, executes directly for a run the person stands behind (respecting
+//!   any prior same-run `Decline`); other runs and modes require explicit person approval, offer
+//!   `Accept` / `Decline` only
 //!   (never `AcceptForSession`), scopes the request to the exact `(penNodeId, deviceId)` binding,
-//!   and names both identifiers in the approval prompt.
+//!   and name both identifiers in the approval prompt.
 
 use std::collections::{HashMap, HashSet};
 
@@ -50,6 +52,16 @@ fn runtime_mode_label(mode: &goat2_contracts::RuntimeMode) -> &'static str {
         goat2_contracts::RuntimeMode::FullAccess => "Full access",
         goat2_contracts::RuntimeMode::Unknown(_) => "an unknown mode",
     }
+}
+
+/// The gates `RuntimeMode::FullAccess` lifted on 2026-12-18 (owner directive): they skip the
+/// approval card only for a run the person stands behind
+/// ([crate::grants::full_access_person_run]), so a scheduled run, an unattended wake, an untrusted
+/// bot or an unverified agent dispatch in full-access still asks. Gates that already ran
+/// directly in full-access before keep doing so for every full-access caller.
+fn lifted_for_person_full_access(path: &str, target: Option<&str>) -> bool {
+    matches!(path, "bot.create" | "bot.update" | "machine.trust")
+        || (path == "provider.login" && target.is_some_and(|t| t.starts_with("aside:")))
 }
 
 #[derive(Debug, Clone)]
@@ -81,7 +93,7 @@ impl GatePolicy {
                     allow_session: false,
                     summary: "Allow this agent to create a bot?".to_owned(),
                     detail: "The agent wants to create a new bot via bot.create. Approve only if you verified the requested bot configuration; approval applies only to this exact single call.".to_owned(),
-                    handoff_title: "Creating a bot outside full-access requires a person's explicit bot.write approval. GOAT asked them on the needs-you card; call again once they answer.".to_owned(),
+                    handoff_title: "Creating a bot needs a person's explicit bot.write approval. GOAT asked them on the needs-you card; call again once they answer.".to_owned(),
                 })
             }
             "bot.update" => {
@@ -167,7 +179,7 @@ impl GatePolicy {
                         "The agent wants to modify bot '{bot_id}' via bot.update (including any name, purpose, model, face, instructions, or runtime mode changes).{mode_detail}{machine_detail} Approve only if you verified the requested changes."
                     ),
                     handoff_title: format!(
-                        "Updating bot '{bot_id}' outside full-access requires a person's explicit bot.write approval. GOAT asked them on the needs-you card; call again once they answer."
+                        "Updating bot '{bot_id}' needs a person's explicit bot.write approval. GOAT asked them on the needs-you card; call again once they answer."
                     ),
                 })
             }
@@ -199,7 +211,7 @@ impl GatePolicy {
                         "The agent wants to bind device '{device_id}' to Pen node '{pen_node_id}' via machine.trust, replacing any previous binding. Approve only if you verified this machine's identity on the alert."
                     ),
                     handoff_title: format!(
-                        "Trusting device '{device_id}' with Pen node '{pen_node_id}' outside full-access requires a person's explicit approval. GOAT asked them on the needs-you card; call again once they answer."
+                        "Trusting device '{device_id}' with Pen node '{pen_node_id}' needs a person's explicit approval. GOAT asked them on the needs-you card; call again once they answer."
                     ),
                 })
             }
@@ -741,26 +753,25 @@ pub async fn fence_and_authorize_write(
     if host.is_thread_in_plan_mode(&caller.thread_id) {
         return Err(plan_mode_read_only(path));
     }
-    if policy.full_access_bypass && matches!(runtime_mode, RuntimeMode::FullAccess) {
-        // Respect any explicit person Decline already recorded for this scope in the current run
-        // (e.g. if the thread was declined in ApprovalRequired/Auto and switched to FullAccess).
+    if policy.full_access_bypass
+        && matches!(runtime_mode, RuntimeMode::FullAccess)
+        && (!lifted_for_person_full_access(path, target)
+            || crate::grants::full_access_person_run(host, caller).await)
+    {
+        // A Decline the person gave for this scope earlier in the run (for example before
+        // raising the thread to full-access, or inside a code cell for this tool) still stands.
         let cloned_host = host.clone();
         let thread = caller.thread_id.clone();
         let run = caller.run_id.clone();
-        let policy_for_check = policy.clone();
-        let cell_scope = active_code_cell
-            .as_ref()
-            .map(CodeCellGateScope::from_active);
+        let base = request_id_for_scope(&thread, &run, &policy.scope);
+        let tool = path.to_owned();
         let (fenced, is_declined) = tokio::task::spawn_blocking(move || {
             let declined = cloned_host
                 .gate_logs()
                 .with_events(cloned_host.store().as_ref(), &thread, |events| {
-                    standing_in(events, &thread, &run, &policy_for_check, None)
-                        == Standing::Declined
-                        || cell_scope.as_ref().is_some_and(|scope| {
-                            standing_in(events, &thread, &run, &policy_for_check, Some(scope))
-                                == Standing::Declined
-                        })
+                    crate::grants::declined_in_run(events.iter().copied(), &run, &base, |p| {
+                        p == tool
+                    })
                 })
                 .map_err(|_| ());
             (fenced, declined)
@@ -769,6 +780,9 @@ pub async fn fence_and_authorize_write(
         .map_err(|_| unavailable())?;
         if is_declined.map_err(|_| unavailable())? {
             return Err(declined(&policy.scope));
+        }
+        if !crate::grants::full_access_mode_now(host, &caller.thread_id) {
+            return Err(crate::grants::mode_changed());
         }
         return Ok(fenced);
     }

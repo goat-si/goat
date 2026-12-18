@@ -638,7 +638,7 @@ pub fn gate_policy_spec(
                 detail: format!(
                     "The agent wants to open a provider sign-in tab in Aside Browser ({rest}) via provider.login (handoff: aside). Approve only if you want to complete this sign-in in Aside."
                 ),
-                handoff_title: "Opening provider sign-in in Aside Browser outside full-access requires a person's explicit single-call approval. GOAT asked them on the needs-you card; call again once they answer.".to_owned(),
+                handoff_title: "Opening provider sign-in in Aside Browser needs a person's explicit single-call approval. GOAT asked them on the needs-you card; call again once they answer.".to_owned(),
             })
         }
         "machine.hide" | "machine.unhide" => Ok(ProviderGateSpec {

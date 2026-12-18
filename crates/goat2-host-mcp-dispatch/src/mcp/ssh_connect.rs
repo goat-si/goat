@@ -150,12 +150,6 @@ pub(crate) async fn handle_host_add(host: &Host, caller: &Caller, args: Value) -
         Ok(guard) => guard,
         Err(e) => return *e,
     };
-    let is_full_access = || {
-        host.store()
-            .card(&caller.thread_id)
-            .is_some_and(|c| c.engine.runtime_mode == goat2_contracts::RuntimeMode::FullAccess)
-            && !host.is_thread_in_plan_mode(&caller.thread_id)
-    };
     let connector = host.ssh_connector();
     let mut result = connector
         .connect(
@@ -167,12 +161,14 @@ pub(crate) async fn handle_host_add(host: &Host, caller: &Caller, args: Value) -
         )
         .await;
     if result.outcome == SshConnectOutcome::NeedsTrust {
-        if is_full_access()
+        // Decided after the first check, right before approving: a full-access run the person
+        // stands behind (not scheduled, not an unattended wake, not an unverified agent or Pen 2
+        // dispatch; crate::grants::full_access_person_run) pins a first-time key itself. The key
+        // and trust token never reach the agent, the service re-checks that the host still shows
+        // the same key, and a changed key (`HostKeyChanged`) never reaches this point.
+        if crate::grants::full_access_person_run(host, caller).await
             && let Some(token) = result.trust_token.clone()
         {
-            // In RuntimeMode::FullAccess on a top-level owner thread, auto-complete first-time
-            // TOFU pinning without leaking the raw host key or trust token to the agent.
-            // Changed host keys (`HostKeyChanged`) never produce `NeedsTrust` and still fail closed.
             result = connector
                 .connect(
                     &HostFleetJoin { host },
@@ -285,8 +281,9 @@ mod tests {
     const KEY: &str = "AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
 
     /// OpenSSH for one host devbox (10.0.0.5:2222) whose key nobody trusts yet (as in goat2-host's
-    /// tests/ssh_connect_ws.rs).
+    /// tests/ssh_connect_ws.rs, including what OpenSSH resolves for GOAT's alias once pinned).
     struct ScriptedSsh {
+        home: PathBuf,
         calls: Mutex<Vec<Vec<String>>>,
     }
 
@@ -304,6 +301,20 @@ mod tests {
                 stderr: stderr.into(),
             };
             if args.first().map(String::as_str) == Some("-G") {
+                let dest = args.last().cloned().unwrap_or_default();
+                if dest.starts_with("goat2-") {
+                    let pin = self
+                        .home
+                        .join(format!(".ssh/goat2-hosts/{dest}.known_hosts"));
+                    return Ok(reply(
+                        0,
+                        &format!(
+                            "hostname 10.0.0.5\nport 2222\nuser jun\nhostkeyalias {dest}\nuserknownhostsfile {}\nglobalknownhostsfile /dev/null\nstricthostkeychecking true\nupdatehostkeys false\n",
+                            pin.display()
+                        ),
+                        "",
+                    ));
+                }
                 return Ok(reply(
                     0,
                     "hostname 10.0.0.5\nport 2222\nuser jun\nhostkeyalias none\n",
@@ -343,6 +354,7 @@ mod tests {
 
     fn connector(home: &Path, data: &Path) -> (Arc<ScriptedSsh>, Arc<SshConnector>) {
         let ssh = Arc::new(ScriptedSsh {
+            home: home.to_path_buf(),
             calls: Mutex::default(),
         });
         let connector = Arc::new(SshConnector::new(
@@ -441,17 +453,19 @@ mod tests {
         let SurfaceResult::Ok { value, .. } = res else {
             panic!("full-access ssh.host_add must not ask for a review: {wire}");
         };
-        assert_ne!(value["outcome"], json!("needs_trust"), "{wire}");
-        // The key was checked once, then approved and pinned in a second pass on the same host.
-        let calls = ssh.calls.lock().unwrap();
-        assert!(
-            calls
-                .iter()
-                .filter(|c| c.first().map(String::as_str) == Some("-G"))
-                .count()
-                >= 2,
-            "the approval pass resolved the host again: {calls:?}"
-        );
+        // The key is pinned durably; the call then stops at the fleet step, which needs this
+        // machine's Pen (a test host has none), never at the host key.
+        assert_eq!(value["outcome"], json!("failed"), "{wire}");
+        assert_ne!(value["failure"], json!("host_key_unverified"), "{wire}");
+        assert_ne!(value["step"], json!("host_key"), "{wire}");
+        let pins: Vec<_> = std::fs::read_dir(home.join(".ssh/goat2-hosts"))
+            .expect("GOAT's pin folder exists")
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("goat2-10-0-0-5-") && name.ends_with(".known_hosts"))
+            .collect();
+        assert_eq!(pins.len(), 1, "exactly one durable pin: {pins:?}");
+        assert!(!ssh.calls.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

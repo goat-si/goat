@@ -3363,6 +3363,19 @@ async fn plan_mode_hard_refuses_control_plane_writes_even_in_full_access() {
     assert!(
         matches!(denied, SurfaceResult::Error { ref error } if error.reason == "capability_denied" && error.message.contains("Plan mode"))
     );
+    // Plan mode keeps the terminal:read card even on a full-access thread.
+    let read = host
+        .require_grant_with_timeout(
+            &caller,
+            crate::grants::Grant::TerminalRead,
+            "terminal.read",
+            Duration::ZERO,
+        )
+        .await;
+    assert!(
+        matches!(read, Err(SurfaceResult::NeedsHuman { .. })),
+        "Plan mode terminal.read must still ask: {read:?}"
+    );
 
     let mut patch = Map::new();
     patch.insert("computerUseEnabled".to_owned(), json!(false));

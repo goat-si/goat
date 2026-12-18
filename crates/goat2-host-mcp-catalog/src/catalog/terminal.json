@@ -10,8 +10,8 @@
     "path": "terminal.list",
     "name": "goat_terminal_list",
     "summary": "List terminals in this caller's bound thread without starting a process.",
-    "description": "List up to 100 terminals in your thread (directly in full-access mode; outside full-access, with person-approved terminal:read grant). Handles identify terminals; owned=false means you cannot mutate them. Connect directly to the destination MCP; no host argument.",
-    "guide": "List up to 100 terminals in your thread. In full-access mode this runs directly; outside full-access it needs person-only terminal:read approval (Approve allows this run; Always allow holds for later person-started runs of this thread). Handles are HMAC-signed and bound to this thread and workspace; owned=false marks person-opened or TUI terminals that an agent may never mutate. Connect directly to the destination MCP; no host argument.",
+    "description": "List up to 100 terminals in your thread (directly in a full-access run that traces back to a person; otherwise with person-approved terminal:read grant). Handles identify terminals; owned=false means you cannot mutate them. Connect directly to the destination MCP; no host argument.",
+    "guide": "List up to 100 terminals in your thread. In a full-access run that traces back to a person this runs directly; otherwise it needs person-only terminal:read approval (Approve allows this run; Always allow holds for later person-started runs of this thread). Handles are HMAC-signed and bound to this thread and workspace; owned=false marks person-opened or TUI terminals that an agent may never mutate. Connect directly to the destination MCP; no host argument.",
     "inputSchema": {
       "type": "object",
       "properties": {},
@@ -94,7 +94,7 @@
     "name": "goat_terminal_read",
     "summary": "Read bounded terminal output without spawning or resizing.",
     "description": "Read a terminal handle with terminal:read. Default 8192/max 32768 UTF-8 bytes. Continue with nextCursor; eof means caught up to current output. gap reports eviction or a reset. Clear/restart change generations; expired handles after a host restart require a fresh terminal.list. Never spawns or resizes a process.",
-    "guide": "Read a terminal handle (directly in full-access mode; outside full-access, with person-approved terminal:read). Default 8192 / max 32768 UTF-8 bytes per call. Pass nextCursor to continue reading; eof means caught up to current retained output; gap reports eviction or a generation/attach reset. Handles and cursors are process-local and bound to this thread; after a host restart, call terminal.list for fresh handles. Never spawns or resizes a process.",
+    "guide": "Read a terminal handle (directly in a full-access run that traces back to a person; otherwise with person-approved terminal:read). Default 8192 / max 32768 UTF-8 bytes per call. Pass nextCursor to continue reading; eof means caught up to current retained output; gap reports eviction or a generation/attach reset. Handles and cursors are process-local and bound to this thread; after a host restart, call terminal.list for fresh handles. Never spawns or resizes a process.",
     "inputSchema": {
       "type": "object",
       "properties": {
