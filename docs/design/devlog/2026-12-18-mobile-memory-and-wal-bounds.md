@@ -90,3 +90,8 @@ changes are not compiled. NOT RUN: a device run of the memory-warning paths.
 3. No production native owner of `CardIndexes` yet: the pager and summary are ready for the feed to adopt.
 4. `GoatChipIcons` evicts displayed icons on pressure; they reload on the next bind, not at once.
 5. Thread baselines are still saved whole; delta appends would cut write volume (packages/client-runtime).
+6. Review P2 (fix forward): a Kotlin bridge collected without `close()` unsubscribes only on the engine's next callback;
+   until then a new change listener is refused, and the frame that triggers the cleanup was already taken from
+   JavaScript. A `java.lang.ref.Cleaner` (API 33+) or an owner that always closes would remove the window.
+7. Review P2 (fix forward): a close checkpoint cut short at the deadline is reported with `deadline_expired = false`, and
+   an interrupt cannot preempt a filesystem sync already in progress inside SQLite.
