@@ -701,7 +701,9 @@ pub(super) async fn execute_remote_launch(
     let card = match created {
         Ok(card) => card,
         // Refused at creation: the sender's brain fence ran out while the workspace was staged.
-        Err(_) if crate::bot::pool_brain::call_deadline_refusal().is_some() => {
+        Err(crate::store::StoreError::InvalidEvent(why))
+            if why == crate::core::commands::BRAIN_PERMIT_RAN_OUT =>
+        {
             return crate::bot::pool_brain::deadline_refusal();
         }
         Err(e) => {

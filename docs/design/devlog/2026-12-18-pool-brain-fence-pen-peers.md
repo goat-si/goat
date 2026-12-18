@@ -47,8 +47,9 @@ Baseline `origin/goat2` `f33db24edf`. Issue #6312 reported both refusals on Nigh
 
 - The receiving logic lives in goat2-host-bot (`pool_brain_peer.rs`), keeping `pool_brain.rs`
   under 1000 lines and goat2-host-core under its `host-core-src-lines` budget. Host core only
-  routes the new body. `PeerFenceRefusal` (pure) moved to `goat2-host-ports/src/bot/peer_fence.rs`
-  with its `wire()` mapping and stays re-exported at `goat2_host_core::bot::pool_brain`.
+  routes the new body. `PeerFenceRefusal` (with its `wire()` mapping), `BrainRefusal` and
+  `BrainPermit` are pure and moved verbatim to `goat2-host-ports/src/bot/brain_fence.rs`. They stay
+  re-exported at `goat2_host_core::bot::pool_brain`.
 - Map the sender by `PeerDialer::bound_peer_identity` and accept the device only when
   `is_bound_peer` holds and `resolve_ui_device(device)` resolves back to the same Pen node, the
   two-way binding `fleet_hub.rs` requires. Otherwise keep the Pen node id, which a fence naming a
@@ -115,6 +116,24 @@ RED for the round-2 fixes (observed): with the four production files of `f9d55c2
 `cargo test --locked -p goat2-host-mcp-dispatch --lib issue_6312` failed 3 of 8. A thread was
 created after the deadline, a direct organize pinned after it, and a stop for an ended run tore the
 current run down (1 `force_shutdown`). With the fixes, 8 of 8 pass.
+
+## Review round 3 (same reviewer, focused confirmation) on `8a26051c95`
+
+The round-2 RED cases were confirmed fixed. Verdict BLOCK, 0 P0 / 2 P1 on narrower timing paths:
+
+1. P1, fixed: the force stop fallback checked the deadline before `still_targeted`, which takes the
+   session and runtime locks. The deadline is now checked last, after `still_targeted`, before each
+   teardown step. NOT RUN: a deterministic test of this order. It needs the fallback blocked inside
+   `still_targeted` on a std mutex, which no pause point can observe without a timed sleep.
+2. P1, fixed: a remote reparent or unparent (`set_thread_parent` -> `commit_display_parent`)
+   bypassed the organize commit check. Its `append_decided` closure now refuses after the deadline
+   (`Reason::BrainFenced`). RED observed with `host_publish.rs` of `8a26051c95`: the late move
+   landed (`sequence 2`). GREEN with the fix.
+3. P3, fixed: the launch maps only the explicit deadline refusal from thread creation to
+   `brain_fenced`. Other store errors keep their internal error.
+
+Round 3 goes past the repository's two-round default because the owner's brief requires
+0 P0 / 0 P1 before the pull request.
 
 ## Active Branches/SHAs
 

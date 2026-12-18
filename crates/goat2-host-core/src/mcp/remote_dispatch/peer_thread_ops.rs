@@ -223,15 +223,16 @@ pub async fn handle_remote_stop(
             Ok(ans) => Some(ans),
             Err(_) => {
                 // As the local force stop: only the thread's live session, only while the named run
-                // still runs, and only inside the sender's brain fence, checked before each step.
-                let fenced = || crate::bot::pool_brain::call_deadline_refusal().is_some();
-                let targeted = live.as_ref().filter(|sess| {
-                    !fenced() && still_targeted(host, &card.id, run_id.as_ref(), sess)
-                });
-                if let Some(sess) = targeted {
+                // still runs, and only inside the sender's brain fence, the fence checked last right
+                // before each step.
+                let targeted = |sess: &Arc<dyn crate::engine::EngineSession>| {
+                    still_targeted(host, &card.id, run_id.as_ref(), sess)
+                        && crate::bot::pool_brain::call_deadline_refusal().is_none()
+                };
+                if let Some(sess) = live.as_ref().filter(|sess| targeted(sess)) {
                     let _ = tokio::time::timeout(Duration::from_secs(2), sess.force_shutdown(&why))
                         .await;
-                    if !fenced() {
+                    if targeted(sess) {
                         let _ = tokio::time::timeout(Duration::from_secs(2), sess.shutdown()).await;
                     }
                     torn_down = true;

@@ -777,3 +777,59 @@ async fn a_remote_force_stop_tears_down_only_the_named_live_run_inside_its_fence
     let _ = steer.await;
     fx.host.shutdown().await;
 }
+
+/// Review round 3 (#6312): a remote reparent (a display move) is decided under the thread's write
+/// locks and moves nothing once the fenced call's deadline has run out.
+#[tokio::test]
+async fn a_display_move_never_lands_after_the_call_deadline() {
+    use goat2_engine_api::brain_deadline::test_clock;
+    use goat2_host_ports::brain_deadline::CALL_BRAIN_DEADLINE;
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_host(dir.path(), SENDER).await;
+    let new = |title: &str| crate::core::commands::NewThread {
+        kind: ThreadKind::User,
+        title: title.into(),
+        bot_id: None,
+        parent: None,
+        launched_by: None,
+        bot_work_kind: None,
+        side_chat_of: None,
+        engine: crate::core::commands::engine_config(
+            &goat2_contracts::ModelSelection {
+                instance_id: "codex".into(),
+                model: "gpt-6.1-terra".into(),
+                options: None,
+            },
+            goat2_contracts::RuntimeMode::FullAccess,
+            dir.path().display().to_string(),
+        ),
+        project_id: None,
+    };
+    let parent = crate::core::commands::create_thread(&host, None, new("parent"))
+        .unwrap()
+        .id;
+    let child = crate::core::commands::create_thread(&host, None, new("child"))
+        .unwrap()
+        .id;
+    let full = goat2_contracts::RuntimeMode::FullAccess;
+    let expired = test_clock::deadline(Duration::from_secs(3600));
+    test_clock::expire(expired);
+    let late = CALL_BRAIN_DEADLINE.sync_scope(expired, || {
+        host.set_thread_parent(&child, Some(&parent), Some(&full), Some(&full))
+    });
+    assert_eq!(reason(&late), Some("brain_fenced"), "{late:?}");
+    let organized = || {
+        host.store()
+            .card(&child)
+            .unwrap()
+            .organized_parent_thread_id
+    };
+    assert_eq!(organized(), None, "not moved after the deadline");
+    let open = test_clock::deadline(Duration::from_secs(3600));
+    let moved = CALL_BRAIN_DEADLINE.sync_scope(open, || {
+        host.set_thread_parent(&child, Some(&parent), Some(&full), Some(&full))
+    });
+    assert!(matches!(moved, SurfaceResult::Ok { .. }), "{moved:?}");
+    assert_eq!(organized(), Some(Some(parent)));
+    host.shutdown().await;
+}

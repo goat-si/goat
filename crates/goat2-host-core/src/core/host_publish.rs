@@ -43,6 +43,12 @@ impl Host {
         let mut outcome = Err(display_parent::missing());
         let written = self
             .append_decided(id, |card| {
+                // Under the write locks: a fenced call moves nothing after its deadline (#6312).
+                if goat2_host_ports::brain_deadline::call_brain_deadline_passed() {
+                    let ran_out = crate::core::commands::BRAIN_PERMIT_RAN_OUT;
+                    outcome = Err(Refusal::new(Reason::BrainFenced, ran_out));
+                    return Vec::new();
+                }
                 match display_parent::decide(
                     card,
                     parent,
