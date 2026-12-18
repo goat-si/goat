@@ -49,12 +49,13 @@ impl Core {
         {
             let _links = self.links_lock();
             self.relays().halt(halt::FAIL_CLOSED);
-            if let Some(links) = self.ports().links {
+            let ports = self.ports();
+            if let Some(links) = ports.links {
                 links.stop(self, halt::FAIL_CLOSED);
             }
-        }
-        if let Some(direct) = self.ports().direct {
-            direct.stop(self);
+            if let Some(direct) = ports.direct {
+                direct.stop(self);
+            }
         }
         for l in lives {
             (l.close)(CloseWhy::FailClosed(reason.to_owned()));

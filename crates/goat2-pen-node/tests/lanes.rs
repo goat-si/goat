@@ -393,3 +393,87 @@ async fn no_uplink_start_follows_a_fail_closed_stop() {
         "no start after the stop"
     );
 }
+
+#[derive(Default)]
+struct Direct(Mutex<Vec<String>>);
+
+impl goat2_pen_node::runtime::ports::DirectDriver for Direct {
+    fn start(&self, core: &Arc<Core>, request: &goat2_pen_node::runtime::direct::DirectRequest) {
+        self.0.lock().unwrap().push(format!("start {request:?}"));
+        core.direct()
+            .set(goat2_pen_node::runtime::direct::DirectStatus {
+                state: "127.0.0.1:9".into(),
+                mode: "lan".into(),
+                ..Default::default()
+            });
+    }
+    fn stop(&self, _core: &Arc<Core>) {
+        self.0.lock().unwrap().push("stop".into());
+    }
+}
+
+struct DirectLane(Arc<Direct>);
+
+impl Lane for DirectLane {
+    fn name(&self) -> &'static str {
+        "direct"
+    }
+    fn install(&self, at: &mut Install<'_>) -> Result<(), String> {
+        at.direct(Arc::clone(&self.0) as Arc<dyn goat2_pen_node::runtime::ports::DirectDriver>)
+    }
+}
+
+#[tokio::test]
+async fn the_direct_driver_never_starts_after_a_stop() {
+    // a node that failed closed before it runs: the stop ran, so no start follows
+    let s = scratch(&[]);
+    let direct = Arc::new(Direct::default());
+    let mut d = goat2_pen_node::Daemon::new(s.options()).unwrap();
+    d.install(&DirectLane(Arc::clone(&direct))).unwrap();
+    d.core().enter_fail_closed("test");
+    let core = Arc::clone(d.core());
+    let task = tokio::spawn(d.run(std::future::pending()));
+    until(|| s.sock().exists()).await;
+    assert_eq!(
+        call(&s.sock(), b"{\"op\":\"impl.yield\"}\n").await,
+        b"{\"t\":\"yielding\"}\n"
+    );
+    tokio::time::timeout(WAIT, task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(core.fail_closed().is_some());
+    assert!(
+        direct
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|e| !e.starts_with("start")),
+        "{:?}",
+        direct.0.lock().unwrap()
+    );
+    // a healthy node starts it once with the request and stops it on shutdown; status shows what it reported
+    let s = scratch(&[]);
+    let direct = Arc::new(Direct::default());
+    let mut o = s.options();
+    o.direct = goat2_pen_node::runtime::direct::DirectRequest::Tailnet;
+    let d = start(&s, o, &[&DirectLane(Arc::clone(&direct))]).await;
+    let st: serde_json::Value =
+        serde_json::from_slice(&call(&s.sock(), b"{\"op\":\"status\"}\n").await).unwrap();
+    assert_eq!(
+        (st["direct"].as_str(), st["directMode"].as_str()),
+        (Some("127.0.0.1:9"), Some("lan"))
+    );
+    d.core.stop(StopReason::Signal);
+    tokio::time::timeout(WAIT, d.task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        *direct.0.lock().unwrap(),
+        vec!["start Tailnet".to_owned(), "stop".to_owned()]
+    );
+}

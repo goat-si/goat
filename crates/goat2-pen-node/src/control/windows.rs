@@ -4,11 +4,13 @@
 //!
 //! - Daemon to client: the thread writes what the daemon wrote and, when the daemon half-closes or drops its end,
 //!   half-closes the socket. Its sends are bounded by the socket's write timeout, so a client that stops reading
-//!   cannot hold it. The [`Tracker`] counts these threads, so shutdown waits (bounded) until a `stop` or
-//!   `impl.yield` answer has really been sent before the process ends.
-//! - Client to daemon: the thread waits on the socket in short slices and ends at the client's EOF, or once the daemon
-//!   dropped its whole end ([`BridgedIo`] marks that); a half-close by the daemon leaves it reading, so the client
-//!   may keep sending (`CloseWrite`).
+//!   cannot hold it: a send that fails or times out breaks the whole connection (both socket directions shut, the
+//!   other thread ends, the daemon reads EOF), as Go's failed write ends a watcher and frees its slot. The [`Tracker`]
+//!   counts these threads, so shutdown waits (bounded) until a `stop` or `impl.yield` answer has really been sent
+//!   before the process ends.
+//! - Client to daemon: the thread waits on the socket in short slices and ends at the client's EOF, once the daemon
+//!   dropped its whole end ([`BridgedIo`] marks that), or once the connection broke; a half-close by the daemon
+//!   leaves it reading, so the client may keep sending (`CloseWrite`).
 //!
 //! Owner: lane P2-A (runtime + control). Ports `pen/internal/daemon/control.go:185-199` on Windows, the bridge after
 //! `crates/goat2-mesh/src/pen/control_windows.rs` (the client side).
@@ -197,7 +199,12 @@ impl Accepted {
         let mut reader = sock.try_clone()?;
         let mut writer = sock;
         let dropped = Arc::new(AtomicBool::new(false));
-        let seen_dropped = Arc::clone(&dropped);
+        let broken = Arc::new(AtomicBool::new(false));
+        let (seen_dropped, seen_broken, breaks) = (
+            Arc::clone(&dropped),
+            Arc::clone(&broken),
+            Arc::clone(&broken),
+        );
         tracker.writing.fetch_add(1, Ordering::AcqRel);
         let h = handle.clone();
         let t = tracker.clone();
@@ -205,17 +212,24 @@ impl Accepted {
             .name("pen-control-tx".into())
             .spawn(move || {
                 let mut buf = vec![0u8; 16 * 1024];
+                let mut failed = false;
                 loop {
                     match h.block_on(from_daemon.read(&mut buf)) {
                         Ok(0) | Err(_) => break,
                         Ok(n) => {
                             if writer.write_all(&buf[..n]).is_err() {
+                                failed = true;
                                 break;
                             }
                         }
                     }
                 }
-                let _ = writer.shutdown(Shutdown::Write);
+                if failed {
+                    breaks.store(true, Ordering::Release);
+                    let _ = writer.shutdown(Shutdown::Both);
+                } else {
+                    let _ = writer.shutdown(Shutdown::Write);
+                }
                 t.writing.fetch_sub(1, Ordering::AcqRel);
                 t.done.notify_waiters();
             });
@@ -227,7 +241,8 @@ impl Accepted {
             .name("pen-control-rx".into())
             .spawn(move || {
                 let mut buf = vec![0u8; 16 * 1024];
-                while !seen_dropped.load(Ordering::Acquire) {
+                while !seen_dropped.load(Ordering::Acquire) && !seen_broken.load(Ordering::Acquire)
+                {
                     match reader.read(&mut buf) {
                         Ok(0) => break,
                         Ok(n) => {

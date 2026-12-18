@@ -189,10 +189,7 @@ impl Daemon {
         core.honour_signout_request();
         write_daemon_json(&core, core.now_ms());
         cap(&core);
-        match core.ports().direct {
-            Some(direct) => direct.start(&core, core.direct_request()),
-            None => core.direct().start(core.direct_request()),
-        }
+        core.start_direct();
         core.start_uplinks();
         let limits = core.settings().limits.clone();
         let server = tokio::spawn(crate::control::server::serve(
@@ -227,9 +224,6 @@ impl Daemon {
             }
         };
         core.stop_uplinks(halt::STOPPED);
-        if let Some(direct) = core.ports().direct {
-            direct.stop(&core);
-        }
         let lives = core.hub.lock().take_all();
         for l in lives {
             (l.close)(CloseWhy::Shutdown);

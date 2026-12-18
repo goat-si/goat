@@ -13,7 +13,6 @@
 //! Owner: lane P2-A (runtime + control). Ports the `Daemon` struct of `pen/internal/daemon/daemon.go:224-436` for
 //! the fields P2-A serves, `markSeen` (`:1224-1242`) and `Stop` (`:726-732`).
 
-use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::UNIX_EPOCH;
 
@@ -75,8 +74,6 @@ pub struct Core {
     config: Mutex<Config>,
     /// The single mesh writer's state (Go's `mesh.Store`); see [`Core::commit_mesh`].
     pub(crate) mesh: Mutex<MeshFile>,
-    /// Commits so far (taken under the writer's lock).
-    pub(crate) commit_seq: AtomicU64,
     pub(crate) save_error: Mutex<String>,
     pub(crate) hub: Hub,
     relays: RelayBoard,
@@ -123,7 +120,6 @@ impl Core {
             pid: i64::from(std::process::id()),
             config: Mutex::new(config),
             mesh: Mutex::new(mesh),
-            commit_seq: AtomicU64::new(0),
             save_error: Mutex::new(String::new()),
             hub: Hub::new(view, records),
             relays: RelayBoard::default(),
@@ -224,11 +220,11 @@ impl Core {
         self.bus.stop_signal()
     }
 
-    /// Tells the daemon to stop (`Stop`); the first reason wins.
+    /// Tells the daemon to stop (`Stop`); the first reason wins. Admission and watchers close (under the hub lock)
+    /// before anyone is woken, so nothing registers between the signal and the shutdown's sweep.
     pub fn stop(&self, reason: StopReason) {
-        if self.bus.request_stop(reason) {
-            self.hub.lock().stopping = true;
-        }
+        self.hub.lock().stopping = true;
+        self.bus.request_stop(reason);
     }
 
     /// The ports lanes installed.

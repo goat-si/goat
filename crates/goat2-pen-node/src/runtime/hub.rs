@@ -85,8 +85,6 @@ pub enum WatchRefused {
 /// The state under the hub's lock.
 pub(crate) struct HubState {
     pub last_view: Arc<View>,
-    /// The commit whose view `last_view` is (`Core::commit_mesh`'s sequence; 0 for the loaded view).
-    pub view_seq: u64,
     pub records: usize,
     pub snap_gen: u64,
     pub snap_relays: Vec<SnapshotRelay>,
@@ -108,7 +106,6 @@ impl Hub {
     pub fn new(view: Arc<View>, records: usize) -> Self {
         Hub(Mutex::new(HubState {
             last_view: view,
-            view_seq: 0,
             records,
             snap_gen: 1,
             snap_relays: Vec::new(),

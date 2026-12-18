@@ -134,12 +134,33 @@ impl Core {
         self.enter_fail_closed(&unsupported);
     }
 
-    /// `stopUplinks` on shutdown: the board halts as `why` and the driver stops, under the lifecycle lock.
+    /// `stopUplinks` on shutdown: the board halts as `why`, the link driver and the direct listener stop, under the
+    /// lifecycle lock.
     pub(crate) fn stop_uplinks(self: &Arc<Self>, why: &str) {
         let _links = self.links_lock();
         self.relays().halt(why);
-        if let Some(links) = self.ports().links {
+        let ports = self.ports();
+        if let Some(links) = ports.links {
             links.stop(self, why);
+        }
+        if let Some(direct) = ports.direct {
+            direct.stop(self);
+        }
+    }
+
+    /// `startDirect`: P2-F's driver, or P2-A's `failed` report, under the lifecycle lock; skipped once the node
+    /// failed closed or is stopping (their stop already ran under the same lock).
+    pub(crate) fn start_direct(self: &Arc<Self>) {
+        let _links = self.links_lock();
+        {
+            let st = self.hub.lock();
+            if st.fail_closed.is_some() || st.stopping {
+                return;
+            }
+        }
+        match self.ports().direct {
+            Some(direct) => direct.start(self, self.direct_request()),
+            None => self.direct().start(self.direct_request()),
         }
     }
 

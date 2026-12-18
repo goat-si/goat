@@ -250,6 +250,21 @@ Code review round 1, same reviewer, on `74e690ac5b`: CHANGES REQUESTED, 0 P0, 5 
   key and login user, three records) and compares a verified `status` too. Revoked members, other members and an
   account binding need P2-B's flows and are covered by G2.
 
+Code review round 2, same reviewer, on `5978767004`: CHANGES REQUESTED, 0 P0, 2 P1, 3 P2, 2 P3; it confirmed every
+round-1 fix. All taken:
+
+- P1: a direct-listener start could follow the stop of a fail-closed transition at startup. The direct driver now
+  starts and stops under the link lifecycle lock, and a start is skipped once the node failed closed or stops. Test:
+  a node failed closed before `run` never starts its driver; a healthy one starts it once and stops it on shutdown.
+- P1: on Windows a failed or timed-out socket write left the reading thread and an idle watcher (and its slot)
+  waiting. Such a write now breaks the whole connection: both socket directions shut, the reading thread ends, the
+  daemon reads EOF and the watcher returns. NOT RUN locally (no Windows target); see the Windows proof below.
+- P2: `Core::stop` closes admission and watchers under the hub lock before it wakes anyone; a commit swaps its view
+  into the hub while it still holds the writer (so no publication follows a fail-closed transition), which also
+  replaced the commit sequence; the CLI scans only new bytes for the LF.
+- P3: the queued-byte fixture sends its answer and trailing byte in one write; T3's `ask` requires complete answers,
+  with the one exception (Go closing after the `continue` status) in its own helper.
+
 ## Open Gaps
 
 1. The integrator line for each later lane (`daemon.install(&lane)` in `goat2-pen-cli/src/verbs/up.rs`) lands with that

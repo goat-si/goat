@@ -17,7 +17,6 @@
 
 use std::cell::RefCell;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 use goat2_pen_proto::control::reply::WatchLine;
 use goat2_pen_proto::mesh::view::View;
@@ -26,7 +25,7 @@ use goat2_pen_store::mesh_file::{MESH_FILE, MeshFile};
 
 use super::Core;
 use super::bus::Event;
-use super::hub::{CloseWhy, Line};
+use super::hub::{CloseWhy, Line, Live};
 
 /// Why a commit did not take effect.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -123,8 +122,9 @@ impl Core {
         Err(CommitError::Refused(refusal))
     }
 
-    /// Makes `cand` the node's set and publishes its view once the writer lock is released (with a sequence taken
-    /// under it, so close callbacks never run under the lock and an older commit never overwrites a newer view).
+    /// Makes `cand` the node's set and swaps its view into the hub while the writer lock is still held (so a
+    /// fail-closed transition, which takes the writer, is never followed by this commit's publication), then closes
+    /// what the view no longer keeps and announces it with no lock held.
     fn install<R>(
         &self,
         mut w: std::sync::MutexGuard<'_, MeshFile>,
@@ -135,9 +135,11 @@ impl Core {
         let view = Arc::new(cand.set.view().clone());
         let records = cand.set.len();
         *w = cand;
-        let seq = self.commit_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let published = self.swap_view(view, records);
         drop(w);
-        self.publish_view(view, records, seq);
+        if let Some(p) = published {
+            self.announce(p);
+        }
         Committed { value, save_error }
     }
 
@@ -200,26 +202,35 @@ impl Core {
         }
     }
 
-    /// `viewChanged` for P2-A: publish the view to `watch` and `watch.snapshot`, close what it no longer admits, then
-    /// announce it and recheck the zero-relay gate. A view equal to the published one, or from an older commit than
-    /// the published one (`seq`), changes nothing.
-    pub(crate) fn publish_view(&self, view: Arc<View>, records: usize, seq: u64) {
-        let (old, doomed, generation) = {
-            let mut st = self.hub.lock();
-            if seq <= st.view_seq {
-                return;
-            }
-            st.view_seq = seq;
-            if *st.last_view == *view {
-                st.records = records;
-                return;
-            }
-            let line: Line = Arc::from(watch_line(&view, self.now_ms()));
-            let old = Arc::clone(&st.last_view);
-            let doomed = st.swap_view(Arc::clone(&view), records, &line);
-            st.publish_snapshot(|s| self.snapshot_line(s));
-            (old, doomed, st.snap_gen)
-        };
+    /// `viewChanged`'s part under the hub lock (the caller holds the mesh writer): publish the view to `watch` and
+    /// `watch.snapshot` and take what it no longer admits. None when it equals the published view.
+    fn swap_view(&self, view: Arc<View>, records: usize) -> Option<Published> {
+        let mut st = self.hub.lock();
+        if *st.last_view == *view {
+            st.records = records;
+            return None;
+        }
+        let line: Line = Arc::from(watch_line(&view, self.now_ms()));
+        let old = Arc::clone(&st.last_view);
+        let doomed = st.swap_view(Arc::clone(&view), records, &line);
+        st.publish_snapshot(|s| self.snapshot_line(s));
+        Some(Published {
+            old,
+            view,
+            doomed,
+            generation: st.snap_gen,
+        })
+    }
+
+    /// The rest of `viewChanged`, with no lock held: close the taken handles, announce the view and its revokes,
+    /// recheck the zero-relay gate.
+    fn announce(&self, p: Published) {
+        let Published {
+            old,
+            view,
+            doomed,
+            generation,
+        } = p;
         for l in doomed {
             (l.close)(CloseWhy::NotMember);
         }
@@ -235,6 +246,14 @@ impl Core {
         }
         self.poke_reach();
     }
+}
+
+/// A view swapped into the hub, to be announced.
+struct Published {
+    old: Arc<View>,
+    view: Arc<View>,
+    doomed: Vec<Live>,
+    generation: u64,
 }
 
 /// `watchLine`: `{"t":"view","at":...,"members":[...],"revoked":[...]}` plus LF.

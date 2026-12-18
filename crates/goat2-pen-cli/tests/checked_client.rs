@@ -46,8 +46,8 @@ fn bytes_behind_the_check_answer_refuse_the_daemon() {
         let head = "{\"impl\":\"rust\",\"version\":\"dev\",\"pid\":1,\"features\":[],\"x\":\"";
         let line = format!("{head}{}\"}}\n", "a".repeat(4096 - head.len() - 3));
         assert_eq!(line.len(), 4096);
-        s.write_all(line.as_bytes()).unwrap();
-        s.write_all(b"x").unwrap();
+        // one write, so the trailing byte is queued before the client looks for it
+        s.write_all(format!("{line}x").as_bytes()).unwrap();
         let mut more = String::new();
         let _ = r.read_line(&mut more);
         more

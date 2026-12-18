@@ -37,7 +37,7 @@ pub trait LinkDriver: Send + Sync {
 
 /// P2-F's direct listener. `start` gets what `GOAT2_PEN_DIRECT` asked for and reports through [`Core::direct`] and
 /// [`Core::publish_snapshot`]; without a driver P2-A reports Go's `failed` state. `stop` runs on shutdown and in the
-/// fail-closed state. Neither may block.
+/// fail-closed state. Both run under the link lifecycle lock, and no `start` follows a `stop`; neither may block.
 pub trait DirectDriver: Send + Sync {
     fn start(&self, core: &Arc<Core>, request: &DirectRequest);
     fn stop(&self, core: &Arc<Core>);

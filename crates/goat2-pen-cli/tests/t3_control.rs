@@ -184,8 +184,21 @@ impl Daemon {
     }
 }
 
-/// Request lines on one connection; one answer line each (empty once the daemon closed, as Go does after a status).
+/// Request lines on one connection; one complete answer line each.
 fn ask(sock: &Path, lines: &[&[u8]]) -> Vec<Vec<u8>> {
+    let out = ask_until_closed(sock, lines);
+    for (l, a) in lines.iter().zip(&out) {
+        assert!(
+            a.ends_with(b"\n"),
+            "no complete answer to {}",
+            String::from_utf8_lossy(l)
+        );
+    }
+    out
+}
+
+/// As [`ask`], but a daemon that closes (Go after a `status`, whatever `continue` says) answers the rest empty.
+fn ask_until_closed(sock: &Path, lines: &[&[u8]]) -> Vec<Vec<u8>> {
     let mut s = UnixStream::connect(sock).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     let mut r = BufReader::new(s.try_clone().unwrap());
@@ -262,7 +275,7 @@ fn transcript(home: &Home, cli: &Path, verified: bool) -> Transcript {
     Transcript {
         status: mask(&one(b"{\"op\":\"status\"}\n"), "pid"),
         status_verified: mask(
-            &ask(
+            &ask_until_closed(
                 &home.sock(),
                 &[
                     b"{\"op\":\"status\",\"continue\":true}\n",

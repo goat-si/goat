@@ -446,8 +446,14 @@ fn read_line(
     cap: usize,
     deadline: Instant,
 ) -> io::Result<Vec<u8>> {
+    // only bytes not looked at yet are scanned, so a long answer costs linear time
+    let mut scanned = 0;
     loop {
-        if let Some(i) = buf.iter().position(|&b| b == b'\n') {
+        if let Some(i) = buf[scanned..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .map(|i| scanned + i)
+        {
             if i + 1 > cap {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, "line too long"));
             }
@@ -455,6 +461,7 @@ fn read_line(
             line.pop();
             return Ok(line);
         }
+        scanned = buf.len();
         if buf.len() >= cap {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "line too long"));
         }
