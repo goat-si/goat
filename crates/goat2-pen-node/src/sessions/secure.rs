@@ -283,9 +283,11 @@ impl Link for Secure {
                 .encrypt_record(p)
                 .map_err(|e| LinkError::Failed(e.to_string()))?;
             let mut guard = SendGuard(Some(&self.cut));
+            // The cut wins over a send that could still complete: once cut, nothing more leaves this side.
             let r = tokio::select! {
-                r = self.conn.send(&ct) => r,
+                biased;
                 () = self.cut.cut_done() => Err(self.cut.err().unwrap_or(LinkError::LocalClosed)),
+                r = self.conn.send(&ct) => r.map_err(|e| self.cut.err().unwrap_or(e)),
             };
             guard.0 = None;
             drop(send);
@@ -302,10 +304,11 @@ impl Link for Secure {
             // and nothing awaits between it and the decryption.
             let mut recv = self.recv.lock().await;
             let ct = tokio::select! {
-                r = self.conn.recv() => r?,
+                biased;
                 () = self.cut.cut_done() => {
                     return Err(self.cut.err().unwrap_or(LinkError::LocalClosed));
                 }
+                r = self.conn.recv() => r.map_err(|e| self.cut.err().unwrap_or(e))?,
             };
             if let Some(e) = self.cut.err() {
                 return Err(e);
@@ -328,7 +331,12 @@ impl Link for Secure {
 
     fn close(&self, code: u16) -> BoxFuture<'_, ()> {
         Box::pin(async move {
-            self.cut.cut_local(code);
+            // The first cut's code is the one the link closes with.
+            let code = if self.cut.cut_local(code) {
+                code
+            } else {
+                self.cut.code().unwrap_or(code)
+            };
             self.conn.close(code).await;
         })
     }

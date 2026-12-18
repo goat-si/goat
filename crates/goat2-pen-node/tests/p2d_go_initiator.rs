@@ -278,18 +278,24 @@ async fn a_members_non_canonical_payload_is_never_admitted() {
     let r = rust(PqMode::Prefer).await;
     let (desk, _held) = EchoDesk::new(usize::MAX);
     r.node.sessions.set_desk(DeskPath::Service, desk.clone());
+    // The payload text goes to the fixture as written (a serde_json Value would sort its members). Go re-marshals it
+    // compactly, keeping the order and escaping <, > and &.
     let raw = |payload: &str| {
-        let mut c = r.case(1, "prefer", service("echo", false), 1, None);
-        c["rawPayload"] = serde_json::from_str(payload).unwrap();
-        c
+        let mut c = r
+            .case(1, "prefer", service("echo", false), 1, None)
+            .to_string();
+        assert_eq!(c.pop(), Some('}'));
+        format!("{c},\"rawPayload\":{payload}}}")
     };
-    // Go reads the last case-variant member (v 2: 4400); a malformed assertion fails Go's decoding (4400). The phone's
-    // decoder reads both as a member's valid service payload; the length check refuses them the same way.
+    // Go reads the last case-variant member (v 2: 4400); a malformed assertion fails Go's decoding (4400); an unused
+    // name of two '<' that Go writes 10 bytes longer, then a case-variant V of 10 more bytes (4400 in Go). The phone's
+    // decoder reads each as a member's valid payload; the exact length check refuses them the same way.
     for payload in [
         r#"{"v":1,"stream":"service","name":"echo","V":2}"#,
         r#"{"v":1,"stream":"service","name":"echo","assertion":7}"#,
+        r#"{"v":1,"stream":"tcp","port":22,"name":"<<","V":12345}"#,
     ] {
-        let i = GoInitiator::spawn(&raw(payload));
+        let i = GoInitiator::spawn_text(&raw(payload));
         r.admit(&i, "go-member");
         let res = r.run(i).await;
         assert_eq!(res["code"], 4400, "{payload}: {res}");
@@ -299,7 +305,7 @@ async fn a_members_non_canonical_payload_is_never_admitted() {
         r#"{"v":1,"stream":"service","name":"echo"}"#,
         r#"{"name":"echo","stream":"service","v":1}"#,
     ] {
-        let i = GoInitiator::spawn(&raw(payload));
+        let i = GoInitiator::spawn_text(&raw(payload));
         r.admit(&i, "go-member");
         let res = r.run(i).await;
         assert_eq!(res["ok"], true, "{payload}: {res}");

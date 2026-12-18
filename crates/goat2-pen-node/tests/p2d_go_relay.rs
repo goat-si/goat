@@ -14,6 +14,7 @@ use std::io::{Read as _, Write as _};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use goat2_pen_net::clock::Cancel;
@@ -323,6 +324,24 @@ impl PathDialer for StuckDialer {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_node_that_fails_closed_ends_its_race_and_never_dials_again() {
     let m = mesh().await;
+    // a session B opened earlier keeps its own place at B's gate after its Opened is gone
+    let port = echo_server().await;
+    let earlier =
+        m.b.sessions
+            .open_member(
+                &m.b.core,
+                &m.target_a(),
+                SessionPayload::tcp(port),
+                &Paths {
+                    relays: vec![m.relay.url.clone()],
+                    ..Paths::default()
+                },
+                &Cancel::new(),
+            )
+            .await
+            .unwrap()
+            .session;
+    assert_eq!(earlier.cut().code(), None);
     let dials = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let dialed = Arc::new(tokio::sync::Notify::new());
     m.b.sessions.set_dialer(Arc::new(StuckDialer(
@@ -357,6 +376,12 @@ async fn a_node_that_fails_closed_ends_its_race_and_never_dials_again() {
         .unwrap_err();
     assert!(matches!(err, RaceError::Canceled), "{err}");
     assert!(m.b.core.fail_closed().is_some());
+    // the transition closes each hold in turn after releasing its lock: the race's cancel may wake this test first
+    until("B's transition cut its earlier session", || {
+        earlier.cut().code().is_some()
+    })
+    .await;
+    assert_eq!(earlier.cut().code(), Some(4404));
     // a failed-closed node never dials: refused at the gate, 4404
     let before = dials.load(Ordering::SeqCst);
     let err =
@@ -375,6 +400,126 @@ async fn a_node_that_fails_closed_ends_its_race_and_never_dials_again() {
         "{err}"
     );
     assert_eq!(dials.load(Ordering::SeqCst), before);
+    m.stop().await;
+}
+
+/// A link that holds its `block_at`-th send until the test releases it, counting sends started and done.
+struct GatedConn {
+    inner: BoxConn,
+    block_at: usize,
+    started: Arc<std::sync::atomic::AtomicUsize>,
+    done: Arc<std::sync::atomic::AtomicUsize>,
+    blocked: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Semaphore>,
+}
+
+impl Link for GatedConn {
+    fn send<'a>(&'a self, p: &'a [u8]) -> BoxFuture<'a, Result<(), LinkError>> {
+        Box::pin(async move {
+            let n = self.started.fetch_add(1, Ordering::SeqCst) + 1;
+            if n == self.block_at {
+                self.blocked.notify_one();
+                let _ = self.release.acquire().await;
+            }
+            let r = self.inner.send(p).await;
+            self.done.fetch_add(1, Ordering::SeqCst);
+            r
+        })
+    }
+
+    fn recv(&self) -> BoxFuture<'_, Result<Vec<u8>, LinkError>> {
+        self.inner.recv()
+    }
+
+    fn close(&self, code: u16) -> BoxFuture<'_, ()> {
+        self.inner.close(code)
+    }
+}
+
+impl goat2_pen_net::conn::Conn for GatedConn {
+    fn set_queue_limit(&self, n: usize) {
+        self.inner.set_queue_limit(n);
+    }
+}
+
+/// A dialer that hands out one prepared link.
+struct OneLink(std::sync::Mutex<Option<BoxConn>>);
+
+impl PathDialer for OneLink {
+    fn dial_relay(
+        &self,
+        _url: String,
+        _node: String,
+    ) -> BoxFuture<'static, Result<BoxConn, LinkError>> {
+        let c = self.0.lock().unwrap().take();
+        Box::pin(async move { c.ok_or_else(|| LinkError::Failed("dialed twice".into())) })
+    }
+
+    fn dial_direct(
+        &self,
+        url: String,
+        node: String,
+    ) -> BoxFuture<'static, Result<BoxConn, LinkError>> {
+        self.dial_relay(url, node)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_race_cancelled_during_its_confirmation_sends_nothing_more() {
+    let m = mesh().await;
+    // B's link is an in-memory pipe to A's accept queue; its second send (the hybrid KEM record) is held
+    let (b_end, a_end) = goat2_pen_net::conn::pipe();
+    let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let done = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let blocked = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Semaphore::new(0));
+    let gated: BoxConn = Arc::new(GatedConn {
+        inner: b_end,
+        block_at: 2,
+        started: Arc::clone(&started),
+        done: Arc::clone(&done),
+        blocked: Arc::clone(&blocked),
+        release: Arc::clone(&release),
+    });
+    m.b.sessions
+        .set_dialer(Arc::new(OneLink(std::sync::Mutex::new(Some(gated)))));
+    assert!(m.a.sessions.accept_queue().put(a_end).await);
+    let paths = Paths {
+        relays: vec![m.relay.url.clone()],
+        ..Paths::default()
+    };
+    let (sx, core, target) = (m.b.sessions.clone(), m.b.core.clone(), m.target_a());
+    let mut race = tokio::spawn(async move {
+        sx.open_member(
+            &core,
+            &target,
+            SessionPayload::tcp(22),
+            &paths,
+            &Cancel::new(),
+        )
+        .await
+    });
+    tokio::time::timeout(WAIT, blocked.notified())
+        .await
+        .unwrap();
+    // message 1 went out and message 2 verified; the KEM record is held. Failing closed cancels the race at the gate.
+    std::fs::write(m.b.s.home.path("signout.pending"), b"1\n").unwrap();
+    // The cancel ends the held send at once; the race's own dial bound (10 s) would end it only later, so finishing
+    // within half of that is the cancel's doing.
+    let err = tokio::time::timeout(Duration::from_secs(5), &mut race)
+        .await
+        .expect("the cancel ended the confirmation")
+        .unwrap()
+        .unwrap_err();
+    assert!(m.b.core.fail_closed().is_some(), "{err}");
+    // the held send was dropped, not finished: letting it go now sends nothing, and no third send starts
+    release.add_permits(1);
+    tokio::task::yield_now().await;
+    assert_eq!(
+        (started.load(Ordering::SeqCst), done.load(Ordering::SeqCst)),
+        (2, 1)
+    );
+    assert!(m.a.sessions.meters().meters().is_empty());
     m.stop().await;
 }
 

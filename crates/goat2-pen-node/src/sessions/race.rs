@@ -15,6 +15,7 @@
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
+use goat2_pen_net::clock::Cancel;
 use goat2_pen_net::conn::{BoxConn, Link, LinkError, close_code};
 use goat2_pen_net::limits::MAX_QUEUED;
 use goat2_pen_net::pathrace::runtime::{Pending, StartError, StartFn};
@@ -25,6 +26,7 @@ use goat2_pen_proto::noise::{
 };
 use goat2_pen_proto::responder::HANDSHAKE_TIMEOUT;
 use goat2_pen_proto::wire::ChannelTag;
+use tokio::time::{Instant, timeout_at};
 
 use super::secure::Cut;
 use super::secure::Secure;
@@ -60,12 +62,47 @@ pub struct Initiated {
     cut: Arc<Cut>,
     pending: PendingInitiatorSession,
     payload: SessionPayload,
+    cancel: Cancel,
+    deadline: Instant,
 }
 
 impl Initiated {
     /// Whether the session will run on the hybrid keys.
     pub fn hybrid(&self) -> bool {
         self.pending.is_hybrid()
+    }
+}
+
+/// The key confirmation's sends.
+struct Confirmer<'a> {
+    conn: &'a BoxConn,
+    cancel: &'a Cancel,
+    deadline: Instant,
+}
+
+impl Confirmer<'_> {
+    /// Sends one confirmation record unless the race was cancelled first (the cancel wins over a send that could
+    /// still complete) or the handshake's deadline passed (4408).
+    async fn send(&self, record: &[u8]) -> Result<(), StartError> {
+        let cancelled = || StartError::Other("race cancelled".into());
+        if self.cancel.is_cancelled() {
+            self.conn.close(close_code::NORMAL).await;
+            return Err(cancelled());
+        }
+        tokio::select! {
+            biased;
+            () = self.cancel.cancelled() => {
+                self.conn.close(close_code::NORMAL).await;
+                Err(cancelled())
+            }
+            r = timeout_at(self.deadline, self.conn.send(record)) => match r {
+                Ok(r) => r.map_err(StartError::Link),
+                Err(_) => {
+                    self.conn.close(close_code::TIMEOUT).await;
+                    Err(StartError::Link(LinkError::closed(close_code::TIMEOUT)))
+                }
+            },
+        }
     }
 }
 
@@ -79,15 +116,27 @@ impl Pending for Initiated {
             } else {
                 &[0]
             };
-            let (records, session) = self
-                .pending
+            let Initiated {
+                conn,
+                cut,
+                pending,
+                payload,
+                cancel,
+                deadline,
+            } = self;
+            let (records, session) = pending
                 .confirm()
                 .map_err(|e| StartError::Other(e.to_string()))?;
+            let sender = Confirmer {
+                conn: &conn,
+                cancel: &cancel,
+                deadline,
+            };
             for r in &records {
-                self.conn.send(r).await.map_err(StartError::Link)?;
+                sender.send(r).await?;
             }
-            self.conn.set_queue_limit(MAX_QUEUED);
-            Ok(Secure::new(self.cut, session, self.payload, true, counted))
+            conn.set_queue_limit(MAX_QUEUED);
+            Ok(Secure::new(cut, session, payload, true, counted))
         })
     }
 
@@ -106,6 +155,8 @@ pub struct Initiator {
     pub channel: ChannelTag,
     pub identity: Arc<PenIdentity>,
     pub pq: PqMode,
+    /// The race's cancel (the admission gate's close cancels it): a cancelled race confirms nothing more.
+    pub cancel: Cancel,
 }
 
 impl Initiator {
@@ -133,7 +184,8 @@ impl Initiator {
                 return Err(StartError::Other(e.to_string()));
             }
         };
-        let exchanged = tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
+        let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
+        let exchanged = timeout_at(deadline, async {
             conn.send(&m1).await?;
             conn.recv().await
         })
@@ -152,6 +204,8 @@ impl Initiator {
                 conn,
                 pending,
                 payload,
+                cancel: self.cancel.clone(),
+                deadline,
             }),
             // The node's own answer: it closes the link 4401 after it; this side sends nothing more.
             Err(NoiseError::ExplainedRefusal { reason }) => Err(StartError::Refused(reason)),

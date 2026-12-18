@@ -172,15 +172,24 @@ pub(crate) async fn handle_open(sx: Arc<Sessions>, core: Arc<Core>, conn: BoxCon
                 return;
             }
             drop(gate);
+            if session.cut().code().is_some() {
+                return;
+            }
             serve_tcp(&core, sx.traffic(), session, port, &relay).await;
         }
         Plan::Desk { path, desk, ticket } => {
-            let mut _gate = Some(gate);
             if path.member() {
                 if !hold(&sx, &core, &session, &deferred).await {
                     return;
                 }
-                _gate = None;
+                drop(gate);
+            } else {
+                // The link's place stays with the session, however long a desk keeps it.
+                session.attach(gate);
+            }
+            // Cut since the handshake (a revoke, the fail-closed state): the desk never sees it.
+            if session.cut().code().is_some() {
+                return;
             }
             let served = Served {
                 session,

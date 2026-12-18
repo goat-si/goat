@@ -10,7 +10,7 @@
 //! `encoding/json` (case-insensitive, last member wins, `assertion` and `tempWebGrant` decoded); P1-A-D3 lists the
 //! payloads where the two differ. Every one of them that this decoder accepts carries bytes the parsed payload does not
 //! account for, so admission learns whether message 1's payload is exactly as long as the parsed payload written back
-//! the way Go (or the phone) writes it ([`canonical`]); a non-canonical payload is never admitted (4400, where Go closes
+//! the way the phone writes it ([`canonical`]); a non-canonical payload is never admitted (4400, where Go closes
 //! the cases it cannot decode).
 //!
 //! Owner: lane P2-D (sessions). Ports `pen/internal/session/session.go:449-603`.
@@ -52,21 +52,13 @@ impl Ended {
 }
 
 /// Whether a payload line of `line_len` bytes is exactly the parsed `payload` written back, as `serde_json` (the
-/// phone) or Go's `json.Marshal` (which also escapes `<`, `>`, `&`, U+2028 and U+2029) writes it. Member order is
-/// not checked: a reordered payload of the same members decodes alike in both.
+/// phone) writes it. `serde_json` writes every member at its shortest (no space, the shortest escapes, integers as
+/// digits), so a line of that exact length holds the parsed members and nothing else: any member the decoder dropped
+/// (a case-variant member, an `assertion`), a repeated member or a longer spelling adds bytes. Member order is not
+/// checked: a reordered payload of the same members decodes alike in Go and here. A payload Go wrote with its HTML
+/// escapes (`<`, `>`, `&` in a name) is longer and refused too; no name P2-D admits can hold those characters.
 pub fn canonical(payload: &SessionPayload, line_len: usize) -> bool {
-    let Ok(line) = encode_payload_line(payload) else {
-        return false;
-    };
-    let html = line
-        .iter()
-        .filter(|b| matches!(b, b'<' | b'>' | b'&'))
-        .count();
-    let seps = line
-        .windows(3)
-        .filter(|w| w[0] == 0xE2 && w[1] == 0x80 && matches!(w[2], 0xA8 | 0xA9))
-        .count();
-    line.len() == line_len || line.len() + 5 * html + 3 * seps == line_len
+    encode_payload_line(payload).is_ok_and(|line| line.len() == line_len)
 }
 
 async fn fail(conn: &BoxConn, cut: &Cut, c: Close) -> Ended {
@@ -91,12 +83,13 @@ fn cut_err(cut: &Cut) -> Ended {
 /// The next message before `deadline`; a deadline that passes closes 4408.
 async fn next(conn: &BoxConn, cut: &Cut, deadline: Instant) -> Result<Vec<u8>, Ended> {
     tokio::select! {
+        biased;
+        () = cut.cut_done() => Err(cut_err(cut)),
         r = timeout_at(deadline, conn.recv()) => match r {
             Ok(Ok(m)) => Ok(m),
             Ok(Err(e)) => Err(Ended::Link(e)),
             Err(_) => Err(fail(conn, cut, timeout_close()).await),
         },
-        () = cut.cut_done() => Err(cut_err(cut)),
     }
 }
 
@@ -125,12 +118,13 @@ pub(crate) async fn respond(
         Err(c) => return Err(fail(conn, cut, c).await),
     };
     tokio::select! {
+        biased;
+        () = cut.cut_done() => return Err(cut_err(cut)),
         r = timeout_at(deadline, conn.send(&answer.message2)) => match r {
             Ok(Ok(())) => {}
             Ok(Err(e)) => return Err(Ended::Link(e)),
             Err(_) => return Err(fail(conn, cut, timeout_close()).await),
         },
-        () = cut.cut_done() => return Err(cut_err(cut)),
     }
     let mut confirming = answer.confirming;
     // The plaintext of each confirmation record, as Go's Recv counts it: the KEM ciphertext of a hybrid session, then
@@ -144,6 +138,10 @@ pub(crate) async fn respond(
                 confirming = *c;
             }
             Confirm::Established(e) => {
+                // A link cut while the confirmation was in flight never becomes a session.
+                if cut.code().is_some() {
+                    return Err(cut_err(cut));
+                }
                 counted.push(0);
                 if e.raise_queue {
                     conn.set_queue_limit(MAX_QUEUED);
@@ -173,13 +171,13 @@ mod tests {
         // one more member (V, assertion, a duplicate) or a space: longer than the parsed payload
         assert!(!canonical(&p, line.len() + 6));
         assert!(!canonical(&p, line.len() + 1));
-        // Go escapes <, > and & as \u003c...: five more bytes each
+        // the review's case: an unused name of two '<' (Go would write 10 more bytes) and a case-variant V=12345
+        // (10 bytes the decoder drops) must not pass for the escaped spelling
         p.stream = "service".into();
         p.port = None;
-        p.name = Some("a<b".into());
+        p.name = Some("<<".into());
         let line = encode_payload_line(&p).unwrap();
         assert!(canonical(&p, line.len()));
-        assert!(canonical(&p, line.len() + 5));
-        assert!(!canonical(&p, line.len() + 4));
+        assert!(!canonical(&p, line.len() + 10));
     }
 }

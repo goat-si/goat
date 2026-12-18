@@ -198,6 +198,7 @@ impl Sessions {
             channel: core.channel(),
             identity,
             pq: core.settings().pq_mode,
+            cancel: race_cancel.clone(),
         };
         let race = Race::new(self.env.clock.clone(), self.winners.clone());
         let RaceWin { secure, label, url } = race

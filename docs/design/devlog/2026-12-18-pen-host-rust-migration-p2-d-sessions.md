@@ -61,7 +61,11 @@ entry. No manifest, lock, `lib.rs`, runtime, control, CLI, Go or workflow change
    a desk's included, fails with the cut's code from then on), and the wire close follows on the runtime the session was
    made on. Close callbacks hold only the cut and the link; the session keeps its own place (`Secure::attach`) and
    releases it when its last handle drops, so a caller cannot keep a session while dropping its registration, and a
-   session dropped without a close closes its link 1000. No core lock is held across an `.await`.
+   session dropped without a close closes its link 1000. Every wait on a session or a handshake gives the cut
+   priority over a send or receive that could still complete (`biased`), a link cut while its confirmation was in
+   flight never becomes a session, the dispatch to TCP or a desk checks the cut again, a non-member session keeps its
+   link's place for as long as a desk holds it, and a later close carries the first cut's code. No core lock is held
+   across an `.await`.
 2. **Close codes.** A view that drops the session: 4401 (Go). Fail-closed and shutdown: 4404, since the peer is still a
    member and must not read a revocation (Go has no fail-closed state; on shutdown its peers see the uplink go, 4404).
 3. **Other lanes serve their paths through desks.** P2-B registers `Mesh` and `Join` (the invite's PSK) and a
@@ -81,17 +85,22 @@ entry. No manifest, lock, `lib.rs`, runtime, control, CLI, Go or workflow change
    phone's `SessionPayload` (exact names; `assertion` and `tempWebGrant` dropped), Go with `encoding/json`. Every payload
    this decoder accepts and Go closes (a case-variant member Go reads last, such as `V`; an `assertion` or
    `tempWebGrant` Go cannot decode; a repeated member) carries bytes the parsed payload does not account for. The
-   payload line's length is known from message 1's length (overhead 97 bytes), so `respond::canonical` compares it
-   with the parsed payload written back as the phone (`serde_json`) or Go (`json.Marshal`, which also escapes `<`, `>`,
-   `&`, U+2028 and U+2029) writes it; an admission of a non-canonical payload becomes a 4400 refusal before message 2,
-   where Go closes 4400. Refusals keep their own code. Every Go, phone and web initiator writes canonical payloads.
+   payload line's length is known from message 1's length (overhead 97 bytes), so `respond::canonical` requires it to
+   equal the parsed payload written back by `serde_json`, which writes every member at its shortest: a line of exactly
+   that length holds the parsed members and nothing else. An admission of a non-canonical payload becomes a 4400
+   refusal before message 2, where Go closes 4400; refusals keep their own code. Go's HTML escapes (`<`, `>`, `&` as
+   `\u003c`...) make a payload longer, so a name holding those characters is refused too (an allowance for them let an
+   unescaped name hide a dropped member of the same length); no name P2-D admits (service names, node names, invite
+   ids, no name for `tcp`) can hold them, and every Go, phone and web initiator writes the rest canonically.
 7. **An outgoing race is held at the gate before its first dial.** `Sessions::open_member` registers the race (kept
    while the member and this node are members) and runs it under a child of the caller's cancel that the gate's close
    cancels; a node that failed closed or stops is refused before any dial (4404), and one that fails closed mid-race
-   ends the race (`RaceError::Canceled`). The race's place is released only after the session holds its own.
+   ends the race (`RaceError::Canceled`). The key confirmation's sends check that cancel first and wait on it with
+   priority (the race checks its own cancel only before and after the confirmation), so a race cancelled while a
+   confirmation record is held sends nothing more. The race's place is released only after the session holds its own.
 8. **Handshake bounds and poisoning.** The responder's 10 s deadline bounds message 2's send as well as the receives;
-   the initiator bounds message 1's send and message 2's receive. A send abandoned after its record took a nonce cuts
-   the session 4400 (the peer could never decrypt the next record).
+   the initiator bounds message 1's send, message 2's receive and the confirmation's sends. A send abandoned after its
+   record took a nonce cuts the session 4400 (the peer could never decrypt the next record).
 
 ## Active Branches/SHAs
 
@@ -105,7 +114,7 @@ On `goat/204e8d29`, base `ac4529f02a` (Linux x86_64, 16 cores, Go 1.27.4 fixture
 
 - `cargo test --locked -p goat2-pen-node` -> exit 0: lib 10 (P2-D's `traffic` report parser, `race::control_stream` and
   `respond::canonical` included), `failclosed` 7, `lanes` 6, `switch` 5 (P2-A's, unchanged), `p2d_go_initiator` 7,
-  `p2d_go_relay` 5.
+  `p2d_go_relay` 6.
 - `p2d_go_initiator` (Go's own initiator, `session.InitiateHandshake` + `Confirm`, against `Daemon::install(&SessionsLane)`):
   a member's session served through a desk, three pings and pongs, metered under Go's own handshake hash with Go's
   counts (rx 5 records / 1106 bytes: KEM ciphertext, confirmation, pings; tx 3 / 18), peer marked seen; the 3 x 3 PQ
@@ -113,7 +122,8 @@ On `goat/204e8d29`, base `ac4529f02a` (Linux x86_64, 16 cores, Go 1.27.4 fixture
   before admission, Go `require` vs Rust `off` a PQ-required bad message 2); refusals: explained `unregistered`, plain
   4401 without the ask, 4401 for a non-member `tcp` and an unserved join, 4404 for an unserved member `mesh`, a client
   desk's explained `unlisted`, a join desk's PSK admitting the joiner (hybrid) and a wrong PSK failing message 2; a
-  member's payload with `"V":2` or `"assertion":7` closed 4400 and the same payload canonical (and reordered) admitted;
+  member's payload sent as written (member order kept) with `"V":2` after `"v":1`, with `"assertion":7`, or with an
+  unused `"name":"<<"` and `"V":12345` closed 4400, and the same payload canonical (and reordered) admitted;
   a committed revoke cuts the desk's live session before `commit_mesh` returns (its next send fails 4401 at once) and Go
   reads 4401; `signout.pending` failing the node closed closes the live session 4404 and refuses the next link before
   message 1; the daemon stop closes a live session 4404 and flushes its meter.
@@ -123,14 +133,22 @@ On `goat/204e8d29`, base `ac4529f02a` (Linux x86_64, 16 cores, Go 1.27.4 fixture
   hash, and A's `ls` shows 9 bytes each way under B and the relay URL with `trafficSince`; a revoke committed on A closes
   B's live relay session 4401 (through a clone of the session after its `Opened` was dropped) and B's next race is
   refused 4401; a stream that ends with FIN gives A's service a clean end, one cut before its FIN a connection reset;
-  B's race in progress ends (`Canceled`) when B fails closed, and B's next race is refused 4404 with no dial; Go's
-  `goat2-pen pipe` from a third (Go) home reaches A through the Go relay, echo byte-equal, exit 0, metered on A as a
-  hybrid session with 14 bytes each way.
+  B's race in progress ends (`Canceled`) when B fails closed, a session B opened earlier (its `Opened` dropped) is
+  cut 4404 by B's own transition, and B's next race is refused 4404 with no dial; a race whose hybrid KEM record is
+  held when B fails closed ends within 5 s (the race's own bound is 10 s), and releasing the held send afterwards
+  sends nothing (2 sends started, 1 done, A confirmed no session); Go's `goat2-pen pipe` from a third (Go) home reaches
+  A through the Go relay, echo byte-equal, exit 0, metered on A as a hybrid session with 14 bytes each way.
 - Mutations, each restored after: the member hold's membership check removed fails the revoke test; `wr.forget()`
   removed fails the reset test (a clean end instead of a reset); the race's gate hold removed fails the fail-closed race
-  test; the canonical check ignored fails the non-canonical test.
+  test; the canonical check ignored fails the non-canonical test; the confirmation ignoring the cancel fails the held
+  confirmation test; the escape allowance restored fails `respond::canonical`'s unit test. Not covered by a
+  deterministic test: the `biased` priority of the cut in `Secure` (a cut and a completed send in the same poll; the
+  cut is also checked before the send lock, which the revoke test covers).
 - Load: both P2-D test binaries 50 times each with `RUST_TEST_THREADS=4` and a busy loop on each of the 16 cores ->
-  0 failures (every Go child and daemon proves it started before a deadline is armed).
+  0 failures on the round-1 head; on the round-2 head the first load run failed 2 of 100 in the fail-closed race test,
+  which read the earlier session's cut right after the race ended while P2-A's transition was still closing its holds
+  in turn (the test now waits, bounded, for that cut), and the rerun had 0 failures (every Go child and daemon proves
+  it started before a deadline is armed).
 - `cargo clippy --locked -p goat2-pen-node --all-targets -- -D warnings` -> exit 0; `cargo fmt --all --check` -> exit 0;
   `cargo metadata --format-version 1 --no-deps | python3 scripts/check-layers.py` and `--manifests` -> `ok, 73 crates,
   0 without a layer, 0 layer violations`; `pnpm check:ratchets` -> exit 0, `rust-file-lines-over-1000` 133 / 134 (the
@@ -159,6 +177,20 @@ Round 1, Codex `gpt-6.3-astra` (high, default tier), on `c25e3c0d2e`: CHANGES RE
   stop helper ignored the daemon task's result (now asserted); the pipe test's blocking wait owned the kill guard (now
   only the pipes move to the blocking thread).
 
+Round 2, same reviewer (continued conversation), on `21cffcb476`: CHANGES REQUESTED, 3 P1 and 4 P2; it confirmed the
+TCP reset and the session-owned hold. All taken:
+
+- P1: the escape allowance let an unescaped `"<<"` hide a dropped `V` of the same length. Decision 6 is now the exact
+  serde length; the unit test holds that case, the Go test the escaped one.
+- P1: the race's confirmation ignored cancellation and the deadline between its records. Decision 7's priority check;
+  the held-confirmation test.
+- P1: unbiased waits could resume a send or a buffered confirmation after a cut, and desk dispatch did not recheck.
+  Decision 1's `biased` waits, the post-confirmation check and the dispatch recheck.
+- P2: a receive error before the cut's code (now the cut's code wins), a later close with another code (now the first
+  cut's), the non-member hold on the handler's stack (now on the session), the relay test that only revoked on A (B's
+  own fail-closed transition now cuts B's earlier session), and `rawPayload` sorted through `serde_json::Value` (now
+  sent as written).
+
 ## Open Gaps
 
 1. Integration (outside this lane's files): `daemon.install(&sessions_lane)` in `goat2-pen-cli`'s `up`; P2-C hands
@@ -168,7 +200,8 @@ Round 1, Codex `gpt-6.3-astra` (high, default tier), on `c25e3c0d2e`: CHANGES RE
    reaches the queue and `Facts::rendezvous` stays false.
 3. P1-A-D3's other direction stays: a non-canonical payload this decoder refuses (4400) where Go would admit (a
    case-variant `stream`, a repeated member, a port outside u16) is refused here; no Go, phone or web initiator writes
-   one. P2-H's client admission needs the `SessionPayload` change (`assertion`, `tempWebGrant`) first, since Decision 6
-   refuses every payload that carries them.
+   one. P2-H's client admission needs the `SessionPayload` change (`assertion`, `tempWebGrant`) and a Go-compatible
+   raw decoding first, since Decision 6 refuses every payload that carries them, and every name Go wrote with an HTML
+   escape (an `account-phone` name may hold `<`, `>` or `&`).
 4. The handshake deadline runs on tokio's clock, not `goat2-pen-net`'s injectable one; Go's test-only `HandshakeContext`,
    `ClientConfirmed` and `ClientEnded` hooks are not ported.

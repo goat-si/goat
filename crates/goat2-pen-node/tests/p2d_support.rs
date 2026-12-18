@@ -433,10 +433,15 @@ pub struct GoInitiator {
 impl GoInitiator {
     /// Spawns the initiator for `case` (P1-A's JSON) and waits for its ready line.
     pub fn spawn(case: &serde_json::Value) -> Self {
+        Self::spawn_text(&case.to_string())
+    }
+
+    /// Spawns the initiator for a case given as JSON text (a `rawPayload` keeps its member order).
+    pub fn spawn_text(case: &str) -> Self {
         let home = std::env::temp_dir();
         let mut cmd = go_command(&initiator_bin(), &home);
         cmd.arg("-case")
-            .arg(case.to_string())
+            .arg(case)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
