@@ -470,11 +470,11 @@ const config: ExpoConfig = {
       },
     ],
     "./plugins/withIosCocoaPodsUuidCache.cjs",
-    // Registered before withGoatPenRs so LIFO mod execution runs our additive settings.gradle exclude
-    // after withGoatPenRs's assignment, keeping both exclusions intact when goat-pen-rs is unlinked.
+    // Registered before withGoatPenRs so LIFO mod execution runs our additive settings.gradle exclude after
+    // withGoatPenRs removes the goat-pen-rs exclude an older prebuild wrote, so the updater's own exclusion stays.
     ["./plugins/withAndroidSelfUpdate.cjs", { enabled: isAndroidSelfUpdateEnabled }],
-    // goat-pen-rs (the Rust client core and conversation cache) is linked only when its native artifacts match the
-    // sources; otherwise autolinking leaves it out with a warning (GOAT_MOBILE_REQUIRE_PEN_RS=1 fails instead).
+    // goat-pen-rs (the Pen transport and services, the Rust client core and the conversation cache) is required in
+    // every build (mobile Pen L3-A): artifacts that do not match the sources fail the prebuild, and there is no opt-out.
     "./plugins/withGoatPenRs.cjs",
     // Compile out the unused pedometer to avoid an iOS motion purpose string.
     ["expo-sensors", { motionPermission: false }],

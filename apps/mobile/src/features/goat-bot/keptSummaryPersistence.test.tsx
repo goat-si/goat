@@ -87,17 +87,28 @@ vi.mock("expo-secure-store", () => ({
   deleteItemAsync: async (key: string) => void fixture.secureItems.delete(key),
 }));
 vi.mock("expo-haptics", () => ({ impactAsync: async () => {} }));
-// The phone's Pen bridge (apps/mobile/modules/goat-pen): each test sets how a dial ends.
+// The phone's Rust Pen transport (GoatPenRs, the only one since mobile Pen L3-A): each test sets how a dial ends. Its
+// open rejects with the error the real adapter builds from the authenticated refusal (penTransportBridge.ts).
 const penNative = vi.hoisted(() => ({
   openSocket: vi.fn(),
   cancelOpen: vi.fn(async () => {}),
   sendText: vi.fn(async () => {}),
   closeSocket: vi.fn(async () => {}),
+  socketPath: vi.fn(async () => "relay" as const),
+  forgetRelayWinners: vi.fn(async () => {}),
+  forgetNodeRelayWinner: vi.fn(async () => {}),
   onSocketMessage: vi.fn(() => ({ remove() {} })),
   onSocketClose: vi.fn(() => ({ remove() {} })),
-  allowedRelays: vi.fn(async () => ["wss://relay.example"]),
+  onTransportActivity: vi.fn(() => ({ remove() {} })),
+  compiledRelays: vi.fn(() => ["wss://relay.example"]),
 }));
-vi.mock("@goat/mobile-pen-native", () => penNative);
+vi.mock("@goat/mobile-pen-native", () => {
+  throw new Error("the Go Pen module was loaded");
+});
+vi.mock("../../connection/penTransportBridge", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../connection/penTransportBridge")>()),
+  resolveRustPenAdapter: async () => penNative,
+}));
 vi.mock("../../components/ui/SheetHeader", () => ({ SheetHeader: () => null }));
 vi.mock("react-native", () => ({
   ActivityIndicator: () => null,

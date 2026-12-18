@@ -9,6 +9,19 @@ const { compileModsAsync } = require("expo/config-plugins");
 const { getConfig } = require("expo/config");
 const themeVariables = require("../generated-uniwind-default-theme-variables.json");
 
+// The app config runs withGoatPenRs, which fails a prebuild whose goat-pen-rs artifacts are not built (mobile Pen L3-A).
+// These theme and manifest checks run without them: the plugin is loaded through Node's module cache, which the config
+// loader requires it from, and given its test-only decideLink with a linked decision. withGoatPenRs.test.mjs covers
+// the real decision, including the failure.
+const goatPenRsPath = require.resolve("./withGoatPenRs.cjs");
+const withGoatPenRs = require(goatPenRsPath);
+const linked = (platform) => ({ link: true, platform, message: "linked (test)" });
+const withGoatPenRsLinked = Object.assign(
+  (config, props = {}) => withGoatPenRs(config, { ...props, decideLink: linked }),
+  withGoatPenRs,
+);
+require.cache[goatPenRsPath].exports = withGoatPenRsLinked;
+
 const MINIMAL_MANIFEST = `<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
   <application android:name=".MainApplication" android:theme="@style/AppTheme">
@@ -84,6 +97,8 @@ describe("Android edge-to-edge theme and manifest parity", () => {
     expect(out.manifest).not.toMatch(
       /android:name="android\.permission\.RECORD_AUDIO"[^>]*tools:node="remove"/,
     );
+    // The app's own withGoatPenRs ran, through the linked decision above.
+    expect(out.manifest).toMatch(/android:name="si\.goat\.pen\.rs_linked" android:value="true"/);
   });
 
   it("configures AppTheme windowBackground and disables forced system bar contrast scrims", async () => {

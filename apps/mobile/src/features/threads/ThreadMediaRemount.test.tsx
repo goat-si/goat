@@ -90,20 +90,16 @@ vi.mock("expo-crypto", async () => {
   };
 });
 
-vi.mock("@goat/mobile-pen-native", () => ({
-  allowedRelays: mocks.allowedRelays,
-  fetchToSink: mocks.fetchToSink,
-  upload: vi.fn(),
-  cancelOpen: mocks.cancelOpen,
-  isMediaProxyAvailable: mocks.isMediaProxyAvailable,
-  registerMediaProxyRoute: mocks.registerMediaProxyRoute,
-}));
+// Mobile Pen L3-A: media runs on GoatPenRs.HttpMedia only (the double installed in beforeEach); loading Go fails.
+vi.mock("@goat/mobile-pen-native", () => {
+  throw new Error("the Go Pen module was loaded");
+});
 
-vi.mock("../../connection/penRelays", () => ({
+vi.mock("../../connection/penRelays", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../connection/penRelays")>()),
   loadPenRelays: mocks.allowedRelays,
-  dialPenRelays: (allowed: readonly string[], relays: readonly string[]) =>
-    relays.filter((relay) => allowed.includes(relay)),
 }));
+vi.mock("../../connection/penShell", () => ({ goFreeLanCandidates: async (_nodeId: string) => [] }));
 
 vi.mock("expo-file-system", () => {
   class Directory {
@@ -275,7 +271,10 @@ vi.mock("../../state/mediaActions", () => ({
   useMediaActions: () => ({ actions: [] }),
 }));
 
+import { setPenHttpMediaNativeForTests, type PenHttpMediaNative } from "../../connection/penHttpMediaBackend";
 import { resetPenMediaCacheForTests } from "../../connection/penHttpTunnel";
+import { penServicesLaunch, resetPenServicesSwitchForTests } from "../../lib/penServicesSwitch";
+import { createMemoryKvBackend } from "../../persistence/hot-shell-store";
 import { useRefreshAssetUrl } from "../../state/assets";
 import { MessageAttachmentImage } from "./MessageAttachmentImage";
 import { ThreadMarkdownImage } from "./ThreadMarkdownImage";
@@ -358,6 +357,18 @@ function ThreadMediaHarness() {
 
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  setPenHttpMediaNativeForTests(fakeHttpMedia());
+  resetPenServicesSwitchForTests();
+  penServicesLaunch({
+    kv: createMemoryKvBackend(),
+    isDurable: () => true,
+    isForeground: () => true,
+    subscribeAppState: () => ({ remove: () => undefined }),
+    native: () => ({ HttpMedia: { version: () => 1 } }),
+    reportError: (error) => {
+      throw error;
+    },
+  });
   resetPenMediaCacheForTests();
   mocks.files.clear();
   mocks.deletedFiles.length = 0;
@@ -409,6 +420,35 @@ afterEach(async () => {
   await act(async () => root.unmount());
   registry.dispose();
 });
+
+/**
+ * A fake GoatPenRs.HttpMedia over the shared spies (JSON in, JSON out). Rust always offers the loopback media proxy;
+ * `mocks.isMediaProxyAvailable` false makes its route registration fail, which falls back to a cached download.
+ */
+function fakeHttpMedia(): PenHttpMediaNative {
+  return {
+    version: () => 1,
+    started: () => true,
+    compiledRelays: () => ["wss://relay.example"],
+    ownerGeneration: () => 1,
+    fetchToSink: async (json) => JSON.stringify(await mocks.fetchToSink(JSON.parse(json))),
+    upload: async () => {
+      throw new Error("no upload in this test");
+    },
+    registerMediaProxyRoute: async (json) => {
+      if (!mocks.isMediaProxyAvailable()) throw new Error("the media proxy did not start (test)");
+      return JSON.stringify({ url: await mocks.registerMediaProxyRoute(JSON.parse(json)) });
+    },
+    unregisterMediaProxyRoute: () => undefined,
+    cancel: (requestId) => {
+      void mocks.cancelOpen(requestId);
+      return true;
+    },
+    evict: () => 0,
+    commitOwnerRetirement: () => 2,
+    sweepOwner: () => 0,
+  };
+}
 
 describe("mobile thread media remount over Pen", () => {
   it("renders valid local file:// sources for images and videos on first mount and after unmount -> remount", async () => {
