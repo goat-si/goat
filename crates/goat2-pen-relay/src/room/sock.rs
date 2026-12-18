@@ -7,25 +7,32 @@ use std::sync::{Arc, OnceLock};
 use super::state::Room;
 use crate::budget::{Abort, Budget};
 use crate::hooks::Role;
+use crate::policy::Entitlement;
+use crate::policy::admission::SocketJwt;
 
 /// A socket's id, unique for the relay's life.
 pub type SockId = u64;
 
-/// One relay socket: an uplink or a client session.
+/// One relay socket: an uplink, a client session, or a v2 tunnel (or a logical stream inside a tunnel).
 #[derive(Debug)]
 pub struct Sock {
     pub(crate) id: SockId,
     pub(crate) node_id: String,
-    /// Its source key (an IPv4 address or an IPv6 /64), what the per-source caps count.
+    /// Its source key (an IPv4 address or an IPv6 /64, or a trusted proxy's forwarded address).
     pub(crate) ip: String,
     pub(crate) role: Role,
-    /// A client's declared control channel (`?channel=control`).
+    /// A client's or tunnel's declared control channel (`?channel=control`).
     pub(crate) control: bool,
     pub(crate) budget: Budget,
     /// Go's `CloseNow`.
     pub(crate) abort: Arc<Abort>,
     /// Set once, under the server lock, when the socket joins its node's room.
     pub(crate) room: OnceLock<Arc<Room>>,
+    /// Immutable JWT / owner-lineage bindings from the upgrade handshake.
+    pub(crate) jwt: SocketJwt,
+    /// Initial verified entitlement from the upgrade handshake (in-band renewals update `Member.ent` and the server's
+    /// `SockEntry.ent` mirror together under both locks).
+    pub(crate) initial_ent: Option<Arc<Entitlement>>,
     /// An uplink that answered its challenge. Only the room sets it, under its lock; the reader reads it without one
     /// to pick the next message's limit, as Go does.
     pub(crate) authed: AtomicBool,
@@ -35,6 +42,10 @@ pub struct Sock {
 }
 
 impl Sock {
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "socket identity, caps budget and upgrade auth bindings"
+    )]
     pub(crate) fn new(
         id: SockId,
         node_id: String,
@@ -42,6 +53,8 @@ impl Sock {
         role: Role,
         control: bool,
         budget: Budget,
+        jwt: SocketJwt,
+        initial_ent: Option<Arc<Entitlement>>,
     ) -> Self {
         Sock {
             id,
@@ -52,6 +65,8 @@ impl Sock {
             budget,
             abort: Abort::new(),
             room: OnceLock::new(),
+            jwt,
+            initial_ent,
             authed: AtomicBool::new(false),
             unauth_counted: AtomicBool::new(false),
             evicted: AtomicBool::new(false),

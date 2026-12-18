@@ -1,14 +1,11 @@
 //! `relay serve`: run a relay on this machine. The flags are parsed and checked as Go's `parseServe` does (same
-//! flags, defaults, order of checks and messages); the relay is then served by `goat2_pen_relay::serve`.
+//! flags, defaults, order of checks and messages); the relay is then served by `goat2_pen_relay::serve` backed by
+//! [`goat2_pen_relay::CoreRelayFactory`]. The verb never opens the home.
 //!
-//! The relay core itself is lane P3-A's. Until its wiring PR hands this verb a
-//! [`goat2_pen_relay::serve::server::RelayFactory`] (see [`relay_core`]), a valid command line still answers that
-//! goat2-pen-rust does not run the relay yet (exit 2, nothing on stdout); a bad one fails as Go's does. The verb
-//! never opens the home.
-//!
-//! Owner: lane P3-D (serve and extensions). Ports: the command half of `pen/internal/cli/relaycmd.go:186-759,826-932`
-//! (`serveConfig`, `parseServe`, `runRelayServe`; `loopbackHost` and `parseTrafficNodes` are in
-//! `goat2_pen_relay::serve::flags`) and the flag checks of `relaycmd_security.go` (also there).
+//! Owner: lane P3-D (serve and extensions), wired to the concrete core in P3-INT. Ports: the command half of
+//! `pen/internal/cli/relaycmd.go:186-759,826-932` (`serveConfig`, `parseServe`, `runRelayServe`; `loopbackHost` and
+//! `parseTrafficNodes` are in `goat2_pen_relay::serve::flags`) and the flag checks of `relaycmd_security.go` (also
+//! there).
 
 use std::future::Future;
 use std::io::Write;
@@ -37,22 +34,23 @@ use goat2_pen_relay::serve::server::{
 use goat2_pen_relay::transport::{
     DEFAULT_MAX_PER_IP, DEFAULT_MAX_SOCKETS, DEFAULT_MAX_UNAUTH_PER_NODE,
 };
-use goat2_pen_relay::{Config, NoHooks};
+use goat2_pen_relay::{Config, CoreRelayFactory, NoHooks};
 
 use super::Io;
 
 mod goflag;
 use goflag::{FlagSet, Parse};
 
-/// The relay core `relay serve` runs. `None` until lane P3-A's wiring PR returns its factory here; with none, a
-/// valid command line answers "not supported yet" (exit 2).
-fn relay_core() -> Option<&'static dyn RelayFactory> {
-    None
+static CORE_FACTORY: CoreRelayFactory = CoreRelayFactory;
+
+/// The concrete relay core `relay serve` runs.
+fn relay_core() -> &'static dyn RelayFactory {
+    &CORE_FACTORY
 }
 
 /// What `run_with` needs besides the arguments; the production values come from [`run`].
 pub(super) struct ServeEnv<'a> {
-    pub core: Option<&'a dyn RelayFactory>,
+    pub core: &'a dyn RelayFactory,
     /// Ends the relay (Go's `signal.NotifyContext(os.Interrupt, syscall.SIGTERM)`); made inside the runtime.
     pub shutdown: Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>,
     /// The traffic log (stderr).
@@ -104,13 +102,7 @@ pub(super) fn run_with(args: &[String], io: &mut Io<'_>, env: ServeEnv<'_>) -> i
         Err(Failure::Help) => return 0,
         Err(Failure::Bad(e)) => return io.fail(e),
     };
-    let Some(core) = env.core else {
-        let _ = writeln!(
-            io.err,
-            "pen: relay serve is not supported by goat2-pen-rust yet"
-        );
-        return 2;
-    };
+    let core = env.core;
     opts.traffic_log = Some(env.log);
     opts.getenv = env.getenv;
     let mode = opts.mode();
