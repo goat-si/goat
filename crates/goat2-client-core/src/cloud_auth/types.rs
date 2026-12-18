@@ -1,0 +1,128 @@
+//! Shared data types, limits, and error taxonomy for GOAT Cloud Auth & RFC 9449 DPoP (`M1-B`).
+
+use crate::contracts::{CoreContractError, DpopSignerError, SecretStoreError};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+/// RFC 9449 DPoP JWT `typ` header value.
+pub const DPOP_JWT_TYP: &str = "dpop+jwt";
+
+/// RFC 9449 / RFC 7515 ES256 algorithm identifier.
+pub const DPOP_JWT_ALG: &str = "ES256";
+
+/// Raw byte length of each P-256 public key coordinate (`x` and `y`).
+pub const P256_COORDINATE_BYTES: usize = 32;
+
+/// Default expiry skew window (60 seconds) before which an authenticated session requests refresh.
+pub const DEFAULT_REFRESH_SKEW_MS: u64 = 60_000;
+
+/// Maximum UTF-8 byte length of a server-issued `DPoP-Nonce` value.
+pub const MAX_DPOP_NONCE_BYTES: usize = 512;
+
+/// Maximum number of distinct origins cached in the in-memory `DPoP-Nonce` map.
+pub const DEFAULT_MAX_DPOP_NONCE_ORIGINS: usize = 32;
+
+/// Maximum accepted raw token material length in bytes.
+pub const MAX_TOKEN_BYTES: usize = 16 * 1024;
+
+/// Logical `SecretStore` key holding the serialized cloud session token bundle.
+pub const CLOUD_TOKENS_SECRET_KEY: &str = "goat.cloud.session.tokens.v1";
+
+/// Logical `SecretStore` key holding the serialized non-secret cloud session metadata.
+pub const CLOUD_META_SECRET_KEY: &str = "goat.cloud.session.meta.v1";
+
+/// Allowlisted custom mobile OAuth callback schemes.
+pub const ALLOWED_OAUTH_SCHEMES: &[&str] = &["goat2", "goat2-dev", "goat2-preview"];
+
+/// High-level GOAT Cloud account session state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloudSessionState {
+    SignedOut,
+    Authenticated,
+    RefreshRequired,
+    Revoked,
+}
+
+/// Non-secret metadata describing the active GOAT Cloud account session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudSessionMeta {
+    pub account_id: String,
+    pub state: CloudSessionState,
+    pub expires_at_ms: Option<u64>,
+}
+
+/// Input parameters for minting a DPoP proof JWT bound to an HTTP request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DpopProofRequest {
+    pub http_method: String,
+    pub target_url: String,
+    pub nonce: Option<String>,
+}
+
+/// Origin validation policy enforced for cloud auth and DPoP target URLs.
+///
+/// Defaults to strict HTTPS-only (`allow_loopback_http = false`). Plaintext HTTP to loopback
+/// (`localhost`, `127.0.0.1`, `[::1]`) is permitted ONLY when explicitly enabled for local dev.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OriginPolicy {
+    pub allow_loopback_http: bool,
+}
+
+/// Configuration for [`crate::cloud_auth::CloudAuthSession`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudAuthConfig {
+    pub origin_policy: OriginPolicy,
+    pub refresh_skew_ms: u64,
+    pub max_dpop_nonce_origins: usize,
+}
+
+impl Default for CloudAuthConfig {
+    fn default() -> Self {
+        Self {
+            origin_policy: OriginPolicy::default(),
+            refresh_skew_ms: DEFAULT_REFRESH_SKEW_MS,
+            max_dpop_nonce_origins: DEFAULT_MAX_DPOP_NONCE_ORIGINS,
+        }
+    }
+}
+
+impl CloudAuthConfig {
+    /// Validate configuration bounds, failing closed on zero capacity.
+    pub fn validate(&self) -> Result<(), CloudAuthError> {
+        if self.max_dpop_nonce_origins == 0 || self.max_dpop_nonce_origins > 256 {
+            return Err(CloudAuthError::Contract(CoreContractError::InvalidInput {
+                field: "max_dpop_nonce_origins".into(),
+                reason: "must be in 1..=256".into(),
+            }));
+        }
+        Ok(())
+    }
+}
+
+/// Typed error surface for `M1-B` cloud authentication operations.
+///
+/// Invariant: error reason strings must never carry raw tokens, secrets, proofs, or private keys.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum CloudAuthError {
+    #[error("no active cloud session")]
+    SignedOut,
+    #[error("invalid OAuth callback URL: {reason}")]
+    InvalidCallback { reason: String },
+    #[error("DPoP proof minting failed: {reason}")]
+    DpopFailed { reason: String },
+    #[error("relay token refresh failed: {reason}")]
+    TokenRefreshFailed { reason: String },
+    #[error("origin rejected by security policy: {reason}")]
+    OriginRejected { reason: String },
+    #[error(transparent)]
+    DpopSigner(#[from] DpopSignerError),
+    #[error(transparent)]
+    SecretStore(#[from] SecretStoreError),
+    #[error(transparent)]
+    Contract(#[from] CoreContractError),
+}

@@ -1,53 +1,32 @@
-//! GOAT Cloud account session, Apple Sign-In / OAuth completion, DPoP proofs, and relay tokens (`M1-B`).
+//! GOAT Cloud account session, OAuth callback verification, RFC 9449 DPoP proofs, and relay tokens (`M1-B`).
 //!
 //! Disjoint lane ownership: `M1-B` owns `crates/goat2-client-core/src/cloud_auth/**` and
-//! `crates/goat2-client-ffi/src/cloud_auth_ffi.rs`.
+//! `crates/goat2-client-ffi/src/cloud_auth_ffi.rs` (+ `cloud_auth_ffi/**`).
 
-use crate::contracts::{CoreContractError, SecretStoreError};
-use serde::{Deserialize, Serialize};
-use thiserror::Error;
+pub mod dpop;
+pub mod session;
+pub mod tokens;
+pub mod types;
+pub mod validator;
 
-/// High-level GOAT Cloud account session state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CloudSessionState {
-    SignedOut,
-    Authenticated,
-    RefreshRequired,
-    Revoked,
-}
+#[cfg(test)]
+mod tests;
 
-/// Non-secret metadata describing the active GOAT Cloud account session.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CloudSessionMeta {
-    pub account_id: String,
-    pub state: CloudSessionState,
-    pub expires_at_ms: Option<u64>,
-}
-
-/// Input parameters for minting a DPoP proof JWT bound to an HTTP request.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DpopProofRequest {
-    pub http_method: String,
-    pub target_url: String,
-    pub nonce: Option<String>,
-}
-
-/// Typed error surface for `M1-B` cloud authentication operations.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
-pub enum CloudAuthError {
-    #[error("no active cloud session")]
-    SignedOut,
-    #[error("invalid OAuth callback URL: {reason}")]
-    InvalidCallback { reason: String },
-    #[error("DPoP proof minting failed: {reason}")]
-    DpopFailed { reason: String },
-    #[error("relay token refresh failed: {reason}")]
-    TokenRefreshFailed { reason: String },
-    #[error(transparent)]
-    SecretStore(#[from] SecretStoreError),
-    #[error(transparent)]
-    Contract(#[from] CoreContractError),
-}
+pub use dpop::{
+    DpopHashProvider, DpopProofInput, DpopProofOutput, PureSha256, compute_access_token_hash,
+    compute_jwk_thumbprint, mint_dpop_proof,
+};
+pub use session::CloudAuthSession;
+pub use tokens::{RefreshStartOutcome, RefreshTicket, StoredCloudTokens, TokenVault};
+pub use types::{
+    ALLOWED_OAUTH_SCHEMES, CLOUD_META_SECRET_KEY, CLOUD_TOKENS_SECRET_KEY, CloudAuthConfig,
+    CloudAuthError, CloudSessionMeta, CloudSessionState, DEFAULT_MAX_DPOP_NONCE_ORIGINS,
+    DEFAULT_REFRESH_SKEW_MS, DPOP_JWT_ALG, DPOP_JWT_TYP, DpopProofRequest, MAX_DPOP_NONCE_BYTES,
+    MAX_TOKEN_BYTES, OriginPolicy, P256_COORDINATE_BYTES,
+};
+pub use validator::{
+    OAuthCallbackOutcome, base64url_decode_strict, base64url_encode, constant_time_eq,
+    is_allowed_oauth_redirect_uri, normalize_dpop_htu, validate_account_id, validate_dpop_jti,
+    validate_dpop_nonce, validate_dpop_public_jwk, validate_http_method, validate_oauth_callback,
+    validate_origin, validate_token_material,
+};
