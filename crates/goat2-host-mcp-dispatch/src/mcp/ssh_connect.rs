@@ -309,8 +309,9 @@ mod tests {
                     return Ok(reply(
                         0,
                         &format!(
-                            "hostname 10.0.0.5\nport 2222\nuser jun\nhostkeyalias {dest}\nuserknownhostsfile {}\nglobalknownhostsfile /dev/null\nstricthostkeychecking true\nupdatehostkeys false\n",
-                            pin.display()
+                            "hostname 10.0.0.5\nport 2222\nuser jun\nhostkeyalias {dest}\nuserknownhostsfile {}\nglobalknownhostsfile {}\nstricthostkeychecking true\nupdatehostkeys false\n",
+                            pin.display(),
+                            crate::ssh::host_key::NULL_FILE
                         ),
                         "",
                     ));

@@ -44,8 +44,11 @@ pub use goat2_host_ports::grants::{
 /// bots and agent-dispatched inputs (a Pen 2 peer launch included) with no person's full-access
 /// run behind them do not qualify, so they keep their approval card.
 pub async fn full_access_person_run(host: &Host, caller: &Caller) -> bool {
+    // The mode is read again after the (slow) provenance walk, so a downgrade or a switch to Plan
+    // mode that lands during it refuses the shortcut.
     full_access_mode_now(host, &caller.thread_id)
         && crate::cua::desk::is_full_access_cua_run(host, &caller.thread_id, &caller.run_id).await
+        && full_access_mode_now(host, &caller.thread_id)
 }
 
 /// The thread is in full-access and not in Plan mode right now (re-read after slow checks, so a
@@ -58,15 +61,17 @@ pub fn full_access_mode_now(host: &Host, thread: &ThreadId) -> bool {
 }
 
 /// Whether a person declined, in `run`, an engine approval request a gate would ask for: one
-/// whose id is `base` or one of its retries (`<base>_<n>`), or one opened inside a `goat_run`
-/// code cell for a tool path `cell_path` accepts. Code-cell requests record the blocked tool path
-/// but not the exact scope, so any Decline of that tool inside a cell in this run counts. A
-/// full-access shortcut checks this so a Decline given before the thread was raised to
-/// full-access still stands for the rest of the run.
+/// whose id is `base` or one of its retries (`<base>_<n>`), one whose card carried `summary`
+/// (each gate's card title is fixed per tool, so a Decline holds for that tool even when the
+/// agent changes the payload or `clientRequestId`), or one opened inside a `goat_run` code cell
+/// for a tool path `cell_path` accepts (cell requests record the tool path, not the exact
+/// scope). A full-access shortcut checks this so a Decline given before the thread was raised to
+/// full-access still stands for that tool for the rest of the run.
 pub fn declined_in_run<'a>(
     events: impl IntoIterator<Item = &'a LogEvent>,
     run: &RunId,
     base: &RequestId,
+    summary: Option<&str>,
     cell_path: impl Fn(&str) -> bool,
 ) -> bool {
     let is_attempt = |id: &RequestId| {
@@ -85,10 +90,39 @@ pub fn declined_in_run<'a>(
                     && opened.kind == RequestKind::Approval
                     && opened.run_id.as_ref() == Some(run)
                     && (is_attempt(&opened.request_id)
+                        || summary.is_some_and(|s| opened.summary == s)
                         || opened
                             .code_cell_approval
                             .as_ref()
                             .is_some_and(|cell| cell_path(&cell.blocked_path))) =>
+            {
+                asked.insert(opened.request_id.clone());
+            }
+            LogEvent::RequestResolved(resolved)
+                if resolved.outcome == RequestOutcome::Decline
+                    && asked.contains(&resolved.request_id) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether a person declined any engine approval request in `run` (a cheap pre-check before a
+/// full-log title match in [declined_in_run]).
+pub fn run_declined_any_approval<'a>(
+    events: impl IntoIterator<Item = &'a LogEvent>,
+    run: &RunId,
+) -> bool {
+    let mut asked = std::collections::HashSet::new();
+    for event in events {
+        match event {
+            LogEvent::RequestOpened(opened)
+                if opened.origin == Some(RequestOrigin::Engine)
+                    && opened.kind == RequestKind::Approval
+                    && opened.run_id.as_ref() == Some(run) =>
             {
                 asked.insert(opened.request_id.clone());
             }
@@ -172,7 +206,7 @@ impl Host {
                 host.inner
                     .gate_logs
                     .with_events(host.inner.store.as_ref(), &thread, |events| {
-                        declined_in_run(events.iter().copied(), &run, &base, |path| {
+                        declined_in_run(events.iter().copied(), &run, &base, None, |path| {
                             grant_guards_path(grant, path)
                         })
                     })
@@ -581,6 +615,7 @@ mod tests {
                 log.iter(),
                 run,
                 &request_id(&t, run, Grant::TerminalRead),
+                None,
                 read_path,
             )
         };
@@ -646,6 +681,37 @@ mod tests {
             ),
         ];
         assert!(declined(&in_cell, &r3));
+
+        // A Decline of the same tool's card (same fixed summary, other id: the agent changed the
+        // payload or clientRequestId) counts when the gate passes its summary.
+        let r4 = rid("r4");
+        let other_id = RequestId::new("grant_other".to_owned());
+        let by_summary = [
+            opened(&other_id, "r4", RequestOrigin::Engine),
+            resolved(&other_id, RequestOutcome::Decline),
+        ];
+        let base4 = request_id(&t, &r4, Grant::TerminalRead);
+        assert!(declined_in_run(
+            by_summary.iter(),
+            &r4,
+            &base4,
+            Some("s"),
+            read_path
+        ));
+        assert!(!declined_in_run(
+            by_summary.iter(),
+            &r4,
+            &base4,
+            Some("other"),
+            read_path
+        ));
+        assert!(!declined_in_run(
+            by_summary.iter(),
+            &r4,
+            &base4,
+            None,
+            read_path
+        ));
     }
 
     #[test]

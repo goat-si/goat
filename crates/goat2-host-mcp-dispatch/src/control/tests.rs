@@ -663,7 +663,8 @@ async fn machine_trust_runs_directly_in_full_access_and_asks_per_binding_outside
     assert_ne!(req_a, req_b);
 
     // 3. A Decline recorded in this run still stands after the thread is raised to full-access
-    //    mid-run: the declined binding stays refused, while another binding runs directly.
+    //    mid-run: machine.trust stays refused for the rest of the run (another binding or a new
+    //    clientRequestId included), while another tool runs directly.
     resolve_request(&host, &ask_id, &req_b, RequestOutcome::Decline).await;
     raise_to_full_access(&host, &ask_id, "raise-trust").await;
     let (code, reason, _) = err_parts(
@@ -680,8 +681,7 @@ async fn machine_trust_runs_directly_in_full_access_and_asks_per_binding_outside
     );
     assert_eq!(code, ErrorCode::PermissionDenied);
     assert_eq!(reason, "capability_denied");
-    assert_mutation_ran(
-        "machine.trust",
+    let (code, reason, _) = err_parts(
         host.mcp()
             .machine_trust(
                 &ask_caller,
@@ -693,6 +693,11 @@ async fn machine_trust_runs_directly_in_full_access_and_asks_per_binding_outside
             )
             .await,
     );
+    assert_eq!(code, ErrorCode::PermissionDenied);
+    assert_eq!(reason, "capability_denied");
+    super::gate::authorize_control_write(&host, &ask_caller, "bot.create", Some("after-trust"))
+        .await
+        .expect("another tool still runs directly in full-access");
 
     // 4. Outside full-access, "Always allow" (AcceptForSession) on settings.write MUST NOT
     //    authorize machine.trust or machine.forget.
@@ -938,8 +943,9 @@ async fn bot_write_runs_directly_in_full_access_and_asks_per_call_outside_it() {
     assert_eq!(code, ErrorCode::PermissionDenied);
     assert_eq!(reason, "capability_denied");
 
-    // 5. That Decline still stands after the run is raised to FullAccess mid-run, while another
-    //    patch of the same bot passes directly.
+    // 5. That Decline still stands after the run is raised to FullAccess mid-run, for any later
+    //    bot.update in the run (another patch or clientRequestId included), while bot.create
+    //    passes directly.
     raise_to_full_access(&host, &ask_id, "raise-bot-write").await;
     let (code, reason, _) = err_parts(
         super::gate::authorize_control_write(
@@ -953,9 +959,21 @@ async fn bot_write_runs_directly_in_full_access_and_asks_per_call_outside_it() {
     );
     assert_eq!(code, ErrorCode::PermissionDenied);
     assert_eq!(reason, "capability_denied");
-    super::gate::authorize_control_write(&host, &ask_caller, "bot.update", Some("goat:digest-c"))
+    let (code, reason, _) = err_parts(
+        super::gate::authorize_control_write(
+            &host,
+            &ask_caller,
+            "bot.update",
+            Some("bot_member:digest-c"),
+        )
         .await
-        .expect("an undeclined bot.update passes once the run is in full-access");
+        .unwrap_err(),
+    );
+    assert_eq!(code, ErrorCode::PermissionDenied);
+    assert_eq!(reason, "capability_denied");
+    super::gate::authorize_control_write(&host, &ask_caller, "bot.create", Some("create-digest-c"))
+        .await
+        .expect("bot.create passes once the run is in full-access");
 
     // 6. Outside full-access, settings.write "Always allow" (AcceptForSession) NEVER authorizes
     //    bot.create or bot.update, while it does authorize settings.write paths like skill.set_enabled.

@@ -509,6 +509,7 @@ pub async fn fence_and_authorize_schedule_write(
                         lines.iter().map(|l| &l.event),
                         &run,
                         &base,
+                        None,
                         |p| p.starts_with("schedule."),
                     )
                 });
@@ -525,6 +526,9 @@ pub async fn fence_and_authorize_schedule_write(
                     ),
                     false,
                 ));
+            }
+            if !crate::grants::full_access_mode_now(host, &caller.thread_id) {
+                return Err(crate::grants::mode_changed());
             }
             return Ok(fenced);
         }

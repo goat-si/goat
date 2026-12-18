@@ -20,15 +20,16 @@ read from code at the baseline:
 
 | Gate | Where | Before in FullAccess | After in FullAccess |
 |---|---|---|---|
-| `bot.create`, `bot.update` (`bot.write` scope) | `goat2-host-control-runtime/src/control/gate.rs` | Card on every call | Runs directly |
-| `machine.trust` (Pen 2 peer identity) | same | Card on every call | Runs directly |
-| `provider.login` with `handoff: aside` (local and Pen 2 remote) | `goat2-host-ports/src/mcp/provider_lifecycle.rs` `gate_policy_spec` | Card on every call | Runs directly |
+| `bot.create`, `bot.update` (`bot.write` scope) | `goat2-host-control-runtime/src/control/gate.rs` | Card on every call | Runs directly in a run that traces back to a person |
+| `machine.trust` (Pen 2 peer identity) | same | Card on every call | Runs directly in a run that traces back to a person |
+| `provider.login` with `handoff: aside` (local and Pen 2 remote) | `goat2-host-ports/src/mcp/provider_lifecycle.rs` `gate_policy_spec` | Card on every call | Runs directly in a run that traces back to a person |
 | Other provider lifecycle paths (`provider.install`, `add`, `remove`, `logout`, `update`, `set_default`, `check`) | same | Already direct | Unchanged |
 | `settings.write` control paths, `machine.forget` | `gate.rs` | Already direct | Unchanged |
 | `memory.forget` | `core/mcp_ops.rs` | No approval gate in any mode (isolated threads refused) | Unchanged |
-| `terminal.*` (`terminal:read`, `terminal:operate` grants) | `goat2-host-core/src/grants.rs` | Card on every run | Runs directly |
-| `ssh.host_add` first-time host key (TOFU) | `goat2-host-mcp-dispatch/src/mcp/ssh_connect.rs` | Sent to the person's Fleet review | Pinned automatically |
-| `ssh.host_prepare`, `process.*`, `pull_request.*`, `queue.*`, `goal.*`, `task.cancel` | `extra_dispatch/write_policy.rs` | Already ask only in `ApprovalRequired` | Unchanged |
+| `terminal.*` (`terminal:read`, `terminal:operate` grants) | `goat2-host-core/src/grants.rs` | Card on every run | Runs directly in a run that traces back to a person |
+| `ssh.host_add` first-time host key (TOFU) | `goat2-host-mcp-dispatch/src/mcp/ssh_connect.rs` | Sent to the person's Fleet review | Pinned automatically in a run that traces back to a person |
+| `process.*`, `pull_request.*`, `queue.*`, `goal.*`, `task.cancel` | `extra_dispatch/write_policy.rs` | Already ask only in `ApprovalRequired` | Unchanged, plus the same-run Decline check |
+| `ssh.host_prepare` | `extra_dispatch/write_policy.rs`, `extra_dispatch/ssh.rs` | Declares a `threads.remote` policy that no call path applies, so it never asks in any mode (found in review round 2, predates this branch) | Unchanged; tracked under Open Gaps |
 | `schedule.create/update/delete/run` | `scheduled_tasks/gate.rs` | Already ask only in `ApprovalRequired` | Unchanged |
 | `thread_group.spawn` | `mcp/thread_groups.rs` | Passes a child's own `NeedsHuman` through | Unchanged |
 
@@ -66,17 +67,23 @@ Boundary that still needs a person in every runtime mode, FullAccess included:
   the implementing agent; the owner can move them.
 - Decline carry-over (`declined_in_run`): when a thread is raised to full-access in the middle
   of a run, a scope the person declined earlier in that run stays refused (`capability_denied`).
-  This covers the scope's retry attempts and any Decline of the same tool inside a code cell
-  (cell requests record the tool path, not the exact scope, so the match is by tool). It applies
+  This covers the scope's retry attempts, any Decline of a card with the same fixed title (the
+  same tool, so changing the payload or `clientRequestId` does not get around it), and any
+  Decline of the same tool inside a code cell (cell requests record the tool path, not the exact
+  scope). The control gate's cached log view drops card titles, so it reads the full log for the
+  title match only when the run has declined something. It applies
   to every full-access shortcut, including the existing extra-write (`ssh.host_prepare`, PR
   actions, `process.*`) and schedule gates.
-- Mode change during the check: after the log read, each shortcut re-reads the thread's mode and
+- Mode change during the check: after the log read and after the provenance walk, each shortcut
+  re-reads the thread's mode and
   refuses with `runtime_mode_changed` if it left full-access or entered Plan mode. A downgrade that
   lands after that point does not stop the call already passing, as before for the existing
   full-access shortcuts. Holding the thread's change fence across the whole operation was
   rejected: a `bot.update` that changes its own session thread's mode would wait on itself.
-- `terminal:operate` already required FullAccess, so its approval card no longer appears in any
-  mode. `terminal:read` outside FullAccess still asks, with Approve / Always allow / Decline.
+- `terminal:operate` already required full-access, so its approval card now appears only in a
+  full-access run that does not trace back to a person (a scheduled run, an unattended wake, an
+  unverified agent or Pen 2 dispatch). `terminal:read` asks there and in every other mode, with
+  Approve / Always allow / Decline.
 - SSH first-time keys: in FullAccess on a top-level owner thread, `ssh.host_add` approves the
   pending key itself with the host-held trust token. The service re-checks that the host still
   shows the same key. The key and token never reach the agent. Plan mode refuses
@@ -92,19 +99,33 @@ Boundary that still needs a person in every runtime mode, FullAccess included:
 
 ## Verification Proofs
 
-On the branch working tree over base `a8a8b7db1a`, Linux:
+On the branch head after review round 2 (base `a8a8b7db1a`), Linux, `CARGO_BUILD_JOBS=4`:
 
-- `cargo test -p goat2-host-core --lib`: 651 passed, 0 failed.
-- `cargo test -p goat2-host-mcp-dispatch --lib`: 624 passed, 4 failed. The same 4 fail on clean
+- `cargo test -p goat2-host-core --lib`: 652 passed, 0 failed (`grants::` 8 passed after the
+  last test edit).
+- `cargo test -p goat2-host-mcp-dispatch --lib`: 625 passed, 4 failed. The same 4 fail on clean
   `a8a8b7db1a` (two settings-schema drift tests on `modelFavorites`, two headless browser tests
   whose tab request is refused on this machine), so they come from the base.
+- `cargo test -p goat2-host` `--test agent_grants --test pending_request_mcp
+  --test mcp_control_extended --test remote_settings_mcp --test ssh_connect_ws`: all passed.
+- `cargo test -p goat2-host-control-runtime -p goat2-host-ports -p goat2-host-mcp-catalog`: all
+  passed.
+- `cargo clippy -p goat2-host-mcp-dispatch -p goat2-host-core -p goat2-host-control-runtime
+  --all-targets -- -D warnings`, `cargo fmt --check`, `scripts/check-layers.py` (both modes),
+  `node scripts/check-discipline.ts origin/goat2 HEAD`, `git diff --check`: clean.
+
+NOT RUN: `cargo test --workspace`, the other `goat2-host` integration tests, macOS and Windows.
 
 Regression tests added or rewritten:
 
 - `control::tests::machine_trust_runs_directly_in_full_access_and_asks_per_binding_outside_it`
 - `control::tests::bot_write_runs_directly_in_full_access_and_asks_per_call_outside_it`
 - `control::tests::full_access_runs_operational_gates_directly_and_keeps_irreversible_deletes_gated`
+- `control::tests` Plan mode test: `terminal:read` still asks on a full-access Plan thread
 - `core::mcp_terminal_tests::terminal_grant_enforcement_and_full_access_gate` (Decline carry-over)
+- `cua::desk::...::full_access_lifted_gates_follow_person_provenance` (unattended Pen 2 launch turn
+  asks; the person's turn runs directly)
+- `grants::tests::declined_in_run_matches_scope_attempts_and_code_cell_paths_of_that_run_only`
 - `mcp::ssh_connect::tests::ssh_host_add_in_full_access_pins_a_first_time_key_without_a_review`
 - `goat2-host` `tests/agent_grants.rs`, `tests/mcp_control_extended.rs`,
   `tests/remote_settings_mcp.rs`, `tests/pending_request_mcp.rs` updated to the new rule.
@@ -117,8 +138,20 @@ Regression tests added or rewritten:
   and schedule gates, and mode downgrade races; P2 on the SSH test accepting a failed pin; P3 on
   the `ssh.host_add` catalog text. All fixed as above except the residual downgrade window, which
   is narrowed (mode re-read after the slow checks) and documented.
+- Round 2 on `5e513c94fb`: P1s on a missing final mode re-read in the extra-write and schedule
+  shortcuts and after the provenance walk (SSH); P2s on Declines bypassed by a new
+  `clientRequestId` and the hard-coded null file in the SSH test fake; P3 on the
+  `terminal:operate` note. All fixed. It also found that `ssh.host_prepare` never applies its
+  declared policy; that predates this branch and is recorded below. Two rounds is the limit, so
+  the fixes were not reviewed again.
 
 ## Open Gaps
+
+0. `ssh.host_prepare` declares a `threads.remote` approval policy in
+   `extra_dispatch/write_policy.rs`, but `authorize_extra_write` returns early for it and
+   `extra_dispatch/ssh.rs` does not apply it, so it never asks in any mode. That predates this
+   branch and is the current behavior outside full-access, so it is unchanged here. Next step:
+   decide whether `ApprovalRequired` should ask, then route it through the policy with a test.
 
 1. Existing boundary tests for `project.delete`, `handoff.create`, Computer Use exclusions and the
    safety classifier are unchanged and still pass in the suites above. No new end-to-end test

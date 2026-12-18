@@ -421,6 +421,7 @@ pub(super) async fn enforce_extra_write_policy(
             let run = caller.run_id.clone();
             let tool = path.to_owned();
             let scope_for_check = base_scope.clone();
+            let summary = policy.summary.clone();
             let declined = tokio::task::spawn_blocking(move || {
                 let _fenced = fenced;
                 let base =
@@ -430,13 +431,17 @@ pub(super) async fn enforce_extra_write_policy(
                         lines.iter().map(|l| &l.event),
                         &run,
                         &base,
+                        Some(&summary),
                         |p| p == tool,
                     )
                 })
             })
             .await;
             return match declined {
-                Ok(Ok(false)) => Ok(()),
+                Ok(Ok(false)) if crate::grants::full_access_mode_now(host, &caller.thread_id) => {
+                    Ok(())
+                }
+                Ok(Ok(false)) => Err(crate::grants::mode_changed()),
                 Ok(Ok(true)) => Err(SurfaceResult::err(
                     ErrorCode::PermissionDenied,
                     "capability_denied",

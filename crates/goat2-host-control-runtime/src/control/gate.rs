@@ -764,16 +764,44 @@ pub async fn fence_and_authorize_write(
         let thread = caller.thread_id.clone();
         let run = caller.run_id.clone();
         let base = request_id_for_scope(&thread, &run, &policy.scope);
+        let summary = policy.summary.clone();
         let tool = path.to_owned();
         let (fenced, is_declined) = tokio::task::spawn_blocking(move || {
+            // The gate view keeps request ids, runs and code-cell paths but drops card titles, so
+            // the title match reads the full log, and only when this run declined anything.
             let declined = cloned_host
                 .gate_logs()
                 .with_events(cloned_host.store().as_ref(), &thread, |events| {
-                    crate::grants::declined_in_run(events.iter().copied(), &run, &base, |p| {
-                        p == tool
-                    })
+                    (
+                        crate::grants::declined_in_run(
+                            events.iter().copied(),
+                            &run,
+                            &base,
+                            None,
+                            |p| p == tool,
+                        ),
+                        crate::grants::run_declined_any_approval(events.iter().copied(), &run),
+                    )
                 })
-                .map_err(|_| ());
+                .map_err(|_| ())
+                .and_then(|(by_scope, any)| {
+                    if by_scope || !any {
+                        return Ok(by_scope);
+                    }
+                    cloned_host
+                        .store()
+                        .read_after(&thread, 0)
+                        .map(|lines| {
+                            crate::grants::declined_in_run(
+                                lines.iter().map(|l| &l.event),
+                                &run,
+                                &base,
+                                Some(&summary),
+                                |p| p == tool,
+                            )
+                        })
+                        .map_err(|_| ())
+                });
             (fenced, declined)
         })
         .await
