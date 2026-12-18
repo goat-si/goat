@@ -1,25 +1,26 @@
-//! Shared data types, limits, and error taxonomy for Host WS JSON-RPC (`M1-B`).
+//! Shared data types, wire protocol mode, limits, and error taxonomy for Host WS RPC (`M1-B`).
 
 use crate::contracts::{CoreContractError, RpcErrorPayload, RpcResponseEnvelope};
 use serde::{Deserialize, Serialize};
+use std::fmt;
 use thiserror::Error;
 
-/// JSON-RPC protocol version emitted and validated on host frames.
+/// JSON-RPC protocol version emitted and validated when `RpcWireProtocol::JsonRpc2` is selected.
 pub const JSONRPC_VERSION: &str = "2.0";
 
-/// Default host JSON-RPC request timeout in milliseconds.
+/// Default host RPC request timeout in milliseconds.
 pub const DEFAULT_RPC_TIMEOUT_MS: u64 = 30_000;
 
-/// Upper bound on any single host JSON-RPC request timeout in milliseconds.
+/// Upper bound on any single host RPC request timeout in milliseconds.
 pub const MAX_RPC_TIMEOUT_MS: u64 = 300_000;
 
 /// WebSocket close code emitted by the host when client credentials are revoked.
 pub const WS_CLOSE_REVOKED: u16 = 4401;
 
-/// Default maximum inbound/outbound JSON-RPC frame size in bytes (8 MiB, matching host wire cap).
+/// Default maximum inbound/outbound frame size in bytes (8 MiB, matching host wire cap).
 pub const MAX_RPC_FRAME_BYTES: usize = 8 * 1024 * 1024;
 
-/// Default maximum number of concurrent in-flight JSON-RPC requests tracked by one multiplexer.
+/// Default maximum number of concurrent in-flight requests tracked by one multiplexer.
 pub const DEFAULT_MAX_PENDING_REQUESTS: usize = 256;
 
 /// Default maximum number of active stream subscriptions tracked by one multiplexer.
@@ -31,6 +32,18 @@ pub const MAX_RPC_IDENTIFIER_BYTES: usize = 256;
 /// Maximum UTF-8 byte length for a stream cursor token.
 pub const MAX_RPC_CURSOR_BYTES: usize = 512;
 
+/// Wire protocol spoken by a multiplexer instance.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RpcWireProtocol {
+    /// Native GOAT 2 host WebSocket protocol (`type`-tagged `ClientFrame` / `HostFrame` with
+    /// `reqId`, optional `clientRequestId`, `subId`, `command_result`, and `error`).
+    #[default]
+    HostWs,
+    /// Explicit JSON-RPC 2.0 mode for external JSON-RPC endpoints.
+    JsonRpc2,
+}
+
 /// Logical stream subscription topic routed over a host WebSocket session.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -40,7 +53,9 @@ pub struct StreamTopic {
     pub cursor: Option<String>,
 }
 
-/// Typed error surface for `M1-B` host JSON-RPC operations.
+/// Typed error surface for `M1-B` host RPC operations.
+///
+/// `Display` intentionally omits untrusted host error messages so sensitive text never leaks into logs.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum RpcError {
     #[error("invalid RPC request `{field}`: {reason}")]
@@ -49,7 +64,7 @@ pub enum RpcError {
     Timeout { request_id: String, timeout_ms: u64 },
     #[error("RPC request `{request_id}` was cancelled")]
     Cancelled { request_id: String },
-    #[error("host rejected RPC `{method}` ({}): {}", payload.code, payload.message)]
+    #[error("host rejected RPC `{method}` (code {})", payload.code)]
     HostError {
         method: String,
         payload: RpcErrorPayload,
@@ -70,6 +85,7 @@ pub enum RpcError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RpcSessionConfig {
+    pub wire_protocol: RpcWireProtocol,
     pub max_frame_bytes: usize,
     pub max_pending_requests: usize,
     pub max_active_subscriptions: usize,
@@ -80,6 +96,7 @@ pub struct RpcSessionConfig {
 impl Default for RpcSessionConfig {
     fn default() -> Self {
         Self {
+            wire_protocol: RpcWireProtocol::HostWs,
             max_frame_bytes: MAX_RPC_FRAME_BYTES,
             max_pending_requests: DEFAULT_MAX_PENDING_REQUESTS,
             max_active_subscriptions: DEFAULT_MAX_ACTIVE_SUBSCRIPTIONS,
@@ -126,55 +143,160 @@ impl RpcSessionConfig {
     }
 }
 
-/// Serialized JSON-RPC frame produced by the multiplexer for transmission over a specific socket.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Serialized wire frame produced by the multiplexer for transmission over a fenced socket.
+///
+/// `Debug` redacts `payload_json` so application payloads never leak into logs.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RpcOutboundFrame {
     pub environment_id: String,
     pub socket_id: String,
+    pub attachment_epoch: u64,
     pub request_id: Option<String>,
+    pub client_request_id: Option<String>,
     pub subscription_id: Option<String>,
     pub payload_json: String,
 }
 
+impl fmt::Debug for RpcOutboundFrame {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RpcOutboundFrame")
+            .field("environment_id", &self.environment_id)
+            .field("socket_id", &self.socket_id)
+            .field("attachment_epoch", &self.attachment_epoch)
+            .field("request_id", &self.request_id)
+            .field("client_request_id", &self.client_request_id)
+            .field("subscription_id", &self.subscription_id)
+            .field("payload_json", &"[REDACTED]")
+            .finish()
+    }
+}
+
 /// Outcome of feeding one raw host WebSocket frame into [`crate::rpc::RpcMultiplexer`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// `Debug` redacts payload/result/error bodies so application payloads never leak into logs.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RpcInboundEvent {
-    /// Settled response matching an in-flight request on the active socket.
+    /// Settled response matching an in-flight request on the active socket attachment.
     Response {
         environment_id: String,
         socket_id: String,
+        attachment_epoch: u64,
         method: String,
         envelope: RpcResponseEnvelope,
     },
-    /// Stream event routed to an active, socket-fenced subscription.
+    /// Typed stream event routed to an active, socket-fenced subscription.
     SubscriptionEvent {
         environment_id: String,
         socket_id: String,
+        attachment_epoch: u64,
         subscription_id: String,
         scope_id: String,
+        frame_type: String,
         topic: StreamTopic,
         payload_json: String,
     },
-    /// Unsolicited host JSON-RPC notification on the active socket.
+    /// Unsolicited host frame/notification on the active socket.
     HostNotification {
         environment_id: String,
         socket_id: String,
+        attachment_epoch: u64,
         method: String,
         params_json: String,
     },
-    /// Frame belonged to a detached, superseded, or mismatched `socket_id` and was dropped.
+    /// Frame belonged to a detached, superseded, or epoch-mismatched socket and was dropped.
     IgnoredStaleSocket {
         environment_id: String,
         socket_id: String,
+        attachment_epoch: u64,
     },
     /// Frame referenced an unknown, already-settled, or unsubscribed correlation/subscription ID.
     IgnoredUnknownId {
         environment_id: String,
         socket_id: String,
+        attachment_epoch: u64,
         id: String,
     },
+}
+
+impl fmt::Debug for RpcInboundEvent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Response {
+                environment_id,
+                socket_id,
+                attachment_epoch,
+                method,
+                envelope,
+            } => f
+                .debug_struct("Response")
+                .field("environment_id", environment_id)
+                .field("socket_id", socket_id)
+                .field("attachment_epoch", attachment_epoch)
+                .field("method", method)
+                .field("request_id", &envelope.request_id)
+                .field("has_result", &envelope.result_json.is_some())
+                .field("error_code", &envelope.error.as_ref().map(|e| e.code))
+                .finish(),
+            Self::SubscriptionEvent {
+                environment_id,
+                socket_id,
+                attachment_epoch,
+                subscription_id,
+                scope_id,
+                frame_type,
+                topic,
+                ..
+            } => f
+                .debug_struct("SubscriptionEvent")
+                .field("environment_id", environment_id)
+                .field("socket_id", socket_id)
+                .field("attachment_epoch", attachment_epoch)
+                .field("subscription_id", subscription_id)
+                .field("scope_id", scope_id)
+                .field("frame_type", frame_type)
+                .field("topic", topic)
+                .field("payload_json", &"[REDACTED]")
+                .finish(),
+            Self::HostNotification {
+                environment_id,
+                socket_id,
+                attachment_epoch,
+                method,
+                ..
+            } => f
+                .debug_struct("HostNotification")
+                .field("environment_id", environment_id)
+                .field("socket_id", socket_id)
+                .field("attachment_epoch", attachment_epoch)
+                .field("method", method)
+                .field("params_json", &"[REDACTED]")
+                .finish(),
+            Self::IgnoredStaleSocket {
+                environment_id,
+                socket_id,
+                attachment_epoch,
+            } => f
+                .debug_struct("IgnoredStaleSocket")
+                .field("environment_id", environment_id)
+                .field("socket_id", socket_id)
+                .field("attachment_epoch", attachment_epoch)
+                .finish(),
+            Self::IgnoredUnknownId {
+                environment_id,
+                socket_id,
+                attachment_epoch,
+                id,
+            } => f
+                .debug_struct("IgnoredUnknownId")
+                .field("environment_id", environment_id)
+                .field("socket_id", socket_id)
+                .field("attachment_epoch", attachment_epoch)
+                .field("id", id)
+                .finish(),
+        }
+    }
 }
 
 /// Record describing an in-flight request that failed locally (timeout, cancellation, teardown, or revocation).
@@ -183,6 +305,7 @@ pub struct RpcFailedRequest {
     pub request_id: String,
     pub environment_id: String,
     pub socket_id: String,
+    pub attachment_epoch: u64,
     pub method: String,
     pub error: RpcError,
 }
@@ -192,10 +315,20 @@ pub struct RpcFailedRequest {
 pub struct RpcCloseReport {
     pub environment_id: String,
     pub socket_id: String,
+    pub attachment_epoch: u64,
     pub was_active: bool,
     pub revoked: bool,
     pub failed_requests: Vec<RpcFailedRequest>,
     pub removed_subscription_ids: Vec<String>,
+}
+
+/// Outcome of attaching a socket to an environment, issuing a fresh monotonic `attachment_epoch`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RpcAttachOutcome {
+    pub environment_id: String,
+    pub socket_id: String,
+    pub attachment_epoch: u64,
+    pub previous_socket: Option<RpcCloseReport>,
 }
 
 /// Deterministic point-in-time snapshot of multiplexer attachments and resource counts.
@@ -208,10 +341,11 @@ pub struct RpcSessionSnapshot {
     pub revoked_environments: Vec<String>,
 }
 
-/// One active `environment_id -> socket_id` 1:1 fence binding.
+/// One active `environment_id -> (socket_id, attachment_epoch)` 1:1 fence binding.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RpcAttachedSocket {
     pub environment_id: String,
     pub socket_id: String,
+    pub attachment_epoch: u64,
 }

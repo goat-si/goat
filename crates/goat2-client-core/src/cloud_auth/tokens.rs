@@ -1,4 +1,4 @@
-//! SecretStore-backed cloud token persistence with zeroized buffers and redacted Debug (`M1-B`).
+//! Single-key atomic SecretStore cloud token persistence with zeroized buffers and redacted Debug (`M1-B`).
 
 use crate::cloud_auth::types::{
     CLOUD_META_SECRET_KEY, CLOUD_TOKENS_SECRET_KEY, CloudAuthError, CloudSessionMeta,
@@ -8,7 +8,7 @@ use crate::cloud_auth::validator::{validate_account_id, validate_token_material}
 use crate::contracts::{CoreContractError, SecretStore};
 use serde::{Deserialize, Serialize};
 use std::fmt;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 const TOKEN_BUNDLE_VERSION: u32 = 1;
 
@@ -100,44 +100,64 @@ pub enum RefreshStartOutcome {
     InFlight { refresh_epoch: u64 },
 }
 
-#[derive(Serialize, Deserialize)]
+/// Borrowed serialization view so no unzeroized intermediate `String` copies of secrets are created.
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct PersistedTokenBundle {
+struct PersistedTokenBundleRef<'a> {
+    v: u32,
+    account_id: &'a str,
+    access_token: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    refresh_token: Option<&'a str>,
+    expires_at_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dpop_thumbprint: Option<&'a str>,
+}
+
+/// Owned deserialization target that scrubs secret buffers on drop even if validation fails early.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedTokenBundleOwned {
     v: u32,
     account_id: String,
     access_token: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     refresh_token: Option<String>,
     expires_at_ms: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     dpop_thumbprint: Option<String>,
 }
 
-/// Stateless persistence adapter reading, writing, and wiping cloud session credentials strictly
-/// through [`SecretStore`].
+impl Drop for PersistedTokenBundleOwned {
+    fn drop(&mut self) {
+        self.access_token.zeroize();
+        if let Some(refresh) = self.refresh_token.as_mut() {
+            refresh.zeroize();
+        }
+    }
+}
+
+/// Stateless persistence adapter storing one atomic versioned bundle under
+/// [`CLOUD_TOKENS_SECRET_KEY`] and deriving non-secret metadata from it.
 pub struct TokenVault;
 
 impl TokenVault {
-    /// Persist validated tokens and non-secret metadata into `store`.
+    /// Atomically persist validated tokens under a single `SecretStore` key.
+    ///
+    /// A failed write never destroys any previously stored valid session.
     pub fn save_session(
         store: &dyn SecretStore,
         tokens: &StoredCloudTokens,
-        meta: &CloudSessionMeta,
     ) -> Result<(), CloudAuthError> {
         tokens.validate()?;
-        if meta.account_id != tokens.account_id {
-            return Err(CloudAuthError::Contract(CoreContractError::Conflict {
-                reason: "session metadata account_id does not match token bundle".into(),
-            }));
-        }
 
-        let bundle = PersistedTokenBundle {
+        let bundle = PersistedTokenBundleRef {
             v: TOKEN_BUNDLE_VERSION,
-            account_id: tokens.account_id.clone(),
-            access_token: tokens.access_token.as_str().to_owned(),
-            refresh_token: tokens.refresh_token.as_deref().map(|s| s.to_owned()),
+            account_id: &tokens.account_id,
+            access_token: tokens.access_token.as_str(),
+            refresh_token: tokens.refresh_token.as_deref().map(String::as_str),
             expires_at_ms: tokens.expires_at_ms,
-            dpop_thumbprint: tokens.dpop_thumbprint.clone(),
+            dpop_thumbprint: tokens.dpop_thumbprint.as_deref(),
         };
         let encoded_tokens = Zeroizing::new(serde_json::to_string(&bundle).map_err(|_| {
             CloudAuthError::Contract(CoreContractError::InvalidJson {
@@ -145,30 +165,20 @@ impl TokenVault {
                 reason: "failed to encode cloud token bundle".into(),
             })
         })?);
-        let encoded_meta = serde_json::to_string(meta).map_err(|_| {
-            CloudAuthError::Contract(CoreContractError::InvalidJson {
-                context: "cloud_meta".into(),
-                reason: "failed to encode cloud session metadata".into(),
-            })
-        })?;
 
         store.set_secret(CLOUD_TOKENS_SECRET_KEY, encoded_tokens.as_str())?;
-        if let Err(err) = store.set_secret(CLOUD_META_SECRET_KEY, &encoded_meta) {
-            let _ = store.delete_secret(CLOUD_TOKENS_SECRET_KEY);
-            return Err(CloudAuthError::SecretStore(err));
-        }
         Ok(())
     }
 
-    /// Load and validate persisted cloud tokens from `store`. Returns `Ok(None)` when absent.
+    /// Load and validate the atomic cloud token bundle from `store`. Returns `Ok(None)` when absent.
     pub fn load_session(
         store: &dyn SecretStore,
-    ) -> Result<Option<(StoredCloudTokens, Option<CloudSessionMeta>)>, CloudAuthError> {
+    ) -> Result<Option<StoredCloudTokens>, CloudAuthError> {
         let Some(raw_tokens) = store.get_secret(CLOUD_TOKENS_SECRET_KEY)? else {
             return Ok(None);
         };
-        let bundle: PersistedTokenBundle =
-            serde_json::from_str(raw_tokens.as_str()).map_err(|_| {
+        let mut bundle: PersistedTokenBundleOwned = serde_json::from_str(raw_tokens.as_str())
+            .map_err(|_| {
                 CloudAuthError::Contract(CoreContractError::InvalidJson {
                     context: "cloud_tokens".into(),
                     reason: "stored cloud token bundle is malformed".into(),
@@ -181,42 +191,23 @@ impl TokenVault {
             }));
         }
         let tokens = StoredCloudTokens {
-            account_id: bundle.account_id,
-            access_token: Zeroizing::new(bundle.access_token),
-            refresh_token: bundle.refresh_token.map(Zeroizing::new),
+            account_id: std::mem::take(&mut bundle.account_id),
+            access_token: Zeroizing::new(std::mem::take(&mut bundle.access_token)),
+            refresh_token: bundle.refresh_token.take().map(Zeroizing::new),
             expires_at_ms: bundle.expires_at_ms,
-            dpop_thumbprint: bundle.dpop_thumbprint,
+            dpop_thumbprint: bundle.dpop_thumbprint.take(),
         };
         tokens.validate()?;
-
-        let meta = match store.get_secret(CLOUD_META_SECRET_KEY)? {
-            Some(raw_meta) => {
-                let parsed: CloudSessionMeta =
-                    serde_json::from_str(raw_meta.as_str()).map_err(|_| {
-                        CloudAuthError::Contract(CoreContractError::InvalidJson {
-                            context: "cloud_meta".into(),
-                            reason: "stored cloud session metadata is malformed".into(),
-                        })
-                    })?;
-                if parsed.account_id != tokens.account_id {
-                    return Err(CloudAuthError::Contract(CoreContractError::Conflict {
-                        reason: "stored cloud metadata account_id mismatch".into(),
-                    }));
-                }
-                Some(parsed)
-            }
-            None => None,
-        };
-
-        Ok(Some((tokens, meta)))
+        Ok(Some(tokens))
     }
 
-    /// Delete all cloud auth entries from `store`. Attempts every key and returns the first error.
+    /// Delete the primary atomic token bundle and any legacy metadata key from `store`.
+    /// Attempts both keys and surfaces the first error so cleanup failures are never silently ignored.
     pub fn wipe_session(store: &dyn SecretStore) -> Result<(), CloudAuthError> {
-        let first = store.delete_secret(CLOUD_TOKENS_SECRET_KEY);
-        let second = store.delete_secret(CLOUD_META_SECRET_KEY);
-        first?;
-        second?;
+        let primary = store.delete_secret(CLOUD_TOKENS_SECRET_KEY);
+        let legacy = store.delete_secret(CLOUD_META_SECRET_KEY);
+        primary?;
+        legacy?;
         Ok(())
     }
 }

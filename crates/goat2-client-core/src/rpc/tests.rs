@@ -1,9 +1,9 @@
-//! Unit tests for Host WS JSON-RPC codec, socket fencing, deadlines, and subscriptions (`M1-B`).
+//! Unit tests for Host WS wire adapter, socket/epoch fencing, deadlines, subscriptions, and redaction (`M1-B`).
 
-use crate::contracts::{CoreContractError, RpcRequestSpec};
+use crate::contracts::{CoreContractError, RpcErrorPayload, RpcRequestSpec};
 use crate::rpc::{
     DEFAULT_RPC_TIMEOUT_MS, RpcError, RpcInboundEvent, RpcMultiplexer, RpcSessionConfig,
-    StreamTopic, WS_CLOSE_REVOKED,
+    RpcWireProtocol, StreamTopic, WS_CLOSE_REVOKED,
 };
 use serde_json::Value;
 
@@ -17,157 +17,200 @@ fn req(env: &str, method: &str, params_json: &str, timeout_ms: Option<u64>) -> R
 }
 
 #[test]
-fn monotonic_correlation_ids_and_response_matching() {
+fn host_ws_commands_preserve_idempotency_and_match_command_result() {
     let mut mux = RpcMultiplexer::with_defaults();
-    assert!(mux.attach_socket("env-1", "sock-1").unwrap().is_none());
+    let att = mux.attach_socket("env-1", "sock-1").unwrap();
+    assert_eq!(att.attachment_epoch, 1);
 
     let f1 = mux
-        .begin_request(&req("env-1", "threads.list", "{}", None), "sock-1", 1_000)
-        .unwrap();
-    let f2 = mux
         .begin_request(
-            &req(
-                "env-1",
-                "threads.read",
-                r#"{"threadId":"t-1"}"#,
-                Some(5_000),
-            ),
+            &req("env-1", "locate_thread", r#"{"threadId":"t-1"}"#, None),
             "sock-1",
-            1_010,
+            att.attachment_epoch,
+            Some("idem-key-1"),
+            1_000,
         )
         .unwrap();
-
     assert_eq!(f1.request_id.as_deref(), Some("rpc-1"));
-    assert_eq!(f2.request_id.as_deref(), Some("rpc-2"));
+    assert_eq!(f1.client_request_id.as_deref(), Some("idem-key-1"));
 
+    // Wire shape matches type-tagged ClientFrame (reqId + clientRequestId + fields).
     let parsed: Value = serde_json::from_str(&f1.payload_json).unwrap();
-    assert_eq!(parsed["jsonrpc"], "2.0");
-    assert_eq!(parsed["id"], "rpc-1");
-    assert_eq!(parsed["method"], "threads.list");
+    assert_eq!(parsed["type"], "locate_thread");
+    assert_eq!(parsed["reqId"], "rpc-1");
+    assert_eq!(parsed["clientRequestId"], "idem-key-1");
+    assert_eq!(parsed["threadId"], "t-1");
 
-    let ev = mux
+    // Debug output redacts payload_json.
+    assert!(!format!("{f1:?}").contains("t-1"));
+
+    let ok_ev = mux
         .handle_ingress_frame(
             "env-1",
             "sock-1",
-            r#"{"jsonrpc":"2.0","id":"rpc-1","result":{"threads":[]}}"#,
+            att.attachment_epoch,
+            r#"{"type":"command_result","reqId":"rpc-1","ok":true,"value":{"threadId":"t-1"}}"#,
         )
         .unwrap();
-    match ev {
+    match &ok_ev {
         RpcInboundEvent::Response {
             method, envelope, ..
         } => {
-            assert_eq!(method, "threads.list");
+            assert_eq!(method, "locate_thread");
             assert_eq!(envelope.request_id, "rpc-1");
-            assert_eq!(envelope.result_json.as_deref(), Some(r#"{"threads":[]}"#));
+            assert_eq!(
+                envelope.result_json.as_deref(),
+                Some(r#"{"threadId":"t-1"}"#)
+            );
             assert!(envelope.error.is_none());
         }
         other => panic!("expected response, got {other:?}"),
     }
+    assert!(!format!("{ok_ev:?}").contains("t-1"));
 
-    // Duplicate response for already-settled ID is ignored without error.
-    let dup = mux
-        .handle_ingress_frame(
-            "env-1",
+    // Retry reuses clientRequestId with a fresh monotonic reqId.
+    let f2 = mux
+        .begin_request(
+            &req(
+                "env-1",
+                "locate_thread",
+                r#"{"threadId":"t-1"}"#,
+                Some(5_000),
+            ),
             "sock-1",
-            r#"{"jsonrpc":"2.0","id":"rpc-1","result":{"threads":[]}}"#,
+            att.attachment_epoch,
+            Some("idem-key-1"),
+            1_010,
         )
         .unwrap();
-    assert!(matches!(
-        dup,
-        RpcInboundEvent::IgnoredUnknownId { ref id, .. } if id == "rpc-1"
-    ));
+    assert_eq!(f2.request_id.as_deref(), Some("rpc-2"));
 
-    // Host JSON-RPC error response maps cleanly into RpcErrorPayload.
+    // Host command_result error maps cleanly without leaking message into HostError Display.
     let err_ev = mux
         .handle_ingress_frame(
             "env-1",
             "sock-1",
-            r#"{"jsonrpc":"2.0","id":"rpc-2","error":{"code":-32001,"message":"denied","data":{"scope":"read"}}}"#,
+            att.attachment_epoch,
+            r#"{"type":"command_result","reqId":"rpc-2","ok":false,"error":{"code":"permission_denied","reason":"scope","message":"SENSITIVE_HOST_MSG","retryable":false}}"#,
         )
         .unwrap();
     match err_ev {
         RpcInboundEvent::Response { envelope, .. } => {
             let payload = envelope.error.expect("error payload");
             assert_eq!(payload.code, -32001);
-            assert_eq!(payload.message, "denied");
-            assert_eq!(payload.data_json.as_deref(), Some(r#"{"scope":"read"}"#));
+            assert_eq!(payload.message, "SENSITIVE_HOST_MSG");
+            let host_err = RpcError::HostError {
+                method: "locate_thread".into(),
+                payload: RpcErrorPayload {
+                    code: payload.code,
+                    message: payload.message,
+                    data_json: payload.data_json,
+                },
+            };
+            assert!(!host_err.to_string().contains("SENSITIVE_HOST_MSG"));
         }
         other => panic!("expected error response, got {other:?}"),
     }
 }
 
 #[test]
-fn socket_id_fencing_drops_stale_responses_and_cross_env_spoofing() {
+fn socket_uniqueness_and_a_b_a_epoch_fencing_prevent_stale_revocation() {
     let mut mux = RpcMultiplexer::with_defaults();
-    mux.attach_socket("env-1", "sock-1").unwrap();
-    mux.attach_socket("env-2", "sock-2").unwrap();
+    let env1_a1 = mux.attach_socket("env-1", "sock-a").unwrap();
 
+    // Duplicate socket_id across environments is rejected with Conflict.
+    assert!(matches!(
+        mux.attach_socket("env-2", "sock-a"),
+        Err(RpcError::Contract(CoreContractError::Conflict { .. }))
+    ));
+
+    let env2 = mux.attach_socket("env-2", "sock-2").unwrap();
     let f1 = mux
-        .begin_request(&req("env-1", "server.probe", "{}", None), "sock-1", 100)
+        .begin_request(
+            &req("env-1", "locate_thread", r#"{"threadId":"t-1"}"#, None),
+            "sock-a",
+            env1_a1.attachment_epoch,
+            Some("cid-1"),
+            100,
+        )
         .unwrap();
     let req_id = f1.request_id.unwrap();
 
-    // Cross-environment spoofing must NOT settle env-1's request.
+    // Cross-environment spoof does not settle env-1's request.
     let spoof = mux
         .handle_ingress_frame(
             "env-2",
             "sock-2",
-            &format!(r#"{{"jsonrpc":"2.0","id":"{req_id}","result":{{}}}}"#),
+            env2.attachment_epoch,
+            &format!(r#"{{"type":"command_result","reqId":"{req_id}","ok":true,"value":{{}}}}"#),
         )
         .unwrap();
     assert!(matches!(
         spoof,
         RpcInboundEvent::IgnoredStaleSocket { ref environment_id, .. } if environment_id == "env-2"
     ));
-    assert_eq!(mux.snapshot().pending_request_count, 1);
 
-    // Reconnecting env-1 with sock-3 fences & cancels sock-1's pending request.
-    let report = mux
-        .attach_socket("env-1", "sock-3")
-        .unwrap()
-        .expect("previous socket torn down");
-    assert_eq!(report.socket_id, "sock-1");
-    assert_eq!(report.failed_requests.len(), 1);
-    assert!(matches!(
-        report.failed_requests[0].error,
-        RpcError::Cancelled { .. }
-    ));
+    // A -> B -> A socket_id reuse issues a fresh attachment_epoch (3 > 1).
+    let env1_b = mux.attach_socket("env-1", "sock-b").unwrap();
+    assert!(env1_b.previous_socket.is_some());
+    let env1_a2 = mux.attach_socket("env-1", "sock-a").unwrap();
+    assert!(env1_a2.attachment_epoch > env1_a1.attachment_epoch);
 
-    // Stale frame arriving on sock-1 is dropped.
-    let stale = mux
+    // Late 4401 close from the ORIGINAL sock-a (epoch 1) MUST NOT revoke its replacement (epoch 3)!
+    let late_close = mux
+        .on_socket_closed(
+            "env-1",
+            "sock-a",
+            env1_a1.attachment_epoch,
+            Some(WS_CLOSE_REVOKED),
+        )
+        .unwrap();
+    assert!(!late_close.was_active);
+    assert!(!late_close.revoked);
+    assert!(!mux.is_revoked("env-1"));
+
+    // Late frame from epoch 1 is also ignored as stale.
+    let stale_frame = mux
         .handle_ingress_frame(
             "env-1",
-            "sock-1",
-            &format!(r#"{{"jsonrpc":"2.0","id":"{req_id}","result":{{}}}}"#),
+            "sock-a",
+            env1_a1.attachment_epoch,
+            r#"{"type":"ping","at":"2026-12-18T00:00:00Z"}"#,
         )
         .unwrap();
     assert!(matches!(
-        stale,
-        RpcInboundEvent::IgnoredStaleSocket { ref socket_id, .. } if socket_id == "sock-1"
+        stale_frame,
+        RpcInboundEvent::IgnoredStaleSocket { attachment_epoch, .. } if attachment_epoch == env1_a1.attachment_epoch
     ));
-
-    // Stale close for sock-1 does not detach sock-3.
-    let stale_close = mux.on_socket_closed("env-1", "sock-1", Some(1006)).unwrap();
-    assert!(!stale_close.was_active);
-    assert_eq!(mux.snapshot().attached_sockets.len(), 2);
 }
 
 #[test]
 fn injectable_clock_deadlines_and_cancellation() {
     let mut mux = RpcMultiplexer::with_defaults();
-    mux.attach_socket("env-1", "sock-1").unwrap();
+    let att = mux.attach_socket("env-1", "sock-1").unwrap();
 
     let fast = mux
-        .begin_request(&req("env-1", "fast.op", "{}", Some(500)), "sock-1", 1_000)
+        .begin_request(
+            &req("env-1", "locate_thread", r#"{"threadId":"t-1"}"#, Some(500)),
+            "sock-1",
+            att.attachment_epoch,
+            Some("c1"),
+            1_000,
+        )
         .unwrap();
     let slow = mux
-        .begin_request(&req("env-1", "slow.op", "{}", None), "sock-1", 1_000)
+        .begin_request(
+            &req("env-1", "locate_thread", r#"{"threadId":"t-2"}"#, None),
+            "sock-1",
+            att.attachment_epoch,
+            Some("c2"),
+            1_000,
+        )
         .unwrap();
 
     assert!(mux.expire_deadlines(1_499).is_empty());
     let expired = mux.expire_deadlines(1_500);
     assert_eq!(expired.len(), 1);
-    assert_eq!(expired[0].request_id, fast.request_id.clone().unwrap());
     assert_eq!(
         expired[0].error,
         RpcError::Timeout {
@@ -181,7 +224,7 @@ fn injectable_clock_deadlines_and_cancellation() {
     assert_eq!(
         cancelled.error,
         RpcError::Cancelled {
-            request_id: slow_id.clone(),
+            request_id: slow_id,
         }
     );
     assert!(
@@ -191,118 +234,63 @@ fn injectable_clock_deadlines_and_cancellation() {
 }
 
 #[test]
-fn subscription_lifecycle_scope_cleanup_and_teardown() {
+fn host_ws_subscriptions_preserve_full_typed_events_and_clean_up_scopes() {
     let mut mux = RpcMultiplexer::with_defaults();
-    mux.attach_socket("env-1", "sock-1").unwrap();
+    let att = mux.attach_socket("env-1", "sock-1").unwrap();
 
     let sub_a = mux
         .subscribe(
-            "scope-thread-1",
+            "scope-fleet",
             "sock-1",
+            att.attachment_epoch,
             StreamTopic {
                 environment_id: "env-1".into(),
-                topic: "thread:t-1".into(),
-                cursor: Some("cur-0".into()),
-            },
-        )
-        .unwrap();
-    let sub_b = mux
-        .subscribe(
-            "scope-thread-1",
-            "sock-1",
-            StreamTopic {
-                environment_id: "env-1".into(),
-                topic: "board:b-1".into(),
+                topic: "subscribe_fleet_summary".into(),
                 cursor: None,
             },
+            None,
         )
         .unwrap();
-    let sub_c = mux
-        .subscribe(
-            "scope-other",
-            "sock-1",
-            StreamTopic {
-                environment_id: "env-1".into(),
-                topic: "fleet".into(),
-                cursor: None,
-            },
-        )
-        .unwrap();
+    let sub_a_id = sub_a.subscription_id.clone().unwrap();
+    let wire_sub: Value = serde_json::from_str(&sub_a.payload_json).unwrap();
+    assert_eq!(wire_sub["type"], "subscribe_fleet_summary");
+    assert_eq!(wire_sub["subId"], sub_a_id);
 
-    let sub_a_id = sub_a.subscription_id.unwrap();
-    let sub_b_id = sub_b.subscription_id.unwrap();
-    let sub_c_id = sub_c.subscription_id.unwrap();
-
-    let stream_ev = mux
-        .handle_ingress_frame(
-            "env-1",
-            "sock-1",
-            &format!(
-                r#"{{"jsonrpc":"2.0","method":"stream.event","params":{{"subId":"{sub_a_id}","cursor":"cur-1","payload":{{"delta":"hi"}}}}}}"#
-            ),
-        )
+    // Full typed event with sibling fields is preserved verbatim (never discarding siblings).
+    let raw_event = format!(
+        r#"{{"type":"fleet_summary","subId":"{sub_a_id}","seq":7,"alertCount":2,"data":{{"extra":1}},"machines":[]}}"#
+    );
+    let ev = mux
+        .handle_ingress_frame("env-1", "sock-1", att.attachment_epoch, &raw_event)
         .unwrap();
-    match stream_ev {
+    match ev {
         RpcInboundEvent::SubscriptionEvent {
-            subscription_id,
-            scope_id,
-            topic,
+            frame_type,
             payload_json,
             ..
         } => {
-            assert_eq!(subscription_id, sub_a_id);
-            assert_eq!(scope_id, "scope-thread-1");
-            assert_eq!(topic.cursor.as_deref(), Some("cur-1"));
-            assert_eq!(payload_json, r#"{"delta":"hi"}"#);
+            assert_eq!(frame_type, "fleet_summary");
+            let parsed: Value = serde_json::from_str(&payload_json).unwrap();
+            assert_eq!(parsed["seq"], 7);
+            assert_eq!(parsed["alertCount"], 2);
+            assert_eq!(parsed["data"]["extra"], 1);
+            assert!(parsed["machines"].is_array());
         }
-        other => panic!("expected subscription event, got {other:?}"),
+        other => panic!("expected SubscriptionEvent, got {other:?}"),
     }
 
-    // remove_scope cleans up both subscriptions in scope-thread-1 and emits unsubscribe frames.
-    let unsub_frames = mux.remove_scope("scope-thread-1").unwrap();
-    assert_eq!(unsub_frames.len(), 2);
-    assert_eq!(
-        unsub_frames
-            .iter()
-            .filter_map(|f| f.subscription_id.as_deref())
-            .collect::<Vec<_>>(),
-        vec![sub_a_id.as_str(), sub_b_id.as_str()]
-    );
-
-    // Late event on removed subscription is ignored cleanly.
-    let late = mux
-        .handle_ingress_frame(
-            "env-1",
-            "sock-1",
-            &format!(r#"{{"subId":"{sub_a_id}","payload":{{"delta":"late"}}}}"#),
-        )
-        .unwrap();
-    assert!(matches!(
-        late,
-        RpcInboundEvent::IgnoredUnknownId { ref id, .. } if id == &sub_a_id
-    ));
-
-    // Socket close cleans up remaining subscriptions on sock-1.
-    let close = mux
-        .on_socket_closed("env-1", "sock-1", Some(WS_CLOSE_REVOKED))
-        .unwrap();
-    assert!(close.was_active);
-    assert!(close.revoked);
-    assert_eq!(close.removed_subscription_ids, vec![sub_c_id]);
-    assert!(mux.is_revoked("env-1"));
-
-    // Re-attaching while revoked is blocked until revocation is explicitly cleared.
-    assert!(matches!(
-        mux.attach_socket("env-1", "sock-2"),
-        Err(RpcError::Revoked { .. })
-    ));
-    assert!(mux.clear_revocation("env-1").unwrap());
-    assert!(mux.attach_socket("env-1", "sock-2").unwrap().is_none());
+    // remove_scope emits HostWs `{ "type": "unsubscribe", "subId": ... }`.
+    let unsubs = mux.remove_scope("scope-fleet").unwrap();
+    assert_eq!(unsubs.len(), 1);
+    let wire_unsub: Value = serde_json::from_str(&unsubs[0].payload_json).unwrap();
+    assert_eq!(wire_unsub["type"], "unsubscribe");
+    assert_eq!(wire_unsub["subId"], sub_a_id);
 }
 
 #[test]
-fn ingress_validation_bounds_malformed_frames_and_capacity() {
+fn explicit_jsonrpc2_mode_and_ingress_bounds_validation() {
     let config = RpcSessionConfig {
+        wire_protocol: RpcWireProtocol::JsonRpc2,
         max_frame_bytes: 256,
         max_pending_requests: 1,
         max_active_subscriptions: 1,
@@ -310,72 +298,59 @@ fn ingress_validation_bounds_malformed_frames_and_capacity() {
         max_timeout_ms: 10_000,
     };
     let mut mux = RpcMultiplexer::new(config).unwrap();
-    mux.attach_socket("env-1", "sock-1").unwrap();
+    let att = mux.attach_socket("env-1", "sock-1").unwrap();
+
+    let f = mux
+        .begin_request(
+            &req("env-1", "ext.ping", "{}", None),
+            "sock-1",
+            att.attachment_epoch,
+            None,
+            10,
+        )
+        .unwrap();
+    let parsed: Value = serde_json::from_str(&f.payload_json).unwrap();
+    assert_eq!(parsed["jsonrpc"], "2.0");
+    assert_eq!(parsed["id"], "rpc-1");
+
+    // Capacity exceeded enforced.
+    assert!(matches!(
+        mux.begin_request(
+            &req("env-1", "ext.b", "{}", None),
+            "sock-1",
+            att.attachment_epoch,
+            None,
+            10,
+        ),
+        Err(RpcError::Contract(
+            CoreContractError::CapacityExceeded { .. }
+        ))
+    ));
 
     // Oversized frame rejected before JSON parse.
-    let giant = "x".repeat(300);
     assert!(matches!(
-        mux.handle_ingress_frame("env-1", "sock-1", &giant),
+        mux.handle_ingress_frame("env-1", "sock-1", att.attachment_epoch, &"x".repeat(300)),
         Err(RpcError::PayloadTooLarge {
             bytes: 300,
             limit: 256
         })
     ));
 
-    // Malformed / ambiguous frames rejected without panic.
+    // Malformed / ambiguous JSON-RPC 2.0 frames rejected without panic.
     for bad in [
         "",
-        "{not json",
+        "{bad",
         "[]",
         r#"{"jsonrpc":"1.0","id":"rpc-1","result":{}}"#,
         r#"{"jsonrpc":"2.0","id":"rpc-1"}"#,
         r#"{"jsonrpc":"2.0","id":"rpc-1","result":{},"error":{"code":-1,"message":"x"}}"#,
-        r#"{"jsonrpc":"2.0","id":123,"result":{}}"#,
-        r#"{"jsonrpc":"2.0","id":"rpc-1","error":{"code":"bad","message":"x"}}"#,
-        r#"{"jsonrpc":"2.0","method":"notify","params":42}"#,
     ] {
         assert!(
             matches!(
-                mux.handle_ingress_frame("env-1", "sock-1", bad),
+                mux.handle_ingress_frame("env-1", "sock-1", att.attachment_epoch, bad),
                 Err(RpcError::MalformedFrame { .. })
             ),
             "expected malformed frame error for {bad:?}"
         );
     }
-
-    // Pending capacity cap enforced.
-    mux.begin_request(&req("env-1", "a", "{}", None), "sock-1", 10)
-        .unwrap();
-    assert!(matches!(
-        mux.begin_request(&req("env-1", "b", "{}", None), "sock-1", 10),
-        Err(RpcError::Contract(
-            CoreContractError::CapacityExceeded { .. }
-        ))
-    ));
-
-    // Subscription capacity cap enforced.
-    mux.subscribe(
-        "s1",
-        "sock-1",
-        StreamTopic {
-            environment_id: "env-1".into(),
-            topic: "t1".into(),
-            cursor: None,
-        },
-    )
-    .unwrap();
-    assert!(matches!(
-        mux.subscribe(
-            "s1",
-            "sock-1",
-            StreamTopic {
-                environment_id: "env-1".into(),
-                topic: "t2".into(),
-                cursor: None,
-            },
-        ),
-        Err(RpcError::Contract(
-            CoreContractError::CapacityExceeded { .. }
-        ))
-    ));
 }

@@ -38,6 +38,9 @@ pub struct DpopProofInput {
     pub jti: String,
     pub issued_at_secs: u64,
     pub access_token: Option<Zeroizing<String>>,
+    /// When set (e.g. bound to a stored DPoP-bound access token), minting fails closed unless the
+    /// active signer's computed RFC 7638 thumbprint equals `expected_jwk_thumbprint`.
+    pub expected_jwk_thumbprint: Option<String>,
 }
 
 impl fmt::Debug for DpopProofInput {
@@ -50,13 +53,14 @@ impl fmt::Debug for DpopProofInput {
                 "access_token",
                 &self.access_token.as_ref().map(|_| "[REDACTED]"),
             )
+            .field("expected_jwk_thumbprint", &self.expected_jwk_thumbprint)
             .finish()
     }
 }
 
 /// Output of minting an RFC 9449 DPoP proof JWT.
 ///
-/// `Debug` redacts `proof_jwt` so proofs are never leaked into structured logs.
+/// `Debug` redacts `proof_jwt` and `nonce_used` so proofs and server nonces never leak into logs.
 #[derive(Clone, PartialEq, Eq)]
 pub struct DpopProofOutput {
     pub proof_jwt: Zeroizing<String>,
@@ -77,7 +81,10 @@ impl fmt::Debug for DpopProofOutput {
             .field("htu", &self.htu)
             .field("jti", &self.jti)
             .field("issued_at_secs", &self.issued_at_secs)
-            .field("nonce_used", &self.nonce_used.as_ref().map(|_| "[PRESENT]"))
+            .field(
+                "nonce_used",
+                &self.nonce_used.as_ref().map(|_| "[REDACTED]"),
+            )
             .finish()
     }
 }
@@ -157,6 +164,13 @@ pub fn mint_dpop_proof(
     let jwk = signer.public_key_jwk()?;
     validate_dpop_public_jwk(&jwk)?;
     let jwk_thumbprint = compute_jwk_thumbprint(&jwk, hasher)?;
+    if let Some(expected_jkt) = input.expected_jwk_thumbprint.as_deref()
+        && expected_jkt != jwk_thumbprint
+    {
+        return Err(CloudAuthError::DpopFailed {
+            reason: "active DPoP key thumbprint does not match bound session token".into(),
+        });
+    }
 
     let header = DpopHeader {
         typ: DPOP_JWT_TYP,

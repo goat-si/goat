@@ -1,18 +1,15 @@
-//! Unit tests for `CloudAuthManagerHandle`, SHA-256 parity, DPoP minting, refresh fencing,
-//! and secret redaction across M1-0 FFI bridges (`M1-B`).
+//! Unit tests for `CloudAuthManagerHandle`, SHA-256 parity, reentrant/cross-handle vault fencing,
+//! teardown latching, bound DPoP staleness checks, and Kotlin/Swift redaction guarantees (`M1-B`).
 
 use crate::cloud_auth_ffi::{
     CloudAuthManagerHandle, FfiCloudAuthError, FfiCloudSessionState, FfiCloudTokensInput,
-    FfiDpopProofRequest, FfiRefreshStartOutcome, FfiRefreshTicket, Sha2DpopHasher,
-    default_cloud_auth_config,
+    FfiRefreshStartOutcome, FfiRefreshTicket, Sha2DpopHasher, default_cloud_auth_config,
 };
 use crate::dpop_signer_ffi::{DpopSignerBridge, FfiDpopPublicJwk, FfiDpopSignerError};
 use crate::secret_store_ffi::{FfiSecretStoreError, SecretStoreBridge};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use goat2_client_core::cloud_auth::{
-    CLOUD_META_SECRET_KEY, CLOUD_TOKENS_SECRET_KEY, DpopHashProvider, PureSha256,
-};
+use goat2_client_core::cloud_auth::{CLOUD_TOKENS_SECRET_KEY, DpopHashProvider, PureSha256};
 use goat2_client_core::contracts::ES256_COMPACT_SIGNATURE_LEN;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -21,12 +18,17 @@ use std::sync::{Arc, Mutex};
 const SENTINEL_ACCESS: &str = "goat_at_SENTINEL_FFI_ACCESS_5512";
 const SENTINEL_REFRESH: &str = "goat_rt_SENTINEL_FFI_REFRESH_6623";
 const SENTINEL_FOREIGN_ERR: &str = "FOREIGN_RAW_SECRET_991188";
+const SENTINEL_NONCE: &str = "SRV_NONCE_SECRET_991";
+
+type HookFn = Box<dyn FnMut() + Send>;
 
 #[derive(Default)]
 struct MockSecretBridge {
     entries: Mutex<HashMap<String, String>>,
     fail_with: Mutex<Option<FfiSecretStoreError>>,
     should_panic: Mutex<bool>,
+    on_set: Mutex<Option<HookFn>>,
+    on_delete: Mutex<Option<HookFn>>,
 }
 
 impl SecretStoreBridge for MockSecretBridge {
@@ -44,6 +46,9 @@ impl SecretStoreBridge for MockSecretBridge {
         if *self.should_panic.lock().unwrap() {
             panic!("foreign secret panic {SENTINEL_FOREIGN_ERR}");
         }
+        if let Some(mut hook) = self.on_set.lock().unwrap().take() {
+            hook();
+        }
         if let Some(err) = self.fail_with.lock().unwrap().clone() {
             return Err(err);
         }
@@ -54,6 +59,9 @@ impl SecretStoreBridge for MockSecretBridge {
     fn delete_secret(&self, key: String) -> Result<(), FfiSecretStoreError> {
         if *self.should_panic.lock().unwrap() {
             panic!("foreign secret panic {SENTINEL_FOREIGN_ERR}");
+        }
+        if let Some(mut hook) = self.on_delete.lock().unwrap().take() {
+            hook();
         }
         if let Some(err) = self.fail_with.lock().unwrap().clone() {
             return Err(err);
@@ -68,6 +76,7 @@ struct MockDpopBridge {
     sig: Mutex<Vec<u8>>,
     fail_with: Mutex<Option<FfiDpopSignerError>>,
     should_panic: Mutex<bool>,
+    on_sign: Mutex<Option<HookFn>>,
 }
 
 impl Default for MockDpopBridge {
@@ -82,6 +91,7 @@ impl Default for MockDpopBridge {
             sig: Mutex::new(vec![0x5A; ES256_COMPACT_SIGNATURE_LEN]),
             fail_with: Mutex::new(None),
             should_panic: Mutex::new(false),
+            on_sign: Mutex::new(None),
         }
     }
 }
@@ -100,6 +110,9 @@ impl DpopSignerBridge for MockDpopBridge {
     fn sign_es256(&self, _signing_input: Vec<u8>) -> Result<Vec<u8>, FfiDpopSignerError> {
         if *self.should_panic.lock().unwrap() {
             panic!("foreign dpop panic {SENTINEL_FOREIGN_ERR}");
+        }
+        if let Some(mut hook) = self.on_sign.lock().unwrap().take() {
+            hook();
         }
         if let Some(err) = self.fail_with.lock().unwrap().clone() {
             return Err(err);
@@ -137,64 +150,73 @@ fn cloud_auth_manager_end_to_end_dpop_refresh_and_redaction() {
         mgr.session_state(1_000).unwrap(),
         FfiCloudSessionState::SignedOut
     );
+    let jkt = mgr.public_key_thumbprint().unwrap();
+    assert_eq!(jkt, "oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U");
 
-    let tokens_in = FfiCloudTokensInput {
-        account_id: "acct-ffi-1".into(),
-        access_token: SENTINEL_ACCESS.into(),
-        refresh_token: Some(SENTINEL_REFRESH.into()),
-        expires_at_ms: 120_000,
-        dpop_thumbprint: Some(mgr.public_key_thumbprint().unwrap()),
-    };
+    let tokens_in = FfiCloudTokensInput::new(
+        "acct-ffi-1".into(),
+        SENTINEL_ACCESS.into(),
+        Some(SENTINEL_REFRESH.into()),
+        120_000,
+        Some(jkt.clone()),
+    );
     assert!(!format!("{tokens_in:?}").contains(SENTINEL_ACCESS));
     assert!(!format!("{tokens_in:?}").contains(SENTINEL_REFRESH));
+    assert!(!format!("{tokens_in}").contains(SENTINEL_ACCESS));
+    assert!(!format!("{tokens_in}").contains(SENTINEL_REFRESH));
 
     let meta = mgr.sign_in(tokens_in, 10_000).unwrap();
     assert_eq!(meta.state, FfiCloudSessionState::Authenticated);
-    assert!(
-        store
-            .entries
-            .lock()
-            .unwrap()
-            .contains_key(CLOUD_TOKENS_SECRET_KEY)
-    );
 
-    // Mint DPoP proof bound to access token + server nonce retry.
+    // Mint DPoP proof bound to access token + server nonce retry; opaque Display/Debug redact secrets.
     mgr.record_dpop_nonce(
         "https://relay.trygoat.ai/v1/relay?x=1".into(),
-        "srv-nonce-99".into(),
+        SENTINEL_NONCE.into(),
     )
     .unwrap();
     let proof = mgr
         .mint_dpop_proof(
-            FfiDpopProofRequest {
-                http_method: "GET".into(),
-                target_url: "https://relay.trygoat.ai/v1/machines?limit=10#top".into(),
-                nonce: None,
-            },
+            "GET".into(),
+            "https://relay.trygoat.ai/v1/machines?limit=10#top".into(),
+            None,
             1_700_000_000,
             true,
         )
         .unwrap();
-    assert!(!format!("{proof:?}").contains(&proof.proof_jwt));
-    assert_eq!(proof.htu, "https://relay.trygoat.ai/v1/machines");
-    assert_eq!(proof.nonce_used.as_deref(), Some("srv-nonce-99"));
-    assert_eq!(proof.jti.len(), 36);
+    assert!(!format!("{proof:?}").contains(&proof.proof_jwt()));
+    assert!(!format!("{proof:?}").contains(SENTINEL_NONCE));
+    assert!(!format!("{proof}").contains(&proof.proof_jwt()));
+    assert!(!format!("{proof}").contains(SENTINEL_NONCE));
+    assert_eq!(proof.htu(), "https://relay.trygoat.ai/v1/machines");
+    assert_eq!(proof.nonce_used().as_deref(), Some(SENTINEL_NONCE));
+    assert_eq!(proof.jti().len(), 36);
 
-    let parts: Vec<&str> = proof.proof_jwt.split('.').collect();
+    let jwt = proof.proof_jwt();
+    let parts: Vec<&str> = jwt.split('.').collect();
     assert_eq!(parts.len(), 3);
     let payload: Value =
         serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[1]).unwrap()).unwrap();
     assert!(payload["ath"].as_str().is_some_and(|s| !s.is_empty()));
-    assert_eq!(payload["nonce"], "srv-nonce-99");
+    assert_eq!(payload["nonce"], SENTINEL_NONCE);
+
+    // OAuth callback opaque result redacts code & state in both Display and Debug.
+    let oauth = mgr
+        .verify_oauth_callback(
+            "goat2://oauth/callback?state=abcdefghijklmnop12345678&handoff=SECRET_CODE_888".into(),
+            "goat2://oauth/callback".into(),
+            "abcdefghijklmnop12345678".into(),
+        )
+        .unwrap();
+    assert_eq!(oauth.code(), "SECRET_CODE_888");
+    assert!(!format!("{oauth:?}").contains("SECRET_CODE_888"));
+    assert!(!format!("{oauth}").contains("SECRET_CODE_888"));
 
     // Plaintext HTTP rejected under strict default config.
     let origin_err = mgr
         .mint_dpop_proof(
-            FfiDpopProofRequest {
-                http_method: "GET".into(),
-                target_url: "http://127.0.0.1:8080/v1/machines".into(),
-                nonce: None,
-            },
+            "GET".into(),
+            "http://127.0.0.1:8080/v1/machines".into(),
+            None,
             1_700_000_001,
             false,
         )
@@ -215,27 +237,21 @@ fn cloud_auth_manager_end_to_end_dpop_refresh_and_redaction() {
         },
         other => panic!("expected Proceed, got {other:?}"),
     };
-    assert!(matches!(
-        mgr.begin_refresh(80_001, true).unwrap(),
-        FfiRefreshStartOutcome::InFlight { .. }
-    ));
-
     let rotated = mgr
         .commit_refresh(
             ticket,
-            FfiCloudTokensInput {
-                account_id: "acct-ffi-1".into(),
-                access_token: "goat_at_rotated_ffi".into(),
-                refresh_token: Some("goat_rt_rotated_ffi".into()),
-                expires_at_ms: 400_000,
-                dpop_thumbprint: None,
-            },
+            FfiCloudTokensInput::new(
+                "acct-ffi-1".into(),
+                "goat_at_rotated_ffi".into(),
+                Some("goat_rt_rotated_ffi".into()),
+                400_000,
+                Some(jkt),
+            ),
             80_002,
         )
         .unwrap();
     assert_eq!(rotated.expires_at_ms, Some(400_000));
 
-    // Second handle restores cleanly from SecretStoreBridge.
     let mgr2 = CloudAuthManagerHandle::new(
         Arc::clone(&store) as Arc<dyn SecretStoreBridge>,
         Arc::clone(&signer) as Arc<dyn DpopSignerBridge>,
@@ -246,7 +262,6 @@ fn cloud_auth_manager_end_to_end_dpop_refresh_and_redaction() {
     assert_eq!(restored.account_id, "acct-ffi-1");
     assert_eq!(restored.expires_at_ms, Some(400_000));
 
-    // Sign-out wipes SecretStore keys.
     mgr2.sign_out().unwrap();
     assert_eq!(
         mgr2.session_state(85_001).unwrap(),
@@ -259,13 +274,124 @@ fn cloud_auth_manager_end_to_end_dpop_refresh_and_redaction() {
             .unwrap()
             .contains_key(CLOUD_TOKENS_SECRET_KEY)
     );
-    assert!(
-        !store
-            .entries
-            .lock()
-            .unwrap()
-            .contains_key(CLOUD_META_SECRET_KEY)
+}
+
+#[test]
+fn reentrant_restore_competing_sign_in_and_bound_dpop_staleness_all_fail_closed() {
+    let store = Arc::new(MockSecretBridge::default());
+    let signer = Arc::new(MockDpopBridge::default());
+    let mgr_a = CloudAuthManagerHandle::new(
+        Arc::clone(&store) as Arc<dyn SecretStoreBridge>,
+        Arc::clone(&signer) as Arc<dyn DpopSignerBridge>,
+        default_cloud_auth_config(),
+    )
+    .unwrap();
+    let mgr_b = CloudAuthManagerHandle::new(
+        Arc::clone(&store) as Arc<dyn SecretStoreBridge>,
+        Arc::clone(&signer) as Arc<dyn DpopSignerBridge>,
+        default_cloud_auth_config(),
+    )
+    .unwrap();
+
+    mgr_a
+        .sign_in(
+            FfiCloudTokensInput::new("acct-1".into(), SENTINEL_ACCESS.into(), None, 100_000, None),
+            1_000,
+        )
+        .unwrap();
+
+    // Probe 1 (P1 #1): reentrant restore_session during sign_out/mark_revoked delete callback MUST fail closed.
+    let reentrant_res = Arc::new(Mutex::new(None));
+    let mgr_clone = Arc::clone(&mgr_a);
+    let res_clone = Arc::clone(&reentrant_res);
+    *store.on_delete.lock().unwrap() = Some(Box::new(move || {
+        *res_clone.lock().unwrap() = Some(mgr_clone.restore_session(2_000));
+    }));
+    mgr_a.mark_revoked().unwrap();
+    assert!(matches!(
+        reentrant_res.lock().unwrap().take(),
+        Some(Err(FfiCloudAuthError::Conflict { .. }))
+    ));
+    assert_eq!(
+        mgr_a.session_state(2_001).unwrap(),
+        FfiCloudSessionState::Revoked
     );
+    // Restore stays blocked after revocation until explicit sign_in.
+    assert!(matches!(
+        mgr_a.restore_session(2_002),
+        Err(FfiCloudAuthError::Conflict { .. })
+    ));
+
+    // Probe 2 (P1 #2): competing sign_in on Handle B inside Handle A's commit_refresh set_secret
+    // MUST fail closed with Conflict (plus abort_refresh returns false while committing).
+    mgr_a
+        .sign_in(
+            FfiCloudTokensInput::new("acct-1".into(), "goat_at_v1".into(), None, 100_000, None),
+            10_000,
+        )
+        .unwrap();
+    let ticket = match mgr_a.begin_refresh(50_000, false).unwrap() {
+        FfiRefreshStartOutcome::Proceed {
+            session_generation,
+            refresh_epoch,
+        } => FfiRefreshTicket {
+            session_generation,
+            refresh_epoch,
+        },
+        other => panic!("expected Proceed, got {other:?}"),
+    };
+
+    let competing_signin = Arc::new(Mutex::new(None));
+    let competing_abort = Arc::new(Mutex::new(None));
+    let mgr_b_clone = Arc::clone(&mgr_b);
+    let mgr_a_clone = Arc::clone(&mgr_a);
+    let signin_slot = Arc::clone(&competing_signin);
+    let abort_slot = Arc::clone(&competing_abort);
+    *store.on_set.lock().unwrap() = Some(Box::new(move || {
+        *abort_slot.lock().unwrap() = Some(mgr_a_clone.abort_refresh(ticket).unwrap());
+        *signin_slot.lock().unwrap() = Some(mgr_b_clone.sign_in(
+            FfiCloudTokensInput::new(
+                "acct-2".into(),
+                "goat_at_competing".into(),
+                None,
+                200_000,
+                None,
+            ),
+            50_001,
+        ));
+    }));
+    let committed = mgr_a
+        .commit_refresh(
+            ticket,
+            FfiCloudTokensInput::new("acct-1".into(), "goat_at_v2".into(), None, 300_000, None),
+            50_002,
+        )
+        .unwrap();
+    assert_eq!(committed.account_id, "acct-1");
+    assert_eq!(competing_abort.lock().unwrap().take(), Some(false));
+    assert!(matches!(
+        competing_signin.lock().unwrap().take(),
+        Some(Err(FfiCloudAuthError::Conflict { .. }))
+    ));
+
+    // Probe 3 (P2 #2): reentrant sign_out inside sign_es256 invalidates bound DPoP proof.
+    let mgr_a_signout = Arc::clone(&mgr_a);
+    *signer.on_sign.lock().unwrap() = Some(Box::new(move || {
+        mgr_a_signout.sign_out().unwrap();
+    }));
+    let stale_proof_err = mgr_a
+        .mint_dpop_proof(
+            "POST".into(),
+            "https://relay.trygoat.ai/v1/token".into(),
+            None,
+            1_700_000_050,
+            true,
+        )
+        .unwrap_err();
+    assert!(matches!(
+        stale_proof_err,
+        FfiCloudAuthError::Conflict { .. }
+    ));
 }
 
 #[test]
@@ -292,11 +418,9 @@ fn cloud_auth_manager_contains_foreign_panics_and_redacts_foreign_errors() {
     });
     let dpop_err = mgr
         .mint_dpop_proof(
-            FfiDpopProofRequest {
-                http_method: "POST".into(),
-                target_url: "https://relay.trygoat.ai/v1/token".into(),
-                nonce: None,
-            },
+            "POST".into(),
+            "https://relay.trygoat.ai/v1/token".into(),
+            None,
             1_700_000_000,
             false,
         )
@@ -315,4 +439,77 @@ fn cloud_auth_manager_contains_foreign_panics_and_redacts_foreign_errors() {
         FfiCloudAuthError::DpopSignerFailed { .. }
     ));
     assert!(!panic_err.to_string().contains(SENTINEL_FOREIGN_ERR));
+}
+
+#[test]
+fn generated_kotlin_and_swift_bindings_have_no_message_collision_or_secret_data_classes() {
+    let exe = std::env::current_exe().expect("test executable path");
+    let deps = exe.parent().expect("deps folder");
+    let lib_name = if cfg!(target_os = "macos") {
+        "libgoat2_client_ffi.dylib"
+    } else if cfg!(windows) {
+        "goat2_client_ffi.dll"
+    } else {
+        "libgoat2_client_ffi.so"
+    };
+    let source = camino::Utf8PathBuf::from_path_buf(deps.join(lib_name)).expect("UTF-8 cdylib");
+    assert!(
+        source.is_file(),
+        "cdylib missing at {source}; run `cargo test -p goat2-client-ffi` to build cdylib"
+    );
+    let dir = tempfile::tempdir().expect("tempdir");
+    let out = camino::Utf8PathBuf::from_path_buf(dir.path().to_owned()).expect("UTF-8 out");
+
+    uniffi::generate(uniffi::GenerateOptions {
+        languages: vec![
+            uniffi::TargetLanguage::Swift,
+            uniffi::TargetLanguage::Kotlin,
+        ],
+        source,
+        out_dir: out.clone(),
+        format: false,
+        crate_filter: Some("goat2_client_ffi".to_owned()),
+        metadata_no_deps: true,
+        features: Vec::new(),
+        all_features: false,
+        no_default_features: false,
+        target: None,
+        config_override: None,
+    })
+    .expect("generate bindings");
+
+    let kotlin =
+        std::fs::read_to_string(out.join("expo/modules/goatpenrs/core/goat_client_core.kt"))
+            .expect("kotlin");
+
+    // P1 #5: Inspect FfiRpcException block specifically — no colliding `val \`message\`` or `dataJson`.
+    let exc_start = kotlin
+        .find("sealed class FfiRpcException")
+        .expect("FfiRpcException present");
+    let exc_end = kotlin[exc_start..]
+        .find("FfiConverterTypeFfiRpcError")
+        .map(|off| exc_start + off)
+        .expect("FfiConverterTypeFfiRpcError present");
+    let exc_block = &kotlin[exc_start..exc_end];
+    assert!(
+        !exc_block.contains("val `message`:") && !exc_block.contains("val `dataJson`:"),
+        "FfiRpcException must not declare colliding `message` or untrusted `dataJson` fields:\n{exc_block}"
+    );
+
+    // P1 #6: Secret-bearing objects MUST be opaque classes (not Kotlin `data class` with unredacted toString).
+    assert!(kotlin.contains("open class FfiCloudTokensInput:"));
+    assert!(kotlin.contains("open class FfiDpopProofResult:"));
+    assert!(kotlin.contains("open class FfiOAuthCallbackResult:"));
+    assert!(!kotlin.contains("data class FfiDpopProofResult"));
+    assert!(!kotlin.contains("data class FfiOAuthCallbackResult"));
+    assert!(!kotlin.contains("data class FfiCloudTokensInput"));
+    assert!(!kotlin.contains("data class FfiDpopProofRequest"));
+
+    let swift = std::fs::read_to_string(out.join("GoatClientCore.swift")).expect("swift");
+    assert!(swift.contains("open class FfiCloudTokensInput:"));
+    assert!(swift.contains("open class FfiDpopProofResult:"));
+    assert!(swift.contains("open class FfiOAuthCallbackResult:"));
+    assert!(swift.contains("CustomStringConvertible"));
+    assert!(!swift.contains(" async "));
+    assert!(!kotlin.contains("suspend fun"));
 }

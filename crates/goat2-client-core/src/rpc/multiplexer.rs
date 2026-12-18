@@ -1,43 +1,52 @@
-//! Pure deterministic Host WS JSON-RPC multiplexer (`M1-B`).
+//! Pure deterministic Host WS RPC multiplexer (`M1-B`).
 //!
 //! Guarantees:
-//! - Monotonic, collision-free request correlation IDs (`rpc-1`, `rpc-2`, ...).
-//! - Strict 1:1 `socket_id` fencing per `environment_id` (stale responses and closes are dropped).
-//! - Injectable-clock per-request deadlines, explicit cancellation, and close-code `4401` revocation.
-//! - Subscription lifecycle (`subscribe`, `unsubscribe`, `remove_scope`) with automatic cleanup on
-//!   socket replacement or teardown.
+//! - Native GOAT 2 `ClientFrame`/`HostFrame` wire compatibility (and explicit `JsonRpc2` mode).
+//! - Monotonic correlation IDs (`rpc-1`, `rpc-2`, ...) separate from caller `clientRequestId` idempotency.
+//! - Strict 1:1 `(environment_id, socket_id, attachment_epoch)` fencing with cross-environment
+//!   `socket_id` reverse uniqueness (prevents both duplicate-socket cross-env aliasing and A->B->A reuse).
+//! - Injectable-clock per-request deadlines, explicit cancellation, close-code `4401` revocation latch,
+//!   and scoped stream subscription cleanup on `unsubscribe`, `remove_scope`, and socket teardown.
 
 use crate::contracts::{CoreContractError, RpcRequestSpec};
 use crate::rpc::codec::{
-    DecodedIngressFrame, decode_ingress_frame, encode_request_frame, encode_subscribe_frame,
-    encode_unsubscribe_frame, validate_identifier,
+    encode_request_frame, encode_subscribe_frame, encode_unsubscribe_frame, validate_identifier,
 };
 use crate::rpc::subscriptions::{ActiveSubscription, SubscriptionRegistry};
 use crate::rpc::types::{
-    RpcAttachedSocket, RpcCloseReport, RpcError, RpcFailedRequest, RpcInboundEvent,
-    RpcOutboundFrame, RpcSessionConfig, RpcSessionSnapshot, StreamTopic, WS_CLOSE_REVOKED,
+    RpcAttachOutcome, RpcAttachedSocket, RpcError, RpcFailedRequest, RpcOutboundFrame,
+    RpcSessionConfig, RpcSessionSnapshot, StreamTopic,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Debug, Clone)]
-struct PendingRequest {
-    request_id: String,
-    environment_id: String,
-    socket_id: String,
-    method: String,
-    deadline_ms: u64,
-    timeout_ms: u64,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ActiveAttachment {
+    pub(crate) socket_id: String,
+    pub(crate) attachment_epoch: u64,
 }
 
-/// Deterministic, I/O-free Host WS JSON-RPC session multiplexer.
+#[derive(Debug, Clone)]
+pub(crate) struct PendingRequest {
+    pub(crate) request_id: String,
+    pub(crate) environment_id: String,
+    pub(crate) socket_id: String,
+    pub(crate) attachment_epoch: u64,
+    pub(crate) method: String,
+    pub(crate) deadline_ms: u64,
+    pub(crate) timeout_ms: u64,
+}
+
+/// Deterministic, I/O-free Host WS RPC session multiplexer.
 #[derive(Debug)]
 pub struct RpcMultiplexer {
-    config: RpcSessionConfig,
+    pub(crate) config: RpcSessionConfig,
     next_request_seq: u64,
-    active_sockets: BTreeMap<String, String>,
-    revoked_environments: BTreeSet<String>,
-    pending: BTreeMap<String, PendingRequest>,
-    subscriptions: SubscriptionRegistry,
+    next_attachment_epoch: u64,
+    pub(crate) active_sockets: BTreeMap<String, ActiveAttachment>,
+    pub(crate) socket_owners: BTreeMap<String, String>,
+    pub(crate) revoked_environments: BTreeSet<String>,
+    pub(crate) pending: BTreeMap<String, PendingRequest>,
+    pub(crate) subscriptions: SubscriptionRegistry,
 }
 
 impl Default for RpcMultiplexer {
@@ -53,19 +62,23 @@ impl RpcMultiplexer {
         Ok(Self {
             config,
             next_request_seq: 0,
+            next_attachment_epoch: 0,
             active_sockets: BTreeMap::new(),
+            socket_owners: BTreeMap::new(),
             revoked_environments: BTreeSet::new(),
             pending: BTreeMap::new(),
             subscriptions: SubscriptionRegistry::new(),
         })
     }
 
-    /// Construct a multiplexer using [`RpcSessionConfig::default`].
+    /// Construct a multiplexer using [`RpcSessionConfig::default`] (`HostWs` wire protocol).
     pub fn with_defaults() -> Self {
         Self {
             config: RpcSessionConfig::default(),
             next_request_seq: 0,
+            next_attachment_epoch: 0,
             active_sockets: BTreeMap::new(),
+            socket_owners: BTreeMap::new(),
             revoked_environments: BTreeSet::new(),
             pending: BTreeMap::new(),
             subscriptions: SubscriptionRegistry::new(),
@@ -76,16 +89,13 @@ impl RpcMultiplexer {
         self.config
     }
 
-    /// Attach `socket_id` as the sole active socket for `environment_id`.
-    ///
-    /// If another socket was previously attached for the same environment, its pending requests and
-    /// subscriptions are immediately fenced and torn down, returning the resulting [`RpcCloseReport`].
-    /// Attaching the same `(environment_id, socket_id)` is idempotent (`Ok(None)`).
+    /// Attach `socket_id` as the sole active socket for `environment_id`, issuing a fresh monotonic
+    /// `attachment_epoch` that fences every subsequent request, subscription, ingress frame, and close.
     pub fn attach_socket(
         &mut self,
         environment_id: &str,
         socket_id: &str,
-    ) -> Result<Option<RpcCloseReport>, RpcError> {
+    ) -> Result<RpcAttachOutcome, RpcError> {
         validate_identifier("environment_id", environment_id)?;
         validate_identifier("socket_id", socket_id)?;
 
@@ -95,20 +105,61 @@ impl RpcMultiplexer {
             });
         }
 
-        if let Some(current) = self.active_sockets.get(environment_id) {
-            if current == socket_id {
-                return Ok(None);
-            }
-            let prev_socket = current.clone();
-            let report = self.teardown_socket_inner(environment_id, &prev_socket, false);
-            self.active_sockets
-                .insert(environment_id.to_owned(), socket_id.to_owned());
-            return Ok(Some(report));
+        if let Some(owner) = self.socket_owners.get(socket_id)
+            && owner != environment_id
+        {
+            return Err(RpcError::Contract(CoreContractError::Conflict {
+                reason: "socket_id is already attached to another environment".into(),
+            }));
         }
 
-        self.active_sockets
-            .insert(environment_id.to_owned(), socket_id.to_owned());
-        Ok(None)
+        if let Some(current) = self.active_sockets.get(environment_id)
+            && current.socket_id == socket_id
+        {
+            return Ok(RpcAttachOutcome {
+                environment_id: environment_id.to_owned(),
+                socket_id: socket_id.to_owned(),
+                attachment_epoch: current.attachment_epoch,
+                previous_socket: None,
+            });
+        }
+
+        let next_epoch = self.next_attachment_epoch.checked_add(1).ok_or_else(|| {
+            RpcError::Contract(CoreContractError::Internal {
+                reason: "socket attachment epoch counter exhausted".into(),
+            })
+        })?;
+
+        let previous_socket = self
+            .active_sockets
+            .get(environment_id)
+            .cloned()
+            .map(|prev| {
+                self.teardown_socket_inner(
+                    environment_id,
+                    &prev.socket_id,
+                    prev.attachment_epoch,
+                    false,
+                )
+            });
+
+        self.next_attachment_epoch = next_epoch;
+        self.active_sockets.insert(
+            environment_id.to_owned(),
+            ActiveAttachment {
+                socket_id: socket_id.to_owned(),
+                attachment_epoch: next_epoch,
+            },
+        );
+        self.socket_owners
+            .insert(socket_id.to_owned(), environment_id.to_owned());
+
+        Ok(RpcAttachOutcome {
+            environment_id: environment_id.to_owned(),
+            socket_id: socket_id.to_owned(),
+            attachment_epoch: next_epoch,
+            previous_socket,
+        })
     }
 
     /// Clear a prior `4401` revocation latch after explicit re-authentication or re-pairing.
@@ -122,18 +173,21 @@ impl RpcMultiplexer {
         self.revoked_environments.contains(environment_id)
     }
 
-    /// Allocate a monotonic request ID, register a deadline, and return the encoded JSON-RPC frame.
+    /// Allocate a monotonic correlation ID (`reqId`), register its deadline at `now_ms`, and encode
+    /// the outbound frame while keeping `client_request_id` (idempotency) separate from correlation.
     pub fn begin_request(
         &mut self,
         spec: &RpcRequestSpec,
         socket_id: &str,
+        attachment_epoch: u64,
+        client_request_id: Option<&str>,
         now_ms: u64,
     ) -> Result<RpcOutboundFrame, RpcError> {
         validate_identifier("environment_id", &spec.environment_id)?;
         validate_identifier("socket_id", socket_id)?;
         validate_identifier("method", &spec.method)?;
 
-        self.ensure_active_socket(&spec.environment_id, socket_id)?;
+        self.ensure_active_attachment(&spec.environment_id, socket_id, attachment_epoch)?;
 
         if self.pending.len() >= self.config.max_pending_requests {
             return Err(RpcError::Contract(CoreContractError::CapacityExceeded {
@@ -158,7 +212,9 @@ impl RpcMultiplexer {
         let request_id = format!("rpc-{next_seq}");
 
         let payload_json = encode_request_frame(
+            self.config.wire_protocol,
             &request_id,
+            client_request_id,
             &spec.method,
             &spec.params_json,
             self.config.max_frame_bytes,
@@ -172,6 +228,7 @@ impl RpcMultiplexer {
                 request_id: request_id.clone(),
                 environment_id: spec.environment_id.clone(),
                 socket_id: socket_id.to_owned(),
+                attachment_epoch,
                 method: spec.method.clone(),
                 deadline_ms,
                 timeout_ms,
@@ -181,7 +238,9 @@ impl RpcMultiplexer {
         Ok(RpcOutboundFrame {
             environment_id: spec.environment_id.clone(),
             socket_id: socket_id.to_owned(),
+            attachment_epoch,
             request_id: Some(request_id),
+            client_request_id: client_request_id.map(str::to_owned),
             subscription_id: None,
             payload_json,
         })
@@ -194,6 +253,7 @@ impl RpcMultiplexer {
             request_id: entry.request_id.clone(),
             environment_id: entry.environment_id,
             socket_id: entry.socket_id,
+            attachment_epoch: entry.attachment_epoch,
             method: entry.method,
             error: RpcError::Cancelled {
                 request_id: entry.request_id,
@@ -216,6 +276,7 @@ impl RpcMultiplexer {
                     request_id: entry.request_id.clone(),
                     environment_id: entry.environment_id,
                     socket_id: entry.socket_id,
+                    attachment_epoch: entry.attachment_epoch,
                     method: entry.method,
                     error: RpcError::Timeout {
                         request_id: entry.request_id,
@@ -227,28 +288,33 @@ impl RpcMultiplexer {
         failed
     }
 
-    /// Register a stream subscription on the active socket and emit its outbound subscribe frame.
+    /// Register a stream subscription on the active attachment and emit its outbound subscribe frame.
     pub fn subscribe(
         &mut self,
         scope_id: &str,
         socket_id: &str,
+        attachment_epoch: u64,
         topic: StreamTopic,
+        params_json: Option<&str>,
     ) -> Result<RpcOutboundFrame, RpcError> {
         validate_identifier("environment_id", &topic.environment_id)?;
         validate_identifier("socket_id", socket_id)?;
         validate_identifier("scope_id", scope_id)?;
-        self.ensure_active_socket(&topic.environment_id, socket_id)?;
+        self.ensure_active_attachment(&topic.environment_id, socket_id, attachment_epoch)?;
 
         let sub = self.subscriptions.register(
             socket_id,
+            attachment_epoch,
             scope_id,
             topic,
             self.config.max_active_subscriptions,
         )?;
         let payload_json = match encode_subscribe_frame(
+            self.config.wire_protocol,
             &sub.subscription_id,
             &sub.topic.topic,
             sub.topic.cursor.as_deref(),
+            params_json,
             self.config.max_frame_bytes,
         ) {
             Ok(encoded) => encoded,
@@ -261,13 +327,15 @@ impl RpcMultiplexer {
         Ok(RpcOutboundFrame {
             environment_id: sub.environment_id,
             socket_id: sub.socket_id,
+            attachment_epoch: sub.attachment_epoch,
             request_id: None,
+            client_request_id: None,
             subscription_id: Some(sub.subscription_id),
             payload_json,
         })
     }
 
-    /// Unsubscribe one subscription by ID, returning an outbound unsubscribe frame if its socket is still active.
+    /// Unsubscribe one subscription by ID, returning an outbound unsubscribe frame if its attachment is active.
     pub fn unsubscribe(
         &mut self,
         subscription_id: &str,
@@ -276,15 +344,20 @@ impl RpcMultiplexer {
         let Some(sub) = self.subscriptions.remove(subscription_id) else {
             return Ok(None);
         };
-        if !self.is_socket_active(&sub.environment_id, &sub.socket_id) {
+        if !self.is_attachment_active(&sub.environment_id, &sub.socket_id, sub.attachment_epoch) {
             return Ok(None);
         }
-        let payload_json =
-            encode_unsubscribe_frame(&sub.subscription_id, self.config.max_frame_bytes)?;
+        let payload_json = encode_unsubscribe_frame(
+            self.config.wire_protocol,
+            &sub.subscription_id,
+            self.config.max_frame_bytes,
+        )?;
         Ok(Some(RpcOutboundFrame {
             environment_id: sub.environment_id,
             socket_id: sub.socket_id,
+            attachment_epoch: sub.attachment_epoch,
             request_id: None,
+            client_request_id: None,
             subscription_id: Some(sub.subscription_id),
             payload_json,
         }))
@@ -296,135 +369,25 @@ impl RpcMultiplexer {
         let removed = self.subscriptions.remove_scope(scope_id);
         let mut frames = Vec::new();
         for sub in removed {
-            if self.is_socket_active(&sub.environment_id, &sub.socket_id) {
-                let payload_json =
-                    encode_unsubscribe_frame(&sub.subscription_id, self.config.max_frame_bytes)?;
+            if self.is_attachment_active(&sub.environment_id, &sub.socket_id, sub.attachment_epoch)
+            {
+                let payload_json = encode_unsubscribe_frame(
+                    self.config.wire_protocol,
+                    &sub.subscription_id,
+                    self.config.max_frame_bytes,
+                )?;
                 frames.push(RpcOutboundFrame {
                     environment_id: sub.environment_id,
                     socket_id: sub.socket_id,
+                    attachment_epoch: sub.attachment_epoch,
                     request_id: None,
+                    client_request_id: None,
                     subscription_id: Some(sub.subscription_id),
                     payload_json,
                 });
             }
         }
         Ok(frames)
-    }
-
-    /// Process one raw inbound WebSocket frame fenced to `(environment_id, socket_id)`.
-    pub fn handle_ingress_frame(
-        &mut self,
-        environment_id: &str,
-        socket_id: &str,
-        raw_json: &str,
-    ) -> Result<RpcInboundEvent, RpcError> {
-        validate_identifier("environment_id", environment_id)?;
-        validate_identifier("socket_id", socket_id)?;
-
-        // Enforce payload size limit before parsing or routing.
-        if raw_json.len() > self.config.max_frame_bytes {
-            return Err(RpcError::PayloadTooLarge {
-                bytes: raw_json.len() as u64,
-                limit: self.config.max_frame_bytes as u64,
-            });
-        }
-
-        // Strict 1:1 socket fencing: drop stale/detached socket frames immediately.
-        if !self.is_socket_active(environment_id, socket_id) {
-            return Ok(RpcInboundEvent::IgnoredStaleSocket {
-                environment_id: environment_id.to_owned(),
-                socket_id: socket_id.to_owned(),
-            });
-        }
-
-        match decode_ingress_frame(raw_json, self.config.max_frame_bytes)? {
-            DecodedIngressFrame::Response(envelope) => {
-                let Some(entry) = self.pending.get(&envelope.request_id) else {
-                    return Ok(RpcInboundEvent::IgnoredUnknownId {
-                        environment_id: environment_id.to_owned(),
-                        socket_id: socket_id.to_owned(),
-                        id: envelope.request_id,
-                    });
-                };
-                if entry.environment_id != environment_id || entry.socket_id != socket_id {
-                    return Ok(RpcInboundEvent::IgnoredStaleSocket {
-                        environment_id: environment_id.to_owned(),
-                        socket_id: socket_id.to_owned(),
-                    });
-                }
-                let method = entry.method.clone();
-                self.pending.remove(&envelope.request_id);
-                Ok(RpcInboundEvent::Response {
-                    environment_id: environment_id.to_owned(),
-                    socket_id: socket_id.to_owned(),
-                    method,
-                    envelope,
-                })
-            }
-            DecodedIngressFrame::StreamEvent {
-                subscription_id,
-                cursor,
-                payload_json,
-            } => {
-                let Some(sub) = self.subscriptions.match_and_update_cursor(
-                    environment_id,
-                    socket_id,
-                    &subscription_id,
-                    cursor,
-                ) else {
-                    return Ok(RpcInboundEvent::IgnoredUnknownId {
-                        environment_id: environment_id.to_owned(),
-                        socket_id: socket_id.to_owned(),
-                        id: subscription_id,
-                    });
-                };
-                Ok(RpcInboundEvent::SubscriptionEvent {
-                    environment_id: sub.environment_id,
-                    socket_id: sub.socket_id,
-                    subscription_id: sub.subscription_id,
-                    scope_id: sub.scope_id,
-                    topic: sub.topic,
-                    payload_json,
-                })
-            }
-            DecodedIngressFrame::Notification {
-                method,
-                params_json,
-            } => Ok(RpcInboundEvent::HostNotification {
-                environment_id: environment_id.to_owned(),
-                socket_id: socket_id.to_owned(),
-                method,
-                params_json,
-            }),
-        }
-    }
-
-    /// Handle WebSocket teardown for `(environment_id, socket_id)`.
-    ///
-    /// Stale closes for a non-active `socket_id` are ignored without disturbing the active socket.
-    /// Close code `4401` ([`WS_CLOSE_REVOKED`]) latches the environment as revoked.
-    pub fn on_socket_closed(
-        &mut self,
-        environment_id: &str,
-        socket_id: &str,
-        close_code: Option<u16>,
-    ) -> Result<RpcCloseReport, RpcError> {
-        validate_identifier("environment_id", environment_id)?;
-        validate_identifier("socket_id", socket_id)?;
-
-        if !self.is_socket_active(environment_id, socket_id) {
-            return Ok(RpcCloseReport {
-                environment_id: environment_id.to_owned(),
-                socket_id: socket_id.to_owned(),
-                was_active: false,
-                revoked: false,
-                failed_requests: Vec::new(),
-                removed_subscription_ids: Vec::new(),
-            });
-        }
-
-        let revoked = close_code == Some(WS_CLOSE_REVOKED);
-        Ok(self.teardown_socket_inner(environment_id, socket_id, revoked))
     }
 
     /// Active subscriptions currently owned by `scope_id`.
@@ -438,9 +401,10 @@ impl RpcMultiplexer {
             attached_sockets: self
                 .active_sockets
                 .iter()
-                .map(|(env, sock)| RpcAttachedSocket {
+                .map(|(env, active)| RpcAttachedSocket {
                     environment_id: env.clone(),
-                    socket_id: sock.clone(),
+                    socket_id: active.socket_id.clone(),
+                    attachment_epoch: active.attachment_epoch,
                 })
                 .collect(),
             pending_request_count: self.pending.len() as u64,
@@ -449,80 +413,35 @@ impl RpcMultiplexer {
         }
     }
 
-    fn is_socket_active(&self, environment_id: &str, socket_id: &str) -> bool {
+    pub(crate) fn is_attachment_active(
+        &self,
+        environment_id: &str,
+        socket_id: &str,
+        attachment_epoch: u64,
+    ) -> bool {
         self.active_sockets
             .get(environment_id)
-            .is_some_and(|active| active == socket_id)
+            .is_some_and(|active| {
+                active.socket_id == socket_id && active.attachment_epoch == attachment_epoch
+            })
     }
 
-    fn ensure_active_socket(&self, environment_id: &str, socket_id: &str) -> Result<(), RpcError> {
+    fn ensure_active_attachment(
+        &self,
+        environment_id: &str,
+        socket_id: &str,
+        attachment_epoch: u64,
+    ) -> Result<(), RpcError> {
         if self.revoked_environments.contains(environment_id) {
             return Err(RpcError::Revoked {
                 environment_id: environment_id.to_owned(),
             });
         }
-        if !self.is_socket_active(environment_id, socket_id) {
+        if !self.is_attachment_active(environment_id, socket_id, attachment_epoch) {
             return Err(RpcError::SocketNotAttached {
                 environment_id: environment_id.to_owned(),
             });
         }
         Ok(())
-    }
-
-    fn teardown_socket_inner(
-        &mut self,
-        environment_id: &str,
-        socket_id: &str,
-        revoked: bool,
-    ) -> RpcCloseReport {
-        self.active_sockets.remove(environment_id);
-        if revoked {
-            self.revoked_environments.insert(environment_id.to_owned());
-        }
-
-        let matching_req_ids: Vec<String> = self
-            .pending
-            .iter()
-            .filter(|(_, req)| req.environment_id == environment_id && req.socket_id == socket_id)
-            .map(|(id, _)| id.clone())
-            .collect();
-
-        let mut failed_requests = Vec::with_capacity(matching_req_ids.len());
-        for id in matching_req_ids {
-            if let Some(entry) = self.pending.remove(&id) {
-                let error = if revoked {
-                    RpcError::Revoked {
-                        environment_id: entry.environment_id.clone(),
-                    }
-                } else {
-                    RpcError::Cancelled {
-                        request_id: entry.request_id.clone(),
-                    }
-                };
-                failed_requests.push(RpcFailedRequest {
-                    request_id: entry.request_id,
-                    environment_id: entry.environment_id,
-                    socket_id: entry.socket_id,
-                    method: entry.method,
-                    error,
-                });
-            }
-        }
-
-        let removed_subscription_ids = self
-            .subscriptions
-            .remove_socket(environment_id, socket_id)
-            .into_iter()
-            .map(|sub| sub.subscription_id)
-            .collect();
-
-        RpcCloseReport {
-            environment_id: environment_id.to_owned(),
-            socket_id: socket_id.to_owned(),
-            was_active: true,
-            revoked,
-            failed_requests,
-            removed_subscription_ids,
-        }
     }
 }

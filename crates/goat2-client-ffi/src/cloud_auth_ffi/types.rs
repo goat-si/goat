@@ -1,9 +1,13 @@
-//! UniFFI record, enum, and fixed-reason redacted error types for `CloudAuthManagerHandle` (`M1-B`).
+//! UniFFI opaque objects, non-secret records, and fixed-reason redacted errors for
+//! `CloudAuthManagerHandle` (`M1-B`).
+//!
+//! Security invariant: NO secret-bearing type (`FfiDpopProofResult`, `FfiOAuthCallbackResult`) is
+//! exported as a `uniffi::Record` (which generates a Kotlin `data class` with unredacted
+//! `toString()`). Secret-bearing results are opaque `uniffi::Object`s with redacted `Display`/`Debug`.
 
 use goat2_client_core::cloud_auth::{
     CloudAuthConfig, CloudAuthError, CloudSessionMeta, CloudSessionState, DpopProofOutput,
-    DpopProofRequest, OAuthCallbackOutcome, OriginPolicy, RefreshStartOutcome, RefreshTicket,
-    StoredCloudTokens,
+    OAuthCallbackOutcome, OriginPolicy, RefreshStartOutcome, RefreshTicket, StoredCloudTokens,
 };
 use goat2_client_core::contracts::{CoreContractError, DpopSignerError, SecretStoreError};
 use std::fmt;
@@ -22,9 +26,6 @@ const SAFE_DPOP_SIGNER_FAILED: &str = "platform DPoP signer operation failed";
 const SAFE_INTERNAL: &str = "internal cloud auth error";
 
 /// Panic-safe, fixed-reason redacted UniFFI error surface for Cloud Auth & DPoP operations.
-///
-/// Every variant uses fixed safe reason text so raw tokens, proofs, callback codes, or foreign
-/// exception messages can never propagate across FFI or into crash logs.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
 pub enum FfiCloudAuthError {
     #[error("no active cloud session")]
@@ -161,7 +162,7 @@ impl From<CloudSessionMeta> for FfiCloudSessionMeta {
     }
 }
 
-/// Configuration for [`crate::cloud_auth_ffi::CloudAuthManagerHandle`].
+/// Non-secret configuration for [`crate::cloud_auth_ffi::CloudAuthManagerHandle`].
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiCloudAuthConfig {
     pub allow_loopback_http: bool,
@@ -195,104 +196,7 @@ impl TryFrom<FfiCloudAuthConfig> for CloudAuthConfig {
     }
 }
 
-/// Token bundle passed into `sign_in` or `commit_refresh`.
-///
-/// Implements redacted `Debug` so raw access/refresh tokens never leak into logs.
-#[derive(Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiCloudTokensInput {
-    pub account_id: String,
-    pub access_token: String,
-    pub refresh_token: Option<String>,
-    pub expires_at_ms: u64,
-    pub dpop_thumbprint: Option<String>,
-}
-
-impl fmt::Debug for FfiCloudTokensInput {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("FfiCloudTokensInput")
-            .field("account_id", &self.account_id)
-            .field("access_token", &"[REDACTED]")
-            .field(
-                "refresh_token",
-                &self.refresh_token.as_ref().map(|_| "[REDACTED]"),
-            )
-            .field("expires_at_ms", &self.expires_at_ms)
-            .field("dpop_thumbprint", &self.dpop_thumbprint)
-            .finish()
-    }
-}
-
-impl From<FfiCloudTokensInput> for StoredCloudTokens {
-    fn from(input: FfiCloudTokensInput) -> Self {
-        Self {
-            account_id: input.account_id,
-            access_token: Zeroizing::new(input.access_token),
-            refresh_token: input.refresh_token.map(Zeroizing::new),
-            expires_at_ms: input.expires_at_ms,
-            dpop_thumbprint: input.dpop_thumbprint,
-        }
-    }
-}
-
-/// Input parameters for minting an RFC 9449 DPoP proof JWT across UniFFI.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiDpopProofRequest {
-    pub http_method: String,
-    pub target_url: String,
-    pub nonce: Option<String>,
-}
-
-impl From<FfiDpopProofRequest> for DpopProofRequest {
-    fn from(req: FfiDpopProofRequest) -> Self {
-        Self {
-            http_method: req.http_method,
-            target_url: req.target_url,
-            nonce: req.nonce,
-        }
-    }
-}
-
-/// Minted RFC 9449 DPoP proof JWT returned across UniFFI (redacted `Debug`).
-#[derive(Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiDpopProofResult {
-    pub proof_jwt: String,
-    pub jwk_thumbprint: String,
-    pub htm: String,
-    pub htu: String,
-    pub jti: String,
-    pub issued_at_secs: u64,
-    pub nonce_used: Option<String>,
-}
-
-impl fmt::Debug for FfiDpopProofResult {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("FfiDpopProofResult")
-            .field("proof_jwt", &"[REDACTED]")
-            .field("jwk_thumbprint", &self.jwk_thumbprint)
-            .field("htm", &self.htm)
-            .field("htu", &self.htu)
-            .field("jti", &self.jti)
-            .field("issued_at_secs", &self.issued_at_secs)
-            .field("nonce_used", &self.nonce_used.as_ref().map(|_| "[PRESENT]"))
-            .finish()
-    }
-}
-
-impl From<DpopProofOutput> for FfiDpopProofResult {
-    fn from(out: DpopProofOutput) -> Self {
-        Self {
-            proof_jwt: out.proof_jwt.as_str().to_owned(),
-            jwk_thumbprint: out.jwk_thumbprint,
-            htm: out.htm,
-            htu: out.htu,
-            jti: out.jti,
-            issued_at_secs: out.issued_at_secs,
-            nonce_used: out.nonce_used,
-        }
-    }
-}
-
-/// Fenced refresh ticket returned by `begin_refresh` and passed to `commit_refresh`/`abort_refresh`.
+/// Non-secret fenced refresh ticket returned by `begin_refresh`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
 pub struct FfiRefreshTicket {
     pub session_generation: u64,
@@ -341,11 +245,179 @@ impl From<RefreshStartOutcome> for FfiRefreshStartOutcome {
     }
 }
 
-/// Verified OAuth callback code/state returned across UniFFI (redacted `Debug`).
-#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+/// Opaque UniFFI object carrying credentials into `sign_in` and `commit_refresh`.
+///
+/// Stored as an opaque `uniffi::Object` (NOT a Kotlin `data class`) with `Zeroizing<String>`
+/// buffers and redacted `Display`/`Debug` so tokens never leak via `toString()`.
+#[derive(uniffi::Object)]
+#[uniffi::export(Display, Debug)]
+pub struct FfiCloudTokensInput {
+    account_id: String,
+    access_token: Zeroizing<String>,
+    refresh_token: Option<Zeroizing<String>>,
+    expires_at_ms: u64,
+    dpop_thumbprint: Option<String>,
+}
+
+impl FfiCloudTokensInput {
+    pub(crate) fn to_core(&self) -> StoredCloudTokens {
+        StoredCloudTokens {
+            account_id: self.account_id.clone(),
+            access_token: self.access_token.clone(),
+            refresh_token: self.refresh_token.clone(),
+            expires_at_ms: self.expires_at_ms,
+            dpop_thumbprint: self.dpop_thumbprint.clone(),
+        }
+    }
+}
+
+impl fmt::Debug for FfiCloudTokensInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FfiCloudTokensInput")
+            .field("account_id", &self.account_id)
+            .field("access_token", &"[REDACTED]")
+            .field(
+                "refresh_token",
+                &self.refresh_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("expires_at_ms", &self.expires_at_ms)
+            .field("dpop_thumbprint", &self.dpop_thumbprint)
+            .finish()
+    }
+}
+
+impl fmt::Display for FfiCloudTokensInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "FfiCloudTokensInput(account_id={}, access_token=[REDACTED], refresh_token=[REDACTED])",
+            self.account_id
+        )
+    }
+}
+
+#[uniffi::export]
+impl FfiCloudTokensInput {
+    #[uniffi::constructor]
+    pub fn new(
+        account_id: String,
+        access_token: String,
+        refresh_token: Option<String>,
+        expires_at_ms: u64,
+        dpop_thumbprint: Option<String>,
+    ) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            account_id,
+            access_token: Zeroizing::new(access_token),
+            refresh_token: refresh_token.map(Zeroizing::new),
+            expires_at_ms,
+            dpop_thumbprint,
+        })
+    }
+}
+
+/// Opaque UniFFI object holding a minted RFC 9449 DPoP proof JWT with redacted `Display`/`Debug`
+/// so Swift/Kotlin `toString()` / string interpolation never prints raw proofs or nonces.
+#[derive(uniffi::Object)]
+#[uniffi::export(Display, Debug)]
+pub struct FfiDpopProofResult {
+    proof_jwt: Zeroizing<String>,
+    jwk_thumbprint: String,
+    htm: String,
+    htu: String,
+    jti: String,
+    issued_at_secs: u64,
+    nonce_used: Option<String>,
+}
+
+impl From<DpopProofOutput> for FfiDpopProofResult {
+    fn from(out: DpopProofOutput) -> Self {
+        Self {
+            proof_jwt: out.proof_jwt,
+            jwk_thumbprint: out.jwk_thumbprint,
+            htm: out.htm,
+            htu: out.htu,
+            jti: out.jti,
+            issued_at_secs: out.issued_at_secs,
+            nonce_used: out.nonce_used,
+        }
+    }
+}
+
+impl fmt::Debug for FfiDpopProofResult {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FfiDpopProofResult")
+            .field("proof_jwt", &"[REDACTED]")
+            .field("jwk_thumbprint", &self.jwk_thumbprint)
+            .field("htm", &self.htm)
+            .field("htu", &self.htu)
+            .field("jti", &self.jti)
+            .field("issued_at_secs", &self.issued_at_secs)
+            .field(
+                "nonce_used",
+                &self.nonce_used.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
+}
+
+impl fmt::Display for FfiDpopProofResult {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "FfiDpopProofResult(htm={}, htu={}, jkt={}, proof_jwt=[REDACTED])",
+            self.htm, self.htu, self.jwk_thumbprint
+        )
+    }
+}
+
+#[uniffi::export]
+impl FfiDpopProofResult {
+    pub fn proof_jwt(&self) -> String {
+        self.proof_jwt.as_str().to_owned()
+    }
+
+    pub fn jwk_thumbprint(&self) -> String {
+        self.jwk_thumbprint.clone()
+    }
+
+    pub fn htm(&self) -> String {
+        self.htm.clone()
+    }
+
+    pub fn htu(&self) -> String {
+        self.htu.clone()
+    }
+
+    pub fn jti(&self) -> String {
+        self.jti.clone()
+    }
+
+    pub fn issued_at_secs(&self) -> u64 {
+        self.issued_at_secs
+    }
+
+    pub fn nonce_used(&self) -> Option<String> {
+        self.nonce_used.clone()
+    }
+}
+
+/// Opaque UniFFI object holding a verified OAuth callback code and state with redacted
+/// `Display`/`Debug` so Swift/Kotlin `toString()` never prints raw authorization codes or state.
+#[derive(uniffi::Object)]
+#[uniffi::export(Display, Debug)]
 pub struct FfiOAuthCallbackResult {
-    pub code: String,
-    pub state: String,
+    code: Zeroizing<String>,
+    state: Zeroizing<String>,
+}
+
+impl From<OAuthCallbackOutcome> for FfiOAuthCallbackResult {
+    fn from(outcome: OAuthCallbackOutcome) -> Self {
+        Self {
+            code: outcome.code,
+            state: outcome.state,
+        }
+    }
 }
 
 impl fmt::Debug for FfiOAuthCallbackResult {
@@ -357,11 +429,19 @@ impl fmt::Debug for FfiOAuthCallbackResult {
     }
 }
 
-impl From<OAuthCallbackOutcome> for FfiOAuthCallbackResult {
-    fn from(outcome: OAuthCallbackOutcome) -> Self {
-        Self {
-            code: outcome.code.as_str().to_owned(),
-            state: outcome.state.as_str().to_owned(),
-        }
+impl fmt::Display for FfiOAuthCallbackResult {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("FfiOAuthCallbackResult(code=[REDACTED], state=[REDACTED])")
+    }
+}
+
+#[uniffi::export]
+impl FfiOAuthCallbackResult {
+    pub fn code(&self) -> String {
+        self.code.as_str().to_owned()
+    }
+
+    pub fn state(&self) -> String {
+        self.state.as_str().to_owned()
     }
 }

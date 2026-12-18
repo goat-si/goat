@@ -2,7 +2,9 @@
 
 use crate::contracts::{CoreContractError, DpopSignerError, SecretStoreError};
 use serde::{Deserialize, Serialize};
+use std::fmt;
 use thiserror::Error;
+use url::Url;
 
 /// RFC 9449 DPoP JWT `typ` header value.
 pub const DPOP_JWT_TYP: &str = "dpop+jwt";
@@ -25,10 +27,10 @@ pub const DEFAULT_MAX_DPOP_NONCE_ORIGINS: usize = 32;
 /// Maximum accepted raw token material length in bytes.
 pub const MAX_TOKEN_BYTES: usize = 16 * 1024;
 
-/// Logical `SecretStore` key holding the serialized cloud session token bundle.
+/// Logical `SecretStore` key holding the atomic versioned cloud session bundle.
 pub const CLOUD_TOKENS_SECRET_KEY: &str = "goat.cloud.session.tokens.v1";
 
-/// Logical `SecretStore` key holding the serialized non-secret cloud session metadata.
+/// Legacy secondary metadata key cleaned up during session wipe for backward compatibility.
 pub const CLOUD_META_SECRET_KEY: &str = "goat.cloud.session.meta.v1";
 
 /// Allowlisted custom mobile OAuth callback schemes.
@@ -54,12 +56,40 @@ pub struct CloudSessionMeta {
 }
 
 /// Input parameters for minting a DPoP proof JWT bound to an HTTP request.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// `Debug` redacts URL query/fragment/userinfo and `nonce` so URL query tokens and server nonces
+/// never leak into diagnostic logs.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DpopProofRequest {
     pub http_method: String,
     pub target_url: String,
     pub nonce: Option<String>,
+}
+
+impl fmt::Debug for DpopProofRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let safe_url = redact_url_for_debug(&self.target_url);
+        f.debug_struct("DpopProofRequest")
+            .field("http_method", &self.http_method)
+            .field("target_url", &safe_url)
+            .field("nonce", &self.nonce.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
+}
+
+/// Strip userinfo, query parameters, and fragments from a URL before diagnostic display.
+pub(crate) fn redact_url_for_debug(raw: &str) -> String {
+    match Url::parse(raw.trim()) {
+        Ok(mut parsed) => {
+            let _ = parsed.set_username("");
+            let _ = parsed.set_password(None);
+            parsed.set_query(None);
+            parsed.set_fragment(None);
+            parsed.to_string()
+        }
+        Err(_) => "[REDACTED_URL]".to_owned(),
+    }
 }
 
 /// Origin validation policy enforced for cloud auth and DPoP target URLs.

@@ -4,6 +4,7 @@
 //! `crates/goat2-client-ffi/src/cloud_auth_ffi.rs` (+ `cloud_auth_ffi/**`).
 
 pub mod dpop;
+mod nonce_cache;
 pub mod session;
 pub mod tokens;
 pub mod types;
@@ -16,7 +17,8 @@ pub use dpop::{
     DpopHashProvider, DpopProofInput, DpopProofOutput, PureSha256, compute_access_token_hash,
     compute_jwk_thumbprint, mint_dpop_proof,
 };
-pub use session::CloudAuthSession;
+pub use nonce_cache::PreparedDpopMint;
+pub use session::{CloudAuthSession, VaultOpKind, VaultOpLease};
 pub use tokens::{RefreshStartOutcome, RefreshTicket, StoredCloudTokens, TokenVault};
 pub use types::{
     ALLOWED_OAUTH_SCHEMES, CLOUD_META_SECRET_KEY, CLOUD_TOKENS_SECRET_KEY, CloudAuthConfig,

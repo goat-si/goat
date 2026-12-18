@@ -6,27 +6,29 @@
 //!
 //! Invariants:
 //! - Strictly synchronous UniFFI calls (no async futures).
-//! - Panic-contained via `catch_unwind` + lock poison detection -> [`FfiRpcError::Poisoned`].
+//! - Lock is acquired INSIDE `catch_unwind` so a panic poisons the handle fail-closed.
 //! - Zero `unwrap()` / `expect()` in production paths.
-//! - Redacted fixed-reason error mapping so untrusted frame text never leaks into logs.
+//! - Redacted fixed-reason error mapping (no Kotlin `message` override collisions).
 
+mod errors;
 mod types;
 
 #[cfg(test)]
 mod tests;
 
+pub use errors::{FfiRpcError, FfiRpcErrorPayload};
 pub use goat2_client_core::rpc::{DEFAULT_RPC_TIMEOUT_MS, RpcError, WS_CLOSE_REVOKED};
 pub use types::{
-    FfiRpcAttachedSocket, FfiRpcCloseReport, FfiRpcError, FfiRpcErrorPayload, FfiRpcFailedRequest,
+    FfiRpcAttachOutcome, FfiRpcAttachedSocket, FfiRpcCloseReport, FfiRpcFailedRequest,
     FfiRpcInboundEvent, FfiRpcOutboundFrame, FfiRpcRequestSpec, FfiRpcResponseEnvelope,
-    FfiRpcSessionConfig, FfiRpcSessionSnapshot, FfiStreamTopic,
+    FfiRpcSessionConfig, FfiRpcSessionSnapshot, FfiRpcWireProtocol, FfiStreamTopic,
 };
 
 use goat2_client_core::rpc::{RpcMultiplexer, RpcSessionConfig};
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex};
 
-/// Default Host WS JSON-RPC multiplexer configuration exported to Swift and Kotlin.
+/// Default Host WS RPC multiplexer configuration exported to Swift and Kotlin.
 #[uniffi::export]
 pub fn default_rpc_session_config() -> FfiRpcSessionConfig {
     RpcSessionConfig::default().into()
@@ -43,18 +45,17 @@ impl HostRpcClientHandle {
     where
         F: FnOnce(&mut RpcMultiplexer) -> Result<T, FfiRpcError>,
     {
-        let mut guard = self.inner.lock().map_err(|_| FfiRpcError::Poisoned)?;
-        std::panic::catch_unwind(AssertUnwindSafe(|| op(&mut guard))).unwrap_or(Err(
-            FfiRpcError::Internal {
-                reason: "unexpected RPC operation panic".into(),
-            },
-        ))
+        std::panic::catch_unwind(AssertUnwindSafe(|| {
+            let mut guard = self.inner.lock().map_err(|_| FfiRpcError::Poisoned)?;
+            op(&mut guard)
+        }))
+        .unwrap_or(Err(FfiRpcError::Poisoned))
     }
 }
 
 #[uniffi::export]
 impl HostRpcClientHandle {
-    /// Construct a handle with default bounds (`8 MiB` frame cap, `30s` timeout, `256` pending, `512` subs).
+    /// Construct a handle with default bounds (`HostWs` protocol, `8 MiB` cap, `30s` timeout).
     #[uniffi::constructor]
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
@@ -72,15 +73,16 @@ impl HostRpcClientHandle {
         }))
     }
 
-    /// Attach `socket_id` as the sole active socket for `environment_id`.
+    /// Attach `socket_id` as the sole active socket for `environment_id`, returning its fresh
+    /// monotonic `attachment_epoch`.
     pub fn attach_socket(
         &self,
         environment_id: String,
         socket_id: String,
-    ) -> Result<Option<FfiRpcCloseReport>, FfiRpcError> {
+    ) -> Result<FfiRpcAttachOutcome, FfiRpcError> {
         self.with_mux(|mux| {
             mux.attach_socket(&environment_id, &socket_id)
-                .map(|opt| opt.map(Into::into))
+                .map(Into::into)
                 .map_err(Into::into)
         })
     }
@@ -90,18 +92,27 @@ impl HostRpcClientHandle {
         self.with_mux(|mux| mux.clear_revocation(&environment_id).map_err(Into::into))
     }
 
-    /// Allocate a monotonic request ID, register its deadline at `now_ms`, and encode the frame.
+    /// Allocate a monotonic correlation ID, register its deadline at `now_ms`, and encode the
+    /// outbound frame while keeping `client_request_id` (idempotency) separate from correlation.
     pub fn begin_request(
         &self,
         spec: FfiRpcRequestSpec,
         socket_id: String,
+        attachment_epoch: u64,
+        client_request_id: Option<String>,
         now_ms: u64,
     ) -> Result<FfiRpcOutboundFrame, FfiRpcError> {
         let core_spec = spec.into();
         self.with_mux(|mux| {
-            mux.begin_request(&core_spec, &socket_id, now_ms)
-                .map(Into::into)
-                .map_err(Into::into)
+            mux.begin_request(
+                &core_spec,
+                &socket_id,
+                attachment_epoch,
+                client_request_id.as_deref(),
+                now_ms,
+            )
+            .map(Into::into)
+            .map_err(Into::into)
         })
     }
 
@@ -124,18 +135,26 @@ impl HostRpcClientHandle {
         })
     }
 
-    /// Register a stream subscription on the active socket and encode its subscribe frame.
+    /// Register a stream subscription on the active attachment and encode its subscribe frame.
     pub fn subscribe(
         &self,
         scope_id: String,
         socket_id: String,
+        attachment_epoch: u64,
         topic: FfiStreamTopic,
+        params_json: Option<String>,
     ) -> Result<FfiRpcOutboundFrame, FfiRpcError> {
         let core_topic = topic.into();
         self.with_mux(|mux| {
-            mux.subscribe(&scope_id, &socket_id, core_topic)
-                .map(Into::into)
-                .map_err(Into::into)
+            mux.subscribe(
+                &scope_id,
+                &socket_id,
+                attachment_epoch,
+                core_topic,
+                params_json.as_deref(),
+            )
+            .map(Into::into)
+            .map_err(Into::into)
         })
     }
 
@@ -160,15 +179,16 @@ impl HostRpcClientHandle {
         })
     }
 
-    /// Validate, fence, and route one raw inbound host WebSocket JSON frame.
+    /// Validate, epoch-fence, and route one raw inbound host WebSocket JSON frame.
     pub fn handle_ingress_frame(
         &self,
         environment_id: String,
         socket_id: String,
+        attachment_epoch: u64,
         raw_json: String,
     ) -> Result<FfiRpcInboundEvent, FfiRpcError> {
         self.with_mux(|mux| {
-            mux.handle_ingress_frame(&environment_id, &socket_id, &raw_json)
+            mux.handle_ingress_frame(&environment_id, &socket_id, attachment_epoch, &raw_json)
                 .map(Into::into)
                 .map_err(Into::into)
         })
@@ -179,10 +199,11 @@ impl HostRpcClientHandle {
         &self,
         environment_id: String,
         socket_id: String,
+        attachment_epoch: u64,
         close_code: Option<u16>,
     ) -> Result<FfiRpcCloseReport, FfiRpcError> {
         self.with_mux(|mux| {
-            mux.on_socket_closed(&environment_id, &socket_id, close_code)
+            mux.on_socket_closed(&environment_id, &socket_id, attachment_epoch, close_code)
                 .map(Into::into)
                 .map_err(Into::into)
         })

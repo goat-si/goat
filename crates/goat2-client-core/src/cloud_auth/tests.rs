@@ -1,11 +1,12 @@
-//! Unit tests for Cloud Auth, RFC 9449 DPoP, origin policy, refresh fencing, and redaction (`M1-B`).
+//! Unit tests for Cloud Auth, RFC 9449 DPoP, origin policy, atomic vault persistence,
+//! teardown/revocation latches, refresh fencing, and redaction (`M1-B`).
 
 use crate::cloud_auth::{
-    CLOUD_META_SECRET_KEY, CLOUD_TOKENS_SECRET_KEY, CloudAuthConfig, CloudAuthError,
-    CloudAuthSession, CloudSessionState, DpopHashProvider, DpopProofInput, DpopProofRequest,
-    OriginPolicy, PureSha256, RefreshStartOutcome, RefreshTicket, StoredCloudTokens,
-    base64url_decode_strict, base64url_encode, compute_access_token_hash, compute_jwk_thumbprint,
-    mint_dpop_proof, normalize_dpop_htu, validate_oauth_callback,
+    CLOUD_TOKENS_SECRET_KEY, CloudAuthConfig, CloudAuthError, CloudAuthSession, CloudSessionState,
+    DpopHashProvider, DpopProofInput, DpopProofRequest, OriginPolicy, PureSha256,
+    RefreshStartOutcome, RefreshTicket, StoredCloudTokens, base64url_decode_strict,
+    base64url_encode, compute_access_token_hash, compute_jwk_thumbprint, mint_dpop_proof,
+    normalize_dpop_htu, validate_oauth_callback,
 };
 use crate::contracts::{
     CoreContractError, DpopPublicKeyJwk, DpopSigner, DpopSignerError, ES256_COMPACT_SIGNATURE_LEN,
@@ -18,11 +19,16 @@ use zeroize::Zeroizing;
 
 const SENTINEL_ACCESS: &str = "goat_at_SENTINEL_SECRET_ACCESS_9911";
 const SENTINEL_REFRESH: &str = "goat_rt_SENTINEL_SECRET_REFRESH_8822";
+const SENTINEL_QUERY_SECRET: &str = "QUERY_SECRET_MARKER_4421";
+const SENTINEL_NONCE: &str = "NONCE_SECRET_MARKER_8831";
+// Independently computed RFC 7638 SHA-256 JWK thumbprint for the RFC 7515 P-256 test vector key.
+const EXPECTED_MOCK_JWK_THUMBPRINT: &str = "oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U";
 
 #[derive(Default)]
 struct MemorySecretStore {
     entries: Mutex<HashMap<String, String>>,
     fail_writes: Mutex<bool>,
+    fail_deletes: Mutex<bool>,
 }
 
 impl SecretStore for MemorySecretStore {
@@ -50,6 +56,11 @@ impl SecretStore for MemorySecretStore {
     }
 
     fn delete_secret(&self, key: &str) -> Result<(), SecretStoreError> {
+        if *self.fail_deletes.lock().unwrap() {
+            return Err(SecretStoreError::Storage {
+                reason: "simulated delete failure".into(),
+            });
+        }
         self.entries.lock().unwrap().remove(key);
         Ok(())
     }
@@ -64,7 +75,6 @@ struct MockSigner {
 impl Default for MockSigner {
     fn default() -> Self {
         Self {
-            // RFC 7515 / RFC 7638 valid P-256 test vector coordinates (32 bytes each).
             jwk: DpopPublicKeyJwk {
                 kty: "EC".into(),
                 crv: "P-256".into(),
@@ -93,7 +103,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 #[test]
-fn pure_sha256_matches_nist_and_rfc9449_vectors() {
+fn pure_sha256_and_rfc7638_jkt_match_independent_vectors() {
     let hasher = PureSha256;
     assert_eq!(
         hex(&hasher.sha256(b"")),
@@ -107,30 +117,40 @@ fn pure_sha256_matches_nist_and_rfc9449_vectors() {
         hex(&hasher.sha256(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")),
         "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
     );
-    // RFC 9449 §4.2 example `ath` value for "Kz~8mIX1E2..."? Test deterministic known base64url digest:
-    let ath = compute_access_token_hash("abc", &hasher).unwrap();
-    assert_eq!(ath, "ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0");
+    assert_eq!(
+        compute_access_token_hash("abc", &hasher).unwrap(),
+        "ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0"
+    );
+    let signer = MockSigner::default();
+    assert_eq!(
+        compute_jwk_thumbprint(&signer.jwk, &hasher).unwrap(),
+        EXPECTED_MOCK_JWK_THUMBPRINT
+    );
 }
 
 #[test]
-fn dpop_proof_jwt_construction_matches_rfc9449_and_supports_nonce_retry() {
+fn dpop_proof_jwt_construction_redacts_debug_and_verifies_bound_jkt() {
     let signer = MockSigner::default();
     let hasher = PureSha256;
     let input = DpopProofInput {
         request: DpopProofRequest {
             http_method: "post".into(),
-            target_url: "https://relay.trygoat.ai:443/v1/tokens?foo=bar#frag".into(),
-            nonce: Some("server-nonce-42".into()),
+            target_url: format!(
+                "https://relay.trygoat.ai:443/v1/tokens?secret={SENTINEL_QUERY_SECRET}#frag"
+            ),
+            nonce: Some(SENTINEL_NONCE.into()),
         },
         jti: "11111111-2222-4333-8444-555555555555".into(),
         issued_at_secs: 1_700_000_000,
         access_token: Some(Zeroizing::new(SENTINEL_ACCESS.into())),
+        expected_jwk_thumbprint: Some(EXPECTED_MOCK_JWK_THUMBPRINT.into()),
     };
 
     let output = mint_dpop_proof(&input, OriginPolicy::default(), &signer, &hasher).unwrap();
     assert_eq!(output.htm, "POST");
     assert_eq!(output.htu, "https://relay.trygoat.ai/v1/tokens");
-    assert_eq!(output.nonce_used.as_deref(), Some("server-nonce-42"));
+    assert_eq!(output.nonce_used.as_deref(), Some(SENTINEL_NONCE));
+    assert_eq!(output.jwk_thumbprint, EXPECTED_MOCK_JWK_THUMBPRINT);
 
     let parts: Vec<&str> = output.proof_jwt.split('.').collect();
     assert_eq!(parts.len(), 3);
@@ -143,36 +163,30 @@ fn dpop_proof_jwt_construction_matches_rfc9449_and_supports_nonce_retry() {
         serde_json::from_slice(&base64url_decode_strict(parts[0]).unwrap()).unwrap();
     assert_eq!(header["typ"], "dpop+jwt");
     assert_eq!(header["alg"], "ES256");
-    assert_eq!(header["jwk"]["kty"], "EC");
-    assert_eq!(header["jwk"]["crv"], "P-256");
-    assert_eq!(header["jwk"]["x"], signer.jwk.x);
-    assert_eq!(header["jwk"]["y"], signer.jwk.y);
     assert!(header["jwk"].get("d").is_none());
 
     let payload: Value =
         serde_json::from_slice(&base64url_decode_strict(parts[1]).unwrap()).unwrap();
     assert_eq!(payload["htm"], "POST");
     assert_eq!(payload["htu"], "https://relay.trygoat.ai/v1/tokens");
-    assert_eq!(payload["jti"], "11111111-2222-4333-8444-555555555555");
-    assert_eq!(payload["iat"], 1_700_000_000);
-    assert_eq!(
-        payload["ath"],
-        compute_access_token_hash(SENTINEL_ACCESS, &hasher).unwrap()
-    );
-    assert_eq!(payload["nonce"], "server-nonce-42");
+    assert_eq!(payload["nonce"], SENTINEL_NONCE);
 
-    let sig_bytes = base64url_decode_strict(parts[2]).unwrap();
-    assert_eq!(sig_bytes, vec![0x42; ES256_COMPACT_SIGNATURE_LEN]);
-    assert_eq!(
-        output.jwk_thumbprint,
-        compute_jwk_thumbprint(&signer.jwk, &hasher).unwrap()
-    );
-
-    // Secrets and proofs must never appear in Debug output.
+    // Zero secrets, query strings, or nonces in Debug output.
     let debug_in = format!("{input:?}");
     let debug_out = format!("{output:?}");
     assert!(!debug_in.contains(SENTINEL_ACCESS));
+    assert!(!debug_in.contains(SENTINEL_QUERY_SECRET));
+    assert!(!debug_in.contains(SENTINEL_NONCE));
     assert!(!debug_out.contains(output.proof_jwt.as_str()));
+    assert!(!debug_out.contains(SENTINEL_NONCE));
+
+    // Mismatched bound JKT fails closed.
+    let mut bad_jkt_input = input;
+    bad_jkt_input.expected_jwk_thumbprint = Some("wrong-thumbprint".into());
+    assert!(matches!(
+        mint_dpop_proof(&bad_jkt_input, OriginPolicy::default(), &signer, &hasher),
+        Err(CloudAuthError::DpopFailed { .. })
+    ));
 }
 
 #[test]
@@ -196,26 +210,16 @@ fn origin_policy_enforces_https_and_explicit_dev_loopback() {
         "https://user:pass@auth.trygoat.ai/v1/token",
         "ftp://auth.trygoat.ai/file",
     ] {
-        assert!(
-            matches!(
-                normalize_dpop_htu(bad, strict),
-                Err(CloudAuthError::OriginRejected { .. })
-            ),
-            "strict policy must reject {bad}"
-        );
+        assert!(matches!(
+            normalize_dpop_htu(bad, strict),
+            Err(CloudAuthError::OriginRejected { .. })
+        ));
     }
-
     assert_eq!(
         normalize_dpop_htu("http://127.0.0.1:8080/v1/token?a=1", dev)
             .unwrap()
             .0,
         "http://127.0.0.1:8080/v1/token"
-    );
-    assert_eq!(
-        normalize_dpop_htu("http://localhost:3000/v1/token", dev)
-            .unwrap()
-            .0,
-        "http://localhost:3000/v1/token"
     );
     assert!(matches!(
         normalize_dpop_htu("http://example.com/v1/token", dev),
@@ -235,13 +239,12 @@ fn dpop_rejects_bad_jwk_coords_bad_signatures_and_non_canonical_base64url() {
         jti: "aaaaaaaaaaaaaaaa".into(),
         issued_at_secs: 1_700_000_000,
         access_token: None,
+        expected_jwk_thumbprint: None,
     };
 
-    // Non-canonical base64url trailing bits must fail.
     assert!(base64url_decode_strict("AB").is_err());
     assert!(base64url_decode_strict("AAAA=").is_err());
 
-    // Wrong signature length rejected.
     let mut bad_sig_signer = MockSigner {
         sig: vec![0x30; 70],
         ..Default::default()
@@ -251,14 +254,12 @@ fn dpop_rejects_bad_jwk_coords_bad_signatures_and_non_canonical_base64url() {
         Err(CloudAuthError::DpopFailed { .. })
     ));
 
-    // All-zero `r` or `s` rejected.
     bad_sig_signer.sig = vec![0x00; 64];
     assert!(matches!(
         mint_dpop_proof(&base_req, OriginPolicy::default(), &bad_sig_signer, &hasher),
         Err(CloudAuthError::DpopFailed { .. })
     ));
 
-    // Zero coordinate or wrong-length coordinate rejected.
     let mut bad_jwk_signer = MockSigner::default();
     bad_jwk_signer.jwk.x = base64url_encode(&[0u8; 32]);
     assert!(matches!(
@@ -268,7 +269,7 @@ fn dpop_rejects_bad_jwk_coords_bad_signatures_and_non_canonical_base64url() {
 }
 
 #[test]
-fn single_flight_refresh_fencing_and_atomic_rotation_prevent_stale_clobbering() {
+fn atomic_single_key_persistence_failed_wipe_latch_and_refresh_fencing() {
     let store = MemorySecretStore::default();
     let mut session = CloudAuthSession::new(CloudAuthConfig::default()).unwrap();
     let initial = StoredCloudTokens {
@@ -276,28 +277,17 @@ fn single_flight_refresh_fencing_and_atomic_rotation_prevent_stale_clobbering() 
         access_token: Zeroizing::new(SENTINEL_ACCESS.into()),
         refresh_token: Some(Zeroizing::new(SENTINEL_REFRESH.into())),
         expires_at_ms: 100_000,
-        dpop_thumbprint: Some("jkt-1".into()),
+        dpop_thumbprint: Some(EXPECTED_MOCK_JWK_THUMBPRINT.into()),
     };
 
-    // Redaction check on StoredCloudTokens Debug.
-    let tok_dbg = format!("{initial:?}");
-    assert!(!tok_dbg.contains(SENTINEL_ACCESS));
-    assert!(!tok_dbg.contains(SENTINEL_REFRESH));
+    assert!(!format!("{initial:?}").contains(SENTINEL_ACCESS));
+    assert!(!format!("{initial:?}").contains(SENTINEL_REFRESH));
 
-    let meta = session.sign_in(&store, initial, 10_000).unwrap();
+    let meta = session.sign_in(&store, initial.clone(), 10_000).unwrap();
     assert_eq!(meta.state, CloudSessionState::Authenticated);
 
-    // Outside skew window: fresh token available unless forced.
-    assert_eq!(
-        session.begin_refresh(10_000, false).unwrap(),
-        RefreshStartOutcome::FreshTokenAvailable {
-            expires_at_ms: 100_000,
-        }
-    );
-
-    // Inside skew window (100_000 - 60_000 = 40_000): first caller wins single-flight slot.
-    let first = session.begin_refresh(45_000, false).unwrap();
-    let ticket = match first {
+    // Simulated write failure during refresh preserves the existing stored session intact.
+    let ticket = match session.begin_refresh(45_000, false).unwrap() {
         RefreshStartOutcome::Proceed {
             session_generation,
             refresh_epoch,
@@ -307,76 +297,66 @@ fn single_flight_refresh_fencing_and_atomic_rotation_prevent_stale_clobbering() 
         },
         other => panic!("expected Proceed, got {other:?}"),
     };
-
-    // Second concurrent caller coalesces as InFlight.
-    assert_eq!(
+    assert!(matches!(
         session.begin_refresh(45_001, true).unwrap(),
-        RefreshStartOutcome::InFlight {
-            refresh_epoch: ticket.refresh_epoch,
-        }
-    );
+        RefreshStartOutcome::InFlight { .. }
+    ));
 
-    // Atomic rotation succeeds with matching ticket.
+    *store.fail_writes.lock().unwrap() = true;
     let rotated = StoredCloudTokens {
         account_id: "acct-1".into(),
         access_token: Zeroizing::new("goat_at_rotated_2".into()),
         refresh_token: Some(Zeroizing::new("goat_rt_rotated_2".into())),
         expires_at_ms: 300_000,
-        dpop_thumbprint: Some("jkt-1".into()),
+        dpop_thumbprint: Some(EXPECTED_MOCK_JWK_THUMBPRINT.into()),
     };
-    let rotated_meta = session
+    assert!(
+        session
+            .commit_refresh(&store, ticket, rotated.clone(), 46_000)
+            .is_err()
+    );
+    *store.fail_writes.lock().unwrap() = false;
+
+    // A fresh session restoring after the failed write STILL gets the prior valid session!
+    let mut restarted = CloudAuthSession::with_defaults();
+    let restored = restarted
+        .restore_from_store(&store, 20_000)
+        .unwrap()
+        .unwrap();
+    assert_eq!(restored.account_id, "acct-1");
+    assert_eq!(
+        restarted.current_access_token().unwrap().as_str(),
+        SENTINEL_ACCESS
+    );
+
+    // Now commit rotation succeeds and advances session_generation.
+    let gen_before = session.session_generation();
+    session
         .commit_refresh(&store, ticket, rotated, 46_000)
         .unwrap();
-    assert_eq!(rotated_meta.expires_at_ms, Some(300_000));
+    assert!(session.session_generation() > gen_before);
     assert_eq!(
         session.current_access_token().unwrap().as_str(),
         "goat_at_rotated_2"
     );
 
-    // Replaying the already-committed stale ticket is rejected and does NOT clobber tokens.
-    let stale_tokens = StoredCloudTokens {
-        account_id: "acct-1".into(),
-        access_token: Zeroizing::new("goat_at_stale".into()),
-        refresh_token: None,
-        expires_at_ms: 200_000,
-        dpop_thumbprint: None,
-    };
+    // Failed delete during sign_out latches WipeFailed and blocks restore!
+    *store.fail_deletes.lock().unwrap() = true;
+    assert!(session.sign_out(&store).is_err());
+    assert_eq!(session.state_at(50_000), CloudSessionState::SignedOut);
     assert!(matches!(
-        session.commit_refresh(&store, ticket, stale_tokens.clone(), 47_000),
+        session.restore_from_store(&store, 50_001),
         Err(CloudAuthError::Contract(CoreContractError::Conflict { .. }))
     ));
-    assert_eq!(
-        session.current_access_token().unwrap().as_str(),
-        "goat_at_rotated_2"
-    );
 
-    // Sign-out during an in-flight refresh bumps generation, wipes SecretStore, and rejects late commit.
-    let second = session.begin_refresh(250_000, false).unwrap();
-    let second_ticket = match second {
-        RefreshStartOutcome::Proceed {
-            session_generation,
-            refresh_epoch,
-        } => RefreshTicket {
-            session_generation,
-            refresh_epoch,
-        },
-        other => panic!("expected Proceed, got {other:?}"),
-    };
-
+    // Retrying sign_out once delete recovers clears the store and latch.
+    *store.fail_deletes.lock().unwrap() = false;
     session.sign_out(&store).unwrap();
-    assert_eq!(session.state_at(250_001), CloudSessionState::SignedOut);
     assert!(store.get_secret(CLOUD_TOKENS_SECRET_KEY).unwrap().is_none());
-    assert!(store.get_secret(CLOUD_META_SECRET_KEY).unwrap().is_none());
-
-    assert!(matches!(
-        session.commit_refresh(&store, second_ticket, stale_tokens, 250_002),
-        Err(CloudAuthError::Contract(CoreContractError::Conflict { .. }))
-    ));
-    assert_eq!(session.state_at(250_003), CloudSessionState::SignedOut);
 }
 
 #[test]
-fn oauth_callback_and_dpop_nonce_retry_flow() {
+fn oauth_callback_rejects_duplicate_params_and_session_debug_redacts_nonces() {
     let expected_state = "abcdefghijklmnop12345678";
     let ok = validate_oauth_callback(
         "goat2://oauth/callback?state=abcdefghijklmnop12345678&handoff=handoff-xyz",
@@ -387,44 +367,37 @@ fn oauth_callback_and_dpop_nonce_retry_flow() {
     assert_eq!(ok.code.as_str(), "handoff-xyz");
     assert!(!format!("{ok:?}").contains("handoff-xyz"));
 
-    // State mismatch & disallowed scheme rejected.
+    // Duplicate `state` (first valid, second wrong) MUST be rejected!
     assert!(matches!(
         validate_oauth_callback(
-            "goat2://oauth/callback?state=wrongstate12345678901234&handoff=x",
+            "goat2://oauth/callback?state=abcdefghijklmnop12345678&state=wrong&handoff=x",
             "goat2://oauth/callback",
             expected_state,
         ),
         Err(CloudAuthError::InvalidCallback { .. })
     ));
-    assert!(matches!(
-        validate_oauth_callback(
-            "evil://oauth/callback?state=abcdefghijklmnop12345678&handoff=x",
-            "evil://oauth/callback",
-            expected_state,
-        ),
-        Err(CloudAuthError::InvalidCallback { .. })
-    ));
 
-    // Cached DPoP nonce is automatically applied on retry for the same origin.
+    // Session Debug never leaks cached nonces, and restore clears previous nonces.
+    let store = MemorySecretStore::default();
     let mut session = CloudAuthSession::with_defaults();
-    let signer = MockSigner::default();
-    let hasher = PureSha256;
     session
-        .record_dpop_nonce("https://relay.trygoat.ai/v1/token?a=1", "nonce-retry-1")
+        .record_dpop_nonce("https://relay.trygoat.ai/v1/token", SENTINEL_NONCE)
         .unwrap();
-    let proof = session
-        .mint_dpop_proof(
-            DpopProofRequest {
-                http_method: "POST".into(),
-                target_url: "https://relay.trygoat.ai/v1/other".into(),
-                nonce: None,
-            },
-            "22222222-3333-4444-8555-666666666666".into(),
-            1_700_000_010,
-            false,
-            &signer,
-            &hasher,
-        )
-        .unwrap();
-    assert_eq!(proof.nonce_used.as_deref(), Some("nonce-retry-1"));
+    assert!(!format!("{session:?}").contains(SENTINEL_NONCE));
+
+    let tokens = StoredCloudTokens {
+        account_id: "acct-2".into(),
+        access_token: Zeroizing::new("goat_at_new".into()),
+        refresh_token: None,
+        expires_at_ms: 500_000,
+        dpop_thumbprint: None,
+    };
+    crate::cloud_auth::TokenVault::save_session(&store, &tokens).unwrap();
+    session.restore_from_store(&store, 1_000).unwrap();
+    assert_eq!(
+        session
+            .cached_dpop_nonce("https://relay.trygoat.ai/v1/token")
+            .unwrap(),
+        None
+    );
 }

@@ -1,103 +1,37 @@
-//! UniFFI record, enum, and fixed-reason error types for `HostRpcClientHandle` (`M1-B`).
+//! UniFFI record and enum types for `HostRpcClientHandle` (`M1-B`).
 
-use goat2_client_core::contracts::{
-    CoreContractError, RpcErrorPayload, RpcRequestSpec, RpcResponseEnvelope,
+use crate::rpc_ffi::errors::{
+    FfiRpcError, FfiRpcErrorPayload, SAFE_INTERNAL, SAFE_INVALID_REQUEST,
 };
+use goat2_client_core::contracts::{RpcRequestSpec, RpcResponseEnvelope};
 use goat2_client_core::rpc::{
-    RpcAttachedSocket, RpcCloseReport, RpcError, RpcFailedRequest, RpcInboundEvent,
-    RpcOutboundFrame, RpcSessionConfig, RpcSessionSnapshot, StreamTopic,
+    RpcAttachOutcome, RpcAttachedSocket, RpcCloseReport, RpcError, RpcFailedRequest,
+    RpcInboundEvent, RpcOutboundFrame, RpcSessionConfig, RpcSessionSnapshot, RpcWireProtocol,
+    StreamTopic,
 };
+use std::fmt;
 
-const SAFE_INVALID_REQUEST: &str = "invalid RPC request parameters";
-const SAFE_MALFORMED_FRAME: &str = "malformed host RPC frame";
-const SAFE_CONFLICT: &str = "RPC session state conflict";
-const SAFE_INTERNAL: &str = "internal RPC multiplexer error";
-
-/// Panic-safe, redacted UniFFI error taxonomy for Host WS JSON-RPC operations.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
-pub enum FfiRpcError {
-    #[error("invalid RPC request: {reason}")]
-    InvalidRequest { reason: String },
-    #[error("RPC request `{request_id}` timed out after {timeout_ms} ms")]
-    Timeout { request_id: String, timeout_ms: u64 },
-    #[error("RPC request `{request_id}` was cancelled")]
-    Cancelled { request_id: String },
-    #[error("host rejected RPC `{method}` (code {code})")]
-    HostError {
-        method: String,
-        code: i64,
-        message: String,
-        data_json: Option<String>,
-    },
-    #[error("session for `{environment_id}` was revoked")]
-    Revoked { environment_id: String },
-    #[error("no active matching socket attached for `{environment_id}`")]
-    SocketNotAttached { environment_id: String },
-    #[error("RPC frame of {bytes} bytes exceeds limit of {limit} bytes")]
-    PayloadTooLarge { bytes: u64, limit: u64 },
-    #[error("malformed host RPC frame: {reason}")]
-    MalformedFrame { reason: String },
-    #[error("RPC capacity exceeded for {resource} (limit {limit})")]
-    CapacityExceeded { resource: String, limit: u64 },
-    #[error("RPC state conflict: {reason}")]
-    Conflict { reason: String },
-    #[error("internal RPC error: {reason}")]
-    Internal { reason: String },
-    #[error("internal panic poisoned the RPC client handle; rebuild it and reconnect")]
-    Poisoned,
+/// Wire protocol spoken by `HostRpcClientHandle`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiRpcWireProtocol {
+    HostWs,
+    JsonRpc2,
 }
 
-impl From<RpcError> for FfiRpcError {
-    fn from(error: RpcError) -> Self {
-        match error {
-            RpcError::InvalidRequest { .. } => Self::InvalidRequest {
-                reason: SAFE_INVALID_REQUEST.into(),
-            },
-            RpcError::Timeout {
-                request_id,
-                timeout_ms,
-            } => Self::Timeout {
-                request_id,
-                timeout_ms,
-            },
-            RpcError::Cancelled { request_id } => Self::Cancelled { request_id },
-            RpcError::HostError { method, payload } => Self::HostError {
-                method,
-                code: payload.code,
-                message: payload.message,
-                data_json: payload.data_json,
-            },
-            RpcError::Revoked { environment_id } => Self::Revoked { environment_id },
-            RpcError::SocketNotAttached { environment_id } => {
-                Self::SocketNotAttached { environment_id }
-            }
-            RpcError::PayloadTooLarge { bytes, limit } => Self::PayloadTooLarge { bytes, limit },
-            RpcError::MalformedFrame { .. } => Self::MalformedFrame {
-                reason: SAFE_MALFORMED_FRAME.into(),
-            },
-            RpcError::Contract(contract) => match contract {
-                CoreContractError::CapacityExceeded { resource, limit } => {
-                    Self::CapacityExceeded { resource, limit }
-                }
-                CoreContractError::Conflict { .. } => Self::Conflict {
-                    reason: SAFE_CONFLICT.into(),
-                },
-                CoreContractError::Revoked { environment_id, .. } => {
-                    Self::Revoked { environment_id }
-                }
-                CoreContractError::InvalidInput { .. }
-                | CoreContractError::InvalidJson { .. }
-                | CoreContractError::InvalidUrl { .. } => Self::InvalidRequest {
-                    reason: SAFE_INVALID_REQUEST.into(),
-                },
-                CoreContractError::NotFound { .. }
-                | CoreContractError::Unauthorized { .. }
-                | CoreContractError::SecretStore(_)
-                | CoreContractError::Transport { .. }
-                | CoreContractError::Internal { .. } => Self::Internal {
-                    reason: SAFE_INTERNAL.into(),
-                },
-            },
+impl From<RpcWireProtocol> for FfiRpcWireProtocol {
+    fn from(p: RpcWireProtocol) -> Self {
+        match p {
+            RpcWireProtocol::HostWs => Self::HostWs,
+            RpcWireProtocol::JsonRpc2 => Self::JsonRpc2,
+        }
+    }
+}
+
+impl From<FfiRpcWireProtocol> for RpcWireProtocol {
+    fn from(p: FfiRpcWireProtocol) -> Self {
+        match p {
+            FfiRpcWireProtocol::HostWs => Self::HostWs,
+            FfiRpcWireProtocol::JsonRpc2 => Self::JsonRpc2,
         }
     }
 }
@@ -105,6 +39,7 @@ impl From<RpcError> for FfiRpcError {
 /// Bounded multiplexer configuration passed across UniFFI.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiRpcSessionConfig {
+    pub wire_protocol: FfiRpcWireProtocol,
     pub max_frame_bytes: u64,
     pub max_pending_requests: u32,
     pub max_active_subscriptions: u32,
@@ -115,6 +50,7 @@ pub struct FfiRpcSessionConfig {
 impl From<RpcSessionConfig> for FfiRpcSessionConfig {
     fn from(cfg: RpcSessionConfig) -> Self {
         Self {
+            wire_protocol: cfg.wire_protocol.into(),
             max_frame_bytes: cfg.max_frame_bytes as u64,
             max_pending_requests: cfg.max_pending_requests as u32,
             max_active_subscriptions: cfg.max_active_subscriptions as u32,
@@ -133,6 +69,7 @@ impl TryFrom<FfiRpcSessionConfig> for RpcSessionConfig {
                 reason: SAFE_INVALID_REQUEST.into(),
             })?;
         let core = Self {
+            wire_protocol: cfg.wire_protocol.into(),
             max_frame_bytes,
             max_pending_requests: cfg.max_pending_requests as usize,
             max_active_subscriptions: cfg.max_active_subscriptions as usize,
@@ -144,13 +81,24 @@ impl TryFrom<FfiRpcSessionConfig> for RpcSessionConfig {
     }
 }
 
-/// Typed host JSON-RPC request descriptor across UniFFI.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+/// Typed host RPC request descriptor across UniFFI (redacted `Debug`).
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiRpcRequestSpec {
     pub environment_id: String,
     pub method: String,
     pub params_json: String,
     pub timeout_ms: Option<u64>,
+}
+
+impl fmt::Debug for FfiRpcRequestSpec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FfiRpcRequestSpec")
+            .field("environment_id", &self.environment_id)
+            .field("method", &self.method)
+            .field("params_json", &"[REDACTED]")
+            .field("timeout_ms", &self.timeout_ms)
+            .finish()
+    }
 }
 
 impl From<FfiRpcRequestSpec> for RpcRequestSpec {
@@ -192,14 +140,30 @@ impl From<StreamTopic> for FfiStreamTopic {
     }
 }
 
-/// Serialized JSON-RPC frame produced for transmission on a fenced socket.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+/// Serialized wire frame produced for transmission on a fenced socket (redacted `Debug`).
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiRpcOutboundFrame {
     pub environment_id: String,
     pub socket_id: String,
+    pub attachment_epoch: u64,
     pub request_id: Option<String>,
+    pub client_request_id: Option<String>,
     pub subscription_id: Option<String>,
     pub payload_json: String,
+}
+
+impl fmt::Debug for FfiRpcOutboundFrame {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FfiRpcOutboundFrame")
+            .field("environment_id", &self.environment_id)
+            .field("socket_id", &self.socket_id)
+            .field("attachment_epoch", &self.attachment_epoch)
+            .field("request_id", &self.request_id)
+            .field("client_request_id", &self.client_request_id)
+            .field("subscription_id", &self.subscription_id)
+            .field("payload_json", &"[REDACTED]")
+            .finish()
+    }
 }
 
 impl From<RpcOutboundFrame> for FfiRpcOutboundFrame {
@@ -207,37 +171,31 @@ impl From<RpcOutboundFrame> for FfiRpcOutboundFrame {
         Self {
             environment_id: frame.environment_id,
             socket_id: frame.socket_id,
+            attachment_epoch: frame.attachment_epoch,
             request_id: frame.request_id,
+            client_request_id: frame.client_request_id,
             subscription_id: frame.subscription_id,
             payload_json: frame.payload_json,
         }
     }
 }
 
-/// Structured JSON-RPC error payload across UniFFI.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiRpcErrorPayload {
-    pub code: i64,
-    pub message: String,
-    pub data_json: Option<String>,
-}
-
-impl From<RpcErrorPayload> for FfiRpcErrorPayload {
-    fn from(payload: RpcErrorPayload) -> Self {
-        Self {
-            code: payload.code,
-            message: payload.message,
-            data_json: payload.data_json,
-        }
-    }
-}
-
-/// Typed host JSON-RPC response envelope across UniFFI.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+/// Typed host response envelope across UniFFI (redacted `Debug`).
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiRpcResponseEnvelope {
     pub request_id: String,
     pub result_json: Option<String>,
     pub error: Option<FfiRpcErrorPayload>,
+}
+
+impl fmt::Debug for FfiRpcResponseEnvelope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FfiRpcResponseEnvelope")
+            .field("request_id", &self.request_id)
+            .field("has_result", &self.result_json.is_some())
+            .field("error", &self.error)
+            .finish()
+    }
 }
 
 impl From<RpcResponseEnvelope> for FfiRpcResponseEnvelope {
@@ -250,38 +208,121 @@ impl From<RpcResponseEnvelope> for FfiRpcResponseEnvelope {
     }
 }
 
-/// Outcome of feeding one raw inbound host WebSocket frame across UniFFI.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+/// Outcome of feeding one raw inbound host WebSocket frame across UniFFI (redacted `Debug`).
+#[derive(Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiRpcInboundEvent {
     Response {
         environment_id: String,
         socket_id: String,
+        attachment_epoch: u64,
         method: String,
         envelope: FfiRpcResponseEnvelope,
     },
     SubscriptionEvent {
         environment_id: String,
         socket_id: String,
+        attachment_epoch: u64,
         subscription_id: String,
         scope_id: String,
+        frame_type: String,
         topic: FfiStreamTopic,
         payload_json: String,
     },
     HostNotification {
         environment_id: String,
         socket_id: String,
+        attachment_epoch: u64,
         method: String,
         params_json: String,
     },
     IgnoredStaleSocket {
         environment_id: String,
         socket_id: String,
+        attachment_epoch: u64,
     },
     IgnoredUnknownId {
         environment_id: String,
         socket_id: String,
+        attachment_epoch: u64,
         id: String,
     },
+}
+
+impl fmt::Debug for FfiRpcInboundEvent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Response {
+                environment_id,
+                socket_id,
+                attachment_epoch,
+                method,
+                envelope,
+            } => f
+                .debug_struct("Response")
+                .field("environment_id", environment_id)
+                .field("socket_id", socket_id)
+                .field("attachment_epoch", attachment_epoch)
+                .field("method", method)
+                .field("envelope", envelope)
+                .finish(),
+            Self::SubscriptionEvent {
+                environment_id,
+                socket_id,
+                attachment_epoch,
+                subscription_id,
+                scope_id,
+                frame_type,
+                topic,
+                ..
+            } => f
+                .debug_struct("SubscriptionEvent")
+                .field("environment_id", environment_id)
+                .field("socket_id", socket_id)
+                .field("attachment_epoch", attachment_epoch)
+                .field("subscription_id", subscription_id)
+                .field("scope_id", scope_id)
+                .field("frame_type", frame_type)
+                .field("topic", topic)
+                .field("payload_json", &"[REDACTED]")
+                .finish(),
+            Self::HostNotification {
+                environment_id,
+                socket_id,
+                attachment_epoch,
+                method,
+                ..
+            } => f
+                .debug_struct("HostNotification")
+                .field("environment_id", environment_id)
+                .field("socket_id", socket_id)
+                .field("attachment_epoch", attachment_epoch)
+                .field("method", method)
+                .field("params_json", &"[REDACTED]")
+                .finish(),
+            Self::IgnoredStaleSocket {
+                environment_id,
+                socket_id,
+                attachment_epoch,
+            } => f
+                .debug_struct("IgnoredStaleSocket")
+                .field("environment_id", environment_id)
+                .field("socket_id", socket_id)
+                .field("attachment_epoch", attachment_epoch)
+                .finish(),
+            Self::IgnoredUnknownId {
+                environment_id,
+                socket_id,
+                attachment_epoch,
+                id,
+            } => f
+                .debug_struct("IgnoredUnknownId")
+                .field("environment_id", environment_id)
+                .field("socket_id", socket_id)
+                .field("attachment_epoch", attachment_epoch)
+                .field("id", id)
+                .finish(),
+        }
+    }
 }
 
 impl From<RpcInboundEvent> for FfiRpcInboundEvent {
@@ -290,54 +331,66 @@ impl From<RpcInboundEvent> for FfiRpcInboundEvent {
             RpcInboundEvent::Response {
                 environment_id,
                 socket_id,
+                attachment_epoch,
                 method,
                 envelope,
             } => Self::Response {
                 environment_id,
                 socket_id,
+                attachment_epoch,
                 method,
                 envelope: envelope.into(),
             },
             RpcInboundEvent::SubscriptionEvent {
                 environment_id,
                 socket_id,
+                attachment_epoch,
                 subscription_id,
                 scope_id,
+                frame_type,
                 topic,
                 payload_json,
             } => Self::SubscriptionEvent {
                 environment_id,
                 socket_id,
+                attachment_epoch,
                 subscription_id,
                 scope_id,
+                frame_type,
                 topic: topic.into(),
                 payload_json,
             },
             RpcInboundEvent::HostNotification {
                 environment_id,
                 socket_id,
+                attachment_epoch,
                 method,
                 params_json,
             } => Self::HostNotification {
                 environment_id,
                 socket_id,
+                attachment_epoch,
                 method,
                 params_json,
             },
             RpcInboundEvent::IgnoredStaleSocket {
                 environment_id,
                 socket_id,
+                attachment_epoch,
             } => Self::IgnoredStaleSocket {
                 environment_id,
                 socket_id,
+                attachment_epoch,
             },
             RpcInboundEvent::IgnoredUnknownId {
                 environment_id,
                 socket_id,
+                attachment_epoch,
                 id,
             } => Self::IgnoredUnknownId {
                 environment_id,
                 socket_id,
+                attachment_epoch,
                 id,
             },
         }
@@ -350,6 +403,7 @@ pub struct FfiRpcFailedRequest {
     pub request_id: String,
     pub environment_id: String,
     pub socket_id: String,
+    pub attachment_epoch: u64,
     pub method: String,
     pub reason: String,
     pub is_revoked: bool,
@@ -368,6 +422,7 @@ impl From<RpcFailedRequest> for FfiRpcFailedRequest {
             request_id: req.request_id,
             environment_id: req.environment_id,
             socket_id: req.socket_id,
+            attachment_epoch: req.attachment_epoch,
             method: req.method,
             reason,
             is_revoked,
@@ -381,6 +436,7 @@ impl From<RpcFailedRequest> for FfiRpcFailedRequest {
 pub struct FfiRpcCloseReport {
     pub environment_id: String,
     pub socket_id: String,
+    pub attachment_epoch: u64,
     pub was_active: bool,
     pub revoked: bool,
     pub failed_requests: Vec<FfiRpcFailedRequest>,
@@ -392,6 +448,7 @@ impl From<RpcCloseReport> for FfiRpcCloseReport {
         Self {
             environment_id: report.environment_id,
             socket_id: report.socket_id,
+            attachment_epoch: report.attachment_epoch,
             was_active: report.was_active,
             revoked: report.revoked,
             failed_requests: report.failed_requests.into_iter().map(Into::into).collect(),
@@ -400,11 +457,32 @@ impl From<RpcCloseReport> for FfiRpcCloseReport {
     }
 }
 
-/// Active `environment_id -> socket_id` fence entry.
+/// Outcome of attaching a socket, carrying its fresh monotonic `attachment_epoch`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiRpcAttachOutcome {
+    pub environment_id: String,
+    pub socket_id: String,
+    pub attachment_epoch: u64,
+    pub previous_socket: Option<FfiRpcCloseReport>,
+}
+
+impl From<RpcAttachOutcome> for FfiRpcAttachOutcome {
+    fn from(out: RpcAttachOutcome) -> Self {
+        Self {
+            environment_id: out.environment_id,
+            socket_id: out.socket_id,
+            attachment_epoch: out.attachment_epoch,
+            previous_socket: out.previous_socket.map(Into::into),
+        }
+    }
+}
+
+/// Active `environment_id -> (socket_id, attachment_epoch)` fence entry.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiRpcAttachedSocket {
     pub environment_id: String,
     pub socket_id: String,
+    pub attachment_epoch: u64,
 }
 
 impl From<RpcAttachedSocket> for FfiRpcAttachedSocket {
@@ -412,6 +490,7 @@ impl From<RpcAttachedSocket> for FfiRpcAttachedSocket {
         Self {
             environment_id: s.environment_id,
             socket_id: s.socket_id,
+            attachment_epoch: s.attachment_epoch,
         }
     }
 }

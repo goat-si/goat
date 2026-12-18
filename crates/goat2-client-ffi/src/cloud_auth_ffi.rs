@@ -8,8 +8,10 @@
 //! - Strictly synchronous UniFFI calls (no async futures).
 //! - Delegates token storage strictly to M1-0's [`SecretStoreBridge`] and ES256 signing strictly
 //!   to [`DpopSignerBridge`], NEVER holding internal locks across foreign callbacks.
+//! - Reserves a non-blocking exclusive backing-vault lease per `SecretStoreBridge` instance BEFORE
+//!   calling out so concurrent handles or reentrant foreign callbacks fail closed with `Conflict`.
 //! - Uses RustCrypto `sha2::Sha256` for `ath`/`jkt` and OS CSPRNG (`getrandom`) for UUIDv4 `jti`.
-//! - Panic-contained, zero `unwrap()` in production paths, fixed-reason redacted error mapping.
+//! - Acquires mutexes inside `catch_unwind` so a panic poisons the handle fail-closed.
 
 mod types;
 
@@ -19,20 +21,21 @@ mod tests;
 pub use goat2_client_core::cloud_auth::CloudAuthError;
 pub use types::{
     FfiCloudAuthConfig, FfiCloudAuthError, FfiCloudSessionMeta, FfiCloudSessionState,
-    FfiCloudTokensInput, FfiDpopProofRequest, FfiDpopProofResult, FfiOAuthCallbackResult,
-    FfiRefreshStartOutcome, FfiRefreshTicket,
+    FfiCloudTokensInput, FfiDpopProofResult, FfiOAuthCallbackResult, FfiRefreshStartOutcome,
+    FfiRefreshTicket,
 };
 
 use crate::dpop_signer_ffi::{DpopSignerBridge, DpopSignerBridgeAdapter};
 use crate::secret_store_ffi::{SecretStoreBridge, SecretStoreBridgeAdapter};
 use goat2_client_core::cloud_auth::{
-    CloudAuthConfig, CloudAuthSession, DpopHashProvider, RefreshTicket, StoredCloudTokens,
+    CloudAuthConfig, CloudAuthSession, DpopHashProvider, DpopProofRequest, RefreshTicket,
     TokenVault, compute_jwk_thumbprint, mint_dpop_proof,
 };
 use goat2_client_core::contracts::DpopSigner;
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::panic::AssertUnwindSafe;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// RustCrypto `sha2::Sha256`-backed hash provider injected into `goat2-client-core::cloud_auth`.
 struct Sha2DpopHasher;
@@ -46,13 +49,47 @@ impl DpopHashProvider for Sha2DpopHasher {
     }
 }
 
+/// Process-wide non-blocking backing-vault lease table keyed by concrete `SecretStoreBridge` data
+/// pointer so multiple handles targeting the same vault (or reentrant callbacks) cannot interleave
+/// mutations on `CLOUD_TOKENS_SECRET_KEY`.
+fn active_vault_leases() -> &'static Mutex<HashSet<usize>> {
+    static LEASES: OnceLock<Mutex<HashSet<usize>>> = OnceLock::new();
+    LEASES.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+struct BackingVaultGuard {
+    key: usize,
+}
+
+impl BackingVaultGuard {
+    fn try_acquire(bridge: &Arc<dyn SecretStoreBridge>) -> Result<Self, FfiCloudAuthError> {
+        let key = Arc::as_ptr(bridge) as *const () as usize;
+        let mut set = active_vault_leases()
+            .lock()
+            .map_err(|_| FfiCloudAuthError::Poisoned)?;
+        if !set.insert(key) {
+            return Err(FfiCloudAuthError::Conflict {
+                reason: "another vault operation is already active on this secret store".into(),
+            });
+        }
+        Ok(Self { key })
+    }
+}
+
+impl Drop for BackingVaultGuard {
+    fn drop(&mut self) {
+        if let Ok(mut set) = active_vault_leases().lock() {
+            set.remove(&self.key);
+        }
+    }
+}
+
 /// Generate a cryptographically random RFC 4122 UUIDv4 string via OS CSPRNG (`getrandom`).
 fn generate_csprng_jti() -> Result<String, FfiCloudAuthError> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(|_| FfiCloudAuthError::DpopFailed {
         reason: "OS CSPRNG unavailable for DPoP jti".into(),
     })?;
-    // RFC 4122 version 4 and variant 10xx bits.
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     Ok(format!(
@@ -82,8 +119,8 @@ pub fn default_cloud_auth_config() -> FfiCloudAuthConfig {
     CloudAuthConfig::default().into()
 }
 
-/// Thread-safe, synchronous UniFFI facade coordinating Cloud Auth sessions, token refresh fencing,
-/// and RFC 9449 DPoP proof minting over platform Keychain/Keystore and CryptoKit/JCA bridges.
+/// Thread-safe, synchronous UniFFI facade coordinating Cloud Auth sessions, single-flight token
+/// refresh fencing, and RFC 9449 DPoP proof minting over platform Keychain/Keystore and CryptoKit/JCA.
 #[derive(uniffi::Object)]
 pub struct CloudAuthManagerHandle {
     session: Mutex<CloudAuthSession>,
@@ -96,15 +133,14 @@ impl CloudAuthManagerHandle {
     where
         F: FnOnce(&mut CloudAuthSession) -> Result<T, FfiCloudAuthError>,
     {
-        let mut guard = self
-            .session
-            .lock()
-            .map_err(|_| FfiCloudAuthError::Poisoned)?;
-        std::panic::catch_unwind(AssertUnwindSafe(|| op(&mut guard))).unwrap_or(Err(
-            FfiCloudAuthError::Internal {
-                reason: "unexpected cloud auth operation panic".into(),
-            },
-        ))
+        std::panic::catch_unwind(AssertUnwindSafe(|| {
+            let mut guard = self
+                .session
+                .lock()
+                .map_err(|_| FfiCloudAuthError::Poisoned)?;
+            op(&mut guard)
+        }))
+        .unwrap_or(Err(FfiCloudAuthError::Poisoned))
     }
 
     fn catch_io<T, F>(op: F) -> Result<T, FfiCloudAuthError>
@@ -137,70 +173,64 @@ impl CloudAuthManagerHandle {
 
     /// Restore any persisted cloud session from the platform secret store.
     ///
-    /// Releases the internal lock before calling `SecretStoreBridge` and verifies generation
-    /// fencing on commit so a concurrent sign-in or sign-out is never clobbered.
+    /// Acquires an exclusive non-blocking vault lease before calling `SecretStoreBridge` (without
+    /// holding the session mutex across FFI) and blocks restore after sign-out/revocation/wipe error.
     pub fn restore_session(
         &self,
         now_ms: u64,
     ) -> Result<Option<FfiCloudSessionMeta>, FfiCloudAuthError> {
-        let expected_generation = self.with_session(|s| Ok(s.session_generation()))?;
-        let loaded = Self::catch_io(|| {
+        let _vault_guard = BackingVaultGuard::try_acquire(self.secret_store.bridge())?;
+        let lease = self.with_session(|s| s.begin_restore_op().map_err(FfiCloudAuthError::from))?;
+
+        let loaded = match Self::catch_io(|| {
             TokenVault::load_session(&self.secret_store).map_err(FfiCloudAuthError::from)
-        })?;
-        let Some((tokens, _stored_meta)) = loaded else {
-            return Ok(None);
+        }) {
+            Ok(val) => val,
+            Err(err) => {
+                let _ = self.with_session(|s| {
+                    s.cancel_vault_op(lease);
+                    Ok(())
+                });
+                return Err(err);
+            }
         };
+
         let meta = self.with_session(|s| {
-            s.apply_restored(expected_generation, tokens, now_ms)
+            s.finish_restore_op(lease, loaded, now_ms)
                 .map_err(FfiCloudAuthError::from)
         })?;
-        Ok(Some(meta.into()))
+        Ok(meta.map(Into::into))
     }
 
-    /// Persist and activate a newly authenticated cloud session.
+    /// Persist and activate a newly authenticated cloud session atomically.
     pub fn sign_in(
         &self,
-        tokens: FfiCloudTokensInput,
+        tokens: Arc<FfiCloudTokensInput>,
         now_ms: u64,
     ) -> Result<FfiCloudSessionMeta, FfiCloudAuthError> {
-        let core_tokens = StoredCloudTokens::from(tokens);
-        core_tokens.validate().map_err(FfiCloudAuthError::from)?;
-
-        let (pre_gen, meta) = self.with_session(|s| {
-            let meta = core_tokens.to_meta(now_ms, s.config().refresh_skew_ms);
-            Ok((s.session_generation(), meta))
-        })?;
-
-        Self::catch_io(|| {
-            TokenVault::save_session(&self.secret_store, &core_tokens, &meta)
+        let core_tokens = tokens.to_core();
+        let _vault_guard = BackingVaultGuard::try_acquire(self.secret_store.bridge())?;
+        let lease = self.with_session(|s| {
+            s.begin_sign_in_op(&core_tokens)
                 .map_err(FfiCloudAuthError::from)
         })?;
 
-        let commit_result = self.with_session(|s| {
-            if s.session_generation() != pre_gen {
-                let needs_wipe = s.current_access_token().is_none();
-                return Ok(Err(needs_wipe));
-            }
-            let applied = s
-                .apply_sign_in(core_tokens, now_ms)
-                .map_err(FfiCloudAuthError::from)?;
-            Ok(Ok(applied))
-        })?;
-
-        match commit_result {
-            Ok(applied) => Ok(applied.into()),
-            Err(needs_wipe) => {
-                if needs_wipe {
-                    let _ = Self::catch_io(|| {
-                        TokenVault::wipe_session(&self.secret_store)
-                            .map_err(FfiCloudAuthError::from)
-                    });
-                }
-                Err(FfiCloudAuthError::Conflict {
-                    reason: "cloud auth session changed during sign-in persistence".into(),
-                })
-            }
+        if let Err(err) = Self::catch_io(|| {
+            TokenVault::save_session(&self.secret_store, &core_tokens)
+                .map_err(FfiCloudAuthError::from)
+        }) {
+            let _ = self.with_session(|s| {
+                s.cancel_vault_op(lease);
+                Ok(())
+            });
+            return Err(err);
         }
+
+        let applied = self.with_session(|s| {
+            s.finish_sign_in_op(lease, core_tokens, now_ms)
+                .map_err(FfiCloudAuthError::from)
+        })?;
+        Ok(applied.into())
     }
 
     /// Read non-secret metadata for the current session at `now_ms`.
@@ -222,10 +252,10 @@ impl CloudAuthManagerHandle {
         callback_url: String,
         expected_redirect_uri: String,
         expected_state: String,
-    ) -> Result<FfiOAuthCallbackResult, FfiCloudAuthError> {
+    ) -> Result<Arc<FfiOAuthCallbackResult>, FfiCloudAuthError> {
         self.with_session(|s| {
             s.verify_oauth_callback(&callback_url, &expected_redirect_uri, &expected_state)
-                .map(Into::into)
+                .map(|out| Arc::new(FfiOAuthCallbackResult::from(out)))
                 .map_err(FfiCloudAuthError::from)
         })
     }
@@ -244,52 +274,39 @@ impl CloudAuthManagerHandle {
     }
 
     /// Atomically persist and commit rotated tokens for a winning `ticket`.
-    ///
-    /// Rejects stale/superseded tickets before touching `SecretStore`, and cleans up if a
-    /// concurrent `sign_out`/`mark_revoked` ran while `SecretStore` was being written.
     pub fn commit_refresh(
         &self,
         ticket: FfiRefreshTicket,
-        new_tokens: FfiCloudTokensInput,
+        new_tokens: Arc<FfiCloudTokensInput>,
         now_ms: u64,
     ) -> Result<FfiCloudSessionMeta, FfiCloudAuthError> {
         let core_ticket = RefreshTicket::from(ticket);
-        let core_tokens = StoredCloudTokens::from(new_tokens);
-
-        let meta = self.with_session(|s| {
-            s.validate_refresh_commit(core_ticket, &core_tokens, now_ms)
+        let core_tokens = new_tokens.to_core();
+        let _vault_guard = BackingVaultGuard::try_acquire(self.secret_store.bridge())?;
+        let lease = self.with_session(|s| {
+            s.begin_commit_refresh_op(core_ticket, &core_tokens)
                 .map_err(FfiCloudAuthError::from)
         })?;
 
-        Self::catch_io(|| {
-            TokenVault::save_session(&self.secret_store, &core_tokens, &meta)
+        if let Err(err) = Self::catch_io(|| {
+            TokenVault::save_session(&self.secret_store, &core_tokens)
                 .map_err(FfiCloudAuthError::from)
-        })?;
-
-        let applied = self.with_session(|s| {
-            match s.apply_refresh_commit(core_ticket, core_tokens, now_ms) {
-                Ok(committed) => Ok(Ok(committed)),
-                Err(_) => Ok(Err(s.current_access_token().is_none())),
-            }
-        })?;
-
-        match applied {
-            Ok(committed) => Ok(committed.into()),
-            Err(needs_wipe) => {
-                if needs_wipe {
-                    let _ = Self::catch_io(|| {
-                        TokenVault::wipe_session(&self.secret_store)
-                            .map_err(FfiCloudAuthError::from)
-                    });
-                }
-                Err(FfiCloudAuthError::Conflict {
-                    reason: "cloud auth refresh ticket was superseded".into(),
-                })
-            }
+        }) {
+            let _ = self.with_session(|s| {
+                s.cancel_vault_op(lease);
+                Ok(())
+            });
+            return Err(err);
         }
+
+        let committed = self.with_session(|s| {
+            s.finish_commit_refresh_op(lease, core_ticket, core_tokens, now_ms)
+                .map_err(FfiCloudAuthError::from)
+        })?;
+        Ok(committed.into())
     }
 
-    /// Release the single-flight refresh fence if `ticket` still owns it (e.g. after HTTP error).
+    /// Release the single-flight refresh fence if `ticket` still owns it and is not committing.
     pub fn abort_refresh(&self, ticket: FfiRefreshTicket) -> Result<bool, FfiCloudAuthError> {
         let core_ticket = RefreshTicket::from(ticket);
         self.with_session(|s| Ok(s.abort_refresh(core_ticket)))
@@ -309,27 +326,45 @@ impl CloudAuthManagerHandle {
 
     /// Mint an RFC 9449 DPoP proof JWT signed by the platform [`DpopSignerBridge`].
     ///
-    /// Generates a fresh CSPRNG UUIDv4 `jti`, uses RustCrypto `sha2::Sha256` for `ath`/`jkt`, and
-    /// drops the internal lock before invoking the platform signer callback.
+    /// Drops the session lock before calling the platform signer, verifies stored `jkt` consistency,
+    /// and re-checks session generation after signing so a bound proof can never be returned after
+    /// concurrent sign-out, revocation, or credential rotation.
     pub fn mint_dpop_proof(
         &self,
-        request: FfiDpopProofRequest,
+        http_method: String,
+        target_url: String,
+        nonce: Option<String>,
         issued_at_secs: u64,
         bind_access_token: bool,
-    ) -> Result<FfiDpopProofResult, FfiCloudAuthError> {
+    ) -> Result<Arc<FfiDpopProofResult>, FfiCloudAuthError> {
         let jti = generate_csprng_jti()?;
-        let (input, policy) = self.with_session(|s| {
-            let input = s
-                .prepare_dpop_input(request.into(), jti, issued_at_secs, bind_access_token)
+        let (plan, policy) = self.with_session(|s| {
+            let plan = s
+                .prepare_dpop_mint(
+                    DpopProofRequest {
+                        http_method,
+                        target_url,
+                        nonce,
+                    },
+                    jti,
+                    issued_at_secs,
+                    bind_access_token,
+                )
                 .map_err(FfiCloudAuthError::from)?;
-            Ok((input, s.config().origin_policy))
+            Ok((plan, s.config().origin_policy))
         })?;
 
-        Self::catch_io(|| {
-            mint_dpop_proof(&input, policy, &self.dpop_signer, &Sha2DpopHasher)
-                .map(Into::into)
+        let minted = Self::catch_io(|| {
+            mint_dpop_proof(&plan.input, policy, &self.dpop_signer, &Sha2DpopHasher)
                 .map_err(FfiCloudAuthError::from)
-        })
+        })?;
+
+        self.with_session(|s| {
+            s.verify_dpop_mint_fresh(&plan)
+                .map_err(FfiCloudAuthError::from)
+        })?;
+
+        Ok(Arc::new(FfiDpopProofResult::from(minted)))
     }
 
     /// Compute the RFC 7638 SHA-256 thumbprint (`jkt`) of the active platform DPoP public key.
@@ -344,19 +379,32 @@ impl CloudAuthManagerHandle {
         })
     }
 
-    /// Immediately fence in-flight refreshes, drop in-memory tokens, and wipe persisted secrets.
+    /// Immediately latch teardown, drop in-memory tokens, and wipe persisted secrets.
     pub fn sign_out(&self) -> Result<(), FfiCloudAuthError> {
-        let _ = self.with_session(|s| s.apply_sign_out().map_err(FfiCloudAuthError::from))?;
-        Self::catch_io(|| {
-            TokenVault::wipe_session(&self.secret_store).map_err(FfiCloudAuthError::from)
-        })
+        self.run_teardown(false)
     }
 
-    /// Mark the session revoked, drop in-memory tokens, and wipe persisted secrets.
+    /// Immediately latch revocation, drop in-memory tokens, and wipe persisted secrets.
     pub fn mark_revoked(&self) -> Result<(), FfiCloudAuthError> {
-        let _ = self.with_session(|s| s.apply_revoked().map_err(FfiCloudAuthError::from))?;
-        Self::catch_io(|| {
+        self.run_teardown(true)
+    }
+}
+
+impl CloudAuthManagerHandle {
+    fn run_teardown(&self, revoked: bool) -> Result<(), FfiCloudAuthError> {
+        let _vault_guard = BackingVaultGuard::try_acquire(self.secret_store.bridge())?;
+        let lease = self.with_session(|s| {
+            s.begin_teardown_op(revoked)
+                .map_err(FfiCloudAuthError::from)
+        })?;
+
+        let wipe_res = Self::catch_io(|| {
             TokenVault::wipe_session(&self.secret_store).map_err(FfiCloudAuthError::from)
-        })
+        });
+        let _ = self.with_session(|s| {
+            s.finish_teardown_op(lease, wipe_res.is_ok());
+            Ok(())
+        });
+        wipe_res
     }
 }

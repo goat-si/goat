@@ -1,16 +1,17 @@
-//! Deterministic stream subscription registry with 1:1 socket fencing and scope teardown (`M1-B`).
+//! Deterministic stream subscription registry with `(environment_id, socket_id, attachment_epoch)` fencing (`M1-B`).
 
 use crate::contracts::CoreContractError;
 use crate::rpc::codec::{validate_cursor, validate_identifier};
 use crate::rpc::types::{RpcError, StreamTopic};
 use std::collections::BTreeMap;
 
-/// Active stream subscription owned by a logical UI/session scope on a specific socket.
+/// Active stream subscription owned by a logical UI/session scope on a specific socket attachment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActiveSubscription {
     pub subscription_id: String,
     pub environment_id: String,
     pub socket_id: String,
+    pub attachment_epoch: u64,
     pub scope_id: String,
     pub topic: StreamTopic,
 }
@@ -35,10 +36,11 @@ impl SubscriptionRegistry {
         self.entries.is_empty()
     }
 
-    /// Register a new subscription fenced to `(environment_id, socket_id)` and owned by `scope_id`.
+    /// Register a new subscription fenced to `(environment_id, socket_id, attachment_epoch)`.
     pub fn register(
         &mut self,
         socket_id: &str,
+        attachment_epoch: u64,
         scope_id: &str,
         topic: StreamTopic,
         max_active: usize,
@@ -68,6 +70,7 @@ impl SubscriptionRegistry {
             subscription_id: subscription_id.clone(),
             environment_id: topic.environment_id.clone(),
             socket_id: socket_id.to_owned(),
+            attachment_epoch,
             scope_id: scope_id.to_owned(),
             topic,
         };
@@ -97,16 +100,21 @@ impl SubscriptionRegistry {
         removed
     }
 
-    /// Remove every subscription fenced to `(environment_id, socket_id)`.
+    /// Remove every subscription fenced to `(environment_id, socket_id, attachment_epoch)`.
     pub fn remove_socket(
         &mut self,
         environment_id: &str,
         socket_id: &str,
+        attachment_epoch: u64,
     ) -> Vec<ActiveSubscription> {
         let ids: Vec<String> = self
             .entries
             .iter()
-            .filter(|(_, sub)| sub.environment_id == environment_id && sub.socket_id == socket_id)
+            .filter(|(_, sub)| {
+                sub.environment_id == environment_id
+                    && sub.socket_id == socket_id
+                    && sub.attachment_epoch == attachment_epoch
+            })
             .map(|(id, _)| id.clone())
             .collect();
         let mut removed = Vec::with_capacity(ids.len());
@@ -118,17 +126,20 @@ impl SubscriptionRegistry {
         removed
     }
 
-    /// Look up a subscription only if it is fenced to `(environment_id, socket_id)`, optionally
-    /// advancing its stored cursor.
+    /// Look up a subscription only if fenced to `(environment_id, socket_id, attachment_epoch)`.
     pub fn match_and_update_cursor(
         &mut self,
         environment_id: &str,
         socket_id: &str,
+        attachment_epoch: u64,
         subscription_id: &str,
         new_cursor: Option<String>,
     ) -> Option<ActiveSubscription> {
         let sub = self.entries.get_mut(subscription_id)?;
-        if sub.environment_id != environment_id || sub.socket_id != socket_id {
+        if sub.environment_id != environment_id
+            || sub.socket_id != socket_id
+            || sub.attachment_epoch != attachment_epoch
+        {
             return None;
         }
         if let Some(cursor) = new_cursor {

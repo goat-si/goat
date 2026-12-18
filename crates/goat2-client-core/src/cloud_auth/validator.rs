@@ -379,11 +379,48 @@ pub fn validate_oauth_callback(
 
     for (k, v) in parsed.query_pairs() {
         match k.as_ref() {
-            "state" if returned_state.is_none() => returned_state = Some(v.into_owned()),
-            "error" if !v.is_empty() => returned_error = true,
-            "handoff" if handoff.is_none() => handoff = Some(v.into_owned()),
-            "code" if code.is_none() => code = Some(v.into_owned()),
-            "handoff_code" if handoff_code.is_none() => handoff_code = Some(v.into_owned()),
+            "state" => {
+                if returned_state.is_some() {
+                    return Err(CloudAuthError::InvalidCallback {
+                        reason: "duplicate OAuth state parameter".into(),
+                    });
+                }
+                returned_state = Some(v.into_owned());
+            }
+            "error" => {
+                if returned_error {
+                    return Err(CloudAuthError::InvalidCallback {
+                        reason: "duplicate OAuth error parameter".into(),
+                    });
+                }
+                if !v.is_empty() {
+                    returned_error = true;
+                }
+            }
+            "handoff" => {
+                if handoff.is_some() {
+                    return Err(CloudAuthError::InvalidCallback {
+                        reason: "duplicate OAuth handoff parameter".into(),
+                    });
+                }
+                handoff = Some(v.into_owned());
+            }
+            "code" => {
+                if code.is_some() {
+                    return Err(CloudAuthError::InvalidCallback {
+                        reason: "duplicate OAuth code parameter".into(),
+                    });
+                }
+                code = Some(v.into_owned());
+            }
+            "handoff_code" => {
+                if handoff_code.is_some() {
+                    return Err(CloudAuthError::InvalidCallback {
+                        reason: "duplicate OAuth handoff_code parameter".into(),
+                    });
+                }
+                handoff_code = Some(v.into_owned());
+            }
             _ => {}
         }
     }
