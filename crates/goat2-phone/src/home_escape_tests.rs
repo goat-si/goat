@@ -25,6 +25,8 @@ struct FakeState {
     probe_cap: bool,
     /// Background observes fail with `ax_timeout`.
     background_fails: bool,
+    /// The `privacyCurtainActive` a background read reports.
+    observed_curtain: bool,
 }
 
 struct Fake {
@@ -79,13 +81,17 @@ fn spawn(state: FakeState) -> Fake {
                         "foregroundBundle": st.observed_bundle,
                         "locked": false,
                         "secureScreenDetected": false,
-                        "privacyCurtainActive": false,
+                        "privacyCurtainActive": st.observed_curtain,
                         "elements": []
                     }
                 })),
                 "probe_foreground" => match st.probe {
                     Some(result) => ok(result),
-                    None => err(st.probe_error),
+                    // Free-form text that mentions a timeout must not make a typed refusal look like one.
+                    None => json!({
+                        "id": id, "ok": false,
+                        "error": { "code": st.probe_error, "message": "timeout while reading the app" }
+                    }),
                 },
                 "lock_state" => match st.lock_state {
                     Some(lock) => ok(json!({ "lockState": lock })),
@@ -137,6 +143,7 @@ fn hung(lock_state: Option<&'static str>) -> FakeState {
         observed_bundle: Some("si.goat.goat2.mobile"),
         probe_cap: true,
         background_fails: false,
+        observed_curtain: false,
     }
 }
 
@@ -160,13 +167,25 @@ async fn home_leaves_a_hung_app_when_the_daemon_confirms_unlocked() {
 #[tokio::test]
 async fn home_escape_also_covers_a_probe_that_names_no_app() {
     let fake = spawn(FakeState {
-        probe: Some(json!({ "foregroundBundle": null, "locked": false })),
+        probe: Some(json!({
+            "foregroundBundle": null, "locked": false, "privacyCurtainActive": false
+        })),
         ..hung(Some("unlocked"))
     });
     let home = fake.adapter.act(target(), button("home")).await;
     assert_eq!(home.verdict, CommandVerdict::Confirmed, "{home:?}");
     assert_eq!(fake.acts.lock().unwrap().len(), 1);
     fake.server.abort();
+
+    // A probe that does not clear the curtain explicitly is no ground for the escape.
+    let silent = spawn(FakeState {
+        probe: Some(json!({ "foregroundBundle": null, "locked": false })),
+        ..hung(Some("unlocked"))
+    });
+    let home = silent.adapter.act(target(), button("home")).await;
+    assert_eq!(home.verdict, CommandVerdict::Refused, "{home:?}");
+    assert!(silent.acts.lock().unwrap().is_empty());
+    silent.server.abort();
 }
 
 #[tokio::test]
@@ -267,6 +286,7 @@ async fn home_never_escapes_a_typed_daemon_refusal() {
         "hard_denied_app",
         "privacy_curtain_active",
         "sensitive_window_visible",
+        "secure_screen_detected",
         "control_locked",
         "device_busy",
     ] {
@@ -302,6 +322,33 @@ async fn a_read_naming_no_app_keeps_the_denied_app_seen_before() {
     assert_eq!(
         home.error_code.as_deref(),
         Some("hard_denied_app"),
+        "{home:?}"
+    );
+    assert!(home.nothing_sent);
+    // Review round 2: the bundle-less read must not clear the cache for the next press either.
+    let again = fake.adapter.act(target(), button("home")).await;
+    assert_eq!(
+        again.error_code.as_deref(),
+        Some("hard_denied_app"),
+        "{again:?}"
+    );
+    assert!(fake.acts.lock().unwrap().is_empty());
+    fake.server.abort();
+}
+
+/// Review round 2: a read that names no app but reports the curtain up never escapes.
+#[tokio::test]
+async fn home_never_escapes_a_read_that_reports_the_curtain() {
+    let fake = spawn(FakeState {
+        probe_cap: false,
+        observed_bundle: None,
+        observed_curtain: true,
+        ..hung(Some("unlocked"))
+    });
+    let home = fake.adapter.act(target(), button("home")).await;
+    assert_eq!(
+        home.error_code.as_deref(),
+        Some("privacy_curtain_active"),
         "{home:?}"
     );
     assert!(home.nothing_sent);

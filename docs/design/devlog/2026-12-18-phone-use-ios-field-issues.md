@@ -91,6 +91,22 @@ issues is fixed; what only the `agent-iphone` sidecar can fix is listed below fo
       README. P2 left as follow-up: the input budget is checked when the call starts, not again
       right before the adapter dispatches after its foreground check; a slow check can still use
       up the margin.
+11. Review round 2 (same reviewer; no P0, four P1 paths, all fixed; the repo allows no third
+    round, so the remaining escape paths were re-checked by hand):
+    - A read that names no app no longer overwrites a known app in the cached observation, so a
+      denied app keeps guarding later presses (`a_read_naming_no_app_keeps_the_denied_app_seen_before`,
+      now with a third press).
+    - Escape eligibility reads the daemon error code (the part before `:`) or the exact local
+      timeout (`UDS_TIMEOUT`); the free-form message is never searched (`secure_screen_detected`
+      with "timeout" in its text stays refused).
+    - A read that names no app must clear the curtain explicitly (`privacyCurtainActive: false`)
+      for the escape, on both the probe and the background-observe paths
+      (`home_never_escapes_a_read_that_reports_the_curtain`).
+    - `openApp` dispatch is bound to the daemon peer measured before it, the same one the
+      settling readback must come from.
+    - Residual, accepted: when the foreground read fails outright (timeout, accessibility busy),
+      the device's own curtain state is unknown; the host curtain is checked, and the daemon
+      checks its own before dispatch.
 
 ## Active Branches/SHAs
 

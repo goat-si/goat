@@ -81,7 +81,9 @@ impl Goat2PhoneAdapter {
     ) {
         let mut cache = self.last_observed.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(existing) = cache.get_mut(device_id) {
-            if allow_fg_update {
+            // A read that names no app is not evidence the app changed: keep the one we know, so a
+            // denied app seen earlier still guards a later Home escape (#6367).
+            if allow_fg_update && probe.foreground_bundle.is_some() {
                 existing.foreground_bundle = probe.foreground_bundle;
             }
             if probe.locked.is_some() {
@@ -317,7 +319,12 @@ impl Goat2PhoneAdapter {
                         if code == "foreground_app_unknown" && fresh_fg.is_none() {
                             let unread =
                                 ForegroundUnread::classify(None, None, probe_started.elapsed());
-                            if allow_unlocked_home_escape {
+                            // The escape needs the probe to clear the device curtain explicitly.
+                            let curtain_clear = probe_raw
+                                .get("privacyCurtainActive")
+                                .and_then(Value::as_bool)
+                                == Some(false);
+                            if allow_unlocked_home_escape && curtain_clear {
                                 return self
                                     .home_escape_without_foreground(
                                         device_id,
@@ -555,6 +562,18 @@ impl Goat2PhoneAdapter {
         }) {
             if code == "foreground_app_unknown" && !has_nonempty_fg {
                 let unread = ForegroundUnread::classify(None, None, observe_started.elapsed());
+                // The escape needs the read to clear the device curtain explicitly.
+                let curtain_clear = fresh_obs
+                    .detail
+                    .get("privacyCurtainActive")
+                    .and_then(Value::as_bool)
+                    == Some(false);
+                if allow_unlocked_home_escape && !curtain_clear {
+                    return Err(refused(
+                        "privacy_curtain_active",
+                        "the phone did not report its privacy curtain clear before the Home press",
+                    ));
+                }
                 if allow_unlocked_home_escape {
                     return self
                         .home_escape_without_foreground(

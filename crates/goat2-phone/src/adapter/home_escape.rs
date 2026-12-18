@@ -92,23 +92,25 @@ pub(crate) fn is_accessibility_busy(code: &str) -> bool {
     )
 }
 
-/// A failed foreground read the Home escape may follow: accessibility contention, or a timeout or
-/// unreadable-app answer the daemon reported as an unknown code. Every typed refusal (policy,
-/// control lock, curtain, stale snapshot, missing device) keeps its own answer.
+/// A failed foreground read the Home escape may follow: accessibility contention, the request
+/// timing out, or a daemon error whose code (the part before `:` of `"<code>: <message>"`) only
+/// says the app could not be read. The free-form message is never searched. Every typed refusal
+/// (policy, control lock, curtain, secure screen, stale snapshot, missing device) keeps its answer.
 pub(crate) fn escape_eligible_error(err: &PhoneError) -> bool {
     match err {
         PhoneError::Busy { code, .. } => is_accessibility_busy(code),
         PhoneError::Transport(msg) => {
-            let msg = msg.trim().to_ascii_lowercase();
-            msg.contains("timed out")
-                || msg.contains("timeout")
-                || [
-                    "foreground_app_unknown",
-                    "window_not_ready",
-                    "app_unresponsive",
-                ]
-                .iter()
-                .any(|code| msg.starts_with(code))
+            msg == crate::sidecar::uds::UDS_TIMEOUT
+                || msg.split_once(':').is_some_and(|(code, _)| {
+                    matches!(
+                        code.trim(),
+                        "ax_timeout"
+                            | "accessibility_busy"
+                            | "foreground_app_unknown"
+                            | "window_not_ready"
+                            | "app_unresponsive"
+                    )
+                })
         }
         _ => false,
     }
