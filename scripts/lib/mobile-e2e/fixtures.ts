@@ -160,10 +160,13 @@ export function replayScript(screenshot: Buffer = mockScreenshotPng()): ReplaySc
         ],
       },
       {
-        // Thread links inside parentheses, short and long, Korean and English (IMG_3446). The visual hands the thread to
-        // the RN list, which draws thread links as pills, as a coordinator turn that launched child threads does.
+        // Thread links inside parentheses, short and long, Korean and English (IMG_3446). The launch gives the turn a
+        // thread card, so the RN list draws this thread and its links as pills, as for a coordinator turn.
         match: "[seed:links]",
         steps: [
+          tool("k1", "mcp__goat__goat_thread_launch", "other",
+            { title: "Fix mobile first-screen bot load timeout, premature failure flash and missing retry", prompt: "Fix the first-screen bot load." },
+            JSON.stringify({ threadId: "thr_seed_first_screen", title: "Fix mobile first-screen bot load timeout, premature failure flash and missing retry" })),
           {
             text: [
               "## Lane results",
@@ -172,11 +175,6 @@ export function replayScript(screenshot: Buffer = mockScreenshotPng()): ReplaySc
               "  - 모바일 첫 화면 봇 로딩 끊김·실패 깜빡임 ([Fix mobile first-screen bot load timeout, premature failure flash and missing retry](goat-thread://v1/thr_seed_first_screen)): 호스트 타임아웃은 그대로 두고 다시 시도 버튼을 살렸습니다.",
               "  - Settings rows ([Settings copy](goat-thread://v1/thr_seed_settings_copy)): the short title stays inline with its parentheses.",
               "- Pen direct dial backoff ([Pen direct dial retries back off from 250 ms to 4 s under load on every machine](goat-thread://v1/thr_seed_pen_backoff)), 50/50 runs green.",
-              "",
-              "```live-html title=Lanes",
-              '<div style="font:600 15px system-ui;padding:12px">3 lanes reported, <b>0</b> blocked</div>',
-              "```",
-              "",
             ].join("\n"),
           },
         ],

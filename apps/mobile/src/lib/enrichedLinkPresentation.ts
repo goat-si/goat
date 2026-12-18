@@ -89,20 +89,23 @@ export function enrichedLinkVariantPattern(url: string) {
   return `^${url.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`;
 }
 
-/** Web's cap for a chip in prose: 24rem (`ContextChip.tsx`, the neutral pill). */
+/** Web's cap for a thread chip in prose: min(24rem, 100%) (`ContextChip.tsx`, the neutral pill). */
 const LINK_PILL_MAX_WIDTH = 384;
 /**
- * The share of the window a pill may take. Native pills otherwise grow to the full text width,
+ * The share of the text column a pill may take. Native pills otherwise grow to the full text width,
  * and line breaking keeps the punctuation around a link on its line (`(` before, `):` after),
- * so a long thread title left `(` and `):` on lines of their own. The rest of the window
- * covers the feed's padding, nested list indents and that punctuation.
+ * so a long thread title left `(` and `):` on lines of their own. The rest of the column
+ * covers nested list indents and that punctuation.
  */
 const LINK_PILL_WINDOW_SHARE = 0.6;
 
-/** The widest a link pill draws in a window this wide; its label ends in an ellipsis past it. */
-export function enrichedLinkPillMaxWidth(windowWidth: number): number {
-  if (!Number.isFinite(windowWidth) || windowWidth <= 0) return 0;
-  return Math.floor(Math.min(LINK_PILL_MAX_WIDTH, windowWidth * LINK_PILL_WINDOW_SHARE));
+/**
+ * The widest a thread pill draws in a text column this wide (the window where the column is
+ * unknown); its label ends in an ellipsis past it. 0 lets native use the text width.
+ */
+export function enrichedLinkPillMaxWidth(columnWidth: number): number {
+  if (!Number.isFinite(columnWidth) || columnWidth <= 0) return 0;
+  return Math.floor(Math.min(LINK_PILL_MAX_WIDTH, columnWidth * LINK_PILL_WINDOW_SHARE));
 }
 
 export const ENRICHED_INLINE_FILE_LINK_REGEX =
