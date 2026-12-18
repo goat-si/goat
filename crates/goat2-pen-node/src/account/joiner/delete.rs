@@ -15,8 +15,7 @@ use crate::account::Account;
 use crate::account::client::Sentinel;
 use crate::account::local::DeleteIntent;
 
-/// `DeleteAccountConfirmPhrase`.
-pub const DELETE_ACCOUNT_CONFIRM_PHRASE: &str = "DELETE ACCOUNT";
+pub use crate::account::local::DELETE_ACCOUNT_CONFIRM_PHRASE;
 
 const STEP_NAMES: [&str; 6] = [
     "freeze_admissions",

@@ -31,7 +31,6 @@ pub const ACCOUNT_SIGNED_OUT_FILE: &str = "account-signed-out";
 /// sign-in removes it.
 pub const ACCOUNT_DELETED_HOLD_FILE: &str = "account-deleted.hold";
 /// `DeleteAccountConfirmPhrase`.
-#[allow(dead_code)] // reason: part joiner's account.delete checks it
 pub const DELETE_ACCOUNT_CONFIRM_PHRASE: &str = "DELETE ACCOUNT";
 
 /// `LocalAccountState`: the canonical account metadata, linked identities and push devices this node caches, and

@@ -7,12 +7,10 @@
 
 use std::time::Duration;
 
-use base64::Engine as _;
 use goat2_pen_net::clock::Cancel;
 use goat2_pen_proto::control::gojson::{self, Value};
 use goat2_pen_proto::identity::valid_node_id;
 use goat2_pen_proto::mesh::b64::decode_key;
-use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use super::seams::LoginErr;
@@ -210,14 +208,7 @@ pub(crate) fn sibling_host_has_paired_phones(pen_dir: &std::path::Path) -> bool 
     phones.is_none_or(|n| n > 0)
 }
 
-/// `login.DevicePubKeyHash` (login/qr_transcript.go:55-66): base64url(SHA-256(signPub || 0x00 || noisePub)).
-pub(crate) fn device_pub_key_hash(sign_pub: &[u8; 32], noise_pub: &[u8; 32]) -> String {
-    let mut h = Sha256::new();
-    h.update(sign_pub);
-    h.update([0u8]);
-    h.update(noise_pub);
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(h.finalize())
-}
+pub(crate) use crate::account::admission::device_pub_key_hash;
 
 impl Account {
     fn join_ctl(&self) -> std::sync::MutexGuard<'_, JoinCtl> {

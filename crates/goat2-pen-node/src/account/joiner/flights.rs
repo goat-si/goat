@@ -41,7 +41,7 @@ pub(crate) const LOGIN_START_GRACE_MS: i64 = 60 * 1000;
 /// `loginStartDefaultLife`: a code's lifetime when the service names none.
 pub(crate) const LOGIN_START_DEFAULT_LIFE_MS: i64 = 600 * 1000;
 /// `errLoginFlightForgotten`.
-pub(crate) const FORGOTTEN: &str = "login cancelled by sign-out or account deletion";
+pub(crate) use crate::account::local::ERR_LOGIN_FLIGHT_FORGOTTEN as FORGOTTEN;
 
 /// A flight's mutable fields (`deviceLoginFlight`), guarded by the flights' mutex.
 #[derive(Default)]

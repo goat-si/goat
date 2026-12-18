@@ -48,6 +48,7 @@ pub use delete::{
 pub use dial::{AccountDialer, NetAccountDialer};
 #[allow(unused_imports)]
 pub use login::AccountLoginResult;
+pub(crate) use meshsync::check_joined;
 #[allow(unused_imports)]
 pub use race::{ERR_NO_MEMBER_ONLINE, ERR_NOT_APPROVED, JoinFail, RaceHook, Reach};
 pub use seams::{LoginErr, Seams};

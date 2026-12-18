@@ -1,8 +1,8 @@
 //! Part `local`'s ops through a running daemon's control socket (the account lane installed on a scratch home that
 //! holds no account file, so D7a's start check passes as it is): `account.status`, `entitlement.set` (which writes
 //! `entitlement.token` while the node runs), `account.early_access.redeem` against the Go login service, and
-//! `account.logout` (the remote caller's refusal; a local logout reports the account parts that are not connected yet,
-//! after its teardown, until the integrator connects them).
+//! `account.logout` (the remote caller's refusal; a local logout that runs every part's teardown and answers Go's
+//! result).
 #![cfg(unix)]
 
 mod common;
@@ -86,11 +86,13 @@ async fn status_entitlement_redeem_and_logout_over_the_socket() {
     let r = call_verified(&sock, b"{\"op\":\"account.logout\"}\n").await;
     assert_eq!(
         String::from_utf8(r).unwrap(),
-        "{\"error\":\"account part joiner is not connected yet\\naccount part admission is not connected yet\"}\n"
+        format!(
+            "{{\"signedOut\":true,\"hadAccount\":true,\"meshBound\":false,\"relayMode\":\"zero-relay-anonymous\",\"account\":{{\"bound\":false,\"signedIn\":false,\"meshId\":\"{mesh}\",\"acctGen\":2,\"deleting\":false,\"uplink\":\"signed-out\"}}}}\n"
+        )
     );
     assert!(
         !home.path("entitlement.token").exists(),
-        "the teardown ran before the error"
+        "the teardown cleared the entitlement"
     );
     assert_eq!(
         std::fs::read(home.path("account-signed-out")).unwrap(),

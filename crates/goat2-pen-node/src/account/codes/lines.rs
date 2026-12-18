@@ -14,7 +14,7 @@ use goat2_pen_net::conn::{Link, LinkError};
 use goat2_pen_proto::identity::{PenIdentity, valid_node_id};
 use goat2_pen_proto::mesh::lines::{CloseWith, LineReader, Msg, encode_line};
 use goat2_pen_proto::mesh::record::{Card, Record};
-use goat2_pen_proto::mesh::set::{MAX_RECORDS, from_join};
+use goat2_pen_proto::mesh::set::MAX_RECORDS;
 use goat2_pen_proto::wire::{ChannelTag, close_code};
 use goat2_pen_store::mesh_file::MeshFile;
 use tokio::sync::mpsc;
@@ -147,17 +147,13 @@ pub(crate) async fn join(
     }
 }
 
-/// `CheckJoined`: the joined set, verified, with its founding record matching `mesh_id` and `self_key` a member.
+/// `CheckJoined`: the joined set, verified, with its founding record matching `mesh_id` and `self_key` a member (the
+/// joiner part's check, as the store the code join adopts).
 pub(crate) fn check_joined(
     ch: ChannelTag,
     self_key: &str,
     mesh_id: &str,
     recs: &[Record],
 ) -> Result<MeshFile, String> {
-    let mut set = from_join(ch, mesh_id, recs).map_err(|e| e.0)?;
-    set.self_key = self_key.to_owned();
-    if !set.view().members.contains_key(self_key) {
-        return Err("join: the mesh view does not make this node a member".into());
-    }
-    Ok(MeshFile::new(set))
+    crate::account::joiner::check_joined(ch, self_key, mesh_id, recs).map(MeshFile::new)
 }

@@ -42,6 +42,7 @@ mod store;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use assertion::device_pub_key_hash;
 pub(crate) use forgets::{ForgetError, LoginForget};
 pub use join::AccountOutcome;
 pub(crate) use join::{account_join, refresh_account_qr};
