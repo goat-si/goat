@@ -24,7 +24,7 @@ type SearchWindow = {
 type Flight = { result: Promise<boolean>; changed: Set<string> };
 
 const sameScope = (a: ProjectCardPage, b: ProjectCardPage) =>
-  a.nodeId === b.nodeId && a.projectId === b.projectId;
+  a.nodeId === b.nodeId && a.projectId === b.projectId && a.parentThreadId === b.parentThreadId;
 
 const identity = (id: string, node?: string) => JSON.stringify([node, id]);
 
@@ -143,7 +143,7 @@ export class ProjectCardPager {
 
   next(scope: ProjectCardPage, sort?: string): Promise<boolean> {
     const page = this.pages.find(entry => sameScope(entry, scope));
-    if (!page || page.remaining <= 0 || !this.ready) return Promise.resolve(false);
+    if (!page || page.remaining <= 0 || !this.ready || page.parentThreadId !== undefined) return Promise.resolve(false);
     const order = sort ?? page.sort;
     const request: ProjectCardRequest = {
       kind: "next", projectId: page.projectId, sort: order,
@@ -152,6 +152,25 @@ export class ProjectCardPager {
     };
     if (page.loading) return this.flights.get(JSON.stringify(request))?.result ?? Promise.resolve(false);
     return this.read(request, page, order);
+  }
+
+  /** The page counting the quiet threads one launcher started that the host has not sent yet (launch_pages/1), or
+   * undefined when every one of them is here. A collapsed launch group shows its total from this without the cards. */
+  launchPage(parentThreadId: string, nodeId?: string): ProjectPageState | undefined {
+    return this.pages.find(page => page.parentThreadId === parentThreadId && page.nodeId === nodeId);
+  }
+
+  /** Loads up to LAUNCH_PAGE_STEP more of one launcher's quiet launched threads (newest update first). */
+  nextChildren(parentThreadId: string, nodeId?: string): Promise<boolean> {
+    const page = this.launchPage(parentThreadId, nodeId);
+    if (!page || page.remaining <= 0 || !this.ready) return Promise.resolve(false);
+    const request: ProjectCardRequest = {
+      kind: "children", parentThreadId,
+      ...(nodeId === undefined ? {} : { nodeId }),
+      before: page.before,
+    };
+    if (page.loading) return this.flights.get(JSON.stringify(request))?.result ?? Promise.resolve(false);
+    return this.read(request, page, page.sort);
   }
 
   search(query: string, scopes?: readonly ProjectCardScope[]): Promise<boolean> {

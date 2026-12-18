@@ -9,7 +9,13 @@ export type ProjectCardRequest = { "kind": "initial",
 /**
  * Defaults to updated_at. Also supports created_at and settled.
  */
-sort?: string, } | { "kind": "next", projectId: string | null, nodeId?: string,
+sort?: string,
+/**
+ * Also page quiet launched threads: each launcher keeps its newest
+ * [LAUNCH_PAGE_INITIAL], and a `card_page` with `parentThreadId` counts the rest
+ * ([LAUNCH_PAGES_CAPABILITY]). Omitted when false.
+ */
+launchChildren?: boolean, } | { "kind": "next", projectId: string | null, nodeId?: string,
 /**
  * Opaque page cursor. Pass null to start a different sort order.
  */
@@ -21,4 +27,8 @@ before?: string,
 /**
  * Restrict the title scan before ranking so another project cannot consume the window.
  */
-scopes?: Array<ProjectCardScope>, };
+scopes?: Array<ProjectCardScope>, } | { "kind": "children", parentThreadId: string, nodeId?: string,
+/**
+ * Opaque page cursor from the launcher's last `card_page`.
+ */
+before: string | null, };

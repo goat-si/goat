@@ -415,6 +415,12 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 push: bool,
+                /// This host pages quiet launched threads per launcher (capability
+                /// [crate::LAUNCH_PAGES_CAPABILITY]: `projectPage.initial.launchChildren`,
+                /// `projectPage.children`, `card_page.pages[].parentThreadId`). Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                launch_pages: bool,
                 /// This host serves images, files and pages of a thread on another machine
                 /// (`create_asset_url` / `workspace_asset_url` with `machine`): that machine mints the URL and
                 /// this host streams its bytes over the direct peer link. Clients send `machine` on them only
