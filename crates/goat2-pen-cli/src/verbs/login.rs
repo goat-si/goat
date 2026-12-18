@@ -45,9 +45,9 @@ use serde_json::{Value, json};
 use super::Invocation;
 use super::common::{Flags, open_state, sanitize as safe};
 use super::revoke::{CallError, call, str_of};
-use join::start_config;
 use crate::channel::Channel;
 use crate::pq_flag::quote;
+use join::start_config;
 
 /// `loginRetry`: how often a joiner retries while no member is online or its request is queued.
 pub(super) const LOGIN_RETRY: Duration = Duration::from_secs(5);
