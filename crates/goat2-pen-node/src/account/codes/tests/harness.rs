@@ -478,6 +478,7 @@ mod unix_only {
                     std::time::Instant::now() < until,
                     "the Go child did not end"
                 );
+                // discipline-allow: test-fixed-sleep bounded poll of the child's exit (60 s), never a sleep then read
                 std::thread::sleep(Duration::from_millis(10));
             }
         }

@@ -159,7 +159,27 @@ Integrator hand-offs (ports to other lanes, each answering Go's empty-state answ
    `commitLocked` (the `BoundBook` implementation of hand-off 1) wipes a transition's `next` book with
    `codes::book::wipe_offers` when its write fails, and wipes the book it replaced the same way when it succeeds;
    `goat2-pen-store`'s `Offers::settle` should zeroize the secret of each entry it settles (or `Invite.secret`
-   becomes `Zeroizing<Vec<u8>>`). `account/codes/testport.rs` does the first two and is the reference.
+   becomes `Zeroizing<Vec<u8>>`). `account/codes/tests/testport.rs` does the first two and is the reference.
+9. **REQUIRED before the account lane is installed** (P2-B membership, review 2 finding 2; Go `ops.go:208-220`,
+   `outgoing.go:16-33`): every outgoing join drains the account admissions under way, and P2-B's invite join
+   (`membership/join.rs`, its call of `Membership::begin_outgoing_join`) does not yet. The account side is ready:
+   `Account::drain_account_admissions(cancel)` (crate-visible) and its handle `Account::admission_drain()` (public,
+   `account::AdmissionDrain`, holding the account weakly) wait while any served `account` session, `approve` or QR
+   approval is counted in `Shared::admissions`, return `Ok` once none is, and return `Err(DrainCanceled)` when the
+   cancel ends or the daemon stops. The integrator:
+   - adds to `Membership` a slot `admission_drain: OnceLock<crate::account::AdmissionDrain>` with a setter, and has
+     the account lane's install (or the `up` wiring of hand-off 6) call
+     `membership.set_admission_drain(account.admission_drain())`;
+   - in `Membership::begin_outgoing_join`, right after `drop(self.admit.lock().await);` and while the `OutgoingJoin`
+     guard `end` is held, calls
+     `if let Some(drain) = self.admission_drain.get() && drain(cancel).await.is_err() { drop(end); return Err("context canceled".into()); }`
+     where `cancel` is the join op's `Option<goat2_pen_net::clock::Cancel>` (`None` waits until the daemon stops, as
+     the code join does today);
+   - then may drop the lane's own drains after the barrier (`account/codes/joiner.rs` `begin_outgoing_join`,
+     `account/joiner/join_flow.rs:525`), which become a second wait that returns at once.
+   Proof to add with it: an invite join started while an account approval is counted waits for it, and the join's
+   cancel ends the wait with `context canceled`. The drain's own contract is proven by
+   `joiner::tests_join::the_admission_drain_handle_keeps_the_drain_contract`.
 
 ## Active Branches/SHAs
 
@@ -167,6 +187,7 @@ Integrator hand-offs (ports to other lanes, each answering Go's empty-state answ
 |---|---|---|---|
 | `goat/06d2301c` | P2-G thread | `account/`, account verbs, `tests/p2g_*`, this entry | integration verified at `79f10ed302` (2026-12-18), local only |
 | `goat/06d2301c` | P2-G review round 1 | the round-1 fixes below | `6beb18da4e` and this entry (2026-12-18), local only |
+| `goat/06d2301c` | P2-G review round 2 | the round-2 fixes below | see Verification Proofs (2026-12-18), local only |
 
 ### Review round 1: finding -> fix -> test
 
@@ -175,7 +196,7 @@ Integrator hand-offs (ports to other lanes, each answering Go's empty-state answ
 | 0 | `up.rs`'s `start_config` made `pub(super)` | `up.rs` back to its base; login's own `start_config` in `login_join.rs` (`defaultRelays` false) (`4592316f42`, `3e52c17434`) | CLI `login_tests` (all) |
 | 1 | live cancel turned into a bool under `acct_save` | `set_local_account_state_checked` reads an `Ended` check under the lock; the joiner seams and `bind_account_and_apply` carry the flight's `&Cancel` (`b192c27315`) | `joiner::tests_join::a_cancel_while_the_save_waits_for_acct_save_refuses_the_write` (production `Lanes` seams) |
 | 2 | deletion stopped direct discovery | `Account::stop_uplinks("account-deleted")` (`47669b886b`) | `joiner::tests_delete::a_deletion_stops_the_relay_uplinks_only` |
-| 3 | view hook only forgot revoked members; refresh slept on a new binding | `account_view_changed` (fenced logout, forget, refresh poke); `poke_on_wakes` (`56f393f376`) | `local::tests_view::{a_lost_binding_signs_out_and_pokes_the_refresh, an_old_unbinding_event_keeps_a_later_sign_in, a_wake_from_sleep_pokes_the_refresh}` |
+| 3 | view hook only forgot revoked members; refresh slept on a new binding | `account_view_changed` (fenced logout, forget, refresh poke); `poke_on_wakes` (`56f393f376`) | `local::tests_view::{a_lost_binding_signs_out_and_pokes_the_refresh, an_old_unbinding_event_keeps_a_later_sign_in (replaced in round 2, finding 1), a_wake_from_sleep_pokes_the_refresh}` |
 | 4 | account join skipped the admissions drain | `Account::drain_account_admissions(cancel)` shared by the code join and the account join barrier (`688fe35de5`) | `joiner::tests_join::the_join_barrier_drains_account_admissions_and_its_cancel_ends_the_wait` |
 | 5 | cancel dropped after the dial | the exchange races `r.cancel` (`JoinFail::Canceled`), the link closes on every exit (`10074538b2`) | `joiner::tests_join::a_cancel_mid_exchange_ends_the_account_join_promptly` |
 | 6 | vouch timer reset by unrelated events | one deadline (`sleep_until`) across events (`346a30c97f`) | `joiner::tests_vouch::link_events_keep_the_vouch_deadline` (paused clock; fails on the old loop: 1 pass instead of 2) |
@@ -187,6 +208,31 @@ Integrator hand-offs (ports to other lanes, each answering Go's empty-state answ
 
 The discipline check also named 9 lines from before this round (lane `#[allow(clippy::too_many_arguments)]` and
 three test sleeps): each has a `discipline-allow` reason now (`6beb18da4e`).
+
+### Review round 2: finding -> fix -> test
+
+| # | Finding | Fix (commit) | Test |
+|---|---|---|---|
+| 1 | the view hook's logout could clear a sign-in made after the unbinding view; transitions collapsed | each sign-in records, under `acct_save`, the hub's snapshot generation and whether the published view was bound (one hub lock, `Account::published_view`); the hook samples (view, generation) per event and passes the transition's window `ViewSpan { after, by }`; the logout clears only a sign-in the unbinding followed (`ViewSpan::unbinding_follows`) and, as Go, does not look at the view of the moment (`6a79f930b5`) | `local::tests_view::{a_sign_in_after_the_unbinding_publication_survives_a_late_hook, the_loaded_sign_in_is_older_than_every_view, which_sign_ins_an_unbinding_follows, a_lost_binding_signs_out_and_pokes_the_refresh}` |
+| 2 | P2-B's invite join skips the account-admission drain | account side: the drain's contract documented, the `Account::admission_drain()` handle for membership, REQUIRED hand-off 9 (`af7def2809`); the membership call itself is outside this lane | `joiner::tests_join::the_admission_drain_handle_keeps_the_drain_contract` |
+| 3 | login's `goat2-pen up` pass never applied default relays | `Setup::default_relays` read from the channel's `DEFAULT_RELAYS`; `login_join::start_config` applies this build's relays when the config has none and `relays_off` is unset, as `up.rs` does (`f1dbda642d`) | `verbs::login::tests::the_up_pass_honours_default_relays` (unset, set, set with `relays_off`: ops and config); `p2g_login_diff::login_reads_default_relays_from_the_channel_variable` (the binary with the variable unset, 0 and 1: three relays and status, reconnect, login-bind) |
+| 4 | Windows all-targets build broken by Unix-only test code | the harness's control client and Go oracle in one `#[cfg(unix)]` module; `go_tests`, `relay_tests`, `magicdns_tests` (every test uses them) and three `node_tests` Unix-only; file-mode checks gated in place; `File::lock` for the oracle build locks; scratch folders under /tmp only on Unix; the CLI test modules are no longer Unix-only as a whole, only the tests over Unix-socket fake daemons (`6802f71b8c`, `f1dbda642d`) | macOS `cargo test` and `clippy --all-targets`; the Windows check is NOT RUN (no Windows target installed) |
+| 5 | login.json read with exact member names | `client::unmarshal_string_fields` (Go's `json.Unmarshal` rules through the lane's Go decoder), used by `logout` (`f5182ec9b8`) | `verbs::logout::tests::login_json_is_read_with_go_rules`, `client::godec::tests::string_fields_as_go` |
+| 6 | per-PID 9.2 MiB oracle binaries; guards made after readiness | `login_tests` builds `logintest` once into `target/tmp/p2g-cli-oracles` under a lock (staging name renamed into place); the service guard is made right after spawn in `login_tests` and `p2g_login_diff` (`6802f71b8c`, `f1dbda642d`) | the CLI runs below; the old `target/debug/p2g-cli-oracles` (387 MB of per-PID copies) was removed |
+| R | `pnpm check:ratchets` counted test-only module files as production Rust | the `#[cfg(test)]` module files of `account/` moved under `tests/` folders of their part (`codes/tests/{harness,testport}.rs`, `joiner/tests/*.rs`, `local/tests/view.rs`) with `#[path]`, module names unchanged (`2ad9a173af`) | `pnpm check:ratchets` below |
+
+Finding 1, why the generation is ordered: `HubState::snap_gen` only rises, by one per publication, under the hub lock,
+and a view swap raises it in the same lock hold that swaps the view (`runtime/mesh.rs` `swap_view`). So a (view,
+generation) pair read under one hub lock means that this view was published at or before this generation, and anything
+published later has a higher one. Take a sign-in marked at generation `g` with the view then bound or not, and a
+transition the hook read at `after` (old view, bound) and `by` (new view, unbound). With `g >= by` the sign-in came
+after the unbinding and is kept. With `g <= after` it came before and is cleared. In between, a bound view at `g` means
+the unbinding followed the sign-in (cleared), and an unbound one means the unbinding came first (kept). The generation is
+read from the core's `pub(crate)` hub, with no `runtime/` edit. One limit is shared with Go's `viewChanged`
+(`daemon.go:1280-1287`, which reads the newest view and compares it with `lastView`): views published between two
+samples are not seen one by one, so a bind and an unbind inside one window collapse. The core refuses account records
+(D7a), so the tests drive the hook with real hub generations and constructed views. A test of the watcher task with a
+published binding has to wait for D7a's lift.
 
 ## Verification Proofs
 
