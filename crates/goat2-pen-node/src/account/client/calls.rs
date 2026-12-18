@@ -88,7 +88,7 @@ impl Client {
                 }
                 Ok(res)
             }
-            409 => Err(ClientError::Conflict(parse_conflict_error(
+            409 => Err(ClientError::from(parse_conflict_error(
                 &ans.body,
                 Some(Sentinel::OtherMesh),
             ))),
@@ -178,7 +178,7 @@ impl Client {
                 Ok(res)
             }
             404 => Err(Sentinel::AccountNotFound.into()),
-            409 => Err(ClientError::Conflict(parse_conflict_error(
+            409 => Err(ClientError::from(parse_conflict_error(
                 &a.body,
                 Some(Sentinel::AccountDeleting),
             ))),
@@ -288,7 +288,7 @@ impl Client {
                 }
                 .into())
             }
-            409 => Err(ClientError::Conflict(parse_conflict_error(
+            409 => Err(ClientError::from(parse_conflict_error(
                 &a.body,
                 Some(Sentinel::AlreadyRedeemedEarly),
             ))),

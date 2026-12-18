@@ -236,7 +236,7 @@ pub enum ClientError {
     /// A sentinel (`errors.Is(err, login.ErrX)`).
     Sentinel(Sentinel),
     /// A structured 409.
-    Conflict(ConflictError),
+    Conflict(Box<ConflictError>),
     /// An unexpected status.
     Http(HTTPError),
     /// The registry's host limit (vouch).
@@ -272,6 +272,12 @@ impl ClientError {
 
     pub(crate) fn other(msg: impl Into<String>) -> Self {
         ClientError::Other(msg.into())
+    }
+}
+
+impl From<ConflictError> for ClientError {
+    fn from(c: ConflictError) -> Self {
+        ClientError::Conflict(Box::new(c))
     }
 }
 

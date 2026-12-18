@@ -551,3 +551,77 @@ async fn the_cell_presents_the_token_and_a_rejection_wakes_the_refresh() {
             .any(|l| l == "uplink rejected with HTTP 403; scheduling entitlement refresh")
     );
 }
+
+#[tokio::test]
+async fn the_http_push_revoker_signs_each_delete_and_joins_the_errors() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/", l.local_addr().unwrap());
+    let heads = Arc::new(Mutex::new(Vec::new()));
+    let h = Arc::clone(&heads);
+    tokio::spawn(async move {
+        while let Ok((mut c, _)) = l.accept().await {
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 2048];
+            while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = c.read(&mut chunk).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+            }
+            let head = String::from_utf8_lossy(&buf).to_string();
+            let status = if head.contains("/dev-gone ") {
+                404
+            } else if head.contains("/dev-bad ") {
+                500
+            } else {
+                204
+            };
+            h.lock().unwrap().push(head);
+            let body = if status == 500 { " broken \n" } else { "" };
+            let out = format!(
+                "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = c.write_all(out.as_bytes()).await;
+        }
+    });
+    let id = goat2_pen_proto::identity::PenIdentity::generate().unwrap();
+    let sign_pub = *id.sign_pub();
+    let clock: crate::runtime::options::Clock =
+        Arc::new(|| std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_700_000_000_123));
+    let revoke = new_http_push_revoker(&base, Some(id), Some(clock)).unwrap();
+    let ids = vec![
+        "dev-1".to_owned(),
+        "a/b".to_owned(),
+        "dev-gone".to_owned(),
+        "dev-bad".to_owned(),
+    ];
+    let err = (revoke.0)(Ctx::background(), "acct_1".into(), ids)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err,
+        "invalid push device id \"a/b\"\npush unregister dev-bad answered 500: broken"
+    );
+    let heads = heads.lock().unwrap();
+    assert_eq!(heads.len(), 3);
+    let first = heads[0].to_ascii_lowercase();
+    assert!(
+        first.starts_with("delete /v1/push/devices/dev-1 http/1.1\r\n"),
+        "{first}"
+    );
+    assert!(first.contains("x-pen-account-id: acct_1\r\n"));
+    assert!(first.contains("x-pen-timestamp: 1700000000123\r\n"));
+    let sig = heads[0]
+        .split("\r\n")
+        .find_map(|l| {
+            l.strip_prefix("X-Pen-Signature: ")
+                .or_else(|| l.strip_prefix("x-pen-signature: "))
+        })
+        .unwrap();
+    let sig = goat2_pen_proto::identity::decode_b64url(sig).unwrap();
+    let msg = b"pen-push/1 unregister\0dev-1\0acct_1\x001700000000123";
+    goat2_pen_proto::identity::verify_ed25519(&sign_pub, msg, &sig).unwrap();
+}

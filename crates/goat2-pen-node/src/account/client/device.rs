@@ -126,7 +126,7 @@ impl Client {
         let a = self.post(ctx, "/v1/device/start", obj(body)).await?;
         match a.status {
             409 => {
-                return Err(ClientError::Conflict(parse_conflict_error(
+                return Err(ClientError::from(parse_conflict_error(
                     &a.body,
                     Some(Sentinel::AccountDeleting),
                 )));
@@ -196,7 +196,7 @@ impl Client {
                 Ok(t)
             }
             403 => Err(Sentinel::Denied.into()),
-            409 => Err(ClientError::Conflict(parse_conflict_error(
+            409 => Err(ClientError::from(parse_conflict_error(
                 &a.body,
                 Some(Sentinel::IdentityAlreadyLinked),
             ))),
@@ -259,7 +259,7 @@ impl Client {
                 }
                 Ok(out.account)
             }
-            409 => Err(ClientError::Conflict(parse_conflict_error(
+            409 => Err(ClientError::from(parse_conflict_error(
                 &ans.body,
                 Some(Sentinel::IdentityAlreadyLinked),
             ))),
@@ -289,7 +289,7 @@ impl Client {
             429 => Ok((None, true)),
             410 => Err(Sentinel::Expired.into()),
             403 => Err(Sentinel::Denied.into()),
-            409 => Err(ClientError::Conflict(parse_conflict_error(
+            409 => Err(ClientError::from(parse_conflict_error(
                 &a.body,
                 Some(Sentinel::EmailConflict),
             ))),

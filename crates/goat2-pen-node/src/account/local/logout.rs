@@ -25,13 +25,13 @@ use crate::runtime::options::Clock;
 /// `pushRevokeTimeout`.
 pub const PUSH_REVOKE_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// The revocation call: the context, the account id and the device ids.
+pub type PushRevokeFn =
+    dyn Fn(Ctx, String, Vec<String>) -> BoxFuture<'static, Result<(), String>> + Send + Sync;
+
 /// `Options.OnPushRevoke`: revokes `device_ids` of `account_id` at the push gateway.
 #[derive(Clone)]
-pub struct PushRevoker(
-    pub  Arc<
-        dyn Fn(Ctx, String, Vec<String>) -> BoxFuture<'static, Result<(), String>> + Send + Sync,
-    >,
-);
+pub struct PushRevoker(pub Arc<PushRevokeFn>);
 
 impl std::fmt::Debug for PushRevoker {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
