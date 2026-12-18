@@ -22,11 +22,10 @@ struct WorkspacePadShell: View {
                 primaryColumn
                     .toolbar(removing: .sidebarToggle)
             } detail: {
-                NavigationStack(path: $navigator.path) {
-                    WorkspaceEmptyDetail(
-                        slot: navigator.activeSlot,
-                        onStartNewTask: { viewModel.startNewTask() }
-                    )
+                // The first workspace page is the detail column's root, with no Back to the empty detail: RN
+                // detaches the empty screen while a page is open (`createWorkspaceStackNavigator.ios.tsx:401-403`).
+                NavigationStack(path: detailTail) {
+                    detailRoot
                     .toolbar {
                         ToolbarItem(placement: .navigation) {
                             Button {
@@ -44,6 +43,32 @@ struct WorkspacePadShell: View {
             }
             .navigationSplitViewStyle(.balanced)
         }
+    }
+
+    @ViewBuilder
+    private var detailRoot: some View {
+        if let first = viewModel.navigator.path.first {
+            GoatRouteView(route: first)
+                .id(first)
+        } else {
+            WorkspaceEmptyDetail(
+                slot: viewModel.navigator.activeSlot,
+                onStartNewTask: { viewModel.startNewTask() }
+            )
+        }
+    }
+
+    /// The pages pushed above the detail column's root page.
+    private var detailTail: Binding<[GoatRoute]> {
+        let navigator = viewModel.navigator
+        return Binding(
+            get: { Array(navigator.path.dropFirst()) },
+            set: { tail in
+                if let first = navigator.path.first {
+                    navigator.path = [first] + tail
+                }
+            }
+        )
     }
 
     private var primaryColumn: some View {

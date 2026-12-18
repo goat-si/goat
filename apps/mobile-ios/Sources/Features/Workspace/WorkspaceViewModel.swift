@@ -141,7 +141,8 @@ public final class WorkspaceViewModel {
     }
 
     public var accountInitials: String {
-        snapshot?.accountInitials ?? "G"
+        // RN's avatar shows "G" until GOAT 2 accounts land (`WorkspaceTabHeader.tsx:74`, `WorkspaceRootScreen.tsx:360`).
+        "G"
     }
 
     /// Loads saved device settings with the shell so a saved appearance applies at launch.

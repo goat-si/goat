@@ -72,6 +72,8 @@ final class S1ShellEvidenceRenderTests: XCTestCase {
             for slot in [WorkspaceSlot.tab(.bots), .tab(.threads), .tab(.inbox), .tab(.library), .settings] {
                 let model = await workspace()
                 model.navigator.usesColumns = true
+                // The empty Settings detail shows only when the default page (Environments) has no screen.
+                model.navigator.registry.unregister(.settingsEnvironments)
                 switch slot {
                 case .tab(let tab): model.navigator.selectTab(tab)
                 case .settings: model.navigator.selectSettingsTab()
@@ -87,6 +89,15 @@ final class S1ShellEvidenceRenderTests: XCTestCase {
                     to: directory.appendingPathComponent("s1_pad_\(name)_empty_detail_\(slug).png")
                 )
             }
+
+            let threadOpen = await workspace()
+            threadOpen.navigator.usesColumns = true
+            threadOpen.openThread(id: "thr-ios-scaffold", machineID: "mac-studio")
+            try render(
+                WorkspacePadShell(viewModel: threadOpen, collapsed: false).environment(threadOpen.navigator),
+                palette: palette, scheme: scheme, size: pad,
+                to: directory.appendingPathComponent("s1_pad_threads_thread_open_\(slug).png")
+            )
         }
         XCTAssertEqual(written.count, 8)
     }
