@@ -1,7 +1,8 @@
 //! Account deletion: the cases of Go's `account_delete_test.go` that run without a live login service, against the
 //! seam doubles.
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use goat2_pen_proto::control::Request;
 use zeroize::Zeroizing;
@@ -9,9 +10,12 @@ use zeroize::Zeroizing;
 use super::delete::{DELETE_ACCOUNT_CONFIRM_PHRASE, DeleteAccountOptions, DeleteAccountResult};
 use super::seams::LoginErr;
 use super::testkit::relay_jwt;
-use super::testkit::{Fake, Node, lock, node};
+use super::testkit::{Fake, Node, lock, node, node_with};
 use crate::account::client::{ClientError, HTTPError, Sentinel};
 use crate::account::local::{DeleteIntent, LocalAccountState};
+use crate::runtime::direct::DirectRequest;
+use crate::runtime::ports::{DirectDriver, LinkDriver, RelayPlan};
+use crate::runtime::{Core, Install, Lane};
 
 const LOGIN: &str = "https://login.test";
 
@@ -313,4 +317,74 @@ async fn the_delete_op_answers_the_full_result() {
     let line = String::from_utf8(super::ops::answer(&n.acct, &req).await).unwrap();
     assert!(line.starts_with("{\"accountId\":\"acct\",\"completed\":false,\"deleted\":false,\"error\":\"login service answered 503: down\",\"steps\":["), "{line}");
     assert!(line.ends_with("]}\n"));
+}
+
+/// Counts the runtime's relay and direct driver stops.
+#[derive(Default)]
+struct Drivers {
+    link_stops: Mutex<Vec<String>>,
+    direct_stops: AtomicUsize,
+}
+
+struct DriversLane(Arc<Drivers>);
+
+impl LinkDriver for Drivers {
+    fn start(&self, _core: &Arc<Core>, _plan: &RelayPlan) {}
+    fn stop(&self, _core: &Arc<Core>, why: &str) {
+        lock(&self.link_stops).push(why.to_owned());
+    }
+}
+
+impl DirectDriver for Drivers {
+    fn start(&self, _core: &Arc<Core>, _request: &DirectRequest) {}
+    fn stop(&self, _core: &Arc<Core>) {
+        self.direct_stops.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+impl Lane for DriversLane {
+    fn name(&self) -> &'static str {
+        "test-drivers"
+    }
+    fn install(&self, at: &mut Install<'_>) -> Result<(), String> {
+        at.links(Arc::clone(&self.0) as Arc<dyn LinkDriver>)?;
+        at.direct(Arc::clone(&self.0) as Arc<dyn DirectDriver>)
+    }
+}
+
+/// TestDeleteAccountCascade step 6 (account.go:2324-2329, daemon.go:1097-1108): a completed deletion stops the relay
+/// uplinks as `account-deleted` and publishes them, and leaves direct discovery running.
+#[tokio::test]
+async fn a_deletion_stops_the_relay_uplinks_only() {
+    let drivers = Arc::new(Drivers::default());
+    let n = node_with(
+        Fake::new(),
+        None,
+        |_| {},
+        &[&DriversLane(Arc::clone(&drivers))],
+    );
+    signed_in(&n);
+    let (r, e) = delete(&n, confirmed()).await;
+    assert!(e.is_none() && r.completed, "{r:?}");
+    assert_eq!(
+        steps(&r).last().unwrap(),
+        &s(
+            "disconnect_account_uplinks",
+            "ok",
+            "disconnected relay uplinks (zero-relay mode)"
+        )
+    );
+    assert_eq!(n.acct.core.relays().halted(), "account-deleted");
+    assert!(
+        lock(&drivers.link_stops)
+            .iter()
+            .any(|w| w == "account-deleted"),
+        "{:?}",
+        lock(&drivers.link_stops)
+    );
+    assert_eq!(
+        drivers.direct_stops.load(Ordering::SeqCst),
+        0,
+        "direct discovery keeps running"
+    );
 }

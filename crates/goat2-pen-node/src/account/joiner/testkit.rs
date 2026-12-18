@@ -505,6 +505,16 @@ pub(crate) fn node(
     dialer: Option<Arc<dyn AccountDialer>>,
     tune: impl FnOnce(&mut Options),
 ) -> Node {
+    node_with(fake, dialer, tune, &[])
+}
+
+/// [`node`] with `extra` lanes installed before the account lane (test drivers for the runtime's ports).
+pub(crate) fn node_with(
+    fake: Fake,
+    dialer: Option<Arc<dyn AccountDialer>>,
+    tune: impl FnOnce(&mut Options),
+    extra: &[&dyn crate::runtime::Lane],
+) -> Node {
     let dir = tempfile::Builder::new().prefix("p2g-").tempdir().unwrap();
     let home = Home::open_dir_with(
         ChannelTag::Release,
@@ -530,6 +540,9 @@ pub(crate) fn node(
     let mut o = RtOptions::new(home.clone());
     o.log = Arc::new(|_| {});
     let mut d = Daemon::new(o).unwrap();
+    for l in extra {
+        d.install(*l).unwrap();
+    }
     let fake = Arc::new(fake);
     let mut jo = Options {
         seams: Some(Arc::clone(&fake) as Arc<dyn Seams>),

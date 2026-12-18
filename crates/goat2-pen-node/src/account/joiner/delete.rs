@@ -495,9 +495,10 @@ impl Account {
         }
         let _ = seams.close_all_account_sessions(self);
         if opts.disconnect_relay || self.core.settings().zero_relay_anonymous {
-            // A gated node's hold is on since step 1: only a sign-in reopens its uplinks.
-            self.core.stop_uplinks("account-deleted");
-            self.core.publish_relays();
+            // A gated node's hold is on since step 1: only a sign-in reopens its uplinks. Go's `stopUplinks` and
+            // `publishRelaysLocked` under `relaysMu` (account.go:2324-2329): the relay uplinks only, never the direct
+            // listener (Core's shutdown helper also stops that).
+            self.stop_uplinks("account-deleted");
             res.step(
                 STEP_NAMES[5],
                 "ok",
