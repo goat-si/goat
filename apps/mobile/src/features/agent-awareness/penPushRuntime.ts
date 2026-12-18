@@ -4,7 +4,6 @@ import * as Notifications from "expo-notifications";
 import { AppState, Platform } from "react-native";
 
 import { penPairingServices } from "../../connection/penPairingServices";
-import { loadPenNative } from "../../native/lazyNativeModules";
 import { loadOrCreateAgentAwarenessDeviceId } from "../../persistence/imperative";
 import { nativeSecretStore, secureStore } from "../../persistence/namespaced-secure-store";
 import { createPenPushRegistrar, type NativePushToken, type PenPushNative, type PenPushRegistrar } from "./penPushRegistration";
@@ -20,18 +19,10 @@ let askedForPermission = false;
 const CHANNELS_WAIT_MS = 30_000;
 
 async function loadNative(): Promise<PenPushNative | null> {
-  // The pairing group routes push to Go or Rust (L2-A-wire); with GoatPenRs linked, nothing here loads Go.
+  // Push runs on the pairing group's Rust service (L2-A-wire; Rust only since L3-A). Without GoatPenRs (Expo Go, web,
+  // tests) there is no push registration.
   const services = penPairingServices();
-  if (await services.rustLinked()) return services.pushNative;
-  try {
-    const native = await loadPenNative();
-    return typeof native.registerPushDevice === "function" && typeof native.unregisterPushDevice === "function"
-      ? services.pushNative
-      : null;
-  } catch {
-    // Expo Go, web and tests have no GoatPen module.
-    return null;
-  }
+  return (await services.rustLinked()) ? services.pushNative : null;
 }
 
 /**

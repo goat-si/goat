@@ -3,7 +3,7 @@
 // session is direct, and whenever nothing the phone knows explains it (Android, an older native build, a browse still
 // running, a node it did reach).
 import type { DirectMode } from "@goat2/client";
-import type { LanDiscoveryStatus } from "@goat/mobile-pen-native";
+import type { LanDiscoveryStatus } from "./penNativeTypes";
 
 export type ZeroDirectCause = "lan_mode_off" | "permission_denied" | "mdns_not_found" | "timeout";
 

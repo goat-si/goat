@@ -36,6 +36,8 @@ dependencies {
   implementation 'androidx.activity:activity:1.8.2'
   implementation 'androidx.compose.material3:material3-android:1.5.0-alpha17'
   implementation 'androidx.window:window:1.5.1'
+  // GoatApprovalSigningModule (mobile Pen L3-A, moved from goat-pen): BiometricPrompt with a CryptoObject.
+  implementation 'androidx.biometric:biometric:1.1.0'
   testImplementation 'junit:junit:4.13.2'
   testImplementation 'org.robolectric:robolectric:4.16.1'
 }

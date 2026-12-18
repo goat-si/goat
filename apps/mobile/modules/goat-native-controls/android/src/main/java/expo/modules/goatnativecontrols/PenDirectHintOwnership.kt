@@ -41,4 +41,20 @@ class PenDirectHintOwnership internal constructor() {
     if (state == Owner.UNDECIDED) state = Owner.GO
     return provider
   }
+
+  /**
+   * Deletes the hint file at [path] and its `.direct-addrs-*` temporary siblings without loading them, only while no
+   * transport owns the file (mobile Pen L3-A: a JS runtime that did not claim it forgets this way). The monitor keeps a
+   * claim from interleaving. False, with nothing deleted, once a provider (or Go) owns the file; throws when a delete fails.
+   */
+  @Synchronized
+  fun discardUnclaimed(path: String): Boolean {
+    if (state != Owner.UNDECIDED) return false
+    val file = File(path)
+    val siblings = file.parentFile?.listFiles { _, name -> name.startsWith(".direct-addrs-") }.orEmpty()
+    for (target in listOf(file) + siblings) {
+      if (target.exists() && !target.delete()) throw java.io.IOException("could not delete " + target.name)
+    }
+    return true
+  }
 }

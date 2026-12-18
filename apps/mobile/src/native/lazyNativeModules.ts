@@ -11,13 +11,6 @@
 // scripts/lib/ratchet-perf-safety.ts (mobile-unsafe-dynamic-imports) counts any other import() of a native package,
 // any import, re-export or require of ./lazy/ from another file, and a bridge that is anything else.
 
-import { guardPenNativeLoad } from "./penGoGuard";
-
-/**
- * GoatPen (the Go-linked Pen module): requireNativeModule("GoatPen") runs on the first load and throws where the module
- * is missing (Expo Go, web, Node). The Go-blocked diagnostic build answers a refusing stand-in instead (penGoGuard.ts).
- */
-export const loadPenNative = () => guardPenNativeLoad(() => import("./lazy/penNative"));
 export const loadFileSystem = () => import("./lazy/fileSystem");
 export const loadCrypto = () => import("./lazy/crypto");
 export const loadClipboard = () => import("./lazy/clipboard");

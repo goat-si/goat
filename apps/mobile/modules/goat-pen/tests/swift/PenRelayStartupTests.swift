@@ -11,11 +11,12 @@ struct PenRelayStartupTests {
     print("PenRelayStartup tests passed")
   }
 
-  /// A build that links goat-pen-rs (Info.plist GoatPenRsLinked) makes no Go call at launch (mobile Pen L1-E).
+  /// No launch preloads Go's list (mobile Pen L3-A: goat-pen-rs is required).
   static func preloadOnlyWithoutRust() {
-    precondition(PenRelayStartup.shouldPreloadGoRelays(nil))
-    precondition(PenRelayStartup.shouldPreloadGoRelays([:]))
-    precondition(PenRelayStartup.shouldPreloadGoRelays(["GoatPenRsLinked": false]))
+    // Mobile Pen L3-A: no launch preloads Go's list, whatever the link flag says or lacks.
+    precondition(!PenRelayStartup.shouldPreloadGoRelays(nil))
+    precondition(!PenRelayStartup.shouldPreloadGoRelays([:]))
+    precondition(!PenRelayStartup.shouldPreloadGoRelays(["GoatPenRsLinked": false]))
     precondition(!PenRelayStartup.shouldPreloadGoRelays(["GoatPenRsLinked": true]))
   }
 

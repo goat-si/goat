@@ -8,7 +8,7 @@ import { PenSocket, resetPenSocketBackoffOnNetworkChange } from "./penSocket";
 import { rustPenDirectHints } from "./penDirectAddrs";
 import { resolveRustPenAdapter } from "./penTransportBridge";
 import { forgetPenPathsEverywhere } from "./penRustPaths";
-import { notifyPenTransportAppBackgrounded, notifyPenTransportAppForegrounded, penTransportLaunch } from "./penTransportSwitch";
+import { notifyPenTransportAppBackgrounded, notifyPenTransportAppForegrounded } from "./penTransportSwitch";
 import { penPairingServices } from "./penPairingServices";
 import {
   ConnectionBlockedError,
@@ -32,9 +32,7 @@ import { isForegroundHandoffActive } from "../lib/foreground-handoff";
 import { authClientMetadata } from "../lib/authClientMetadata";
 import * as Runtime from "../lib/runtime";
 import * as MobileStorage from "../persistence/mobile-storage";
-import { loadPenNative } from "../native/lazyNativeModules";
-import { isPenGoBlocked, reportPenGoBlocked } from "../native/penGoGuard";
-import { loadPenShell, type PenShell } from "./penShell";
+import { loadPenShell } from "./penShell";
 import { appAtomRegistry } from "../state/atom-registry";
 import {
   FOREGROUND_WAKE_WATCH_INTERVAL_MS,
@@ -265,14 +263,20 @@ function sameEvent(lastAtMs: number | null, nowMs: number, windowMs: number): bo
 function notifyResumeListeners(nowMs: number): void {
   if (sameEvent(lastResumeNotifyAtMs, nowMs, RESUME_NOTIFY_COALESCE_MS)) return;
   lastResumeNotifyAtMs = nowMs;
-  reportGoBlocked();
+  reportPenGoUse();
   for (const listener of [...resumeListeners]) listener();
 }
 
-/** The Go-blocked diagnostic build logs what it refused and what the native side ran on Go (penGoGuard.ts). */
-function reportGoBlocked(): void {
-  if (!isPenGoBlocked()) return;
-  void loadPenShell().then((shell) => reportPenGoBlocked(shell.goNativeEntries()), () => reportPenGoBlocked(null));
+/**
+ * Mobile Pen L3-A: the app makes no Go Pen call, so the native record of Go use (GoatPenShell goNativeEntries) stays
+ * empty. A device run logs "[pen-go-use]" on a foreground return or a network change if it is not (or cannot be read).
+ */
+export function reportPenGoUse(): void {
+  void loadPenShell().then((shell) => {
+    const entries = shell.goNativeEntries();
+    if (entries !== null && entries.length === 0) return;
+    console.warn("[pen-go-use] native=" + (entries === null ? "unknown" : entries.length + " [" + entries.join(",") + "]"));
+  }, () => undefined);
 }
 
 function notifySleepWakeListeners(nowMs: number): void {
@@ -518,17 +522,13 @@ function nativeCall<T>(call: () => Promise<T>, fallback: T): Promise<T> {
 }
 
 /**
- * After a network change every node's direct candidates get their head start again, in each transport that keeps relay
- * winners: the Rust store and transport, and Go only when this process made a Go dial (the shell tracks it natively, so
- * a JS reload keeps it), since Go holds winners and MagicDNS answers only from its own dials.
+ * After a network change every node's direct candidates get their head start again: the Rust store and transport forget
+ * their relay winners (mobile Pen L3-A: no Go transport holds any).
  */
-async function forgetAllRelayWinners(shell: Promise<PenShell>): Promise<void> {
+async function forgetAllRelayWinners(): Promise<void> {
   await forgetPenPathsEverywhere({
-    goTransportUsed: async () => (await shell).goTransportUsed(),
-    forgetGo: async () => (await loadPenNative()).forgetRelayWinners(),
     rustHints: rustPenDirectHints(),
-    rustSocketAdapter: async () =>
-      penTransportLaunch().effectiveBackend === "rust" ? await resolveRustPenAdapter() : null,
+    rustSocketAdapter: () => resolveRustPenAdapter(),
   });
 }
 
@@ -537,7 +537,7 @@ function forgetAllRelayWinnersBounded(maxWaitMs: number = FORGET_RELAY_WINNERS_W
   const bound = new Promise<void>((resolve) => {
     timer = setTimeout(resolve, maxWaitMs);
   });
-  const work = forgetAllRelayWinners(loadPenShell());
+  const work = forgetAllRelayWinners();
   return Promise.race([work, bound]).finally(() => clearTimeout(timer));
 }
 
@@ -556,7 +556,7 @@ const networkPathChanges = Stream.callback<"network-changed">((queue) =>
       const networkChanged = (
         info: { readonly transportChanged: boolean; readonly forgotten?: Promise<void> } = { transportChanged: true },
       ) => {
-        reportGoBlocked();
+        reportPenGoUse();
         resetPenSocketBackoffOnNetworkChange();
         if (MOBILE_HYBRID_SOCKET_CAP_ENABLED) {
           mobileSocketGovernor.onNetworkPathChanged();
@@ -614,7 +614,7 @@ const networkPathChanges = Stream.callback<"network-changed">((queue) =>
               addNetworkPathListener: (listener) => shell.addNetworkPathListener(listener),
               networkPathSummary: () => nativeCall(() => shell.networkPathSummary(), null),
               localTailnet: () => nativeCall(() => shell.localTailnet(), null),
-              forgetRelayWinners: () => forgetAllRelayWinners(Promise.resolve(shell)),
+              forgetRelayWinners: () => forgetAllRelayWinners(),
             },
             network: {
               current: () => Network.getNetworkStateAsync().then((state) => ({ type: String(state.type), isConnected: state.isConnected })),

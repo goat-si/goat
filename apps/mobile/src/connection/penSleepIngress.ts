@@ -7,33 +7,30 @@ import type {
   SleepIngressHandle,
   SleepPostResult,
   SleepRelayPullResult,
-} from "@goat/mobile-pen-native";
+} from "./penNativeTypes";
 import {
   beginPenServiceOperation,
-  penServicesLaunch,
   settlePenServiceOperation,
   type PenServiceOutcome,
   type PenServiceTicket,
 } from "../lib/penServicesSwitch";
-import { loadExpo, loadPenNative } from "../native/lazyNativeModules";
+import { loadExpo } from "../native/lazyNativeModules";
 
 /**
- * The phone's sleep ingress API (Phase 2 L2-C-wire): GoatPen's sleep functions with the same names, arguments and
- * results, routed by the sleep group of the services switch (lib/penServicesSwitch.ts). The default is Go (GoatPen).
- * With the group on Rust, `GoatPenRs.Sleep` (crates/goat2-client-ffi/src/pen_sleep_ffi.rs) serves everything without
- * a GoatPen call. Pinning a sender takes its nodeId: Rust checks it is the hash of the key; Go ignores it.
+ * The phone's sleep ingress API (Phase 2 L2-C-wire): the former GoatPen sleep functions with the same names, arguments
+ * and results, served by `GoatPenRs.Sleep` (crates/goat2-client-ffi/src/pen_sleep_ffi.rs) through the sleep group of the
+ * services switch (lib/penServicesSwitch.ts). Mobile Pen L3-A: Rust is the only backend. Pinning a sender takes its
+ * nodeId: Rust checks it is the hash of the key.
  *
- * - A handle stays on the backend that created it. Calls on a Go handle (or an id this runtime did not create) go to
- *   GoatPen without a ticket, so they never start the Rust group.
- * - Each call on a Rust handle takes a ticket. Away from the foreground, while reloading or after the group latched,
- *   the call rejects with ERR_PEN_SLEEP_RUST_UNAVAILABLE and touches neither backend: a Rust handle's key and leases
- *   never move to Go. A result whose activation retired meanwhile rejects with ERR_PEN_SLEEP_STALE after undoing exactly
+ * - A call on an id this runtime did not create rejects with ERR_PEN_SLEEP_RUST_UNAVAILABLE ("unknown-handle").
+ * - Each call on a Rust handle takes a ticket. While reloading, or on a binary without the group, the call rejects with
+ *   ERR_PEN_SLEEP_RUST_UNAVAILABLE and runs nothing. A result whose activation retired meanwhile rejects with ERR_PEN_SLEEP_STALE after undoing exactly
  *   what that call changed (a drain goes back to the queue, an enqueue is withdrawn, a pull's leases are released, a new
  *   handle is stopped); a stale pin or `requireAuth(false)` retires the handle, so a trust change reported as failed
  *   never stays in force.
- * - A fatal Rust fault latches the group: this runtime's Rust handles are stopped and later calls on them reject with
- *   ERR_PEN_SLEEP_RUST_UNAVAILABLE ("latched"); new handles go to Go, which restores the same exported state v2.
- * - `stopSleepIngress` always reaches the handle's backend (teardown is not an operation and takes no ticket).
+ * - A fatal Rust fault stops (zeroizes) every Rust handle of this runtime; later calls on them reject with
+ *   ERR_PEN_SLEEP_RUST_UNAVAILABLE ("fatal"). New handles start on a new Rust activation and restore the exported state.
+ * - `stopSleepIngress` always reaches native (teardown is not an operation and takes no ticket).
  */
 
 export type {
@@ -97,10 +94,8 @@ export interface PenSleepRustNative {
   stop(handleId: string): Promise<boolean>;
 }
 
-type GoatPen = Awaited<ReturnType<typeof loadPenNative>>;
-
 interface RustHandle {
-  /** Why the handle no longer serves calls ("stopped", "latched", "stale-trust", "uncertain"), or null while it does. */
+  /** Why the handle no longer serves calls ("stopped", "fatal", "stale-trust", "uncertain"), or null while it does. */
   retired: string | null;
   /**
    * Settles when the handle's unsettled enqueue or trust change does. Later calls wait for it, so they never run on a
@@ -138,7 +133,7 @@ function outcomeOf(error: unknown): Exclude<PenServiceOutcome, "ok"> {
   return typeof code === "string" && REFUSAL_CODES.has(code) ? "error" : "fatal";
 }
 
-/** Stops every live Rust handle of this runtime after the group latched (zeroization only; errors are dropped). */
+/** Stops every live Rust handle of this runtime after a Rust fault (zeroization only; errors are dropped). */
 function retireRustHandles(sleep: PenSleepRustNative | null, reason: string): void {
   for (const [handleId, handle] of rustHandles()) {
     if (handle.retired !== null) continue;
@@ -148,9 +143,9 @@ function retireRustHandles(sleep: PenSleepRustNative | null, reason: string): vo
 }
 
 /**
- * A Rust ticket's call: settle it once, undo on stale, latch on a processed fatal. A processed result is delivered only
+ * A Rust ticket's call: settle it once, undo on stale, stop every handle on a processed fatal. A processed result is delivered only
  * while its handle still serves calls, and `onProcessed` runs synchronously with the settlement (a new handle is
- * registered before any other settlement can latch the group and miss it).
+ * registered before any other settlement can retire handles and miss it).
  */
 async function settled<T>(
   ticket: PenServiceTicket,
@@ -167,7 +162,7 @@ async function settled<T>(
   } catch (error) {
     const outcome = outcomeOf(error);
     if (settlePenServiceOperation(ticket, outcome) !== "processed") throw stale();
-    if (outcome === "fatal") retireRustHandles(sleep, "latched");
+    if (outcome === "fatal") retireRustHandles(sleep, "fatal");
     throw error;
   }
   const settlement = settlePenServiceOperation(ticket, "ok");
@@ -240,17 +235,16 @@ async function dispatchOnHandle<T>(
       () => retireUncertain(sleep, handleId, handle),
     );
   }
-  // A Rust ticket without the native class (it vanished after the launch check) is a fault that latches the group.
+  // A Rust ticket without the native class (it vanished after the launch check) is a fault: every handle stops.
   const missing = ticket.backend === "rust";
   settlePenServiceOperation(ticket, missing ? "fatal" : "ok");
-  if (missing || ticket.reason === "latched") retireRustHandles(sleep, "latched");
+  if (missing) retireRustHandles(sleep, "fatal");
   throw unavailable(handle.retired ?? (missing ? "native-missing" : ticket.reason));
 }
 
-/** A call bound to no handle (create, restore, seal, post) runs on its ticket's backend. */
+/** A call bound to no handle (create, restore, seal, post) runs on a Rust ticket, or rejects (nothing runs). */
 async function routed<T>(
   rust: (sleep: PenSleepRustNative) => Promise<T>,
-  go: (pen: GoatPen) => Promise<T>,
   undo: (sleep: PenSleepRustNative, result: T) => Promise<unknown> | undefined = () => undefined,
   onRustProcessed: (result: T) => void = () => undefined,
 ): Promise<T> {
@@ -261,13 +255,15 @@ async function routed<T>(
   }
   const missing = ticket.backend === "rust";
   settlePenServiceOperation(ticket, missing ? "fatal" : "ok");
-  if (missing) retireRustHandles(sleep, "latched");
-  return go(await loadPenNative());
+  if (missing) retireRustHandles(sleep, "fatal");
+  throw unavailable(missing ? "native-missing" : ticket.reason);
 }
 
-/** The Rust handle record of `handleId`, or null for a Go handle (or one this runtime did not create). */
-function rustHandle(handleId: string): RustHandle | null {
-  return rustHandles().get(handleId) ?? null;
+/** The Rust handle record of `handleId`; an id this runtime did not create rejects (there is no other backend). */
+function rustHandle(handleId: string): RustHandle {
+  const handle = rustHandles().get(handleId);
+  if (handle === undefined) throw unavailable("unknown-handle");
+  return handle;
 }
 
 /** Registers a handle Rust created, synchronously with its settlement. */
@@ -295,7 +291,6 @@ async function retireForTrust(sleep: PenSleepRustNative, handleId: string): Prom
 export function createSleepIngress(maxDepth = 64, maxPayload = 16384): Promise<SleepIngressHandle> {
   return routed(
     (sleep) => sleep.create(maxDepth, maxPayload),
-    (pen) => pen.createSleepIngress(maxDepth, maxPayload),
     (sleep, created) => sleep.stop(created.handleId),
     register,
   );
@@ -304,7 +299,6 @@ export function createSleepIngress(maxDepth = 64, maxPayload = 16384): Promise<S
 export function restoreSleepIngress(privateKey: string, maxDepth = 64, maxPayload = 16384): Promise<RestoredSleepIngressHandle> {
   return routed(
     (sleep) => sleep.restore(privateKey, maxDepth, maxPayload),
-    (pen) => pen.restoreSleepIngress(privateKey, maxDepth, maxPayload),
     (sleep, restored) => sleep.stop(restored.handleId),
     register,
   );
@@ -313,40 +307,34 @@ export function restoreSleepIngress(privateKey: string, maxDepth = 64, maxPayloa
 export function restoreSleepIngressState(state: string, maxDepth = 64, maxPayload = 16384): Promise<RestoredSleepIngressHandle> {
   return routed(
     (sleep) => sleep.restore(state, maxDepth, maxPayload),
-    (pen) => pen.restoreSleepIngressState(state, maxDepth, maxPayload),
     (sleep, restored) => sleep.stop(restored.handleId),
     register,
   );
 }
 
-/** Version 2 (leased digests, queue-bound ACK, exported replay state) on both backends of a Rust-capable launch. */
+/** Version 2 (leased digests, queue-bound ACK, exported replay state): the only version Rust speaks. */
 export async function sleepIngressAckVersion(): Promise<number> {
-  if (penServicesLaunch().sleep.backend === "rust") return 2;
-  return (await loadPenNative()).sleepIngressAckVersion();
+  return 2;
 }
 
 export async function exportSleepIngressState(handleId: string): Promise<string> {
   const handle = rustHandle(handleId);
-  if (handle === null) return (await loadPenNative()).exportSleepIngressState(handleId);
   return onRustHandle(handleId, handle, (sleep) => sleep.exportState(handleId));
 }
 
 export async function setSleepIngressLeaseDuration(handleId: string, durationMs: number): Promise<void> {
   const handle = rustHandle(handleId);
-  if (handle === null) return (await loadPenNative()).setSleepIngressLeaseDuration(handleId, durationMs);
   return onRustHandle(handleId, handle, (sleep) => sleep.setLeaseDuration(handleId, durationMs));
 }
 
 export async function releaseSleepIngressLease(handleId: string, digest: string): Promise<void> {
   const handle = rustHandle(handleId);
-  if (handle === null) return (await loadPenNative()).releaseSleepIngressLease(handleId, digest);
   return onRustHandle(handleId, handle, (sleep) => sleep.releaseLease(handleId, digest));
 }
 
 /** Trusts a sender. `nodeId` is the sender's Pen nodeId: Rust refuses one that is not the hash of the key. */
 export async function addSleepIngressTrustedSender(handleId: string, ed25519Pub: string, nodeId: string): Promise<void> {
   const handle = rustHandle(handleId);
-  if (handle === null) return (await loadPenNative()).addSleepIngressTrustedSender(handleId, ed25519Pub);
   return onRustHandle(
     handleId,
     handle,
@@ -358,7 +346,6 @@ export async function addSleepIngressTrustedSender(handleId: string, ed25519Pub:
 
 export async function setSleepIngressRequireAuth(handleId: string, require: boolean): Promise<void> {
   const handle = rustHandle(handleId);
-  if (handle === null) return (await loadPenNative()).setSleepIngressRequireAuth(handleId, require);
   return onRustHandle(
     handleId,
     handle,
@@ -371,7 +358,6 @@ export async function setSleepIngressRequireAuth(handleId: string, require: bool
 
 export async function enqueueSleepIngressEnvelope(handleId: string, envelope: string): Promise<void> {
   const handle = rustHandle(handleId);
-  if (handle === null) return (await loadPenNative()).enqueueSleepIngressEnvelope(handleId, envelope);
   await onRustHandle(
     handleId,
     handle,
@@ -383,13 +369,11 @@ export async function enqueueSleepIngressEnvelope(handleId: string, envelope: st
 
 export async function openSleepIngressEnvelope(handleId: string, envelope: string): Promise<string> {
   const handle = rustHandle(handleId);
-  if (handle === null) return (await loadPenNative()).openSleepIngressEnvelope(handleId, envelope);
   return onRustHandle(handleId, handle, (sleep) => sleep.open(handleId, envelope));
 }
 
 export async function drainSleepIngress(handleId: string): Promise<SleepDrainResult> {
   const handle = rustHandle(handleId);
-  if (handle === null) return (await loadPenNative()).drainSleepIngress(handleId);
   let native: PenSleepRustNative | null = null;
   const drained = await onRustHandle(
     handleId,
@@ -413,7 +397,6 @@ export async function pullSleepIngressFromRelay(input: PullSleepIngressOptions):
   const options = { ...input };
   const handleId = options.handleId;
   const handle = rustHandle(handleId);
-  if (handle === null) return (await loadPenNative()).pullSleepIngressFromRelay(options);
   const autoAck = options.autoAck ?? false;
   const pulled = await onRustHandle(
     handleId,
@@ -441,8 +424,9 @@ export async function pullSleepIngressFromRelay(input: PullSleepIngressOptions):
 export async function ackSleepIngressRelay(input: AckSleepIngressOptions): Promise<void> {
   const options = { ...input, ackIds: [...input.ackIds] };
   const handleId = options.handleId;
-  const handle = handleId === undefined ? null : rustHandle(handleId);
-  if (handle === null || handleId === undefined) return (await loadPenNative()).ackSleepIngressRelay(options);
+  // A queue-bound ACK (v2) needs its handle: Rust has no handle-less ACK.
+  if (handleId === undefined) throw unavailable("unknown-handle");
+  const handle = rustHandle(handleId);
   await onRustHandle(handleId, handle, (sleep) =>
     sleep.ack({
       handleId,
@@ -470,29 +454,30 @@ export async function postSealedSleepEnvelope(input: PostSealedSleepEnvelopeOpti
           timeoutMs: options.timeoutMs ?? 15_000,
         }),
       ) as SleepPostResult,
-    (pen) => pen.postSealedSleepEnvelope(options),
   );
 }
 
 export async function sealSleepEnvelope(recipientPub: string, plaintext: string): Promise<string> {
   return routed(
     (sleep) => sleep.seal(recipientPub, plaintext),
-    (pen) => pen.sealSleepEnvelope(recipientPub, plaintext),
   );
 }
 
 export async function sealSleepEnvelopeSigned(recipientPub: string, noiseKey: string, plaintext: string): Promise<string> {
   return routed(
     (sleep) => sleep.sealSigned(recipientPub, noiseKey, plaintext),
-    (pen) => pen.sealSleepEnvelopeSigned(recipientPub, noiseKey, plaintext),
   );
 }
 
-/** Stops a handle on its own backend, also in the background (zeroizes its key and queue). */
+/** Stops a handle, also in the background (zeroizes its key and queue). */
 export async function stopSleepIngress(handleId: string): Promise<void> {
-  const handle = rustHandle(handleId);
-  if (handle === null) return (await loadPenNative()).stopSleepIngress(handleId);
-  // The record stays (retired) so the id never falls through to Go. Once native stop succeeded, a later stop is a no-op;
+  const handle = rustHandles().get(handleId);
+  if (handle === undefined) {
+    // An id this runtime did not record (a JS reload left it in native): stopping it still zeroizes it there.
+    await (await rustNative())?.stop(handleId);
+    return;
+  }
+  // The record stays (retired) so a later call says why. Once native stop succeeded, a later stop is a no-op;
   // after a failed one, the next stop tries again.
   if (handle.stopped) return;
   handle.retired = "stopped";

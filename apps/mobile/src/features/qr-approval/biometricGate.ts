@@ -1,12 +1,12 @@
-// Biometric-gated Ed25519 approval signing wrappers over `@goat/mobile-pen-native`.
+// Biometric-gated Ed25519 approval signing wrappers over the GoatApprovalSigning native module (approvalSigning.ts).
 // Hermes-safe: zero global `crypto`, `structuredClone`, `URL.parse`, or `Intl.PluralRules`.
-import type {
-  ApprovalBiometricProtection,
-  ApprovalSigningKeyStatus,
+import {
   getApprovalSigningKeyStatus,
   provisionApprovalSigningKey,
   signApprovalTranscript,
-} from "@goat/mobile-pen-native";
+  type ApprovalBiometricProtection,
+  type ApprovalSigningKeyStatus,
+} from "./approvalSigning";
 import {
   TEMP_WEB_SESSION_SCOPE,
   buildMeshJoinApproveV1Transcript,
@@ -14,7 +14,6 @@ import {
   buildTempWebGrantV1Transcript,
   computeDevicePubKeyHashBase64Url,
 } from "@goat2/shared/qrApproval";
-import { loadPenNative } from "../../native/lazyNativeModules";
 
 const BASE64URL_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 const BASE64URL_LOOKUP = (() => {
@@ -116,7 +115,7 @@ export async function getBiometricApprovalKeyStatus(
   deps?: BiometricGateDeps,
 ): Promise<ApprovalSigningKeyStatus> {
   const getStatus =
-    deps?.getApprovalSigningKeyStatus ?? (await loadPenNative()).getApprovalSigningKeyStatus;
+    deps?.getApprovalSigningKeyStatus ?? getApprovalSigningKeyStatus;
   return getStatus();
 }
 
@@ -125,7 +124,7 @@ export async function ensureBiometricApprovalKeyProvisioned(
   deps?: BiometricGateDeps,
 ): Promise<{ readonly signPub: string; readonly biometricProtection: ApprovalBiometricProtection }> {
   const getStatus =
-    deps?.getApprovalSigningKeyStatus ?? (await loadPenNative()).getApprovalSigningKeyStatus;
+    deps?.getApprovalSigningKeyStatus ?? getApprovalSigningKeyStatus;
   const status = await getStatus();
   if (status.provisioned && status.signPub) {
     return {
@@ -134,7 +133,7 @@ export async function ensureBiometricApprovalKeyProvisioned(
     };
   }
   const provision =
-    deps?.provisionApprovalSigningKey ?? (await loadPenNative()).provisionApprovalSigningKey;
+    deps?.provisionApprovalSigningKey ?? provisionApprovalSigningKey;
   return provision(reason);
 }
 
@@ -160,7 +159,7 @@ export async function signPhoneBindSessionProof(
     decodeBase64Url(params.noisePubBase64Url),
     decodeBase64Url(provisioned.signPub),
   );
-  const sign = deps?.signApprovalTranscript ?? (await loadPenNative()).signApprovalTranscript;
+  const sign = deps?.signApprovalTranscript ?? signApprovalTranscript;
   const signed = await sign(encodeBase64Url(transcript), params.reason);
   return {
     signPub: signed.signPub,
@@ -212,7 +211,7 @@ export async function signMeshJoinApproval(
     approverSignPub: decodeBase64Url(provisioned.signPub),
     approvedAtMs: params.approvedAtMs,
   });
-  const sign = deps?.signApprovalTranscript ?? (await loadPenNative()).signApprovalTranscript;
+  const sign = deps?.signApprovalTranscript ?? signApprovalTranscript;
   const signed = await sign(encodeBase64Url(transcript), params.reason);
   return {
     signature: signed.signature,
@@ -286,7 +285,7 @@ export async function signTempWebGrantApproval(
     approverPhoneId: params.approverPhoneId,
     approverSignPub: decodeBase64Url(provisioned.signPub),
   });
-  const sign = deps?.signApprovalTranscript ?? (await loadPenNative()).signApprovalTranscript;
+  const sign = deps?.signApprovalTranscript ?? signApprovalTranscript;
   const signed = await sign(encodeBase64Url(transcript), params.reason);
   return {
     grant: {

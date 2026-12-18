@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
-  createGoDialGuard,
+  createPairDialGuard,
   dialGoAfterFreeingSlots,
   FREE_PHONE_SLOTS_WAIT_MS,
-  freeRustHttpSlotsBeforeGoDial,
-  GoDialCancelledError,
+  freeRustHttpSlotsBeforeDial,
+  PairDialCancelledError,
   setRunningRustHttpForTests,
 } from "./penPhoneSlots";
 
@@ -16,22 +16,22 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe("freeRustHttpSlotsBeforeGoDial", () => {
+describe("freeRustHttpSlotsBeforeDial", () => {
   it("asks the running Rust HTTP service, read from the Expo module table, for this key and node only", async () => {
     const closeIdleForNode = vi.fn(async (_json: string) => '{"closed":true}');
     const saved = slot.expo;
     try {
       slot.expo = { modules: { GoatPenRs: { HttpMedia: { started: () => true, closeIdleForNode } } } };
-      await freeRustHttpSlotsBeforeGoDial("key", "node");
+      await freeRustHttpSlotsBeforeDial("key", "node");
       expect(closeIdleForNode).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ noiseKey: "key", nodeId: "node" }));
       // No service in this process: nothing is asked (and none is started).
       slot.expo = { modules: { GoatPenRs: { HttpMedia: { started: () => false, closeIdleForNode } } } };
-      await freeRustHttpSlotsBeforeGoDial("key", "node");
+      await freeRustHttpSlotsBeforeDial("key", "node");
       // A binary without the call, or without GoatPenRs.
       slot.expo = { modules: { GoatPenRs: { HttpMedia: { started: () => true } } } };
-      await freeRustHttpSlotsBeforeGoDial("key", "node");
+      await freeRustHttpSlotsBeforeDial("key", "node");
       slot.expo = { modules: {} };
-      await freeRustHttpSlotsBeforeGoDial("key", "node");
+      await freeRustHttpSlotsBeforeDial("key", "node");
       expect(closeIdleForNode).toHaveBeenCalledOnce();
     } finally {
       slot.expo = saved;
@@ -42,7 +42,7 @@ describe("freeRustHttpSlotsBeforeGoDial", () => {
     vi.useFakeTimers();
     setRunningRustHttpForTests({ started: () => true, closeIdleForNode: () => new Promise(() => undefined) });
     let done = false;
-    const wait = freeRustHttpSlotsBeforeGoDial("key", "node").then(() => {
+    const wait = freeRustHttpSlotsBeforeDial("key", "node").then(() => {
       done = true;
     });
     await vi.advanceTimersByTimeAsync(FREE_PHONE_SLOTS_WAIT_MS - 1);
@@ -55,7 +55,7 @@ describe("freeRustHttpSlotsBeforeGoDial", () => {
         throw new Error("native failure");
       },
     });
-    await expect(freeRustHttpSlotsBeforeGoDial("key", "node")).resolves.toBeUndefined();
+    await expect(freeRustHttpSlotsBeforeDial("key", "node")).resolves.toBeUndefined();
   });
 });
 
@@ -80,7 +80,7 @@ describe("dialGoAfterFreeingSlots", () => {
     });
     const result = await dialGoAfterFreeingSlots(
       target,
-      createGoDialGuard(),
+      createPairDialGuard(),
       async () => {
         order.push("load");
         return { pair: async () => "opened" };
@@ -106,12 +106,12 @@ describe("dialGoAfterFreeingSlots", () => {
     });
     const load = vi.fn(async () => ({}));
     const dial = vi.fn(async () => "socket");
-    const guard = createGoDialGuard();
+    const guard = createPairDialGuard();
     const dialing = dialGoAfterFreeingSlots(target, guard, load, dial);
     await asked.opened;
     guard.cancel();
     // Rejects while the close is still held: the cancel does not wait for the slot bound.
-    await expect(dialing).rejects.toBeInstanceOf(GoDialCancelledError);
+    await expect(dialing).rejects.toBeInstanceOf(PairDialCancelledError);
     // The dial has ended, so releasing the close cannot start the load or the dial afterwards.
     held.open();
     expect(load).not.toHaveBeenCalled();
@@ -123,7 +123,7 @@ describe("dialGoAfterFreeingSlots", () => {
     const loaded = gate();
     const loading = gate();
     const dial = vi.fn(async () => "pairing");
-    const guard = createGoDialGuard();
+    const guard = createPairDialGuard();
     const dialing = dialGoAfterFreeingSlots(
       target,
       guard,
@@ -137,10 +137,10 @@ describe("dialGoAfterFreeingSlots", () => {
     await loading.opened;
     guard.cancel();
     loaded.open();
-    await expect(dialing).rejects.toBeInstanceOf(GoDialCancelledError);
+    await expect(dialing).rejects.toBeInstanceOf(PairDialCancelledError);
     expect(dial).not.toHaveBeenCalled();
     // An attempt cancelled before it starts asks nothing.
-    await expect(dialGoAfterFreeingSlots(target, guard, async () => ({}), dial)).rejects.toBeInstanceOf(GoDialCancelledError);
+    await expect(dialGoAfterFreeingSlots(target, guard, async () => ({}), dial)).rejects.toBeInstanceOf(PairDialCancelledError);
     expect(dial).not.toHaveBeenCalled();
   });
 });

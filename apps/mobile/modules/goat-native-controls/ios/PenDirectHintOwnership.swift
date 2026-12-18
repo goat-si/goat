@@ -44,4 +44,29 @@ public final class PenDirectHintOwnership: @unchecked Sendable {
       return provider
     }
   }
+
+  /// Deletes the hint file at `path` and its `.direct-addrs-*` temporary siblings without loading them, only while no
+  /// transport owns the file (mobile Pen L3-A: a JS runtime that did not claim it forgets this way). Holding the lock
+  /// keeps a claim from interleaving. False, with nothing deleted, once a provider (or Go) owns the file.
+  public func discardUnclaimed(path: String) throws -> Bool {
+    try lock.withLock {
+      guard state == .undecided else { return false }
+      try Self.removeHintFiles(at: URL(fileURLWithPath: path))
+      return true
+    }
+  }
+
+  static func removeHintFiles(at file: URL) throws {
+    let files = FileManager.default
+    let directory = file.deletingLastPathComponent()
+    var targets = [file]
+    if files.fileExists(atPath: directory.path) {
+      targets += try files.contentsOfDirectory(atPath: directory.path)
+        .filter { $0.hasPrefix(".direct-addrs-") }
+        .map { directory.appendingPathComponent($0) }
+    }
+    for target in targets where files.fileExists(atPath: target.path) {
+      try files.removeItem(at: target)
+    }
+  }
 }

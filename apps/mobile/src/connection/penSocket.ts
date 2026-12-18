@@ -1,5 +1,5 @@
 import { createReconnectBackoff, type ReconnectBackoffController } from "@goat2/client";
-import type * as PenModule from "@goat/mobile-pen-native";
+import type * as PenModule from "./penNativeTypes";
 import type * as Socket from "effect/socket/Socket";
 import {
   PEN_OVER_CAP_BACKOFF_MS,
@@ -10,17 +10,10 @@ import {
   type MobileSocketRole,
   type MobileSocketRouteKind,
 } from "./mobile-socket-governor";
-import { dialPenRelays, loadPenRelays, rustDialRelays } from "./penRelays";
+import { dialPenRelays, rustDialRelays, rustPenUnavailable } from "./penRelays";
 import { loadPenShell } from "./penShell";
-import { loadPenNative } from "../native/lazyNativeModules";
 import { penFailureOf, penPaths } from "./penPaths";
 import { resolveRustPenAdapter } from "./penTransportBridge";
-import { freeGoHttpSlotsBeforeRustDial, freeRustHttpSlotsBeforeGoDial } from "./penPhoneSlots";
-import {
-  freezePenTransportFallbackToGo,
-  markPenTransportRustActivated,
-  penTransportLaunch,
-} from "./penTransportSwitch";
 import { CLOSE_UNSUPPORTED_DATA, decodeSchemaBinary, looksLikeSchemaBinary } from "./schemaBinaryCodec";
 import type { attachMobileClientCore, resolveClientCoreNative, SocketClientCoreSession } from "./client-core";
 import {
@@ -166,11 +159,6 @@ export function getPenSocketReconnectDelayMs(
   return until !== null ? Math.max(jitterDelay, until - nowMs) : jitterDelay;
 }
 
-/** A Rust socket and the Go HTTP pool: the caller checked this process made Go dials (mobile Pen L2-E). */
-function freeGoHttpSlots(noiseKey: string, nodeId: string): Promise<void> {
-  return freeGoHttpSlotsBeforeRustDial(noiseKey, nodeId, loadPenNative);
-}
-
 /** Each machine's open machine sockets (Part 8 TS-4: a person's "Try direct connection" redials them). */
 const liveMachineSockets = new Map<string, Set<PenSocket>>();
 
@@ -249,7 +237,7 @@ export function resetPenSocketBackoffOnNetworkChange(
 }
 
 /** Forgets one node's relay winner, waiting at most ms; a failure or an older native build dials anyway. */
-function forgetRelayWinnerWithin(Pen: typeof PenModule, nodeId: string, ms: number): Promise<void> {
+function forgetRelayWinnerWithin(Pen: PenModule.PenSocketModule, nodeId: string, ms: number): Promise<void> {
   return new Promise((resolve) => {
     const timer = setTimeout(resolve, ms);
     const done = () => {
@@ -277,7 +265,7 @@ export class PenSocket implements Socket.WebSocketLike {
   private socketId: string | undefined;
   private subscriptions: Subscription[] = [];
   private opening = false;
-  private native: typeof PenModule | undefined;
+  private native: PenModule.PenSocketModule | undefined;
   private governorLease: MobileSocketLease | undefined;
   private lastGovernorTouchMs = 0;
   /** Set while this machine socket counts in penPaths (Part 8 TS-4: the machine's path and diagnosis). */
@@ -467,7 +455,7 @@ export class PenSocket implements Socket.WebSocketLike {
    * Offers SchemaBinary and/or `client_ws.zstd/1` only when the native bridge exposes the
    * corresponding decoder/offer hook; a bridge without binary zstd support stays on plain JSON.
    */
-  private startNegotiation(Pen: typeof PenModule, socketId: string): void {
+  private startNegotiation(Pen: PenModule.PenSocketModule, socketId: string): void {
     // Stage 4 Rust Pen must supply its own raw ingress. Never borrow GoatPenRs's direct
     // WebSocket codec here: Go RecvText rejects Z1 before our reader sees any bytes.
     const zstdBridge = this.options.clientWsZstd === true ? clientWsZstdNative(Pen) : undefined;
@@ -534,77 +522,36 @@ export class PenSocket implements Socket.WebSocketLike {
       }
       const noiseKey = await this.options.loadNoiseKey();
       if (this.readyState !== 0) return;
-      let useRust = false;
-      let Pen: typeof PenModule | undefined;
-      let rustAdapter: Awaited<ReturnType<typeof resolveRustPenAdapter>> = null;
-      if (
-        this.options.purpose !== "pairing" &&
-        penTransportLaunch().effectiveBackend === "rust"
-      ) {
-        rustAdapter = await resolveRustPenAdapter();
-        if (this.readyState !== 0) return;
-        if (rustAdapter !== null) {
-          Pen = rustAdapter as unknown as typeof PenModule;
-          useRust = true;
-        } else {
-          freezePenTransportFallbackToGo();
-          if (penTransportLaunch().effectiveBackend === "rust") {
-            throw new Error("Rust Pen is unavailable after activation");
-          }
-        }
-      }
+      // Mobile Pen L3-A: every Pen socket (machine, racer, upgrade probe, the pairing identity read) runs on Rust. A
+      // binary without the Rust transport fails closed.
+      const rustAdapter = await resolveRustPenAdapter();
+      if (this.readyState !== 0) return;
+      if (rustAdapter === null) throw rustPenUnavailable("transport");
+      const Pen = rustAdapter as unknown as PenModule.PenSocketModule;
       const direct = [...(this.options.direct ?? [])];
-      // A Rust dial takes everything from Rust and the Go-free native shell; only a Go dial loads the Go module.
-      let compiled: readonly string[];
-      let candidates = direct;
-      if (useRust && rustAdapter !== null) {
-        compiled = await rustDialRelays(rustAdapter);
-        // OS discovery is a live hint. Only Rust decides whether an empty route list
-        // has an authenticated, identity-bound cache entry from an earlier session.
-        const shell = await loadPenShell().catch(() => null);
-        const lan = shell === null ? [] : shell.lanCandidates(this.options.nodeId);
-        if (this.readyState !== 0) return;
-        candidates = [...lan, ...direct];
-        // The Rust socket frees this key's idle Rust HTTP sessions natively; Go's, only where this process made Go dials.
-        if (shell?.goTransportUsed() === true) {
-          await freeGoHttpSlots(noiseKey, this.options.nodeId);
-          if (this.readyState !== 0) return;
-        }
-      } else {
-        compiled = await loadPenRelays();
-        Pen = await loadPenNative();
-        if (this.readyState !== 0) return;
-      }
-      if (Pen === undefined) throw new Error("no Pen transport for this dial");
+      // A Rust dial takes everything from Rust and the Go-free native shell.
+      const compiled = await rustDialRelays(rustAdapter);
+      // OS discovery is a live hint. Only Rust decides whether an empty route list
+      // has an authenticated, identity-bound cache entry from an earlier session.
+      const shell = await loadPenShell().catch(() => null);
+      const lan = shell === null ? [] : shell.lanCandidates(this.options.nodeId);
+      if (this.readyState !== 0) return;
+      const candidates = [...lan, ...direct];
+      // The Rust socket frees this key's idle Rust HTTP sessions natively.
       if (this.options.preferDirect === true) {
         await forgetRelayWinnerWithin(Pen, this.options.nodeId, FORGET_NODE_RELAY_WINNER_WAIT_MS);
         if (this.readyState !== 0) return;
       }
-      let relays = dialPenRelays(compiled, this.options.relays, candidates, useRust);
+      const relays = dialPenRelays(compiled, this.options.relays, candidates, true);
       if (this.options.preferDirect === true && this.options.isForeground?.() === false) {
         throw new Error("upgrade dial skipped: the app is in the background");
       }
-      if (useRust && !markPenTransportRustActivated(this.options.isForeground?.() ?? true)) {
-        if (penTransportLaunch().effectiveBackend === "rust") {
-          throw new Error("Rust Pen activation could not be recorded");
-        }
-        useRust = false;
-        Pen = await loadPenNative();
-        if (this.readyState !== 0) return;
-        relays = dialPenRelays(compiled, this.options.relays, direct);
-      }
-      const dialDirect = useRust ? candidates : direct;
+      const dialDirect = candidates;
       const resolveCore =
         this.options.attachClientCore && this.options.purpose !== "pairing" &&
         !this.options.racing && !this.options.preferDirect && this.options.isForeground?.() === true
           ? this.options.resolveClientCore
           : undefined;
-      if (!useRust) {
-        // Go frees its own idle HTTP sessions before this dial; the running Rust HTTP service's go here (also after a
-        // fallback from Rust above).
-        await freeRustHttpSlotsBeforeGoDial(noiseKey, this.options.nodeId);
-        if (this.readyState !== 0) return;
-      }
       this.native = Pen;
       this.opening = true;
       const dial = Pen.openSocket({
@@ -689,7 +636,7 @@ export class PenSocket implements Socket.WebSocketLike {
     }
   }
 
-  private recordOpenedPath(Pen: typeof PenModule, socketId: string): void {
+  private recordOpenedPath(Pen: PenModule.PenSocketModule, socketId: string): void {
     if (this.options.purpose === "pairing") return;
     this.pathRecorded = true;
     const live = liveMachineSockets.get(this.options.nodeId) ?? new Set<PenSocket>();

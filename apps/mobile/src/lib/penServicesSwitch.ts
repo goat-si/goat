@@ -6,22 +6,29 @@ import {
 } from "../persistence/hot-shell-store";
 
 /**
- * Switch for the phone's Pen service groups during the Go to Rust move (Phase 2): goat.mobile.pen_services.v1.
+ * Switch for the phone's Pen service groups: goat.mobile.pen_services.v1.
  *
- * Each group decides its backend once per JS runtime and only moves toward its fallback afterwards. A group's Rust
- * path starts only in the foreground, behind a durable pending marker, so two launches that die before the marker
- * clears latch the group back to its fallback. Every Rust operation carries the activation it started under; when
- * an activation retires (background, intentional reload, fatal fault) its late results are stale and never processed.
+ * Mobile Pen L3-A: the phone runs Pen on Rust only. `pairing`, `httpMedia` and `sleep` are required groups: Rust is
+ * their only backend (there is no Go fallback any more), so they keep no preference, pending marker, crash count or
+ * latch in storage; a binary without their native class serves nothing (`disabled`, fail closed). `outbox` keeps its
+ * policy: off unless its record entry is configured `rust`, its Rust path started only in the foreground behind a
+ * durable pending marker, and two launches that die before the marker clears (or a fatal fault) latch it off.
+ * Every Rust operation carries the activation it started under; when an activation retires (background, intentional
+ * reload, fatal fault) its late results are stale and never processed.
  * The switch assumes it is the only writer of its key: one JS runtime, as with goat.mobile.pen_transport.v1.
  */
 export const PEN_SERVICES_STORAGE_KEY = "goat.mobile.pen_services.v1";
 export const PEN_SERVICE_GROUPS = ["pairing", "httpMedia", "sleep", "outbox"] as const;
 export type PenServiceGroup = (typeof PEN_SERVICE_GROUPS)[number];
-export type PenServiceBackend = "go" | "rust" | "disabled";
+export type PenServiceBackend = "rust" | "disabled";
 
-/** Where each group runs while Rust is off. Outbox has no Go implementation. */
-export const PEN_SERVICE_FALLBACK: Readonly<Record<PenServiceGroup, "go" | "disabled">> = {
-  pairing: "go", httpMedia: "go", sleep: "go", outbox: "disabled",
+/** What a group serves while Rust cannot: nothing. No group has a Go implementation any more (L3-A). */
+export const PEN_SERVICE_FALLBACK: Readonly<Record<PenServiceGroup, "disabled">> = {
+  pairing: "disabled", httpMedia: "disabled", sleep: "disabled", outbox: "disabled",
+};
+/** Groups whose only backend is Rust: no stored preference, marker or latch (L3-A). The outbox stays opt-in. */
+export const PEN_SERVICE_REQUIRED: Readonly<Record<PenServiceGroup, boolean>> = {
+  pairing: true, httpMedia: true, sleep: true, outbox: false,
 };
 /** The GoatPenRs class of each group (apps/mobile/modules/goat-pen-rs, GoatPenRs+<Group>.swift / GoatPenRs<Group>.kt). */
 export const PEN_SERVICE_NATIVE_CLASS: Readonly<Record<PenServiceGroup, string>> = {
@@ -34,13 +41,24 @@ export const PEN_SERVICES_HEALTH_WINDOW_MS = 10_000;
 const HEALTH_RETRY_MS = 1_000;
 
 export type PenServiceLaunchReason =
-  | "configured" | "default" | "damaged" | "latched" | "native-missing" | "non-durable" | "storage";
-/** Why a group configured for Rust served an operation on its fallback. */
+  | "configured" | "required" | "default" | "damaged" | "latched" | "native-missing" | "non-durable" | "storage";
+/** Why a group that wants Rust (required, or configured) served nothing for an operation. */
 export type PenServiceFallbackReason =
   | "latched" | "native-missing" | "storage" | "background" | "reloading" | "exhausted";
 export type PenServiceTicketReason = "active" | "unknown-group" | PenServiceLaunchReason | PenServiceFallbackReason;
 export type PenServiceOutcome = "ok" | "error" | "fatal";
 export type PenServiceSettlement = "processed" | "stale" | "duplicate";
+
+/** The code of an operation the switch served nothing for (no Rust for it now, and no Go fallback since L3-A). */
+export const ERR_PEN_RS_UNAVAILABLE = "ERR_PEN_RS_UNAVAILABLE";
+
+/** The rejection for a ticket that is not Rust: nothing ran (fail closed). */
+export function penServiceUnavailable(group: string, reason: string): Error & { readonly code: string; readonly reason: string } {
+  return Object.assign(new Error(ERR_PEN_RS_UNAVAILABLE + ": the Pen " + group + " service is not available (" + reason + ")"), {
+    code: ERR_PEN_RS_UNAVAILABLE,
+    reason,
+  });
+}
 
 export interface PenServiceLaunchGroup {
   readonly backend: PenServiceBackend;
@@ -344,6 +362,11 @@ function decide(rt: Runtime, group: PenServiceGroup, stored: Stored): PenService
   const fallback = (reason: PenServiceLaunchReason, configured = false, latchedAtMs: number | null = null) =>
     ({ backend: PEN_SERVICE_FALLBACK[group], reason, configured, latchedAtMs });
   const { deps } = rt;
+  if (PEN_SERVICE_REQUIRED[group]) {
+    // Rust is the group's only backend: nothing in storage can choose another, and a binary without it serves nothing.
+    if (nativeVersion(deps, group) < PEN_SERVICE_RUST_VERSION) return fallback("native-missing", true);
+    return { backend: "rust", reason: "required", configured: true, latchedAtMs: null };
+  }
   let durable: boolean;
   try {
     durable = deps.isDurable();
@@ -462,7 +485,8 @@ function retire(rt: Runtime, group: PenServiceGroup, reason: PenServiceRetiremen
   const activation = state.activationId;
   state.activationId = null;
   if (activation !== null) {
-    clearMarker(rt, group, activation, false);
+    // A required group never wrote a marker.
+    if (!PEN_SERVICE_REQUIRED[group]) clearMarker(rt, group, activation, false);
     rt.lifecycle.push({ kind: "retired", group, activationId: activation, reason });
   }
 }
@@ -489,6 +513,14 @@ function onAppState(rt: Runtime, appState: string): void {
 
 function activate(rt: Runtime, group: PenServiceGroup): number | "storage" | "exhausted" | "latched" {
   const state = rt.groups[group];
+  if (PEN_SERVICE_REQUIRED[group]) {
+    // In memory only: there is no fallback a crash marker could roll back to.
+    const next = state.lastIssued + 1;
+    if (!Number.isSafeInteger(next)) return "exhausted";
+    state.activationId = next;
+    state.lastIssued = next;
+    return next;
+  }
   // Assigned inside the mutate callback, which control-flow narrowing cannot see.
   let refusal = "exhausted" as "exhausted" | "latched";
   let id = 0;
@@ -549,13 +581,17 @@ function admit(rt: Runtime, group: PenServiceGroup): PenServiceTicket {
   if (state.latched) return served("latched");
   if (state.activationId === null) {
     if (rt.reloading) return served("reloading");
-    let foreground: boolean;
-    try {
-      foreground = rt.deps.isForeground();
-    } catch {
-      foreground = false;
+    // A required group runs in the background as well (Rust is all it has); the opt-in outbox starts only in the
+    // foreground, behind its crash marker.
+    if (!PEN_SERVICE_REQUIRED[group]) {
+      let foreground: boolean;
+      try {
+        foreground = rt.deps.isForeground();
+      } catch {
+        foreground = false;
+      }
+      if (!foreground) return served("background");
     }
-    if (!foreground) return served("background");
     const activated = activate(rt, group);
     if (typeof activated !== "number") return served(activated);
   }
@@ -567,7 +603,8 @@ function admit(rt: Runtime, group: PenServiceGroup): PenServiceTicket {
 
 /**
  * Consume a ticket's result once. "stale": its activation retired, drop the result. "duplicate": already settled or
- * not issued here, drop it. "fatal" on a current Rust ticket latches the group to its fallback.
+ * not issued here, drop it. "fatal" on a current Rust ticket retires its activation; for the outbox it also latches
+ * the group off. A required group is not latched (Rust is its only backend): its next operation opens a new activation.
  */
 export function settlePenServiceOperation(ticket: PenServiceTicket, outcome: PenServiceOutcome): PenServiceSettlement {
   const ticketState = tickets.get(ticket);
@@ -585,7 +622,12 @@ export function settlePenServiceOperation(ticket: PenServiceTicket, outcome: Pen
   }
   if (outcome === "ok") state.counters.success += 1;
   else if (outcome === "error") state.counters.failure += 1;
-  else {
+  else if (PEN_SERVICE_REQUIRED[group]) {
+    state.counters.fatal += 1;
+    clearTimer(rt, state);
+    state.activationId = null;
+    rt.lifecycle.push({ kind: "retired", group, activationId: ticket.activationId!, reason: "fatal" });
+  } else {
     state.counters.fatal += 1;
     state.latched = true;
     clearTimer(rt, state);
@@ -631,10 +673,11 @@ export function retirePenServicesForReload(): PenServicesReloadRetirement {
 
 /**
  * Store the group's preference for the next launch. False for an unknown group, a store that cannot be read, a record
- * another version wrote, or a failed write. Writes this runtime still owes the group (a latch first) go in the same write.
+ * another version wrote, a failed write, or a required group (it has no preference: Rust is its only backend). Writes
+ * this runtime still owes the group (a latch first) go in the same write.
  */
 export function setPenServiceConfigured(group: PenServiceGroup, configured: "rust" | "fallback"): boolean {
-  if (!isGroup(group)) return false;
+  if (!isGroup(group) || PEN_SERVICE_REQUIRED[group]) return false;
   const rt = slot.__GOAT_PEN_SERVICES_LAUNCH__;
   const kv = rt?.deps.kv ?? defaults.kv;
   if (rt) for (const other of PEN_SERVICE_GROUPS) flushRetry(rt, other);

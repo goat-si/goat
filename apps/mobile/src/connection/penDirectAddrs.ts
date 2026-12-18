@@ -1,4 +1,3 @@
-import { loadPenNative } from "../native/lazyNativeModules";
 import { secureStore } from "../persistence/namespaced-secure-store";
 import { MACHINE_INDEX_KEY, MACHINE_KEY_PREFIX, type PenMachine } from "./penMachines";
 import { nodeItems, type SecureItems } from "./penSecureItems";
@@ -19,38 +18,61 @@ async function waitForLoad(native: PenDirectHintNative, loaded: () => void): Pro
   }
 }
 
+/**
+ * Claims the direct-hint file for the Rust store once per JS runtime ("claimed"), or adopts the provider this process
+ * already has from an earlier JS runtime ("adopted": a JS reload keeps native state). Otherwise ("memory") the hint-load
+ * crash guard latched the file off, the marker cannot be armed or the native build cannot claim it: Rust keeps hints in
+ * memory, the file is never loaded, and a forget deletes it (mobile Pen L3-A: no Go owner remains).
+ */
 export function claimPenDirectHintOwner(
   lookup: () => PenDirectHintNative | null,
   foreground: boolean,
-): "rust" | "go" {
-  if (slot.__GOAT_PEN_DIRECT_HINT_OWNER__ !== undefined) return rustPenDirectHints() ? "rust" : "go";
+): "claimed" | "adopted" | "memory" {
+  if (slot.__GOAT_PEN_DIRECT_HINT_OWNER__ !== undefined) return rustPenDirectHints() ? "claimed" : "memory";
   let disarm: (() => void) | undefined;
+  let native: PenDirectHintNative | null = null;
   try {
-    const native = penTransportLaunch().rolledBack ? null : lookup();
-    if (typeof native?.claimDirectHints === "function") {
+    native = lookup();
+    if (!penTransportLaunch().hintFile) {
+      if (native?.directHintsClaimed?.() === true) {
+        slot.__GOAT_PEN_DIRECT_HINT_OWNER__ = native;
+        return "adopted";
+      }
+    } else if (typeof native?.claimDirectHints === "function") {
       const marker = foreground ? armPenHintInit() : undefined;
       if (typeof marker === "function") disarm = marker;
       if (marker !== "failed" && native.claimDirectHints() === true) {
         slot.__GOAT_PEN_DIRECT_HINT_OWNER__ = native;
         // A failed readiness check leaves the marker armed for crash recovery.
         if (disarm) void waitForLoad(native, disarm).catch(() => undefined);
-        return "rust";
+        return "claimed";
       }
     }
   } catch {
-    // Older builds and failed native opens leave the registry available to Go.
+    // A failed native open leaves the file unclaimed.
   }
   disarm?.();
   slot.__GOAT_PEN_DIRECT_HINT_OWNER__ = null;
-  return "go";
+  slot.__GOAT_PEN_DIRECT_HINT_UNOWNED__ = native;
+  return "memory";
 }
 
-/** The part of the Pen native module that holds the direct addresses each paired node told this phone. */
-export interface PenDirectAddrsNative {
-  forgetDirectAddrs(nodeId: string): Promise<void>;
-  clearDirectAddrs(): Promise<void>;
-  /** The fenced sign-out forget (goat-pen forgetDirectAddrsStoredBefore); absent in older test doubles. */
-  forgetDirectAddrsStoredBefore?(nodeId: string, atMs: number): Promise<void>;
+/**
+ * A forget in a JS runtime that does not own the hint file: the running Rust transport forgets its memory, then the file
+ * is deleted without being loaded (it holds only what earlier runtimes stored, so a full delete is exact for any cutoff).
+ * If a provider exists after all (`discardDirectHints` answers false), the forget goes through it. Rejects when the
+ * file could not be deleted or this build cannot delete it, so the caller never reports addresses forgotten.
+ */
+async function forgetUnowned(
+  memory: () => Promise<unknown>,
+  viaProvider: (native: PenDirectHintNative) => Promise<void>,
+): Promise<void> {
+  await memory();
+  const native = slot.__GOAT_PEN_DIRECT_HINT_UNOWNED__ ?? null;
+  if (typeof native?.discardDirectHints !== "function") {
+    throw new Error("The direct addresses could not be erased: this build cannot delete its direct address file.");
+  }
+  if (!(await native.discardDirectHints())) await viaProvider(native);
 }
 
 /**
@@ -61,7 +83,6 @@ export interface PenDirectAddrsNative {
 export async function forgetPenDirectAddrsForEnvironment(
   environmentId: string,
   storage: SecureItems = secureStore,
-  loadNative: () => Promise<PenDirectAddrsNative> = loadPenNative,
 ): Promise<void> {
   const items = nodeItems(storage, MACHINE_INDEX_KEY, MACHINE_KEY_PREFIX, "Pen machine record");
   const nodeIds: string[] = [];
@@ -73,22 +94,16 @@ export async function forgetPenDirectAddrsForEnvironment(
   for (const nodeId of nodeIds) forgetPenSocketNodeState(nodeId);
   const store = rustPenDirectHints();
   if (store) return store.directHintsForget(nodeIds);
-  const native = loadNative();
-  await settleAll(nodeIds.map((nodeId) => forgetGoNode(nodeId, native)));
+  await forgetUnowned(() => forgetInMemory(nodeIds), (native) => native.directHintsForget(nodeIds));
 }
 
 /**
  * Drops the direct addresses of these nodes learned up to storedBeforeMs, or later by a dial begun by then (the machines
  * an account signing out stored with its key): penMachines runs it inside its write queue, before the records change,
  * with a cutoff taken right before this call, so a forget that completes after the queue moved on leaves what a new
- * pairing's dials learned since. A native build without the fenced forget rejects (nothing is forgotten).
- * Every node is attempted; the first failure is reported after all settled.
+ * pairing's dials learned since. Every node is attempted; the first failure is reported after all settled.
  */
-export async function forgetPenDirectAddrsForNodes(
-  nodeIds: readonly string[],
-  storedBeforeMs: number,
-  loadNative: () => Promise<PenDirectAddrsNative> = loadPenNative,
-): Promise<void> {
+export async function forgetPenDirectAddrsForNodes(nodeIds: readonly string[], storedBeforeMs: number): Promise<void> {
   if (!Number.isFinite(storedBeforeMs) || storedBeforeMs < 0 || storedBeforeMs >= 2 ** 63) {
     throw new Error("invalid direct address cutoff");
   }
@@ -96,48 +111,19 @@ export async function forgetPenDirectAddrsForNodes(
   // Fence every node before the serial native queue can block on its first disk operation.
   const store = rustPenDirectHints();
   if (store) return store.directHintsForgetStoredBefore(nodeIds, storedBeforeMs);
-  const native = loadNative();
-  await settleAll(nodeIds.map((nodeId) => forgetGoNode(nodeId, native, storedBeforeMs)));
+  await forgetUnowned(() => forgetInMemory(nodeIds), (native) => native.directHintsForgetStoredBefore(nodeIds, storedBeforeMs));
 }
 
-/** With Go ownership, fence the independent Rust manager first and still attempt Go if that fails. */
-async function forgetGoNode(nodeId: string, native: Promise<PenDirectAddrsNative>, storedBeforeMs?: number): Promise<void> {
-  await inOrder(
-    () => activeRustPenAdapter()?.forgetDirectAddrs(nodeId),
-    async () => {
-      const pen = await native;
-      if (storedBeforeMs === undefined) {
-        await pen.forgetDirectAddrs(nodeId);
-      } else if (typeof pen.forgetDirectAddrsStoredBefore === "function") {
-        await pen.forgetDirectAddrsStoredBefore(nodeId, storedBeforeMs);
-      } else {
-        // Never an unfenced forget for the sign-out: run late, it could erase what a new pairing learned.
-        throw new Error("this native build has no fenced direct-address forget");
-      }
-    },
-  );
-}
-
-/** Drops every node's direct addresses (clearing all of the phone's caches); Rust's generations move first. */
-export async function clearPenDirectAddrs(
-  loadNative: () => Promise<PenDirectAddrsNative> = loadPenNative,
-): Promise<void> {
+/** Drops every node's direct addresses (clearing all of the phone's caches). */
+export async function clearPenDirectAddrs(): Promise<void> {
   const store = rustPenDirectHints();
   if (store) return store.directHintsClear();
-  const native = loadNative();
-  await inOrder(
-    () => activeRustPenAdapter()?.clearDirectAddrs(),
-    async () => (await native).clearDirectAddrs(),
-  );
+  await forgetUnowned(async () => activeRustPenAdapter()?.clearDirectAddrs(), (native) => native.directHintsClear());
 }
 
-/** Runs first, then second whatever first did; rejects with the first failure once both ran. */
-async function inOrder(first: () => Promise<unknown> | undefined, second: () => Promise<unknown>): Promise<void> {
-  const firstResult = await Promise.allSettled([Promise.resolve().then(first)]);
-  const secondResult = await Promise.allSettled([Promise.resolve().then(second)]);
-  for (const result of [...firstResult, ...secondResult]) {
-    if (result.status === "rejected") throw result.reason;
-  }
+/** The running Rust transport's memory of these nodes (a transport this runtime never started holds none). */
+function forgetInMemory(nodeIds: readonly string[]): Promise<void> {
+  return settleAll(nodeIds.map((nodeId) => Promise.resolve().then(() => activeRustPenAdapter()?.forgetDirectAddrs(nodeId))));
 }
 
 /** Waits for every one; rejects with the first failure only after all settled. */

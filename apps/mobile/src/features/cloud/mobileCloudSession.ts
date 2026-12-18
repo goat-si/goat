@@ -16,7 +16,7 @@ import type {
   AccountRoomPresenceSnapshot,
   AccountPhoneAdmitResult,
   NodePresence,
-} from "@goat/mobile-pen-native";
+} from "../../connection/penNativeTypes";
 import { penPairingServices } from "../../connection/penPairingServices";
 import type { MobileAccountMeshMember, MobileAccountProvider } from "./mobileOAuth";
 import { sanitizeMobileAuthError } from "./mobileOAuth";
@@ -87,7 +87,7 @@ export interface MobileAccountRoomBridge {
   }): Promise<string>;
   updateAccountRoomNetworkState(roomId: string, state: AccountRoomNetworkState): Promise<void>;
   stopAccountRoom(roomId: string): Promise<void>;
-  // Same shape as @goat/mobile-pen-native: listeners are registered per room and only see that room's events.
+  // Same shape as the former GoatPen bridge: listeners are registered per room and only see that room's events.
   onAccountRoomPresence(
     roomId: string,
     cb: (ev: { roomId: string; snapshot?: AccountRoomPresenceSnapshot; snapshotJson: string }) => void,

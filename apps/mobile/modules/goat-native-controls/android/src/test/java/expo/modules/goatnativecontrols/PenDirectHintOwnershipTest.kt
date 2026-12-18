@@ -61,4 +61,25 @@ class PenDirectHintOwnershipTest {
       executor.shutdownNow()
     }
   }
+
+  @Test fun discardDeletesOnlyAnUnownedFileAndItsTemporarySiblings() {
+    val dir = java.nio.file.Files.createTempDirectory("pen-hint-discard").toFile()
+    try {
+      val file = java.io.File(dir, "goat-pen-direct-addrs.json")
+      fun write() = listOf("goat-pen-direct-addrs.json", ".direct-addrs-AbC", "other.json").forEach { java.io.File(dir, it).writeText("{}") }
+      write()
+      assertTrue(registry.discardUnclaimed(file.path))
+      assertEquals(false, file.exists())
+      assertEquals(false, java.io.File(dir, ".direct-addrs-AbC").exists())
+      assertTrue(java.io.File(dir, "other.json").exists())
+      assertTrue(registry.discardUnclaimed(file.path))
+      assertEquals(PenDirectHintOwnership.Owner.UNDECIDED, registry.owner)
+      assertSame(provider, registry.claimRust { provider })
+      write()
+      assertEquals(false, registry.discardUnclaimed(file.path))
+      assertTrue(file.exists())
+    } finally {
+      dir.deleteRecursively()
+    }
+  }
 }

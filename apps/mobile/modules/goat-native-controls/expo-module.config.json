@@ -8,7 +8,8 @@
       "GoatWidgetPresenceModule",
       "GoatCameraCaptureModule",
       "GoatLiveAudioModule",
-      "GoatPenShellModule"
+      "GoatPenShellModule",
+      "GoatApprovalSigningModule"
     ],
     "appDelegateSubscribers": [
       "GoatWorkspaceOrientationSubscriber",
@@ -25,7 +26,8 @@
       "expo.modules.goatnativecontrols.GoatSecretInputModule",
       "expo.modules.goatnativecontrols.GoatMemoryPressureModule",
       "expo.modules.goatnativecontrols.GoatLiveAudioModule",
-      "expo.modules.goatnativecontrols.GoatPenShellModule"
+      "expo.modules.goatnativecontrols.GoatPenShellModule",
+      "expo.modules.goatnativecontrols.GoatApprovalSigningModule"
     ]
   }
 }

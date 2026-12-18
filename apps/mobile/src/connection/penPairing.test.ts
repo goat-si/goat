@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { encodePairQr } from "../../../../packages/pen-protocol/src/client/pairing";
 import { toBase64Url } from "../../../../packages/pen-protocol/src/client/bytes";
 import { createPenPairing, pairingDevice, PenPairingBusyError, PenPairingDecodeError, type PenPairingOptions } from "./penPairing";
-import { dialGoAfterFreeingSlots, setRunningRustHttpForTests, type GoDialGuard } from "./penPhoneSlots";
+import { dialGoAfterFreeingSlots, setRunningRustHttpForTests, type PairDialGuard } from "./penPhoneSlots";
 
 const relay = "wss://relay.example";
 const nodeId = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -573,7 +573,7 @@ it("rejects identity completion with PenPairingBusyError while a pairing runs, a
     const s = setup([]);
     const goPair = vi.fn(async () => ({ pairingId: "pair", code: "000000", sas: "", handshakeHash: hash }));
     // The production bridge shape (penPairingPlatform): free the slots, load GoatPen, dial.
-    s.native.pair.mockImplementation(((options: never, guard?: GoDialGuard) =>
+    s.native.pair.mockImplementation(((options: never, guard?: PairDialGuard) =>
       dialGoAfterFreeingSlots(options, guard, async () => ({ pair: goPair }), (pen) => pen.pair())) as never);
 
     const pairing = s.client.pair(qr);
@@ -592,7 +592,7 @@ it("rejects identity completion with PenPairingBusyError while a pairing runs, a
     const slot = heldSlotClose();
     const s = setup([]);
     const goOpenSocket = vi.fn(async () => "socket");
-    s.native.openSocket.mockImplementation(((options: never, guard?: GoDialGuard) =>
+    s.native.openSocket.mockImplementation(((options: never, guard?: PairDialGuard) =>
       dialGoAfterFreeingSlots(options, guard, async () => ({ openSocket: goOpenSocket }), (pen) => pen.openSocket())) as never);
     const publicKey = toBase64Url(new Uint8Array(32).fill(3));
     s.values.set("goat.pen.pairings", JSON.stringify([nodeId]));

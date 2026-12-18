@@ -17,7 +17,7 @@ import { createMobileCloudSessionController, type MobileAccountRoomBridge, type 
 import { encodePairQr } from "../../../../packages/pen-protocol/src/client/pairing";
 import { createPenPairing } from "./penPairing";
 import { createPenPairingServices, ERR_PEN_STALE, type PairingRustNative, type PenPairingServicesDependencies } from "./penPairingServices";
-import { createGoDialGuard, GoDialCancelledError, setRunningRustHttpForTests } from "./penPhoneSlots";
+import { createPairDialGuard, PairDialCancelledError, setRunningRustHttpForTests } from "./penPhoneSlots";
 
 const KEY = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
 const NODE = { nodeId: "node-1", noisePub: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", relays: ["https://relay.example"], noiseKey: KEY, service: "goat2", timeoutMs: 15_000, requestId: "r1" };
@@ -532,15 +532,15 @@ describe("penPairingServices phone slots and cancellation (mobile Pen L2-E)", ()
     const held = deferred<void>();
     const asked = deferred<void>();
     setRunningRustHttpForTests({ started: () => true, closeIdleForNode: async () => { asked.resolve(); await held.promise; } });
-    const guard = createGoDialGuard();
+    const guard = createPairDialGuard();
     const pairing = w.services.pairingNative.pair({ ...NODE, inviteSecret: KEY }, guard);
     await asked.promise;
     guard.cancel();
-    await expect(pairing).rejects.toBeInstanceOf(GoDialCancelledError);
+    await expect(pairing).rejects.toBeInstanceOf(PairDialCancelledError);
     held.resolve();
     expect(w.go.calls).toEqual([]);
     // Uncancelled, the same route frees the slots and then dials Go.
-    await w.services.pairingNative.openSocket({ ...NODE, path: "/ws", purpose: "pairing" }, createGoDialGuard());
+    await w.services.pairingNative.openSocket({ ...NODE, path: "/ws", purpose: "pairing" }, createPairDialGuard());
     expect(w.go.calls).toEqual(["openSocket"]);
   });
 
@@ -548,8 +548,8 @@ describe("penPairingServices phone slots and cancellation (mobile Pen L2-E)", ()
     const freeGoHttpSlots = vi.fn(async (_key: string, _node: string) => undefined);
     const w = world({ goForbidden: true, freeGoHttpSlots });
     const r = w.rust.native;
-    await w.services.pairingNative.pair({ ...NODE, inviteSecret: KEY }, createGoDialGuard());
-    await w.services.pairingNative.openSocket({ ...NODE, path: "/ws", purpose: "pairing" }, createGoDialGuard());
+    await w.services.pairingNative.pair({ ...NODE, inviteSecret: KEY }, createPairDialGuard());
+    await w.services.pairingNative.openSocket({ ...NODE, path: "/ws", purpose: "pairing" }, createPairDialGuard());
     await w.services.readFirstFrame(NODE, async () => "read", async () => "go");
     expect(freeGoHttpSlots.mock.calls).toEqual([[KEY, NODE.nodeId], [KEY, NODE.nodeId], [KEY, NODE.nodeId]]);
     const order = freeGoHttpSlots.mock.invocationCallOrder;
@@ -564,16 +564,16 @@ describe("penPairingServices phone slots and cancellation (mobile Pen L2-E)", ()
     const freeGoHttpSlots = vi.fn(async () => { asked.resolve(); await held.promise; });
     const w = world({ goForbidden: true, freeGoHttpSlots });
     const r = w.rust.native;
-    const guard = createGoDialGuard();
+    const guard = createPairDialGuard();
     const pairing = w.services.pairingNative.pair({ ...NODE, inviteSecret: KEY }, guard);
     await asked.promise;
     guard.cancel();
-    await expect(pairing).rejects.toBeInstanceOf(GoDialCancelledError);
+    await expect(pairing).rejects.toBeInstanceOf(PairDialCancelledError);
     held.resolve();
 
     held = deferred<void>();
     asked = deferred<void>();
-    const probing = w.services.pairingNative.openSocket({ ...NODE, path: "/ws", purpose: "pairing" }, createGoDialGuard());
+    const probing = w.services.pairingNative.openSocket({ ...NODE, path: "/ws", purpose: "pairing" }, createPairDialGuard());
     await asked.promise;
     const retirement = retirePenServicesForReload();
     held.resolve();
@@ -591,7 +591,7 @@ describe("penPairingServices phone slots and cancellation (mobile Pen L2-E)", ()
     let settled = false;
     const w = world({ goForbidden: true, freeGoHttpSlots: async () => { settled = true; } });
     const r = w.rust.native;
-    const base = createGoDialGuard();
+    const base = createPairDialGuard();
     let retirement: ReturnType<typeof retirePenServicesForReload> | null = null;
     const racing = {
       cancelled: () => {
@@ -613,9 +613,9 @@ describe("penPairingServices phone slots and cancellation (mobile Pen L2-E)", ()
     setRunningRustHttpForTests({ started: () => true, closeIdleForNode });
     const w = world({ goForbidden: true });
     const r = w.rust.native;
-    await w.services.pairingNative.pair({ ...NODE, inviteSecret: KEY }, createGoDialGuard());
+    await w.services.pairingNative.pair({ ...NODE, inviteSecret: KEY }, createPairDialGuard());
     expect(closeIdleForNode).not.toHaveBeenCalled();
-    await w.services.pairingNative.openSocket({ ...NODE, path: "/ws", purpose: "pairing" }, createGoDialGuard());
+    await w.services.pairingNative.openSocket({ ...NODE, path: "/ws", purpose: "pairing" }, createPairDialGuard());
     await w.services.readFirstFrame(NODE, async () => "read", async () => "go");
     const only = JSON.stringify({ noiseKey: KEY, nodeId: NODE.nodeId });
     expect(closeIdleForNode.mock.calls).toEqual([[only], [only]]);

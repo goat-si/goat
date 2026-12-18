@@ -1,6 +1,6 @@
 import type { DirectFailure } from "@goat2/client";
 
-import type { SocketPathKind } from "@goat/mobile-pen-native";
+import type { SocketPathKind } from "./penNativeTypes";
 
 /** What the phone saw of one machine's Pen sessions (Part 8 TS-4): whether one is live, its path, how the last ended. */
 export interface PenPathState {

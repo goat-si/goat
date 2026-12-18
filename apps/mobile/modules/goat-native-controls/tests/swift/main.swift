@@ -42,6 +42,34 @@ precondition(concurrent.resolveForGo() === provider)
 precondition(group.wait(timeout: .now() + 5) == .success)
 print("PASS throwing make, claim-first, repeated claim, Go-first and concurrent resolution")
 
+// discardUnclaimed (mobile Pen L3-A): deletes the file and its temporary siblings only while nobody owns them.
+let hintDir = FileManager.default.temporaryDirectory.appendingPathComponent("pen-hint-discard-\(UUID().uuidString)")
+try! FileManager.default.createDirectory(at: hintDir, withIntermediateDirectories: true)
+defer { try? FileManager.default.removeItem(at: hintDir) }
+let hintFile = hintDir.appendingPathComponent("goat-pen-direct-addrs.json")
+func writeHintFiles() {
+  for name in ["goat-pen-direct-addrs.json", ".direct-addrs-AbC", "other.json"] {
+    try! Data("{}".utf8).write(to: hintDir.appendingPathComponent(name))
+  }
+}
+writeHintFiles()
+let unowned = PenDirectHintOwnership()
+precondition(try! unowned.discardUnclaimed(path: hintFile.path))
+precondition(!FileManager.default.fileExists(atPath: hintFile.path))
+precondition(!FileManager.default.fileExists(atPath: hintDir.appendingPathComponent(".direct-addrs-AbC").path))
+precondition(FileManager.default.fileExists(atPath: hintDir.appendingPathComponent("other.json").path))
+precondition(try! unowned.discardUnclaimed(path: hintFile.path), "an absent file is already discarded")
+precondition(unowned.owner == .undecided, "a discard never decides the owner")
+precondition(unowned.claimRust { provider } === provider, "a later claim still works")
+writeHintFiles()
+precondition(try! !unowned.discardUnclaimed(path: hintFile.path), "a claimed file is never discarded")
+precondition(FileManager.default.fileExists(atPath: hintFile.path))
+let goOwned = PenDirectHintOwnership()
+_ = goOwned.resolveForGo()
+precondition(try! !goOwned.discardUnclaimed(path: hintFile.path))
+precondition(FileManager.default.fileExists(atPath: hintFile.path))
+print("PASS discardUnclaimed deletes only an unowned file and its temporary siblings")
+
 // PenGoUse: the process record of Go Pen use the Go-free shell answers for JS (mobile Pen L1-E).
 let use = PenGoUse()
 precondition(!use.transportUsed && use.entries.isEmpty)
