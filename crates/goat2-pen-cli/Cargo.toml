@@ -18,7 +18,7 @@ workspace = true
 layer = 4
 
 # Every dependency lane P1-C needs is declared here by P1-0, so Cargo.lock changes once; P2-0 adds goat2-pen-node for
-# the Phase 2 verbs (src/verbs/).
+# the Phase 2 verbs (src/verbs/) and P3-0 goat2-pen-relay and the relay check dependencies for Phase 3.
 [dependencies]
 # scrub_host_runtime_env for the children the verbs start (the detached daemon of up, the dashboard's browser helper)
 # and the Go oracle children of the harness (D8). Layer 0, so D10 holds.
@@ -27,16 +27,26 @@ goat2-pen-discovery.workspace = true
 goat2-pen-net.workspace = true
 goat2-pen-node.workspace = true
 goat2-pen-proto.workspace = true
+# relay serve (lane P3-D, verbs/relay/serve.rs) runs the Rust relay.
+goat2-pen-relay.workspace = true
 goat2-pen-store.workspace = true
 # Local times in ls, invite and account output (pen/internal/cli/ls.go, invite.go, account.go).
 chrono.workspace = true
+# relay check (lane P3-E, verbs/relay/check.rs): GET /healthz and the days left on the relay
+# certificate (x509 notAfter), with the TLS stack goat2-pen-net uses; all already in Cargo.lock.
+http-body-util = "0.1.5"
+hyper = { version = "1.13", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging", "tls12"] }
 serde.workspace = true
 serde_json.workspace = true
 # The control socket is AF_UNIX on every OS; tokio has none on Windows (as crates/goat2-mesh/src/pen/control_windows.rs).
 socket2 = { version = "0.6", features = ["all"] }
 thiserror.workspace = true
 tokio.workspace = true
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tracing.workspace = true
+x509-parser = "0.18"
 
 # Signals, the inherited ready descriptor and process groups.
 [target.'cfg(unix)'.dependencies]
