@@ -422,3 +422,102 @@ async fn prepare_refuses_stale_tracking_ref_when_remote_branch_was_deleted() {
     );
     assert!(sh(&root, &["branch", "--list", "wt/from-deleted-remote"]).is_empty());
 }
+
+#[tokio::test]
+async fn prepare_refuses_stale_primary_remote_tracking_ref_and_supports_local_tags() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = repo(dir.path(), "source");
+    sh(
+        dir.path(),
+        &["clone", "-q", "--bare", "source", "upstream.git"],
+    );
+    sh(&source, &["checkout", "-qb", "topic"]);
+    sh(&source, &["commit", "--allow-empty", "-qm", "upstream tip"]);
+    sh(&source, &["push", "-q", "../upstream.git", "topic"]);
+    sh(
+        dir.path(),
+        &["clone", "-q", "-o", "upstream", "upstream.git", "local"],
+    );
+    let root = dir.path().join("local");
+    sh(
+        &root,
+        &[
+            "fetch",
+            "-q",
+            "upstream",
+            "+refs/heads/topic:refs/remotes/upstream/topic",
+        ],
+    );
+    sh(&root, &["tag", "v1.0"]);
+    let tag_sha = sh(&root, &["rev-parse", "v1.0^{commit}"]);
+
+    // Delete `topic` on the sole non-origin remote `upstream`, leaving stale refs/remotes/upstream/topic.
+    sh(&source, &["checkout", "-q", "main"]);
+    sh(
+        &source,
+        &["push", "-q", "../upstream.git", "--delete", "topic"],
+    );
+
+    let git = Git::default();
+    let stale_req = prepare_request_for(
+        &root,
+        dir.path(),
+        serde_json::json!({
+            "type": "worktree",
+            "baseRef": "topic",
+            "branch": "wt/from-deleted-upstream",
+            "startFromOrigin": true
+        }),
+    );
+    let failure = prepare(&git, &stale_req).await.unwrap_err();
+    assert_eq!(
+        failure.reason,
+        goat2_contracts::PreparationFailureReason::Fetch
+    );
+    assert!(
+        failure.error.contains("upstream/topic"),
+        "{}",
+        failure.error
+    );
+
+    // Local tag still succeeds with default startFromOrigin: true even when not a remote branch.
+    let tag_req = prepare_request_for(
+        &root,
+        dir.path(),
+        serde_json::json!({
+            "type": "worktree",
+            "baseRef": "v1.0",
+            "branch": "wt/from-local-tag"
+        }),
+    );
+    let prepared = prepare(&git, &tag_req).await.unwrap();
+    let wt_path = PathBuf::from(prepared.workspace.worktree_path.as_deref().unwrap());
+    assert_eq!(sh(&wt_path, &["rev-parse", "HEAD"]), tag_sha);
+
+    // Qualified refs/remotes/upstream/<branch> resolves to upstream, even when origin also exists.
+    sh(&source, &["checkout", "-qb", "upstream-only"]);
+    sh(
+        &source,
+        &["commit", "--allow-empty", "-qm", "upstream only"],
+    );
+    sh(&source, &["push", "-q", "../upstream.git", "upstream-only"]);
+    let upstream_only_sha = sh(&source, &["rev-parse", "HEAD"]);
+    sh(
+        dir.path(),
+        &["clone", "-q", "--bare", "source", "origin.git"],
+    );
+    sh(&root, &["remote", "add", "origin", "../origin.git"]);
+    let qualified_req = prepare_request_for(
+        &root,
+        dir.path(),
+        serde_json::json!({
+            "type": "worktree",
+            "baseRef": "refs/remotes/upstream/upstream-only",
+            "branch": "wt/from-qualified-upstream",
+            "startFromOrigin": true
+        }),
+    );
+    let qualified = prepare(&git, &qualified_req).await.unwrap();
+    let qualified_wt = PathBuf::from(qualified.workspace.worktree_path.as_deref().unwrap());
+    assert_eq!(sh(&qualified_wt, &["rev-parse", "HEAD"]), upstream_only_sha);
+}

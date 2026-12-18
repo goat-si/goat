@@ -325,26 +325,36 @@ pub(super) async fn prepare_with_approval_inner(
                         }
                         Ok(None) => {
                             remote_branch_missing = true;
-                            // Preserve the authoritative remote-missing answer: allow a local
-                            // branch fallback (`refs/heads/<name>`), but never silently reuse a
-                            // stale remote-tracking ref (`refs/remotes/<remote>/<branch>`).
-                            let local_branch =
-                                base_ref.strip_prefix("refs/heads/").unwrap_or(&base_ref);
-                            let has_local_branch = !base_ref.starts_with("refs/remotes/")
-                                && has_local_commit(
-                                    git,
+                            // Preserve the authoritative remote-missing answer: allow a genuine
+                            // local branch, tag, or commit OID fallback, but never silently reuse
+                            // a stale remote-tracking ref (`refs/remotes/<remote>/<branch>`).
+                            let symbolic = git
+                                .lenient(
+                                    "worktree.prepare",
                                     &req.project_root,
-                                    &format!("refs/heads/{local_branch}"),
+                                    &[
+                                        "rev-parse",
+                                        "--verify",
+                                        "--quiet",
+                                        "--symbolic-full-name",
+                                        "--end-of-options",
+                                        &base_ref,
+                                    ],
                                 )
                                 .await
-                                .unwrap_or(false);
-                            if !has_local_branch {
+                                .unwrap_or_default();
+                            let has_local_non_remote = !symbolic.starts_with("refs/remotes/")
+                                && !base_ref.starts_with("refs/remotes/")
+                                && has_local_commit(git, &req.project_root, &base_ref)
+                                    .await
+                                    .unwrap_or(false);
+                            if !has_local_non_remote {
                                 return Err(fail(
                                     &log,
                                     PreparationFailureReason::Fetch,
                                     true,
                                     format!(
-                                        "Remote branch {}/{} was not found on the remote and no local branch \"{base_ref}\" exists.",
+                                        "Remote branch {}/{} was not found on the remote and no local ref \"{base_ref}\" exists.",
                                         remote.remote_name, remote.branch_name
                                     ),
                                 ));
@@ -374,8 +384,13 @@ pub(super) async fn prepare_with_approval_inner(
                     .unwrap_or(false)
             {
                 let sink = |l: &str| log.note(l);
-                let fetch =
-                    ensure_worktree_base_commit(git, &req.project_root, &start_ref, Some(&sink));
+                let fetch = ensure_worktree_base_commit(
+                    git,
+                    &req.project_root,
+                    &start_ref,
+                    !start_from_origin,
+                    Some(&sink),
+                );
                 let resolved = tokio::select! {
                     biased;
                     () = stop_signal(cancel.clone()) => {
