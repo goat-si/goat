@@ -3,6 +3,7 @@
 
 mod books;
 mod fixture;
+mod go_interop;
 mod go_oracle;
 mod protocol;
 mod decisions;
