@@ -4,6 +4,8 @@ public struct LibraryTabView: View {
     @Environment(\.goatPalette) private var palette
     @Bindable public var workspace: WorkspaceViewModel
     @State private var viewModel = LibraryViewModel()
+    @State private var activeDevSheet: ThreadDevSurfaceSheet?
+    @State private var pendingDiffScope: DiffScope = .branchBase
 
     public init(workspace: WorkspaceViewModel) {
         self.workspace = workspace
@@ -63,6 +65,43 @@ public struct LibraryTabView: View {
             }
         }
         .background(palette.screen.color)
+        .sheet(item: $activeDevSheet) { sheet in
+            Group {
+                switch sheet {
+                case .diff:
+                    DiffViewerView(
+                        viewModel: DiffViewerViewModel(
+                            threadID: workspace.selectedThreadID,
+                            initialScope: pendingDiffScope,
+                            client: workspace.client
+                        )
+                    )
+                case .files:
+                    FilesBrowserView(
+                        viewModel: FilesBrowserViewModel(
+                            threadID: workspace.selectedThreadID,
+                            client: workspace.client
+                        )
+                    )
+                case .terminal:
+                    TerminalView(
+                        viewModel: TerminalViewModel(
+                            threadID: workspace.selectedThreadID,
+                            client: workspace.client
+                        )
+                    )
+                case .pullRequests:
+                    PullRequestsView(
+                        viewModel: PullRequestsViewModel(client: workspace.client),
+                        onJumpToDiff: { _ in
+                            pendingDiffScope = .branchBase
+                            activeDevSheet = .diff
+                        }
+                    )
+                }
+            }
+            .environment(\.goatPalette, palette)
+        }
         .task {
             if case .idle = viewModel.settingsState {
                 await viewModel.load(using: workspace.client, identity: workspace.identity)
@@ -123,36 +162,43 @@ public struct LibraryTabView: View {
     }
 
     private func libraryRow(_ section: LibrarySectionSummary) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: section.sfSymbol)
-                .font(.system(size: 18, weight: .medium))
-                .foregroundStyle(palette.icon.color)
-                .frame(width: 36, height: 36)
-                .background(palette.groupedCard.color)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        Button {
+            if section.id == "pull-requests" {
+                activeDevSheet = .pullRequests
+            }
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: section.sfSymbol)
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(palette.icon.color)
+                    .frame(width: 36, height: 36)
+                    .background(palette.groupedCard.color)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(section.title)
-                    .font(GoatTokens.Typography.rowTitle)
-                    .foregroundStyle(palette.foreground.color)
-                Text(section.subtitle)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(section.title)
+                        .font(GoatTokens.Typography.rowTitle)
+                        .foregroundStyle(palette.foreground.color)
+                    Text(section.subtitle)
+                        .font(GoatTokens.Typography.caption)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                }
+
+                Spacer(minLength: 8)
+
+                Text("\(section.itemCount)")
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
+                    .goatTabularDigits()
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(palette.iconMuted.color)
             }
-
-            Spacer(minLength: 8)
-
-            Text("\(section.itemCount)")
-                .font(GoatTokens.Typography.caption)
-                .foregroundStyle(palette.foregroundMuted.color)
-                .goatTabularDigits()
-
-            Image(systemName: "chevron.right")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(palette.iconMuted.color)
+            .padding(GoatTokens.Layout.cardPadding)
+            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+            .goatCardStyle(palette)
         }
-        .padding(GoatTokens.Layout.cardPadding)
-        .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-        .goatCardStyle(palette)
+        .buttonStyle(.plain)
     }
 }

@@ -342,4 +342,84 @@ final class TestGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendable {
     func clearVolatileCache() async throws -> StorageCacheBreakdown {
         try await inner.clearVolatileCache()
     }
+
+    func loadDiffSnapshot(threadID: String?, scope: DiffScope) async throws -> DiffSnapshot {
+        try await inner.loadDiffSnapshot(threadID: threadID, scope: scope)
+    }
+
+    func loadDiffFile(threadID: String?, scope: DiffScope, path: String) async throws -> DiffFileDetail {
+        try await inner.loadDiffFile(threadID: threadID, scope: scope, path: path)
+    }
+
+    func toggleDiffFileReviewed(threadID: String?, scope: DiffScope, path: String) async throws -> Bool {
+        try await inner.toggleDiffFileReviewed(threadID: threadID, scope: scope, path: path)
+    }
+
+    func loadDiffReviewComments(threadID: String?, path: String) async throws -> [PrReviewCommentItem] {
+        try await inner.loadDiffReviewComments(threadID: threadID, path: path)
+    }
+
+    func loadFilesSnapshot(threadID: String?, dirPath: String) async throws -> FilesSnapshot {
+        try await inner.loadFilesSnapshot(threadID: threadID, dirPath: dirPath)
+    }
+
+    func setDirectoryExpanded(threadID: String?, dirPath: String, expanded: Bool) async throws -> FilesSnapshot {
+        try await inner.setDirectoryExpanded(threadID: threadID, dirPath: dirPath, expanded: expanded)
+    }
+
+    func loadFilePreview(threadID: String?, path: String, startLine: Int, endLine: Int) async throws -> FilePreviewResult {
+        try await inner.loadFilePreview(threadID: threadID, path: path, startLine: startLine, endLine: endLine)
+    }
+
+    func searchFiles(threadID: String?, query: String, limit: Int) async throws -> [FileSearchMatchItem] {
+        try await inner.searchFiles(threadID: threadID, query: query, limit: limit)
+    }
+
+    func invalidateFilePath(threadID: String?, path: String) async throws -> FilesSnapshot {
+        try await inner.invalidateFilePath(threadID: threadID, path: path)
+    }
+
+    func loadTerminalSnapshot(threadID: String?) async throws -> TerminalSnapshot {
+        try await inner.loadTerminalSnapshot(threadID: threadID)
+    }
+
+    func selectTerminalSession(sessionID: String) async throws -> TerminalSnapshot {
+        try await inner.selectTerminalSession(sessionID: sessionID)
+    }
+
+    func createTerminalSession(threadID: String?, cwd: String?, title: String?) async throws -> TerminalSessionItem {
+        try await inner.createTerminalSession(threadID: threadID, cwd: cwd, title: title)
+    }
+
+    func sendTerminalInput(sessionID: String, input: String) async throws -> TerminalSessionItem {
+        try await inner.sendTerminalInput(sessionID: sessionID, input: input)
+    }
+
+    func clearTerminalScrollback(sessionID: String) async throws -> TerminalSessionItem {
+        try await inner.clearTerminalScrollback(sessionID: sessionID)
+    }
+
+    func reconnectTerminalSession(sessionID: String) async throws -> TerminalSessionItem {
+        try await inner.reconnectTerminalSession(sessionID: sessionID)
+    }
+
+    func closeTerminalSession(sessionID: String) async throws -> TerminalSnapshot {
+        try await inner.closeTerminalSession(sessionID: sessionID)
+    }
+
+    func loadPullRequests(filter: PrFilter) async throws -> PrSnapshot {
+        try await inner.loadPullRequests(filter: filter)
+    }
+
+    func loadPullRequestDetail(prID: String) async throws -> PrDetailItem {
+        try await inner.loadPullRequestDetail(prID: prID)
+    }
+
+    func setPullRequestWatched(prID: String, watched: Bool) async throws -> PrSummaryItem {
+        try await inner.setPullRequestWatched(prID: prID, watched: watched)
+    }
+
+    func performPullRequestAction(prID: String, action: PrActionKind) async throws -> PrDetailItem {
+        try await inner.performPullRequestAction(prID: prID, action: action)
+    }
 }

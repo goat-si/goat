@@ -178,4 +178,113 @@ public final class CutoverGatedGoatCoreClient: GoatCoreClientProtocol, Sendable 
         try await ensureCutoverAllowed(operation: "clearing volatile cache")
         return try await underlying.clearVolatileCache()
     }
+
+    public func loadDiffSnapshot(threadID: String?, scope: DiffScope) async throws -> DiffSnapshot {
+        try await ensureCutoverAllowed(operation: "loading diff snapshot")
+        return try await underlying.loadDiffSnapshot(threadID: threadID, scope: scope)
+    }
+
+    public func loadDiffFile(threadID: String?, scope: DiffScope, path: String) async throws -> DiffFileDetail {
+        try await ensureCutoverAllowed(operation: "loading file diff")
+        return try await underlying.loadDiffFile(threadID: threadID, scope: scope, path: path)
+    }
+
+    public func toggleDiffFileReviewed(threadID: String?, scope: DiffScope, path: String) async throws -> Bool {
+        try await ensureCutoverAllowed(operation: "updating diff review state")
+        return try await underlying.toggleDiffFileReviewed(threadID: threadID, scope: scope, path: path)
+    }
+
+    public func loadDiffReviewComments(threadID: String?, path: String) async throws -> [PrReviewCommentItem] {
+        try await ensureCutoverAllowed(operation: "loading diff review comments")
+        return try await underlying.loadDiffReviewComments(threadID: threadID, path: path)
+    }
+
+    public func loadFilesSnapshot(threadID: String?, dirPath: String) async throws -> FilesSnapshot {
+        try await ensureCutoverAllowed(operation: "browsing workspace files")
+        return try await underlying.loadFilesSnapshot(threadID: threadID, dirPath: dirPath)
+    }
+
+    public func setDirectoryExpanded(threadID: String?, dirPath: String, expanded: Bool) async throws -> FilesSnapshot {
+        try await ensureCutoverAllowed(operation: "expanding directory")
+        return try await underlying.setDirectoryExpanded(threadID: threadID, dirPath: dirPath, expanded: expanded)
+    }
+
+    public func loadFilePreview(
+        threadID: String?,
+        path: String,
+        startLine: Int,
+        endLine: Int
+    ) async throws -> FilePreviewResult {
+        try await ensureCutoverAllowed(operation: "previewing file")
+        return try await underlying.loadFilePreview(threadID: threadID, path: path, startLine: startLine, endLine: endLine)
+    }
+
+    public func searchFiles(threadID: String?, query: String, limit: Int) async throws -> [FileSearchMatchItem] {
+        try await ensureCutoverAllowed(operation: "searching files")
+        return try await underlying.searchFiles(threadID: threadID, query: query, limit: limit)
+    }
+
+    public func invalidateFilePath(threadID: String?, path: String) async throws -> FilesSnapshot {
+        try await ensureCutoverAllowed(operation: "refreshing files")
+        return try await underlying.invalidateFilePath(threadID: threadID, path: path)
+    }
+
+    public func loadTerminalSnapshot(threadID: String?) async throws -> TerminalSnapshot {
+        try await ensureCutoverAllowed(operation: "loading terminal sessions")
+        return try await underlying.loadTerminalSnapshot(threadID: threadID)
+    }
+
+    public func selectTerminalSession(sessionID: String) async throws -> TerminalSnapshot {
+        try await ensureCutoverAllowed(operation: "selecting terminal session")
+        return try await underlying.selectTerminalSession(sessionID: sessionID)
+    }
+
+    public func createTerminalSession(
+        threadID: String?,
+        cwd: String?,
+        title: String?
+    ) async throws -> TerminalSessionItem {
+        try await ensureCutoverAllowed(operation: "creating terminal session")
+        return try await underlying.createTerminalSession(threadID: threadID, cwd: cwd, title: title)
+    }
+
+    public func sendTerminalInput(sessionID: String, input: String) async throws -> TerminalSessionItem {
+        try await ensureCutoverAllowed(operation: "sending terminal input")
+        return try await underlying.sendTerminalInput(sessionID: sessionID, input: input)
+    }
+
+    public func clearTerminalScrollback(sessionID: String) async throws -> TerminalSessionItem {
+        try await ensureCutoverAllowed(operation: "clearing terminal scrollback")
+        return try await underlying.clearTerminalScrollback(sessionID: sessionID)
+    }
+
+    public func reconnectTerminalSession(sessionID: String) async throws -> TerminalSessionItem {
+        try await ensureCutoverAllowed(operation: "reconnecting terminal session")
+        return try await underlying.reconnectTerminalSession(sessionID: sessionID)
+    }
+
+    public func closeTerminalSession(sessionID: String) async throws -> TerminalSnapshot {
+        try await ensureCutoverAllowed(operation: "closing terminal session")
+        return try await underlying.closeTerminalSession(sessionID: sessionID)
+    }
+
+    public func loadPullRequests(filter: PrFilter) async throws -> PrSnapshot {
+        try await ensureCutoverAllowed(operation: "loading pull requests")
+        return try await underlying.loadPullRequests(filter: filter)
+    }
+
+    public func loadPullRequestDetail(prID: String) async throws -> PrDetailItem {
+        try await ensureCutoverAllowed(operation: "loading pull request detail")
+        return try await underlying.loadPullRequestDetail(prID: prID)
+    }
+
+    public func setPullRequestWatched(prID: String, watched: Bool) async throws -> PrSummaryItem {
+        try await ensureCutoverAllowed(operation: "updating pull request watch state")
+        return try await underlying.setPullRequestWatched(prID: prID, watched: watched)
+    }
+
+    public func performPullRequestAction(prID: String, action: PrActionKind) async throws -> PrDetailItem {
+        try await ensureCutoverAllowed(operation: "performing pull request action")
+        return try await underlying.performPullRequestAction(prID: prID, action: action)
+    }
 }

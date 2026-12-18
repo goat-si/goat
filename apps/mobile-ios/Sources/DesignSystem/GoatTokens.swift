@@ -82,6 +82,17 @@ public struct GoatColorPalette: Sendable, Equatable {
     public let prClosed: GoatHexColor
     public let prDraft: GoatHexColor
 
+    // Diff & Terminal semantic tokens (flat opaque surfaces meeting WCAG AA)
+    public let diffAddForeground: GoatHexColor
+    public let diffAddSurface: GoatHexColor
+    public let diffRemoveForeground: GoatHexColor
+    public let diffRemoveSurface: GoatHexColor
+    public let diffHunkForeground: GoatHexColor
+    public let diffHunkSurface: GoatHexColor
+    public let terminalCanvas: GoatHexColor
+    public let terminalForeground: GoatHexColor
+    public let terminalMuted: GoatHexColor
+
     public static let light = GoatColorPalette(
         screen: GoatHexColor(hex: 0xFFFFFF),
         card: GoatHexColor(hex: 0xF7F7F7),
@@ -101,7 +112,16 @@ public struct GoatColorPalette: Sendable, Equatable {
         prOpen: GoatHexColor(hex: 0x059669),
         prMerged: GoatHexColor(hex: 0x7C3AED),
         prClosed: GoatHexColor(hex: 0xC10007),
-        prDraft: GoatHexColor(hex: 0x5D5D5D)
+        prDraft: GoatHexColor(hex: 0x5D5D5D),
+        diffAddForeground: GoatHexColor(hex: 0x047857),
+        diffAddSurface: GoatHexColor(hex: 0xECFDF5),
+        diffRemoveForeground: GoatHexColor(hex: 0xB91C1C),
+        diffRemoveSurface: GoatHexColor(hex: 0xFEF2F2),
+        diffHunkForeground: GoatHexColor(hex: 0x0169CC),
+        diffHunkSurface: GoatHexColor(hex: 0xEFF6FF),
+        terminalCanvas: GoatHexColor(hex: 0x181818),
+        terminalForeground: GoatHexColor(hex: 0xECECEC),
+        terminalMuted: GoatHexColor(hex: 0xA3A3A3)
     )
 
     public static let dark = GoatColorPalette(
@@ -123,7 +143,16 @@ public struct GoatColorPalette: Sendable, Equatable {
         prOpen: GoatHexColor(hex: 0x34D399),
         prMerged: GoatHexColor(hex: 0xA78BFA),
         prClosed: GoatHexColor(hex: 0xF87171),
-        prDraft: GoatHexColor(hex: 0xA3A3A3)
+        prDraft: GoatHexColor(hex: 0xA3A3A3),
+        diffAddForeground: GoatHexColor(hex: 0x34D399),
+        diffAddSurface: GoatHexColor(hex: 0x132A22),
+        diffRemoveForeground: GoatHexColor(hex: 0xF87171),
+        diffRemoveSurface: GoatHexColor(hex: 0x30181A),
+        diffHunkForeground: GoatHexColor(hex: 0x60A5FA),
+        diffHunkSurface: GoatHexColor(hex: 0x192433),
+        terminalCanvas: GoatHexColor(hex: 0x141414),
+        terminalForeground: GoatHexColor(hex: 0xECECEC),
+        terminalMuted: GoatHexColor(hex: 0xA3A3A3)
     )
 
     public static func resolved(for colorScheme: ColorScheme) -> GoatColorPalette {

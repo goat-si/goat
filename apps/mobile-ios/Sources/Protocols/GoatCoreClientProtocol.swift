@@ -50,6 +50,31 @@ public protocol GoatCoreClientProtocol: Sendable {
     func updateNotificationPrivacy(_ mode: NotificationPrivacyMode) async throws -> NotificationPrivacyMode
     func updateAppearancePreference(_ preference: AppearancePreference) async throws -> AppearancePreference
     func clearVolatileCache() async throws -> StorageCacheBreakdown
+
+    // M4-A Developer Surfaces (Diff Viewer, Files Browser, Terminal, Pull Requests)
+    func loadDiffSnapshot(threadID: String?, scope: DiffScope) async throws -> DiffSnapshot
+    func loadDiffFile(threadID: String?, scope: DiffScope, path: String) async throws -> DiffFileDetail
+    func toggleDiffFileReviewed(threadID: String?, scope: DiffScope, path: String) async throws -> Bool
+    func loadDiffReviewComments(threadID: String?, path: String) async throws -> [PrReviewCommentItem]
+
+    func loadFilesSnapshot(threadID: String?, dirPath: String) async throws -> FilesSnapshot
+    func setDirectoryExpanded(threadID: String?, dirPath: String, expanded: Bool) async throws -> FilesSnapshot
+    func loadFilePreview(threadID: String?, path: String, startLine: Int, endLine: Int) async throws -> FilePreviewResult
+    func searchFiles(threadID: String?, query: String, limit: Int) async throws -> [FileSearchMatchItem]
+    func invalidateFilePath(threadID: String?, path: String) async throws -> FilesSnapshot
+
+    func loadTerminalSnapshot(threadID: String?) async throws -> TerminalSnapshot
+    func selectTerminalSession(sessionID: String) async throws -> TerminalSnapshot
+    func createTerminalSession(threadID: String?, cwd: String?, title: String?) async throws -> TerminalSessionItem
+    func sendTerminalInput(sessionID: String, input: String) async throws -> TerminalSessionItem
+    func clearTerminalScrollback(sessionID: String) async throws -> TerminalSessionItem
+    func reconnectTerminalSession(sessionID: String) async throws -> TerminalSessionItem
+    func closeTerminalSession(sessionID: String) async throws -> TerminalSnapshot
+
+    func loadPullRequests(filter: PrFilter) async throws -> PrSnapshot
+    func loadPullRequestDetail(prID: String) async throws -> PrDetailItem
+    func setPullRequestWatched(prID: String, watched: Bool) async throws -> PrSummaryItem
+    func performPullRequestAction(prID: String, action: PrActionKind) async throws -> PrDetailItem
 }
 
 public extension GoatCoreClientProtocol {
@@ -183,5 +208,94 @@ public struct UnconfiguredGoatCoreClient: GoatCoreClientProtocol {
 
     public func clearVolatileCache() async throws -> StorageCacheBreakdown {
         throw GoatCoreError.coreBindingNotAttached(operation: "clearVolatileCache")
+    }
+
+    public func loadDiffSnapshot(threadID: String?, scope: DiffScope) async throws -> DiffSnapshot {
+        throw GoatCoreError.coreBindingNotAttached(operation: "loadDiffSnapshot(\(scope.rawValue))")
+    }
+
+    public func loadDiffFile(threadID: String?, scope: DiffScope, path: String) async throws -> DiffFileDetail {
+        throw GoatCoreError.coreBindingNotAttached(operation: "loadDiffFile(\(path))")
+    }
+
+    public func toggleDiffFileReviewed(threadID: String?, scope: DiffScope, path: String) async throws -> Bool {
+        throw GoatCoreError.coreBindingNotAttached(operation: "toggleDiffFileReviewed(\(path))")
+    }
+
+    public func loadDiffReviewComments(threadID: String?, path: String) async throws -> [PrReviewCommentItem] {
+        throw GoatCoreError.coreBindingNotAttached(operation: "loadDiffReviewComments(\(path))")
+    }
+
+    public func loadFilesSnapshot(threadID: String?, dirPath: String) async throws -> FilesSnapshot {
+        throw GoatCoreError.coreBindingNotAttached(operation: "loadFilesSnapshot(\(dirPath))")
+    }
+
+    public func setDirectoryExpanded(threadID: String?, dirPath: String, expanded: Bool) async throws -> FilesSnapshot {
+        throw GoatCoreError.coreBindingNotAttached(operation: "setDirectoryExpanded(\(dirPath))")
+    }
+
+    public func loadFilePreview(
+        threadID: String?,
+        path: String,
+        startLine: Int,
+        endLine: Int
+    ) async throws -> FilePreviewResult {
+        throw GoatCoreError.coreBindingNotAttached(operation: "loadFilePreview(\(path))")
+    }
+
+    public func searchFiles(threadID: String?, query: String, limit: Int) async throws -> [FileSearchMatchItem] {
+        throw GoatCoreError.coreBindingNotAttached(operation: "searchFiles(\(query))")
+    }
+
+    public func invalidateFilePath(threadID: String?, path: String) async throws -> FilesSnapshot {
+        throw GoatCoreError.coreBindingNotAttached(operation: "invalidateFilePath(\(path))")
+    }
+
+    public func loadTerminalSnapshot(threadID: String?) async throws -> TerminalSnapshot {
+        throw GoatCoreError.coreBindingNotAttached(operation: "loadTerminalSnapshot")
+    }
+
+    public func selectTerminalSession(sessionID: String) async throws -> TerminalSnapshot {
+        throw GoatCoreError.coreBindingNotAttached(operation: "selectTerminalSession(\(sessionID))")
+    }
+
+    public func createTerminalSession(
+        threadID: String?,
+        cwd: String?,
+        title: String?
+    ) async throws -> TerminalSessionItem {
+        throw GoatCoreError.coreBindingNotAttached(operation: "createTerminalSession")
+    }
+
+    public func sendTerminalInput(sessionID: String, input: String) async throws -> TerminalSessionItem {
+        throw GoatCoreError.coreBindingNotAttached(operation: "sendTerminalInput(\(sessionID))")
+    }
+
+    public func clearTerminalScrollback(sessionID: String) async throws -> TerminalSessionItem {
+        throw GoatCoreError.coreBindingNotAttached(operation: "clearTerminalScrollback(\(sessionID))")
+    }
+
+    public func reconnectTerminalSession(sessionID: String) async throws -> TerminalSessionItem {
+        throw GoatCoreError.coreBindingNotAttached(operation: "reconnectTerminalSession(\(sessionID))")
+    }
+
+    public func closeTerminalSession(sessionID: String) async throws -> TerminalSnapshot {
+        throw GoatCoreError.coreBindingNotAttached(operation: "closeTerminalSession(\(sessionID))")
+    }
+
+    public func loadPullRequests(filter: PrFilter) async throws -> PrSnapshot {
+        throw GoatCoreError.coreBindingNotAttached(operation: "loadPullRequests")
+    }
+
+    public func loadPullRequestDetail(prID: String) async throws -> PrDetailItem {
+        throw GoatCoreError.coreBindingNotAttached(operation: "loadPullRequestDetail(\(prID))")
+    }
+
+    public func setPullRequestWatched(prID: String, watched: Bool) async throws -> PrSummaryItem {
+        throw GoatCoreError.coreBindingNotAttached(operation: "setPullRequestWatched(\(prID))")
+    }
+
+    public func performPullRequestAction(prID: String, action: PrActionKind) async throws -> PrDetailItem {
+        throw GoatCoreError.coreBindingNotAttached(operation: "performPullRequestAction(\(prID))")
     }
 }

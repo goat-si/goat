@@ -51,6 +51,17 @@ final class GoatTokensAndNavigationTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(dark.danger.contrastRatio(against: dark.screen), 4.5)
 
         XCTAssertGreaterThanOrEqual(light.statusOnline.contrastRatio(against: light.screen), 3.0)
+
+        // M4-A diff & terminal semantic tokens meet WCAG AA contrast on their flat surfaces
+        XCTAssertGreaterThanOrEqual(light.diffAddForeground.contrastRatio(against: light.diffAddSurface), 4.5)
+        XCTAssertGreaterThanOrEqual(light.diffRemoveForeground.contrastRatio(against: light.diffRemoveSurface), 4.5)
+        XCTAssertGreaterThanOrEqual(light.diffHunkForeground.contrastRatio(against: light.diffHunkSurface), 4.5)
+        XCTAssertGreaterThanOrEqual(dark.diffAddForeground.contrastRatio(against: dark.diffAddSurface), 4.5)
+        XCTAssertGreaterThanOrEqual(dark.diffRemoveForeground.contrastRatio(against: dark.diffRemoveSurface), 4.5)
+        XCTAssertGreaterThanOrEqual(dark.diffHunkForeground.contrastRatio(against: dark.diffHunkSurface), 4.5)
+        XCTAssertGreaterThanOrEqual(light.terminalForeground.contrastRatio(against: light.terminalCanvas), 4.5)
+        XCTAssertGreaterThanOrEqual(dark.terminalForeground.contrastRatio(against: dark.terminalCanvas), 4.5)
+        XCTAssertNotEqual(dark.terminalCanvas.hexString, "#000000")
     }
 
     func testGeometryRadiiTouchTargetsAndFourTabNavigationInvariants() {

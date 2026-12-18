@@ -1,5 +1,14 @@
 import SwiftUI
 
+public enum ThreadDevSurfaceSheet: String, Identifiable, Sendable {
+    case diff
+    case files
+    case terminal
+    case pullRequests
+
+    public var id: String { rawValue }
+}
+
 /// 120Hz bottom-anchored Thread Detail surface using `ScrollView` + `LazyVStack` +
 /// `.defaultScrollAnchor(.bottom)` + `.scrollPosition(id:anchor:.bottom)` +
 /// `.onScrollGeometryChange` + `.onScrollPhaseChange` (zero `List`, zero `scaleY: -1`).
@@ -7,6 +16,8 @@ public struct ThreadDetailView: View {
     @Environment(\.goatPalette) private var palette
     @Bindable public var viewModel: ThreadDetailViewModel
     @State private var scrolledMessageID: String?
+    @State private var activeDevSheet: ThreadDevSurfaceSheet?
+    @State private var pendingDiffScope: DiffScope = .workingTree
 
     public init(viewModel: ThreadDetailViewModel) {
         self.viewModel = viewModel
@@ -14,6 +25,9 @@ public struct ThreadDetailView: View {
 
     public var body: some View {
         VStack(spacing: 0) {
+            devSurfaceToolbarStrip
+            Divider().overlay(palette.border.color)
+
             ZStack(alignment: .bottomTrailing) {
                 feedBody
 
@@ -48,6 +62,10 @@ public struct ThreadDetailView: View {
             }
             .environment(\.goatPalette, palette)
         }
+        .sheet(item: $activeDevSheet) { sheet in
+            devSurfaceSheetContent(for: sheet)
+                .environment(\.goatPalette, palette)
+        }
         .task(id: viewModel.loadTaskKey) {
             await viewModel.load()
             scrolledMessageID = viewModel.messages.last?.id
@@ -60,6 +78,87 @@ public struct ThreadDetailView: View {
             return detail.summary.title
         }
         return "Thread"
+    }
+
+    private var devSurfaceToolbarStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                devToolButton(title: "Diff", symbol: "doc.text.magnifyingglass") {
+                    pendingDiffScope = .workingTree
+                    activeDevSheet = .diff
+                }
+                devToolButton(title: "Files", symbol: "folder") {
+                    activeDevSheet = .files
+                }
+                devToolButton(title: "Terminal", symbol: "terminal") {
+                    activeDevSheet = .terminal
+                }
+                devToolButton(title: "PRs", symbol: "arrow.triangle.pull") {
+                    activeDevSheet = .pullRequests
+                }
+            }
+            .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
+            .padding(.vertical, 6)
+        }
+        .background(palette.screen.color)
+    }
+
+    private func devToolButton(title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: symbol)
+                    .font(.system(size: 13, weight: .medium))
+                Text(title)
+                    .font(GoatTokens.Typography.pill)
+            }
+            .foregroundStyle(palette.foreground.color)
+            .padding(.horizontal, 12)
+            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+            .background(palette.groupedCard.color)
+            .clipShape(Capsule())
+            .overlay(
+                Capsule()
+                    .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Open \(title)")
+    }
+
+    @ViewBuilder
+    private func devSurfaceSheetContent(for sheet: ThreadDevSurfaceSheet) -> some View {
+        switch sheet {
+        case .diff:
+            DiffViewerView(
+                viewModel: DiffViewerViewModel(
+                    threadID: viewModel.threadID,
+                    initialScope: pendingDiffScope,
+                    client: viewModel.client
+                )
+            )
+        case .files:
+            FilesBrowserView(
+                viewModel: FilesBrowserViewModel(
+                    threadID: viewModel.threadID,
+                    client: viewModel.client
+                )
+            )
+        case .terminal:
+            TerminalView(
+                viewModel: TerminalViewModel(
+                    threadID: viewModel.threadID,
+                    client: viewModel.client
+                )
+            )
+        case .pullRequests:
+            PullRequestsView(
+                viewModel: PullRequestsViewModel(client: viewModel.client),
+                onJumpToDiff: { _ in
+                    pendingDiffScope = .branchBase
+                    activeDevSheet = .diff
+                }
+            )
+        }
     }
 
     @ViewBuilder
