@@ -26,6 +26,7 @@ struct HeldItem {
 struct SessionState {
     key: ThreadSessionKey,
     base_revision: u64,
+    has_applied_mutations: bool,
     turn_id: Option<String>,
     raw_turn_status: TurnLifecycleStatus,
     error_message: Option<String>,
@@ -73,6 +74,7 @@ impl SessionState {
         let mut state = Self {
             key: snapshot.key,
             base_revision: snapshot.base_revision,
+            has_applied_mutations: false,
             turn_id: snapshot.turn_id,
             raw_turn_status: snapshot.turn_status,
             error_message: snapshot.error_message,
@@ -83,7 +85,7 @@ impl SessionState {
             ask_order,
             pending_asks,
         };
-        state.enforce_item_cap();
+        let _ = state.enforce_item_cap();
         state
     }
 
@@ -136,11 +138,14 @@ impl SessionState {
         }
     }
 
-    fn enforce_item_cap(&mut self) {
+    fn enforce_item_cap(&mut self) -> Vec<String> {
+        let mut evicted = Vec::new();
         while self.item_order.len() > MAX_SESSION_ITEMS {
-            let evicted = self.item_order.remove(0);
-            self.items.remove(&evicted);
+            let id = self.item_order.remove(0);
+            self.items.remove(&id);
+            evicted.push(id);
         }
+        evicted
     }
 }
 
@@ -161,6 +166,10 @@ impl ThreadSessionStore {
 
     pub fn contains(&self, key: &ThreadSessionKey) -> bool {
         self.sessions.contains_key(key)
+    }
+
+    pub fn open_keys(&self) -> Vec<ThreadSessionKey> {
+        self.sessions.keys().cloned().collect()
     }
 
     pub fn base_revision(&self, key: &ThreadSessionKey) -> Option<u64> {
@@ -185,28 +194,51 @@ impl ThreadSessionStore {
     }
 
     /// Hydrate or replace a thread session from an authoritative snapshot.
-    /// Rejects stale snapshots (`snapshot.base_revision < held.base_revision`) unless `force` is true.
+    ///
+    /// When `force` is `false`:
+    /// - Rejects strictly older snapshots (`got_base < held_base`) with `StaleBase`.
+    /// - Rejects equal-base retries after live mutations have been applied (or whose contents
+    ///   diverge from the held snapshot) with `StaleBase`, so retried snapshots never erase
+    ///   streamed deltas or `last_delta_seq`.
+    /// - Returns `Ok(None)` for an identical unmodified equal-base re-delivery.
     pub fn reset_session(
         &mut self,
         snapshot: ThreadSessionSnapshot,
         force: bool,
-    ) -> Result<u64, WorkspaceError> {
+    ) -> Result<Option<u64>, WorkspaceError> {
         validate_key(&snapshot.key)?;
-        if !force
-            && let Some(existing) = self.sessions.get(&snapshot.key)
-            && snapshot.base_revision < existing.base_revision
-        {
-            return Err(WorkspaceError::StaleBase {
-                scope: format!("{}:{}", snapshot.key.environment_id, snapshot.key.thread_id),
-                expected_base: existing.base_revision,
-                got_base: snapshot.base_revision,
-            });
+        let candidate = SessionState::from_snapshot(snapshot);
+        if !force && let Some(existing) = self.sessions.get(&candidate.key) {
+            if candidate.base_revision < existing.base_revision {
+                return Err(WorkspaceError::StaleBase {
+                    scope: format!(
+                        "{}:{}",
+                        candidate.key.environment_id, candidate.key.thread_id
+                    ),
+                    expected_base: existing.base_revision,
+                    got_base: candidate.base_revision,
+                });
+            }
+            if candidate.base_revision == existing.base_revision {
+                if !existing.has_applied_mutations
+                    && existing.to_snapshot() == candidate.to_snapshot()
+                {
+                    return Ok(None);
+                }
+                return Err(WorkspaceError::StaleBase {
+                    scope: format!(
+                        "{}:{}",
+                        candidate.key.environment_id, candidate.key.thread_id
+                    ),
+                    expected_base: existing.base_revision.saturating_add(1),
+                    got_base: candidate.base_revision,
+                });
+            }
         }
-        let base = snapshot.base_revision;
-        let key = snapshot.key.clone();
-        self.sessions
-            .insert(key, SessionState::from_snapshot(snapshot));
-        Ok(base)
+        let base = candidate.base_revision;
+        let key = candidate.key.clone();
+        self.sessions.insert(key, candidate);
+        Ok(Some(base))
     }
 
     pub fn remove_session(&mut self, key: &ThreadSessionKey) -> Result<bool, WorkspaceError> {
@@ -218,11 +250,12 @@ impl ThreadSessionStore {
         self.sessions.get(key).map(SessionState::to_snapshot)
     }
 
+    /// Upsert one item; returns `Ok(Some((normalized_item, evicted_ids)))` when stored state changed.
     pub fn upsert_item(
         &mut self,
         key: &ThreadSessionKey,
         mut item: ConversationItem,
-    ) -> Result<Option<ConversationItem>, WorkspaceError> {
+    ) -> Result<Option<(ConversationItem, Vec<String>)>, WorkspaceError> {
         validate_key(key)?;
         if item.item_id.trim().is_empty() {
             return Err(WorkspaceError::InvalidQuery {
@@ -237,7 +270,8 @@ impl ThreadSessionStore {
                 return Ok(None);
             }
             existing.item = item.clone();
-            return Ok(Some(item));
+            session.has_applied_mutations = true;
+            return Ok(Some((item, Vec::new())));
         }
         session.item_order.push(item.item_id.clone());
         session.items.insert(
@@ -247,8 +281,9 @@ impl ThreadSessionStore {
                 last_delta_seq: 0,
             },
         );
-        session.enforce_item_cap();
-        Ok(Some(item))
+        session.has_applied_mutations = true;
+        let evicted = session.enforce_item_cap();
+        Ok(Some((item, evicted)))
     }
 
     pub fn remove_item(
@@ -262,6 +297,7 @@ impl ThreadSessionStore {
             return Ok(false);
         }
         session.item_order.retain(|id| id != item_id);
+        session.has_applied_mutations = true;
         Ok(true)
     }
 
@@ -327,11 +363,12 @@ impl ThreadSessionStore {
                 None,
             ));
         };
-        Ok(apply_delta_to_item(
-            &mut held.item,
-            &mut held.last_delta_seq,
-            delta,
-        ))
+        let (outcome, applied) =
+            apply_delta_to_item(&mut held.item, &mut held.last_delta_seq, delta);
+        if applied.is_some() {
+            session.has_applied_mutations = true;
+        }
+        Ok((outcome, applied))
     }
 
     pub fn set_turn_status(
@@ -353,6 +390,9 @@ impl ThreadSessionStore {
         let changed = prev_effective != next_effective
             || prev_turn != session.turn_id
             || prev_error != session.error_message;
+        if changed {
+            session.has_applied_mutations = true;
+        }
         Ok((changed, next_effective))
     }
 
@@ -381,6 +421,9 @@ impl ThreadSessionStore {
                 true
             }
         };
+        if changed {
+            session.has_applied_mutations = true;
+        }
         let next = session.effective_turn_status();
         Ok((changed, prev != next, next))
     }
@@ -398,6 +441,7 @@ impl ThreadSessionStore {
         }
         session.approval_order.retain(|id| id != request_id);
         relax_needs_input_if_cleared(session);
+        session.has_applied_mutations = true;
         let next = session.effective_turn_status();
         Ok((true, prev != next, next))
     }
@@ -423,6 +467,9 @@ impl ThreadSessionStore {
                 true
             }
         };
+        if changed {
+            session.has_applied_mutations = true;
+        }
         let next = session.effective_turn_status();
         Ok((changed, prev != next, next))
     }
@@ -440,6 +487,7 @@ impl ThreadSessionStore {
         }
         session.ask_order.retain(|id| id != request_id);
         relax_needs_input_if_cleared(session);
+        session.has_applied_mutations = true;
         let next = session.effective_turn_status();
         Ok((true, prev != next, next))
     }

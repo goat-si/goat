@@ -4,11 +4,13 @@
 //! Registered via `pub mod workspace_ffi;` in `lib.rs` (no root glob re-exports).
 //!
 //! Locking & panic-containment contract:
-//! - Two independent locks (`state`, `listener`), never held at the same time.
-//! - Foreign `WorkspaceChangeListener::on_changes_available` is always invoked with zero locks held
-//!   and wrapped in `catch_unwind(AssertUnwindSafe(...))`.
-//! - Listener errors or panics increment `listener_failures` and re-arm the wake signal so drains
-//!   are never permanently stalled.
+//! - One unified `state` lock holds `WorkspaceCore`, the active listener slot, `wake_armed`, and
+//!   a monotonic `wake_generation` so subscribe/unsubscribe/drain/wake transitions are atomic with
+//!   zero lost wakes and zero stale re-arms across concurrent drain cycles.
+//! - Foreign `WorkspaceChangeListener::on_changes_available` and foreign listener `Drop` always
+//!   execute with zero locks held, wrapped in `catch_unwind(AssertUnwindSafe(...))`.
+//! - Listener errors or panics increment `listener_failures` and re-arm only if `wake_generation`
+//!   still matches the failed wake cycle.
 //! - A poisoned `state` lock refuses all subsequent calls with `FfiWorkspaceError::Poisoned`.
 //! - All exported calls are synchronous (`bindgen.rs` forbids `async` / `suspend fun`).
 
@@ -37,7 +39,7 @@ pub use records::{
 
 use goat2_client_core::contracts::DEFAULT_DRAIN_BATCH_BYTES;
 use goat2_client_core::workspace::WorkspaceCore;
-use state::{HandleState, ListenerSlot, lock_listener, lock_state};
+use state::{HandleState, PendingWake, lock_state};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -56,7 +58,6 @@ pub type WorkspaceStoreHandle = WorkspaceHandle;
 #[derive(uniffi::Object)]
 pub struct WorkspaceHandle {
     state: Mutex<HandleState>,
-    listener: Mutex<ListenerSlot>,
     listener_failures: AtomicU64,
 }
 
@@ -82,29 +83,27 @@ impl WorkspaceHandle {
             let wake = guard.take_wake();
             (out, wake)
         };
-        if let Some(signal) = wake {
-            self.deliver_wake(signal)?;
+        if let Some(pending) = wake {
+            self.deliver_wake(pending)?;
         }
         Ok(out)
     }
 
-    fn deliver_wake(&self, signal: FfiWorkspaceChangeSignal) -> Result<(), FfiWorkspaceError> {
-        let listener = lock_listener(&self.listener)
-            .active
-            .as_ref()
-            .map(|(_, cb)| Arc::clone(cb));
-        let Some(cb) = listener else {
-            lock_state(&self.state)?.wake_armed = true;
-            return Ok(());
-        };
+    fn deliver_wake(&self, pending: PendingWake) -> Result<(), FfiWorkspaceError> {
+        let PendingWake {
+            listener,
+            signal,
+            generation,
+        } = pending;
         let delivered = matches!(
-            catch_unwind(AssertUnwindSafe(|| cb.on_changes_available(signal))),
+            catch_unwind(AssertUnwindSafe(|| listener.on_changes_available(signal))),
             Ok(Ok(()))
         );
-        drop(cb);
+        // Drop foreign listener Arc explicitly while zero locks are held.
+        drop(listener);
         if !delivered {
             self.listener_failures.fetch_add(1, Ordering::Relaxed);
-            lock_state(&self.state)?.wake_armed = true;
+            lock_state(&self.state)?.rearm_if_generation(generation);
         }
         Ok(())
     }
@@ -116,7 +115,6 @@ impl WorkspaceHandle {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new(HandleState::new()),
-            listener: Mutex::new(ListenerSlot::default()),
             listener_failures: AtomicU64::new(0),
         })
     }
@@ -125,41 +123,54 @@ impl WorkspaceHandle {
         &self,
         listener: Arc<dyn WorkspaceChangeListener>,
     ) -> Result<u64, FfiWorkspaceError> {
-        let id = {
-            let mut slot = lock_listener(&self.listener);
-            if slot.active.is_some() {
-                return Err(FfiWorkspaceError::ChangeListenerTaken);
+        let result = {
+            let mut guard = lock_state(&self.state)?;
+            if guard.listener.is_some() {
+                Err(listener)
+            } else {
+                guard.next_listener_id = guard.next_listener_id.saturating_add(1);
+                let id = guard.next_listener_id;
+                guard.listener = Some((id, listener));
+                guard.wake_armed = true;
+                guard.wake_generation = guard.wake_generation.saturating_add(1);
+                let wake = guard.take_wake();
+                Ok((id, wake))
             }
-            slot.next_id = slot.next_id.saturating_add(1);
-            let id = slot.next_id;
-            slot.active = Some((id, listener));
-            id
         };
-        let wake = lock_state(&self.state)?.take_wake();
-        if let Some(signal) = wake {
-            self.deliver_wake(signal)?;
+        match result {
+            Err(rejected_listener) => {
+                // Drop rejected foreign listener Arc outside the mutex.
+                drop(rejected_listener);
+                Err(FfiWorkspaceError::ChangeListenerTaken)
+            }
+            Ok((id, wake)) => {
+                if let Some(pending) = wake {
+                    self.deliver_wake(pending)?;
+                }
+                Ok(id)
+            }
         }
-        Ok(id)
     }
 
     pub fn unsubscribe(&self, subscription_id: u64) -> Result<bool, FfiWorkspaceError> {
         let dropped = {
-            let mut slot = lock_listener(&self.listener);
-            if slot
-                .active
+            let mut guard = lock_state(&self.state)?;
+            if guard
+                .listener
                 .as_ref()
                 .is_some_and(|(id, _)| *id == subscription_id)
             {
-                slot.active.take().map(|(_, cb)| cb)
+                let old = guard.listener.take().map(|(_, cb)| cb);
+                guard.wake_armed = true;
+                guard.wake_generation = guard.wake_generation.saturating_add(1);
+                old
             } else {
                 None
             }
         };
         let removed = dropped.is_some();
+        // Drop foreign listener Arc outside the mutex.
         drop(dropped);
-        if removed {
-            lock_state(&self.state)?.wake_armed = true;
-        }
         Ok(removed)
     }
 
@@ -176,6 +187,7 @@ impl WorkspaceHandle {
         let batch = guard.core.drain_changes(budget);
         if !batch.has_more {
             guard.wake_armed = true;
+            guard.wake_generation = guard.wake_generation.saturating_add(1);
         }
         Ok(batch.into())
     }
@@ -185,8 +197,10 @@ impl WorkspaceHandle {
     }
 
     pub fn stats(&self) -> Result<FfiWorkspaceHandleStats, FfiWorkspaceError> {
-        let core_stats = self.read(WorkspaceCore::stats)?;
-        let listener_attached = lock_listener(&self.listener).active.is_some();
+        let guard = lock_state(&self.state)?;
+        let core_stats = guard.core.stats();
+        let listener_attached = guard.listener.is_some();
+        drop(guard);
         Ok(FfiWorkspaceHandleStats {
             revision: core_stats.revision,
             project_count: core_stats.project_count,

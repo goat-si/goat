@@ -1,12 +1,12 @@
 //! Unified deterministic [`WorkspaceCore`] combining workspace list projection, thread detail
-//! sessions, active-scope focus / hidden-tab freeze, and byte-budgeted change draining.
+//! sessions, active-scope focus / hidden-tab freeze, and bounded byte-budgeted change draining.
 
 use crate::workspace::queue::WorkspaceChangeQueue;
 use crate::workspace::session_types::{
     ConversationItem, FocusState, PendingApprovalCard, PendingAskCard, StreamApplyOutcome,
     StreamingDelta, ThreadSessionKey, ThreadSessionSnapshot, TurnLifecycleStatus, WorkspaceStats,
 };
-use crate::workspace::thread_list::WorkspaceProjection;
+use crate::workspace::thread_list::{WorkspaceProjection, apply_session_overlay};
 use crate::workspace::thread_session::ThreadSessionStore;
 use crate::workspace::types::{
     ProjectGroupView, ProjectGroupingMode, ProjectKey, ProjectRecord, ThreadListFilter,
@@ -63,10 +63,6 @@ impl WorkspaceCore {
         self.queue.drain(byte_budget)
     }
 
-    // -------------------------------------------------------------------------
-    // Focus & Hidden-Tab Freeze Controls
-    // -------------------------------------------------------------------------
-
     pub fn set_active_tab(&mut self, tab: WorkspaceTab) {
         self.focus.active_tab = tab;
         self.focus.hidden_tabs.remove(&tab);
@@ -100,6 +96,12 @@ impl WorkspaceCore {
                     reason: reason.to_owned(),
                 })?;
         }
+        if let Some(prev) = self.focus.active_thread.as_ref()
+            && self.focus.active_thread != key
+            && !self.sessions.contains(prev)
+        {
+            self.deferred_dirty_sessions.remove(prev);
+        }
         self.focus.active_thread = key;
         self.flush_newly_visible();
         Ok(())
@@ -109,33 +111,38 @@ impl WorkspaceCore {
         if self.deferred_list_dirty && self.focus.is_list_visible() {
             self.deferred_list_dirty = false;
             let revision = self.queue.bump_revision();
-            self.queue
-                .push(WorkspaceChange::ListInvalidated { revision });
+            self.push_queue(WorkspaceChange::ListInvalidated { revision });
         }
         if let Some(active_key) = self.focus.active_thread.clone()
             && self.focus.is_session_visible(&active_key)
             && self.deferred_dirty_sessions.remove(&active_key)
         {
             let revision = self.queue.bump_revision();
-            if let Some(base_revision) = self.sessions.base_revision(&active_key) {
-                self.queue.push(WorkspaceChange::SessionInvalidated {
+            let change = match self.sessions.base_revision(&active_key) {
+                Some(base_revision) => WorkspaceChange::SessionInvalidated {
                     revision,
                     key: active_key,
                     base_revision,
-                });
-            } else {
-                self.queue.push(WorkspaceChange::SessionRemoved {
+                },
+                None => WorkspaceChange::SessionRemoved {
                     revision,
                     key: active_key,
-                });
-            }
+                },
+            };
+            self.push_queue(change);
         }
+    }
+
+    fn push_queue(&mut self, change: WorkspaceChange) {
+        let sessions = &self.sessions;
+        self.queue
+            .push_with_session_bases(change, |key| sessions.base_revision(key));
     }
 
     fn emit_list_change(&mut self, build: impl FnOnce(u64) -> WorkspaceChange) -> u64 {
         let revision = self.queue.bump_revision();
         if self.focus.is_list_visible() {
-            self.queue.push(build(revision));
+            self.push_queue(build(revision));
         } else {
             self.deferred_list_dirty = true;
             self.suppressed_frozen_events = self.suppressed_frozen_events.saturating_add(1);
@@ -150,7 +157,7 @@ impl WorkspaceCore {
     ) -> u64 {
         let revision = self.queue.bump_revision();
         if self.focus.is_session_visible(key) {
-            self.queue.push(build(revision));
+            self.push_queue(build(revision));
         } else {
             self.deferred_dirty_sessions.insert(key.clone());
             self.suppressed_frozen_events = self.suppressed_frozen_events.saturating_add(1);
@@ -169,10 +176,6 @@ impl WorkspaceCore {
         });
     }
 
-    // -------------------------------------------------------------------------
-    // Workspace Projects & Thread List Operations
-    // -------------------------------------------------------------------------
-
     pub fn set_project_grouping_mode(&mut self, mode: ProjectGroupingMode) {
         self.projection.set_grouping_mode(mode);
         self.emit_list_change(|revision| WorkspaceChange::ListInvalidated { revision });
@@ -186,8 +189,11 @@ impl WorkspaceCore {
     pub fn reset_workspace(
         &mut self,
         projects: Vec<ProjectRecord>,
-        threads: Vec<ThreadSummary>,
+        mut threads: Vec<ThreadSummary>,
     ) -> Result<u64, WorkspaceError> {
+        for thread in &mut threads {
+            self.reconcile_incoming_thread(thread);
+        }
         let (project_count, thread_count) = self.projection.reset(projects, threads)?;
         let rev = self.emit_list_change(|revision| WorkspaceChange::WorkspaceReset {
             revision,
@@ -246,7 +252,8 @@ impl WorkspaceCore {
         Ok(false)
     }
 
-    pub fn upsert_thread(&mut self, thread: ThreadSummary) -> Result<bool, WorkspaceError> {
+    pub fn upsert_thread(&mut self, mut thread: ThreadSummary) -> Result<bool, WorkspaceError> {
+        self.reconcile_incoming_thread(&mut thread);
         let changed = self.projection.upsert_thread(thread.clone())?;
         if changed {
             self.emit_list_change(|revision| WorkspaceChange::ThreadUpserted { revision, thread });
@@ -321,17 +328,15 @@ impl WorkspaceCore {
             .project_groups(preferred_environment_id, include_archived)
     }
 
-    // -------------------------------------------------------------------------
-    // Thread Detail Session Operations
-    // -------------------------------------------------------------------------
-
     pub fn reset_session(
         &mut self,
         snapshot: ThreadSessionSnapshot,
         force: bool,
     ) -> Result<u64, WorkspaceError> {
         let key = snapshot.key.clone();
-        let base_revision = self.sessions.reset_session(snapshot, force)?;
+        let Some(base_revision) = self.sessions.reset_session(snapshot, force)? else {
+            return Ok(self.queue.revision());
+        };
         let rev = self.emit_session_change(&key, |revision| WorkspaceChange::SessionReset {
             revision,
             key: key.clone(),
@@ -345,10 +350,17 @@ impl WorkspaceCore {
         let existed = self.sessions.remove_session(&key)?;
         if existed {
             self.deferred_dirty_sessions.remove(&key);
-            self.emit_session_change(&key, |revision| WorkspaceChange::SessionRemoved {
-                revision,
-                key: key.clone(),
-            });
+            let revision = self.queue.bump_revision();
+            if self.focus.is_session_visible(&key) {
+                self.push_queue(WorkspaceChange::SessionRemoved { revision, key });
+            } else if self.focus.active_thread.as_ref() == Some(&key) {
+                // Keep a pending removal notice only while this closed session remains active.
+                self.deferred_dirty_sessions.insert(key);
+                self.suppressed_frozen_events = self.suppressed_frozen_events.saturating_add(1);
+            } else {
+                // Unfocused closed session needs no deferred invalidation and must not leak keys.
+                self.suppressed_frozen_events = self.suppressed_frozen_events.saturating_add(1);
+            }
         }
         Ok(existed)
     }
@@ -362,7 +374,14 @@ impl WorkspaceCore {
         key: ThreadSessionKey,
         item: ConversationItem,
     ) -> Result<bool, WorkspaceError> {
-        if let Some(normalized) = self.sessions.upsert_item(&key, item)? {
+        if let Some((normalized, evicted)) = self.sessions.upsert_item(&key, item)? {
+            for evicted_id in evicted {
+                self.emit_session_change(&key, |revision| WorkspaceChange::SessionItemRemoved {
+                    revision,
+                    key: key.clone(),
+                    item_id: evicted_id,
+                });
+            }
             self.emit_session_change(&key, |revision| WorkspaceChange::SessionItemUpserted {
                 revision,
                 key: key.clone(),
@@ -529,25 +548,37 @@ impl WorkspaceCore {
         Ok(existed)
     }
 
+    fn reconcile_incoming_thread(&self, thread: &mut ThreadSummary) {
+        let key = thread.key();
+        if let Some((approvals, asks, turn_status)) = self.sessions.pending_counts(&key) {
+            let session_status = turn_status_to_thread_status(turn_status);
+            let _ = apply_session_overlay(thread, approvals, asks, session_status);
+        }
+    }
+
     fn sync_thread_summary_from_session(&mut self, key: &ThreadSessionKey) {
         let Some((approvals, asks, turn_status)) = self.sessions.pending_counts(key) else {
             return;
         };
-        let fallback_status = match turn_status {
-            TurnLifecycleStatus::Running => ThreadStatus::Working,
-            TurnLifecycleStatus::Waiting => ThreadStatus::Waiting,
-            TurnLifecycleStatus::NeedsInput => ThreadStatus::Input,
-            TurnLifecycleStatus::Failed => ThreadStatus::Failed,
-            TurnLifecycleStatus::Idle | TurnLifecycleStatus::Completed => ThreadStatus::Ready,
-        };
+        let session_status = turn_status_to_thread_status(turn_status);
         if let Some(updated_thread) =
             self.projection
-                .sync_pending_requests(key, approvals, asks, fallback_status)
+                .sync_pending_requests(key, approvals, asks, session_status)
         {
             self.emit_list_change(|revision| WorkspaceChange::ThreadUpserted {
                 revision,
                 thread: updated_thread,
             });
         }
+    }
+}
+
+fn turn_status_to_thread_status(status: TurnLifecycleStatus) -> ThreadStatus {
+    match status {
+        TurnLifecycleStatus::Running => ThreadStatus::Working,
+        TurnLifecycleStatus::Waiting => ThreadStatus::Waiting,
+        TurnLifecycleStatus::NeedsInput => ThreadStatus::Input,
+        TurnLifecycleStatus::Failed => ThreadStatus::Failed,
+        TurnLifecycleStatus::Idle | TurnLifecycleStatus::Completed => ThreadStatus::Ready,
     }
 }

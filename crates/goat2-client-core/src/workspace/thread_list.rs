@@ -211,39 +211,19 @@ impl WorkspaceProjection {
         Ok(Some(thread.clone()))
     }
 
-    /// Synchronize pending approval & ask counts from the thread detail session reducer.
+    /// Synchronize authoritative pending approval/ask counts and turn lifecycle status from an
+    /// open thread detail session onto its workspace summary row.
     pub fn sync_pending_requests(
         &mut self,
         key: &ThreadSessionKey,
         approval_count: u32,
         ask_count: u32,
-        fallback_status: ThreadStatus,
+        session_status: ThreadStatus,
     ) -> Option<ThreadSummary> {
         let thread = self.threads.get_mut(key)?;
-        let has_approvals = approval_count > 0;
-        let has_asks = ask_count > 0;
-        let next_status = if has_approvals {
-            ThreadStatus::Approval
-        } else if has_asks {
-            ThreadStatus::Input
-        } else if matches!(thread.status, ThreadStatus::Approval | ThreadStatus::Input) {
-            fallback_status
-        } else {
-            thread.status
-        };
-        if thread.pending_approval_count == approval_count
-            && thread.pending_ask_count == ask_count
-            && thread.has_pending_approvals == has_approvals
-            && thread.has_pending_user_input == has_asks
-            && thread.status == next_status
-        {
+        if !apply_session_overlay(thread, approval_count, ask_count, session_status) {
             return None;
         }
-        thread.pending_approval_count = approval_count;
-        thread.pending_ask_count = ask_count;
-        thread.has_pending_approvals = has_approvals;
-        thread.has_pending_user_input = has_asks;
-        thread.status = next_status;
         Some(thread.clone())
     }
 
@@ -345,4 +325,41 @@ fn validate_session_key(key: &ThreadSessionKey) -> Result<(), WorkspaceError> {
             field: field.to_owned(),
             reason: reason.to_owned(),
         })
+}
+
+/// Overlay authoritative open-session pending counts and turn status onto a `ThreadSummary`.
+/// Returns `true` when any field on `thread` changed.
+pub fn apply_session_overlay(
+    thread: &mut ThreadSummary,
+    approval_count: u32,
+    ask_count: u32,
+    session_status: ThreadStatus,
+) -> bool {
+    let has_approvals = approval_count > 0;
+    let has_asks = ask_count > 0;
+    let next_status = if has_approvals {
+        ThreadStatus::Approval
+    } else if has_asks {
+        ThreadStatus::Input
+    } else if session_status == ThreadStatus::Ready
+        && matches!(thread.status, ThreadStatus::Limited | ThreadStatus::Request)
+    {
+        thread.status
+    } else {
+        session_status
+    };
+    if thread.pending_approval_count == approval_count
+        && thread.pending_ask_count == ask_count
+        && thread.has_pending_approvals == has_approvals
+        && thread.has_pending_user_input == has_asks
+        && thread.status == next_status
+    {
+        return false;
+    }
+    thread.pending_approval_count = approval_count;
+    thread.pending_ask_count = ask_count;
+    thread.has_pending_approvals = has_approvals;
+    thread.has_pending_user_input = has_asks;
+    thread.status = next_status;
+    true
 }

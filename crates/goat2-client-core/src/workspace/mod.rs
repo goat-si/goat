@@ -19,6 +19,8 @@ pub mod types;
 #[cfg(test)]
 mod tests_list;
 #[cfg(test)]
+mod tests_regressions;
+#[cfg(test)]
 mod tests_session;
 
 pub use core::WorkspaceCore;
@@ -26,7 +28,7 @@ pub use filters::{
     compare_threads, derive_thread_section, effective_thread_status, matches_filter, priority_rank,
 };
 pub use projects::{ProjectRegistry, physical_project_key};
-pub use queue::WorkspaceChangeQueue;
+pub use queue::{MAX_PENDING_BYTES, MAX_PENDING_CHANGES, WorkspaceChangeQueue};
 pub use session_types::{
     ApprovalResponseCapability, AskOption, AskQuestion, ConversationItem, ConversationItemKind,
     FocusState, PendingApprovalCard, PendingAskCard, StreamApplyOutcome, StreamApplyStatus,

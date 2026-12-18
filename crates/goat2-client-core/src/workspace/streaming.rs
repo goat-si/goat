@@ -22,32 +22,20 @@ pub(crate) fn apply_delta_to_item(
     delta: &StreamingDelta,
 ) -> (StreamApplyOutcome, Option<AppliedTextDelta>) {
     let current_len = item.text_utf16_len;
-    if delta.seq > 0 && *last_delta_seq > 0 {
-        if delta.seq < *last_delta_seq {
-            return (
-                StreamApplyOutcome {
-                    status: StreamApplyStatus::OutOfOrderSeq {
-                        last_seq: *last_delta_seq,
-                        got_seq: delta.seq,
-                    },
-                    revision: 0,
-                    current_text_utf16_len: current_len,
-                    needs_resync: false,
+    let same_seq = delta.seq > 0 && *last_delta_seq > 0 && delta.seq == *last_delta_seq;
+    if delta.seq > 0 && *last_delta_seq > 0 && delta.seq < *last_delta_seq {
+        return (
+            StreamApplyOutcome {
+                status: StreamApplyStatus::OutOfOrderSeq {
+                    last_seq: *last_delta_seq,
+                    got_seq: delta.seq,
                 },
-                None,
-            );
-        }
-        if delta.seq == *last_delta_seq {
-            return (
-                StreamApplyOutcome {
-                    status: StreamApplyStatus::Duplicate,
-                    revision: 0,
-                    current_text_utf16_len: current_len,
-                    needs_resync: false,
-                },
-                None,
-            );
-        }
+                revision: 0,
+                current_text_utf16_len: current_len,
+                needs_resync: false,
+            },
+            None,
+        );
     }
 
     if delta.offset_utf16 > current_len {
@@ -66,8 +54,29 @@ pub(crate) fn apply_delta_to_item(
     }
 
     let append_slice = match resolve_append_slice(item, current_len, delta) {
-        Ok(Some(slice)) => slice,
+        Ok(Some(slice)) => {
+            // A same-seq frame carrying new unapplied text disagrees with the previously applied
+            // frame of that sequence number; reject as mismatch instead of mutating or silently ignoring.
+            if same_seq && (!slice.is_empty() || (delta.is_final && item.streaming)) {
+                return (
+                    StreamApplyOutcome {
+                        status: StreamApplyStatus::OffsetMismatch {
+                            expected_offset: current_len,
+                            got_offset: delta.offset_utf16,
+                        },
+                        revision: 0,
+                        current_text_utf16_len: current_len,
+                        needs_resync: true,
+                    },
+                    None,
+                );
+            }
+            slice
+        }
         Ok(None) => {
+            if delta.seq > *last_delta_seq {
+                *last_delta_seq = delta.seq;
+            }
             return (
                 StreamApplyOutcome {
                     status: StreamApplyStatus::Duplicate,
@@ -92,6 +101,9 @@ pub(crate) fn apply_delta_to_item(
     };
 
     if append_slice.is_empty() && !(delta.is_final && item.streaming) {
+        if delta.seq > *last_delta_seq {
+            *last_delta_seq = delta.seq;
+        }
         return (
             StreamApplyOutcome {
                 status: StreamApplyStatus::Duplicate,
@@ -108,7 +120,7 @@ pub(crate) fn apply_delta_to_item(
     item.text_utf16_len = current_len.saturating_add(appended_units);
     item.streaming = !delta.is_final;
     item.updated_at_ms = item.updated_at_ms.max(delta.updated_at_ms);
-    if delta.seq > 0 {
+    if delta.seq > *last_delta_seq {
         *last_delta_seq = delta.seq;
     }
 

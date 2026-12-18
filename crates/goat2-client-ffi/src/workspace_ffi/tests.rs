@@ -366,3 +366,122 @@ fn poisoned_state_lock_refuses_subsequent_calls_cleanly() {
     ));
     assert!(matches!(handle.stats(), Err(FfiWorkspaceError::Poisoned)));
 }
+
+#[test]
+fn resubscribe_during_old_listener_drop_delivers_pending_wake_without_loss() {
+    struct ResubscribingDropListener {
+        handle: Arc<WorkspaceHandle>,
+        replacement: Mutex<Option<Arc<RecordingListener>>>,
+        sub_id_out: Arc<Mutex<Option<u64>>>,
+    }
+
+    impl WorkspaceChangeListener for ResubscribingDropListener {
+        fn on_changes_available(
+            &self,
+            _signal: FfiWorkspaceChangeSignal,
+        ) -> Result<(), FfiWorkspaceListenerError> {
+            Ok(())
+        }
+    }
+
+    impl Drop for ResubscribingDropListener {
+        fn drop(&mut self) {
+            if let Some(next) = self.replacement.lock().unwrap().take() {
+                let id = self
+                    .handle
+                    .subscribe(Arc::new(SharedListener(next)))
+                    .expect("resubscribe inside drop");
+                *self.sub_id_out.lock().unwrap() = Some(id);
+            }
+        }
+    }
+
+    let handle = WorkspaceHandle::new();
+    let replacement = Arc::new(RecordingListener::new());
+    let sub2_out = Arc::new(Mutex::new(None));
+    let old = Arc::new(ResubscribingDropListener {
+        handle: Arc::clone(&handle),
+        replacement: Mutex::new(Some(Arc::clone(&replacement))),
+        sub_id_out: Arc::clone(&sub2_out),
+    });
+
+    let sub1 = handle.subscribe(old).expect("sub1");
+    handle
+        .upsert_thread(ffi_thread("env-1", "t1", "Pending", true))
+        .expect("t1");
+    assert!(handle.unsubscribe(sub1).expect("unsub1"));
+
+    assert!(sub2_out.lock().unwrap().is_some());
+    assert!(handle.stats().expect("stats").listener_attached);
+    assert_eq!(handle.stats().expect("stats").pending_changes, 1);
+    assert_eq!(
+        replacement.signals.lock().unwrap().len(),
+        1,
+        "new subscriber must receive wake for pending change"
+    );
+}
+
+#[test]
+fn stale_failing_callback_never_rearms_a_newer_drain_cycle() {
+    use std::sync::mpsc;
+
+    struct GatedFirstFailListener {
+        calls: AtomicUsize,
+        entered_first: mpsc::SyncSender<()>,
+        release_first: Mutex<mpsc::Receiver<()>>,
+    }
+
+    impl WorkspaceChangeListener for GatedFirstFailListener {
+        fn on_changes_available(
+            &self,
+            _signal: FfiWorkspaceChangeSignal,
+        ) -> Result<(), FfiWorkspaceListenerError> {
+            let n = self.calls.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                let _ = self.entered_first.send(());
+                let _ = self.release_first.lock().unwrap().recv();
+                return Err(FfiWorkspaceListenerError::Failed {
+                    reason: "stale cycle 1 failure".into(),
+                });
+            }
+            Ok(())
+        }
+    }
+
+    let handle = WorkspaceHandle::new();
+    let (entered_tx, entered_rx) = mpsc::sync_channel(1);
+    let (release_tx, release_rx) = mpsc::sync_channel(1);
+    let listener = Arc::new(GatedFirstFailListener {
+        calls: AtomicUsize::new(0),
+        entered_first: entered_tx,
+        release_first: Mutex::new(release_rx),
+    });
+    let _sub = handle
+        .subscribe(Arc::clone(&listener) as Arc<dyn WorkspaceChangeListener>)
+        .expect("sub");
+
+    let h_worker = Arc::clone(&handle);
+    let worker = std::thread::spawn(move || {
+        h_worker
+            .upsert_thread(ffi_thread("env-1", "t1", "Cycle 1", true))
+            .expect("t1");
+    });
+    entered_rx.recv().expect("entered cycle 1 callback");
+
+    let b1 = handle.drain_changes_default().expect("drain 1");
+    assert_eq!(b1.changes.len(), 1);
+    assert!(!b1.has_more);
+    handle
+        .upsert_thread(ffi_thread("env-1", "t2", "Cycle 2 first", true))
+        .expect("t2");
+    assert_eq!(listener.calls.load(Ordering::SeqCst), 2);
+
+    release_tx.send(()).expect("release");
+    worker.join().expect("worker join");
+
+    handle
+        .upsert_thread(ffi_thread("env-1", "t3", "Cycle 2 second", true))
+        .expect("t3");
+    assert_eq!(listener.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(handle.stats().expect("stats").listener_failures, 1);
+}
