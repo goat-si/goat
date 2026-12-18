@@ -120,6 +120,12 @@ pub fn configure_sibling_wal_connection(
         return Err(CacheError::NotNormalLocking(locking));
     }
     conn.pragma_update(None, "mmap_size", 0)?;
+    if !read_only {
+        let pages: i64 = conn.query_row("PRAGMA page_count", [], |row| row.get(0))?;
+        if pages == 0 {
+            conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+        }
+    }
     let mode: String = if read_only {
         conn.query_row("PRAGMA journal_mode", [], |row| row.get(0))?
     } else {

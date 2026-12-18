@@ -7,6 +7,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use goat2_contracts::limits;
+use goat2_host_testkit as _;
 use goat2_host_ws::ws::client_compression::{
     ClientWsZstdMode, POOL_IDLE_MAX, decode_binary_envelope, encode_outbound, live_compressors,
 };

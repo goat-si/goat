@@ -12,9 +12,23 @@ export interface PendingProjectGlyphTile {
   readonly reject: () => void;
 }
 
+const MAX_CACHED_PROJECT_GLYPH_TILES = 64;
+const PROJECT_GLYPH_IMAGE_IDLE_TTL_MS = 15 * 60_000;
+
 const tiles = new Map<string, PendingProjectGlyphTile>();
 let pendingTiles: ReadonlyArray<PendingProjectGlyphTile> = [];
 const listeners = new Set<() => void>();
+
+function evictSettledTilesIfNeeded() {
+  if (tiles.size < MAX_CACHED_PROJECT_GLYPH_TILES) return;
+  const pendingKeys = new Set(pendingTiles.map((tile) => tile.key));
+  for (const key of tiles.keys()) {
+    if (tiles.size < MAX_CACHED_PROJECT_GLYPH_TILES) break;
+    if (!pendingKeys.has(key)) {
+      tiles.delete(key);
+    }
+  }
+}
 
 export function projectGlyphKey(glyph: ProjectIconGlyph): string {
   return JSON.stringify(
@@ -33,7 +47,11 @@ function notify() {
 
 function rasterize(key: string): Promise<string> {
   const existing = tiles.get(key);
-  if (existing) return existing.promise;
+  if (existing) {
+    tiles.delete(key);
+    tiles.set(key, existing);
+    return existing.promise;
+  }
   let resolve!: (uri: string) => void;
   let reject!: () => void;
   const promise = new Promise<string>((done, fail) => {
@@ -47,6 +65,7 @@ function rasterize(key: string): Promise<string> {
     resolve,
     reject,
   };
+  evictSettledTilesIfNeeded();
   tiles.set(key, tile);
   pendingTiles = [...pendingTiles, tile];
   queueMicrotask(notify);
@@ -57,6 +76,9 @@ export function finishProjectGlyphTile(tile: PendingProjectGlyphTile, base64: st
   if (base64) {
     tile.resolve(`data:image/png;base64,${base64.replace(/\s/g, "")}`);
   } else {
+    if (tiles.get(tile.key) === tile) {
+      tiles.delete(tile.key);
+    }
     tile.reject();
   }
   pendingTiles = pendingTiles.filter((pending) => pending !== tile);
@@ -76,7 +98,7 @@ export function subscribePendingProjectGlyphTiles(listener: () => void): () => v
 
 export const projectGlyphImageAtom = Atom.family((key: string) =>
   Atom.make(Effect.tryPromise(() => rasterize(key))).pipe(
-    Atom.keepAlive,
+    Atom.setIdleTTL(PROJECT_GLYPH_IMAGE_IDLE_TTL_MS),
     Atom.withLabel(`mobile-project-glyph-image:${key}`),
   ),
 );
