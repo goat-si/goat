@@ -72,13 +72,13 @@ jobs:
       parent_run_attempt: ${{ steps.request.outputs.parent_run_attempt }}
     steps:
       - name: Checkout this run's commit
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26.12.1"
 
@@ -116,7 +116,7 @@ jobs:
       # The request record goat2-release.yml's windows_signpath job uploaded before it dispatched this run. Only a job of
       # that run can upload it, so a hand-made dispatch (another tag, dry_run or request id) finds no matching record.
       - name: Download the release run's signing request
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-signing-request-${{ steps.request.outputs.request_id }}
           path: ${{ runner.temp }}/request
@@ -185,14 +185,14 @@ jobs:
         shell: bash
     steps:
       - name: Checkout tagged commit
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.prepare.outputs.sha }}
           persist-credentials: false
           clean: true
 
       - name: Setup Rust 1.95
-        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, resolved 2026-12-07
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-07
         with:
           toolchain: "1.95"
           targets: ${{ matrix.rust_target }}
@@ -371,7 +371,7 @@ jobs:
           cat "$out/SHA256SUMS"
 
       - name: Upload the host binaries
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.key }}-host-bin
           path: ${{ runner.temp }}/host-bin/*
@@ -447,7 +447,7 @@ jobs:
           }
 
       - name: Checkout tagged commit
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.prepare.outputs.sha }}
           persist-credentials: false
@@ -471,16 +471,16 @@ jobs:
 
       - name: Setup Rust 1.95
         if: env.HOST_PREBUILT != 'true'
-        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, resolved 2026-12-07
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-07
         with:
           toolchain: "1.95"
           targets: ${{ matrix.rust_target }}
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26.12.1"
           # Tag-scoped caches cannot be reused by later releases.
@@ -488,7 +488,7 @@ jobs:
 
       # The Pen 2 node (goat2-pen) ships beside goat2-host in the desktop bundle and the server archive.
       - name: Setup Go (Pen 2)
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: pen/go.mod
           cache: ${{ github.ref == 'refs/heads/goat2' }}
@@ -633,7 +633,7 @@ jobs:
 
       - name: Download the cross-built host binaries
         if: env.HOST_PREBUILT == 'true'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ matrix.key }}-host-bin
           path: ${{ runner.temp }}/host-bin
@@ -702,7 +702,7 @@ jobs:
         id: signpath_bin_upload
         if: success() && steps.signpath_bin_stage.outcome == 'success'
         continue-on-error: true
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.key }}-signpath-unsigned-bin
           path: ${{ runner.temp }}/signpath-unsigned-bin/*.exe
@@ -789,7 +789,7 @@ jobs:
         id: signpath_exe_upload
         if: success() && steps.signpath_plan.outputs.mode == 'sign'
         continue-on-error: true
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.key }}-signpath-unsigned-desktop-exe
           path: ${{ runner.temp }}/ws/app/${{ needs.prepare.outputs.channel == 'nightly' && 'GOAT 2 (Nightly).exe' || 'GOAT 2.exe' }}
@@ -848,7 +848,7 @@ jobs:
         id: signpath_setup_upload
         if: success() && steps.signpath_plan.outputs.mode == 'sign'
         continue-on-error: true
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.key }}-signpath-unsigned-installer
           path: release-platform/GOAT-2-${{ needs.prepare.outputs.channel }}-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.short_sha }}-win-${{ matrix.arch }}-setup.exe
@@ -1029,7 +1029,7 @@ jobs:
             --out "handoff/$MATRIX_KEY-handoff.json"
 
       - name: Upload platform release assets
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.key }}-assets
           path: release-platform/*
@@ -1037,7 +1037,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload platform verification reports
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.key }}-reports
           path: reports/*
@@ -1045,7 +1045,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload the Windows handoff manifest
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.key }}-handoff
           path: handoff/*
