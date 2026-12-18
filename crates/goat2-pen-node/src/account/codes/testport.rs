@@ -177,4 +177,3 @@ impl MembershipPort for TestPort {
         m.save_config()
     }
 }
-

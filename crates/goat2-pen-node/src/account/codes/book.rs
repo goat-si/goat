@@ -241,7 +241,11 @@ pub(crate) enum WaitState {
 }
 
 /// `WaitExpiry`: `ended` is what the maker's signals already say. An expiry is saved before it is answered.
-pub(crate) fn wait_expiry(t: &Txn<'_>, id: &str, ended: Option<&'static str>) -> (WaitState, Change) {
+pub(crate) fn wait_expiry(
+    t: &Txn<'_>,
+    id: &str,
+    ended: Option<&'static str>,
+) -> (WaitState, Change) {
     if let Some(s) = ended {
         return (WaitState::Ended(s.into()), Change::Keep);
     }
@@ -261,4 +265,3 @@ pub(crate) fn is_burned(state: &str) -> bool {
 #[cfg(test)]
 #[path = "book_tests.rs"]
 mod tests;
-

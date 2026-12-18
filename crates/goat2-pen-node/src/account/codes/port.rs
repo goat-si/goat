@@ -138,9 +138,3 @@ pub(crate) fn run<T>(
     })?;
     out.ok_or_else(|| "invite book: the transition did not run".to_owned())
 }
-
-
-
-
-
-

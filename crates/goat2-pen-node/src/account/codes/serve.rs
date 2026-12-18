@@ -79,15 +79,10 @@ impl Desk for CodeJoinDesk {
             let held = ticket.and_then(|t| t.downcast::<Held>().ok());
             match (acct, held) {
                 (Some(acct), Some(mut held)) => {
-                    if let Some(res) = held.res.take() {
-                        let (id, seq) = (res.id.clone(), res.seq);
+                    if let Some(res) = held.res.as_mut() {
                         serve_code_join(&acct, Arc::clone(&session), res).await;
-                        held.res = Some(Reservation {
-                            id,
-                            seq,
-                            answer: tokio::sync::oneshot::channel().1,
-                        });
                     }
+                    // the request goes once the session is done (removeCodeJoin)
                     drop(held);
                 }
                 _ => session.close(close_code::NOT_ADMITTED).await,
@@ -111,7 +106,11 @@ async fn refuse(link: &Arc<dyn Link>, reason: &str) {
 }
 
 /// `serveCodeJoin`.
-async fn serve_code_join(acct: &Arc<Account>, sec: Arc<crate::sessions::Secure>, mut res: Reservation) {
+async fn serve_code_join(
+    acct: &Arc<Account>,
+    sec: Arc<crate::sessions::Secure>,
+    res: &mut Reservation,
+) {
     let ttl = non_zero(acct.opts.codes.code_join_ttl, super::DEFAULT_CODE_JOIN_TTL);
     let deadline = Instant::now() + ttl;
     let expires_at = acct.core.now_ms() + i64::try_from(ttl.as_millis()).unwrap_or(i64::MAX);
@@ -247,10 +246,10 @@ async fn serve_code_join(acct: &Arc<Account>, sec: Arc<crate::sessions::Secure>,
     if acct.is_account_deleting() {
         return link.close(close_code::NOT_ADMITTED).await;
     }
-    m.serve_join(sec.as_ref(), sec.remote_static(), &inv.id).await;
+    m.serve_join(sec.as_ref(), sec.remote_static(), &inv.id)
+        .await;
 }
 
 fn non_zero(d: Duration, default: Duration) -> Duration {
     if d.is_zero() { default } else { d }
 }
-

@@ -3,8 +3,8 @@
 //! read and the client socket; an answer outside the tailnet ends the join without the rendezvous.
 
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use goat2_pen_discovery::magicdns::{Dialer, Error as DnsError};
 
@@ -39,7 +39,10 @@ pub(crate) fn hook(answer: &str, to: Option<SocketAddr>) -> (Hook, Dialer) {
             Box::pin(async move {
                 match to {
                     Some(to) => tokio::net::TcpStream::connect(to).await,
-                    None => Err(std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "connect: connection refused")),
+                    None => Err(std::io::Error::new(
+                        std::io::ErrorKind::ConnectionRefused,
+                        "connect: connection refused",
+                    )),
                 }
             })
         })),
@@ -52,7 +55,15 @@ pub(crate) fn hook(answer: &str, to: Option<SocketAddr>) -> (Hook, Dialer) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_magicdns_name_is_dialed_pinned() {
     let a = scratch("member", &[]);
-    let an = start(&a, Setup { sessions: true, direct: true, ..Setup::default() }).await;
+    let an = start(
+        &a,
+        Setup {
+            sessions: true,
+            direct: true,
+            ..Setup::default()
+        },
+    )
+    .await;
     let to = an.direct.unwrap();
     let (h, dialer) = hook("100.101.1.2", Some(to));
     let b = scratch("joiner", &[]);
@@ -60,15 +71,33 @@ async fn a_magicdns_name_is_dialed_pinned() {
         magicdns: Some(dialer),
         ..super::Options::default()
     };
-    let bn = start(&b, Setup { codes: Some(codes), ..Setup::default() }).await;
+    let bn = start(
+        &b,
+        Setup {
+            codes: Some(codes),
+            ..Setup::default()
+        },
+    )
+    .await;
     let mut join = Client::verified(&bn.sock).await;
-    let line = format!("{{\"op\":\"join.code\",\"address\":\"Studio.Tail1234.ts.net:{}\",\"name\":\"joiner\"}}\n", to.port());
+    let line = format!(
+        "{{\"op\":\"join.code\",\"address\":\"Studio.Tail1234.ts.net:{}\",\"name\":\"joiner\"}}\n",
+        to.port()
+    );
     join.send(line.as_bytes()).await;
     let code = join.json().await;
-    assert_eq!((code["path"].as_str(), code["code"].as_str().map(str::len)), (Some("direct"), Some(6)), "{code}");
+    assert_eq!(
+        (code["path"].as_str(), code["code"].as_str().map(str::len)),
+        (Some("direct"), Some(6)),
+        "{code}"
+    );
     assert_eq!(h.lookups.load(Ordering::SeqCst), 1);
     let want: SocketAddr = format!("100.101.1.2:{}", to.port()).parse().unwrap();
-    assert_eq!(*h.dialed.lock().unwrap(), [want, want], "the /v1/node read and the client socket");
+    assert_eq!(
+        *h.dialed.lock().unwrap(),
+        [want, want],
+        "the /v1/node read and the client socket"
+    );
     drop(join);
     an.stop().await;
     bn.stop().await;
@@ -84,14 +113,23 @@ async fn a_magicdns_rebinding_ends_the_join() {
             magicdns: Some(dialer),
             ..super::Options::default()
         };
-        let bn = start(&b, Setup { codes: Some(codes), ..Setup::default() }).await;
+        let bn = start(
+            &b,
+            Setup {
+                codes: Some(codes),
+                ..Setup::default()
+            },
+        )
+        .await;
         let line = format!(
             "{{\"op\":\"join.code\",\"address\":\"{NAME}:47021\",\"rendezvous\":\"tail1234.ts.net/100.101.1.2\",\"name\":\"joiner\"}}\n"
         );
         let a = String::from_utf8(call(&bn.sock, line.as_bytes()).await).unwrap();
-        assert!(a.contains("tailnet") && !a.contains("relay"), "{answer}: {a}");
+        assert!(
+            a.contains("tailnet") && !a.contains("relay"),
+            "{answer}: {a}"
+        );
         assert!(h.dialed.lock().unwrap().is_empty(), "{answer}");
         bn.stop().await;
     }
 }
-

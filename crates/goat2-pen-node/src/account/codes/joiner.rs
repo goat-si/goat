@@ -69,7 +69,10 @@ async fn begin_outgoing_join<'a>(
 /// `controlJoinCode`.
 pub(crate) async fn serve(acct: Arc<Account>, call: OpCall) {
     let OpCall {
-        request, line, conn, ..
+        request,
+        line,
+        conn,
+        ..
     } = call;
     let mut parts = conn.into_parts();
     let (reader, writer) = (&mut parts.reader, &mut parts.writer);
@@ -225,12 +228,16 @@ async fn join_code(
 }
 
 /// The follow-up line on the control connection: its op, "cancel" when the connection ends first or the line would
-/// pass the request's 64 KiB.
-async fn follow_up(reader: &mut ConnReader, budget: usize) -> String {
-    let mut line = Vec::new();
-    let r = reader.inner().read_until(b'\n', &mut line).await;
+/// pass the request's 64 KiB (Go reads it through the request's `LimitedReader`). `line` keeps what a read cut
+/// short by another event already took, so the next call goes on from there.
+async fn follow_up(reader: &mut ConnReader, budget: usize, line: &mut Vec<u8>) -> String {
+    let room = u64::try_from(budget.saturating_sub(line.len())).unwrap_or(0);
+    let r = (&mut *reader.inner())
+        .take(room)
+        .read_until(b'\n', line)
+        .await;
     match r {
-        Ok(_) if line.ends_with(b"\n") && line.len() <= budget => follow_up_op(Some(&line)),
+        Ok(_) if line.ends_with(b"\n") => follow_up_op(Some(line)),
         _ => follow_up_op(None),
     }
 }
@@ -260,7 +267,11 @@ async fn code_join_wait<G>(
         })
         .await?;
     let code = pair_code(&pair_sas(j.sec.handshake_hash()));
-    if writer.write(&code_line(&code, &j.node, j.path)).await.is_err() {
+    if writer
+        .write(&code_line(&code, &j.node, j.path))
+        .await
+        .is_err()
+    {
         return Ok(());
     }
     let (mut incoming, reading) = code_read(Arc::clone(&j.link));
@@ -274,12 +285,13 @@ async fn code_join_wait<G>(
     let mut ticker = tokio::time::interval_at(Instant::now() + WAIT_EVERY, WAIT_EVERY);
     let mut stop = core.stop_signal();
     let mut confirmed = false;
+    let mut pending = Vec::new();
     loop {
         let answer = async {
             if confirmed {
                 hangup(reader).await
             } else {
-                follow_up(reader, budget).await
+                follow_up(reader, budget, &mut pending).await
             }
         };
         tokio::select! {
@@ -345,4 +357,3 @@ async fn adopt(j: &Joining<'_>) -> Result<(), String> {
     let _admit = j.m.admit.lock().await;
     seams::replace_mesh(j.acct, store, &j.name)
 }
-

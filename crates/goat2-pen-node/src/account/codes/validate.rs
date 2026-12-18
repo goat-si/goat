@@ -33,7 +33,11 @@ pub(super) fn address(raw: &str, allow_loopback: bool) -> Result<String, &'stati
         if let Ok((name, port)) = split_host_port(raw) {
             return Ok(join_host_port(&name, port));
         }
-        return Err(if zoned(raw) { ERR_NOT_PRIVATE } else { ERR_NOT_ADDRESS });
+        return Err(if zoned(raw) {
+            ERR_NOT_PRIVATE
+        } else {
+            ERR_NOT_ADDRESS
+        });
     };
     if ap.port() == 0 {
         return Err(ERR_NOT_ADDRESS);
@@ -44,7 +48,11 @@ pub(super) fn address(raw: &str, allow_loopback: bool) -> Result<String, &'stati
         return Err(ERR_NOT_PRIVATE);
     }
     if ip.is_loopback() {
-        return if allow_loopback { Ok(ap.to_string()) } else { Err(ERR_NOT_PRIVATE) };
+        return if allow_loopback {
+            Ok(ap.to_string())
+        } else {
+            Err(ERR_NOT_PRIVATE)
+        };
     }
     // unspecified, link-local, multicast and public addresses are none of these
     let private = match ip {
@@ -103,7 +111,6 @@ mod tests {
         assert!(!rendezvous_label(&"x".repeat(257)));
     }
 }
-
 
 /// `TestValidateCodeJoinAddress` (`codejoin_test.go:874-958`) and `TestValidateCodeJoinAddressTakesMagicDNSNames`.
 #[cfg(test)]
@@ -175,13 +182,28 @@ mod go_table {
         for a in ["127.0.0.1:47021", "[::1]:47021"] {
             assert!(address(a, true).is_ok(), "{a}");
         }
-        for b in ["169.254.169.254:80", "[fe80::1]:47021", "0.0.0.0:47021", "8.8.8.8:80", "[::ffff:127.0.0.1]:80"] {
+        for b in [
+            "169.254.169.254:80",
+            "[fe80::1]:47021",
+            "0.0.0.0:47021",
+            "8.8.8.8:80",
+            "[::ffff:127.0.0.1]:80",
+        ] {
             assert!(address(b, true).is_err(), "{b}");
         }
         for (i, want) in [
-            ("studio.tail1234.ts.net:47021", "studio.tail1234.ts.net:47021"),
-            ("Studio.Tail1234.TS.net.:47021", "studio.tail1234.ts.net:47021"),
-            ("win.box.tail1234.ts.net:47021", "win.box.tail1234.ts.net:47021"),
+            (
+                "studio.tail1234.ts.net:47021",
+                "studio.tail1234.ts.net:47021",
+            ),
+            (
+                "Studio.Tail1234.TS.net.:47021",
+                "studio.tail1234.ts.net:47021",
+            ),
+            (
+                "win.box.tail1234.ts.net:47021",
+                "win.box.tail1234.ts.net:47021",
+            ),
         ] {
             assert_eq!(address(i, false).as_deref(), Ok(want), "{i}");
         }

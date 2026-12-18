@@ -161,4 +161,3 @@ pub(crate) fn check_joined(
     }
     Ok(MeshFile::new(set))
 }
-

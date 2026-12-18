@@ -45,8 +45,16 @@ pub(crate) struct Scratch {
 }
 
 pub(crate) fn scratch(name: &str, relays: &[String]) -> Scratch {
-    let dir = tempfile::Builder::new().prefix("p2g-").tempdir_in("/tmp").unwrap();
-    let home = Home::open_dir_with(ChannelTag::Release, &dir.path().join("pen"), Some(dir.path())).unwrap();
+    let dir = tempfile::Builder::new()
+        .prefix("p2g-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let home = Home::open_dir_with(
+        ChannelTag::Release,
+        &dir.path().join("pen"),
+        Some(dir.path()),
+    )
+    .unwrap();
     let (id, _) = home.ensure_identity().unwrap();
     let mut c = Config {
         name: name.into(),
@@ -60,15 +68,29 @@ pub(crate) fn scratch(name: &str, relays: &[String]) -> Scratch {
 
 /// A home Go made (copied identity, config and mesh), or one this test made.
 pub(crate) fn open(root: &Path) -> Scratch {
-    let dir = tempfile::Builder::new().prefix("p2g-copy-").tempdir_in("/tmp").unwrap();
+    let dir = tempfile::Builder::new()
+        .prefix("p2g-copy-")
+        .tempdir_in("/tmp")
+        .unwrap();
     std::fs::create_dir_all(dir.path().join("pen")).unwrap();
-    for f in ["channel", "identity.json", "config.json", "mesh.json", "offers.json"] {
+    for f in [
+        "channel",
+        "identity.json",
+        "config.json",
+        "mesh.json",
+        "offers.json",
+    ] {
         let from = root.join("pen").join(f);
         if from.exists() {
             std::fs::copy(&from, dir.path().join("pen").join(f)).unwrap();
         }
     }
-    let home = Home::open_dir_with(ChannelTag::Release, &dir.path().join("pen"), Some(dir.path())).unwrap();
+    let home = Home::open_dir_with(
+        ChannelTag::Release,
+        &dir.path().join("pen"),
+        Some(dir.path()),
+    )
+    .unwrap();
     let id = home.load_identity().unwrap().unwrap();
     Scratch { dir, home, id }
 }
@@ -116,7 +138,11 @@ impl Node {
         self.life.cancel();
         self.core.stop(StopReason::Stopped);
         let t = &mut self.task;
-        tokio::time::timeout(WAIT, t).await.unwrap().unwrap().unwrap();
+        tokio::time::timeout(WAIT, t)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
     }
 }
 
@@ -167,13 +193,19 @@ pub(crate) async fn start(s: &Scratch, setup: Setup) -> Node {
     }
     d.install(&lane).unwrap();
     let core = Arc::clone(d.core());
-    let task = tokio::spawn(async move { d.run(std::future::pending()).await.map_err(|e| e.to_string()) });
+    let task = tokio::spawn(async move {
+        d.run(std::future::pending())
+            .await
+            .map_err(|e| e.to_string())
+    });
     tokio::time::timeout(WAIT, rx).await.unwrap().unwrap();
     let life = Cancel::new();
     let sx = sl.map(|l| l.sessions());
     let mut direct = None;
     if setup.direct {
-        let sx = sx.as_ref().expect("a direct listener needs the sessions lane");
+        let sx = sx
+            .as_ref()
+            .expect("a direct listener needs the sessions lane");
         let srv = DirectServer::new(
             NetEnv::system(),
             DirectOptions {
@@ -220,7 +252,11 @@ impl Client {
         };
         c.send(CHECK).await;
         let l = c.line().await;
-        assert!(l.starts_with(b"{\"impl\":\"rust\","), "{}", String::from_utf8_lossy(&l));
+        assert!(
+            l.starts_with(b"{\"impl\":\"rust\","),
+            "{}",
+            String::from_utf8_lossy(&l)
+        );
         c
     }
 
@@ -231,7 +267,10 @@ impl Client {
     /// The next line (empty at EOF).
     pub(crate) async fn line(&mut self) -> Vec<u8> {
         let mut b = Vec::new();
-        tokio::time::timeout(WAIT, self.r.read_until(b'\n', &mut b)).await.unwrap().unwrap();
+        tokio::time::timeout(WAIT, self.r.read_until(b'\n', &mut b))
+            .await
+            .unwrap()
+            .unwrap();
         b
     }
 
@@ -267,7 +306,10 @@ pub(crate) async fn call(sock: &Path, line: &[u8]) -> Vec<u8> {
 pub(crate) async fn until(what: &str, mut f: impl FnMut() -> bool) {
     let deadline = tokio::time::Instant::now() + WAIT;
     while !f() {
-        assert!(tokio::time::Instant::now() < deadline, "{what}: not reached in time");
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{what}: not reached in time"
+        );
         // discipline-allow: test-fixed-sleep bounded poll of a condition after ready, never a sleep then read
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
@@ -385,7 +427,10 @@ impl GoChild {
             exit,
             ended: false,
         };
-        assert_eq!(rx.recv_timeout(Duration::from_secs(120)).unwrap(), "ready\n");
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(120)).unwrap(),
+            "ready\n"
+        );
         d
     }
 
@@ -498,7 +543,3 @@ pub(crate) fn mask_str(b: &str, key: &str) -> String {
     out.push_str(rest);
     out
 }
-
-
-
-

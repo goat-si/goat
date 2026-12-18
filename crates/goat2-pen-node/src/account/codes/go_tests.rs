@@ -7,8 +7,8 @@
 use std::path::Path;
 
 use goat2_pen_proto::identity::PenIdentity;
-use goat2_pen_store::Home;
 use goat2_pen_proto::wire::ChannelTag;
+use goat2_pen_store::Home;
 
 use super::harness::*;
 
@@ -100,7 +100,10 @@ impl Pair<'_> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn bound_invite_lines_answer_as_go_does() {
-    let g = tempfile::Builder::new().prefix("p2g-go-").tempdir_in("/tmp").unwrap();
+    let g = tempfile::Builder::new()
+        .prefix("p2g-go-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let _go = GoChild::daemon(g.path(), &["--name", "node-a", "--relay", RELAY]);
     let s = open(g.path());
     let rust = start(&s, Setup::default()).await;
@@ -116,16 +119,30 @@ async fn bound_invite_lines_answer_as_go_does() {
     };
     let soon = now_ms() + 60_000;
     // a subject on a ttl invite: the answer carries the id; its expiry is each node's own clock
-    let a = p.create(&format!("{{\"op\":\"invite\",\"ttlMs\":60000,\"subject\":{sub}}}\n"), "ttl").await;
+    let a = p
+        .create(
+            &format!("{{\"op\":\"invite\",\"ttlMs\":60000,\"subject\":{sub}}}\n"),
+            "ttl",
+        )
+        .await;
     assert!(a.contains("\"id\":\"ttl\""), "{a}");
     // malformed subjects and members make nothing
     let x = "x".repeat(43);
     for line in [
-        format!("{{\"op\":\"invite\",\"subject\":{{\"signPub\":\"x\",\"noisePub\":\"y\",\"name\":\"j\"}}}}\n"),
-        format!("{{\"op\":\"invite\",\"subject\":{},\"extra\":1}}}}\n", &sub[..sub.len() - 1]),
+        "{\"op\":\"invite\",\"subject\":{\"signPub\":\"x\",\"noisePub\":\"y\",\"name\":\"j\"}}\n"
+            .to_owned(),
+        format!(
+            "{{\"op\":\"invite\",\"subject\":{},\"extra\":1}}}}\n",
+            &sub[..sub.len() - 1]
+        ),
         format!("{{\"op\":\"invite\",\"subject\":{sub},\"mintid\":\"m\"}}\n"),
-        format!("{{\"op\":\"invite\",\"subject\":{}}}\n", subject(&j, "Not A Name")),
-        format!("{{\"op\":\"invite\",\"subject\":{{\"signPub\":\"{x}\",\"noisePub\":\"{x}\",\"name\":\"j\"}}}}\n"),
+        format!(
+            "{{\"op\":\"invite\",\"subject\":{}}}\n",
+            subject(&j, "Not A Name")
+        ),
+        format!(
+            "{{\"op\":\"invite\",\"subject\":{{\"signPub\":\"{x}\",\"noisePub\":\"{x}\",\"name\":\"j\"}}}}\n"
+        ),
         "{\"op\":\"invite\",\"subject\":null}\n".into(),
         "{\"op\":\"invite\",\"subject\":\"x\"}\n".into(),
         "{\"op\":\"invite\",\"ttlMs\":60000,\"subject\":\"\"}\n".into(),
@@ -134,23 +151,41 @@ async fn bound_invite_lines_answer_as_go_does() {
         assert!(a.starts_with("{\"error\":"), "{line} answered {a}");
     }
     // a mint with an absolute expiry, followed by status, cancel and ack
-    let m1 = format!("{{\"op\":\"invite\",\"mintId\":\"m1\",\"expiresAt\":{soon},\"subject\":{sub}}}\n");
+    let m1 =
+        format!("{{\"op\":\"invite\",\"mintId\":\"m1\",\"expiresAt\":{soon},\"subject\":{sub}}}\n");
     let a = p.create(&m1, "m1").await;
-    assert!(a.contains(&format!("\"expiresAt\":{soon}")) && a.contains("\"mintId\":\"m1\""), "{a}");
-    assert_eq!(p.same(&m1).await, "{\"error\":\"this mintId already made an invite\"}\n");
-    let a = p.same("{\"op\":\"invite.status\",\"mintId\":\"m1\"}\n").await;
-    assert_eq!(a, format!("{{\"t\":\"invite-status\",\"inviteId\":\"m1\",\"mintId\":\"m1\",\"state\":\"live\",\"expiresAt\":{soon}}}\n"));
-    p.same_by_id("{\"op\":\"invite.status\",\"inviteId\":\"ID\"}\n", "m1").await;
+    assert!(
+        a.contains(&format!("\"expiresAt\":{soon}")) && a.contains("\"mintId\":\"m1\""),
+        "{a}"
+    );
+    assert_eq!(
+        p.same(&m1).await,
+        "{\"error\":\"this mintId already made an invite\"}\n"
+    );
+    let a = p
+        .same("{\"op\":\"invite.status\",\"mintId\":\"m1\"}\n")
+        .await;
+    assert_eq!(
+        a,
+        format!(
+            "{{\"t\":\"invite-status\",\"inviteId\":\"m1\",\"mintId\":\"m1\",\"state\":\"live\",\"expiresAt\":{soon}}}\n"
+        )
+    );
+    p.same_by_id("{\"op\":\"invite.status\",\"inviteId\":\"ID\"}\n", "m1")
+        .await;
     assert_eq!(
         p.same("{\"op\":\"invite.ack\",\"mintId\":\"m1\"}\n").await,
         "{\"error\":\"the invite is live; cancel it first\"}\n"
     );
     assert_eq!(
-        p.same("{\"op\":\"invite.cancel\",\"mintId\":\"m1\"}\n").await,
+        p.same("{\"op\":\"invite.cancel\",\"mintId\":\"m1\"}\n")
+            .await,
         "{\"t\":\"invite-cancel\",\"mintId\":\"m1\",\"state\":\"cancelled\"}\n"
     );
-    p.same_by_id("{\"op\":\"invite.cancel\",\"inviteId\":\"ID\"}\n", "m1").await;
-    p.same("{\"op\":\"invite.status\",\"mintId\":\"m1\"}\n").await;
+    p.same_by_id("{\"op\":\"invite.cancel\",\"inviteId\":\"ID\"}\n", "m1")
+        .await;
+    p.same("{\"op\":\"invite.status\",\"mintId\":\"m1\"}\n")
+        .await;
     assert_eq!(
         p.same("{\"op\":\"invite.ack\",\"mintId\":\"m1\"}\n").await,
         "{\"t\":\"invite-ack\",\"mintId\":\"m1\",\"state\":\"acked\"}\n"
@@ -167,8 +202,12 @@ async fn bound_invite_lines_answer_as_go_does() {
     ] {
         p.same(line).await;
     }
-    let m2 = format!("{{\"op\":\"invite\",\"mintId\":\"m2\",\"expiresAt\":{soon},\"subject\":{sub}}}\n");
-    assert_eq!(p.same(&m2).await, "{\"error\":\"this mintId was cancelled before its invite was made\"}\n");
+    let m2 =
+        format!("{{\"op\":\"invite\",\"mintId\":\"m2\",\"expiresAt\":{soon},\"subject\":{sub}}}\n");
+    assert_eq!(
+        p.same(&m2).await,
+        "{\"error\":\"this mintId was cancelled before its invite was made\"}\n"
+    );
     p.same("{\"op\":\"invite.ack\",\"mintId\":\"m2\"}\n").await;
     p.create(&m2, "m2").await;
     // every refusal of boundExpiry and the references, making and fencing nothing
@@ -178,17 +217,29 @@ async fn bound_invite_lines_answer_as_go_does() {
         format!("{{\"op\":\"invite\",\"mintId\":\"m3\",\"expiresAt\":{now},\"subject\":{sub}}}\n"),
         format!("{{\"op\":\"invite\",\"mintId\":\"m4\",\"expiresAt\":{far},\"subject\":{sub}}}\n"),
         format!("{{\"op\":\"invite\",\"mintId\":\"m5\",\"subject\":{sub}}}\n"),
-        format!("{{\"op\":\"invite\",\"mintId\":\"m6\",\"expiresAt\":{soon},\"ttlMs\":60000,\"subject\":{sub}}}\n"),
+        format!(
+            "{{\"op\":\"invite\",\"mintId\":\"m6\",\"expiresAt\":{soon},\"ttlMs\":60000,\"subject\":{sub}}}\n"
+        ),
         format!("{{\"op\":\"invite\",\"mintId\":\"m7\",\"expiresAt\":{soon}}}\n"),
-        format!("{{\"op\":\"invite\",\"mintId\":\"m8\",\"expiresAt\":{soon},\"ttlMs\":0,\"subject\":{sub}}}\n"),
-        format!("{{\"op\":\"invite\",\"mintId\":\"m9\",\"expiresAt\":{soon},\"ttlMs\":null,\"subject\":{sub}}}\n"),
-        format!("{{\"op\":\"invite\",\"mintId\":\"m10\",\"expiresAt\":null,\"ttlMs\":60000,\"subject\":{sub}}}\n"),
+        format!(
+            "{{\"op\":\"invite\",\"mintId\":\"m8\",\"expiresAt\":{soon},\"ttlMs\":0,\"subject\":{sub}}}\n"
+        ),
+        format!(
+            "{{\"op\":\"invite\",\"mintId\":\"m9\",\"expiresAt\":{soon},\"ttlMs\":null,\"subject\":{sub}}}\n"
+        ),
+        format!(
+            "{{\"op\":\"invite\",\"mintId\":\"m10\",\"expiresAt\":null,\"ttlMs\":60000,\"subject\":{sub}}}\n"
+        ),
         format!("{{\"op\":\"invite\",\"mintId\":\"m11\",\"expiresAt\":0,\"subject\":{sub}}}\n"),
         format!("{{\"op\":\"invite\",\"expiresAt\":null,\"subject\":{sub}}}\n"),
         format!("{{\"op\":\"invite\",\"expiresAt\":0,\"subject\":{sub}}}\n"),
         format!("{{\"op\":\"invite\",\"mintId\":\"\",\"expiresAt\":{soon},\"subject\":{sub}}}\n"),
-        format!("{{\"op\":\"invite\",\"mintId\":\"bad mint\",\"expiresAt\":{soon},\"subject\":{sub}}}\n"),
-        format!("{{\"op\":\"invite\",\"mintId\":\"m12\",\"expiresAt\":\"soon\",\"subject\":{sub}}}\n"),
+        format!(
+            "{{\"op\":\"invite\",\"mintId\":\"bad mint\",\"expiresAt\":{soon},\"subject\":{sub}}}\n"
+        ),
+        format!(
+            "{{\"op\":\"invite\",\"mintId\":\"m12\",\"expiresAt\":\"soon\",\"subject\":{sub}}}\n"
+        ),
         "{\"op\":\"invite.cancel\"}\n".into(),
         "{\"op\":\"invite.cancel\",\"inviteId\":\"short\"}\n".into(),
         "{\"op\":\"invite.cancel\",\"inviteId\":\"AAAAAAAAAAAAAAAA\",\"mintId\":\"m3\"}\n".into(),
@@ -201,12 +252,19 @@ async fn bound_invite_lines_answer_as_go_does() {
         let a = p.same(&line).await;
         assert!(a.starts_with("{\"error\":"), "{line} answered {a}");
     }
-    for m in ["m3", "m4", "m5", "m6", "m7", "m8", "m9", "m10", "m11", "fresh"] {
-        let a = p.same(&format!("{{\"op\":\"invite.status\",\"mintId\":\"{m}\"}}\n")).await;
+    for m in [
+        "m3", "m4", "m5", "m6", "m7", "m8", "m9", "m10", "m11", "fresh",
+    ] {
+        let a = p
+            .same(&format!(
+                "{{\"op\":\"invite.status\",\"mintId\":\"{m}\"}}\n"
+            ))
+            .await;
         assert!(a.contains("\"state\":\"absent\""), "{m}: {a}");
     }
     // a wait ends with the cancel of its invite
-    let wait_line = format!("{{\"op\":\"invite\",\"wait\":true,\"ttlMs\":60000,\"subject\":{sub}}}\n");
+    let wait_line =
+        format!("{{\"op\":\"invite\",\"wait\":true,\"ttlMs\":60000,\"subject\":{sub}}}\n");
     let mut gw = GoConn::open(&gsock, wait_line.as_bytes());
     let mut rw = Client::verified(&rust.sock).await;
     rw.send(wait_line.as_bytes()).await;
@@ -217,7 +275,8 @@ async fn bound_invite_lines_answer_as_go_does() {
         mask_num(&norm(&rfirst, &p.rs_ids), "expiresAt"),
         mask_num(&norm(&gfirst, &p.go_ids), "expiresAt")
     );
-    p.same_by_id("{\"op\":\"invite.cancel\",\"inviteId\":\"ID\"}\n", "w").await;
+    p.same_by_id("{\"op\":\"invite.cancel\",\"inviteId\":\"ID\"}\n", "w")
+        .await;
     assert_eq!(rw.line().await, gw.line());
     // a wait past its expiry answers expired
     let short = format!("{{\"op\":\"invite\",\"wait\":true,\"ttlMs\":1500,\"subject\":{sub}}}\n");
@@ -231,23 +290,39 @@ async fn bound_invite_lines_answer_as_go_does() {
     // the features the status answer names
     let status = call(&rust.sock, b"{\"op\":\"status\"}\n").await;
     let st: serde_json::Value = serde_json::from_slice(&status).unwrap();
-    let features: Vec<&str> = st["features"].as_array().unwrap().iter().filter_map(|f| f.as_str()).collect();
-    for f in super::BOUND_FEATURES.iter().chain([&super::CODE_JOIN_MAGICDNS_FEATURE]) {
+    let features: Vec<&str> = st["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f.as_str())
+        .collect();
+    for f in super::BOUND_FEATURES
+        .iter()
+        .chain([&super::CODE_JOIN_MAGICDNS_FEATURE])
+    {
         assert!(features.contains(f), "{f} in {features:?}");
     }
-    assert!(!features.contains(&super::CODE_JOIN_RELAY_FEATURE), "no sessions lane, no rendezvous");
+    assert!(
+        !features.contains(&super::CODE_JOIN_RELAY_FEATURE),
+        "no sessions lane, no rendezvous"
+    );
     assert!(p.answers.len() > 50);
 }
 
 /// offers.json Go -> Rust -> Go on one home.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn offers_round_trip_go_rust_go() {
-    let g = tempfile::Builder::new().prefix("p2g-rt-").tempdir_in("/tmp").unwrap();
+    let g = tempfile::Builder::new()
+        .prefix("p2g-rt-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let sock = g.path().join("pen/control.sock");
     let j = PenIdentity::generate().unwrap();
     let sub = subject(&j, "j");
     let soon = now_ms() + 3_600_000;
-    let mint = |m: &str| format!("{{\"op\":\"invite\",\"mintId\":\"{m}\",\"expiresAt\":{soon},\"subject\":{sub}}}\n");
+    let mint = |m: &str| {
+        format!("{{\"op\":\"invite\",\"mintId\":\"{m}\",\"expiresAt\":{soon},\"subject\":{sub}}}\n")
+    };
     let status = |m: &str| format!("{{\"op\":\"invite.status\",\"mintId\":\"{m}\"}}\n");
     let refs = ["g1", "g2", "g3", "r1"];
     // Go writes a live mint, a cancelled one and a fence
@@ -256,14 +331,21 @@ async fn offers_round_trip_go_rust_go() {
     assert!(ask_go(&sock, mint("g2").as_bytes()).starts_with(b"{\"token\""));
     ask_go(&sock, b"{\"op\":\"invite.cancel\",\"mintId\":\"g2\"}\n");
     ask_go(&sock, b"{\"op\":\"invite.cancel\",\"mintId\":\"g3\"}\n");
-    let go_said: Vec<Vec<u8>> = refs.iter().map(|m| ask_go(&sock, status(m).as_bytes())).collect();
+    let go_said: Vec<Vec<u8>> = refs
+        .iter()
+        .map(|m| ask_go(&sock, status(m).as_bytes()))
+        .collect();
     ask_go(&sock, b"{\"op\":\"stop\"}\n");
     assert_eq!(go.wait_end(), Some(0));
     // Rust serves the same home: it reads Go's book as Go answered it, then changes it
-    let home = Home::open_dir_with(ChannelTag::Release, &g.path().join("pen"), Some(g.path())).unwrap();
+    let home =
+        Home::open_dir_with(ChannelTag::Release, &g.path().join("pen"), Some(g.path())).unwrap();
     let id = home.load_identity().unwrap().unwrap();
     let s = Scratch {
-        dir: tempfile::Builder::new().prefix("p2g-unused-").tempdir_in("/tmp").unwrap(),
+        dir: tempfile::Builder::new()
+            .prefix("p2g-unused-")
+            .tempdir_in("/tmp")
+            .unwrap(),
         home,
         id,
     };
@@ -271,8 +353,16 @@ async fn offers_round_trip_go_rust_go() {
     for (m, said) in refs.iter().zip(&go_said) {
         assert_eq!(&call(&rust.sock, status(m).as_bytes()).await, said, "{m}");
     }
-    assert!(call(&rust.sock, mint("r1").as_bytes()).await.starts_with(b"{\"token\""));
-    call(&rust.sock, b"{\"op\":\"invite.cancel\",\"mintId\":\"g1\"}\n").await;
+    assert!(
+        call(&rust.sock, mint("r1").as_bytes())
+            .await
+            .starts_with(b"{\"token\"")
+    );
+    call(
+        &rust.sock,
+        b"{\"op\":\"invite.cancel\",\"mintId\":\"g1\"}\n",
+    )
+    .await;
     call(&rust.sock, b"{\"op\":\"invite.ack\",\"mintId\":\"g2\"}\n").await;
     let mut rust_said = Vec::new();
     for m in refs {
@@ -286,25 +376,33 @@ async fn offers_round_trip_go_rust_go() {
     let _go = GoChild::daemon(g.path(), &[]);
     for (m, said) in refs.iter().zip(&rust_said) {
         let got = ask_go(&sock, status(m).as_bytes());
-        assert_eq!(String::from_utf8_lossy(&got), String::from_utf8_lossy(said), "{m}");
+        assert_eq!(
+            String::from_utf8_lossy(&got),
+            String::from_utf8_lossy(said),
+            "{m}"
+        );
     }
 }
-
-
-
-
-
-
-
 
 /// `join.code`'s refusals (every address of Go's blocked table, a bad name or rendezvous), `join.code.watch`'s first
 /// line, `join.code.answer` of nothing and `join.code.relay` without relays, on Go and Rust.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn code_join_ops_answer_as_go_does() {
-    let g = tempfile::Builder::new().prefix("p2g-go-").tempdir_in("/tmp").unwrap();
+    let g = tempfile::Builder::new()
+        .prefix("p2g-go-")
+        .tempdir_in("/tmp")
+        .unwrap();
     let _go = GoChild::daemon(g.path(), &["--name", "node-a"]);
     let s = open(g.path());
-    let rust = start(&s, Setup { sessions: true, strict: true, ..Setup::default() }).await;
+    let rust = start(
+        &s,
+        Setup {
+            sessions: true,
+            strict: true,
+            ..Setup::default()
+        },
+    )
+    .await;
     let gsock = g.path().join("pen/control.sock");
     let mut lines: Vec<String> = super::validate::BLOCKED
         .iter()
@@ -328,8 +426,11 @@ async fn code_join_ops_answer_as_go_does() {
     for line in &lines {
         let go = ask_go(&gsock, line.as_bytes());
         let rs = call(&rust.sock, line.as_bytes()).await;
-        assert_eq!(String::from_utf8_lossy(&rs), String::from_utf8_lossy(&go), "line {line}");
+        assert_eq!(
+            String::from_utf8_lossy(&rs),
+            String::from_utf8_lossy(&go),
+            "line {line}"
+        );
     }
     rust.stop().await;
 }
-

@@ -168,7 +168,10 @@ pub(crate) async fn code_join_direct(
     };
     let url = format!("http://{target}/v1/node");
     let read = async {
-        let tcp = tcp.dial(acct, target).await.map_err(|e| format!("Get \"{url}\": {e}"))?;
+        let tcp = tcp
+            .dial(acct, target)
+            .await
+            .map_err(|e| format!("Get \"{url}\": {e}"))?;
         node_of(tcp, target, &url).await
     };
     let raw = tokio::time::timeout(DISCOVERY_TIMEOUT, read)
@@ -222,7 +225,9 @@ async fn node_of(tcp: TcpStream, target: &str, url: &str) -> Result<Option<Vec<u
             if status.is_redirection() && resp.headers().contains_key(hyper::header::LOCATION) {
                 Err(format!("Get \"{url}\": redirect refused"))
             } else {
-                let body = Limited::new(resp.into_body(), MAX_DISCOVERY).collect().await;
+                let body = Limited::new(resp.into_body(), MAX_DISCOVERY)
+                    .collect()
+                    .await;
                 Ok(match body {
                     Ok(b) if status == hyper::StatusCode::OK => Some(b.to_bytes().to_vec()),
                     _ => None,
@@ -233,4 +238,3 @@ async fn node_of(tcp: TcpStream, target: &str, url: &str) -> Result<Option<Vec<u
     conn.abort();
     out
 }
-

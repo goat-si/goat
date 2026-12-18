@@ -10,8 +10,8 @@ use goat2_pen_store::Home;
 
 use super::super::port::{BoundBook, run};
 use super::super::testport::ScratchBook;
-use crate::membership::Ended;
 use super::*;
+use crate::membership::Ended;
 
 const NOW: i64 = 1_800_000_000_000;
 const MINUTE: i64 = 60_000;
@@ -62,8 +62,16 @@ struct Book {
 }
 
 fn book() -> Book {
-    let dir = tempfile::Builder::new().prefix("p2g-book-").tempdir_in("/tmp").unwrap();
-    let home = Home::open_dir_with(ChannelTag::Release, &dir.path().join("pen"), Some(dir.path())).unwrap();
+    let dir = tempfile::Builder::new()
+        .prefix("p2g-book-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let home = Home::open_dir_with(
+        ChannelTag::Release,
+        &dir.path().join("pen"),
+        Some(dir.path()),
+    )
+    .unwrap();
     let book = ScratchBook::new(&home);
     Book {
         _dir: dir,
@@ -74,7 +82,9 @@ fn book() -> Book {
 
 impl Book {
     fn create(&self, x: &Invite, now: i64) -> Result<(), String> {
-        run(self.book.as_ref(), &|| now, |t| Ok(((), create_bound(t, x, None)?)))
+        run(self.book.as_ref(), &|| now, |t| {
+            Ok(((), create_bound(t, x, None)?))
+        })
     }
     fn cancel(&self, id: &str, mint: &str, now: i64) -> Result<String, String> {
         run(self.book.as_ref(), &|| now, |t| cancel(t, id, mint))
@@ -121,7 +131,10 @@ fn cancel_live_bound_and_ack_expired() {
     assert_eq!(cancelled, &["a".to_owned()]);
     apply(&mut offers, c, 99);
     assert!(offers.by_id[0].secret.is_none());
-    assert_eq!((offers.by_id[0].at, offers.by_id[0].state.as_str()), (99, "cancelled"));
+    assert_eq!(
+        (offers.by_id[0].at, offers.by_id[0].state.as_str()),
+        (99, "cancelled")
+    );
     let (s, c) = ack(&txn(&offers, 100), "", "m").unwrap();
     assert_eq!(s, "acked");
     apply(&mut offers, c, 100);
@@ -148,14 +161,19 @@ fn a_cancel_by_mint_before_the_create_refuses_the_create() {
     };
     let x = invite("i1", "mint-1", NOW + MINUTE);
     assert_eq!(
-        run(again.book.as_ref(), &|| NOW, |t| Ok(((), create_bound(t, &x, None)?))).unwrap_err(),
+        run(again.book.as_ref(), &|| NOW, |t| Ok((
+            (),
+            create_bound(t, &x, None)?
+        )))
+        .unwrap_err(),
         ERR_MINT_CANCELLED
     );
     let on_disk = b.home.load_offers().unwrap();
     assert_eq!((on_disk.by_id.len(), on_disk.fences.len()), (0, 1));
     assert!(b.create(&invite("i2", "mint-2", NOW + MINUTE), NOW).is_ok());
     assert_eq!(
-        b.create(&invite("i3", "mint-2", NOW + MINUTE), NOW).unwrap_err(),
+        b.create(&invite("i3", "mint-2", NOW + MINUTE), NOW)
+            .unwrap_err(),
         ERR_MINT_USED
     );
 }
@@ -168,21 +186,41 @@ fn terminal_states_survive_a_restart() {
     b.create(&invite("c", "mc", NOW + MINUTE), NOW).unwrap();
     assert_eq!(b.cancel("c", "", NOW).unwrap(), "cancelled");
     // a later transition settles the expired one as an expired entry
-    assert_eq!(b.cancel("", "fence", NOW + 2 * MINUTE).unwrap(), "cancelled");
+    assert_eq!(
+        b.cancel("", "fence", NOW + 2 * MINUTE).unwrap(),
+        "cancelled"
+    );
     let again = b.reloaded().offers();
-    let state = |id: &str| again.by_id.iter().find(|x| x.id == id).map(|x| (x.state.clone(), x.at));
+    let state = |id: &str| {
+        again
+            .by_id
+            .iter()
+            .find(|x| x.id == id)
+            .map(|x| (x.state.clone(), x.at))
+    };
     assert_eq!(state("e"), Some(("expired".into(), NOW + MINUTE)));
     assert_eq!(state("c"), Some(("cancelled".into(), NOW)));
-    assert!(again.by_id.iter().all(|x| x.secret.is_none() && x.expires_at == 0));
+    assert!(
+        again
+            .by_id
+            .iter()
+            .all(|x| x.secret.is_none() && x.expires_at == 0)
+    );
 }
 
 /// `TestAMintPastItsExpiresAtMakesNothing` and the retired book.
 #[test]
 fn a_create_past_its_expiry_or_on_a_retired_book_makes_nothing() {
     let b = book();
-    assert_eq!(b.create(&invite("x", "m", NOW), NOW).unwrap_err(), ERR_EXPIRES_FIRST);
+    assert_eq!(
+        b.create(&invite("x", "m", NOW), NOW).unwrap_err(),
+        ERR_EXPIRES_FIRST
+    );
     b.book.retire();
-    assert_eq!(b.create(&invite("x", "m", NOW + MINUTE), NOW).unwrap_err(), ERR_RETIRED);
+    assert_eq!(
+        b.create(&invite("x", "m", NOW + MINUTE), NOW).unwrap_err(),
+        ERR_RETIRED
+    );
     assert!(b.home.load_offers().unwrap().by_id.is_empty());
 }
 
@@ -246,7 +284,12 @@ fn fences_and_bound_entries_count_toward_the_caps() {
     );
     let mut offers = Offers::default();
     for i in 0..MAX_BOUND {
-        let c = create_bound(&txn(&offers, NOW), &invite(&format!("i{i}"), "", NOW + MINUTE), None).unwrap();
+        let c = create_bound(
+            &txn(&offers, NOW),
+            &invite(&format!("i{i}"), "", NOW + MINUTE),
+            None,
+        )
+        .unwrap();
         apply(&mut offers, c, NOW);
     }
     assert_eq!(
@@ -267,7 +310,10 @@ fn status_settles_an_expired_bound_invite() {
     })
     .unwrap();
     assert_eq!(seen.unwrap().state, "expired");
-    let back = run(b.book.as_ref(), &|| NOW + MINUTE / 2, |t| Ok(status_entry(t, "", "m"))).unwrap();
+    let back = run(b.book.as_ref(), &|| NOW + MINUTE / 2, |t| {
+        Ok(status_entry(t, "", "m"))
+    })
+    .unwrap();
     assert_eq!(back.unwrap().state, "expired");
 }
 
@@ -277,7 +323,12 @@ fn status_answers_an_error_when_it_cannot_settle_an_expiry() {
     let b = book();
     b.create(&invite("x", "m", NOW + MINUTE), NOW).unwrap();
     b.break_file();
-    assert!(run(b.book.as_ref(), &|| NOW + 2 * MINUTE, |t| Ok(status_entry(t, "x", ""))).is_err());
+    assert!(
+        run(b.book.as_ref(), &|| NOW + 2 * MINUTE, |t| Ok(status_entry(
+            t, "x", ""
+        )))
+        .is_err()
+    );
 }
 
 /// `TestACancelSignalsOnlyItsOwnInvite`: a cancel fires exactly its own invite's hook, a reused mint id's invite has
@@ -291,16 +342,26 @@ fn a_cancel_signals_only_its_own_invite() {
         Arc::new(move |e| f.lock().unwrap().push((name, e)))
     };
     let x = invite("x", "m", NOW + MINUTE);
-    run(b.book.as_ref(), &|| NOW, |t| Ok(((), create_bound(t, &x, Some(hook("first")))?))).unwrap();
+    run(b.book.as_ref(), &|| NOW, |t| {
+        Ok(((), create_bound(t, &x, Some(hook("first")))?))
+    })
+    .unwrap();
     let y = invite("y", "m", NOW + MINUTE);
     assert_eq!(
-        run(b.book.as_ref(), &|| NOW, |t| Ok(((), create_bound(t, &y, Some(hook("second")))?))).unwrap_err(),
+        run(b.book.as_ref(), &|| NOW, |t| Ok((
+            (),
+            create_bound(t, &y, Some(hook("second")))?
+        )))
+        .unwrap_err(),
         ERR_MINT_USED
     );
     b.cancel("", "m", NOW).unwrap();
     assert_eq!(*fired.lock().unwrap(), vec![("first", Ended::Cancelled)]);
     b.ack("x", "", NOW).unwrap();
-    run(b.book.as_ref(), &|| NOW, |t| Ok(((), create_bound(t, &y, Some(hook("second")))?))).unwrap();
+    run(b.book.as_ref(), &|| NOW, |t| {
+        Ok(((), create_bound(t, &y, Some(hook("second")))?))
+    })
+    .unwrap();
     assert_eq!(fired.lock().unwrap().len(), 1);
     b.cancel("y", "", NOW).unwrap();
     assert_eq!(fired.lock().unwrap()[1], ("second", Ended::Cancelled));
@@ -318,18 +379,30 @@ fn cancel_all_live_ends_every_live_invite() {
     let x = invite("x", "m", NOW + MINUTE);
     run(b.book.as_ref(), &|| NOW, |t| {
         let f = Arc::clone(&f);
-        Ok(((), create_bound(t, &x, Some(Arc::new(move |e| f.lock().unwrap().push(e))))?))
+        Ok((
+            (),
+            create_bound(t, &x, Some(Arc::new(move |e| f.lock().unwrap().push(e))))?,
+        ))
     })
     .unwrap();
     b.create(&invite("old", "", NOW + MINUTE / 2), NOW).unwrap();
     b.cancel("", "fence", NOW).unwrap();
-    let n = run(b.book.as_ref(), &|| NOW + MINUTE * 3 / 4, |t| Ok(cancel_all_live(t))).unwrap();
+    let n = run(b.book.as_ref(), &|| NOW + MINUTE * 3 / 4, |t| {
+        Ok(cancel_all_live(t))
+    })
+    .unwrap();
     assert_eq!(n, 1, "the expired one is not live");
     assert_eq!(*fired.lock().unwrap(), vec![Ended::Cancelled]);
     let offers = b.home.load_offers().unwrap();
-    assert_eq!(offers.by_id.iter().find(|x| x.id == "x").unwrap().state, "cancelled");
+    assert_eq!(
+        offers.by_id.iter().find(|x| x.id == "x").unwrap().state,
+        "cancelled"
+    );
     assert_eq!(offers.fences.len(), 1);
-    assert_eq!(run(b.book.as_ref(), &|| NOW, |t| Ok(cancel_all_live(t))).unwrap(), 0);
+    assert_eq!(
+        run(b.book.as_ref(), &|| NOW, |t| Ok(cancel_all_live(t))).unwrap(),
+        0
+    );
 }
 
 /// `WaitExpiry` for a bound wait: live with the time left, then expired once written; a failed write is the answer
@@ -341,7 +414,12 @@ fn a_wait_decides_its_expiry_by_the_book() {
     let w = |now: i64| run(b.book.as_ref(), &|| now, |t| Ok(wait_expiry(t, "x", None)));
     assert_eq!(w(NOW).unwrap(), WaitState::Live(MINUTE));
     assert_eq!(
-        run(b.book.as_ref(), &|| NOW, |t| Ok(wait_expiry(t, "x", Some("cancelled")))).unwrap(),
+        run(b.book.as_ref(), &|| NOW, |t| Ok(wait_expiry(
+            t,
+            "x",
+            Some("cancelled")
+        )))
+        .unwrap(),
         WaitState::Ended("cancelled".into())
     );
     b.break_file();
@@ -349,10 +427,16 @@ fn a_wait_decides_its_expiry_by_the_book() {
     let c = book();
     c.create(&invite("x", "m", NOW + MINUTE), NOW).unwrap();
     let w = |now: i64| run(c.book.as_ref(), &|| now, |t| Ok(wait_expiry(t, "x", None)));
-    assert_eq!(w(NOW + 2 * MINUTE).unwrap(), WaitState::Ended("expired".into()));
+    assert_eq!(
+        w(NOW + 2 * MINUTE).unwrap(),
+        WaitState::Ended("expired".into())
+    );
     assert_eq!(w(NOW).unwrap(), WaitState::Ended("expired".into()));
     assert_eq!(
-        run(c.book.as_ref(), &|| NOW, |t| Ok(wait_expiry(t, "gone", None))).unwrap(),
+        run(c.book.as_ref(), &|| NOW, |t| Ok(wait_expiry(
+            t, "gone", None
+        )))
+        .unwrap(),
         WaitState::Ended("expired".into())
     );
 }
@@ -363,9 +447,15 @@ fn a_malformed_subject_or_mint_is_refused_before_the_lock() {
     let mut s = subject("j");
     assert!(check_bound(&s, "a-b_c.d:9").is_ok());
     assert_eq!(check_bound(&s, "has space").unwrap_err(), ERR_MINT_INVALID);
-    assert_eq!(check_bound(&s, &"m".repeat(65)).unwrap_err(), ERR_MINT_INVALID);
+    assert_eq!(
+        check_bound(&s, &"m".repeat(65)).unwrap_err(),
+        ERR_MINT_INVALID
+    );
     s.name = "Not A Name".into();
-    assert_eq!(check_bound(&s, "").unwrap_err(), "subject name is not a valid node name");
+    assert_eq!(
+        check_bound(&s, "").unwrap_err(),
+        "subject name is not a valid node name"
+    );
     let mut s = subject("j");
     s.sign_pub.push('=');
     assert_eq!(
@@ -384,4 +474,3 @@ fn run_returns_the_commit_error() {
     });
     assert!(r.is_err());
 }
-

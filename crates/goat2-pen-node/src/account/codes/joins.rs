@@ -406,10 +406,3 @@ pub(crate) async fn serve_watch(acct: Arc<Account>, call: OpCall) {
         }
     }
 }
-
-
-
-
-
-
-

@@ -67,4 +67,3 @@ pub(crate) fn status_of(
     }
     Ok(out)
 }
-

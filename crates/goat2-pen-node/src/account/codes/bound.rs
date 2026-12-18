@@ -15,9 +15,9 @@ use std::time::{Duration, UNIX_EPOCH};
 use goat2_pen_proto::control::bound::{
     BoundInviteRequest, BoundRequest, Expiry, InviteCancelReply, RefOp, bound_expiry, decode_bound,
 };
+use goat2_pen_proto::control::error_line;
 use goat2_pen_proto::control::goencode::encoder_line;
 use goat2_pen_proto::control::reply::{InviteOutcome, InviteReply, invite_expiry_error_line};
-use goat2_pen_proto::control::error_line;
 use goat2_pen_proto::identity::fill_random;
 use goat2_pen_proto::mesh::b64;
 use goat2_pen_proto::mesh::bound::Subject;
@@ -138,12 +138,22 @@ pub(crate) fn create_bound(
 }
 
 /// `Cancel`: the state the invite is in once cancelled.
-pub(crate) fn cancel(acct: &Account, book: &dyn BoundBook, id: &str, mint: &str) -> Result<String, String> {
+pub(crate) fn cancel(
+    acct: &Account,
+    book: &dyn BoundBook,
+    id: &str,
+    mint: &str,
+) -> Result<String, String> {
     run(book, &|| acct.core.now_ms(), |t| book::cancel(t, id, mint))
 }
 
 /// `Ack`.
-pub(crate) fn ack(acct: &Account, book: &dyn BoundBook, id: &str, mint: &str) -> Result<String, String> {
+pub(crate) fn ack(
+    acct: &Account,
+    book: &dyn BoundBook,
+    id: &str,
+    mint: &str,
+) -> Result<String, String> {
     run(book, &|| acct.core.now_ms(), |t| book::ack(t, id, mint))
 }
 
@@ -179,9 +189,11 @@ pub(crate) async fn serve(acct: Arc<Account>, call: OpCall) {
         BoundRequest::Ref { op, reference } => {
             let (id, mint) = (reference.invite_id.as_str(), reference.mint_id.as_str());
             let out = match op {
-                RefOp::Status => status::status_of(&acct.core, book.as_ref(), id, mint)
-                    .map(|s| encoder_line(&s)),
-                RefOp::Ack => ack(&acct, book.as_ref(), id, mint).map(|state| ref_line("invite-ack", id, mint, state)),
+                RefOp::Status => {
+                    status::status_of(&acct.core, book.as_ref(), id, mint).map(|s| encoder_line(&s))
+                }
+                RefOp::Ack => ack(&acct, book.as_ref(), id, mint)
+                    .map(|state| ref_line("invite-ack", id, mint, state)),
                 RefOp::Cancel => cancel(&acct, book.as_ref(), id, mint)
                     .map(|state| ref_line("invite-cancel", id, mint, state)),
             };
@@ -390,8 +402,3 @@ pub(crate) fn subject_of(sign_pub: &str, noise: &[u8; 32], name: &str) -> Subjec
         name: name.into(),
     }
 }
-
-
-
-
-

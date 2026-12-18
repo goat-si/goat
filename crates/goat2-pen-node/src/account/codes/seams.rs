@@ -38,4 +38,3 @@ pub(crate) fn replace_mesh(acct: &Account, store: MeshFile, name: &str) -> Resul
         .ok_or_else(not_connected)?
         .replace_mesh(store, name)
 }
-

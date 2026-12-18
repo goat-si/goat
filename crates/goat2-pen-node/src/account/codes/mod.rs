@@ -21,25 +21,25 @@
 
 mod book;
 mod bound;
-mod joiner;
-mod joins;
-mod lines;
-mod open;
-mod port;
-mod rendezvous;
-mod seams;
-mod serve;
-mod status;
 #[cfg(test)]
 mod go_tests;
 #[cfg(test)]
 mod harness;
+mod joiner;
+mod joins;
+mod lines;
 #[cfg(test)]
 mod magicdns_tests;
 #[cfg(test)]
 mod node_tests;
+mod open;
+mod port;
 #[cfg(test)]
 mod relay_tests;
+mod rendezvous;
+mod seams;
+mod serve;
+mod status;
 #[cfg(test)]
 mod testport;
 mod validate;
@@ -52,7 +52,6 @@ use goat2_pen_net::socket::NetEnv;
 use goat2_pen_proto::control::error_line;
 use goat2_pen_proto::control::goencode::encoder_line;
 use goat2_pen_proto::identity::PenIdentity;
-
 
 use super::Account;
 use crate::control::{OpCall, OpFuture, OpHandler};
@@ -144,7 +143,8 @@ impl Part {
             .load_identity()
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "account: no identity in this home".to_owned())?;
-        let identity = PenIdentity::from_seeds(*id.sign_seed(), *id.noise_priv()).map_err(|e| e.to_string())?;
+        let identity = PenIdentity::from_seeds(*id.sign_seed(), *id.noise_priv())
+            .map_err(|e| e.to_string())?;
         Ok(Part {
             identity: Arc::new(identity),
             joins: joins::CodeJoins::default(),
@@ -199,4 +199,3 @@ pub(crate) fn install(acct: &Arc<Account>, at: &mut Install<'_>) -> Result<(), S
     at.advertise(CODE_JOIN_MAGICDNS_FEATURE);
     Ok(())
 }
-

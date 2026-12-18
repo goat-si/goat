@@ -22,7 +22,11 @@ async fn codes_without_the_membership_port_serve_only_what_works() {
     w.send(b"{\"op\":\"join.code.watch\"}\n").await;
     assert_eq!(w.line().await, b"{\"requests\":[],\"t\":\"code-joins\"}\n");
     assert_eq!(
-        call_verified(&sock, b"{\"op\":\"join.code.answer\",\"id\":\"x\",\"accept\":true}\n").await,
+        call_verified(
+            &sock,
+            b"{\"op\":\"join.code.answer\",\"id\":\"x\",\"accept\":true}\n"
+        )
+        .await,
         b"{\"id\":\"x\",\"state\":\"absent\",\"t\":\"code-join\"}\n"
     );
     assert_eq!(
@@ -30,16 +34,26 @@ async fn codes_without_the_membership_port_serve_only_what_works() {
         b"{\"error\":\"unknown op \\\"invite.status\\\"\"}\n"
     );
     assert_eq!(
-        call_verified(&sock, b"{\"op\":\"join.code\",\"address\":\"10.0.0.1:1\"}\n").await,
+        call_verified(
+            &sock,
+            b"{\"op\":\"join.code\",\"address\":\"10.0.0.1:1\"}\n"
+        )
+        .await,
         b"{\"error\":\"unknown op \\\"join.code\\\"\"}\n"
     );
     let status: serde_json::Value =
         serde_json::from_slice(&call_verified(&sock, b"{\"op\":\"status\"}\n").await).unwrap();
     let features = status["features"].to_string();
-    for f in ["invite.subject/1", "invite.status/1", "join.code.relay/1", "join.code.magicdns/1"] {
-        assert!(!features.contains(f), "{f} advertised without the port: {features}");
+    for f in [
+        "invite.subject/1",
+        "invite.status/1",
+        "join.code.relay/1",
+        "join.code.magicdns/1",
+    ] {
+        assert!(
+            !features.contains(f),
+            "{f} advertised without the port: {features}"
+        );
     }
     drop(running);
 }
-
-

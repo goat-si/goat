@@ -24,12 +24,14 @@ use goat2_pen_net::conn::{BoxConn, Conn, Link, LinkError, close_code};
 use goat2_pen_net::direct::DIRECT_LABEL;
 use goat2_pen_net::socket::{DialOptions, NetEnv, dial};
 use goat2_pen_net::uplink::{AcceptQueue, Uplink, UplinkOptions};
+use goat2_pen_proto::control::go_quote;
 use goat2_pen_proto::control::godecode::{GoDecode as _, GoStruct, decode_struct};
 use goat2_pen_proto::control::goencode::marshal;
 use goat2_pen_proto::control::gojson::{self, Value};
-use goat2_pen_proto::control::go_quote;
 use goat2_pen_proto::control::reply::RendezvousResult;
-use goat2_pen_proto::identity::{PenIdentity, decode_b64url, encode_b64url, node_id, valid_node_id};
+use goat2_pen_proto::identity::{
+    PenIdentity, decode_b64url, encode_b64url, node_id, valid_node_id,
+};
 use goat2_pen_proto::wire::relay_origin;
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
@@ -273,7 +275,10 @@ impl GoStruct for Info {
 }
 
 /// `setRendezvous` (`join.code.relay`): `label` opens the rendezvous or keeps it open another TTL; "" closes it.
-pub(crate) async fn set_rendezvous(acct: &Arc<Account>, label: &str) -> Result<RendezvousResult, String> {
+pub(crate) async fn set_rendezvous(
+    acct: &Arc<Account>,
+    label: &str,
+) -> Result<RendezvousResult, String> {
     let book = &acct.codes.rendezvous;
     let result = |open: bool, relays: usize, up: bool| RendezvousResult {
         t: "code-join-relay".into(),
@@ -295,7 +300,10 @@ pub(crate) async fn set_rendezvous(acct: &Arc<Account>, label: &str) -> Result<R
     if stopped.is_stopped() {
         return Err("join.code.relay while the daemon is not running".into());
     }
-    let ttl = non_zero(acct.opts.codes.rendezvous_ttl, super::DEFAULT_RENDEZVOUS_TTL);
+    let ttl = non_zero(
+        acct.opts.codes.rendezvous_ttl,
+        super::DEFAULT_RENDEZVOUS_TTL,
+    );
     let (run, mut up_rx) = {
         let mut st = book.lock();
         if let Some(run) = st.run.clone()
@@ -328,8 +336,10 @@ pub(crate) async fn set_rendezvous(acct: &Arc<Account>, label: &str) -> Result<R
         let up_rx = start_run(acct, &run, &id, &relays);
         (run, up_rx)
     };
-    acct.core
-        .log(&format!("code join rendezvous open on {} relays", run.relays));
+    acct.core.log(&format!(
+        "code join rendezvous open on {} relays",
+        run.relays
+    ));
     let mut res = result(true, run.relays, false);
     tokio::select! {
         r = up_rx.wait_for(|up| *up) => res.up = r.is_ok(),
@@ -362,7 +372,9 @@ fn start_run(
         let weak_acct = Arc::downgrade(acct);
         let up = Arc::clone(&up_tx);
         let opts = UplinkOptions {
-            logf: Some(Arc::new(move |line: &str| core.log(&format!("{prefix}{line}")))),
+            logf: Some(Arc::new(move |line: &str| {
+                core.log(&format!("{prefix}{line}"))
+            })),
             replaced_backoff: codes.replaced_backoff,
             replaced_max_backoff: codes.replaced_max_backoff.max(codes.replaced_backoff),
             on_state: Some(Arc::new(move |is_up: bool| {
@@ -377,7 +389,13 @@ fn start_run(
             })),
             ..UplinkOptions::default()
         };
-        let u = Uplink::new_into(url, Arc::clone(id), codes.net.clone(), opts, Arc::clone(&accept));
+        let u = Uplink::new_into(
+            url,
+            Arc::clone(id),
+            codes.net.clone(),
+            opts,
+            Arc::clone(&accept),
+        );
         let stop = run.stop.clone();
         tokio::spawn(async move {
             u.run(&stop).await;
@@ -527,7 +545,12 @@ fn check_info(p: &[u8], meet: &str, me: &str) -> Result<(String, [u8; 32]), Stri
         && gojson::parse(p)
             .and_then(|v| decode_struct(&mut info, &v))
             .is_ok();
-    if !ok || info.t != INFO_TYPE || !valid_node_id(&info.node) || info.node == meet || info.node == me {
+    if !ok
+        || info.t != INFO_TYPE
+        || !valid_node_id(&info.node)
+        || info.node == meet
+        || info.node == me
+    {
         return Err(NOT_A_NODE.into());
     }
     let noise: [u8; 32] = decode_b64url(&info.noise_pub)
@@ -590,5 +613,3 @@ pub(crate) async fn code_join_via_relay(
         first_err.unwrap_or_default()
     ))
 }
-
-
