@@ -13,6 +13,7 @@ use goat2_pen_node::membership::{MembershipLane, MembershipOptions};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn codes_without_the_membership_port_serve_only_what_works() {
+    goat2_pen_node::account::client::forbid_default_url_for_tests();
     let s = scratch(&[]);
     let m = MembershipLane::new(MembershipOptions::default());
     let a = AccountLane::new(AccountOptions::default());

@@ -10,16 +10,24 @@ use std::time::Duration;
 fn build(package: &str, name: &str) -> PathBuf {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("p2g-go-oracles");
-    std::fs::create_dir_all(&dir).unwrap();
-    let home = scratch_home();
     let work = dir.join("work");
     let cache = dir.join("cache");
-    std::fs::create_dir_all(&work).unwrap();
-    std::fs::create_dir_all(&cache).unwrap();
-    // Separate test binaries may build the same oracle at once.
-    let output_dir = dir.join(format!("process-{}", std::process::id()));
-    std::fs::create_dir_all(&output_dir).unwrap();
-    let output = output_dir.join(name);
+    let bin = dir.join("bin");
+    for d in [&work, &cache, &bin] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    // One fixed output folder, reused by every run: separate test binaries (run at once by cargo) build one at a time
+    // under an exclusive lock, into a staging name renamed over the binary (a running copy keeps its file). Go's build
+    // cache makes an unchanged build a relink; the build's HOME is a scratch folder removed on return.
+    let lock = std::fs::File::create(dir.join("build.lock")).unwrap();
+    // SAFETY: flock on a descriptor this function owns; released when `lock` closes.
+    assert_eq!(
+        unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&lock), libc::LOCK_EX) },
+        0
+    );
+    let output = bin.join(name);
+    let staging = bin.join(format!(".{name}.building"));
+    let home = scratch_home();
     let mut command = Command::new("go");
     command
         .env("HOME", home.path())
@@ -35,11 +43,13 @@ fn build(package: &str, name: &str) -> PathBuf {
     let status = command
         .current_dir(root.join("pen"))
         .args(["build", "-o"])
-        .arg(&output)
+        .arg(&staging)
         .arg(package)
         .status()
         .expect("Go is required for the account oracle");
     assert!(status.success(), "failed to build {package}");
+    std::fs::rename(&staging, &output).unwrap();
+    drop(lock);
     output
 }
 
@@ -58,6 +68,8 @@ pub fn build_go_pen() -> PathBuf {
 
 /// A private, automatically removed home for an oracle child or account state.
 pub fn scratch_home() -> tempfile::TempDir {
+    // Every P2-G test that makes a home also refuses the production login service in this process.
+    goat2_pen_node::account::client::forbid_default_url_for_tests();
     tempfile::Builder::new()
         .prefix("p2g-home-")
         .tempdir()

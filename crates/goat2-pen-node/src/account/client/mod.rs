@@ -35,6 +35,29 @@ pub use types::{
 
 /// `login.DefaultURL`: the production GOAT 2 login service.
 pub const DEFAULT_URL: &str = "https://auth.trygoat.ai";
+
+static DEFAULT_URL_FORBIDDEN: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Tests: from now on this process never sends a request to [`DEFAULT_URL`]'s host (a test that would reach the
+/// production login service panics before it connects). This crate's own unit tests always refuse it; integration and
+/// CLI tests call this from their helpers.
+pub fn forbid_default_url_for_tests() {
+    DEFAULT_URL_FORBIDDEN.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Panics when a test is about to reach the production login service (see [`forbid_default_url_for_tests`]).
+pub(crate) fn check_not_production(url: &url::Url) {
+    if !(cfg!(test) || DEFAULT_URL_FORBIDDEN.load(std::sync::atomic::Ordering::SeqCst)) {
+        return;
+    }
+    let prod = url::Url::parse(DEFAULT_URL).ok();
+    let prod_host = prod.as_ref().and_then(url::Url::host_str);
+    assert!(
+        url.host_str().is_none() || url.host_str() != prod_host,
+        "a test reached the production login service ({url}); pass a logintest or scripted loginUrl"
+    );
+}
 /// `login.FleetResetHelpURL`: where a person reaches GOAT support privately.
 pub const FLEET_RESET_HELP_URL: &str = "https://trygoat.ai/privacy-policy/#operator";
 /// `login.Skew`: the clock skew an assertion is allowed (seconds).
@@ -260,6 +283,14 @@ pub(crate) fn redeem_code(code: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A test that would reach the production login service panics before it connects (this crate's unit tests
+    /// always; integration and CLI tests through `forbid_default_url_for_tests`).
+    #[tokio::test]
+    #[should_panic(expected = "a test reached the production login service")]
+    async fn tests_never_reach_the_production_login_service() {
+        let _ = Client::new(DEFAULT_URL).keys(&Ctx::background()).await;
+    }
 
     #[test]
     fn bearer_rules_and_code_formats() {

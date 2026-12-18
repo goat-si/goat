@@ -108,6 +108,8 @@ impl Drop for LoginTest {
 }
 
 fn scratch() -> (tempfile::TempDir, Home) {
+    // No login test may reach the production service (a flag default or an unset GOAT2_PEN_LOGIN falls back to it).
+    goat2_pen_node::account::client::forbid_default_url_for_tests();
     let dir = tempfile::Builder::new()
         .prefix("p2g-cli-")
         .tempdir_in("/tmp")
@@ -122,6 +124,7 @@ fn scratch() -> (tempfile::TempDir, Home) {
 }
 
 fn parsed(args: &[&str]) -> Flags {
+    goat2_pen_node::account::client::forbid_default_url_for_tests();
     let mut f = flags(Channel::Release);
     let args: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
     f.parse(&args).unwrap();

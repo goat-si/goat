@@ -62,17 +62,15 @@ fn go() -> PathBuf {
     out
 }
 
-/// A Go daemon child, killed on drop.
+/// A Go daemon child, killed and reaped on drop through its kept `Child` handle (never by pid).
 struct GoDaemon {
-    pid: i32,
-    exit: std::sync::mpsc::Receiver<Option<i32>>,
+    child: std::process::Child,
 }
 
 impl Drop for GoDaemon {
     fn drop(&mut self) {
-        // SAFETY: a signal to this test's own child, which the reaper thread waits for.
-        unsafe { libc::kill(self.pid, libc::SIGKILL) };
-        let _ = self.exit.recv_timeout(READY_WAIT);
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
@@ -110,7 +108,7 @@ impl GoDaemon {
                 Ok(())
             });
         }
-        let mut child = cmd.spawn().unwrap();
+        let child = cmd.spawn().unwrap();
         // SAFETY: the parent's copies: w closed so EOF comes when the child is gone; r owned by the File.
         unsafe { libc::close(w) };
         let ready = unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(r) };
@@ -120,12 +118,7 @@ impl GoDaemon {
             let _ = BufReader::new(ready).read_line(&mut s);
             let _ = tx.send(s);
         });
-        let pid = i32::try_from(child.id()).unwrap();
-        let (etx, exit) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = etx.send(child.wait().ok().and_then(|s| s.code()));
-        });
-        let d = GoDaemon { pid, exit };
+        let d = GoDaemon { child };
         assert_eq!(rx.recv_timeout(READY_WAIT).unwrap(), "ready\n");
         d
     }
@@ -156,6 +149,7 @@ fn mask(b: &[u8], key: &str) -> String {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn admission_ops_answer_as_go_does_on_an_unbound_mesh() {
+    goat2_pen_node::account::client::forbid_default_url_for_tests();
     let bin = go();
     let g = tempfile::Builder::new()
         .prefix("p2g-go-")

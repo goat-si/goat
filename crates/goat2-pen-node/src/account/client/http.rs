@@ -90,6 +90,7 @@ pub(crate) async fn round_trip(
     if let Some(e) = ctx.err() {
         return Err(transport(x.method, x.url, e));
     }
+    super::check_not_production(&u);
     let https = match u.scheme() {
         "https" => true,
         "http" => false,

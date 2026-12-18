@@ -49,6 +49,7 @@ type Script = Arc<dyn Fn(&Seen, usize) -> Reply + Send + Sync>;
 
 /// A one-request-per-connection HTTP/1.1 server answering from `script` (the request and its index).
 async fn serve(script: Script) -> (String, Arc<Mutex<Vec<Seen>>>) {
+    goat2_pen_node::account::client::forbid_default_url_for_tests();
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", l.local_addr().unwrap());
     let seen = Arc::new(Mutex::new(Vec::new()));

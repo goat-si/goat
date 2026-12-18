@@ -14,6 +14,7 @@ use serde_json::Value;
 use super::*;
 
 fn scratch() -> (tempfile::TempDir, Home) {
+    goat2_pen_node::account::client::forbid_default_url_for_tests();
     let dir = tempfile::Builder::new()
         .prefix("p2g-lo-")
         .tempdir_in("/tmp")

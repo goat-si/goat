@@ -26,7 +26,16 @@ const BOUND: Duration = Duration::from_secs(90);
 fn build(pkg: &str, name: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("p2g-login-diff");
     std::fs::create_dir_all(&dir).unwrap();
-    let out = dir.join(format!("{name}-{}", std::process::id()));
+    // One fixed folder reused by every run; parallel test binaries build one at a time under an exclusive lock, into a
+    // staging name renamed over the binary.
+    let lock = std::fs::File::create(dir.join("build.lock")).unwrap();
+    // SAFETY: flock on a descriptor this function owns; released when `lock` closes.
+    assert_eq!(
+        unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&lock), libc::LOCK_EX) },
+        0
+    );
+    let out = dir.join(name);
+    let staging = dir.join(format!(".{name}.building"));
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut cmd = Command::new("go");
     goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
@@ -34,11 +43,13 @@ fn build(pkg: &str, name: &str) -> PathBuf {
         .env("GOTOOLCHAIN", "local")
         .current_dir(root.join("pen"))
         .args(["build", "-o"])
-        .arg(&out)
+        .arg(&staging)
         .arg(pkg)
         .status()
         .expect("go is required");
     assert!(status.success(), "building {pkg} failed");
+    std::fs::rename(&staging, &out).unwrap();
+    drop(lock);
     out
 }
 
