@@ -80,6 +80,16 @@ pub enum ScheduleTriggerKind {
     Webhook,
     /// Fires when an external MCP server publishes a matching event on this host.
     McpEvent,
+    /// Fires on a lifecycle event of a thread in the routine's own project (opt-in).
+    ThreadEvent,
+}
+
+/// `schedule.eventKind`: an MCP event kind for `mcp_event`, a thread event kind for `thread_event`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum EventKindInput {
+    Mcp(crate::scheduled_tasks::StoredMcpEventKind),
+    Thread(crate::scheduled_tasks::StoredThreadEventKind),
 }
 
 /// HMAC signature verification configuration for webhook triggers (GOAT 1 parity).
@@ -215,7 +225,7 @@ pub struct ScheduleTriggerInput {
     pub server: Option<String>,
     /// Category of MCP event. Required when `type` is `mcp_event`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub event_kind: Option<crate::scheduled_tasks::StoredMcpEventKind>,
+    pub event_kind: Option<EventKindInput>,
     /// Narrowing for an `mcp_event` trigger. `None` leaves it unchanged on update;
     /// `Some(None)` clears it.
     #[serde(
@@ -774,9 +784,10 @@ pub fn validate_trigger(trigger: &ScheduleTriggerInput) -> Result<(), String> {
                     crate::scheduled_tasks::MAX_MCP_EVENT_SERVER_BYTES
                 ));
             }
-            if trigger.event_kind.is_none() {
+            if !matches!(trigger.event_kind, Some(EventKindInput::Mcp(_))) {
                 return Err(
-                    "schedule.eventKind is required when schedule.type is \"mcp_event\"".into(),
+                    "schedule.eventKind is required and must be an MCP event kind when schedule.type is \"mcp_event\""
+                        .into(),
                 );
             }
             if let Some(Some(filter)) = trigger.filter.as_ref() {
@@ -784,6 +795,58 @@ pub fn validate_trigger(trigger: &ScheduleTriggerInput) -> Result<(), String> {
             }
             Ok(())
         }
+        ScheduleTriggerKind::ThreadEvent => validate_thread_event_trigger(trigger),
+    }
+}
+
+fn validate_thread_event_trigger(trigger: &ScheduleTriggerInput) -> Result<(), String> {
+    if trigger.every_ms.is_some()
+        || trigger.time_of_day.is_some()
+        || trigger.weekdays.as_ref().is_some_and(Option::is_some)
+        || trigger.signature.as_ref().is_some_and(Option::is_some)
+        || trigger
+            .max_delivery_age_minutes
+            .as_ref()
+            .is_some_and(Option::is_some)
+        || trigger.dedupe.as_ref().is_some_and(Option::is_some)
+        || trigger.filters.as_ref().is_some_and(Option::is_some)
+        || trigger
+            .allow_checks_without_pull_request
+            .as_ref()
+            .is_some_and(Option::is_some)
+        || trigger.server.is_some()
+    {
+        return Err(
+            "thread_event schedules take only eventKind and filter (no timer, webhook or server fields)"
+                .into(),
+        );
+    }
+    if !matches!(trigger.event_kind, Some(EventKindInput::Thread(_))) {
+        return Err(
+            "schedule.eventKind is required and must be a thread event kind (thread.completed, thread.needs_input, thread.failed, approval.requested or pr.updated) when schedule.type is \"thread_event\""
+                .into(),
+        );
+    }
+    if let Some(Some(filter)) = trigger.filter.as_ref() {
+        if filter.method.is_some() || filter.uri_prefix.is_some() {
+            return Err("thread_event schedule.filter takes only payload".into());
+        }
+        thread_event_filter(filter)
+            .validate_and_normalize()
+            .map_err(|err| err.to_string())?;
+    }
+    Ok(())
+}
+
+/// The stored thread event filter of a `thread_event` trigger input (payload predicates only).
+pub fn thread_event_filter(
+    filter: &McpEventFilterInput,
+) -> crate::scheduled_tasks::StoredThreadEventFilter {
+    crate::scheduled_tasks::StoredThreadEventFilter {
+        payload: filter
+            .payload
+            .as_ref()
+            .map(|list| list.iter().map(to_stored_webhook_filter).collect()),
     }
 }
 

@@ -323,3 +323,146 @@ fn app_listing_leaves_mcp_event_routines_to_agents() {
         .collect();
     assert_eq!(all, [event, interval].into_iter().collect());
 }
+
+fn thread(kind: StoredThreadEventKind, filter: Option<StoredThreadEventFilter>) -> StoredSchedule {
+    StoredSchedule::ThreadEvent {
+        event_kind: kind,
+        filter,
+    }
+}
+
+#[test]
+fn thread_event_wire_shape_round_trips_with_dotted_kinds() {
+    for kind in StoredThreadEventKind::ALL {
+        let wire = json!({"type": "thread_event", "eventKind": kind.as_str()});
+        let contract: goat2_contracts::ScheduledTaskSchedule =
+            serde_json::from_value(wire.clone()).expect("contract decodes");
+        let stored: StoredSchedule = contract.clone().into();
+        assert_eq!(stored, thread(kind, None));
+        assert_eq!(serde_json::to_value(&stored).unwrap(), wire);
+        assert_eq!(
+            goat2_contracts::ScheduledTaskSchedule::from(stored),
+            contract
+        );
+        assert_eq!(StoredThreadEventKind::parse(kind.as_str()), Some(kind));
+    }
+    assert!(
+        serde_json::from_value::<goat2_contracts::ScheduledTaskSchedule>(
+            json!({"type": "thread_event", "eventKind": "thread.completed", "server": "x"})
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn thread_event_validation_normalizes_the_filter_and_has_no_timer() {
+    let empty = StoredThreadEventFilter {
+        payload: Some(Vec::new()),
+    };
+    assert_eq!(
+        thread(StoredThreadEventKind::ThreadFailed, Some(empty))
+            .validate_and_normalize()
+            .unwrap(),
+        thread(StoredThreadEventKind::ThreadFailed, None)
+    );
+    let bad = StoredThreadEventFilter {
+        payload: Some(vec![pred("outcome", StoredWebhookFilterOp::Equals, None)]),
+    };
+    assert!(
+        thread(StoredThreadEventKind::ThreadFailed, Some(bad))
+            .validate_and_normalize()
+            .is_err()
+    );
+    let too_many = StoredThreadEventFilter {
+        payload: Some(vec![
+            pred("a", StoredWebhookFilterOp::Exists, None);
+            MAX_THREAD_EVENT_PAYLOAD_FILTERS + 1
+        ]),
+    };
+    assert!(
+        thread(StoredThreadEventKind::PrUpdated, Some(too_many))
+            .validate_and_normalize()
+            .is_err()
+    );
+    let schedule = thread(StoredThreadEventKind::ThreadCompleted, None);
+    assert!(schedule.is_thread_event() && schedule.is_event_triggered());
+    assert_eq!(compute_next_run_ms(&schedule, 1_796_153_400_000), None);
+}
+
+#[test]
+fn mcp_input_requires_the_kind_family_of_its_trigger() {
+    use crate::mcp::schedule::{ScheduleTriggerInput, validate_trigger};
+    let input =
+        |v: serde_json::Value| -> ScheduleTriggerInput { serde_json::from_value(v).unwrap() };
+    assert!(
+        validate_trigger(&input(
+            json!({"type": "thread_event", "eventKind": "pr.updated"})
+        ))
+        .is_ok()
+    );
+    assert!(
+        validate_trigger(&input(json!({
+            "type": "thread_event",
+            "eventKind": "thread.completed",
+            "filter": {"payload": [{"path": "outcome", "op": "equals", "value": "completed"}]}
+        })))
+        .is_ok()
+    );
+    for bad in [
+        json!({"type": "thread_event", "eventKind": "notification"}),
+        json!({"type": "thread_event"}),
+        json!({"type": "thread_event", "eventKind": "pr.updated", "server": "github"}),
+        json!({"type": "thread_event", "eventKind": "pr.updated", "everyMs": 60000}),
+        json!({"type": "thread_event", "eventKind": "pr.updated", "filter": {"method": "x"}}),
+        json!({"type": "mcp_event", "server": "github", "eventKind": "thread.completed"}),
+        json!({"type": "interval", "everyMs": 60000, "eventKind": "thread.completed"}),
+    ] {
+        assert!(validate_trigger(&input(bad.clone())).is_err(), "{bad}");
+    }
+    assert!(
+        serde_json::from_value::<ScheduleTriggerInput>(
+            json!({"type": "thread_event", "eventKind": "nope"})
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn thread_event_update_keeps_an_omitted_filter_and_app_lists_leave_it_out() {
+    use crate::core::mcp_ops::update_trigger;
+    use crate::mcp::schedule::ScheduleTriggerInput;
+    let stored = StoredThreadEventFilter {
+        payload: Some(vec![pred(
+            "outcome",
+            StoredWebhookFilterOp::Equals,
+            Some(json!("failed")),
+        )]),
+    };
+    let existing = thread(StoredThreadEventKind::ThreadFailed, Some(stored.clone()));
+    let input: ScheduleTriggerInput =
+        serde_json::from_value(json!({"type": "thread_event", "eventKind": "thread.failed"}))
+            .unwrap();
+    assert_eq!(update_trigger(&input, &existing).0, existing);
+    let cleared: ScheduleTriggerInput = serde_json::from_value(
+        json!({"type": "thread_event", "eventKind": "thread.failed", "filter": null}),
+    )
+    .unwrap();
+    assert_eq!(
+        update_trigger(&cleared, &existing).0,
+        thread(StoredThreadEventKind::ThreadFailed, None)
+    );
+
+    let service = ScheduledTaskService::in_memory(None).unwrap();
+    let view = service
+        .create_task(CreateTaskRequest {
+            project_id: "proj".into(),
+            title: "On failure".into(),
+            prompt: "Triage".into(),
+            schedule: thread(StoredThreadEventKind::ThreadFailed, None),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(view.next_run_at, None);
+    assert!(service.list_app_tasks(None).unwrap().is_empty());
+    assert_eq!(service.list_tasks(None).unwrap().len(), 1);
+}

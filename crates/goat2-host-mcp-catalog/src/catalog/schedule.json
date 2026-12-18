@@ -16,7 +16,7 @@
     },
     "summary": "Schedule a recurring task",
     "description": "Create persistent recurring timer, webhook or MCP event work in the host scheduler; runs continue without holding an active turn. Reconcile retries with schedule.list or clientRequestId.",
-    "guide": "Create a recurring scheduled task in the caller's project (or projectId). Triggers:\n- interval: {type:'interval', everyMs} with everyMs >= 60000.\n- fixed_time: {type:'fixed_time', timeOfDay:'HH:MM', weekdays?:[0..6]} (0=Sunday..6=Saturday).\n- webhook: accepted for GOAT 1 parity; returns not_available until webhook ingress lands.\n- mcp_event: {type:'mcp_event', server, eventKind, filter?:{method?, uriPrefix?, payload?}} runs on each matching event from this host's MCP server; payload is webhook-style filters on event payload dot paths.\n\nnotificationPolicy: all_runs (default), failed_runs_only, or important_updates (bound threads only). Runs post here by default; bindToCurrentThread:false starts a fresh thread per run. freshSession:true returns not_available. Pass clientRequestId and reconcile with schedule.list. With host, a full peer creates the task there (a worker is not_authorized): projectId is required and bindToCurrentThread cannot be true. An older host answers remote_outdated; a lost answer is unknown_outcome, so read schedule.list with host before retrying.",
+    "guide": "Create a recurring scheduled task in the caller's project (or projectId). Triggers:\n- interval: {type:'interval', everyMs} with everyMs >= 60000.\n- fixed_time: {type:'fixed_time', timeOfDay:'HH:MM', weekdays?:[0..6]} (0=Sunday..6=Saturday).\n- webhook: accepted for GOAT 1 parity; returns not_available until webhook ingress lands.\n- mcp_event: {type:'mcp_event', server, eventKind, filter?:{method?, uriPrefix?, payload?}} runs on each matching event from this host's MCP server.\n- thread_event: {type:'thread_event', eventKind, filter?:{payload?}} opt-in; runs when a thread in this project completes, fails, needs input or approval, or its PR changes (never this task's own runs). payload: webhook-style filters on the event payload (ids and states only).\n\nnotificationPolicy: all_runs (default), failed_runs_only, or important_updates (bound threads only). Runs post here by default; bindToCurrentThread:false starts a fresh thread per run. freshSession:true returns not_available. Pass clientRequestId and reconcile with schedule.list. With host, a full peer creates the task there (a worker is not_authorized): projectId is required and bindToCurrentThread cannot be true. An older host answers remote_outdated; a lost answer is unknown_outcome, so read schedule.list with host before retrying.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -39,7 +39,7 @@
           "properties": {
             "type": {
               "type": "string",
-              "enum": ["interval", "fixed_time", "webhook", "mcp_event"]
+              "enum": ["interval", "fixed_time", "webhook", "mcp_event", "thread_event"]
             },
             "everyMs": {
               "type": "integer",
@@ -149,15 +149,7 @@
             },
             "eventKind": {
               "type": "string",
-              "enum": [
-                "tools_list_changed",
-                "resources_updated",
-                "resources_list_changed",
-                "prompts_list_changed",
-                "server_state_changed",
-                "tool_approval_blocked",
-                "notification"
-              ]
+              "description": "Values: schedule.update's eventKind enum."
             },
             "filter": {
               "type": "object"
@@ -379,7 +371,7 @@
           "properties": {
             "type": {
               "type": "string",
-              "enum": ["interval", "fixed_time", "webhook", "mcp_event"]
+              "enum": ["interval", "fixed_time", "webhook", "mcp_event", "thread_event"]
             },
             "everyMs": {
               "type": "integer",
@@ -495,7 +487,12 @@
                 "prompts_list_changed",
                 "server_state_changed",
                 "tool_approval_blocked",
-                "notification"
+                "notification",
+                "thread.completed",
+                "thread.needs_input",
+                "thread.failed",
+                "approval.requested",
+                "pr.updated"
               ],
               "description": "Required for mcp_event."
             },

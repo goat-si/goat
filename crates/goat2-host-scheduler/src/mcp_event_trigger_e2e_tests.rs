@@ -17,6 +17,7 @@ use super::{McpEventTriggerConfig, start_with};
 use crate::core::{Host, HostOptions};
 use crate::engine::fake::{FakeEngine, FakeScript};
 use crate::runner::Runner;
+use crate::runner::ServiceRunnerTestExt as _;
 use crate::stall::StallRecorder;
 use crate::store::LaneAStore;
 
@@ -28,6 +29,7 @@ struct Fixture {
     host: Host,
     bus: Arc<McpEventBus>,
     consumer: JoinHandle<()>,
+    thread_watch: Arc<crate::thread_event_trigger::ThreadWatchState>,
 }
 
 impl Fixture {
@@ -51,13 +53,14 @@ impl Fixture {
 
         let bus = Arc::new(McpEventBus::new());
         let runner = Runner(Arc::clone(host.scheduled_tasks()));
-        let consumer = start_with(
+        let handle = start_with(
             &runner,
             &host,
             Arc::clone(&bus),
             McpEventTriggerConfig {
                 min_fire_gap_ms,
                 wait_slice: Duration::from_millis(10),
+                thread_recheck: Duration::from_millis(20),
                 ..Default::default()
             },
         )
@@ -66,7 +69,8 @@ impl Fixture {
             _dir: dir,
             host,
             bus,
-            consumer,
+            consumer: handle.consumer,
+            thread_watch: handle.thread_watch,
         }
     }
 
@@ -484,5 +488,156 @@ async fn event_stamped_during_the_last_run_but_read_late_does_not_fire_again() {
     fixture
         .wait_for_succeeded_runs(&routine.scheduled_task_id, 2)
         .await;
+    fixture.shutdown().await;
+}
+
+fn thread_schedule(
+    kind: goat2_host_ports::scheduled_tasks::StoredThreadEventKind,
+    payload: Option<Vec<StoredWebhookFilter>>,
+) -> StoredSchedule {
+    StoredSchedule::ThreadEvent {
+        event_kind: kind,
+        filter: payload.map(
+            |payload| goat2_host_ports::scheduled_tasks::StoredThreadEventFilter {
+                payload: Some(payload),
+            },
+        ),
+    }
+}
+
+impl Fixture {
+    fn routine_in(&self, project: &str, title: &str, schedule: StoredSchedule) -> TaskView {
+        self.host
+            .scheduled_tasks()
+            .create_task(CreateTaskRequest {
+                project_id: project.into(),
+                title: title.into(),
+                prompt: format!("React: {title}"),
+                enabled: true,
+                schedule,
+                ..Default::default()
+            })
+            .unwrap()
+    }
+
+    /// Waits until the thread event watcher holds (or no longer holds) its card subscription.
+    async fn wait_for_thread_watch(&self, subscribed: bool) {
+        tokio::time::timeout(TEST_TIMEOUT, async {
+            while self.thread_watch.is_subscribed() != subscribed {
+                // discipline-allow: test-fixed-sleep bounded poll interval for observable watcher state
+                tokio::time::sleep(POLL_INTERVAL).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("thread event watcher never became subscribed={subscribed}"));
+    }
+}
+
+#[tokio::test]
+async fn thread_event_watcher_subscribes_only_while_a_thread_routine_is_enabled() {
+    use goat2_host_ports::scheduled_tasks::StoredThreadEventKind;
+    let fixture = Fixture::start(0).await;
+    // Off by default: with no thread_event routine the watcher holds no card subscription.
+    assert!(!fixture.thread_watch.is_subscribed());
+    assert_eq!(fixture.thread_watch.subscriptions(), 0);
+    let routine = fixture.routine_in(
+        "default",
+        "Thread watcher",
+        thread_schedule(StoredThreadEventKind::ThreadCompleted, None),
+    );
+    fixture.wait_for_thread_watch(true).await;
+    assert!(
+        fixture
+            .host
+            .scheduled_tasks()
+            .delete_task(&routine.scheduled_task_id, None)
+            .unwrap()
+    );
+    fixture.wait_for_thread_watch(false).await;
+    assert_eq!(fixture.thread_watch.subscriptions(), 1);
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn thread_completion_fires_opted_in_routines_of_the_same_project_only() {
+    use goat2_host_ports::scheduled_tasks::StoredThreadEventKind::*;
+    let fixture = Fixture::start(0).await;
+    let watcher = fixture.routine_in(
+        "default",
+        "On completion",
+        thread_schedule(ThreadCompleted, None),
+    );
+    let on_failure =
+        fixture.routine_in("default", "On failure", thread_schedule(ThreadFailed, None));
+    let elsewhere = fixture.routine_in(
+        "elsewhere",
+        "Other project",
+        thread_schedule(ThreadCompleted, None),
+    );
+    let filtered = fixture.routine_in(
+        "default",
+        "Only failed outcomes",
+        thread_schedule(
+            ThreadCompleted,
+            Some(vec![StoredWebhookFilter {
+                path: "outcome".into(),
+                op: StoredWebhookFilterOp::Equals,
+                value: Some(json!("failed")),
+            }]),
+        ),
+    );
+    fixture.wait_for_thread_watch(true).await;
+
+    // A producer routine whose run completes in a fresh thread of the same project.
+    let producer = fixture.routine_in(
+        "default",
+        "SECRET-PRODUCER-TITLE",
+        StoredSchedule::Interval {
+            every_ms: 86_400_000,
+        },
+    );
+    let mut producer_threads = Vec::new();
+    for round in 1..=2u64 {
+        fixture
+            .host
+            .scheduled_tasks()
+            .run_now(&fixture.host, &producer.scheduled_task_id, None)
+            .await
+            .unwrap();
+        let produced = fixture
+            .wait_for_succeeded_runs(&producer.scheduled_task_id, round)
+            .await;
+        let thread = produced
+            .last_run
+            .as_ref()
+            .and_then(|run| run.thread_id.clone())
+            .unwrap();
+        producer_threads.push(thread.clone());
+        let fired = fixture
+            .wait_for_succeeded_runs(&watcher.scheduled_task_id, round)
+            .await;
+        let (_, text) = accepted_input(&fixture.host, &fired);
+        assert!(
+            text.starts_with("React: On completion\n\n<thread-event-"),
+            "{text}"
+        );
+        assert!(!text.contains("SECRET"), "thread content leaked: {text}");
+        let line = text.lines().rev().nth(1).expect("event JSON line");
+        let framed: Value = serde_json::from_str(line).unwrap();
+        assert_eq!(framed["kind"], "thread.completed");
+        assert_eq!(framed["payload"]["outcome"], "completed");
+        // Each firing names the producer's thread, never the watcher's own run thread.
+        assert_eq!(framed["payload"]["threadId"], json!(thread));
+    }
+    assert_eq!(fixture.run_count(&watcher.scheduled_task_id), 2);
+    assert_ne!(producer_threads[0], producer_threads[1]);
+    for quiet in [&on_failure, &elsewhere, &filtered] {
+        assert_eq!(
+            fixture.run_count(&quiet.scheduled_task_id),
+            0,
+            "{}",
+            quiet.title
+        );
+    }
     fixture.shutdown().await;
 }

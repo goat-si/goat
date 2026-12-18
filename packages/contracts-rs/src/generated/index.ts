@@ -1246,6 +1246,8 @@ export type * from "./ScheduledTaskMcpEventKind.ts";
 export type * from "./ScheduledTaskNotificationPolicy.ts";
 export type * from "./ScheduledTaskRunResult.ts";
 export type * from "./ScheduledTaskSchedule.ts";
+export type * from "./ScheduledTaskThreadEventFilter.ts";
+export type * from "./ScheduledTaskThreadEventKind.ts";
 export type * from "./ScheduledTaskView.ts";
 export type * from "./ScheduledTaskWebhookDedupe.ts";
 export type * from "./ScheduledTaskWebhookFilter.ts";

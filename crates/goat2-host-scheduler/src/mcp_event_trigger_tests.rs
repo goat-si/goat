@@ -393,11 +393,14 @@ fn routine_gate_skips_runs_in_progress_and_events_older_than_the_last_firing() {
     let mut task = stored_routine(schedule("github", StoredMcpEventKind::Notification, None));
     let mut ev = event("github", McpEventKind::Notification, json!({}));
     ev.at_ms = finished - 5_000;
-    assert_eq!(current_task_gate(&task, &ev), Ok(()));
+    assert_eq!(
+        current_task_gate(&task, &TriggerEvent::Mcp(ev.clone())),
+        Ok(())
+    );
 
     task.last_run_status = LastRunStatus::Running;
     assert_eq!(
-        current_task_gate(&task, &ev),
+        current_task_gate(&task, &TriggerEvent::Mcp(ev.clone())),
         Err(Some(SkipReason::RunInFlight))
     );
 
@@ -406,19 +409,31 @@ fn routine_gate_skips_runs_in_progress_and_events_older_than_the_last_firing() {
     assert_eq!(last_firing_finished_ms(&task), Some(finished));
     // Stamped while the last run was going (a spool line read late): never fires it again.
     assert_eq!(
-        current_task_gate(&task, &ev),
+        current_task_gate(&task, &TriggerEvent::Mcp(ev.clone())),
         Err(Some(SkipReason::PredatesLastFiring))
     );
     ev.at_ms = finished;
-    assert_eq!(current_task_gate(&task, &ev), Ok(()));
+    assert_eq!(
+        current_task_gate(&task, &TriggerEvent::Mcp(ev.clone())),
+        Ok(())
+    );
     ev.at_ms = finished + 1;
-    assert_eq!(current_task_gate(&task, &ev), Ok(()));
+    assert_eq!(
+        current_task_gate(&task, &TriggerEvent::Mcp(ev.clone())),
+        Ok(())
+    );
 
     task.enabled = false;
-    assert_eq!(current_task_gate(&task, &ev), Err(None));
+    assert_eq!(
+        current_task_gate(&task, &TriggerEvent::Mcp(ev.clone())),
+        Err(None)
+    );
     task.enabled = true;
     task.schedule = schedule("gitlab", StoredMcpEventKind::Notification, None);
-    assert_eq!(current_task_gate(&task, &ev), Err(None));
+    assert_eq!(
+        current_task_gate(&task, &TriggerEvent::Mcp(ev.clone())),
+        Err(None)
+    );
 }
 
 #[test]
@@ -430,9 +445,17 @@ fn team_routine_prompts_are_never_framed() {
         "goat-team-routine/v1\nid = \"t\"\n",
     ] {
         assert!(is_team_routine_prompt(prompt), "{prompt:?}");
-        assert_eq!(prompt_for_event(prompt, &ev, "n").unwrap(), prompt);
+        assert_eq!(
+            prompt_for_event(prompt, &TriggerEvent::Mcp(ev.clone()), "n").unwrap(),
+            prompt
+        );
     }
-    let framed = prompt_for_event("Summarize the team-routine: notes", &ev, "n").unwrap();
+    let framed = prompt_for_event(
+        "Summarize the team-routine: notes",
+        &TriggerEvent::Mcp(ev.clone()),
+        "n",
+    )
+    .unwrap();
     assert!(framed.contains("<mcp-event-n>"));
     assert!(!is_team_routine_prompt("Summarize the team-routine: notes"));
 }

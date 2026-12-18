@@ -16,6 +16,7 @@ pub mod quiet_endings;
 pub mod run_log;
 pub mod service;
 pub mod store;
+mod thread_event;
 pub mod time;
 pub mod timing;
 pub mod webhook_template;
@@ -29,6 +30,7 @@ use sha2::{Digest, Sha256};
 pub use mcp_event::*;
 pub use service::ScheduledTaskService;
 pub use store::{RunSettlement, ScheduleStore};
+pub use thread_event::*;
 pub use time::{compute_next_run_ms, format_rfc3339_ms, parse_time_of_day};
 pub use timing::{
     STAGGER_WINDOW_MS, StoredActiveHours, StoredTiming, compute_next_run_for,
@@ -248,6 +250,13 @@ pub enum StoredSchedule {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         filter: Option<StoredMcpEventFilter>,
     },
+    /// Fires on a lifecycle event of a thread in the routine's own project (opt-in; consumed by
+    /// `goat2-host-scheduler`'s `thread_event_trigger`). Filters see the safe_generic payload.
+    ThreadEvent {
+        event_kind: StoredThreadEventKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filter: Option<StoredThreadEventFilter>,
+    },
 }
 
 impl StoredSchedule {
@@ -259,10 +268,14 @@ impl StoredSchedule {
         matches!(self, Self::McpEvent { .. })
     }
 
-    /// Fired by an outside event (webhook delivery or MCP event), never by a timer: no
-    /// `next_run_at_ms`, no catch-up and no timed failure-backoff retry.
+    pub fn is_thread_event(&self) -> bool {
+        matches!(self, Self::ThreadEvent { .. })
+    }
+
+    /// Fired by an outside event (webhook delivery, MCP event or thread event), never by a timer:
+    /// no `next_run_at_ms`, no catch-up and no timed failure-backoff retry.
     pub fn is_event_triggered(&self) -> bool {
-        self.is_webhook() || self.is_mcp_event()
+        self.is_webhook() || self.is_mcp_event() || self.is_thread_event()
     }
 
     pub fn webhook_signature(&self) -> Option<&StoredWebhookSignature> {
@@ -371,6 +384,13 @@ impl StoredSchedule {
                     filter,
                 })
             }
+            Self::ThreadEvent { event_kind, filter } => Ok(Self::ThreadEvent {
+                event_kind,
+                filter: match filter {
+                    Some(filter) => filter.validate_and_normalize()?,
+                    None => None,
+                },
+            }),
         }
     }
 }

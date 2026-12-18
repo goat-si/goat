@@ -7148,6 +7148,81 @@
             "eventKind"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Fires on a lifecycle event of a thread in the routine's own project (opt-in; the routine's\nown run threads and bot threads never fire it). Filters see only the safe_generic payload.",
+          "properties": {
+            "eventKind": {
+              "$ref": "#/$defs/ScheduledTaskThreadEventKind"
+            },
+            "filter": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ScheduledTaskThreadEventFilter"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "thread_event",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "eventKind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ScheduledTaskThreadEventFilter": {
+      "additionalProperties": false,
+      "description": "Optional narrowing of a thread event trigger: predicates over its safe_generic payload.",
+      "properties": {
+        "payload": {
+          "items": {
+            "$ref": "#/$defs/ScheduledTaskWebhookFilter"
+          },
+          "maxItems": 16,
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ScheduledTaskThreadEventKind": {
+      "description": "Thread lifecycle event that can fire a `thread_event` scheduled task.",
+      "oneOf": [
+        {
+          "const": "thread.completed",
+          "description": "A run of the thread finished with outcome `completed`.",
+          "type": "string"
+        },
+        {
+          "const": "thread.needs_input",
+          "description": "The thread now waits for a person (a question, sign-in or resend).",
+          "type": "string"
+        },
+        {
+          "const": "thread.failed",
+          "description": "A run of the thread finished with outcome `failed`.",
+          "type": "string"
+        },
+        {
+          "const": "approval.requested",
+          "description": "The thread now waits for a person's approval.",
+          "type": "string"
+        },
+        {
+          "const": "pr.updated",
+          "description": "A pull request linked to the thread appeared or changed state.",
+          "type": "string"
         }
       ]
     },

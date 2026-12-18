@@ -113,6 +113,16 @@ impl From<goat2_contracts::ScheduledTaskSchedule> for StoredSchedule {
                         .map(|list| list.into_iter().map(StoredWebhookFilter::from).collect()),
                 }),
             },
+            goat2_contracts::ScheduledTaskSchedule::ThreadEvent { event_kind, filter } => {
+                Self::ThreadEvent {
+                    event_kind: event_kind.into(),
+                    filter: filter.map(|f| StoredThreadEventFilter {
+                        payload: f
+                            .payload
+                            .map(|list| list.into_iter().map(StoredWebhookFilter::from).collect()),
+                    }),
+                }
+            }
         }
     }
 }
@@ -186,6 +196,16 @@ impl From<StoredSchedule> for goat2_contracts::ScheduledTaskSchedule {
                 filter: filter.map(|f| goat2_contracts::ScheduledTaskMcpEventFilter {
                     method: f.method,
                     uri_prefix: f.uri_prefix,
+                    payload: f.payload.map(|list| {
+                        list.into_iter()
+                            .map(goat2_contracts::ScheduledTaskWebhookFilter::from)
+                            .collect()
+                    }),
+                }),
+            },
+            StoredSchedule::ThreadEvent { event_kind, filter } => Self::ThreadEvent {
+                event_kind: event_kind.into(),
+                filter: filter.map(|f| goat2_contracts::ScheduledTaskThreadEventFilter {
                     payload: f.payload.map(|list| {
                         list.into_iter()
                             .map(goat2_contracts::ScheduledTaskWebhookFilter::from)

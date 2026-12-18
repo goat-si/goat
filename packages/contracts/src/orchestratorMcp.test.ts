@@ -925,3 +925,37 @@ describe("mcp_event schedules on the MCP surface", () => {
     expect(listed.tasks[0]?.schedule).toEqual(task.schedule);
   });
 });
+
+describe("thread_event schedules on the MCP surface", () => {
+  const threadEvent = { type: "thread_event", eventKind: "thread.failed" };
+
+  it("decodes create and update inputs, including filter null on update", () => {
+    const create = Schema.decodeUnknownSync(OrchestratorMcpScheduleTaskInput);
+    expect(create({ prompt: "Triage", schedule: threadEvent }).schedule).toEqual(threadEvent);
+    const update = Schema.decodeUnknownSync(OrchestratorMcpUpdateScheduledTaskInput);
+    expect(
+      update({ scheduledTaskId: "task", schedule: { ...threadEvent, filter: null } }).schedule,
+    ).toEqual({ ...threadEvent, filter: null });
+  });
+
+  it("decodes thread_event tasks in schedule.create and schedule.list results", () => {
+    const task = {
+      scheduledTaskId: "task-thread",
+      title: "On failure",
+      prompt: "Triage",
+      enabled: true,
+      projectId: "project",
+      boundThreadId: null,
+      schedule: threadEvent,
+      nextRunAt: null,
+      lastRunStatus: "never",
+    };
+    expect(Schema.decodeUnknownSync(OrchestratorMcpScheduleTaskResult)(task).schedule).toEqual(
+      threadEvent,
+    );
+    expect(
+      Schema.decodeUnknownSync(OrchestratorMcpListScheduledTasksResult)({ tasks: [task] }).tasks[0]
+        ?.schedule,
+    ).toEqual(threadEvent);
+  });
+});

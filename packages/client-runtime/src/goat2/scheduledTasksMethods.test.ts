@@ -155,6 +155,13 @@ describe("GOAT 2 scheduled task methods", () => {
       schedule: { type: "mcp_event", server: "github", eventKind: "resources_updated" },
     };
     expect(isAppScheduleView(mcpEvent)).toBe(false);
+    const threadEvent: ScheduledTaskView = {
+      ...INTERVAL_VIEW,
+      scheduledTaskId: "task-thread",
+      schedule: { type: "thread_event", eventKind: "thread.completed" },
+    };
+    expect(isAppScheduleView(threadEvent)).toBe(false);
+    expect(() => adaptGoat2ScheduledTaskView(threadEvent)).toThrow();
     expect(isAppScheduleView(SAMPLE_VIEW)).toBe(true);
     expect(() => adaptGoat2ScheduledTaskView(mcpEvent)).toThrow();
     const host = makeHostDouble({

@@ -80,8 +80,9 @@ function toRoutineSchedule(schedule: ScheduledTaskSchedule): RoutineSchedule {
       ...(schedule.signature?.header !== undefined ? { signatureHeader: schedule.signature.header } : {}),
     };
   }
-  // The host refuses mcp_event in team routine files until the routine screens support the kind.
-  const unsupported: "mcp_event" = schedule.type;
+  // The host refuses mcp_event and thread_event in team routine files until the routine screens
+  // support those kinds.
+  const unsupported: "mcp_event" | "thread_event" = schedule.type;
   throw new Error(`Unsupported team routine schedule: ${unsupported}`);
 }
 

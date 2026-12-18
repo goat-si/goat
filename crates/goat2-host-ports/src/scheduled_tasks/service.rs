@@ -286,14 +286,14 @@ impl ScheduledTaskService {
         Ok(rows.iter().map(TaskRecord::to_view).collect())
     }
 
-    /// The tasks app clients list over WebSocket (`list_scheduled_tasks`): every kind but
-    /// `mcp_event`. B-15 ships behind this switch: the web, mobile and desktop routine screens
-    /// cannot show that kind yet, and an older client fails to decode a whole list holding an
-    /// unknown schedule kind. Agents list every kind through MCP `schedule.list`
-    /// ([Self::list_tasks]). Drop the filter once the routine screens support the kind.
+    /// The tasks app clients list over WebSocket (`list_scheduled_tasks`): every kind but the event
+    /// kinds `mcp_event` and `thread_event`. B-15 ships behind this switch: the web, mobile and
+    /// desktop routine screens cannot show them yet, and an older client fails to decode a whole
+    /// list holding an unknown schedule kind. Agents list every kind through MCP `schedule.list`
+    /// ([Self::list_tasks]). Drop the filter once the routine screens support the kinds.
     pub fn list_app_tasks(&self, project_id: Option<&str>) -> Result<Vec<TaskView>, ScheduleError> {
         let mut tasks = self.list_tasks(project_id)?;
-        tasks.retain(|task| !task.schedule.is_mcp_event());
+        tasks.retain(|task| !task.schedule.is_mcp_event() && !task.schedule.is_thread_event());
         Ok(tasks)
     }
 

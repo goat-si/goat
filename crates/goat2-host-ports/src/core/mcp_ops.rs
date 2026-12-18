@@ -229,7 +229,7 @@ pub fn convert_notification_policy(
 }
 
 /// [convert_schedule_trigger] for `schedule.update` against the task's stored schedule: an omitted
-/// `mcp_event` filter keeps the stored one (`null` clears it, a value replaces it).
+/// `mcp_event` or `thread_event` filter keeps the stored one (`null` clears it, a value replaces it).
 pub fn update_trigger(
     trigger: &crate::mcp::schedule::ScheduleTriggerInput,
     existing: &crate::scheduled_tasks::StoredSchedule,
@@ -240,11 +240,20 @@ pub fn update_trigger(
 ) {
     use crate::scheduled_tasks::StoredSchedule;
     let (mut schedule, secret, secret_ref) = convert_schedule_trigger(trigger);
-    if trigger.filter.is_none()
-        && let StoredSchedule::McpEvent { filter: old, .. } = existing
-        && let StoredSchedule::McpEvent { filter: new, .. } = &mut schedule
-    {
-        *new = old.clone();
+    if trigger.filter.is_none() {
+        match (existing, &mut schedule) {
+            (
+                StoredSchedule::McpEvent { filter: old, .. },
+                StoredSchedule::McpEvent { filter: new, .. },
+            ) => {
+                *new = old.clone();
+            }
+            (
+                StoredSchedule::ThreadEvent { filter: old, .. },
+                StoredSchedule::ThreadEvent { filter: new, .. },
+            ) => *new = old.clone(),
+            _ => {}
+        }
     }
     (schedule, secret, secret_ref)
 }
@@ -353,15 +362,33 @@ pub fn convert_schedule_trigger(
             (
                 StoredSchedule::McpEvent {
                     server: trigger.server.clone().unwrap_or_default(),
-                    event_kind: trigger
-                        .event_kind
-                        .unwrap_or(crate::scheduled_tasks::StoredMcpEventKind::Notification),
+                    // validate_trigger requires an MCP kind before any write converts the trigger.
+                    event_kind: match trigger.event_kind {
+                        Some(crate::mcp::schedule::EventKindInput::Mcp(kind)) => kind,
+                        _ => crate::scheduled_tasks::StoredMcpEventKind::Notification,
+                    },
                     filter,
                 },
                 None,
                 None,
             )
         }
+        ScheduleTriggerKind::ThreadEvent => (
+            StoredSchedule::ThreadEvent {
+                // validate_trigger requires a thread kind before any write converts the trigger.
+                event_kind: match trigger.event_kind {
+                    Some(crate::mcp::schedule::EventKindInput::Thread(kind)) => kind,
+                    _ => crate::scheduled_tasks::StoredThreadEventKind::ThreadCompleted,
+                },
+                filter: trigger
+                    .filter
+                    .as_ref()
+                    .and_then(|o| o.as_ref())
+                    .map(crate::mcp::schedule::thread_event_filter),
+            },
+            None,
+            None,
+        ),
     }
 }
 

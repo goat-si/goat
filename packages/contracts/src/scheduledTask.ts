@@ -321,15 +321,61 @@ export const ScheduledTaskSchedule = Schema.Union([
 ]);
 export type ScheduledTaskSchedule = typeof ScheduledTaskSchedule.Type;
 
+export const ScheduledTaskThreadEventKind = Schema.Literals([
+  "thread.completed",
+  "thread.needs_input",
+  "thread.failed",
+  "approval.requested",
+  "pr.updated",
+]);
+export type ScheduledTaskThreadEventKind = typeof ScheduledTaskThreadEventKind.Type;
+
+/** Predicates over the safe_generic payload (ids, kinds, status, outcome, request kind, PR state). */
+export const ScheduledTaskThreadEventFilter = Schema.Struct({
+  payload: Schema.optional(
+    Schema.Array(ScheduledTaskMcpEventPayloadFilter).check(
+      Schema.isMaxLength(MCP_EVENT_PAYLOAD_MAX),
+    ),
+  ).annotate({
+    description: "Predicates over the safe_generic payload. Max 16.",
+  }),
+}).annotate({
+  description: "Every predicate must match.",
+});
+export type ScheduledTaskThreadEventFilter = typeof ScheduledTaskThreadEventFilter.Type;
+
 /**
- * The schedule an agent reads in MCP `schedule.*` results: every kind, including `mcp_event`,
- * which the app task list ({@link ScheduledTaskSchedule}) leaves out for now.
+ * Opt-in thread lifecycle trigger: threads of the routine's own project, never bot threads or the
+ * routine's own runs. Not part of {@link ScheduledTaskSchedule} yet (agents use MCP schedule.list).
+ */
+export const ScheduledTaskThreadEventSchedule = Schema.Struct({
+  type: Schema.Literal("thread_event"),
+  eventKind: ScheduledTaskThreadEventKind,
+  filter: Schema.optional(ScheduledTaskThreadEventFilter),
+}).annotate({
+  description: "Run on a lifecycle event of a thread in this project.",
+});
+
+/** Create/update form: `filter: null` clears the stored filter on update; omitted keeps it. */
+const ScheduledTaskUpsertThreadEventSchedule = Schema.Struct({
+  type: Schema.Literal("thread_event"),
+  eventKind: ScheduledTaskThreadEventKind,
+  filter: Schema.optional(Schema.NullOr(ScheduledTaskThreadEventFilter)),
+}).annotate({
+  description:
+    "Run on a lifecycle event of a thread in this project. On update, filter null clears it and omitted keeps it.",
+});
+
+/**
+ * The schedule an agent reads in MCP `schedule.*` results: every kind, including `mcp_event` and
+ * `thread_event`, which the app task list ({@link ScheduledTaskSchedule}) leaves out for now.
  */
 export const ScheduledTaskAgentSchedule = Schema.Union([
   ScheduledTaskIntervalSchedule,
   ScheduledTaskFixedTimeSchedule,
   ScheduledTaskWebhookSchedule,
   ScheduledTaskMcpEventSchedule,
+  ScheduledTaskThreadEventSchedule,
 ]);
 export type ScheduledTaskAgentSchedule = typeof ScheduledTaskAgentSchedule.Type;
 
@@ -345,6 +391,7 @@ export const ScheduledTaskUpsertSchedule = Schema.Union([
   ScheduledTaskFixedTimeSchedule,
   ScheduledTaskUpsertWebhookSchedule,
   ScheduledTaskUpsertMcpEventSchedule,
+  ScheduledTaskUpsertThreadEventSchedule,
 ]);
 export type ScheduledTaskUpsertSchedule = typeof ScheduledTaskUpsertSchedule.Type;
 

@@ -54,7 +54,9 @@ pub fn catch_up_grace_ms(schedule: &StoredSchedule, due_at_ms: i64) -> Option<i6
         StoredSchedule::Webhook { .. } => None,
         // Only a manual run (`schedule_immediate_run`) makes an MCP event routine due; let the
         // ticker still dispatch it after a restart within the fixed-time window.
-        StoredSchedule::McpEvent { .. } => Some(MAX_FIXED_TIME_GRACE_MS),
+        StoredSchedule::McpEvent { .. } | StoredSchedule::ThreadEvent { .. } => {
+            Some(MAX_FIXED_TIME_GRACE_MS)
+        }
     }
 }
 

@@ -164,11 +164,11 @@ impl TeamRoutineSpec {
             ));
         }
         self.schedule.clone().validate_and_normalize()?;
-        // B-15 ships behind a switch: the routine screens cannot show or save an mcp_event
-        // schedule yet, so a team routine file cannot declare one.
-        if self.schedule.is_mcp_event() {
+        // B-15 ships behind a switch: the routine screens cannot show or save an mcp_event or
+        // thread_event schedule yet, so a team routine file cannot declare one.
+        if self.schedule.is_mcp_event() || self.schedule.is_thread_event() {
             return Err(ScheduleError::InvalidRequest(
-                "team routine schedule cannot be mcp_event yet; use a scheduled task with prompt team-routine:<id>".to_owned(),
+                "team routine schedule cannot be mcp_event or thread_event yet; use a scheduled task with prompt team-routine:<id>".to_owned(),
             ));
         }
         if let Some(script) = self.gate_script.as_ref() {
