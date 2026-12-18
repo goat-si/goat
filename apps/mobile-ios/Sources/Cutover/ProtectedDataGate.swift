@@ -9,8 +9,8 @@ public protocol ProtectedDataAvailabilityProvider: AnyObject, Sendable {
     /// Returns whether Keychain items protected with `kSecAttrAccessibleWhenUnlocked` are currently readable.
     var isProtectedDataAvailable: Bool { get }
 
-    /// Registers a one-shot or multi-fire observer invoked when protected data becomes available
-    /// (or when the application becomes active). Returns an opaque token that removes the observer when cancelled.
+    /// Registers an observer invoked when protected data becomes available (or when the application becomes active).
+    /// Returns an opaque token that removes the observer when deallocated.
     @discardableResult
     func observeAvailability(_ handler: @escaping @Sendable () -> Void) -> AnyObject
 }
@@ -99,6 +99,7 @@ public final class ProtectedDataGate: @unchecked Sendable {
     private var hasBecomeAvailable: Bool = false
     private var observationToken: AnyObject?
     private var waiters: [UUID: CheckedContinuation<Void, any Error>] = [:]
+    private var cancelledBeforeRegistration: Set<UUID> = []
 
     public init(provider: any ProtectedDataAvailabilityProvider) {
         self.provider = provider
@@ -125,47 +126,58 @@ public final class ProtectedDataGate: @unchecked Sendable {
     }
 
     /// Suspends until protected data is available (or returns immediately if already available).
-    /// Supports structured concurrency task cancellation.
+    /// Race-safe under pre-cancellation and concurrent task cancellation.
     public func waitUntilAvailable() async throws {
         if isAvailableNow {
             return
         }
+        try Task.checkCancellation()
+
         let waiterID = UUID()
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-                let shouldObserve: Bool
-                let alreadyAvailable: Bool
+                enum RegistrationAction {
+                    case resumeImmediately
+                    case failCancelled
+                    case wait(installObserver: Bool)
+                }
 
-                (alreadyAvailable, shouldObserve) = lock.withLock {
+                let action: RegistrationAction = lock.withLock {
                     if hasBecomeAvailable {
-                        return (true, false)
+                        cancelledBeforeRegistration.remove(waiterID)
+                        return .resumeImmediately
+                    }
+                    if cancelledBeforeRegistration.remove(waiterID) != nil || Task.isCancelled {
+                        return .failCancelled
                     }
                     waiters[waiterID] = continuation
                     let needsObserver = (observationToken == nil)
-                    return (false, needsObserver)
+                    return .wait(installObserver: needsObserver)
                 }
 
-                if alreadyAvailable {
+                switch action {
+                case .resumeImmediately:
                     continuation.resume()
                     return
-                }
-
-                if shouldObserve {
-                    let token = provider.observeAvailability { [weak self] in
-                        self?.markAvailable()
-                    }
-                    lock.withLock {
-                        if hasBecomeAvailable {
-                            // Became available while installing observer; drop token.
-                        } else if observationToken == nil {
-                            observationToken = token
+                case .failCancelled:
+                    continuation.resume(throwing: CancellationError())
+                    return
+                case .wait(let installObserver):
+                    if installObserver {
+                        let token = provider.observeAvailability { [weak self] in
+                            self?.markAvailable()
+                        }
+                        lock.withLock {
+                            if !hasBecomeAvailable && !waiters.isEmpty && observationToken == nil {
+                                observationToken = token
+                            }
                         }
                     }
-                }
 
-                // Re-check after registering the observer to close the check-then-observe race.
-                if provider.isProtectedDataAvailable {
-                    markAvailable()
+                    // Re-check after registering observer to close check-then-observe race.
+                    if provider.isProtectedDataAvailable {
+                        markAvailable()
+                    }
                 }
             }
         } onCancel: { [weak self] in
@@ -179,6 +191,7 @@ public final class ProtectedDataGate: @unchecked Sendable {
             guard !hasBecomeAvailable else { return [] }
             hasBecomeAvailable = true
             observationToken = nil
+            cancelledBeforeRegistration.removeAll()
             let pending = Array(waiters.values)
             waiters.removeAll()
             return pending
@@ -190,11 +203,16 @@ public final class ProtectedDataGate: @unchecked Sendable {
 
     private func cancelWaiter(id: UUID) {
         let continuation = lock.withLock { () -> CheckedContinuation<Void, any Error>? in
-            let removed = waiters.removeValue(forKey: id)
-            if waiters.isEmpty {
-                observationToken = nil
+            if let removed = waiters.removeValue(forKey: id) {
+                if waiters.isEmpty {
+                    observationToken = nil
+                }
+                return removed
             }
-            return removed
+            if !hasBecomeAvailable {
+                cancelledBeforeRegistration.insert(id)
+            }
+            return nil
         }
         continuation?.resume(throwing: CancellationError())
     }

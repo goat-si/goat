@@ -6,6 +6,7 @@ private final class FakeBackgroundTaskRunner: SuspensionBackgroundTaskRunner, @u
     private let lock = NSLock()
     private var nextID: Int = 1
     private(set) var activeTasks: [Int: (name: String, expiration: @Sendable () -> Void)] = [:]
+    private(set) var allExpirations: [Int: @Sendable () -> Void] = [:]
     private(set) var beganCount: Int = 0
     private(set) var endedCount: Int = 0
 
@@ -15,6 +16,7 @@ private final class FakeBackgroundTaskRunner: SuspensionBackgroundTaskRunner, @u
             nextID += 1
             beganCount += 1
             activeTasks[id] = (name: name, expiration: expiration)
+            allExpirations[id] = expiration
             return id
         }
     }
@@ -29,6 +31,15 @@ private final class FakeBackgroundTaskRunner: SuspensionBackgroundTaskRunner, @u
 
     var activeTaskCount: Int {
         lock.withLock { activeTasks.count }
+    }
+
+    func isActive(_ taskID: Int) -> Bool {
+        lock.withLock { activeTasks[taskID] != nil }
+    }
+
+    func expireTask(id: Int) {
+        let handler = lock.withLock { allExpirations[id] }
+        handler?()
     }
 
     func expireAll() {
@@ -49,10 +60,6 @@ private final class FakeTimerScheduler: SuspensionTimerScheduler, @unchecked Sen
         init(delaySeconds: TimeInterval, action: @escaping @Sendable () -> Void) {
             self.delaySeconds = delaySeconds
             self.action = action
-        }
-
-        var isCancelled: Bool {
-            lock.withLock { cancelled }
         }
 
         func cancel() {
@@ -93,7 +100,12 @@ private final class MockSQLiteParticipant: SuspensionQuiesceParticipant, @unchec
     private(set) var events: [String] = []
     private(set) var lastQuiesceGeneration: UInt64 = 0
     private(set) var lastQuiesceDeadlineMs: Int?
+    private(set) var interruptedGenerations: [UInt64] = []
     var holdOpenUntilExpiration: Bool = false
+
+    // Optional deterministic drain blocker for testing off-queue expiration interruption.
+    var drainStartedSignal: DispatchSemaphore?
+    var drainReleaseGate: DispatchSemaphore?
 
     init(initialOpenHandles: Int = 2) {
         self.openHandles = initialOpenHandles
@@ -103,7 +115,6 @@ private final class MockSQLiteParticipant: SuspensionQuiesceParticipant, @unchec
         lock.withLock { openHandles }
     }
 
-    /// Simulates lazy SQLite reopen when foreground UI accesses cached data.
     func openLazilyOnDemand(handles: Int = 2) {
         lock.withLock {
             openHandles = handles
@@ -117,6 +128,16 @@ private final class MockSQLiteParticipant: SuspensionQuiesceParticipant, @unchec
     }
 
     func quiesceAndClose(generation: UInt64, deadlineMs: Int) {
+        let (started, gate) = lock.withLock { (drainStartedSignal, drainReleaseGate) }
+        if let started, let gate, deadlineMs > 0 {
+            lock.withLock {
+                drainStartedSignal = nil
+                drainReleaseGate = nil
+            }
+            started.signal()
+            gate.wait()
+        }
+
         lock.withLock {
             lastQuiesceGeneration = generation
             lastQuiesceDeadlineMs = deadlineMs
@@ -125,6 +146,15 @@ private final class MockSQLiteParticipant: SuspensionQuiesceParticipant, @unchec
                 openHandles = 0
             }
         }
+    }
+
+    func interruptActiveDrain(generation: UInt64) {
+        let gate = lock.withLock { () -> DispatchSemaphore? in
+            interruptedGenerations.append(generation)
+            openHandles = 0
+            return drainReleaseGate
+        }
+        gate?.signal()
     }
 
     func willEnterForeground() {
@@ -166,7 +196,6 @@ final class GoatSuspensionDriverTests: XCTestCase {
 
         var previousGeneration: UInt64 = 0
         for cycle in 1...50 {
-            // Simulate lazy SQLite connections reopened during active foreground usage
             cacheA.openLazilyOnDemand(handles: 2)
             cacheB.openLazilyOnDemand(handles: 1)
             XCTAssertEqual(coordinator.openConnectionCount, 3)
@@ -194,7 +223,6 @@ final class GoatSuspensionDriverTests: XCTestCase {
             driver.handleDidBecomeActive()
             drainQueues(lifecycleQueue, endQueue)
 
-            // Lazy reopen invariant: foreground resume itself must NOT eagerly open SQLite handles.
             XCTAssertEqual(coordinator.openConnectionCount, 0)
             XCTAssertFalse(driver.hasOpenGraceTask, "Cycle \(cycle): grace task must end on didBecomeActive")
             XCTAssertEqual(taskRunner.activeTaskCount, 0, "Cycle \(cycle): zero leaked background tasks")
@@ -203,6 +231,127 @@ final class GoatSuspensionDriverTests: XCTestCase {
         XCTAssertEqual(taskRunner.beganCount, taskRunner.endedCount)
         XCTAssertEqual(taskRunner.activeTaskCount, 0)
         driver.stopObservingLifecycle()
+    }
+
+    func testSceneNotificationDrivenLifecycleDrivesAllFourPhasesWithoutDelegateCallbacks() {
+        let center = NotificationCenter()
+        let names = SuspensionLifecycleNotifications(
+            willResignActive: Notification.Name("test.scene.willResignActive"),
+            didEnterBackground: Notification.Name("test.scene.didEnterBackground"),
+            willEnterForeground: Notification.Name("test.scene.willEnterForeground"),
+            didBecomeActive: Notification.Name("test.scene.didBecomeActive")
+        )
+        let lifecycleQueue = DispatchQueue(label: "si.goat.tests.scene.lifecycle")
+        let endQueue = DispatchQueue(label: "si.goat.tests.scene.end")
+        let coordinator = SerialSuspensionCoordinator(queue: lifecycleQueue, endQueue: endQueue)
+        let taskRunner = FakeBackgroundTaskRunner()
+        let participant = MockSQLiteParticipant(initialOpenHandles: 2)
+        coordinator.register(participant)
+
+        let driver = GoatSuspensionDriver(
+            target: coordinator,
+            taskRunner: taskRunner,
+            graceScheduler: FakeTimerScheduler(),
+            marksScheduler: FakeTimerScheduler(),
+            notificationCenter: center,
+            notifications: names
+        )
+        driver.handleDidFinishLaunching(inBackground: false)
+
+        // Post notifications only (no delegate callbacks, matching SwiftUI scene-based apps).
+        center.post(name: names.willResignActive, object: nil)
+        // Duplicate call via delegate must be deduplicated cleanly.
+        driver.handleWillResignActive()
+        drainQueues(lifecycleQueue, endQueue)
+        XCTAssertEqual(coordinator.currentState, .inactive)
+        XCTAssertTrue(driver.hasOpenGraceTask)
+        XCTAssertEqual(participant.events.filter { $0 == "pauseWrites" }.count, 1)
+
+        center.post(name: names.didEnterBackground, object: nil)
+        drainQueues(lifecycleQueue, endQueue)
+        XCTAssertEqual(coordinator.currentState, .background)
+        XCTAssertEqual(participant.openConnectionCount, 0)
+
+        center.post(name: names.willEnterForeground, object: nil)
+        center.post(name: names.didBecomeActive, object: nil)
+        // Duplicate active notification must not double-dispatch.
+        driver.handleDidBecomeActive()
+        drainQueues(lifecycleQueue, endQueue)
+        XCTAssertEqual(coordinator.currentState, .active)
+        XCTAssertFalse(driver.hasOpenGraceTask)
+        XCTAssertEqual(participant.events.filter { $0 == "didBecomeActive" }.count, 1)
+        XCTAssertEqual(taskRunner.activeTaskCount, 0)
+        driver.stopObservingLifecycle()
+    }
+
+    func testExpirationInterruptsBlockedDrainImmediatelyOffSerialQueue() {
+        let lifecycleQueue = DispatchQueue(label: "si.goat.tests.blocked.lifecycle")
+        let endQueue = DispatchQueue(label: "si.goat.tests.blocked.end")
+        let coordinator = SerialSuspensionCoordinator(queue: lifecycleQueue, endQueue: endQueue)
+        let taskRunner = FakeBackgroundTaskRunner()
+        let participant = MockSQLiteParticipant(initialOpenHandles: 2)
+
+        let started = DispatchSemaphore(value: 0)
+        let gate = DispatchSemaphore(value: 0)
+        participant.drainStartedSignal = started
+        participant.drainReleaseGate = gate
+        coordinator.register(participant)
+
+        coordinator.didEnterBackground(tasks: taskRunner, deadlineMs: 1_500)
+        // Wait until serial lifecycle queue is deterministically blocked inside the 1,500 ms drain.
+        XCTAssertEqual(started.wait(timeout: .now() + .seconds(2)), .success)
+        XCTAssertEqual(participant.openConnectionCount, 2)
+        XCTAssertTrue(coordinator.hasOpenBackgroundTask)
+
+        // Expiration fires while the serial queue is blocked -> MUST interrupt immediately off-queue!
+        taskRunner.expireAll()
+        XCTAssertEqual(participant.openConnectionCount, 0)
+        XCTAssertEqual(participant.interruptedGenerations, [1])
+
+        // Release gate and drain to verify clean task closure.
+        gate.signal()
+        drainQueues(lifecycleQueue, endQueue)
+        XCTAssertFalse(coordinator.hasOpenBackgroundTask)
+        XCTAssertEqual(taskRunner.activeTaskCount, 0)
+    }
+
+    func testStaleExpirationFromEarlierBackgroundNeverEndsNewerBackgroundTask() {
+        let lifecycleQueue = DispatchQueue(label: "si.goat.tests.epoch.lifecycle")
+        let endQueue = DispatchQueue(label: "si.goat.tests.epoch.end")
+        let coordinator = SerialSuspensionCoordinator(queue: lifecycleQueue, endQueue: endQueue)
+        let taskRunner = FakeBackgroundTaskRunner()
+        let participant = MockSQLiteParticipant(initialOpenHandles: 2)
+        participant.holdOpenUntilExpiration = true
+        coordinator.register(participant)
+
+        // Background A begins task #1 (epoch 1) and blocks drain A.
+        let startedA = DispatchSemaphore(value: 0)
+        let gateA = DispatchSemaphore(value: 0)
+        participant.drainStartedSignal = startedA
+        participant.drainReleaseGate = gateA
+        coordinator.didEnterBackground(tasks: taskRunner, deadlineMs: 1_500)
+        XCTAssertEqual(startedA.wait(timeout: .now() + .seconds(2)), .success)
+
+        // Foreground interrupts epoch 1 (ends task #1), then Background B starts task #2 (epoch 3).
+        coordinator.willEnterForeground()
+        coordinator.didBecomeActive()
+        coordinator.didEnterBackground(tasks: taskRunner, deadlineMs: 1_500)
+        XCTAssertTrue(taskRunner.isActive(2), "Background B task #2 must be active")
+
+        // Stale expiration callback from task #1 (epoch 1) fires late!
+        taskRunner.expireTask(id: 1)
+        gateA.signal()
+        drainQueues(lifecycleQueue, endQueue)
+
+        // Background B's task #2 MUST NOT have been ended by stale expiration A.
+        XCTAssertTrue(taskRunner.isActive(2), "Stale expiration from Background A must NEVER end Background B's task")
+        XCTAssertTrue(coordinator.hasOpenBackgroundTask)
+
+        // Now expire task #2 cleanly.
+        taskRunner.expireTask(id: 2)
+        drainQueues(lifecycleQueue, endQueue)
+        XCTAssertEqual(participant.openConnectionCount, 0)
+        XCTAssertEqual(taskRunner.activeTaskCount, 0)
     }
 
     func testBackgroundLaunchKeepsLateRegisteredParticipantClosedImmediately() {
@@ -225,41 +374,6 @@ final class GoatSuspensionDriverTests: XCTestCase {
         XCTAssertEqual(lateParticipant.openConnectionCount, 0)
         XCTAssertEqual(lateParticipant.lastQuiesceDeadlineMs, 0)
         XCTAssertTrue(coordinator.isQuiescent)
-        driver.stopObservingLifecycle()
-    }
-
-    func testBackgroundTaskExpirationForcesImmediateZeroDeadlineCloseAndEndsTask() {
-        let lifecycleQueue = DispatchQueue(label: "si.goat.tests.expire.lifecycle")
-        let endQueue = DispatchQueue(label: "si.goat.tests.expire.end")
-        let coordinator = SerialSuspensionCoordinator(queue: lifecycleQueue, endQueue: endQueue)
-        let taskRunner = FakeBackgroundTaskRunner()
-        let participant = MockSQLiteParticipant(initialOpenHandles: 2)
-        participant.holdOpenUntilExpiration = true
-        coordinator.register(participant)
-
-        let driver = GoatSuspensionDriver(
-            target: coordinator,
-            taskRunner: taskRunner,
-            graceScheduler: FakeTimerScheduler(),
-            marksScheduler: FakeTimerScheduler()
-        )
-        driver.handleDidFinishLaunching(inBackground: false)
-        driver.handleDidEnterBackground()
-        drainQueues(lifecycleQueue, endQueue)
-
-        // Participant refused the 1500ms close, so the background task remains open until expiration.
-        XCTAssertEqual(participant.openConnectionCount, 2)
-        XCTAssertTrue(coordinator.hasOpenBackgroundTask)
-        XCTAssertEqual(taskRunner.activeTaskCount, 1)
-
-        // Simulate iOS invoking background task expiration handler.
-        taskRunner.expireAll()
-        drainQueues(lifecycleQueue, endQueue)
-
-        XCTAssertEqual(participant.lastQuiesceDeadlineMs, 0)
-        XCTAssertEqual(participant.openConnectionCount, 0)
-        XCTAssertFalse(coordinator.hasOpenBackgroundTask)
-        XCTAssertEqual(taskRunner.activeTaskCount, 0)
         driver.stopObservingLifecycle()
     }
 
@@ -294,12 +408,10 @@ final class GoatSuspensionDriverTests: XCTestCase {
         XCTAssertTrue(driver.hasOpenGraceTask)
         XCTAssertEqual(graceScheduler.timers.first?.delaySeconds, 5.0)
 
-        // Fire the 5s grace timeout -> grace task ends cleanly.
         graceScheduler.fireAll(matchingDelay: 5.0)
         XCTAssertFalse(driver.hasOpenGraceTask)
         XCTAssertEqual(taskRunner.activeTaskCount, 0)
 
-        // Enter background -> fire 10s mark, then return to foreground before 30s mark.
         driver.handleDidEnterBackground()
         marksScheduler.fireAll(matchingDelay: 10.0)
         XCTAssertEqual(recorder.snapshot, [10_000])

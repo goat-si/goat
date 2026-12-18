@@ -7,14 +7,20 @@ struct GoatMobileiOSApp: App {
     @UIApplicationDelegateAdaptor(GoatAppDelegate.self) private var appDelegate
     #endif
 
-    private let identity = GoatAppIdentity.current()
-
     var body: some Scene {
         WindowGroup {
+            #if canImport(UIKit)
             GoatAppRootView(
                 client: UnconfiguredGoatCoreClient(),
-                identity: identity
+                identity: appDelegate.bootstrap.identity,
+                protectedDataGate: appDelegate.bootstrap.protectedDataGate
             )
+            #else
+            GoatAppRootView(
+                client: UnconfiguredGoatCoreClient(),
+                identity: .current()
+            )
+            #endif
         }
     }
 }

@@ -1,20 +1,19 @@
 import Foundation
 
-/// Global WebView LRU pool caps (`2` foreground / `1` background / `0` memory warning),
-/// `WKContentRuleList` external-network blocking (`https?://` and `wss?://`), and double-rAF reveal helper
-/// for sandboxed inline visuals (`live-html`, `chart-json`, `mermaid`).
+/// Global WebView LRU pool caps aligned with `apps/mobile/modules/goat-thread-feed/ios/FeedPolicies.swift:89-108`:
+/// `normal = 2`, `memoryWarning = 1`, `background = 0`.
 public enum GoatWebViewPoolState: Sendable, Equatable {
-    case foregroundActive
-    case backgrounded
+    case normal
     case memoryWarning
+    case background
 
     public var capacity: Int {
         switch self {
-        case .foregroundActive:
+        case .normal:
             return 2
-        case .backgrounded:
-            return 1
         case .memoryWarning:
+            return 1
+        case .background:
             return 0
         }
     }
@@ -26,7 +25,7 @@ public struct GoatWebViewLRUPolicy<Key: Hashable & Sendable>: Sendable {
     /// Ordered from least-recently-used (`first`) to most-recently-used (`last`).
     public private(set) var lruOrder: [Key] = []
 
-    public init(state: GoatWebViewPoolState = .foregroundActive) {
+    public init(state: GoatWebViewPoolState = .normal) {
         self.state = state
     }
 
@@ -47,7 +46,7 @@ public struct GoatWebViewLRUPolicy<Key: Hashable & Sendable>: Sendable {
         return trimToCapacity()
     }
 
-    /// Transitions lifecycle state (`2 -> 1 -> 0`) and returns keys evicted in LRU order.
+    /// Transitions lifecycle state (`normal: 2 -> memoryWarning: 1 -> background: 0`) and returns evicted keys in LRU order.
     @discardableResult
     public mutating func transition(to newState: GoatWebViewPoolState) -> [Key] {
         state = newState

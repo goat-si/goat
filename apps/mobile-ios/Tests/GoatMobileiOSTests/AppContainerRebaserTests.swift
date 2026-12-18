@@ -22,6 +22,21 @@ final class AppContainerRebaserTests: XCTestCase {
         )
     }
 
+    func testRebasesCaseInsensitiveContainerPathAndLocalhostFileURI() {
+        let oldURI = "file://localhost/var/mobile/containers/data/application/\(oldContainerUUID)/documents/t3-composer-attachments/\(fileUUID)-clip.png"
+        let currentDocs = "file:///var/mobile/containers/data/application/\(newContainerUUID)/documents"
+
+        let resolved = AppContainerRebaser.resolveOwnedComposerAttachmentFileURI(
+            oldURI,
+            currentDocumentsDirectoryURI: currentDocs
+        )
+
+        XCTAssertEqual(
+            resolved,
+            "file:///var/mobile/containers/data/application/\(newContainerUUID)/documents/t3-composer-attachments/\(fileUUID)-clip.png"
+        )
+    }
+
     func testPreservesNonGeneratedFilenameWithinSameContainer() {
         let currentDocs = "file:///var/mobile/Containers/Data/Application/\(newContainerUUID)/Documents"
         let sameContainerURI = "\(currentDocs)/t3-composer-attachments/plain-note.txt"

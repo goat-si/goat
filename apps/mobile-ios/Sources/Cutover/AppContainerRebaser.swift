@@ -91,10 +91,13 @@ public enum AppContainerRebaser {
     private static func normalizedFileURIPath(_ uriString: String) -> String? {
         guard let components = URLComponents(string: uriString),
               components.scheme?.lowercased() == "file",
-              (components.host ?? "").isEmpty,
               components.query == nil,
               components.fragment == nil
         else {
+            return nil
+        }
+        let host = (components.host ?? "").lowercased()
+        guard host.isEmpty || host == "localhost" else {
             return nil
         }
         guard let decodedPath = components.percentEncodedPath.removingPercentEncoding else {
@@ -143,6 +146,7 @@ public enum AppContainerRebaser {
 
     private static func iOSContainerPrefix(in documentPath: String) -> String? {
         let pattern = /^(.*\/Containers\/Data\/Application\/)[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}\/Documents$/
+            .ignoresCase()
         guard let match = documentPath.firstMatch(of: pattern) else {
             return nil
         }

@@ -9,12 +9,19 @@ public enum WorkspaceLoadState: Sendable, Equatable {
     case failed(String)
 }
 
-/// Thin root ViewModel coordinating the 4 fixed workspace tabs and protocol-backed snapshots.
+/// Thin root ViewModel coordinating the 4 fixed workspace tabs, startup protected-data gating,
+/// stable per-thread detail ViewModel ownership, and protocol-backed snapshots.
 @Observable
 @MainActor
 public final class WorkspaceViewModel {
+    private struct ThreadDetailKey: Hashable {
+        let machineID: String?
+        let threadID: String
+    }
+
     public let client: any GoatCoreClientProtocol
     public let identity: GoatAppIdentity
+    public let protectedDataGate: ProtectedDataGate?
 
     public var selectedTab: WorkspaceTab = .threads
     public var selectedThreadID: String?
@@ -22,12 +29,16 @@ public final class WorkspaceViewModel {
     public var isMachinePickerPresented: Bool = false
     public private(set) var loadState: WorkspaceLoadState = .idle
 
+    private var detailViewModels: [ThreadDetailKey: ThreadDetailViewModel] = [:]
+
     public init(
         client: any GoatCoreClientProtocol,
-        identity: GoatAppIdentity = .current()
+        identity: GoatAppIdentity = .current(),
+        protectedDataGate: ProtectedDataGate? = nil
     ) {
         self.client = client
         self.identity = identity
+        self.protectedDataGate = protectedDataGate
     }
 
     public var snapshot: WorkspaceSnapshot? {
@@ -45,13 +56,30 @@ public final class WorkspaceViewModel {
         snapshot?.accountInitials ?? "G"
     }
 
+    /// Returns a stable `ThreadDetailViewModel` scoped by active machine + thread ID so SwiftUI
+    /// view body recomputation never discards in-progress composer drafts or scroll state.
+    public func detailViewModel(for threadID: String) -> ThreadDetailViewModel {
+        let key = ThreadDetailKey(machineID: snapshot?.activeMachine?.id, threadID: threadID)
+        if let existing = detailViewModels[key] {
+            return existing
+        }
+        let created = ThreadDetailViewModel(threadID: threadID, client: client)
+        detailViewModels[key] = created
+        return created
+    }
+
     public func refresh() async {
         if case .idle = loadState {
             loadState = .loading
         }
         do {
+            if let protectedDataGate {
+                try await protectedDataGate.waitUntilAvailable()
+            }
             let next = try await client.loadWorkspaceSnapshot()
             loadState = .loaded(next)
+        } catch is CancellationError {
+            return
         } catch {
             loadState = .failed(error.localizedDescription)
         }

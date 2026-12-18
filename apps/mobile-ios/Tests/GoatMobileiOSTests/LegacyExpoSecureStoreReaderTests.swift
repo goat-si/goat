@@ -3,7 +3,7 @@ import Security
 import XCTest
 @testable import GoatMobileiOSCore
 
-private final class FakeProtectedDataProvider: ProtectedDataAvailabilityProvider, @unchecked Sendable {
+final class FakeProtectedDataProvider: ProtectedDataAvailabilityProvider, @unchecked Sendable {
     private let lock = NSLock()
     private var available: Bool
     private var handlers: [UUID: @Sendable () -> Void] = [:]
@@ -151,6 +151,25 @@ final class LegacyExpoSecureStoreReaderTests: XCTestCase {
         XCTAssertTrue(backend.recordedQueries.isEmpty, "Pre-unlock gate must block Keychain query before unlock")
     }
 
+    func testPreCancelledWaitUntilAvailableFailsImmediatelyWithoutHanging() async {
+        let provider = FakeProtectedDataProvider(available: false)
+        let gate = ProtectedDataGate(provider: provider)
+
+        let task = Task {
+            try await gate.waitUntilAvailable()
+        }
+        task.cancel()
+
+        do {
+            try await task.value
+            XCTFail("Expected CancellationError for pre-cancelled waiter")
+        } catch is CancellationError {
+            // Expected: did not suspend waiting for unlock
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+    }
+
     func testAsyncReadWaitsForProtectedDataUnlockThenDecodesLegacyMachines() async throws {
         let provider = FakeProtectedDataProvider(available: false)
         let gate = ProtectedDataGate(provider: provider)
@@ -171,7 +190,6 @@ final class LegacyExpoSecureStoreReaderTests: XCTestCase {
             try await reader.readPenMachineIDs()
         }
 
-        // Yield once and verify the read is still gated before unlock.
         await Task.yield()
         XCTAssertTrue(backend.recordedQueries.isEmpty)
 
@@ -184,6 +202,75 @@ final class LegacyExpoSecureStoreReaderTests: XCTestCase {
         XCTAssertEqual(query.accountData, Data(LegacyExpoSecureStoreKeys.penMachinesIndex.utf8))
         XCTAssertEqual(query.genericData, Data(LegacyExpoSecureStoreKeys.penMachinesIndex.utf8))
         XCTAssertEqual(query.accessGroup, "U9ATA49N28.si.goat.goat2.mobile")
+    }
+
+    func testMigratingStorageFallsBackToLegacyT3CodeAliasAndMigratesUnderCanonicalKey() async throws {
+        let gate = ProtectedDataGate(provider: FakeProtectedDataProvider(available: true))
+        let backend = InMemoryKeychainBackend()
+        // Pre-rename installation retaining ONLY t3code.pen.machines
+        backend.seedLegacy(service: "app:no-auth", logicalKey: "t3code.pen.machines", value: "[\"node-legacy\"]")
+
+        let reader = LegacyExpoSecureStoreReader(backend: backend, protectedDataGate: gate)
+        let ids = try await reader.readPenMachineIDs()
+        XCTAssertEqual(ids, ["node-legacy"])
+
+        let outcome = try reader.migrateKeyToNativeStorage(
+            forKey: LegacyExpoSecureStoreKeys.penMachinesIndex,
+            namespace: .migratingStorage
+        )
+        XCTAssertEqual(
+            outcome,
+            .migrated(
+                matchedService: "app:no-auth",
+                matchedKey: "t3code.pen.machines",
+                accessibility: .afterFirstUnlock
+            )
+        )
+        // Migrated entry is saved under canonical `goat.pen.machines` while legacy `t3code.pen.machines` stays intact
+        XCTAssertNotNil(
+            backend.storedRecord(
+                service: LegacyExpoSecureStoreReader.defaultNativeService,
+                logicalKey: LegacyExpoSecureStoreKeys.penMachinesIndex
+            )
+        )
+        XCTAssertNotNil(backend.storedRecord(service: "app:no-auth", logicalKey: "t3code.pen.machines"))
+    }
+
+    func testMigratingStorageTombstonePreventsResurrectingLegacyT3CodeValue() async throws {
+        let gate = ProtectedDataGate(provider: FakeProtectedDataProvider(available: true))
+        let backend = InMemoryKeychainBackend()
+        backend.seedLegacy(
+            service: "app:no-auth",
+            logicalKey: LegacyExpoSecureStoreKeys.penMachinesIndex,
+            value: LegacyExpoSecureStoreKeys.removedStorageTombstone
+        )
+        backend.seedLegacy(
+            service: "app:no-auth",
+            logicalKey: "t3code.pen.machines",
+            value: "[\"revoked-node\"]"
+        )
+
+        let reader = LegacyExpoSecureStoreReader(backend: backend, protectedDataGate: gate)
+        let ids = try await reader.readPenMachineIDs()
+        XCTAssertNil(ids, "Removal tombstone must suppress legacy t3code fallback and never fail JSON decode")
+
+        let outcome = try reader.migrateKeyToNativeStorage(
+            forKey: LegacyExpoSecureStoreKeys.penMachinesIndex,
+            namespace: .migratingStorage
+        )
+        XCTAssertEqual(outcome, .notPresent)
+        XCTAssertTrue(backend.recordedWrites.isEmpty)
+    }
+
+    func testNativeSecretStoreDoesNotAdoptLegacyAliasOrTombstone() async throws {
+        let gate = ProtectedDataGate(provider: FakeProtectedDataProvider(available: true))
+        let backend = InMemoryKeychainBackend()
+        let key = LegacyExpoSecureStoreKeys.penNoisePrivateKey(publicKey: "pk_123")
+        backend.seedLegacy(service: "app:no-auth", logicalKey: "t3code.pen.key.pk_123", value: "old-key")
+
+        let reader = LegacyExpoSecureStoreReader(backend: backend, protectedDataGate: gate)
+        let value = try await reader.readString(forKey: key, namespace: .nativeSecretStore)
+        XCTAssertNil(value, "nativeSecretStore must not adopt t3code.* aliases")
     }
 
     func testServiceSearchOrderFallsBackFromNoAuthToUnsuffixedApp() async throws {
@@ -200,16 +287,24 @@ final class LegacyExpoSecureStoreReaderTests: XCTestCase {
         XCTAssertEqual(backend.recordedQueries.map(\.service), ["app:no-auth", "app"])
     }
 
-    func testAuthModeServiceSuffixesMatchExpoSecureStore58() {
+    func testAuthModeServiceSuffixesMatchPublishedExpo58AndRejectBiometricDowngrade() {
         let gate = ProtectedDataGate(provider: FakeProtectedDataProvider(available: true))
         let reader = LegacyExpoSecureStoreReader(backend: InMemoryKeychainBackend(), protectedDataGate: gate)
 
         XCTAssertEqual(reader.candidateServices(authMode: .noAuth), ["app:no-auth", "app"])
         XCTAssertEqual(reader.candidateServices(authMode: .biometricAuth), ["app:auth", "app"])
-        XCTAssertEqual(
-            reader.candidateServices(authMode: .deviceCredentialsAuth),
-            ["app:auth-deviceCredentials", "app"]
-        )
+
+        XCTAssertThrowsError(
+            try reader.migrateKeyToNativeStorage(
+                forKey: LegacyExpoSecureStoreKeys.phoneIdentityV1,
+                authMode: .biometricAuth
+            )
+        ) { error in
+            XCTAssertEqual(
+                error as? LegacySecureStoreError,
+                .authenticatedMigrationUnsupported(key: LegacyExpoSecureStoreKeys.phoneIdentityV1)
+            )
+        }
     }
 
     func testInteractionNotAllowedPostponesMigrationAndNeverTreatsAsMissing() throws {
@@ -245,9 +340,11 @@ final class LegacyExpoSecureStoreReaderTests: XCTestCase {
         let reader = LegacyExpoSecureStoreReader(backend: backend, protectedDataGate: gate)
         let outcome = try reader.migrateKeyToNativeStorage(forKey: dekKey)
 
-        XCTAssertEqual(outcome, .migrated(matchedService: "app:no-auth", accessibility: .afterFirstUnlock))
+        XCTAssertEqual(
+            outcome,
+            .migrated(matchedService: "app:no-auth", matchedKey: dekKey, accessibility: .afterFirstUnlock)
+        )
 
-        // Native item exists with kSecAttrAccessibleAfterFirstUnlock and exact bytes
         let migrated = try XCTUnwrap(
             backend.storedRecord(service: LegacyExpoSecureStoreReader.defaultNativeService, logicalKey: dekKey)
         )
@@ -256,10 +353,7 @@ final class LegacyExpoSecureStoreReaderTests: XCTestCase {
             String(data: migrated.data, encoding: .utf8),
             "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
         )
-
-        // Legacy Expo item MUST remain intact during preview/rollout
-        let legacyStillPresent = backend.storedRecord(service: "app:no-auth", logicalKey: dekKey)
-        XCTAssertNotNil(legacyStillPresent)
+        XCTAssertNotNil(backend.storedRecord(service: "app:no-auth", logicalKey: dekKey))
     }
 
     func testMigrateDeviceOnlyKeysPreservesWhenUnlockedThisDeviceOnly() throws {
@@ -289,7 +383,11 @@ final class LegacyExpoSecureStoreReaderTests: XCTestCase {
             let outcome = try reader.migrateKeyToNativeStorage(forKey: deviceOnlyKey)
             XCTAssertEqual(
                 outcome,
-                .migrated(matchedService: "app:no-auth", accessibility: .whenUnlockedThisDeviceOnly)
+                .migrated(
+                    matchedService: "app:no-auth",
+                    matchedKey: deviceOnlyKey,
+                    accessibility: .whenUnlockedThisDeviceOnly
+                )
             )
         }
     }

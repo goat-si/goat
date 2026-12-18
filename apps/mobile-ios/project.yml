@@ -43,10 +43,6 @@ targets:
     dependencies:
       - package: GoatMobileiOS
         product: GoatMobileiOSCore
-    info:
-      path: SupportingFiles/Info.plist
-    entitlements:
-      path: SupportingFiles/GOAT2Native.entitlements
     settings:
       base:
         INFOPLIST_FILE: SupportingFiles/Info.plist
@@ -68,10 +64,6 @@ targets:
     dependencies:
       - package: GoatMobileiOS
         product: GoatMobileiOSCore
-    info:
-      path: SupportingFiles/Info.plist
-    entitlements:
-      path: SupportingFiles/GOAT2NativeDev.entitlements
     settings:
       base:
         INFOPLIST_FILE: SupportingFiles/Info.plist
@@ -88,6 +80,9 @@ targets:
     sources:
       - path: Tests/GoatMobileiOSTests
     dependencies:
-      - target: GOAT2Native
       - package: GoatMobileiOS
         product: GoatMobileiOSCore
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: si.goat.goat2.native.tests

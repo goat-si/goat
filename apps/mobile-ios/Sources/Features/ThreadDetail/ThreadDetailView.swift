@@ -58,15 +58,16 @@ public final class ThreadDetailViewModel {
     }
 
     public func sendDraft() async {
-        let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawDraft = draftText
+        let trimmed = rawDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !isSending else { return }
         isSending = true
         sendErrorMessage = nil
+        draftText = ""
         defer { isSending = false }
 
         do {
             let appended = try await client.sendMessage(threadID: threadID, text: trimmed)
-            draftText = ""
             if case .loaded(let existing) = loadState {
                 let updated = ThreadDetailSnapshot(
                     summary: existing.summary,
@@ -77,6 +78,12 @@ public final class ThreadDetailViewModel {
             }
         } catch {
             sendErrorMessage = error.localizedDescription
+            // Restore failed submission without overwriting any new text typed during the in-flight send.
+            if draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                draftText = rawDraft
+            } else {
+                draftText = "\(rawDraft)\n\(draftText)"
+            }
         }
     }
 }

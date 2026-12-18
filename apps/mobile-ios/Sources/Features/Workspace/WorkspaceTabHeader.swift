@@ -38,9 +38,9 @@ public struct WorkspaceTabHeader<CenterContent: View>: View {
                     .frame(width: 32, height: 32)
                     .background(palette.primary.color)
                     .clipShape(Circle())
+                    .goatMinTouchTarget()
             }
             .buttonStyle(.plain)
-            .goatMinTouchTarget()
             .accessibilityLabel("Account and connections")
 
             Spacer(minLength: 4)
@@ -64,9 +64,9 @@ public struct WorkspaceTabHeader<CenterContent: View>: View {
                         Circle()
                             .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
                     )
+                    .goatMinTouchTarget()
             }
             .buttonStyle(.plain)
-            .goatMinTouchTarget()
             .accessibilityLabel(trailingAccessibilityLabel)
         }
         .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)

@@ -76,12 +76,7 @@ public struct WorkspaceShellView: View {
             }
             .background(palette.screen.color.ignoresSafeArea())
             .navigationDestination(item: $viewModel.selectedThreadID) { threadID in
-                ThreadDetailView(
-                    viewModel: ThreadDetailViewModel(
-                        threadID: threadID,
-                        client: viewModel.client
-                    )
-                )
+                ThreadDetailView(viewModel: viewModel.detailViewModel(for: threadID))
             }
         }
     }
@@ -113,14 +108,14 @@ public struct WorkspaceShellView: View {
                             }
                         }
                         Text(tab.title)
-                            .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                            .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
                             .foregroundStyle(
                                 isSelected ? palette.primary.color : palette.foregroundMuted.color
                             )
                             .lineLimit(1)
                     }
                     .frame(maxWidth: .infinity)
-                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                    .frame(minWidth: GoatTokens.Layout.minTouchTarget, minHeight: GoatTokens.Layout.minTouchTarget)
                     .padding(.vertical, 6)
                     .background(
                         isSelected
@@ -128,6 +123,7 @@ public struct WorkspaceShellView: View {
                             : Color.clear
                     )
                     .clipShape(Capsule())
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(tabAccessibilityLabel(tab))
@@ -184,12 +180,7 @@ public struct WorkspaceShellView: View {
                 .background(palette.screen.color)
         } detail: {
             if let threadID = viewModel.selectedThreadID {
-                ThreadDetailView(
-                    viewModel: ThreadDetailViewModel(
-                        threadID: threadID,
-                        client: viewModel.client
-                    )
-                )
+                ThreadDetailView(viewModel: viewModel.detailViewModel(for: threadID))
             } else {
                 VStack(spacing: 10) {
                     Image(systemName: "text.alignleft")

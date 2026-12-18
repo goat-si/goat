@@ -1,16 +1,22 @@
 import SwiftUI
 
-/// Root SwiftUI container connecting `GoatAppIdentity`, `GoatCoreClientProtocol`, and `WorkspaceShellView`.
+/// Root SwiftUI container connecting `GoatAppIdentity`, `ProtectedDataGate`, `GoatCoreClientProtocol`,
+/// and `WorkspaceShellView`.
 public struct GoatAppRootView: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var workspaceViewModel: WorkspaceViewModel
 
     public init(
         client: any GoatCoreClientProtocol = UnconfiguredGoatCoreClient(),
-        identity: GoatAppIdentity = .current()
+        identity: GoatAppIdentity = .current(),
+        protectedDataGate: ProtectedDataGate? = nil
     ) {
         _workspaceViewModel = State(
-            initialValue: WorkspaceViewModel(client: client, identity: identity)
+            initialValue: WorkspaceViewModel(
+                client: client,
+                identity: identity,
+                protectedDataGate: protectedDataGate
+            )
         )
     }
 

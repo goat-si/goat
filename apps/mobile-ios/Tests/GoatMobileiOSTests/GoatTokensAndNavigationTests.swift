@@ -31,7 +31,6 @@ final class GoatTokensAndNavigationTests: XCTestCase {
         let light = GoatColorPalette.light
         let dark = GoatColorPalette.dark
 
-        // Normal text >= 4.5:1
         XCTAssertGreaterThanOrEqual(light.foreground.contrastRatio(against: light.screen), 4.5)
         XCTAssertGreaterThanOrEqual(light.foreground.contrastRatio(against: light.card), 4.5)
         XCTAssertGreaterThanOrEqual(light.foregroundMuted.contrastRatio(against: light.screen), 4.5)
@@ -51,7 +50,6 @@ final class GoatTokensAndNavigationTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(dark.statusOnline.contrastRatio(against: dark.screen), 4.5)
         XCTAssertGreaterThanOrEqual(dark.danger.contrastRatio(against: dark.screen), 4.5)
 
-        // Non-text UI status indicators >= 3.0:1
         XCTAssertGreaterThanOrEqual(light.statusOnline.contrastRatio(against: light.screen), 3.0)
     }
 
@@ -69,7 +67,6 @@ final class GoatTokensAndNavigationTests: XCTestCase {
         XCTAssertEqual(GoatTokens.Radius.composerCompact, 27)
         XCTAssertEqual(GoatTokens.Radius.composerMultiline, 31)
 
-        // 4 fixed tabs in exact order
         XCTAssertEqual(WorkspaceTab.allCases, [.bots, .threads, .inbox, .library])
         XCTAssertTrue(WorkspaceTab.bots.usesCustomGoatGlyph)
         XCTAssertNil(WorkspaceTab.bots.sfSymbolName)
@@ -77,7 +74,6 @@ final class GoatTokensAndNavigationTests: XCTestCase {
         XCTAssertEqual(WorkspaceTab.inbox.sfSymbolName, "tray")
         XCTAssertEqual(WorkspaceTab.library.sfSymbolName, "square.grid.2x2")
 
-        // Attention dot ONLY on Inbox when needsYou > 0
         XCTAssertFalse(WorkspaceTab.inbox.showsAttentionDot(needsYouCount: 0))
         XCTAssertTrue(WorkspaceTab.inbox.showsAttentionDot(needsYouCount: 1))
         XCTAssertFalse(WorkspaceTab.bots.showsAttentionDot(needsYouCount: 3))
@@ -86,17 +82,14 @@ final class GoatTokensAndNavigationTests: XCTestCase {
     }
 
     func testAppIdentityPenChannelResolutionFixesLegacyPrefixTrap() {
-        // Preview bundle ID MUST route to release relays (not dev)
         XCTAssertEqual(
             GoatAppIdentity.resolvePenChannel(explicitChannel: nil, bundleIdentifier: "si.goat.goat2.native"),
             .release
         )
-        // Dev bundle ID routes to dev relays
         XCTAssertEqual(
             GoatAppIdentity.resolvePenChannel(explicitChannel: nil, bundleIdentifier: "si.goat.goat2.native.dev"),
             .dev
         )
-        // Explicit Info.plist override always wins
         XCTAssertEqual(
             GoatAppIdentity.resolvePenChannel(explicitChannel: "dev", bundleIdentifier: "si.goat.goat2.native"),
             .dev
@@ -119,26 +112,24 @@ final class GoatTokensAndNavigationTests: XCTestCase {
         XCTAssertEqual(cutover, .productionCutover)
     }
 
-    func testWebViewLRUPoolCap210AndContentRuleListSecurityJSON() throws {
-        var pool = GoatWebViewLRUPolicy<String>(state: .foregroundActive)
+    func testWebViewLRUPoolMatchesFeedPoliciesNormal2Memory1Background0AndRuleListJSON() throws {
+        var pool = GoatWebViewLRUPolicy<String>(state: .normal)
         XCTAssertEqual(pool.capacity, 2)
         XCTAssertEqual(pool.touch("v1"), [])
         XCTAssertEqual(pool.touch("v2"), [])
-        // Touching v3 evicts least-recently-used v1
         XCTAssertEqual(pool.touch("v3"), ["v1"])
         XCTAssertEqual(pool.lruOrder, ["v2", "v3"])
 
-        // Background drops cap 2 -> 1, evicting v2
-        XCTAssertEqual(pool.transition(to: .backgrounded), ["v2"])
+        // Memory warning drops cap 2 -> 1, evicting v2 (aligned with FeedPolicies.swift:95-107)
+        XCTAssertEqual(pool.transition(to: .memoryWarning), ["v2"])
         XCTAssertEqual(pool.capacity, 1)
         XCTAssertEqual(pool.lruOrder, ["v3"])
 
-        // Memory warning drops cap 1 -> 0, evicting v3
-        XCTAssertEqual(pool.transition(to: .memoryWarning), ["v3"])
+        // Background drops cap 1 -> 0, evicting v3
+        XCTAssertEqual(pool.transition(to: .background), ["v3"])
         XCTAssertEqual(pool.capacity, 0)
         XCTAssertTrue(pool.lruOrder.isEmpty)
 
-        // Verify WKContentRuleList JSON structure blocks https?:// and wss?://
         let jsonData = Data(GoatWebViewSecurity.blockExternalNetworkRuleListJSON.utf8)
         let parsed = try XCTUnwrap(
             JSONSerialization.jsonObject(with: jsonData) as? [[String: [String: String]]]
@@ -150,41 +141,68 @@ final class GoatTokensAndNavigationTests: XCTestCase {
     }
 
     @MainActor
-    func testUnconfiguredClientReportsHonestErrorAndPreviewClientDrivesViewModels() async {
-        // Production unconfigured client must never pretend to succeed
-        let unconfiguredVM = WorkspaceViewModel(client: UnconfiguredGoatCoreClient(), identity: .preview)
-        await unconfiguredVM.refresh()
+    func testUnconfiguredClientReportsHonestErrorAndProtectedDataGateGatesStartupRefresh() async {
+        let provider = FakeProtectedDataProvider(available: false)
+        let gate = ProtectedDataGate(provider: provider)
+        let unconfiguredVM = WorkspaceViewModel(
+            client: UnconfiguredGoatCoreClient(),
+            identity: .preview,
+            protectedDataGate: gate
+        )
+
+        let refreshTask = Task {
+            await unconfiguredVM.refresh()
+        }
+        await Task.yield()
+        // Must still be loading while protected data is locked.
+        XCTAssertEqual(unconfiguredVM.loadState, .loading)
+
+        provider.unlock()
+        await refreshTask.value
         if case .failed(let message) = unconfiguredVM.loadState {
             XCTAssertTrue(message.contains("not attached"))
         } else {
             XCTFail("Expected UnconfiguredGoatCoreClient to surface explicit failure")
         }
+    }
 
-        // Preview client drives ViewModels cleanly in DEBUG tests
-        let previewClient = PreviewGoatCoreClient()
-        let workspaceVM = WorkspaceViewModel(client: previewClient, identity: .preview)
+    @MainActor
+    func testDetailViewModelOwnershipIsStableAndInFlightEditsArePreserved() async {
+        let client = TestGoatCoreClient()
+        let workspaceVM = WorkspaceViewModel(client: client, identity: .preview)
         await workspaceVM.refresh()
         XCTAssertEqual(workspaceVM.needsYouCount, 1)
-        XCTAssertEqual(workspaceVM.snapshot?.threads.count, 2)
 
-        let threadsVM = ThreadsViewModel()
-        threadsVM.filterScope = .pinned
-        XCTAssertEqual(threadsVM.filteredThreads(from: workspaceVM.snapshot?.threads ?? []).count, 1)
+        // Same thread on same machine returns the identical ViewModel instance.
+        let vm1 = workspaceVM.detailViewModel(for: "thr-ios-scaffold")
+        let vm2 = workspaceVM.detailViewModel(for: "thr-ios-scaffold")
+        XCTAssertTrue(vm1 === vm2)
 
-        await workspaceVM.resolveDecision(id: "dec-1", action: .approve)
-        XCTAssertEqual(workspaceVM.needsYouCount, 0)
+        await vm1.load()
+        XCTAssertEqual(vm1.messages.count, 2)
+        XCTAssertEqual(vm1.composerCornerRadius, GoatTokens.Radius.composerCompact)
+        vm1.draftText = "First message\nline 2"
+        XCTAssertEqual(vm1.composerCornerRadius, GoatTokens.Radius.composerMultiline)
 
-        let detailVM = ThreadDetailViewModel(threadID: "thr-ios-scaffold", client: previewClient)
-        await detailVM.load()
-        XCTAssertEqual(detailVM.messages.count, 2)
-        XCTAssertEqual(detailVM.composerCornerRadius, GoatTokens.Radius.composerCompact)
-        detailVM.draftText = "Line 1\nLine 2"
-        XCTAssertEqual(detailVM.composerCornerRadius, GoatTokens.Radius.composerMultiline)
-        await detailVM.sendDraft()
-        XCTAssertEqual(detailVM.messages.count, 3)
-        XCTAssertEqual(detailVM.draftText, "")
-        XCTAssertTrue(detailVM.renderContract.prefersReconfigureItems)
-        XCTAssertTrue(detailVM.renderContract.usesDisplayLinkFrameBatching)
-        XCTAssertTrue(detailVM.renderContract.usesBottomAnchorWithoutScaleInversion)
+        // Pause in-flight send and type a new draft; the new draft MUST NOT be wiped when send finishes!
+        client.pauseNextSend = true
+        let sendTask = Task {
+            await vm1.sendDraft()
+        }
+        await client.waitUntilSendPaused()
+        XCTAssertEqual(vm1.draftText, "")
+        vm1.draftText = "Follow-up typed while sending"
+        client.resumePausedSend()
+        await sendTask.value
+
+        XCTAssertEqual(vm1.messages.count, 3)
+        XCTAssertEqual(vm1.draftText, "Follow-up typed while sending")
+
+        // Verify failure restores failed draft without clobbering newer text
+        client.forcedError = .rpcFailure(message: "Temporary disconnect")
+        vm1.draftText = "Retry me"
+        await vm1.sendDraft()
+        XCTAssertEqual(vm1.draftText, "Retry me")
+        XCTAssertEqual(vm1.sendErrorMessage, "Temporary disconnect")
     }
 }

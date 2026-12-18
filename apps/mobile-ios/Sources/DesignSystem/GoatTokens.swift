@@ -202,12 +202,14 @@ public extension View {
         self.monospacedDigit()
     }
 
-    /// Ensures every interactive control meets the `44x44pt` minimum touch target floor.
+    /// Ensures every interactive control meets the `44x44pt` minimum touch target floor inside its hit shape.
     func goatMinTouchTarget() -> some View {
-        self.frame(
-            minWidth: GoatTokens.Layout.minTouchTarget,
-            minHeight: GoatTokens.Layout.minTouchTarget
-        )
+        self
+            .frame(
+                minWidth: GoatTokens.Layout.minTouchTarget,
+                minHeight: GoatTokens.Layout.minTouchTarget
+            )
+            .contentShape(Rectangle())
     }
 
     /// Flat opaque GOAT card chrome with 16pt radius and 1pt border (zero gradients, zero accent stripes).
