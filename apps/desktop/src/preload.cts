@@ -72,6 +72,8 @@ const info = ipcRenderer.sendSync("goat2:host-info") as {
   token: string | null;
   status?: unknown;
   build: Goat2Build | null;
+  /** The window's native full screen when the page loads (a reload in full screen paints without the traffic lights). */
+  windowFullscreen?: unknown;
 };
 type DesktopNotificationShow = { id: string; title: string; body?: string; silent?: boolean; requireInteraction?: boolean; threadId: string; ask?: boolean };
 
@@ -739,7 +741,7 @@ const readMacosTitlebar = (): import("./window/macosWindowButtons.ts").MacosTitl
     : null;
   return macosTitlebar;
 };
-let windowFullscreen = false;
+let windowFullscreen = hostTrusted && info.windowFullscreen === true;
 const windowFullscreenListeners = new Set<(fullscreen: boolean) => void>();
 if (hostTrusted) {
   ipcRenderer.on("goat2:window-fullscreen", (_event: unknown, fullscreen: unknown) => {

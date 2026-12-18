@@ -18,12 +18,13 @@ function loadPreload(options: {
   readonly trusted: boolean;
   readonly platform: NodeJS.Platform;
   readonly systemVersion?: string;
+  readonly windowFullscreen?: boolean;
 }) {
   const listeners = new Map<string, (event: unknown, payload: unknown) => void>();
   const exposed: Record<string, unknown> = {};
   const build = options.trusted ? { commit: "abc", branch: "goat2", builtAt: null, dirty: false } : null;
   const ipcRenderer = {
-    sendSync: () => ({ wsUrl: null, token: null, build }),
+    sendSync: () => ({ wsUrl: null, token: null, build, windowFullscreen: options.windowFullscreen ?? false }),
     send: () => undefined,
     invoke: () => Promise.resolve(),
     on: (name: string, fn: (event: unknown, payload: unknown) => void) => {
@@ -89,3 +90,15 @@ it("withholds the window chrome API and its channel from untrusted pages", () =>
   assert.equal(desktop.getMacosTitlebarMetrics, undefined);
   assert.equal(listeners.has(IPC_CHANNELS.WINDOW_FULLSCREEN), false);
 });
+
+it("starts from main's answer, so a page reloaded in full screen paints without the traffic-light inset", () => {
+  const reloaded = loadPreload({ trusted: true, platform: "darwin", systemVersion: "26.6.2", windowFullscreen: true });
+  assert.equal(reloaded.desktop.getWindowFullscreenState?.(), true);
+  const seen: boolean[] = [];
+  reloaded.desktop.onWindowFullscreenStateChange!((fullscreen) => seen.push(fullscreen));
+  reloaded.emitFullscreen(true);
+  assert.deepEqual(seen, [], "the load-time push repeats the known state: no change");
+  reloaded.emitFullscreen(false);
+  assert.deepEqual(seen, [false]);
+});
+
