@@ -177,7 +177,7 @@ export function MobileThreadGroupsSection({
                           <Pressable
                             accessibilityRole="button"
                             onPress={() => onOpenThread(member.threadId)}
-                            className="min-h-11 min-w-0 flex-1 justify-center"
+                            className="-mx-2 min-h-11 min-w-0 flex-1 justify-center rounded-xl px-2 active:bg-row-hover"
                           >
                             <Text numberOfLines={1} className="text-sm font-medium text-foreground">
                               {title}

@@ -165,7 +165,7 @@ export function FleetSwitcherSheet(props: FleetSwitcherSheetProps) {
           onPress={() => handleSelect(null)}
           className={cn(
             "mx-3 mt-2 min-h-[52px] flex-row items-center gap-3 rounded-2xl px-3.5 py-2.5 active:opacity-80",
-            selected ? "bg-grouped-card" : "bg-transparent",
+            selected ? "bg-subtle-strong" : "bg-transparent",
           )}
         >
           <View className="size-2.5 rounded-full bg-status-online" />
@@ -208,7 +208,7 @@ export function FleetSwitcherSheet(props: FleetSwitcherSheetProps) {
           onPress={() => handleSelect(machine.environmentId)}
           className={cn(
             "min-h-[54px] flex-1 flex-row items-center gap-3 rounded-2xl px-3.5 py-2.5 active:opacity-80",
-            selected ? "bg-grouped-card" : "bg-transparent",
+            selected ? "bg-subtle-strong" : "bg-transparent",
           )}
         >
           <View className={cn("size-2.5 rounded-full", dotClass)} />

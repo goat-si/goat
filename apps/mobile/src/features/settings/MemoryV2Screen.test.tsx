@@ -758,6 +758,18 @@ describe("MemoryV2Screen 3-tab rendering and copy guardrails", () => {
     await act(async () => { thirty?.click(); });
     expect(onChangeRetention).toHaveBeenCalledWith("30d");
   });
+  it("holds the retention menu while a settings save is in flight", async () => {
+    const onChangeRetention = vi.fn();
+    const el = await mountScreen({
+      environmentId: TEST_ENV,
+      snapshot: SAMPLE_SNAPSHOT,
+      actions: { onChangeRetention },
+      settingsAccess: { busy: true, unavailableReason: null },
+    });
+    await act(async () => { findButton(el, "Configure")?.click(); });
+    await act(async () => { findButtonExact(el, "30 days")?.click(); });
+    expect(onChangeRetention).not.toHaveBeenCalled();
+  });
   it("gives filter chips a 44 point minimum touch target", async () => {
     const el = await mountScreen({ environmentId: TEST_ENV, snapshot: SAMPLE_SNAPSHOT });
     const all = findButton(el, "All");

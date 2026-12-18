@@ -197,6 +197,9 @@ it.each([
   expect(view.container.textContent).toContain("Automatic dreaming");
   expect(view.container.textContent).toContain("Allowed");
   expect(anyButton(view.container, "30 days")).toBeUndefined();
+  // Read-only hosts show the retention value without a menu trigger.
+  expect(view.container.textContent).toContain("Keep daily notes 90 days");
+  expect(anyButton(view.container, "Keep daily notes")).toBeUndefined();
   expect(update).not.toHaveBeenCalled();
 });
 

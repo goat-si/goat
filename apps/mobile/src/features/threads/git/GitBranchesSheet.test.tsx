@@ -23,6 +23,7 @@ const state = vi.hoisted(() => ({
   canCreateWorktree: true,
   stackOptions: [] as Array<Record<string, unknown>>,
   screenContentFit: [] as Array<boolean | undefined>,
+  scrollClassNames: [] as Array<string | undefined>,
 }));
 
 vi.mock("@react-navigation/native", () => ({
@@ -32,7 +33,10 @@ vi.mock("react-native", () => ({
   Platform: { OS: "android" },
   useWindowDimensions: () => ({ height: 800 }),
   View: ({ children }: { children: ReactNode }) => children,
-  ScrollView: ({ children }: { children: ReactNode }) => children,
+  ScrollView: ({ children, className }: { children: ReactNode; className?: string }) => {
+    state.scrollClassNames.push(className);
+    return children;
+  },
   Pressable: (props: { onPress: () => void; disabled?: boolean }) => {
     state.checkout = props.onPress;
     state.checkoutDisabled = props.disabled;
@@ -132,6 +136,7 @@ function setup(branch: string | null = null) {
   state.canCreateWorktree = true;
   state.stackOptions = [];
   state.screenContentFit = [];
+  state.scrollClassNames = [];
   const root = createRoot(document.createElement("div"));
   const render = () =>
     act(() => {
@@ -162,6 +167,10 @@ it("keeps the Android sheet at its fixed stack detent and scrolls branches insid
   expect(state.stackOptions.some((options) => options.sheetAllowedDetents === "fitToContents")).toBe(false);
   expect(state.screenContentFit.length).toBeGreaterThan(0);
   expect(state.screenContentFit.every((fit) => fit !== true)).toBe(true);
+  // The branch list fills the fixed sheet and scrolls, on both platforms.
+  expect(state.scrollClassNames.length).toBeGreaterThan(0);
+  expect(state.scrollClassNames.every((name) => name?.split(/\s+/).includes("flex-1"))).toBe(true);
+  expect(state.scrollClassNames.some((name) => name?.includes("grow-0"))).toBe(false);
 });
 
 it.each([null, "stale-branch"])(

@@ -412,7 +412,7 @@ describe("MachinePill & FleetSwitcherSheet", () => {
   it.each([
     ["a machine", EnvironmentId.make("machine-01"), "fleet-machine-machine-01"],
     ["All machines", null, "fleet-option-all"],
-  ])("marks the selected %s once, with a borderless fill and no checkmark (PHIL-01)", (_name, selectedId, testId) => {
+  ])("marks the selected %s once, with the selected-row fill and no border or checkmark (PHIL-01)", (_name, selectedId, testId) => {
     const host = document.createElement("div");
     const root = createRoot(host);
     act(() => {
@@ -434,7 +434,8 @@ describe("MachinePill & FleetSwitcherSheet", () => {
     expect(rows.length).toBeGreaterThan(0);
     for (const row of rows) {
       expect(row.getAttribute("aria-selected")).toBe("true");
-      expect(row.className).toContain("bg-grouped-card");
+      // The selected-row token (as SettingsRow uses): a resting card fill is ~1.1:1 on the light sheet.
+      expect(row.className).toContain("bg-subtle-strong");
       expect(row.className.split(/\s+/)).not.toContain("border");
       expect(row.className).not.toMatch(/\bborder-(?:border|transparent)\b/);
       expect(row.querySelector('[data-symbol="checkmark"]')).toBeNull();

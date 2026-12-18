@@ -25,9 +25,14 @@ export function SettingsMenuChoiceRow<Value extends string>(props: {
     state: option.value === props.selected ? "on" : "off",
     attributes: props.disabled ? { disabled: true } : undefined,
   }));
+  const accessibilityLabel = props.label + ", " + selectedLabel;
+  const accessibilityState = { disabled: Boolean(props.disabled) };
   return (
+    // Android's anchored menu becomes the button itself, so it carries the row's label and disabled state too.
     <Menu
       actions={actions}
+      accessibilityLabel={accessibilityLabel}
+      accessibilityState={accessibilityState}
       onPressAction={({ nativeEvent }) => {
         const next = props.options.find((option) => option.value === nativeEvent.event);
         if (next && !props.disabled) props.onSelect(next.value);
@@ -35,8 +40,8 @@ export function SettingsMenuChoiceRow<Value extends string>(props: {
     >
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={props.label + ", " + selectedLabel}
-        accessibilityState={{ disabled: Boolean(props.disabled) }}
+        accessibilityLabel={accessibilityLabel}
+        accessibilityState={accessibilityState}
         className="bg-grouped-card active:bg-row-hover"
       >
         <ListRowLayout
