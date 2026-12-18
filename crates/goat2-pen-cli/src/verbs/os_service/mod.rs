@@ -135,7 +135,7 @@ pub(super) trait Sys {
         within: Duration,
     ) -> Result<serde_json::Value, String>;
     fn now(&self) -> Instant;
-    fn sleep(&self, d: Duration);
+    fn pause(&self, d: Duration);
     /// Whether process `pid` ended within `d`.
     fn wait_exit(&self, pid: i64, d: Duration) -> bool;
     /// 8 random bytes in hex (a start request id).

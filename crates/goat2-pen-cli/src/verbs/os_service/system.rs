@@ -190,7 +190,7 @@ impl Sys for System {
     fn now(&self) -> Instant {
         Instant::now()
     }
-    fn sleep(&self, d: Duration) {
+    fn pause(&self, d: Duration) {
         std::thread::sleep(d);
     }
     fn wait_exit(&self, pid: i64, d: Duration) -> bool {

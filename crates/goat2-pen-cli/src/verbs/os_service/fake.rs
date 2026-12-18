@@ -163,7 +163,7 @@ impl Sys for Fake {
     fn now(&self) -> Instant {
         self.start + self.elapsed.get()
     }
-    fn sleep(&self, d: Duration) {
+    fn pause(&self, d: Duration) {
         self.elapsed.set(self.elapsed.get() + d);
     }
     fn wait_exit(&self, _pid: i64, _d: Duration) -> bool {

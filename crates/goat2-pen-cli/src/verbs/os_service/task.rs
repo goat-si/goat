@@ -83,7 +83,7 @@ pub(in crate::verbs) fn task_turn(
         );
         let deadline = sys.now() + TURN_WAIT;
         while matches!(res, Err(StoreError::Locked)) && sys.now() < deadline {
-            sys.sleep(Duration::from_millis(100));
+            sys.pause(Duration::from_millis(100));
             res = try_lock(&path);
         }
         if matches!(res, Err(StoreError::Locked)) {
@@ -178,7 +178,7 @@ fn started(sys: &dyn Sys, home: &Home, d: Duration, req: &str) -> (bool, String)
         if sys.now() >= deadline {
             return (false, String::new());
         }
-        sys.sleep(Duration::from_millis(100));
+        sys.pause(Duration::from_millis(100));
     }
 }
 
@@ -197,7 +197,7 @@ fn lock_free(sys: &dyn Sys, home: &Home, name: &str, d: Duration) -> bool {
         match try_lock(&home.path(name)) {
             Ok(_) => return true,
             Err(StoreError::Locked) if sys.now() < deadline => {
-                sys.sleep(Duration::from_millis(50));
+                sys.pause(Duration::from_millis(50));
             }
             Err(_) => return false,
         }

@@ -163,7 +163,7 @@ pub(in crate::verbs) fn wait_control(sys: &dyn Sys, home: &Home) -> Result<(), S
         if sys.now() >= deadline {
             return Err("the goat2-pen service did not answer within 20s".into());
         }
-        sys.sleep(Duration::from_millis(100));
+        sys.pause(Duration::from_millis(100));
     }
 }
 
