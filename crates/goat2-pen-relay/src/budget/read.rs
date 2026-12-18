@@ -33,6 +33,18 @@ impl ReadMeter {
     /// The message now has `received` bytes. Grows the buffer as Go would, charging each step; on [`OverBudget`]
     /// every charge of this message is given back.
     pub fn advance(&mut self, received: usize, budget: &Budget) -> Result<(), OverBudget> {
+        self.advance_with(received, budget, |_| {})
+    }
+
+    /// [`ReadMeter::advance`] for a real buffer: `grow` is called with each new capacity while the old and the new
+    /// buffer are both charged, as Go charges both through `own(buf, next)`, and the charge drops to the new buffer
+    /// only once it returns.
+    pub fn advance_with(
+        &mut self,
+        received: usize,
+        budget: &Budget,
+        mut grow: impl FnMut(usize),
+    ) -> Result<(), OverBudget> {
         // Go grows when the buffer is full and it is not past the limit yet (`len(buf) == cap(buf)`, then
         // `len(buf) > limit` returns the message).
         while received >= self.cap && self.cap <= self.limit {
@@ -42,6 +54,7 @@ impl ReadMeter {
                 return Err(OverBudget);
             }
             self.cap = go_cap(next);
+            grow(self.cap);
             self.hold(self.cap, budget);
         }
         Ok(())
@@ -169,5 +182,20 @@ mod tests {
         let mut m = ReadMeter::new(crate::contract::ANSWER_LEN);
         m.advance(crate::contract::ANSWER_LEN + 1, &b).unwrap();
         assert_eq!(pool.reading(), 0);
+    }
+
+    #[test]
+    fn the_old_and_new_buffer_stay_charged_while_the_buffer_grows() {
+        // outq.go:145-151: `hold(cap(buf) + next)` covers `own(buf, next)`, the copy into the new buffer.
+        let (pool, b) = budget(1 << 30);
+        let mut m = ReadMeter::new(MESSAGE_MAX);
+        m.advance(300 << 10, &b).unwrap();
+        let mut seen = Vec::new();
+        m.advance_with(416 << 10, &b, |cap| seen.push((cap, pool.reading())))
+            .unwrap();
+        // Growing from 416 KiB to 832 KiB holds 1248 KiB, 1140 KiB past the allowance, until the new buffer exists.
+        assert_eq!(seen, vec![(832 << 10, 1140 << 10)]);
+        assert_eq!(pool.reading(), 724 << 10);
+        m.release(&b);
     }
 }

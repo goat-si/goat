@@ -91,7 +91,7 @@ pub async fn read_loop(room: &Arc<Room>, k: &Arc<Sock>, rd: &mut WsReader, handl
             }
         }
     }
-    rd.drain().await;
+    rd.drain_after_close().await;
 }
 
 /// Accepts the upgrade only to close it with `code` and `reason` (a refused client, or `busy` under memory pressure),
@@ -99,11 +99,5 @@ pub async fn read_loop(room: &Arc<Room>, k: &Arc<Sock>, rd: &mut WsReader, handl
 pub async fn close_with(upgraded: Upgraded, budget: Budget, code: u16, reason: &str) {
     let abort = Abort::new();
     let (conn, mut rd) = open(upgraded, budget, abort);
-    let (done_tx, mut done_rx) = watch::channel(false);
-    let reader = async move {
-        rd.drain().await;
-        done_tx.send_replace(true);
-    };
-    let closer = conn.close_handshake(code, reason.as_bytes(), &mut done_rx);
-    tokio::join!(reader, closer);
+    ws_io::refuse(&conn, &mut rd, code, reason.as_bytes()).await;
 }

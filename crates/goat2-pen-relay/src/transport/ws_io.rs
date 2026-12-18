@@ -59,6 +59,8 @@ pub struct WsConn {
     /// Someone is closing the connection (`casClosing`).
     closing: AtomicBool,
     abort: Arc<Abort>,
+    /// Woken when a close frame has gone out.
+    close_sent: tokio::sync::Notify,
 }
 
 impl std::fmt::Debug for WsConn {
@@ -107,6 +109,7 @@ impl WsConn {
             state: Mutex::new(CloseState::default()),
             closing: AtomicBool::new(false),
             abort,
+            close_sent: tokio::sync::Notify::new(),
         })
     }
 
@@ -141,6 +144,7 @@ impl WsConn {
                     st.sent = true;
                     st.received
                 };
+                self.close_sent.notify_waiters();
                 if received && !self.cas_closing() {
                     self.abort.abort();
                 }
@@ -156,9 +160,41 @@ impl WsConn {
 
     /// A control frame within five seconds, waiting for the write lock included (`writeControl`).
     pub async fn write_control(&self, opcode: u8, payload: &[u8]) -> io::Result<()> {
-        tokio::time::timeout(CONTROL_WAIT, self.write_frame(opcode, payload))
+        self.write_control_until(tokio::time::Instant::now() + CONTROL_WAIT, opcode, payload)
             .await
-            .unwrap_or_else(|_| Err(io::Error::from(io::ErrorKind::TimedOut)))
+    }
+
+    /// A control frame by `deadline`. Past it the connection goes, as coder/websocket closes a connection whose
+    /// write deadline passed: a frame left half written must not be followed by another.
+    pub async fn write_control_until(
+        &self,
+        deadline: tokio::time::Instant,
+        opcode: u8,
+        payload: &[u8],
+    ) -> io::Result<()> {
+        match tokio::time::timeout_at(deadline, self.write_frame(opcode, payload)).await {
+            Ok(r) => r,
+            Err(_) => {
+                self.abort.abort();
+                Err(io::Error::from(io::ErrorKind::TimedOut))
+            }
+        }
+    }
+
+    /// Resolves once a close frame has gone out or the connection is gone.
+    pub async fn close_sent(&self) {
+        loop {
+            let sent = self.close_sent.notified();
+            tokio::pin!(sent);
+            sent.as_mut().enable();
+            if self.state().sent || self.abort.is_aborted() {
+                return;
+            }
+            tokio::select! {
+                () = sent => {}
+                () = self.abort.aborted() => return,
+            }
+        }
     }
 
     /// A close frame (`writeClose`): a connection already closed is not an error.
@@ -183,7 +219,11 @@ impl WsConn {
         if self.cas_closing() {
             return;
         }
-        let _ = self.write_close(code, reason).await;
+        if self.write_close(code, reason).await.is_err() {
+            // `closeHandshake` returns at once when the close frame cannot be written.
+            self.abort.abort();
+            return;
+        }
         let _ = tokio::time::timeout(CLOSE_HANDSHAKE_WAIT, reader_done.wait_for(|d| *d)).await;
         self.abort.abort();
     }
@@ -275,6 +315,19 @@ struct Header {
     mask: [u8; 4],
 }
 
+/// A message's read charge while it is read: given back if the read ends without handing the message over, however it
+/// ends (a cancelled read included).
+struct Charge {
+    meter: ReadMeter,
+    budget: Budget,
+}
+
+impl Drop for Charge {
+    fn drop(&mut self) {
+        self.meter.release(&self.budget);
+    }
+}
+
 /// The read side of a relay WebSocket.
 pub struct WsReader {
     r: BoxRead,
@@ -332,6 +385,10 @@ impl WsReader {
     }
 
     async fn byte(&mut self) -> io::Result<u8> {
+        // Nothing is read from an aborted connection, buffered bytes included (`prepareRead`).
+        if self.abort.is_aborted() {
+            return Err(closed());
+        }
         if self.pos == self.end {
             self.fill().await?;
         }
@@ -348,6 +405,9 @@ impl WsReader {
 
     /// Up to `n` buffered or newly read bytes, at least one.
     async fn some(&mut self, n: usize) -> io::Result<&[u8]> {
+        if self.abort.is_aborted() {
+            return Err(closed());
+        }
         if self.pos == self.end {
             self.fill().await?;
         }
@@ -438,10 +498,17 @@ impl WsReader {
                 .protocol_error("received fragmented control frame")
                 .await);
         }
+        // One five-second deadline covers the payload and the reply (`handleControl`'s context).
+        let deadline = tokio::time::Instant::now() + CONTROL_WAIT;
         let mut p = vec![0u8; h.len as usize];
-        match tokio::time::timeout(CONTROL_WAIT, self.read_exact(&mut p)).await {
+        match tokio::time::timeout_at(deadline, self.read_exact(&mut p)).await {
             Ok(Ok(())) => {}
-            _ => return Err(End::Gone),
+            Ok(Err(_)) => return Err(End::Gone),
+            Err(_) => {
+                // An expired read deadline closes the connection.
+                self.abort.abort();
+                return Err(End::Gone);
+            }
         }
         for (i, b) in p.iter_mut().enumerate() {
             *b ^= h.mask[i % 4];
@@ -449,7 +516,7 @@ impl WsReader {
         match h.opcode {
             OP_PING => self
                 .conn
-                .write_control(OP_PONG, &p)
+                .write_control_until(deadline, OP_PONG, &p)
                 .await
                 .map_err(|_| End::Gone),
             OP_PONG => Ok(()),
@@ -533,8 +600,11 @@ impl WsReader {
         }
         let text = h.opcode == OP_TEXT;
         self.start(&h);
-        let mut meter = ReadMeter::new(limit);
-        let mut data = Vec::with_capacity(meter.cap());
+        let mut charge = Charge {
+            meter: ReadMeter::new(limit),
+            budget: self.budget.clone(),
+        };
+        let mut data = Vec::with_capacity(charge.meter.cap());
         let end = loop {
             if self.left == 0 {
                 if self.fin {
@@ -557,7 +627,7 @@ impl WsReader {
                     Err(e) => break Some(e.into()),
                 }
             }
-            let room = (meter.cap() - data.len()).min(limit + 1 - data.len());
+            let room = (charge.meter.cap() - data.len()).min(limit + 1 - data.len());
             if self.payload(&mut data, room).await.is_err() {
                 break Some(Read::Gone);
             }
@@ -565,26 +635,26 @@ impl WsReader {
                 return Read::OverLimit {
                     text,
                     data,
-                    charge: meter.take(),
+                    charge: charge.meter.take(),
                 };
             }
-            if meter.advance(data.len(), &self.budget).is_err() {
+            let len = data.len();
+            let grown = charge.meter.advance_with(len, &self.budget, |cap| {
+                // The new buffer is allocated while both buffers are charged.
+                data.reserve_exact(cap - len);
+            });
+            if grown.is_err() {
                 return Read::OverBudget;
-            }
-            if meter.cap() > data.capacity() {
-                data.reserve_exact(meter.cap() - data.len());
             }
         };
         match end {
             None => Read::Message {
                 text,
                 data,
-                charge: meter.take(),
+                charge: charge.meter.take(),
             },
-            Some(r) => {
-                meter.release(&self.budget);
-                r
-            }
+            // Dropping the guard gives the charge back.
+            Some(r) => r,
         }
     }
 
@@ -608,6 +678,25 @@ impl WsReader {
             }
         }
     }
+
+    /// [`WsReader::drain`] once this side's close frame went out (or the connection is gone), as Go's relay reads
+    /// nothing more after `readLoop` returns until `Close` has written its frame: a close the peer already sent must not
+    /// be echoed in place of the relay's own.
+    pub async fn drain_after_close(&mut self) {
+        self.conn.close_sent().await;
+        self.drain().await;
+    }
+}
+
+/// Closes with `code` and `reason` at once and reads until the peer's close, at most five seconds, then the
+/// connection goes (Go's `ws.Close(code, reason)` on a socket the relay refuses, `relayserver.go:592-607,679-684`).
+pub async fn refuse(conn: &WsConn, rd: &mut WsReader, code: u16, reason: &[u8]) {
+    if !conn.cas_closing() && conn.write_close(code, reason).await.is_err() {
+        conn.abort.abort();
+        return;
+    }
+    let _ = tokio::time::timeout(CLOSE_HANDSHAKE_WAIT, rd.drain()).await;
+    conn.abort.abort();
 }
 
 /// The two halves of a relay WebSocket over `io`.
@@ -882,6 +971,94 @@ mod tests {
         reader.await.unwrap();
         closer.await.unwrap();
         assert!(abort.is_aborted());
+    }
+
+    #[tokio::test]
+    async fn a_refusal_is_written_before_a_close_the_peer_already_sent() {
+        let (_, conn, mut rd, mut peer, abort) = pair(32 << 20);
+        peer.write_all(&frame(0x88, &4000u16.to_be_bytes()))
+            .await
+            .unwrap();
+        refuse(&conn, &mut rd, 4401, b"relay entitlement required").await;
+        let mut want = 4401u16.to_be_bytes().to_vec();
+        want.extend_from_slice(b"relay entitlement required");
+        assert_eq!(server_frame(&mut peer).await, (OP_CLOSE, want));
+        assert!(abort.is_aborted());
+    }
+
+    #[tokio::test]
+    async fn the_drain_waits_for_this_side_s_close_frame() {
+        let (_, conn, mut rd, mut peer, abort) = pair(32 << 20);
+        peer.write_all(&frame(0x88, &4000u16.to_be_bytes()))
+            .await
+            .unwrap();
+        let drain = tokio::spawn(async move { rd.drain_after_close().await });
+        tokio::task::yield_now().await;
+        conn.write_close(4404, b"").await.unwrap();
+        drain.await.unwrap();
+        // The relay's close went out, the peer's was not echoed, and the connection closed.
+        assert_eq!(
+            server_frame(&mut peer).await,
+            (OP_CLOSE, 4404u16.to_be_bytes().to_vec())
+        );
+        assert!(abort.is_aborted());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_control_payload_ends_the_connection_at_its_deadline() {
+        let (_, conn, mut rd, mut peer, abort) = pair(32 << 20);
+        let ping = frame(0x89, b"hello");
+        peer.write_all(&ping[..ping.len() - 3]).await.unwrap();
+        assert_eq!(rd.next_message(MESSAGE_MAX).await, Read::Gone);
+        assert!(abort.is_aborted());
+        assert!(conn.write_frame(OP_BINARY, b"x").await.is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_pong_stuck_past_the_deadline_ends_the_connection() {
+        // The peer never reads and the pipe holds 16 bytes: the pong cannot be written whole.
+        let (ours, mut theirs) = tokio::io::duplex(16);
+        let (_, b) = budget(32 << 20);
+        let abort = Abort::new();
+        let (conn, mut rd) = split(ours, b, Arc::clone(&abort));
+        let ping = frame(0x89, &[7; 100]);
+        let writer = tokio::spawn(async move {
+            let _ = theirs.write_all(&ping).await;
+            theirs
+        });
+        assert_eq!(rd.next_message(MESSAGE_MAX).await, Read::Gone);
+        assert!(abort.is_aborted());
+        assert!(conn.write_frame(OP_BINARY, b"after").await.is_err());
+        drop(writer.await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn buffered_frames_are_not_read_after_an_abort() {
+        let (_, _conn, mut rd, mut peer, abort) = pair(32 << 20);
+        let mut bytes = frame(0x82, b"one");
+        bytes.extend(frame(0x82, b"two"));
+        peer.write_all(&bytes).await.unwrap();
+        assert!(matches!(
+            rd.next_message(MESSAGE_MAX).await,
+            Read::Message { .. }
+        ));
+        abort.abort();
+        assert_eq!(rd.next_message(MESSAGE_MAX).await, Read::Gone);
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_read_gives_its_charge_back() {
+        let (pool, _conn, mut rd, mut peer, _) = pair(1 << 30);
+        let full = frame(0x82, &vec![1; 1 << 20]);
+        peer.write_all(&full[..14 + (200 << 10)]).await.unwrap();
+        {
+            let read = rd.next_message(MESSAGE_MAX);
+            tokio::pin!(read);
+            let r = tokio::time::timeout(Duration::from_millis(200), read.as_mut()).await;
+            assert!(r.is_err(), "the message is not whole");
+            assert_eq!(pool.reading(), 100 << 10);
+        }
+        assert_eq!(pool.reading(), 0, "dropping the read gave its charge back");
     }
 
     #[test]

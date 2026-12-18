@@ -616,7 +616,17 @@ async fn p3a_an_empty_frame_flood_ends_only_its_own_session() {
         }
         let end = s.c.ended().await;
         n.resume_reading();
-        let close = n.close_of(s.sid).await;
+        // The empty frames that reached the node before the session's CLOSE.
+        let mut delivered = 0u64;
+        let close = loop {
+            let (typ, sid, p) = n.frame().await;
+            assert_eq!(sid, s.sid, "only the flooding session has frames");
+            if typ == wire::FRAME_CLOSE {
+                break u16::from_le_bytes([p[0], p[1]]);
+            }
+            assert!(typ == wire::FRAME_DATA && p.is_empty(), "frame {typ}");
+            delivered += 1;
+        };
         // Still online: the uplink answers a ping, and a new client gets its OPEN through.
         n.wait_online().await;
         let _again = client(&t, &n.node_id, true).await;
@@ -625,14 +635,17 @@ async fn p3a_an_empty_frame_flood_ends_only_its_own_session() {
             format!("flood {end:?}"),
             format!("CLOSE {close}"),
             format!("then OPEN {}", open == wire::FRAME_OPEN),
-            format!("more than one frame queued: {}", sent > 1),
+            format!(
+                "several empty frames passed: {}",
+                delivered > 1 && delivered < sent
+            ),
         ]
     })
     .await;
     assert!(t[0].contains(&format!("code: {TIMEOUT}")));
     assert_eq!(t[1], format!("CLOSE {TIMEOUT}"));
     assert_eq!(t[2], "then OPEN true");
-    assert_eq!(t[3], "more than one frame queued: true");
+    assert_eq!(t[3], "several empty frames passed: true");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
