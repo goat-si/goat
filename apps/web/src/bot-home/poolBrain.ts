@@ -15,6 +15,52 @@ export interface PoolBrainReader {
   readonly get: () => PoolBrainStatus | null;
 }
 
+export interface PoolBrainSnapshot {
+  readonly brain: PoolBrainStatus | null;
+  /** True while host_status carries poolOwner (Automatic Hub mode), where Hub transfers replace pool_primary_set. */
+  readonly automaticHub: boolean;
+}
+
+export interface PoolBrainSnapshotReader {
+  readonly subscribe: (onChange: () => void) => () => void;
+  readonly get: () => PoolBrainSnapshot;
+}
+
+const EMPTY_BRAIN_SNAPSHOT: PoolBrainSnapshot = { brain: null, automaticHub: false };
+
+/** Follows host_status.poolBrain plus whether host_status carries poolOwner (Automatic Hub mode). */
+export function createPoolBrainSnapshotReader(client: BrainClient): PoolBrainSnapshotReader {
+  let value: PoolBrainSnapshot = EMPTY_BRAIN_SNAPSHOT;
+  let key = JSON.stringify([null, false]);
+  let stop: (() => void) | null = null;
+  const listeners = new Set<() => void>();
+  const onStatus = (status: HostStatus | null) => {
+    if (!status) return;
+    const next: PoolBrainSnapshot = {
+      brain: status.poolBrain ?? null,
+      automaticHub: status.poolOwner != null,
+    };
+    const nextKey = JSON.stringify([next.brain, next.automaticHub]);
+    if (nextKey === key) return;
+    key = nextKey;
+    value = next;
+    for (const listener of [...listeners]) listener();
+  };
+  return {
+    subscribe: (onChange) => {
+      listeners.add(onChange);
+      if (stop === null) stop = client.watchHostStatus(onStatus);
+      return () => {
+        listeners.delete(onChange);
+        if (listeners.size > 0 || stop === null) return;
+        stop();
+        stop = null;
+      };
+    },
+    get: () => value,
+  };
+}
+
 /** Follows host_status.poolBrain. A status without it (the Pool off, an older host) is null; a disconnect keeps the last
  * value until the next status. The same status content answers the same object. */
 export function createPoolBrainReader(client: BrainClient): PoolBrainReader {
@@ -49,6 +95,8 @@ export function createPoolBrainReader(client: BrainClient): PoolBrainReader {
 
 const readers = new WeakMap<object, PoolBrainReader>();
 const NO_READER: PoolBrainReader = { subscribe: () => () => {}, get: () => null };
+const snapshotReaders = new WeakMap<object, PoolBrainSnapshotReader>();
+const NO_SNAPSHOT_READER: PoolBrainSnapshotReader = { subscribe: () => () => {}, get: () => EMPTY_BRAIN_SNAPSHOT };
 
 /** One reader per host client (null-safe for test clients without a status feed). */
 export function poolBrainReaderFor(client: Partial<BrainClient> | null | undefined): PoolBrainReader {
@@ -61,10 +109,26 @@ export function poolBrainReaderFor(client: Partial<BrainClient> | null | undefin
   return reader;
 }
 
+function poolBrainSnapshotReaderFor(client: Partial<BrainClient> | null | undefined): PoolBrainSnapshotReader {
+  if (!client || typeof client.watchHostStatus !== "function") return NO_SNAPSHOT_READER;
+  let reader = snapshotReaders.get(client);
+  if (!reader) {
+    reader = createPoolBrainSnapshotReader(client as BrainClient);
+    snapshotReaders.set(client, reader);
+  }
+  return reader;
+}
+
 /** host_status.poolBrain, or null with the Pool off, on an older host and before the first status. */
 export function usePoolBrain(client: Partial<BrainClient> | null | undefined): PoolBrainStatus | null {
   const reader = poolBrainReaderFor(client);
   return useSyncExternalStore(reader.subscribe, reader.get, () => null);
+}
+
+/** host_status.poolBrain alongside whether Automatic Hub mode (host_status.poolOwner) is active. */
+export function usePoolBrainSnapshot(client: Partial<BrainClient> | null | undefined): PoolBrainSnapshot {
+  const reader = poolBrainSnapshotReaderFor(client);
+  return useSyncExternalStore(reader.subscribe, reader.get, () => EMPTY_BRAIN_SNAPSHOT);
 }
 
 // Dismissed failover notices by id, kept across reloads. A notice id changes with every new brain lease, so a dismissal

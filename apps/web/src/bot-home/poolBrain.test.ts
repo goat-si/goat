@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { FleetSnapshot, PoolBrainStatus } from "@goat2/contracts-rs";
 import type { HostStatus } from "../host/hostStatus.ts";
 import { poolMachinesFromFleet, poolPrimaryChoices } from "@goat2/client/pool-brain";
-import { createPoolBrainReader, setPoolPrimary } from "./poolBrain.ts";
+import { createPoolBrainReader, createPoolBrainSnapshotReader, setPoolPrimary } from "./poolBrain.ts";
 
 function feed() {
   let emit: (status: HostStatus | null) => void = () => {};
@@ -36,6 +36,42 @@ describe("createPoolBrainReader", () => {
     expect(reader.get()).toEqual(brain);
     f.emit({});
     expect(reader.get()).toBeNull();
+    expect(changes).toBe(2);
+    stop();
+    expect(f.watchers()).toBe(0);
+  });
+});
+
+describe("createPoolBrainSnapshotReader", () => {
+  it("tracks automaticHub from host_status.poolOwner, preserves identity, and survives disconnect", () => {
+    const f = feed();
+    const reader = createPoolBrainSnapshotReader(f.client as never);
+    let changes = 0;
+    const stop = reader.subscribe(() => { changes += 1; });
+    expect(reader.get()).toEqual({ brain: null, automaticHub: false });
+
+    const brain: PoolBrainStatus = { machine: "m-b", primary: "m-home", answering: "m-home" };
+    const poolOwner = {
+      v: 1,
+      clusterId: "cluster-1",
+      nodeId: "m-home",
+      generation: "1",
+      rosterRevision: "1",
+      phase: "ready",
+      roster: { "origin/goat": "goat" },
+    };
+    f.emit({ poolBrain: brain, poolOwner });
+    const autoSnap = reader.get();
+    expect(autoSnap).toEqual({ brain, automaticHub: true });
+
+    f.emit({ poolBrain: { ...brain }, poolOwner: { ...poolOwner } });
+    expect(reader.get()).toBe(autoSnap);
+
+    f.emit(null);
+    expect(reader.get()).toEqual({ brain, automaticHub: true });
+
+    f.emit({ poolBrain: brain });
+    expect(reader.get()).toEqual({ brain, automaticHub: false });
     expect(changes).toBe(2);
     stop();
     expect(f.watchers()).toBe(0);
