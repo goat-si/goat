@@ -95,8 +95,18 @@ fn global_files() -> Option<Vec<PathBuf>> {
 
 /// `GIT_CONFIG_SYSTEM` when set, `/etc/gitconfig`, Git for Windows' `%PROGRAMDATA%\Git\config`, and
 /// `etc/gitconfig` under the install prefix of the git found on PATH (before and after resolving links).
-/// All are hashed even with `GIT_CONFIG_NOSYSTEM`: a file git skips only costs a read.
+/// None of them when `GIT_CONFIG_NOSYSTEM` is plainly true; any other value hashes them all (a file git
+/// skips only costs a read).
 fn system_files() -> Option<Vec<PathBuf>> {
+    let no_system = std::env::var("GIT_CONFIG_NOSYSTEM").is_ok_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    });
+    if no_system {
+        return Some(Vec::new());
+    }
     let mut files: Vec<PathBuf> = override_file("GIT_CONFIG_SYSTEM")?.into_iter().collect();
     files.push(PathBuf::from("/etc/gitconfig"));
     if let Some(data) = env_path("PROGRAMDATA") {

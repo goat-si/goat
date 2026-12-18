@@ -56,22 +56,29 @@ const ENV_THAT_MOVES_REFS: &[&str] = &[
     "GIT_REF_FORMAT",
 ];
 
-/// What git, run with `LC_ALL=C`, prints on its fatal exit when HEAD has no upstream to resolve: none
-/// configured, one not stored as a remote-tracking ref, one whose ref does not exist, or no branch.
-const NO_UPSTREAM: &[&str] = &[
-    "no upstream configured for branch",
-    "not stored as a remote-tracking branch",
-    "Needed a single revision",
-    "HEAD does not point to a branch",
-    "no such branch",
-];
-
-/// Whether git's error for `rev-parse --verify @{upstream}` says there is no upstream, an answer the
-/// same files always give. Anything else (a config git could not read, a crash) is not.
+/// Whether git's error for `rev-parse --verify @{upstream}` (run with `LC_ALL=C`) is one of its answers
+/// that HEAD has no upstream to resolve, which the same files always give: none configured, one not
+/// stored as a remote-tracking ref, one whose ref does not exist, or no branch. Each message is matched
+/// whole, so a path or name inside another error cannot pass for one. Anything else (a config git
+/// could not read, a crash) is not.
 pub(super) fn says_no_upstream(stderr: &str) -> bool {
-    stderr.lines().any(|line| {
-        line.starts_with("fatal: ") && NO_UPSTREAM.iter().any(|text| line.contains(text))
-    })
+    let mut lines = stderr.lines().filter(|line| !line.trim().is_empty());
+    let (Some(line), None) = (lines.next(), lines.next()) else {
+        return false;
+    };
+    let quoted = |rest: &str| rest.len() >= 2 && rest.starts_with('\'') && rest.ends_with('\'');
+    line == "fatal: Needed a single revision"
+        || line == "fatal: HEAD does not point to a branch"
+        || line
+            .strip_prefix("fatal: no upstream configured for branch ")
+            .is_some_and(quoted)
+        || line
+            .strip_prefix("fatal: no such branch: ")
+            .is_some_and(quoted)
+        || line
+            .strip_prefix("fatal: upstream branch ")
+            .and_then(|rest| rest.strip_suffix(" not stored as a remote-tracking branch"))
+            .is_some_and(quoted)
 }
 
 /// SHA-256 of the files HEAD and its upstream are read from.

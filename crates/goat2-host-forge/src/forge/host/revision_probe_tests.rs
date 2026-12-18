@@ -388,6 +388,9 @@ fn only_git_s_no_upstream_answers_are_kept() {
     for stderr in [
         "fatal: bad config line 3 in file .git/config\n",
         "fatal: unable to access '.git/config': Permission denied\n",
+        "fatal: unable to read 'no upstream configured for branch'\n",
+        "fatal: Needed a single revision of 'x'\n",
+        "fatal: no upstream configured for branch 'main'\nfatal: and something else\n",
         "error: no upstream configured\n",
         "",
     ] {

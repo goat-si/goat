@@ -34,8 +34,12 @@ nightly GOAT 2 host of 2026-12-18 running as the scheduled background host.
    No missing flag was found. The hidden console host per child follows from `CREATE_NO_WINDOW` in a
    host that has no console of its own (2026-12-07-windows-background-consoles.md); visible windows
    were not enumerated in this audit.
-2. Windows helper programs. Every `icacls`, `tasklist`, `taskkill`, `whoami` and `powershell` call found
-   in `crates/` outside service install and update paths sits in a test module. PATH lookups read the
+2. Windows helper programs. Every `icacls`, `tasklist`, `taskkill` and `whoami` call found by name in
+   `crates/` sits in a test module. `powershell.exe` and `schtasks.exe` run in production from the Windows
+   service commands (`goat2-host-service/src/service/windows/` and its siblings: install, status,
+   update) and the provider install recipes; whether anything runs those on a schedule was not traced
+   in code, and the idle process log showed no `powershell.exe` started by the host. A search by
+   program name misses programs named through variables. PATH lookups read the
    file system directly (`goat2-engine-api/src/windows_shim.rs`, `goat2-engine-codex/src/windows_program.rs`);
    nothing runs `where.exe`. The `schtasks /Query` in `goat2-host-mesh/src/pen_node_switch.rs` runs only
    with `GOAT_PEN_IMPL=rust`. The Windows metered-network probe (`netsh`,
@@ -52,7 +56,7 @@ nightly GOAT 2 host of 2026-12-18 running as the scheduled background host.
 
 ## Decision
 
-The probe keeps its answers exact, and git stays the source of them. Before git runs,
+git stays the source of the probe's answers, within the known limits below. Before git runs,
 `forge/host/revision_probe.rs` hashes the contents of the files both answers are read from: the `.git`
 folder or `gitdir:` file, `commondir`, `HEAD`, `packed-refs`, every loose ref under the repository's
 `refs` (and a linked worktree's own `refs`), and the config files (`forge/host/revision_config.rs`): the
@@ -111,3 +115,22 @@ Not changed, recorded for later work:
   (expected 12).
 - Fail first, review round 1: with the ref walk narrowed back to `refs/heads` and `refs/remotes`,
   `an_upstream_outside_refs_remotes_is_followed` returned the old upstream.
+- Branch tip (with `CARGO_BUILD_JOBS=2`): `cargo test -p goat2-host-forge --lib revision_probe -- --test-threads=2`
+  9 passed, 0 failed; `cargo test -p goat2-host-forge --lib discovery -- --test-threads=2` 6 passed;
+  `cargo clippy -p goat2-host-forge --all-targets -- -D warnings` exit 0; `cargo fmt --check -p goat2-host-forge`
+  exit 0; `node scripts/check-discipline.ts origin/goat2` 0 findings; `git diff --check` clean.
+- Whole `goat2-host-forge` lib suite, default threads: 821 passed, 3 failed on `9d1ef327`; 824 passed, 4
+  failed on `a1fb4e10`. `cursor_origin::provider::tests::provider_declares_v1_members_and_viewer_refusal`
+  fails the same way on the baseline `79c6a83e` on this machine. The others
+  (`git_status_local_never_blocks_on_slow_pr_driver…`, `orphaned_branch_configuration_is_a_collision…`, two
+  `vcs_broadcaster::degraded_tests`) passed when run alone; the first run hit git calls over 30 s
+  under full parallel load.
+- `cargo check -p goat2-host-core --all-targets` (the caller in `pr_sync.rs`) exit 0 on `9d1ef327`; the
+  method's signature did not change after it.
+
+NOT RUN: the whole `goat2-host-forge` lib suite on the branch tip and `cargo check -p goat2-host-core` on
+the tip (the machine was asked to keep cargo load low; focused tests above ran instead).
+NOT RUN: `python3 scripts/check-layers.py` (no Python on this machine) and `pnpm check:ratchets` (no pnpm
+or `node_modules` here). The only manifest change turns on `test-support` for the existing
+`goat2-host-worktree` edge in dev-dependencies, and no production `Command::new` was added.
+NOT RUN: a repeat of the idle process trace against a host built from this branch.
