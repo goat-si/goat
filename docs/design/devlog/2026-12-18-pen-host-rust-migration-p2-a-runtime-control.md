@@ -210,6 +210,14 @@ On `goat/f2e4beb1`, base `ccac1f19f1` (macOS, Go 1.27.4 oracle built from this c
   admitted handle, save failure kept in memory then retried, lock-on refused with mesh.json unchanged and the node failed
   closed; `signout.pending` fails the node closed (handles closed, snapshot stream ended, only `status`, `stop`,
   `impl.yield`); shutdown closes admitted handles.
+- Windows, through the route `.github/workflows/ci.yml` documents for these crates (`gh workflow run ci.yml --ref
+  goat/f2e4beb1 -f lane=windows`), run 50201063730 on `c9f1b5dfd4`: Windows cross-lint (`cargo xwin clippy --target
+  x86_64-pc-windows-msvc --workspace --all-targets -- -D warnings`, so every Windows-only path of this lane compiles
+  and is lint-clean), Windows Pen tests (native: the `goat2-pen-*` crates' tests, `goat2-pen-cli` building
+  `goat2-pen-node`, and the host switch tests) and Windows unit tests -> success. The later commits change only
+  `cfg(unix)` tests and this entry. NOT RUN: the node's own integration tests on native Windows (they are
+  `cfg(unix)`, and the job does not list `goat2-pen-node`, Open Gap 4), so the bridge's runtime paths are not exercised
+  end to end there.
 - `cargo clippy --locked -p goat2-pen-node -p goat2-pen-cli --all-targets -- -D warnings` and `cargo fmt --all --check`
   -> exit 0.
 - `python3 scripts/check-layers.py --manifests` and `cargo metadata ... | python3 scripts/check-layers.py` -> `ok, 73
