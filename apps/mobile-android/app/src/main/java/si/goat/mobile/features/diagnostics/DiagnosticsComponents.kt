@@ -133,16 +133,21 @@ internal fun DiagnosticsCacheHealthCard(
                 DiagnosticsDetailRow("Last cleared", lastCleared)
             }
 
+            val canClear = !isBusy && storage.totalVolatileBytes > 0L
             OutlinedButton(
                 onClick = onRequestClearCache,
-                enabled = !isBusy && storage.totalVolatileBytes > 0L,
+                enabled = canClear,
                 shape = RoundedCornerShape(GoatTokens.CardRadius),
                 border = BorderStroke(GoatTokens.BorderWidth, colors.border),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(GoatTokens.MinTouchTarget),
             ) {
-                Text("Clear Volatile Cache", style = MaterialTheme.typography.labelLarge, color = colors.danger)
+                Text(
+                    text = "Clear Volatile Cache",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (canClear) colors.danger else colors.danger.copy(alpha = 0.45f),
+                )
             }
         }
     }
@@ -196,12 +201,20 @@ internal fun DiagnosticsExportCard(
                     modifier = Modifier.padding(10.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    logs.forEach { entry ->
+                    if (logs.isEmpty()) {
                         Text(
-                            text = "[${entry.timestampLabel}] [${entry.subsystem}] ${entry.message}",
-                            style = GoatTokens.MonoStyle,
-                            color = colors.foreground,
+                            text = "No recent diagnostic log entries.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.foregroundMuted,
                         )
+                    } else {
+                        logs.forEach { entry ->
+                            Text(
+                                text = "[${entry.timestampLabel}] [${entry.subsystem}] ${entry.message}",
+                                style = GoatTokens.MonoStyle,
+                                color = colors.foreground,
+                            )
+                        }
                     }
                 }
             }
@@ -241,7 +254,11 @@ internal fun DiagnosticsExportCard(
                         .weight(1f)
                         .heightIn(min = GoatTokens.MinTouchTarget),
                 ) {
-                    Text("Export Bundle", style = MaterialTheme.typography.labelLarge, color = colors.foreground)
+                    Text(
+                        text = "Export Bundle",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (!isBusy) colors.foreground else colors.foreground.copy(alpha = 0.45f),
+                    )
                 }
             }
         }

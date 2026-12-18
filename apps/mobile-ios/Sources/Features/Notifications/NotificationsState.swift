@@ -40,7 +40,9 @@ public enum NotificationDeepLinkTarget: Sendable, Equatable, Hashable {
     }
 }
 
-/// Strict fail-closed deep-link parser rejecting arbitrary schemes, traversal segments, and empty IDs.
+/// Strict fail-closed deep-link parser rejecting arbitrary schemes, percent-encoded or literal
+/// traversal segments, userinfo/port/fragment smuggling, multi-segment paths, extra query params,
+/// and non-ASCII identifiers.
 public enum NotificationDeepLinkResolver {
     private static let allowedSchemes: Set<String> = [
         "goat2",
@@ -50,6 +52,16 @@ public enum NotificationDeepLinkResolver {
 
     public static func resolve(_ rawURI: String) throws -> NotificationDeepLinkTarget {
         let trimmed = rawURI.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !trimmed.contains("%"),
+              !trimmed.contains("\\"),
+              !trimmed.contains("#"),
+              trimmed.unicodeScalars.allSatisfy({ $0.value > 0x20 && $0.value < 0x7F }) else {
+            throw M4CServiceError.validationFailed(
+                message: "Blocked unsafe notification deep link: disallowed characters or encoding."
+            )
+        }
+
         guard let components = URLComponents(string: trimmed),
               let scheme = components.scheme?.lowercased(),
               allowedSchemes.contains(scheme) else {
@@ -58,41 +70,79 @@ public enum NotificationDeepLinkResolver {
             )
         }
 
-        let host = (components.host ?? "").lowercased()
-        let pathSegments = components.path
-            .split(separator: "/")
-            .map(String.init)
-            .filter { !$0.isEmpty }
+        guard components.user == nil,
+              components.password == nil,
+              components.port == nil,
+              components.fragment == nil else {
+            throw M4CServiceError.validationFailed(
+                message: "Blocked unsafe notification deep link: authority credentials, port, or fragment not allowed."
+            )
+        }
 
-        guard !pathSegments.contains(".."), !pathSegments.contains(".") else {
+        let host = (components.host ?? "").lowercased()
+        let rawPath = components.percentEncodedPath
+        guard !rawPath.contains("..") else {
             throw M4CServiceError.validationFailed(
                 message: "Blocked unsafe notification deep link: path traversal segment rejected."
             )
         }
+        let pathSegments = rawPath
+            .split(separator: "/")
+            .map(String.init)
+            .filter { !$0.isEmpty }
 
-        let primaryID = pathSegments.first ?? ""
-        guard isValidIdentifier(primaryID) else {
+        guard pathSegments.count == 1 else {
             throw M4CServiceError.validationFailed(
-                message: "Notification deep link is missing a valid target identifier."
+                message: "Blocked unsafe notification deep link: expected exactly one path segment."
             )
         }
 
+        let primaryID = pathSegments[0]
+        guard isValidIdentifier(primaryID) else {
+            throw M4CServiceError.validationFailed(
+                message: "Notification deep link is missing a valid ASCII target identifier."
+            )
+        }
+
+        let queryItems = components.queryItems ?? []
         switch host {
         case "thread", "threads":
+            guard queryItems.isEmpty else {
+                throw M4CServiceError.validationFailed(
+                    message: "Unexpected query parameters on thread notification deep link."
+                )
+            }
             return .thread(threadID: primaryID)
         case "approval", "approvals":
-            let threadID = components.queryItems?.first(where: { $0.name == "thread" })?.value ?? ""
-            guard isValidIdentifier(threadID) else {
+            guard queryItems.count == 1,
+                  queryItems[0].name == "thread",
+                  let threadID = queryItems[0].value,
+                  isValidIdentifier(threadID) else {
                 throw M4CServiceError.validationFailed(
-                    message: "Approval notification deep link requires a valid thread identifier."
+                    message: "Approval notification deep link requires exactly one valid thread query parameter."
                 )
             }
             return .approval(decisionID: primaryID, threadID: threadID)
         case "pr", "pull-request":
+            guard queryItems.isEmpty else {
+                throw M4CServiceError.validationFailed(
+                    message: "Unexpected query parameters on PR notification deep link."
+                )
+            }
             return .pullRequest(prID: primaryID)
         case "machine", "machines":
+            guard queryItems.isEmpty else {
+                throw M4CServiceError.validationFailed(
+                    message: "Unexpected query parameters on machine notification deep link."
+                )
+            }
             return .machine(hostID: primaryID)
         case "fleet", "bot":
+            guard queryItems.isEmpty else {
+                throw M4CServiceError.validationFailed(
+                    message: "Unexpected query parameters on fleet notification deep link."
+                )
+            }
             return .fleetBot(botID: primaryID)
         default:
             throw M4CServiceError.validationFailed(
@@ -104,7 +154,9 @@ public enum NotificationDeepLinkResolver {
     private static func isValidIdentifier(_ value: String) -> Bool {
         guard !value.isEmpty, value.count <= 128 else { return false }
         return value.unicodeScalars.allSatisfy { scalar in
-            CharacterSet.alphanumerics.contains(scalar)
+            (scalar.value >= 0x30 && scalar.value <= 0x39) // 0-9
+                || (scalar.value >= 0x41 && scalar.value <= 0x5A) // A-Z
+                || (scalar.value >= 0x61 && scalar.value <= 0x7A) // a-z
                 || scalar == "-"
                 || scalar == "_"
         }

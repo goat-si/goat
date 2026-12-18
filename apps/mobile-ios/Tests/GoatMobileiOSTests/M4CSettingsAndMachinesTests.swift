@@ -56,15 +56,16 @@ final class M4CSettingsAndMachinesTests: XCTestCase {
         await vm.setRequireBiometricLock(true)
         XCTAssertEqual(vm.snapshot?.requireBiometricLock, true)
 
-        // Sign out requires explicit confirmation and supports Sign Back In reverse state
+        // Sign out requires explicit confirmation, survives SwiftUI dialog dismissal race,
+        // and supports Sign Back In reverse state
         vm.requestSignOutConfirmation()
-        XCTAssertNotNil(vm.pendingConfirmation)
+        let capturedSignOut = try! XCTUnwrap(vm.pendingConfirmation)
         vm.cancelConfirmation()
         XCTAssertNil(vm.pendingConfirmation)
         XCTAssertEqual(vm.snapshot?.account.isSignedIn, true)
 
-        vm.requestSignOutConfirmation()
-        await vm.confirmSignOut()
+        // Simulate SwiftUI dismissing dialog (calling cancelConfirmation) before Task invokes confirmSignOut(captured)
+        await vm.confirmSignOut(capturedSignOut)
         XCTAssertEqual(vm.snapshot?.account.isSignedIn, false)
         XCTAssertNil(vm.pendingConfirmation)
 
@@ -122,11 +123,13 @@ final class M4CSettingsAndMachinesTests: XCTestCase {
         XCTAssertEqual(reconnected?.status, .online)
         XCTAssertNotNil(reconnected?.latencyMillis)
 
-        // Forget requires confirmation and reassigns Home when forgetting Home host
+        // Forget requires confirmation, survives SwiftUI dialog dismissal race,
+        // and reassigns Home when forgetting Home host
         let homeHost = try! XCTUnwrap(vm.snapshot?.homeHost)
         vm.requestForgetConfirmation(host: homeHost)
-        XCTAssertNotNil(vm.pendingConfirmation)
-        await vm.confirmForgetMachine()
+        let capturedForget = try! XCTUnwrap(vm.pendingConfirmation)
+        vm.cancelConfirmation()
+        await vm.confirmForgetMachine(capturedForget)
         XCTAssertEqual(vm.snapshot?.hosts.count, 3)
         XCTAssertEqual(vm.snapshot?.forgottenHosts.map(\.id), ["host-cc-05"])
         XCTAssertNotEqual(vm.snapshot?.homeHost?.id, "host-cc-05")

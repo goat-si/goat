@@ -40,7 +40,9 @@ public struct SettingsScreenView: View {
         ) {
             if let pending = viewModel.pendingConfirmation {
                 Button(pending.confirmButtonTitle, role: .destructive) {
-                    Task { await viewModel.confirmSignOut() }
+                    let confirmed = pending
+                    viewModel.cancelConfirmation()
+                    Task { await viewModel.confirmSignOut(confirmed) }
                 }
                 Button("Cancel", role: .cancel) {
                     viewModel.cancelConfirmation()
@@ -111,9 +113,8 @@ public struct SettingsScreenView: View {
 
                     SettingsAppearanceCard(selected: snapshot.appearance) { pref in
                         Task {
-                            await viewModel.updateAppearance(pref)
-                            if viewModel.actionErrorMessage == nil {
-                                onAppearanceApplied?(pref)
+                            if let saved = await viewModel.updateAppearance(pref) {
+                                onAppearanceApplied?(saved)
                             }
                         }
                     }

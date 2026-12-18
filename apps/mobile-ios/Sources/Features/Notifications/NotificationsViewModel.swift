@@ -82,10 +82,12 @@ public final class NotificationsViewModel {
               let item = snapshot?.items.first(where: { $0.id == id }) else { return }
         busyNotificationID = id
         actionErrorMessage = nil
+        loadGeneration &+= 1
         defer { busyNotificationID = nil }
         let nextRead = !item.isRead
         do {
             let updated = try await service.setNotificationRead(id: id, isRead: nextRead)
+            loadGeneration &+= 1
             loadState = .loaded(updated)
             statusBannerMessage = nextRead ? "Marked as read." : "Marked as unread."
         } catch {
@@ -95,9 +97,13 @@ public final class NotificationsViewModel {
 
     public func markAllRead() async {
         guard busyNotificationID == nil else { return }
+        busyNotificationID = "__all__"
         actionErrorMessage = nil
+        loadGeneration &+= 1
+        defer { busyNotificationID = nil }
         do {
             let updated = try await service.markAllRead()
+            loadGeneration &+= 1
             loadState = .loaded(updated)
             statusBannerMessage = "All notifications marked read."
         } catch {
@@ -110,10 +116,12 @@ public final class NotificationsViewModel {
               let item = snapshot?.items.first(where: { $0.id == id }) else { return }
         busyNotificationID = id
         actionErrorMessage = nil
+        loadGeneration &+= 1
         defer { busyNotificationID = nil }
         let nextMuted = !item.isMuted
         do {
             let updated = try await service.setNotificationMuted(id: id, isMuted: nextMuted)
+            loadGeneration &+= 1
             loadState = .loaded(updated)
             statusBannerMessage = nextMuted
                 ? "Muted alerts from \(item.sourceLabel). Unmute anytime under Muted."
@@ -126,15 +134,20 @@ public final class NotificationsViewModel {
     /// Validates and resolves the notification deep-link target fail-closed, then marks read.
     @discardableResult
     public func openNotification(id: String) async -> NotificationDeepLinkTarget? {
-        guard let item = snapshot?.items.first(where: { $0.id == id }) else { return nil }
+        guard busyNotificationID == nil,
+              let item = snapshot?.items.first(where: { $0.id == id }) else { return nil }
+        busyNotificationID = id
         actionErrorMessage = nil
+        defer { busyNotificationID = nil }
         do {
             let target = try NotificationDeepLinkResolver.resolve(item.deepLinkURI)
-            lastResolvedTarget = target
             if !item.isRead {
+                loadGeneration &+= 1
                 let updated = try await service.setNotificationRead(id: id, isRead: true)
+                loadGeneration &+= 1
                 loadState = .loaded(updated)
             }
+            lastResolvedTarget = target
             statusBannerMessage = "Opening \(target.canonicalRouteDescription)"
             return target
         } catch {

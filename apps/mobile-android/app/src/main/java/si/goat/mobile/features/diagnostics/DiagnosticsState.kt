@@ -17,7 +17,17 @@ data class DiagnosticsRuntimeInfo(
     val applicationId: String,
     val activeRouteSummary: String,
     val sqliteSuspensionSummary: String,
-)
+) {
+    fun sanitized(): DiagnosticsRuntimeInfo = DiagnosticsRuntimeInfo(
+        appVersion = DiagnosticsRedactor.redact(appVersion),
+        buildNumber = DiagnosticsRedactor.redact(buildNumber),
+        flavorLabel = DiagnosticsRedactor.redact(flavorLabel),
+        penChannelLabel = DiagnosticsRedactor.redact(penChannelLabel),
+        applicationId = DiagnosticsRedactor.redact(applicationId),
+        activeRouteSummary = DiagnosticsRedactor.redact(activeRouteSummary),
+        sqliteSuspensionSummary = DiagnosticsRedactor.redact(sqliteSuspensionSummary),
+    )
+}
 
 data class DiagnosticsStorageBreakdown(
     val volatileRenderCacheBytes: Long,
@@ -46,7 +56,10 @@ data class DiagnosticsStorageBreakdown(
     }
 }
 
-data class DiagnosticsLogEntry(
+/**
+ * Always-redacted diagnostics log entry; callers cannot instantiate an unredacted entry.
+ */
+data class DiagnosticsLogEntry private constructor(
     val id: String,
     val timestampLabel: String,
     val subsystem: String,
@@ -62,8 +75,8 @@ data class DiagnosticsLogEntry(
             rawMessage: String,
         ): DiagnosticsLogEntry = DiagnosticsLogEntry(
             id = id,
-            timestampLabel = timestampLabel,
-            subsystem = subsystem,
+            timestampLabel = DiagnosticsRedactor.redact(timestampLabel),
+            subsystem = DiagnosticsRedactor.redact(subsystem),
             level = level,
             message = DiagnosticsRedactor.redact(rawMessage),
         )
@@ -80,12 +93,29 @@ data class DiagnosticsBundleSnapshot(
     val recentLogs: List<DiagnosticsLogEntry>,
     val generatedAtLabel: String,
     val isOffline: Boolean = false,
-)
+) {
+    fun sanitized(): DiagnosticsBundleSnapshot = copy(
+        runtime = runtime.sanitized(),
+        cutoverPhaseLabel = DiagnosticsRedactor.redact(cutoverPhaseLabel),
+        recentLogs = recentLogs.map {
+            DiagnosticsLogEntry.redacted(
+                id = it.id,
+                timestampLabel = it.timestampLabel,
+                subsystem = it.subsystem,
+                level = it.level,
+                rawMessage = it.message,
+            )
+        },
+        generatedAtLabel = DiagnosticsRedactor.redact(generatedAtLabel),
+    )
+}
 
 data class RedactedDiagnosticsExport(
     val filename: String,
     val payload: String,
 ) {
+    val safeFilename: String = DiagnosticsRedactor.sanitizeFilename(filename)
+
     val lineCount: Int
         get() = payload.split('\n').size
 }

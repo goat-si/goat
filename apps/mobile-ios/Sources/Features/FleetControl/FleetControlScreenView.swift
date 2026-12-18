@@ -94,12 +94,17 @@ public struct FleetControlScreenView: View {
                         FleetSummaryMetricsCard(snapshot: snapshot)
 
                         if viewModel.filteredAgents.isEmpty && viewModel.filteredRoutines.isEmpty {
+                            let hasActiveFilter = viewModel.onlyMyAgents
+                                || viewModel.statusFilter != .all
+                                || !viewModel.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                             GoatEmptyStateView(
                                 symbolName: "cpu",
-                                title: "No matching agents or schedules",
-                                subtitle: "Clear your search or \"Only my agents\" filter to inspect the full fleet.",
-                                actionTitle: "Reset filters",
-                                onAction: { viewModel.resetFilters() }
+                                title: hasActiveFilter ? "No matching agents or schedules" : "No agents or schedules configured",
+                                subtitle: hasActiveFilter
+                                    ? "Clear your search or \"Only my agents\" filter to inspect the full fleet."
+                                    : "Connect a host or create a scheduled bot routine to manage fleet runs here.",
+                                actionTitle: hasActiveFilter ? "Reset filters" : nil,
+                                onAction: hasActiveFilter ? { viewModel.resetFilters() } : nil
                             )
                         } else {
                             if !viewModel.filteredAgents.isEmpty {

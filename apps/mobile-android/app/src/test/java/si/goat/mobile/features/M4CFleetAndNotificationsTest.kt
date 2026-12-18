@@ -137,6 +137,13 @@ class M4CFleetAndNotificationsTest {
             "https://evil.example/thread/thr_1",
             "javascript:alert(1)",
             "goat2://thread/../secrets",
+            "goat2://thread/thr_123/%2e%2e/admin",
+            "goat2://thread/thr_123/..%2fadmin",
+            "goat2://thread/thr_123/%252e%252e/admin",
+            "goat2://thread/thr_123/extra/arbitrary",
+            "goat2://user:pass@approval/dec_1:8080?thread=thr_1&thread=evil#frag",
+            "goat2://thread/thr_1?extra=1",
+            "goat2://thread/thr_тест",
             "goat2://approval/dec_1",
             "goat2://unknown/abc",
             "goat2://thread/",
@@ -148,7 +155,21 @@ class M4CFleetAndNotificationsTest {
     }
 
     @Test
-    fun routeRegistryResolvesAllFiveSurfacesAndRejectsUnknownRoutes() {
+    fun openNotificationFailsClosedWhenMarkReadFails() = runTest(UnconfinedTestDispatcher()) {
+        val service = PreviewNotificationsService()
+        val vm = NotificationsViewModel(service = service, scope = backgroundScope)
+        vm.load()
+
+        service.forcedError = si.goat.mobile.features.settings.M4CServiceError.CutoverBlocked("Keychain cutover pending")
+        var callbackInvoked = false
+        vm.openNotification("notif-approval-1") { callbackInvoked = true }
+        assertFalse(callbackInvoked)
+        assertNull(vm.uiState.value.lastResolvedTarget)
+        assertNotNull(vm.uiState.value.actionErrorMessage)
+    }
+
+    @Test
+    fun routeRegistryResolvesAllFiveSurfacesAndRejectsUnknownOrSmuggledRoutes() {
         assertEquals(5, M4CRouteRegistry.allRoutes.size)
         assertEquals(M4CRoute.SETTINGS, M4CRouteRegistry.resolve("goat2://settings"))
         assertEquals(M4CRoute.MACHINES, M4CRouteRegistry.resolve("goat2-native://machines"))
@@ -158,6 +179,9 @@ class M4CFleetAndNotificationsTest {
         assertEquals(M4CRoute.FLEET_CONTROL, M4CRouteRegistry.resolve("/m4c/fleet"))
         assertNull(M4CRouteRegistry.resolve("https://goat.si/settings"))
         assertNull(M4CRouteRegistry.resolve("goat2://gitwrite"))
+        assertNull(M4CRouteRegistry.resolve("goat2://user:pass@settings/../../../etc/passwd"))
+        assertNull(M4CRouteRegistry.resolve("goat2://settings:8080?x=1#frag"))
+        assertNull(M4CRouteRegistry.resolve("/m4c/settings/extra"))
         assertNotNull(M4CRouteRegistry.resolve("goat2://diagnostics"))
     }
 }

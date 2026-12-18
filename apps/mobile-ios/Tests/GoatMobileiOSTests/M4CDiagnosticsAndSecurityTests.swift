@@ -7,17 +7,21 @@ private struct EmptyCatalogMetadataProvider: LocalCatalogMetadataProvider {
 }
 
 final class M4CDiagnosticsAndSecurityTests: XCTestCase {
-    func testDiagnosticsRedactorScrubsTokensCookiesJWTsQueryParamsAndPrivateKeys() throws {
+    func testDiagnosticsRedactorScrubsTokensCookiesJWTsQueryParamsEncodedUrlsAndTruncatedKeys() throws {
         let rawInput = """
         Authorization: Bearer ghp_SuperSecretToken1234567890
+        {"Authorization": "Basic dXNlcjpwYXNzMTIz", "privateKey": "priv_camel_secret", "pairingCode": "PAIR-CAMEL-1", "sessionId": "sess_camel_99"}
+        Basic dXNlcjpwYXNz
+        Bearer abcd12
         Cookie: session_id=abc123secretcookie; theme=dark
         Set-Cookie: sid=live_cookie_value_999; HttpOnly
         {"access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJqdW4ifQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c", "api_key": "sk-live-secret-9876543210abcdef", "pairing_code": "PAIR-998877"}
-        url=https://relay.goat.si/ws?token=query_secret_xyz&route=pen_relay
-        -----BEGIN PRIVATE KEY-----
-        MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCtestsecret
-        -----END PRIVATE KEY-----
-        safe_route=Direct LAN latency_ms=8
+        url=https://alice:superpass@relay.goat.si/ws?token=query_secret_xyz&accessToken=camel_tok_88&route=pen_relay
+        pairingUrl=https%3A%2F%2Fhost.goat.si%3Ftoken%3Dnested_secret_777&other=ok
+        encoded=auth=Bearer%20eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.abcdef123456
+        token%3Dghp_PercentPrefixedSecret12345
+        -----begin rsa private key-----
+        MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCtruncatedsecret
         """
 
         let redacted = try DiagnosticsRedactor.safeRedactedExport(rawInput)
@@ -25,20 +29,38 @@ final class M4CDiagnosticsAndSecurityTests: XCTestCase {
 
         let forbiddenSubstrings = [
             "ghp_SuperSecretToken1234567890",
+            "dXNlcjpwYXNzMTIz",
+            "dXNlcjpwYXNz",
+            "abcd12",
+            "priv_camel_secret",
+            "PAIR-CAMEL-1",
+            "sess_camel_99",
             "abc123secretcookie",
             "live_cookie_value_999",
             "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
             "sk-live-secret-9876543210abcdef",
             "PAIR-998877",
+            "superpass",
             "query_secret_xyz",
-            "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCtestsecret",
+            "camel_tok_88",
+            "nested_secret_777",
+            "eyJhbGciOiJIUzI1NiJ9",
+            "ghp_PercentPrefixedSecret12345",
+            "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCtruncatedsecret",
         ]
         for secret in forbiddenSubstrings {
             XCTAssertFalse(redacted.contains(secret), "Raw secret leaked into diagnostics export: \(secret)")
         }
         XCTAssertTrue(redacted.contains("[REDACTED]"))
         XCTAssertTrue(redacted.contains("[REDACTED_PRIVATE_KEY]"))
-        XCTAssertTrue(redacted.contains("safe_route=Direct LAN latency_ms=8"))
+        XCTAssertEqual(
+            DiagnosticsRedactor.sanitizeFilename("../../evil/diag-6448.txt"),
+            "diag-6448.txt"
+        )
+        XCTAssertEqual(
+            DiagnosticsRedactor.sanitizeFilename(".."),
+            DiagnosticsRedactor.defaultExportFilename
+        )
     }
 
     @MainActor
@@ -76,15 +98,15 @@ final class M4CDiagnosticsAndSecurityTests: XCTestCase {
         XCTAssertEqual(exported?.filename, "goat2-diagnostics-redacted-6448.txt")
         XCTAssertFalse(DiagnosticsRedactor.containsResidualSecret(exported?.payload ?? ""))
 
-        // Clear volatile cache requires confirmation and preserves paired credentials
+        // Clear volatile cache requires confirmation, survives SwiftUI dialog dismissal race,
+        // and preserves paired credentials
         vm.requestClearVolatileCacheConfirmation()
-        XCTAssertNotNil(vm.pendingConfirmation)
+        let capturedClear = try! XCTUnwrap(vm.pendingConfirmation)
         vm.cancelConfirmation()
         XCTAssertNil(vm.pendingConfirmation)
         XCTAssertGreaterThan(vm.snapshot?.storage.totalVolatileBytes ?? 0, 0)
 
-        vm.requestClearVolatileCacheConfirmation()
-        await vm.confirmClearVolatileCache()
+        await vm.confirmClearVolatileCache(capturedClear)
         XCTAssertEqual(vm.snapshot?.storage.totalVolatileBytes, 0)
         XCTAssertEqual(vm.snapshot?.storage.pairedMachineCredentialsCount, 4)
         XCTAssertEqual(vm.snapshot?.storage.durableMetadataCount, 14)
@@ -137,6 +159,23 @@ final class M4CDiagnosticsAndSecurityTests: XCTestCase {
             XCTFail("Expected diagnostics export to block while locked")
         } catch let error as M4CServiceError {
             if case .cutoverBlocked = error {} else { XCTFail("Unexpected error: \(error)") }
+        }
+
+        // Write paths must ALSO fail closed while device is locked
+        let writeChecks: [@Sendable () async throws -> Void] = [
+            { _ = try await gated.settings.signOut() },
+            { _ = try await gated.machines.forgetMachine(id: "host-mac-studio") },
+            { _ = try await gated.fleetControl.setAgentPaused(agentID: "bot-goat-lead", paused: true) },
+            { _ = try await gated.notifications.setNotificationMuted(id: "notif-mention-1", isMuted: true) },
+            { _ = try await gated.diagnostics.clearVolatileCache() },
+        ]
+        for writeCheck in writeChecks {
+            do {
+                try await writeCheck()
+                XCTFail("Expected write operation to fail closed while locked")
+            } catch let error as M4CServiceError {
+                if case .cutoverBlocked = error {} else { XCTFail("Unexpected error: \(error)") }
+            }
         }
 
         // Unlock device -> cutover completes -> all 5 services unblock

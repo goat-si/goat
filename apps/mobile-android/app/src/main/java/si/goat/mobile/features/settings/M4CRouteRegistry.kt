@@ -92,9 +92,19 @@ object M4CRouteRegistry {
 
     fun resolve(uriOrPath: String): M4CRoute? {
         val trimmed = uriOrPath.trim()
-        if (trimmed.isEmpty()) return null
+        if (trimmed.isEmpty() ||
+            trimmed.contains('%') ||
+            trimmed.contains('\\') ||
+            trimmed.contains('?') ||
+            trimmed.contains('#') ||
+            !trimmed.all { it.code in 0x21..0x7E }
+        ) {
+            return null
+        }
         if (trimmed.startsWith("/m4c/")) {
-            return routeForSlug(trimmed.removePrefix("/m4c/").lowercase())
+            val parts = trimmed.split('/').filter { it.isNotEmpty() }
+            if (parts.size != 2 || parts[0] != "m4c") return null
+            return routeForSlug(parts[1].lowercase())
         }
         val uri = try {
             URI(trimmed)
@@ -103,6 +113,11 @@ object M4CRouteRegistry {
         }
         val scheme = uri.scheme?.lowercase() ?: return null
         if (scheme !in allowedSchemes) return null
+        if (uri.rawUserInfo != null || uri.port != -1 || uri.rawQuery != null || uri.rawFragment != null) {
+            return null
+        }
+        val rawPath = uri.rawPath.orEmpty()
+        if (rawPath.isNotEmpty() && rawPath != "/") return null
         val host = uri.host?.lowercase() ?: return null
         return routeForSlug(host)
     }

@@ -40,7 +40,9 @@ public struct DiagnosticsScreenView: View {
         ) {
             if let pending = viewModel.pendingConfirmation {
                 Button(pending.confirmButtonTitle, role: .destructive) {
-                    Task { await viewModel.confirmClearVolatileCache() }
+                    let confirmed = pending
+                    viewModel.cancelConfirmation()
+                    Task { await viewModel.confirmClearVolatileCache(confirmed) }
                 }
                 Button("Cancel", role: .cancel) {
                     viewModel.cancelConfirmation()

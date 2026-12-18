@@ -77,9 +77,11 @@ public final class MachinesViewModel {
         guard busyHostID == nil else { return }
         busyHostID = id
         actionErrorMessage = nil
+        loadGeneration &+= 1
         defer { busyHostID = nil }
         do {
             let updated = try await service.selectMachine(id: id)
+            loadGeneration &+= 1
             loadState = .loaded(updated)
             if let name = updated.selectedHost?.name {
                 statusBannerMessage = "Active machine switched to \(name)."
@@ -93,9 +95,11 @@ public final class MachinesViewModel {
         guard busyHostID == nil else { return }
         busyHostID = id
         actionErrorMessage = nil
+        loadGeneration &+= 1
         defer { busyHostID = nil }
         do {
             let updated = try await service.setHomeMachine(id: id)
+            loadGeneration &+= 1
             loadState = .loaded(updated)
             if let name = updated.homeHost?.name {
                 statusBannerMessage = "\(name) set as Home host."
@@ -109,9 +113,11 @@ public final class MachinesViewModel {
         guard busyHostID == nil else { return }
         busyHostID = id
         actionErrorMessage = nil
+        loadGeneration &+= 1
         defer { busyHostID = nil }
         do {
             let updated = try await service.reconnectMachine(id: id)
+            loadGeneration &+= 1
             loadState = .loaded(updated)
             if let host = updated.hosts.first(where: { $0.id == id }) {
                 statusBannerMessage = "Reconnected to \(host.name)."
@@ -129,15 +135,19 @@ public final class MachinesViewModel {
         pendingConfirmation = nil
     }
 
-    public func confirmForgetMachine() async {
-        guard let pending = pendingConfirmation, busyHostID == nil else { return }
+    /// Accepts an explicitly captured confirmation so SwiftUI `.confirmationDialog` dismissal
+    /// clearing `pendingConfirmation` never races or drops the destructive action.
+    public func confirmForgetMachine(_ confirmation: PendingMachineConfirmation? = nil) async {
+        guard let pending = confirmation ?? pendingConfirmation, busyHostID == nil else { return }
         pendingConfirmation = nil
         guard case .forgetHost(let id, let name, _) = pending else { return }
         busyHostID = id
         actionErrorMessage = nil
+        loadGeneration &+= 1
         defer { busyHostID = nil }
         do {
             let updated = try await service.forgetMachine(id: id)
+            loadGeneration &+= 1
             loadState = .loaded(updated)
             statusBannerMessage = "Forgot \(name). You can re-add it below."
         } catch {
@@ -150,9 +160,11 @@ public final class MachinesViewModel {
         guard busyHostID == nil else { return }
         busyHostID = id
         actionErrorMessage = nil
+        loadGeneration &+= 1
         defer { busyHostID = nil }
         do {
             let updated = try await service.reAddMachine(id: id)
+            loadGeneration &+= 1
             loadState = .loaded(updated)
             if let restored = updated.hosts.first(where: { $0.id == id }) {
                 statusBannerMessage = "Re-added \(restored.name) to connected machines."

@@ -16,6 +16,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AlternateEmail
+import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Warning
@@ -124,18 +125,33 @@ internal fun NotificationInboxCard(
                 )
             }
 
-            Text(
-                text = "${item.category.label} · ${item.sourceLabel} · ${item.machineName}",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.foregroundMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = "${item.category.label} · ${item.sourceLabel} · ${item.machineName}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.foregroundMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (item.requiresBiometricApproval) {
+                    Icon(
+                        imageVector = Icons.Rounded.Fingerprint,
+                        contentDescription = "Requires biometric approval",
+                        tint = colors.focus,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
 
             Row(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                val labelColor = if (!isBusy) colors.foreground else colors.foreground.copy(alpha = 0.45f)
                 Button(
                     onClick = onOpen,
                     enabled = !isBusy,
@@ -158,7 +174,7 @@ internal fun NotificationInboxCard(
                     Text(
                         text = if (item.isRead) "Mark Unread" else "Mark Read",
                         style = MaterialTheme.typography.labelLarge,
-                        color = colors.foreground,
+                        color = labelColor,
                     )
                 }
                 OutlinedButton(
@@ -171,7 +187,7 @@ internal fun NotificationInboxCard(
                     Text(
                         text = if (item.isMuted) "Unmute" else "Mute",
                         style = MaterialTheme.typography.labelLarge,
-                        color = colors.foreground,
+                        color = labelColor,
                     )
                 }
             }

@@ -1,5 +1,6 @@
 package si.goat.mobile.features.fleetcontrol
 
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -15,10 +16,23 @@ class FleetControlViewModel(
     private val _uiState = MutableStateFlow(FleetControlUiState())
     val uiState: StateFlow<FleetControlUiState> = _uiState.asStateFlow()
 
-    private var loadGeneration = 0L
+    private val loadGeneration = AtomicLong(0L)
+
+    private fun tryAcquireBusy(itemId: String): Boolean {
+        var acquired = false
+        _uiState.update { state ->
+            if (state.busyItemId != null) {
+                state
+            } else {
+                acquired = true
+                state.copy(busyItemId = itemId, actionErrorMessage = null)
+            }
+        }
+        return acquired
+    }
 
     fun load(preserveBanner: Boolean = false) {
-        val gen = ++loadGeneration
+        val gen = loadGeneration.incrementAndGet()
         _uiState.update {
             it.copy(
                 loadState = FleetControlLoadState.Loading,
@@ -29,11 +43,11 @@ class FleetControlViewModel(
         scope.launch {
             when (val res = service.loadFleetSnapshot()) {
                 is M4CResult.Failure -> {
-                    if (gen != loadGeneration) return@launch
+                    if (gen != loadGeneration.get()) return@launch
                     _uiState.update { it.copy(loadState = FleetControlLoadState.Failed(res.error.message)) }
                 }
                 is M4CResult.Success -> {
-                    if (gen != loadGeneration) return@launch
+                    if (gen != loadGeneration.get()) return@launch
                     _uiState.update { it.copy(loadState = FleetControlLoadState.Loaded(res.value)) }
                 }
             }
@@ -63,70 +77,85 @@ class FleetControlViewModel(
     }
 
     fun toggleAgentPaused(agentId: String) {
-        val state = _uiState.value
-        if (state.busyItemId != null) return
-        val agent = state.snapshot?.agents?.firstOrNull { it.id == agentId } ?: return
+        val agent = _uiState.value.snapshot?.agents?.firstOrNull { it.id == agentId } ?: return
+        if (!tryAcquireBusy(agentId)) return
         val nextPaused = !agent.isPaused
-        _uiState.update { it.copy(busyItemId = agentId, actionErrorMessage = null) }
+        loadGeneration.incrementAndGet()
         scope.launch {
-            when (val res = service.setAgentPaused(agentId, nextPaused)) {
-                is M4CResult.Failure -> _uiState.update {
-                    it.copy(busyItemId = null, actionErrorMessage = res.error.message)
+            try {
+                when (val res = service.setAgentPaused(agentId, nextPaused)) {
+                    is M4CResult.Failure -> _uiState.update {
+                        it.copy(actionErrorMessage = res.error.message)
+                    }
+                    is M4CResult.Success -> {
+                        loadGeneration.incrementAndGet()
+                        _uiState.update {
+                            it.copy(
+                                loadState = FleetControlLoadState.Loaded(res.value),
+                                statusBannerMessage = if (nextPaused) "Paused ${agent.name}." else "Resumed ${agent.name}.",
+                            )
+                        }
+                    }
                 }
-                is M4CResult.Success -> _uiState.update {
-                    it.copy(
-                        busyItemId = null,
-                        loadState = FleetControlLoadState.Loaded(res.value),
-                        statusBannerMessage = if (nextPaused) "Paused ${agent.name}." else "Resumed ${agent.name}.",
-                    )
-                }
+            } finally {
+                _uiState.update { it.copy(busyItemId = null) }
             }
         }
     }
 
     fun toggleRoutinePaused(routineId: String) {
-        val state = _uiState.value
-        if (state.busyItemId != null) return
-        val routine = state.snapshot?.routines?.firstOrNull { it.id == routineId } ?: return
+        val routine = _uiState.value.snapshot?.routines?.firstOrNull { it.id == routineId } ?: return
+        if (!tryAcquireBusy(routineId)) return
         val nextPaused = !routine.isPaused
-        _uiState.update { it.copy(busyItemId = routineId, actionErrorMessage = null) }
+        loadGeneration.incrementAndGet()
         scope.launch {
-            when (val res = service.setRoutinePaused(routineId, nextPaused)) {
-                is M4CResult.Failure -> _uiState.update {
-                    it.copy(busyItemId = null, actionErrorMessage = res.error.message)
+            try {
+                when (val res = service.setRoutinePaused(routineId, nextPaused)) {
+                    is M4CResult.Failure -> _uiState.update {
+                        it.copy(actionErrorMessage = res.error.message)
+                    }
+                    is M4CResult.Success -> {
+                        loadGeneration.incrementAndGet()
+                        _uiState.update {
+                            it.copy(
+                                loadState = FleetControlLoadState.Loaded(res.value),
+                                statusBannerMessage = if (nextPaused) {
+                                    "Paused schedule ${routine.name}."
+                                } else {
+                                    "Resumed schedule ${routine.name}."
+                                },
+                            )
+                        }
+                    }
                 }
-                is M4CResult.Success -> _uiState.update {
-                    it.copy(
-                        busyItemId = null,
-                        loadState = FleetControlLoadState.Loaded(res.value),
-                        statusBannerMessage = if (nextPaused) {
-                            "Paused schedule ${routine.name}."
-                        } else {
-                            "Resumed schedule ${routine.name}."
-                        },
-                    )
-                }
+            } finally {
+                _uiState.update { it.copy(busyItemId = null) }
             }
         }
     }
 
     fun triggerRoutineNow(routineId: String) {
-        val state = _uiState.value
-        if (state.busyItemId != null) return
-        val routine = state.snapshot?.routines?.firstOrNull { it.id == routineId } ?: return
-        _uiState.update { it.copy(busyItemId = routineId, actionErrorMessage = null) }
+        val routine = _uiState.value.snapshot?.routines?.firstOrNull { it.id == routineId } ?: return
+        if (!tryAcquireBusy(routineId)) return
+        loadGeneration.incrementAndGet()
         scope.launch {
-            when (val res = service.triggerRoutineNow(routineId)) {
-                is M4CResult.Failure -> _uiState.update {
-                    it.copy(busyItemId = null, actionErrorMessage = res.error.message)
+            try {
+                when (val res = service.triggerRoutineNow(routineId)) {
+                    is M4CResult.Failure -> _uiState.update {
+                        it.copy(actionErrorMessage = res.error.message)
+                    }
+                    is M4CResult.Success -> {
+                        loadGeneration.incrementAndGet()
+                        _uiState.update {
+                            it.copy(
+                                loadState = FleetControlLoadState.Loaded(res.value),
+                                statusBannerMessage = "Triggered ${routine.name} now.",
+                            )
+                        }
+                    }
                 }
-                is M4CResult.Success -> _uiState.update {
-                    it.copy(
-                        busyItemId = null,
-                        loadState = FleetControlLoadState.Loaded(res.value),
-                        statusBannerMessage = "Triggered ${routine.name} now.",
-                    )
-                }
+            } finally {
+                _uiState.update { it.copy(busyItemId = null) }
             }
         }
     }

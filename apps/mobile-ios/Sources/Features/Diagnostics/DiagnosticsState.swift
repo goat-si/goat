@@ -21,8 +21,8 @@ public struct DiagnosticsLogEntry: Identifiable, Sendable, Equatable, Hashable {
         message: String
     ) {
         self.id = id
-        self.timestampLabel = timestampLabel
-        self.subsystem = subsystem
+        self.timestampLabel = DiagnosticsRedactor.redact(timestampLabel)
+        self.subsystem = DiagnosticsRedactor.redact(subsystem)
         self.level = level
         self.message = DiagnosticsRedactor.redact(message)
     }
@@ -50,14 +50,30 @@ public struct DiagnosticsBundleSnapshot: Sendable, Equatable {
         generatedAtLabel: String,
         isOffline: Bool = false
     ) {
-        self.runtime = runtime
+        self.runtime = DiagnosticsSnapshot(
+            appVersion: DiagnosticsRedactor.redact(runtime.appVersion),
+            buildNumber: DiagnosticsRedactor.redact(runtime.buildNumber),
+            flavorLabel: DiagnosticsRedactor.redact(runtime.flavorLabel),
+            penChannelLabel: DiagnosticsRedactor.redact(runtime.penChannelLabel),
+            bundleIdentifier: DiagnosticsRedactor.redact(runtime.bundleIdentifier),
+            activeRouteSummary: DiagnosticsRedactor.redact(runtime.activeRouteSummary),
+            sqliteSuspensionSummary: DiagnosticsRedactor.redact(runtime.sqliteSuspensionSummary)
+        )
         self.connectionHealth = connectionHealth
         self.activeRouteKind = activeRouteKind
         self.activeLatencyMillis = activeLatencyMillis
-        self.cutoverPhaseLabel = cutoverPhaseLabel
+        self.cutoverPhaseLabel = DiagnosticsRedactor.redact(cutoverPhaseLabel)
         self.storage = storage
-        self.recentLogs = recentLogs
-        self.generatedAtLabel = generatedAtLabel
+        self.recentLogs = recentLogs.map {
+            DiagnosticsLogEntry(
+                id: $0.id,
+                timestampLabel: $0.timestampLabel,
+                subsystem: $0.subsystem,
+                level: $0.level,
+                message: $0.message
+            )
+        }
+        self.generatedAtLabel = DiagnosticsRedactor.redact(generatedAtLabel)
         self.isOffline = isOffline
     }
 
@@ -82,7 +98,7 @@ public struct RedactedDiagnosticsExport: Sendable, Equatable {
     public let lineCount: Int
 
     public init(filename: String, payload: String) {
-        self.filename = filename
+        self.filename = DiagnosticsRedactor.sanitizeFilename(filename)
         self.payload = payload
         self.lineCount = payload.split(separator: "\n", omittingEmptySubsequences: false).count
     }

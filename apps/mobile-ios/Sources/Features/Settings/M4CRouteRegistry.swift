@@ -107,7 +107,7 @@ public struct M4CServiceContainer: Sendable {
     }
 }
 
-/// Route metadata and deep-link resolver for all M4-C screens.
+/// Strict fail-closed route metadata and URI resolver for all M4-C screens.
 public enum M4CRouteRegistry {
     public static let allRoutes: [M4CRoute] = M4CRoute.allCases
 
@@ -117,20 +117,34 @@ public enum M4CRouteRegistry {
         "goat2-native-dev",
     ]
 
-    /// Parses a GOAT URI (e.g. `goat2://settings`, `goat2://machines`, `goat2://fleet`,
-    /// `goat2://notifications`, `goat2://diagnostics`) or canonical `/m4c/<route>` path.
+    /// Parses a clean GOAT URI (`goat2://settings`) or canonical `/m4c/<route>` path.
+    /// Rejects userinfo, ports, non-empty paths, traversal, percent encoding, query, and fragments.
     public static func resolve(uriOrPath raw: String) -> M4CRoute? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
+        guard !trimmed.isEmpty,
+              !trimmed.contains("%"),
+              !trimmed.contains("\\"),
+              !trimmed.contains("?"),
+              !trimmed.contains("#"),
+              trimmed.unicodeScalars.allSatisfy({ $0.value > 0x20 && $0.value < 0x7F }) else {
+            return nil
+        }
 
         if trimmed.hasPrefix("/m4c/") {
-            let slug = String(trimmed.dropFirst("/m4c/".count)).lowercased()
-            return route(forSlug: slug)
+            let parts = trimmed.split(separator: "/").map(String.init)
+            guard parts.count == 2, parts[0] == "m4c" else { return nil }
+            return route(forSlug: parts[1].lowercased())
         }
 
         guard let components = URLComponents(string: trimmed),
               let scheme = components.scheme?.lowercased(),
               allowedSchemes.contains(scheme),
+              components.user == nil,
+              components.password == nil,
+              components.port == nil,
+              components.query == nil,
+              components.fragment == nil,
+              components.percentEncodedPath.isEmpty || components.percentEncodedPath == "/",
               let host = components.host?.lowercased() else {
             return nil
         }
@@ -178,7 +192,7 @@ public struct M4CScreenCallbacks: Sendable {
     }
 }
 
-/// 5-line entry seam factory instantiating the ViewModel and SwiftUI screen for any `M4CRoute`.
+/// 5-line entry seam factory instantiating state-retaining SwiftUI route containers for any `M4CRoute`.
 @MainActor
 public struct M4CScreenFactory {
     public let services: M4CServiceContainer
@@ -196,40 +210,114 @@ public struct M4CScreenFactory {
     public func makeView(for route: M4CRoute) -> some View {
         switch route {
         case .settings:
-            SettingsScreenView(
-                viewModel: SettingsViewModel(
-                    service: services.settings,
-                    biometricAuthorizer: services.biometricAuthorizer
-                ),
-                onNavigateBack: callbacks.onNavigateBack,
-                onAppearanceApplied: callbacks.onAppearanceApplied
-            )
+            M4CSettingsRouteContainer(services: services, callbacks: callbacks)
         case .machines:
-            MachinesScreenView(
-                viewModel: MachinesViewModel(service: services.machines),
-                onNavigateBack: callbacks.onNavigateBack,
-                onPairNewMachine: callbacks.onPairNewMachine
-            )
+            M4CMachinesRouteContainer(services: services, callbacks: callbacks)
         case .fleetControl:
-            FleetControlScreenView(
-                viewModel: FleetControlViewModel(service: services.fleetControl),
-                onNavigateBack: callbacks.onNavigateBack
-            )
+            M4CFleetRouteContainer(services: services, callbacks: callbacks)
         case .notifications:
-            NotificationsScreenView(
-                viewModel: NotificationsViewModel(service: services.notifications),
-                onNavigateBack: callbacks.onNavigateBack,
-                onOpenDeepLink: callbacks.onOpenDeepLink
-            )
+            M4CNotificationsRouteContainer(services: services, callbacks: callbacks)
         case .diagnostics:
-            DiagnosticsScreenView(
-                viewModel: DiagnosticsViewModel(
-                    service: services.diagnostics,
-                    identity: services.identity
-                ),
-                onNavigateBack: callbacks.onNavigateBack,
-                onExportReady: callbacks.onExportReady
-            )
+            M4CDiagnosticsRouteContainer(services: services, callbacks: callbacks)
         }
+    }
+}
+
+private struct M4CSettingsRouteContainer: View {
+    @State private var viewModel: SettingsViewModel
+    let callbacks: M4CScreenCallbacks
+
+    init(services: M4CServiceContainer, callbacks: M4CScreenCallbacks) {
+        _viewModel = State(
+            initialValue: SettingsViewModel(
+                service: services.settings,
+                biometricAuthorizer: services.biometricAuthorizer
+            )
+        )
+        self.callbacks = callbacks
+    }
+
+    var body: some View {
+        SettingsScreenView(
+            viewModel: viewModel,
+            onNavigateBack: callbacks.onNavigateBack,
+            onAppearanceApplied: callbacks.onAppearanceApplied
+        )
+    }
+}
+
+private struct M4CMachinesRouteContainer: View {
+    @State private var viewModel: MachinesViewModel
+    let callbacks: M4CScreenCallbacks
+
+    init(services: M4CServiceContainer, callbacks: M4CScreenCallbacks) {
+        _viewModel = State(initialValue: MachinesViewModel(service: services.machines))
+        self.callbacks = callbacks
+    }
+
+    var body: some View {
+        MachinesScreenView(
+            viewModel: viewModel,
+            onNavigateBack: callbacks.onNavigateBack,
+            onPairNewMachine: callbacks.onPairNewMachine
+        )
+    }
+}
+
+private struct M4CFleetRouteContainer: View {
+    @State private var viewModel: FleetControlViewModel
+    let callbacks: M4CScreenCallbacks
+
+    init(services: M4CServiceContainer, callbacks: M4CScreenCallbacks) {
+        _viewModel = State(initialValue: FleetControlViewModel(service: services.fleetControl))
+        self.callbacks = callbacks
+    }
+
+    var body: some View {
+        FleetControlScreenView(
+            viewModel: viewModel,
+            onNavigateBack: callbacks.onNavigateBack
+        )
+    }
+}
+
+private struct M4CNotificationsRouteContainer: View {
+    @State private var viewModel: NotificationsViewModel
+    let callbacks: M4CScreenCallbacks
+
+    init(services: M4CServiceContainer, callbacks: M4CScreenCallbacks) {
+        _viewModel = State(initialValue: NotificationsViewModel(service: services.notifications))
+        self.callbacks = callbacks
+    }
+
+    var body: some View {
+        NotificationsScreenView(
+            viewModel: viewModel,
+            onNavigateBack: callbacks.onNavigateBack,
+            onOpenDeepLink: callbacks.onOpenDeepLink
+        )
+    }
+}
+
+private struct M4CDiagnosticsRouteContainer: View {
+    @State private var viewModel: DiagnosticsViewModel
+    let callbacks: M4CScreenCallbacks
+
+    init(services: M4CServiceContainer, callbacks: M4CScreenCallbacks) {
+        _viewModel = State(
+            initialValue: DiagnosticsViewModel(
+                service: services.diagnostics,
+                identity: services.identity
+            )
+        )
+        self.callbacks = callbacks
+    }
+
+    var body: some View {
+        DiagnosticsScreenView(
+            viewModel: viewModel,
+            onNavigateBack: callbacks.onNavigateBack,
+            onExportReady: callbacks.onExportReady
+        )
     }
 }

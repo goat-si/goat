@@ -51,28 +51,37 @@ public final class SettingsViewModel {
         }
     }
 
-    public func updateAppearance(_ preference: AppearancePreference) async {
+    /// Returns the persisted appearance preference only if this request was NOT superseded
+    /// by a newer appearance update, preventing stale callbacks on rapid taps.
+    @discardableResult
+    public func updateAppearance(_ preference: AppearancePreference) async -> AppearancePreference? {
         appearanceGeneration &+= 1
         let gen = appearanceGeneration
+        loadGeneration &+= 1
         actionErrorMessage = nil
         do {
             let updated = try await service.updateAppearance(preference)
-            guard gen == appearanceGeneration else { return }
+            guard gen == appearanceGeneration else { return nil }
+            loadGeneration &+= 1
             loadState = .loaded(updated)
             statusBannerMessage = "Appearance set to \(preference.rawValue)."
+            return updated.appearance
         } catch {
-            guard gen == appearanceGeneration else { return }
+            guard gen == appearanceGeneration else { return nil }
             actionErrorMessage = error.localizedDescription
+            return nil
         }
     }
 
     public func updateNotificationPrivacy(_ mode: NotificationPrivacyMode) async {
         privacyGeneration &+= 1
         let gen = privacyGeneration
+        loadGeneration &+= 1
         actionErrorMessage = nil
         do {
             let updated = try await service.updateNotificationPrivacy(mode)
             guard gen == privacyGeneration else { return }
+            loadGeneration &+= 1
             loadState = .loaded(updated)
             statusBannerMessage = "Lock-screen privacy set to \(mode.displayTitle)."
         } catch {
@@ -82,9 +91,11 @@ public final class SettingsViewModel {
     }
 
     public func setPushNotificationsEnabled(_ enabled: Bool) async {
+        loadGeneration &+= 1
         actionErrorMessage = nil
         do {
             let updated = try await service.setPushNotificationsEnabled(enabled)
+            loadGeneration &+= 1
             loadState = .loaded(updated)
             statusBannerMessage = enabled ? "Push notifications enabled." : "Push notifications paused."
         } catch {
@@ -93,9 +104,11 @@ public final class SettingsViewModel {
     }
 
     public func setQuietHoursEnabled(_ enabled: Bool) async {
+        loadGeneration &+= 1
         actionErrorMessage = nil
         do {
             let updated = try await service.setQuietHoursEnabled(enabled)
+            loadGeneration &+= 1
             loadState = .loaded(updated)
             statusBannerMessage = enabled ? "Quiet hours enabled." : "Quiet hours disabled."
         } catch {
@@ -104,9 +117,11 @@ public final class SettingsViewModel {
     }
 
     public func setShowAgentCursor(_ enabled: Bool) async {
+        loadGeneration &+= 1
         actionErrorMessage = nil
         do {
             let updated = try await service.setShowAgentCursor(enabled)
+            loadGeneration &+= 1
             loadState = .loaded(updated)
             statusBannerMessage = enabled
                 ? "Agent cursor overlay enabled."
@@ -121,6 +136,7 @@ public final class SettingsViewModel {
         guard !isMutating else { return }
         actionErrorMessage = nil
         isMutating = true
+        loadGeneration &+= 1
         defer { isMutating = false }
 
         let reason = enabled
@@ -131,6 +147,7 @@ public final class SettingsViewModel {
         case .authorized:
             do {
                 let updated = try await service.setRequireBiometricLock(enabled)
+                loadGeneration &+= 1
                 loadState = .loaded(updated)
                 statusBannerMessage = enabled
                     ? "Biometric lock enabled."
@@ -149,10 +166,12 @@ public final class SettingsViewModel {
 
     public func toggleProtectedApp(appID: String) async {
         guard let current = snapshot?.protectedApps.first(where: { $0.id == appID }) else { return }
+        loadGeneration &+= 1
         actionErrorMessage = nil
         do {
             let nextProtected = !current.isProtected
             let updated = try await service.setProtectedAppEnabled(appID: appID, isProtected: nextProtected)
+            loadGeneration &+= 1
             loadState = .loaded(updated)
             statusBannerMessage = nextProtected
                 ? "\(current.name) added to protected apps."
@@ -171,16 +190,20 @@ public final class SettingsViewModel {
         pendingConfirmation = nil
     }
 
-    public func confirmSignOut() async {
-        guard let pending = pendingConfirmation, !isMutating else { return }
+    /// Accepts an explicitly captured confirmation so SwiftUI `.confirmationDialog` dismissal
+    /// clearing `pendingConfirmation` never races or drops the destructive action.
+    public func confirmSignOut(_ confirmation: PendingSettingsConfirmation? = nil) async {
+        guard let pending = confirmation ?? pendingConfirmation, !isMutating else { return }
         pendingConfirmation = nil
         guard case .signOut = pending else { return }
         isMutating = true
         actionErrorMessage = nil
+        loadGeneration &+= 1
         defer { isMutating = false }
 
         do {
             let updated = try await service.signOut()
+            loadGeneration &+= 1
             loadState = .loaded(updated)
             statusBannerMessage = "Signed out of this device."
         } catch {
@@ -193,10 +216,12 @@ public final class SettingsViewModel {
         guard !isMutating else { return }
         isMutating = true
         actionErrorMessage = nil
+        loadGeneration &+= 1
         defer { isMutating = false }
 
         do {
             let updated = try await service.signBackIn()
+            loadGeneration &+= 1
             loadState = .loaded(updated)
             statusBannerMessage = "Signed back in."
         } catch {

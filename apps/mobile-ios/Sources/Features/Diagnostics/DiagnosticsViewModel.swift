@@ -60,7 +60,18 @@ public final class DiagnosticsViewModel {
         do {
             let loaded = try await service.loadDiagnostics(identity: identity)
             guard gen == loadGeneration else { return }
-            loadState = .loaded(loaded)
+            let sanitized = DiagnosticsBundleSnapshot(
+                runtime: loaded.runtime,
+                connectionHealth: loaded.connectionHealth,
+                activeRouteKind: loaded.activeRouteKind,
+                activeLatencyMillis: loaded.activeLatencyMillis,
+                cutoverPhaseLabel: loaded.cutoverPhaseLabel,
+                storage: loaded.storage,
+                recentLogs: loaded.recentLogs,
+                generatedAtLabel: loaded.generatedAtLabel,
+                isOffline: loaded.isOffline
+            )
+            loadState = .loaded(sanitized)
         } catch {
             guard gen == loadGeneration else { return }
             loadState = .failed(error.localizedDescription)
@@ -78,7 +89,8 @@ public final class DiagnosticsViewModel {
         do {
             let rawExport = try await service.buildRedactedExport(identity: identity)
             let verifiedPayload = try DiagnosticsRedactor.safeRedactedExport(rawExport.payload)
-            let safeExport = RedactedDiagnosticsExport(filename: rawExport.filename, payload: verifiedPayload)
+            let safeName = DiagnosticsRedactor.sanitizeFilename(rawExport.filename)
+            let safeExport = RedactedDiagnosticsExport(filename: safeName, payload: verifiedPayload)
             copyToClipboard(safeExport.payload)
             lastExportedBundle = safeExport
             statusBannerMessage = "Copied redacted bundle (\(safeExport.lineCount) lines; secrets scrubbed)."
@@ -100,7 +112,8 @@ public final class DiagnosticsViewModel {
         do {
             let rawExport = try await service.buildRedactedExport(identity: identity)
             let verifiedPayload = try DiagnosticsRedactor.safeRedactedExport(rawExport.payload)
-            let safeExport = RedactedDiagnosticsExport(filename: rawExport.filename, payload: verifiedPayload)
+            let safeName = DiagnosticsRedactor.sanitizeFilename(rawExport.filename)
+            let safeExport = RedactedDiagnosticsExport(filename: safeName, payload: verifiedPayload)
             lastExportedBundle = safeExport
             statusBannerMessage = "Prepared redacted export \(safeExport.filename)."
             return safeExport
@@ -122,15 +135,21 @@ public final class DiagnosticsViewModel {
         pendingConfirmation = nil
     }
 
-    public func confirmClearVolatileCache() async {
-        guard pendingConfirmation != nil, !isPerformingAction else { return }
+    /// Accepts an explicitly captured confirmation so SwiftUI `.confirmationDialog` dismissal
+    /// clearing `pendingConfirmation` never races or drops the destructive action.
+    public func confirmClearVolatileCache(
+        _ confirmation: PendingDiagnosticsConfirmation? = nil
+    ) async {
+        guard (confirmation ?? pendingConfirmation) != nil, !isPerformingAction else { return }
         pendingConfirmation = nil
         isPerformingAction = true
         actionErrorMessage = nil
+        loadGeneration &+= 1
         defer { isPerformingAction = false }
 
         do {
             let updatedStorage = try await service.clearVolatileCache()
+            loadGeneration &+= 1
             if case .loaded(let existing) = loadState {
                 loadState = .loaded(existing.updatingStorage(updatedStorage))
             }

@@ -1,5 +1,6 @@
 package si.goat.mobile.features.machines
 
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -15,10 +16,23 @@ class MachinesViewModel(
     private val _uiState = MutableStateFlow(MachinesUiState())
     val uiState: StateFlow<MachinesUiState> = _uiState.asStateFlow()
 
-    private var loadGeneration = 0L
+    private val loadGeneration = AtomicLong(0L)
+
+    private fun tryAcquireBusy(hostId: String): Boolean {
+        var acquired = false
+        _uiState.update { state ->
+            if (state.busyHostId != null) {
+                state
+            } else {
+                acquired = true
+                state.copy(busyHostId = hostId, actionErrorMessage = null)
+            }
+        }
+        return acquired
+    }
 
     fun load(preserveBanner: Boolean = false) {
-        val gen = ++loadGeneration
+        val gen = loadGeneration.incrementAndGet()
         _uiState.update {
             it.copy(
                 loadState = MachinesLoadState.Loading,
@@ -29,11 +43,11 @@ class MachinesViewModel(
         scope.launch {
             when (val res = service.loadMachines()) {
                 is M4CResult.Failure -> {
-                    if (gen != loadGeneration) return@launch
+                    if (gen != loadGeneration.get()) return@launch
                     _uiState.update { it.copy(loadState = MachinesLoadState.Failed(res.error.message)) }
                 }
                 is M4CResult.Success -> {
-                    if (gen != loadGeneration) return@launch
+                    if (gen != loadGeneration.get()) return@launch
                     _uiState.update { it.copy(loadState = MachinesLoadState.Loaded(res.value)) }
                 }
             }
@@ -53,63 +67,81 @@ class MachinesViewModel(
     }
 
     fun selectMachine(id: String) {
-        if (_uiState.value.busyHostId != null) return
-        _uiState.update { it.copy(busyHostId = id, actionErrorMessage = null) }
+        if (!tryAcquireBusy(id)) return
+        loadGeneration.incrementAndGet()
         scope.launch {
-            when (val res = service.selectMachine(id)) {
-                is M4CResult.Failure -> _uiState.update {
-                    it.copy(busyHostId = null, actionErrorMessage = res.error.message)
+            try {
+                when (val res = service.selectMachine(id)) {
+                    is M4CResult.Failure -> _uiState.update {
+                        it.copy(actionErrorMessage = res.error.message)
+                    }
+                    is M4CResult.Success -> {
+                        loadGeneration.incrementAndGet()
+                        _uiState.update {
+                            it.copy(
+                                loadState = MachinesLoadState.Loaded(res.value),
+                                statusBannerMessage = res.value.selectedHost?.let { host ->
+                                    "Active machine switched to ${host.name}."
+                                },
+                            )
+                        }
+                    }
                 }
-                is M4CResult.Success -> _uiState.update {
-                    it.copy(
-                        busyHostId = null,
-                        loadState = MachinesLoadState.Loaded(res.value),
-                        statusBannerMessage = res.value.selectedHost?.let { host ->
-                            "Active machine switched to ${host.name}."
-                        },
-                    )
-                }
+            } finally {
+                _uiState.update { it.copy(busyHostId = null) }
             }
         }
     }
 
     fun setHomeMachine(id: String) {
-        if (_uiState.value.busyHostId != null) return
-        _uiState.update { it.copy(busyHostId = id, actionErrorMessage = null) }
+        if (!tryAcquireBusy(id)) return
+        loadGeneration.incrementAndGet()
         scope.launch {
-            when (val res = service.setHomeMachine(id)) {
-                is M4CResult.Failure -> _uiState.update {
-                    it.copy(busyHostId = null, actionErrorMessage = res.error.message)
+            try {
+                when (val res = service.setHomeMachine(id)) {
+                    is M4CResult.Failure -> _uiState.update {
+                        it.copy(actionErrorMessage = res.error.message)
+                    }
+                    is M4CResult.Success -> {
+                        loadGeneration.incrementAndGet()
+                        _uiState.update {
+                            it.copy(
+                                loadState = MachinesLoadState.Loaded(res.value),
+                                statusBannerMessage = res.value.homeHost?.let { host ->
+                                    "${host.name} set as Home host."
+                                },
+                            )
+                        }
+                    }
                 }
-                is M4CResult.Success -> _uiState.update {
-                    it.copy(
-                        busyHostId = null,
-                        loadState = MachinesLoadState.Loaded(res.value),
-                        statusBannerMessage = res.value.homeHost?.let { host ->
-                            "${host.name} set as Home host."
-                        },
-                    )
-                }
+            } finally {
+                _uiState.update { it.copy(busyHostId = null) }
             }
         }
     }
 
     fun reconnectMachine(id: String) {
-        if (_uiState.value.busyHostId != null) return
-        _uiState.update { it.copy(busyHostId = id, actionErrorMessage = null) }
+        if (!tryAcquireBusy(id)) return
+        loadGeneration.incrementAndGet()
         scope.launch {
-            when (val res = service.reconnectMachine(id)) {
-                is M4CResult.Failure -> _uiState.update {
-                    it.copy(busyHostId = null, actionErrorMessage = res.error.message)
+            try {
+                when (val res = service.reconnectMachine(id)) {
+                    is M4CResult.Failure -> _uiState.update {
+                        it.copy(actionErrorMessage = res.error.message)
+                    }
+                    is M4CResult.Success -> {
+                        loadGeneration.incrementAndGet()
+                        _uiState.update {
+                            val hostName = res.value.hosts.firstOrNull { host -> host.id == id }?.name
+                            it.copy(
+                                loadState = MachinesLoadState.Loaded(res.value),
+                                statusBannerMessage = hostName?.let { name -> "Reconnected to $name." },
+                            )
+                        }
+                    }
                 }
-                is M4CResult.Success -> _uiState.update {
-                    val hostName = res.value.hosts.firstOrNull { host -> host.id == id }?.name
-                    it.copy(
-                        busyHostId = null,
-                        loadState = MachinesLoadState.Loaded(res.value),
-                        statusBannerMessage = hostName?.let { name -> "Reconnected to $name." },
-                    )
-                }
+            } finally {
+                _uiState.update { it.copy(busyHostId = null) }
             }
         }
     }
@@ -131,43 +163,64 @@ class MachinesViewModel(
     }
 
     fun confirmForgetMachine() {
-        val pending = _uiState.value.pendingConfirmation as? PendingMachineConfirmation.ForgetHost ?: return
-        if (_uiState.value.busyHostId != null) return
-        _uiState.update { it.copy(pendingConfirmation = null, busyHostId = pending.id, actionErrorMessage = null) }
+        var confirmed: PendingMachineConfirmation.ForgetHost? = null
+        _uiState.update { state ->
+            val pending = state.pendingConfirmation as? PendingMachineConfirmation.ForgetHost
+            if (pending == null || state.busyHostId != null) {
+                state
+            } else {
+                confirmed = pending
+                state.copy(pendingConfirmation = null, busyHostId = pending.id, actionErrorMessage = null)
+            }
+        }
+        val pending = confirmed ?: return
+        loadGeneration.incrementAndGet()
         scope.launch {
-            when (val res = service.forgetMachine(pending.id)) {
-                is M4CResult.Failure -> _uiState.update {
-                    it.copy(busyHostId = null, actionErrorMessage = res.error.message)
+            try {
+                when (val res = service.forgetMachine(pending.id)) {
+                    is M4CResult.Failure -> _uiState.update {
+                        it.copy(actionErrorMessage = res.error.message)
+                    }
+                    is M4CResult.Success -> {
+                        loadGeneration.incrementAndGet()
+                        _uiState.update {
+                            it.copy(
+                                loadState = MachinesLoadState.Loaded(res.value),
+                                statusBannerMessage = "Forgot ${pending.name}. You can re-add it below.",
+                            )
+                        }
+                    }
                 }
-                is M4CResult.Success -> _uiState.update {
-                    it.copy(
-                        busyHostId = null,
-                        loadState = MachinesLoadState.Loaded(res.value),
-                        statusBannerMessage = "Forgot ${pending.name}. You can re-add it below.",
-                    )
-                }
+            } finally {
+                _uiState.update { it.copy(busyHostId = null) }
             }
         }
     }
 
     fun reAddMachine(id: String) {
-        if (_uiState.value.busyHostId != null) return
-        _uiState.update { it.copy(busyHostId = id, actionErrorMessage = null) }
+        if (!tryAcquireBusy(id)) return
+        loadGeneration.incrementAndGet()
         scope.launch {
-            when (val res = service.reAddMachine(id)) {
-                is M4CResult.Failure -> _uiState.update {
-                    it.copy(busyHostId = null, actionErrorMessage = res.error.message)
+            try {
+                when (val res = service.reAddMachine(id)) {
+                    is M4CResult.Failure -> _uiState.update {
+                        it.copy(actionErrorMessage = res.error.message)
+                    }
+                    is M4CResult.Success -> {
+                        loadGeneration.incrementAndGet()
+                        _uiState.update {
+                            val restored = res.value.hosts.firstOrNull { host -> host.id == id }
+                            it.copy(
+                                loadState = MachinesLoadState.Loaded(res.value),
+                                statusBannerMessage = restored?.let { host ->
+                                    "Re-added ${host.name} to connected machines."
+                                },
+                            )
+                        }
+                    }
                 }
-                is M4CResult.Success -> _uiState.update {
-                    val restored = res.value.hosts.firstOrNull { host -> host.id == id }
-                    it.copy(
-                        busyHostId = null,
-                        loadState = MachinesLoadState.Loaded(res.value),
-                        statusBannerMessage = restored?.let { host ->
-                            "Re-added ${host.name} to connected machines."
-                        },
-                    )
-                }
+            } finally {
+                _uiState.update { it.copy(busyHostId = null) }
             }
         }
     }

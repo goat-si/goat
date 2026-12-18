@@ -119,6 +119,13 @@ final class M4CFleetAndNotificationsTests: XCTestCase {
             "https://evil.example/thread/thr_1",
             "javascript:alert(1)",
             "goat2://thread/../secrets",
+            "goat2://thread/thr_123/%2e%2e/admin",
+            "goat2://thread/thr_123/..%2fadmin",
+            "goat2://thread/thr_123/%252e%252e/admin",
+            "goat2://thread/thr_123/extra/arbitrary",
+            "goat2://user:pass@approval/dec_1:8080?thread=thr_1&thread=evil#frag",
+            "goat2://thread/thr_1?extra=1",
+            "goat2://thread/thr_тест",
             "goat2://approval/dec_1", // missing thread query param
             "goat2://unknown/abc",
             "goat2://thread/",
@@ -131,7 +138,20 @@ final class M4CFleetAndNotificationsTests: XCTestCase {
         }
     }
 
-    func testM4CRouteRegistryResolvesAllFiveSurfacesAndRejectsUnknownRoutes() {
+    @MainActor
+    func testOpenNotificationFailsClosedWhenMarkReadFails() async {
+        let service = PreviewNotificationsService()
+        let vm = NotificationsViewModel(service: service)
+        await vm.load()
+
+        service.forcedError = .cutoverBlocked(reason: "Keychain cutover pending")
+        let target = await vm.openNotification(id: "notif-approval-1")
+        XCTAssertNil(target)
+        XCTAssertNil(vm.lastResolvedTarget)
+        XCTAssertNotNil(vm.actionErrorMessage)
+    }
+
+    func testM4CRouteRegistryResolvesAllFiveSurfacesAndRejectsUnknownOrSmuggledRoutes() {
         XCTAssertEqual(M4CRouteRegistry.allRoutes.count, 5)
         XCTAssertEqual(M4CRouteRegistry.resolve(uriOrPath: "goat2://settings"), .settings)
         XCTAssertEqual(M4CRouteRegistry.resolve(uriOrPath: "goat2-native://machines"), .machines)
@@ -141,5 +161,8 @@ final class M4CFleetAndNotificationsTests: XCTestCase {
         XCTAssertEqual(M4CRouteRegistry.resolve(uriOrPath: "/m4c/fleet"), .fleetControl)
         XCTAssertNil(M4CRouteRegistry.resolve(uriOrPath: "https://goat.si/settings"))
         XCTAssertNil(M4CRouteRegistry.resolve(uriOrPath: "goat2://gitwrite"))
+        XCTAssertNil(M4CRouteRegistry.resolve(uriOrPath: "goat2://user:pass@settings/../../../etc/passwd"))
+        XCTAssertNil(M4CRouteRegistry.resolve(uriOrPath: "goat2://settings:8080?x=1#frag"))
+        XCTAssertNil(M4CRouteRegistry.resolve(uriOrPath: "/m4c/settings/extra"))
     }
 }

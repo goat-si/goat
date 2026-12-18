@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -77,12 +78,18 @@ fun SettingsScreen(
             text = { Text(pending.message, color = colors.foregroundMuted) },
             containerColor = colors.card,
             confirmButton = {
-                TextButton(onClick = viewModel::confirmSignOut) {
+                TextButton(
+                    onClick = viewModel::confirmSignOut,
+                    modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+                ) {
                     Text(pending.confirmButtonTitle, color = colors.danger)
                 }
             },
             dismissButton = {
-                TextButton(onClick = viewModel::cancelConfirmation) {
+                TextButton(
+                    onClick = viewModel::cancelConfirmation,
+                    modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+                ) {
                     Text("Cancel", color = colors.foreground)
                 }
             },

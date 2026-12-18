@@ -22,17 +22,21 @@ import si.goat.mobile.features.settings.M4CServiceError
 class M4CDiagnosticsAndSecurityTest {
 
     @Test
-    fun diagnosticsRedactorScrubsTokensCookiesJwtsQueryParamsAndPrivateKeys() {
+    fun diagnosticsRedactorScrubsTokensCookiesJwtsQueryParamsEncodedUrlsAndTruncatedKeys() {
         val rawInput = """
             Authorization: Bearer ghp_SuperSecretToken1234567890
+            {"Authorization": "Basic dXNlcjpwYXNzMTIz", "privateKey": "priv_camel_secret", "pairingCode": "PAIR-CAMEL-1", "sessionId": "sess_camel_99"}
+            Basic dXNlcjpwYXNz
+            Bearer abcd12
             Cookie: session_id=abc123secretcookie; theme=dark
             Set-Cookie: sid=live_cookie_value_999; HttpOnly
             {"access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJqdW4ifQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c", "api_key": "sk-live-secret-9876543210abcdef", "pairing_code": "PAIR-998877"}
-            url=https://relay.goat.si/ws?token=query_secret_xyz&route=pen_relay
-            -----BEGIN PRIVATE KEY-----
-            MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCtestsecret
-            -----END PRIVATE KEY-----
-            safe_route=Direct LAN latency_ms=8
+            url=https://alice:superpass@relay.goat.si/ws?token=query_secret_xyz&accessToken=camel_tok_88&route=pen_relay
+            pairingUrl=https%3A%2F%2Fhost.goat.si%3Ftoken%3Dnested_secret_777&other=ok
+            encoded=auth=Bearer%20eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.abcdef123456
+            token%3Dghp_PercentPrefixedSecret12345
+            -----begin rsa private key-----
+            MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCtruncatedsecret
         """.trimIndent()
 
         val result = DiagnosticsRedactor.safeRedactedExport(rawInput)
@@ -42,20 +46,32 @@ class M4CDiagnosticsAndSecurityTest {
 
         val forbiddenSubstrings = listOf(
             "ghp_SuperSecretToken1234567890",
+            "dXNlcjpwYXNzMTIz",
+            "dXNlcjpwYXNz",
+            "abcd12",
+            "priv_camel_secret",
+            "PAIR-CAMEL-1",
+            "sess_camel_99",
             "abc123secretcookie",
             "live_cookie_value_999",
             "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
             "sk-live-secret-9876543210abcdef",
             "PAIR-998877",
+            "superpass",
             "query_secret_xyz",
-            "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCtestsecret",
+            "camel_tok_88",
+            "nested_secret_777",
+            "eyJhbGciOiJIUzI1NiJ9",
+            "ghp_PercentPrefixedSecret12345",
+            "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCtruncatedsecret",
         )
         for (secret in forbiddenSubstrings) {
             assertFalse("Raw secret leaked into diagnostics export: $secret", redacted.contains(secret))
         }
         assertTrue(redacted.contains("[REDACTED]"))
         assertTrue(redacted.contains("[REDACTED_PRIVATE_KEY]"))
-        assertTrue(redacted.contains("safe_route=Direct LAN latency_ms=8"))
+        assertEquals("diag-6448.txt", DiagnosticsRedactor.sanitizeFilename("../../evil/diag-6448.txt"))
+        assertEquals(DiagnosticsRedactor.DEFAULT_EXPORT_FILENAME, DiagnosticsRedactor.sanitizeFilename(".."))
     }
 
     @Test
@@ -122,6 +138,13 @@ class M4CDiagnosticsAndSecurityTest {
             assertTrue((gated.fleetControl.loadFleetSnapshot() as? M4CResult.Failure)?.error is M4CServiceError.CutoverBlocked)
             assertTrue((gated.notifications.loadNotifications() as? M4CResult.Failure)?.error is M4CServiceError.CutoverBlocked)
             assertTrue((gated.diagnostics.buildRedactedExport() as? M4CResult.Failure)?.error is M4CServiceError.CutoverBlocked)
+
+            // Write paths must ALSO fail closed while locked
+            assertTrue((gated.settings.signOut() as? M4CResult.Failure)?.error is M4CServiceError.CutoverBlocked)
+            assertTrue((gated.machines.forgetMachine("host-mac-studio") as? M4CResult.Failure)?.error is M4CServiceError.CutoverBlocked)
+            assertTrue((gated.fleetControl.setAgentPaused("bot-goat-lead", true) as? M4CResult.Failure)?.error is M4CServiceError.CutoverBlocked)
+            assertTrue((gated.notifications.setNotificationMuted("notif-mention-1", true) as? M4CResult.Failure)?.error is M4CServiceError.CutoverBlocked)
+            assertTrue((gated.diagnostics.clearVolatileCache() as? M4CResult.Failure)?.error is M4CServiceError.CutoverBlocked)
 
             unlocked = true
             assertTrue(gated.settings.loadSettings() is M4CResult.Success)

@@ -179,7 +179,7 @@ internal fun SettingsPrivacySecurityCard(
 
             SettingsToggleRow(
                 title = "Show agent cursor",
-                subtitle = "Display live cursor indicator (`showAgentCursor`) when an agent controls screen UI.",
+                subtitle = "Display live cursor indicator when an agent controls screen UI.",
                 checked = snapshot.showAgentCursor,
                 onCheckedChange = onToggleAgentCursor,
             )
@@ -200,45 +200,61 @@ internal fun SettingsPrivacySecurityCard(
                 color = colors.foregroundMuted,
             )
 
-            snapshot.protectedApps.forEach { app ->
+            if (snapshot.protectedApps.isEmpty()) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = colors.groupedCard,
                     border = BorderStroke(GoatTokens.BorderWidth, colors.border),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    Text(
+                        text = "No protected apps configured yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.foregroundMuted,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+            } else {
+                snapshot.protectedApps.forEach { app ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.groupedCard,
+                        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Icon(
-                            imageVector = if (app.isProtected) Icons.Rounded.Lock else Icons.Rounded.Shield,
-                            contentDescription = null,
-                            tint = if (app.isProtected) colors.statusOnline else colors.foregroundMuted,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(app.name, style = MaterialTheme.typography.bodyMedium, color = colors.foreground)
-                            Text(
-                                text = "${app.categoryLabel} · ${app.packageName}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.foregroundMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = { onToggleProtectedApp(app.id) },
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-                            modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Text(
-                                text = if (app.isProtected) "Protected" else "Allow",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = colors.foreground,
+                            Icon(
+                                imageVector = if (app.isProtected) Icons.Rounded.Lock else Icons.Rounded.Shield,
+                                contentDescription = null,
+                                tint = if (app.isProtected) colors.statusOnline else colors.foregroundMuted,
+                                modifier = Modifier.size(18.dp),
                             )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(app.name, style = MaterialTheme.typography.bodyMedium, color = colors.foreground)
+                                Text(
+                                    text = "${app.categoryLabel} · ${app.packageName}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.foregroundMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { onToggleProtectedApp(app.id) },
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+                                modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+                            ) {
+                                Text(
+                                    text = if (app.isProtected) "Protected" else "Allow",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.foreground,
+                                )
+                            }
                         }
                     }
                 }
@@ -299,7 +315,11 @@ internal fun SettingsAccountCard(
                             .fillMaxWidth()
                             .height(GoatTokens.MinTouchTarget),
                     ) {
-                        Text("Sign Out", style = MaterialTheme.typography.labelLarge, color = colors.danger)
+                        Text(
+                            text = "Sign Out",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (!isBusy) colors.danger else colors.danger.copy(alpha = 0.45f),
+                        )
                     }
                 }
                 is AccountSessionState.SignedOut -> {

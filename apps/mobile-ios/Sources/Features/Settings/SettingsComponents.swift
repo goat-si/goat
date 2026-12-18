@@ -159,7 +159,7 @@ public struct SettingsPrivacySecurityCard: View {
 
             SettingsToggleRow(
                 title: "Show agent cursor",
-                subtitle: "Display live cursor indicator (`showAgentCursor`) when an agent controls screen UI.",
+                subtitle: "Display live cursor indicator when an agent controls screen UI.",
                 isOn: snapshot.showAgentCursor,
                 onToggle: onToggleAgentCursor
             )
@@ -184,30 +184,40 @@ public struct SettingsPrivacySecurityCard: View {
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
 
-                ForEach(snapshot.protectedApps) { app in
-                    HStack(spacing: 10) {
-                        Image(systemName: app.isProtected ? "lock.shield.fill" : "shield.slash")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(
-                                app.isProtected ? palette.statusOnline.color : palette.iconMuted.color
-                            )
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(app.name)
-                                .font(GoatTokens.Typography.body)
-                                .foregroundStyle(palette.foreground.color)
-                            Text("\(app.categoryLabel) · \(app.bundleIdentifier)")
-                                .font(GoatTokens.Typography.caption)
-                                .foregroundStyle(palette.foregroundMuted.color)
-                                .lineLimit(1)
+                if snapshot.protectedApps.isEmpty {
+                    Text("No protected apps configured yet.")
+                        .font(GoatTokens.Typography.caption)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(palette.groupedCard.color)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                } else {
+                    ForEach(snapshot.protectedApps) { app in
+                        HStack(spacing: 10) {
+                            Image(systemName: app.isProtected ? "lock.shield.fill" : "shield.slash")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(
+                                    app.isProtected ? palette.statusOnline.color : palette.iconMuted.color
+                                )
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(app.name)
+                                    .font(GoatTokens.Typography.body)
+                                    .foregroundStyle(palette.foreground.color)
+                                Text("\(app.categoryLabel) · \(app.bundleIdentifier)")
+                                    .font(GoatTokens.Typography.caption)
+                                    .foregroundStyle(palette.foregroundMuted.color)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 8)
+                            GoatSecondaryButton(app.isProtected ? "Protected" : "Allow") {
+                                onToggleProtectedApp(app.id)
+                            }
                         }
-                        Spacer(minLength: 8)
-                        GoatSecondaryButton(app.isProtected ? "Protected" : "Allow") {
-                            onToggleProtectedApp(app.id)
-                        }
+                        .padding(10)
+                        .background(palette.groupedCard.color)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
-                    .padding(10)
-                    .background(palette.groupedCard.color)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
             }
         }

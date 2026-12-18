@@ -179,11 +179,18 @@ public struct DiagnosticsExportCardView: View {
                 .foregroundStyle(palette.foregroundMuted.color)
 
             VStack(alignment: .leading, spacing: 6) {
-                ForEach(logs) { entry in
-                    Text("[\(entry.timestampLabel)] [\(entry.subsystem)] \(entry.message)")
-                        .font(GoatTokens.Typography.mono)
-                        .foregroundStyle(palette.foreground.color)
+                if logs.isEmpty {
+                    Text("No recent diagnostic log entries.")
+                        .font(GoatTokens.Typography.caption)
+                        .foregroundStyle(palette.foregroundMuted.color)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    ForEach(logs) { entry in
+                        Text("[\(entry.timestampLabel)] [\(entry.subsystem)] \(entry.message)")
+                            .font(GoatTokens.Typography.mono)
+                            .foregroundStyle(palette.foreground.color)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
             }
             .padding(10)

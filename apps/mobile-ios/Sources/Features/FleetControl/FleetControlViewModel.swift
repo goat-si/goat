@@ -109,10 +109,12 @@ public final class FleetControlViewModel {
               let agent = snapshot?.agents.first(where: { $0.id == agentID }) else { return }
         busyItemID = agentID
         actionErrorMessage = nil
+        loadGeneration &+= 1
         defer { busyItemID = nil }
         let nextPaused = !agent.isPaused
         do {
             let updated = try await service.setAgentPaused(agentID: agentID, paused: nextPaused)
+            loadGeneration &+= 1
             loadState = .loaded(updated)
             statusBannerMessage = nextPaused
                 ? "Paused \(agent.name)."
@@ -127,10 +129,12 @@ public final class FleetControlViewModel {
               let routine = snapshot?.routines.first(where: { $0.id == routineID }) else { return }
         busyItemID = routineID
         actionErrorMessage = nil
+        loadGeneration &+= 1
         defer { busyItemID = nil }
         let nextPaused = !routine.isPaused
         do {
             let updated = try await service.setRoutinePaused(routineID: routineID, paused: nextPaused)
+            loadGeneration &+= 1
             loadState = .loaded(updated)
             statusBannerMessage = nextPaused
                 ? "Paused schedule \(routine.name)."
@@ -145,9 +149,11 @@ public final class FleetControlViewModel {
               let routine = snapshot?.routines.first(where: { $0.id == routineID }) else { return }
         busyItemID = routineID
         actionErrorMessage = nil
+        loadGeneration &+= 1
         defer { busyItemID = nil }
         do {
             let updated = try await service.triggerRoutineNow(routineID: routineID)
+            loadGeneration &+= 1
             loadState = .loaded(updated)
             statusBannerMessage = "Triggered \(routine.name) now."
         } catch {

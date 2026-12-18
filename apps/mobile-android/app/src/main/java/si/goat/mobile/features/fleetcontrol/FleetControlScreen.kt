@@ -175,13 +175,24 @@ fun FleetControlScreen(
                     val agents = state.filteredAgents
                     val routines = state.filteredRoutines
                     if (agents.isEmpty() && routines.isEmpty()) {
+                        val hasActiveFilter = state.onlyMyAgents ||
+                            state.statusFilter != FleetStatusFilterOption.ALL ||
+                            state.searchQuery.trim().isNotEmpty()
                         item(key = "empty") {
                             GoatStateCard(
                                 icon = Icons.Rounded.Memory,
-                                headline = "No matching agents or schedules",
-                                detail = "Clear your search or \"Only my agents\" filter to inspect the full fleet.",
-                                primaryLabel = "Reset filters",
-                                onPrimaryClick = viewModel::resetFilters,
+                                headline = if (hasActiveFilter) {
+                                    "No matching agents or schedules"
+                                } else {
+                                    "No agents or schedules configured"
+                                },
+                                detail = if (hasActiveFilter) {
+                                    "Clear your search or \"Only my agents\" filter to inspect the full fleet."
+                                } else {
+                                    "Connect a host or create a scheduled bot routine to manage fleet runs here."
+                                },
+                                primaryLabel = if (hasActiveFilter) "Reset filters" else null,
+                                onPrimaryClick = if (hasActiveFilter) viewModel::resetFilters else null,
                             )
                         }
                     } else {

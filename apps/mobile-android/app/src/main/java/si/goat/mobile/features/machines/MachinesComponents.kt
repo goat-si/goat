@@ -134,6 +134,8 @@ internal fun MachineHostCard(
                 )
             }
 
+            val actionTextColor = if (!isBusy) colors.foreground else colors.foreground.copy(alpha = 0.45f)
+            val dangerTextColor = if (!isBusy) colors.danger else colors.danger.copy(alpha = 0.45f)
             Row(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -160,7 +162,7 @@ internal fun MachineHostCard(
                         border = BorderStroke(GoatTokens.BorderWidth, colors.border),
                         modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                     ) {
-                        Text("Set Home", style = MaterialTheme.typography.labelLarge, color = colors.foreground)
+                        Text("Set Home", style = MaterialTheme.typography.labelLarge, color = actionTextColor)
                     }
                 }
                 if (host.status != MachineConnectionStatus.ONLINE) {
@@ -171,7 +173,7 @@ internal fun MachineHostCard(
                         border = BorderStroke(GoatTokens.BorderWidth, colors.border),
                         modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                     ) {
-                        Text("Reconnect", style = MaterialTheme.typography.labelLarge, color = colors.foreground)
+                        Text("Reconnect", style = MaterialTheme.typography.labelLarge, color = actionTextColor)
                     }
                 }
                 OutlinedButton(
@@ -181,7 +183,7 @@ internal fun MachineHostCard(
                     border = BorderStroke(GoatTokens.BorderWidth, colors.border),
                     modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                 ) {
-                    Text("Forget", style = MaterialTheme.typography.labelLarge, color = colors.danger)
+                    Text("Forget", style = MaterialTheme.typography.labelLarge, color = dangerTextColor)
                 }
             }
         }
@@ -223,7 +225,11 @@ internal fun ForgottenMachineRowCard(
                 border = BorderStroke(GoatTokens.BorderWidth, colors.border),
                 modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
             ) {
-                Text("Re-add", style = MaterialTheme.typography.labelLarge, color = colors.foreground)
+                Text(
+                    text = "Re-add",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (!isBusy) colors.foreground else colors.foreground.copy(alpha = 0.45f),
+                )
             }
         }
     }

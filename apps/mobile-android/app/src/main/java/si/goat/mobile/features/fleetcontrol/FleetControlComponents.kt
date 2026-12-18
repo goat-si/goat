@@ -153,7 +153,7 @@ internal fun FleetAgentCard(
                     Text(
                         text = if (agent.isPaused) "Resume" else "Pause",
                         style = MaterialTheme.typography.labelLarge,
-                        color = colors.foreground,
+                        color = if (!isBusy) colors.foreground else colors.foreground.copy(alpha = 0.45f),
                     )
                 }
             }
@@ -215,7 +215,7 @@ internal fun FleetRoutineCard(
                     Text(
                         text = if (routine.isPaused) "Resume" else "Pause",
                         style = MaterialTheme.typography.labelLarge,
-                        color = colors.foreground,
+                        color = if (!isBusy) colors.foreground else colors.foreground.copy(alpha = 0.45f),
                     )
                 }
                 Button(
