@@ -35,6 +35,15 @@ sealed interface CutoverMigrationState {
 
     data class Completed(val report: MigrationReport) : CutoverMigrationState
 
+    /**
+     * Non-throwing migration finished with one or more failed/unmigrated keys or an unpersisted
+     * completion marker (`report.isCleanSuccess == false`).
+     */
+    data class Incomplete(
+        val report: MigrationReport,
+        val retryable: Boolean = true,
+    ) : CutoverMigrationState
+
     data class Failed(
         /** Sanitized error category (never includes secret material or raw payloads). */
         val errorCategory: String,
@@ -119,7 +128,11 @@ class GoatNativeApplication : Application() {
                     keyStore = keyStoreLookup,
                 )
                 val report = migrator.migrateIfNeeded()
-                _cutoverMigrationState.value = CutoverMigrationState.Completed(report)
+                _cutoverMigrationState.value = if (report.isCleanSuccess) {
+                    CutoverMigrationState.Completed(report)
+                } else {
+                    CutoverMigrationState.Incomplete(report = report, retryable = true)
+                }
             } catch (error: Throwable) {
                 val category = error::class.simpleName ?: "CutoverMigrationException"
                 _cutoverMigrationState.value = CutoverMigrationState.Failed(

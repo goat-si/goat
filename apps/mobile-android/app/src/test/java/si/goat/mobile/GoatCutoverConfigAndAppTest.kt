@@ -100,8 +100,25 @@ class GoatCutoverConfigAndAppTest {
             assertTrue(failedState.retryable)
             assertFalse(failedState.errorCategory.contains("raw secret detail"))
 
-            // Retry with healthy store + key lookup -> Completed cleanly.
+            // Non-throwing migration failure (e.g., key unavailable) MUST publish Incomplete, not Completed.
+            val emptyLookup = object : KeyStoreLookup {
+                override fun getSecretKey(alias: String): SecretKey? = null
+                override fun getPrivateKey(alias: String): PrivateKey? = null
+            }
             val memoryStore = SimpleMapSecretStore()
+            app.retryLegacySecureStoreMigration(
+                dispatcher = Dispatchers.Unconfined,
+                secretStoreFactory = { memoryStore },
+                keyStoreLookup = emptyLookup,
+            )
+            val incomplete = app.awaitCutoverMigration()
+            assertTrue(incomplete is CutoverMigrationState.Incomplete)
+            val incompleteState = incomplete as CutoverMigrationState.Incomplete
+            assertFalse(incompleteState.report.isCleanSuccess)
+            assertFalse(incompleteState.report.markedComplete)
+            assertTrue(incompleteState.retryable)
+
+            // Retry with healthy store + key lookup -> Completed cleanly.
             val lookup = object : KeyStoreLookup {
                 override fun getSecretKey(alias: String): SecretKey? =
                     if (alias == LegacyExpoSecureStoreMigrator.DEFAULT_SUFFIXED_AES_ALIAS) aesKey else null

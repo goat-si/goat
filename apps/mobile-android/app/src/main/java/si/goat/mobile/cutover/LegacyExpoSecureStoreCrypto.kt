@@ -252,14 +252,18 @@ internal class LegacyExpoSecureStoreDecryptor(
         val aesPrefix = LegacyExpoSecureStoreMigrator.AES_GCM_TRANSFORMATION
 
         envelope.keystoreAlias?.let { alias ->
-            if (alias.startsWith("$aesPrefix:")) {
-                candidates.add(alias)
-            } else {
-                if (envelope.usesKeystoreSuffix != false) {
-                    candidates.add("$aesPrefix:$alias:$authSuffix")
+            val violatesAuthPolicy = envelope.requireAuthentication &&
+                alias.endsWith(":${LegacyExpoSecureStoreMigrator.KEYSTORE_UNAUTHENTICATED_SUFFIX}")
+            if (!violatesAuthPolicy) {
+                if (alias.startsWith("$aesPrefix:")) {
+                    candidates.add(alias)
+                } else {
+                    if (envelope.usesKeystoreSuffix != false) {
+                        candidates.add("$aesPrefix:$alias:$authSuffix")
+                    }
+                    candidates.add("$aesPrefix:$alias")
+                    candidates.add(alias)
                 }
-                candidates.add("$aesPrefix:$alias")
-                candidates.add(alias)
             }
         }
 
@@ -293,14 +297,18 @@ internal class LegacyExpoSecureStoreDecryptor(
         val rsaTransform = LegacyExpoSecureStoreMigrator.RSA_TRANSFORMATION
 
         envelope.keystoreAlias?.let { alias ->
-            if (alias.contains(':')) {
-                candidates.add(alias)
-            } else {
-                candidates.add("$rsaPrefix:$alias:$authSuffix")
-                candidates.add("$rsaTransform:$alias:$authSuffix")
-                candidates.add("$rsaPrefix:$alias")
-                candidates.add("$rsaTransform:$alias")
-                candidates.add(alias)
+            val violatesAuthPolicy = envelope.requireAuthentication &&
+                alias.endsWith(":${LegacyExpoSecureStoreMigrator.KEYSTORE_UNAUTHENTICATED_SUFFIX}")
+            if (!violatesAuthPolicy) {
+                if (alias.contains(':')) {
+                    candidates.add(alias)
+                } else {
+                    candidates.add("$rsaPrefix:$alias:$authSuffix")
+                    candidates.add("$rsaTransform:$alias:$authSuffix")
+                    candidates.add("$rsaPrefix:$alias")
+                    candidates.add("$rsaTransform:$alias")
+                    candidates.add(alias)
+                }
             }
         }
 

@@ -290,7 +290,8 @@ class LegacyExpoSecureStoreMigratorTest {
                 plaintext = "biometric-secret",
                 key = unauthKey,
                 usesKeystoreSuffix = true,
-                keystoreAlias = null,
+                // Even if envelope explicitly points at :keystoreUnauthenticated, requireAuthentication=true rejects it.
+                keystoreAlias = LegacyExpoSecureStoreMigrator.DEFAULT_SUFFIXED_AES_ALIAS,
                 requireAuthentication = true,
             ),
         )

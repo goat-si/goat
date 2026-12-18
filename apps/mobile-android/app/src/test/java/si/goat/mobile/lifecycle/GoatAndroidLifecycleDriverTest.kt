@@ -203,6 +203,27 @@ class GoatAndroidLifecycleDriverTest {
         driver.detach()
     }
 
+    @Test
+    fun registerUnregisterReregisterBeforeDrainDoesNotEmitDuplicateStop() {
+        val pendingTasks = ArrayDeque<Runnable>()
+        val manualExecutor = Executor { pendingTasks.addLast(it) }
+        val driver = GoatAndroidLifecycleDriver(executor = manualExecutor)
+        val events = mutableListOf<String>()
+        val participant = RecordingLifecycleParticipant(events)
+
+        // Driver starts in BACKGROUND -> first registration queues catchUp.didEnterBackground (token 1).
+        assertTrue(driver.registerLifecycleParticipant(participant))
+        assertTrue(driver.unregisterLifecycleParticipant(participant))
+        // Re-registering before queue drains assigns token 2 -> stale token-1 catchUp must be skipped.
+        assertTrue(driver.registerLifecycleParticipant(participant))
+
+        while (pendingTasks.isNotEmpty()) {
+            pendingTasks.removeFirst().run()
+        }
+
+        assertEquals(listOf("didEnterBackground"), events)
+    }
+
     private class FakeLifecycleOwner : LifecycleOwner {
         private val registry = LifecycleRegistry(this)
         override val lifecycle: Lifecycle get() = registry
