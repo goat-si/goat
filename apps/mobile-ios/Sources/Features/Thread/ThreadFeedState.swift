@@ -268,7 +268,7 @@ extension ThreadMessageItem {
             id: id, role: role, authorLabel: authorLabel, body: body, timestampLabel: timestampLabel, isStreaming: isStreaming,
             createdAt: self.createdAt ?? createdAt, updatedAt: self.updatedAt ?? updatedAt, localTime: localTime,
             toolCalls: toolCalls, diffPreview: diffPreview, inlineApproval: inlineApproval, askRequest: askRequest,
-            attachments: attachments
+            attachments: attachments, inlineAttachmentIDs: inlineAttachmentIDs
         )
     }
 }
