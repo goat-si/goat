@@ -81,6 +81,20 @@ jobs:
           ./gradlew --no-daemon --stacktrace
           '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8' '-Pkotlin.daemon.jvmargs=-Xmx4g'
           :app:assemblePreviewDebug :app:testPreviewDebugUnitTest :app:testDevDebugUnitTest :app:testProductionDebugUnitTest
+      # Gradle prints no test counts; this sums the JUnit result files per variant so a run shows the tests it ran.
+      - name: Test counts
+        if: ${{ !cancelled() }}
+        run: |
+          for dir in app/build/test-results/test*UnitTest; do
+            [ -d "$dir" ] || continue
+            awk -v variant="$(basename "$dir")" 'match($0, /<testsuite [^>]*>/) {
+                tag = substr($0, RSTART, RLENGTH)
+                for (n = split("tests skipped failures errors", keys, " "); n > 0; n--) {
+                  if (match(tag, keys[n] "=\"[0-9]+\"")) { value = substr(tag, RSTART, RLENGTH); gsub(/[^0-9]/, "", value); sum[keys[n]] += value }
+                }
+              }
+              END { printf "%s: %d tests, %d skipped, %d failures, %d errors\n", variant, sum["tests"], sum["skipped"], sum["failures"], sum["errors"] }' "$dir"/*.xml | tee -a "$GITHUB_STEP_SUMMARY"
+          done
 
       - name: Save Gradle cache
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/goat2' && steps.gradle-cache.outputs.cache-hit != 'true' }}
