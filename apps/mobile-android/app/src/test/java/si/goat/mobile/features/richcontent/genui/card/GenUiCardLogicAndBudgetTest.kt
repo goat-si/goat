@@ -232,4 +232,18 @@ class GenUiCardLogicAndBudgetTest {
         assertNull(genUiWorkspaceRelativePathOrNull("/etc/passwd"))
         assertNull(genUiWorkspaceRelativePathOrNull("~/file.txt"))
     }
+
+    // Review 8: every open_file handler, the caller's and the scope's included, needs the file context
+    // (ThreadFile registered and a scope with environment and thread); without it the button is disabled.
+    @Test
+    fun openFileHasNoHandlerWithoutTheFileContextWhoeverSuppliesIt() {
+        val explicit = "explicit"
+        val fromScope = "scope"
+        assertNull(selectGenUiOpenFileHandler(false, explicit, fromScope) { "default" })
+        assertNull(selectGenUiOpenFileHandler(false, null, fromScope) { "default" })
+        assertNull(selectGenUiOpenFileHandler(false, null, null) { "default" })
+        assertEquals(explicit, selectGenUiOpenFileHandler(true, explicit, fromScope) { "default" })
+        assertEquals(fromScope, selectGenUiOpenFileHandler(true, null, fromScope) { "default" })
+        assertEquals("default", selectGenUiOpenFileHandler(true, null, null) { "default" })
+    }
 }
