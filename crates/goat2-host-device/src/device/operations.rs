@@ -761,17 +761,44 @@ pub async fn erase_device(
     Ok(())
 }
 
-/// Capture a PNG screenshot from the device hub, falling back to `xcrun simctl io` on iOS `hub_rejected`.
+/// Capture a PNG screenshot from the device hub, falling back to `xcrun simctl io` (iOS) or
+/// `adb exec-out screencap -p` (Android) when the hub rejects the request (`hub_rejected`).
 pub async fn screenshot(
     http: &reqwest::Client,
     origin: &str,
     device: &DeviceSummary,
 ) -> Result<DeviceScreenshot, DeviceError> {
-    let udid = device.id.clone();
+    let device_id = device.id.clone();
+    let platform = device.platform;
     screenshot_with_fallback(http, origin, device, move || async move {
-        simctl_screenshot_fallback(&udid).await
+        match platform {
+            DevicePlatform::Ios => simctl_screenshot_fallback(&device_id).await,
+            DevicePlatform::Android => {
+                super::actions_android::screencap_png_result(&device_id).await
+            }
+        }
     })
     .await
+}
+
+fn extract_hub_error_detail(body: &[u8]) -> Option<String> {
+    if body.is_empty() {
+        return None;
+    }
+    let slice = &body[..body.len().min(4096)];
+    if let Ok(json) = serde_json::from_slice::<serde_json::Value>(slice) {
+        for key in ["error", "message"] {
+            if let Some(msg) = json.get(key).and_then(serde_json::Value::as_str) {
+                let trimmed = msg.trim();
+                if !trimmed.is_empty() {
+                    return Some(bound_diagnostics(trimmed));
+                }
+            }
+        }
+    }
+    let text = String::from_utf8_lossy(slice);
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| bound_diagnostics(trimmed))
 }
 
 async fn screenshot_with_fallback<F, Fut>(
@@ -802,15 +829,26 @@ where
                     )
                 })
             }
-            Ok(Ok(resp)) => Err(DeviceError::operation_failed(
-                "screenshot",
-                "hub_rejected",
-                format!(
-                    "Device hub rejected screenshot with HTTP {}.",
-                    resp.status()
-                ),
-                true,
-            )),
+            Ok(Ok(resp)) => {
+                let status = resp.status();
+                let body = tokio::time::timeout(SCREENSHOT_TIMEOUT, resp.bytes())
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .unwrap_or_default();
+                let message = match extract_hub_error_detail(&body) {
+                    Some(detail) => {
+                        format!("Device hub rejected screenshot with HTTP {status}: {detail}.")
+                    }
+                    None => format!("Device hub rejected screenshot with HTTP {status}."),
+                };
+                Err(DeviceError::operation_failed(
+                    "screenshot",
+                    "hub_rejected",
+                    message,
+                    true,
+                ))
+            }
             Ok(Err(err)) => Err(DeviceError::operation_failed(
                 "screenshot",
                 "request_failed",
@@ -827,8 +865,26 @@ where
 
     let raw_bytes = match hub_result {
         Ok(bytes) => bytes,
-        Err(err) if device.platform == DevicePlatform::Ios && err.reason == "hub_rejected" => {
-            fallback().await?
+        Err(hub_err)
+            if matches!(
+                device.platform,
+                DevicePlatform::Ios | DevicePlatform::Android
+            ) && hub_err.reason == "hub_rejected" =>
+        {
+            match fallback().await {
+                Ok(bytes) => bytes,
+                Err(fallback_err) => {
+                    return Err(DeviceError::operation_failed(
+                        "screenshot",
+                        "hub_rejected",
+                        format!(
+                            "{} Direct fallback also failed: {}. Call device.list / device.open to check the device, or use screen.phone() observe({{ screenshot: true }}).",
+                            hub_err.message, fallback_err.message
+                        ),
+                        true,
+                    ));
+                }
+            }
         }
         Err(err) => return Err(err),
     };
@@ -1072,6 +1128,84 @@ mod tests {
             (fallback_shot.width, fallback_shot.height),
             (Some(320), Some(640))
         );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn android_hub_503_screenshot_falls_back_to_adb_and_preserves_hub_reason_on_failure() {
+        let app = Router::new().route(
+            "/vendor/serve-emu/api/screenshot",
+            post(|| async {
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({
+                        "ok": false,
+                        "error": "ffmpeg not found or unusable (tried \"ffmpeg\"): spawn ffmpeg ENOENT"
+                    })),
+                )
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let origin = format!("http://{addr}");
+        let http = reqwest::Client::new();
+        let android_dev = DeviceSummary {
+            host_id: "local".to_owned(),
+            id: "emulator-5690".to_owned(),
+            name: "goat-dev".to_owned(),
+            version: "Android 15.0".to_owned(),
+            platform: DevicePlatform::Android,
+            booted: true,
+            physical: false,
+            transport: None,
+            locked: None,
+            allow_control: None,
+            paused: None,
+            wait_auth: None,
+        };
+
+        let fallback_png = minimal_png(1080, 2400);
+        let shot =
+            screenshot_with_fallback(
+                &http,
+                &origin,
+                &android_dev,
+                || async move { Ok(fallback_png) },
+            )
+            .await
+            .expect("Android hub_rejected 503 should fall back to adb screencap");
+        assert_eq!(shot.mime_type, "image/png");
+        assert_eq!((shot.width, shot.height), (Some(1080), Some(2400)));
+
+        let err = screenshot_with_fallback(&http, &origin, &android_dev, || async move {
+            Err(DeviceError::operation_failed(
+                "screenshot",
+                "command_failed",
+                "adb screencap failed: device offline",
+                true,
+            ))
+        })
+        .await
+        .expect_err("double failure must report why hub rejected and what to do");
+        assert!(
+            err.message.contains("ffmpeg not found"),
+            "missing hub error detail: {}",
+            err.message
+        );
+        assert!(
+            err.message.contains("adb screencap failed"),
+            "missing fallback detail: {}",
+            err.message
+        );
+        assert!(
+            err.message.contains("screen.phone()") || err.message.contains("device.open"),
+            "missing actionable guidance: {}",
+            err.message
+        );
+
         server.abort();
     }
 }
