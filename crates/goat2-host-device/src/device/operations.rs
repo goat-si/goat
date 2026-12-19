@@ -358,10 +358,10 @@ pub async fn list_devices_with_avds(
                 // A running emulator replaces its AVD's stopped entry, so it is opened by its serial.
                 if !device.physical {
                     devices.retain(|d| {
-                        !(d.platform == DevicePlatform::Android
-                            && !d.physical
-                            && !d.booted
-                            && d.name == device.name)
+                        d.platform != DevicePlatform::Android
+                            || d.physical
+                            || d.booted
+                            || d.name != device.name
                     });
                 }
                 if !devices.iter().any(|d| d.id == device.id) {
