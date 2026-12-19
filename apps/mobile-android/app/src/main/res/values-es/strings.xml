@@ -684,6 +684,15 @@
     <string name="adaptive_copy_pr_failure">Failed to copy PR link</string>
     <string name="adaptive_copy_try_again">Try again.</string>
     <string name="rich_badge_live">En vivo</string>
+    <string name="genui_copied">Copiado</string>
+    <string name="genui_copy">Copiar</string>
+    <string name="genui_dismiss">Descartar</string>
+    <string name="genui_dismissed">Descartado</string>
+    <string name="genui_hide">Ocultar</string>
+    <string name="genui_preparing">Preparando</string>
+    <string name="genui_reset">Restablecer</string>
+    <string name="genui_restore">Restaurar</string>
+    <string name="genui_show">Mostrar</string>
     <string name="files_add_to_chat">Añadir al chat</string>
     <string name="files_add_to_chat_failed_title">No se pudo añadir el archivo al chat</string>
     <string name="rich_thread_link_unavailable_title">Hilo no disponible</string>

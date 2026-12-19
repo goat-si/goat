@@ -680,6 +680,15 @@
     <string name="adaptive_copy_pr_failure">Failed to copy PR link</string>
     <string name="adaptive_copy_try_again">Try again.</string>
     <string name="rich_badge_live">실시간</string>
+    <string name="genui_copied">복사됨</string>
+    <string name="genui_copy">복사</string>
+    <string name="genui_dismiss">닫기</string>
+    <string name="genui_dismissed">닫힘</string>
+    <string name="genui_hide">숨기기</string>
+    <string name="genui_preparing">준비 중</string>
+    <string name="genui_reset">초기화</string>
+    <string name="genui_restore">복원</string>
+    <string name="genui_show">보기</string>
     <string name="files_add_to_chat">채팅에 추가</string>
     <string name="files_add_to_chat_failed_title">채팅에 파일을 추가하지 못했어요</string>
     <string name="rich_thread_link_unavailable_title">스레드 사용 불가</string>

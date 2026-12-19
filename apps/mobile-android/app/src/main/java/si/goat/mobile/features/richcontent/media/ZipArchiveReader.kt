@@ -3,6 +3,7 @@ package si.goat.mobile.features.richcontent.media
 import android.content.res.Resources
 import androidx.annotation.StringRes
 import si.goat.mobile.R
+import si.goat.mobile.features.richcontent.markdown.removeTrailingDotsAndSpaces
 import java.util.Locale
 
 /**
@@ -35,7 +36,6 @@ private val WINDOWS_RESERVED_BASES: Set<String> = setOf(
 )
 
 private val DOT_SPACE_ONLY_REGEX = Regex("^[. ]+$")
-private val TRAILING_DOT_SPACE_REGEX = Regex("[. ]+$")
 private val DRIVE_PREFIX_REGEX = Regex("^[A-Za-z]:")
 
 /** RN `isZipFile` (`ZipArchiveView.tsx:55-62`). */
@@ -132,7 +132,7 @@ private fun hasForbiddenArchiveControlChar(text: String): Boolean {
 
 private fun isWindowsReservedSegment(segment: String): Boolean {
     val withoutStream = segment.substringBefore(':')
-    val trimmed = TRAILING_DOT_SPACE_REGEX.replace(withoutStream, "")
+    val trimmed = removeTrailingDotsAndSpaces(withoutStream)
     if (trimmed.isEmpty()) return false
     val dot = trimmed.indexOf('.')
     val stem = (if (dot >= 0) trimmed.substring(0, dot) else trimmed).lowercase(Locale.US)

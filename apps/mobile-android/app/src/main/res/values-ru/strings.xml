@@ -686,6 +686,15 @@
     <string name="adaptive_copy_pr_failure">Failed to copy PR link</string>
     <string name="adaptive_copy_try_again">Try again.</string>
     <string name="rich_badge_live">В сети</string>
+    <string name="genui_copied">Скопировано</string>
+    <string name="genui_copy">Копировать</string>
+    <string name="genui_dismiss">Скрыть</string>
+    <string name="genui_dismissed">Закрыто</string>
+    <string name="genui_hide">Скрыть</string>
+    <string name="genui_preparing">Подготовка</string>
+    <string name="genui_reset">Сбросить</string>
+    <string name="genui_restore">Восстановить</string>
+    <string name="genui_show">Показать</string>
     <string name="files_add_to_chat">Добавить в чат</string>
     <string name="files_add_to_chat_failed_title">Не удалось добавить файл в чат</string>
     <string name="rich_thread_link_unavailable_title">Тред недоступен</string>

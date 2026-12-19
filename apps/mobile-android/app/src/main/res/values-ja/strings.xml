@@ -680,6 +680,15 @@
     <string name="adaptive_copy_pr_failure">Failed to copy PR link</string>
     <string name="adaptive_copy_try_again">Try again.</string>
     <string name="rich_badge_live">ライブ</string>
+    <string name="genui_copied">コピー済み</string>
+    <string name="genui_copy">コピー</string>
+    <string name="genui_dismiss">閉じる</string>
+    <string name="genui_dismissed">閉じました</string>
+    <string name="genui_hide">非表示</string>
+    <string name="genui_preparing">準備中</string>
+    <string name="genui_reset">リセット</string>
+    <string name="genui_restore">復元</string>
+    <string name="genui_show">表示</string>
     <string name="files_add_to_chat">チャットに追加</string>
     <string name="files_add_to_chat_failed_title">チャットにファイルを追加できませんでした</string>
     <string name="rich_thread_link_unavailable_title">スレッドを利用できません</string>
