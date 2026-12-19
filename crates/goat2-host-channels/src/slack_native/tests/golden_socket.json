@@ -85,6 +85,43 @@
       }
     },
     {
+      "inbound": {
+        "appEventKind": "message",
+        "attachments": [],
+        "connectionId": "slack-main",
+        "dedup": {
+          "channelId": "C0OPEN",
+          "conversationKey": "T0123:C0OPEN:1.000002",
+          "dedupeKey": "T0123:Ev0002",
+          "eventId": "Ev0002",
+          "messageKey": "T0123:C0OPEN:1.000002",
+          "messageTs": "1.000002",
+          "teamId": "T0123",
+          "userId": "U0ALICE"
+        },
+        "envelopeId": "env-2",
+        "isDirectMessage": false,
+        "leaseSeq": 1,
+        "messageKey": "T0123:C0OPEN:1.000002",
+        "rawText": "chatter",
+        "rejectedAttachments": [],
+        "replyAddress": {
+          "channelId": "C0OPEN",
+          "teamId": "T0123"
+        },
+        "surface": "channel",
+        "text": "chatter"
+      }
+    },
+    {
+      "answer": {
+        "ok": {
+          "settled": true
+        }
+      },
+      "call": "slack/inbound_result"
+    },
+    {
       "ack": {
         "envelope_id": "env-2"
       }

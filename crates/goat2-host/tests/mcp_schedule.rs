@@ -2022,6 +2022,209 @@ async fn mcp_schedule_run_returns_coalesced_firing_id_even_when_last_run_is_newe
 
     env.shutdown().await;
 }
+
+/// W2-B09: rotating a webhook routine's token returns the new signing secret once. A repeat of the
+/// same clientRequestId (Case C), also after a restart, answers the scrubbed receipt, mints nothing,
+/// and no file under the data dir ever holds the plaintext.
+#[tokio::test]
+async fn ws_webhook_token_rotation_reveals_the_secret_once_and_replays_scrubbed() {
+    use goat2_host::scheduled_tasks::{
+        CreateTaskRequest, StoredNotificationPolicy, StoredSchedule, StoredWebhookSignature,
+        digest_webhook_secret,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let clock: ScheduleClock = Arc::new(|| 1_764_616_800_000);
+    let env = TestEnv::start(dir.path(), clock.clone(), true).await;
+    let task_id = env
+        .host
+        .scheduled_tasks()
+        .create_task(CreateTaskRequest {
+            project_id: "default".into(),
+            title: "Deploy hook".into(),
+            prompt: "Check the deploy".into(),
+            enabled: true,
+            schedule: StoredSchedule::Webhook {
+                signature: Some(StoredWebhookSignature {
+                    header: "x-hub-signature-256".into(),
+                    prefix: Some("sha256=".into()),
+                    encoding: Some("hex".into()),
+                    required: Some(true),
+                    secret_set: false,
+                    secret_ref: None,
+                    scheme: None,
+                }),
+                max_delivery_age_minutes: None,
+                dedupe: None,
+                filters: None,
+                allow_checks_without_pull_request: None,
+                capture_mode: None,
+            },
+            notification_policy: StoredNotificationPolicy::AllRuns,
+            webhook_secret: Some("first-secret".into()),
+            ..Default::default()
+        })
+        .unwrap()
+        .scheduled_task_id;
+    let rotate = |crid: &str| ClientFrame::RotateScheduledTaskWebhookToken {
+        req_id: format!("req-{crid}"),
+        client_request_id: crid.to_owned(),
+        scheduled_task_id: task_id.clone(),
+    };
+
+    let first = env.host.command(rotate("rot-1")).await.unwrap();
+    let first = first.scheduled_task_webhook_rotation.expect("rotation");
+    let secret = first.webhook_secret_once.clone().expect("live secret");
+    assert!(!first.secret_already_revealed);
+    let digest = env
+        .host
+        .scheduled_tasks()
+        .get_task(&task_id)
+        .unwrap()
+        .unwrap()
+        .webhook_secret_digest;
+    assert_eq!(digest, Some(digest_webhook_secret(&secret)));
+    assert!(
+        goat2_host::scheduled_tasks::pending_rotations::pending(dir.path())
+            .unwrap()
+            .is_empty(),
+        "the journal entry is cleared once the scrubbed receipt is stored"
+    );
+
+    // Case C: the same request again answers without the secret and rotates nothing.
+    let again = env.host.command(rotate("rot-1")).await.unwrap();
+    assert_eq!(again.deduped, Some(true));
+    let again = again.scheduled_task_webhook_rotation.expect("rotation");
+    assert_eq!(again.webhook_secret_once, None);
+    assert!(again.secret_already_revealed);
+    assert_eq!(
+        env.host
+            .scheduled_tasks()
+            .get_task(&task_id)
+            .unwrap()
+            .unwrap()
+            .webhook_secret_digest,
+        digest
+    );
+
+    // After a restart the durable receipt still answers scrubbed.
+    env.shutdown().await;
+    let env = TestEnv::start(dir.path(), clock, true).await;
+    let replay = env.host.command(rotate("rot-1")).await.unwrap();
+    let replay = replay.scheduled_task_webhook_rotation.expect("rotation");
+    assert_eq!(replay.webhook_secret_once, None);
+    assert!(replay.secret_already_revealed);
+
+    // A new request rotates again, with a different secret.
+    let second = env.host.command(rotate("rot-2")).await.unwrap();
+    let second = second
+        .scheduled_task_webhook_rotation
+        .and_then(|r| r.webhook_secret_once)
+        .expect("a new request mints a new secret");
+    assert_ne!(second, secret);
+    env.shutdown().await;
+
+    // No file the host wrote holds either plaintext secret.
+    let mut stack = vec![dir.path().to_path_buf()];
+    while let Some(path) = stack.pop() {
+        if path.is_dir() {
+            for entry in std::fs::read_dir(&path).unwrap().flatten() {
+                stack.push(entry.path());
+            }
+        } else if let Ok(bytes) = std::fs::read(&path) {
+            for needle in [&secret, &second] {
+                assert!(
+                    !bytes.windows(needle.len()).any(|w| w == needle.as_bytes()),
+                    "{} holds a plaintext webhook secret",
+                    path.display()
+                );
+            }
+        }
+    }
+}
+
+/// Review r3 P1-1: request X rotated routine A and stopped before its receipt. X sent for routine B
+/// is refused as a conflict but never recorded, before or after a restart, so X's own retry on A
+/// still completes without a secret (Case B) instead of conflicting.
+#[tokio::test]
+async fn ws_webhook_rotation_conflict_on_another_routine_is_never_recorded() {
+    use goat2_host::scheduled_tasks::{
+        CreateTaskRequest, StoredNotificationPolicy, StoredSchedule, StoredWebhookSignature,
+        pending_rotations,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let clock: ScheduleClock = Arc::new(|| 1_764_616_800_000);
+    let env = TestEnv::start(dir.path(), clock.clone(), true).await;
+    let webhook = |title: &str| CreateTaskRequest {
+        project_id: "default".into(),
+        title: title.into(),
+        prompt: "Check the deploy".into(),
+        enabled: true,
+        schedule: StoredSchedule::Webhook {
+            signature: Some(StoredWebhookSignature {
+                header: "x-sig".into(),
+                prefix: None,
+                encoding: None,
+                required: Some(true),
+                secret_set: false,
+                secret_ref: None,
+                scheme: None,
+            }),
+            max_delivery_age_minutes: None,
+            dedupe: None,
+            filters: None,
+            allow_checks_without_pull_request: None,
+            capture_mode: None,
+        },
+        notification_policy: StoredNotificationPolicy::AllRuns,
+        webhook_secret: Some("first-secret".into()),
+        ..Default::default()
+    };
+    let svc = env.host.scheduled_tasks().clone();
+    let a = svc.create_task(webhook("A")).unwrap().scheduled_task_id;
+    let b = svc.create_task(webhook("B")).unwrap().scheduled_task_id;
+    // X rotates A and the host stops before the receipt: the journal keeps X for A.
+    pending_rotations::rotate_webhook_token(dir.path(), &svc, "rot-x", &a).unwrap();
+    let a_digest = svc.get_task(&a).unwrap().unwrap().webhook_secret_digest;
+    let rotate = |task: &str| ClientFrame::RotateScheduledTaskWebhookToken {
+        req_id: format!("req-{task}"),
+        client_request_id: "rot-x".into(),
+        scheduled_task_id: task.to_owned(),
+    };
+
+    let err = env.host.command(rotate(&b)).await.unwrap_err();
+    assert_eq!(err.reason, "idempotency_conflict", "{err:?}");
+    env.shutdown().await;
+    let env = TestEnv::start(dir.path(), clock, true).await;
+    let err = env.host.command(rotate(&b)).await.unwrap_err();
+    assert_eq!(err.reason, "idempotency_conflict", "{err:?}");
+    // Review r4: a missing, blank or non-webhook target conflicts too, before any lookup or validation.
+    let interval = env
+        .host
+        .scheduled_tasks()
+        .create_task(CreateTaskRequest {
+            schedule: StoredSchedule::Interval { every_ms: 600_000 },
+            ..webhook("Interval")
+        })
+        .unwrap()
+        .scheduled_task_id;
+    for target in [interval.as_str(), "sched_missing", " "] {
+        let err = env.host.command(rotate(target)).await.unwrap_err();
+        assert_eq!(err.reason, "idempotency_conflict", "{target}: {err:?}");
+    }
+
+    let done = env.host.command(rotate(&a)).await.unwrap();
+    let done = done.scheduled_task_webhook_rotation.expect("rotation");
+    assert_eq!(done.webhook_secret_once, None);
+    assert!(done.secret_already_revealed);
+    let svc = env.host.scheduled_tasks().clone();
+    assert_eq!(
+        svc.get_task(&a).unwrap().unwrap().webhook_secret_digest,
+        a_digest
+    );
+    assert!(pending_rotations::pending(dir.path()).unwrap().is_empty());
+    env.shutdown().await;
+}
+
 /// The WS create frame for a fresh-session task (B-14), unbound so its first run makes the thread.
 fn fresh_ws_create(key: &str, prompt: &str) -> ClientFrame {
     ClientFrame::CreateScheduledTask {

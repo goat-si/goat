@@ -11,6 +11,9 @@ use goat2_contracts::{ModelSelection, RuntimeMode};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 const SQLITE_BUSY_TIMEOUT_MS: u64 = 5000;
+
+#[path = "store_rotations.rs"]
+mod rotations;
 const SQLITE_WAL_AUTOCHECKPOINT_PAGES: u32 = 1000;
 const SQLITE_INCREMENTAL_VACUUM_PAGES: u32 = 256;
 const SCHEDULE_MAINTENANCE_WRITE_INTERVAL: u64 = 64;
@@ -37,6 +40,9 @@ fn effective_schedule(schedule: &StoredSchedule) -> StoredSchedule {
     }
 }
 
+mod app_event_store;
+pub use app_event_store::{AppEventBatch, AttemptRecord, QueuedAppEvent};
+
 /// Compute the half-period catch-up grace window for a due scheduled task.
 /// Overdue firings beyond this window have `next_run_at_ms` advanced forward silently without
 /// dispatching so sleeping/restarted hosts never stampede stale scheduled runs.
@@ -52,7 +58,7 @@ pub fn catch_up_grace_ms(schedule: &StoredSchedule, due_at_ms: i64) -> Option<i6
             let gap = following_ms.saturating_sub(due_at_ms);
             Some((gap / 2).clamp(MIN_INTERVAL_MS as i64, MAX_FIXED_TIME_GRACE_MS))
         }
-        StoredSchedule::Webhook { .. } => None,
+        StoredSchedule::Webhook { .. } | StoredSchedule::AppEvent { .. } => None,
     }
 }
 
@@ -127,9 +133,53 @@ CREATE TABLE IF NOT EXISTS webhook_admissions (
 CREATE TABLE IF NOT EXISTS webhook_orphan_failures (
     delivery_id TEXT PRIMARY KEY NOT NULL, task_id TEXT NOT NULL, error TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS app_event_dedup (
+    task_id TEXT NOT NULL REFERENCES scheduled_tasks(id) ON DELETE CASCADE,
+    dedup_key TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (task_id, dedup_key)
+);
+CREATE TABLE IF NOT EXISTS app_event_queue (
+    id TEXT PRIMARY KEY NOT NULL,
+    task_id TEXT NOT NULL REFERENCES scheduled_tasks(id) ON DELETE CASCADE,
+    conversation_key TEXT,
+    state TEXT NOT NULL,
+    first_at_ms INTEGER NOT NULL,
+    due_at_ms INTEGER NOT NULL,
+    event_count INTEGER NOT NULL,
+    chars INTEGER NOT NULL,
+    events_json TEXT NOT NULL,
+    claim_epoch TEXT,
+    scope TEXT NOT NULL DEFAULT '',
+    target_thread_id TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_app_event_queue_state_due ON app_event_queue(state, due_at_ms);
+CREATE TABLE IF NOT EXISTS app_event_attempts (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    task_id TEXT NOT NULL REFERENCES scheduled_tasks(id) ON DELETE CASCADE,
+    provider TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    received_at_ms INTEGER NOT NULL,
+    outcome TEXT NOT NULL,
+    reason TEXT,
+    firing_id TEXT,
+    summary TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_app_event_attempts_task ON app_event_attempts(task_id, seq DESC);
+CREATE TABLE IF NOT EXISTS app_event_threads (
+    task_id TEXT NOT NULL REFERENCES scheduled_tasks(id) ON DELETE CASCADE,
+    conversation_key TEXT NOT NULL,
+    thread_id TEXT NOT NULL,
+    PRIMARY KEY (task_id, conversation_key)
+);
 CREATE TABLE IF NOT EXISTS webhook_capture_arms (
     task_id TEXT PRIMARY KEY NOT NULL REFERENCES scheduled_tasks(id) ON DELETE CASCADE,
     armed_at_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS webhook_secret_rotations (
+    task_id TEXT PRIMARY KEY NOT NULL REFERENCES scheduled_tasks(id) ON DELETE CASCADE,
+    request_id TEXT NOT NULL
 );
 ";
 
@@ -198,6 +248,21 @@ fn migrate_columns(conn: &Connection) -> Result<(), rusqlite::Error> {
         if !delivery_columns.iter().any(|n| n == column) {
             conn.execute_batch(&format!(
                 "ALTER TABLE webhook_deliveries ADD COLUMN {column} {ty};"
+            ))?;
+        }
+    }
+    // App event queue rows keep the trigger they were admitted under and their dispatch target.
+    let mut stmt = conn.prepare("SELECT name FROM pragma_table_info('app_event_queue')")?;
+    let queue_columns = stmt
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (column, ty) in [
+        ("scope", "TEXT NOT NULL DEFAULT ''"),
+        ("target_thread_id", "TEXT"),
+    ] {
+        if !queue_columns.iter().any(|n| n == column) {
+            conn.execute_batch(&format!(
+                "ALTER TABLE app_event_queue ADD COLUMN {column} {ty};"
             ))?;
         }
     }

@@ -188,6 +188,9 @@ pub(super) fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
         CREATE TABLE IF NOT EXISTS webhook_outbox (
             delivery_id TEXT PRIMARY KEY NOT NULL, webhook_id TEXT NOT NULL,
             body BLOB NOT NULL, received_at_ms INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS webhook_signature_proofs (
+            delivery_id TEXT PRIMARY KEY NOT NULL, verified INTEGER NOT NULL
         );",
     )
 }

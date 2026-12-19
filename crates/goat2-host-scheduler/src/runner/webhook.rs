@@ -14,6 +14,14 @@ impl Runner {
         host: &Host,
         gateway: Arc<crate::gateway::store::GatewayStore>,
     ) {
+        if self.app_event_catalog_source().is_none() {
+            self.install_app_event_catalog(Arc::new(crate::app_events::HostAppEventCatalog::new(
+                host,
+            )));
+        }
+        if let Some(source) = self.app_event_catalog_source() {
+            source.attach_gateway(Arc::clone(&gateway));
+        }
         let service = self.clone();
         let host_clone = host.clone();
         let handle = tokio::spawn(async move {
@@ -61,7 +69,15 @@ impl Runner {
                 store.webhook_routing(&delivery.webhook_id),
             )
         };
-        let Some(mut task) = task_read? else {
+        let task = task_read?;
+        // An endpoint that is not a webhook routine may feed email or GitHub app event routines
+        // (their connectionId is this endpoint id).
+        if !task.as_ref().is_some_and(|t| t.schedule.is_webhook())
+            && self.accept_app_event_delivery(delivery)?
+        {
+            return Ok(());
+        }
+        let Some(mut task) = task else {
             self.store()
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
@@ -403,7 +419,9 @@ impl Runner {
                 "scheduled task was deleted while the event was classified",
             ));
         };
-        if !current.enabled || !current.schedule.is_webhook() {
+        // App event batches carry the same snapshot; the schedule comparison below still refuses
+        // a routine that switched between the two trigger kinds.
+        if !current.enabled || !current.schedule.is_event_driven() {
             return Ok(Some("scheduled webhook task disabled or invalid"));
         }
         // An unreadable routing never stands in for the default: refuse.

@@ -95,12 +95,25 @@ pub struct RoutedMessage {
     /// Rejected attachments.
     pub rejected_attachments: Vec<RejectedAttachment>,
 }
+/// An authenticated reaction to a Slack message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoutedReaction {
+    pub team_id: String,
+    pub channel_id: String,
+    pub item_ts: String,
+    pub user_id: String,
+    pub reaction: String,
+}
 /// Decision from `routeSlackEvent`.
 #[derive(Debug, Clone, PartialEq)]
 #[allow(clippy::large_enum_variant)] // -- one short-lived decision per envelope, never stored or queued
 pub enum RoutingDecision {
     /// Routed message.
     Route(RoutedMessage),
+    /// Authenticated channel message that ordinary chat routing does not track.
+    AppEventOnly(RoutedMessage),
+    /// Authenticated message reaction for app-event routing only.
+    ReactionAdded(RoutedReaction),
     /// Workspace authorization revocation.
     Revocation {
         /// Revocation kind.
@@ -300,6 +313,53 @@ pub fn route_slack_event(
             RoutingDecision::SurfaceOpened,
         );
     }
+    if event_type == Some("reaction_added") {
+        let user = s(event, "user");
+        if user == Some(&config.bot_user_id) {
+            return RoutingDecision::Ignore("own_bot");
+        }
+        let Some(user) = user else {
+            return RoutingDecision::Ignore("missing_user");
+        };
+        if !config.allow_external_users
+            && ["user_team", "team", "source_team"]
+                .iter()
+                .any(|key| s(event, key).is_some_and(|v| v != team))
+        {
+            return RoutingDecision::Ignore("external_user");
+        }
+        let Some(item) = event.get("item").and_then(Value::as_object) else {
+            return RoutingDecision::Ignore("malformed");
+        };
+        if s(item, "type") != Some("message") {
+            return RoutingDecision::Ignore("unsupported_event");
+        }
+        let Some(((channel, item_ts), reaction)) = s(item, "channel")
+            .filter(|v| is_slack_id(v))
+            .zip(s(item, "ts").filter(|v| is_slack_ts(v)))
+            .zip(s(event, "reaction").filter(|v| is_emoji_name(v)))
+            .filter(|_| is_slack_id(user))
+        else {
+            return RoutingDecision::Ignore("malformed");
+        };
+        let dm = channel.starts_with('D');
+        if !crate::channel_scope::channel_in_scope(
+            config.channel_scope_listed,
+            &config.allowed_channel_ids,
+            dm,
+            channel,
+            None,
+        ) {
+            return RoutingDecision::Ignore("channel_not_allowed");
+        }
+        return RoutingDecision::ReactionAdded(RoutedReaction {
+            team_id: team.into(),
+            channel_id: channel.into(),
+            item_ts: item_ts.into(),
+            user_id: user.into(),
+            reaction: reaction.into(),
+        });
+    }
     if event_type != Some("message") && event_type != Some("app_mention") {
         return RoutingDecision::Ignore("unsupported_event");
     }
@@ -363,14 +423,14 @@ pub fn route_slack_event(
         tracked_thread_keys.contains(&format!("{channel}:{t}"))
             || tracked_thread_keys.contains(&format!("{team}:{channel}:{t}"))
     });
-    let (surface, reply_thread) = if dm {
-        ("dm", thread)
+    let (surface, reply_thread, app_event_only) = if dm {
+        ("dm", thread, false)
     } else if event_type == Some("app_mention") {
-        ("mention", Some(thread.unwrap_or(ts)))
+        ("mention", Some(thread.unwrap_or(ts)), false)
     } else if tracked {
-        ("thread", thread)
+        ("thread", thread, false)
     } else {
-        return RoutingDecision::Ignore("untracked_channel_message");
+        ("channel", thread, true)
     };
     let text = strip_bot_mention(&raw, &config.bot_user_id);
     let files = event
@@ -382,7 +442,7 @@ pub fn route_slack_event(
         return RoutingDecision::Ignore("empty");
     }
     let message_key = format!("{team}:{channel}:{ts}");
-    RoutingDecision::Route(RoutedMessage {
+    let routed = RoutedMessage {
         message_key: message_key.clone(),
         is_direct_message: dm,
         surface,
@@ -410,7 +470,12 @@ pub fn route_slack_event(
         },
         attachments: attachments.accepted,
         rejected_attachments: attachments.rejected,
-    })
+    };
+    if app_event_only {
+        RoutingDecision::AppEventOnly(routed)
+    } else {
+        RoutingDecision::Route(routed)
+    }
 }
 
 #[cfg(test)]

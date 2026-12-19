@@ -29,6 +29,20 @@ vi.mock("../threads/NativeChartCard", () => ({
     </div>
   ),
 }));
+vi.mock("../genui", () => ({
+  GenUiCardHost: (props: {
+    code: string;
+    isFinal: boolean;
+    onFollowUp?: (prompt: string) => void;
+    onComposerPrefill?: (command: string) => void;
+  }) => (
+    <div data-genui="" data-final={String(props.isFinal)}>
+      {props.code}
+      <button type="button" data-genui-follow-up="" onClick={() => props.onFollowUp?.("Review the release")} />
+      <button type="button" data-genui-prefill="" onClick={() => props.onComposerPrefill?.("pnpm test")} />
+    </div>
+  ),
+}));
 vi.mock("../files/FileMarkdownPreview", () => ({
   useMarkdownPreviewStyles: () => ({ nativeTextStyle: { linkColor: "#0a84ff" } }),
 }));
@@ -131,4 +145,33 @@ it("sends a live-html visual's follow-up button to the bot as a message", async 
 it("offers no follow-up when the chat cannot send", async () => {
   const view = await draw(<GoatBotMarkdown {...base} text={reply} visualScopeId="goat-bot:a-3" />);
   expect(view.querySelector<HTMLElement>("[data-visual]")?.dataset.followUp).toBe("false");
+});
+
+it("draws GenUI in place and wires follow-up and composer prefill only to explicit gestures", async () => {
+  const followUp: string[] = [];
+  const prefill: string[] = [];
+  const payload = JSON.stringify({
+    version: 1,
+    cardId: "release",
+    root: { type: "text", id: "text", text: "Release checks" },
+  });
+  const view = await draw(
+    <GoatBotMarkdown
+      {...base}
+      text={`Before\n\`\`\`genui\n${payload}\n\`\`\`\nAfter`}
+      onVisualFollowUp={(prompt) => followUp.push(prompt)}
+      onComposerPrefill={(command) => prefill.push(command)}
+    />,
+  );
+  const card = view.querySelector<HTMLElement>("[data-genui]");
+  expect(card?.dataset.final).toBe("true");
+  expect(card?.textContent).toContain(payload);
+  expect(followUp).toEqual([]);
+  expect(prefill).toEqual([]);
+  await act(async () => card?.querySelector<HTMLButtonElement>("[data-genui-prefill]")?.click());
+  expect(prefill).toEqual(["pnpm test"]);
+  expect(followUp).toEqual([]);
+  await act(async () => card?.querySelector<HTMLButtonElement>("[data-genui-follow-up]")?.click());
+  expect(followUp).toEqual(["Review the release"]);
+  expect(prefill).toEqual(["pnpm test"]);
 });

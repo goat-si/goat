@@ -18,6 +18,8 @@ public struct SettingsPageContext {
     /// Whether another lane's screen is registered (Add Environment). Without a navigator nothing outside this
     /// lane opens, so controls that lead there stay hidden.
     public let canOpenExternal: @MainActor (SettingsRouteName) -> Bool
+    /// The Settings scope the hub menu sets; pages that list environments read it (RN settings-environment-filter.tsx).
+    public let scope: SettingsScopeStore
 
     public init(
         client: any GoatCoreClientProtocol,
@@ -26,8 +28,10 @@ public struct SettingsPageContext {
         machines: @escaping @MainActor () -> [SettingsMachineRecord],
         fleetSheet: SettingsFleetSheetBuilder? = nil,
         hostedByNavigator: Bool = false,
-        canOpenExternal: @escaping @MainActor (SettingsRouteName) -> Bool = { _ in false }
+        canOpenExternal: @escaping @MainActor (SettingsRouteName) -> Bool = { _ in false },
+        scope: SettingsScopeStore = .app
     ) {
+        self.scope = scope
         self.hostedByNavigator = hostedByNavigator
         self.canOpenExternal = canOpenExternal
         self.client = client
@@ -108,6 +112,7 @@ extension SettingsPageDestinations {
         for (name, builder) in botSettingsBuilders(context) where name == .settingsGoatBot || name == .settingsChannels || name == .settingsConnectors {
             builders[name] = builder
         }
+        for (name, builder) in scheduledTasksBuilders(context) { builders[name] = builder }
         builders[.settingsEnvironments] = machinesBuilder(context)
         builders[.settingsEnvironmentDetail] = machineDetailBuilder(context)
         builders[.settingsProjectGrouping] = { _, open in AnyView(SettingsStatefulPage(SettingsProjectGroupingPageModel(preferences: preferences, onOpen: open)) {

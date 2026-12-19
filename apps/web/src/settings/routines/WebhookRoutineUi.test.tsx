@@ -8,6 +8,7 @@ import { ROUTINES_GLOBAL_SETTINGS_STORAGE_KEY } from "./globalSettings.ts";
 import type {
   CreateRoutineInput,
   RoutineEntry,
+  RoutineWebhookSchedule,
   RoutinesListResult,
   RoutinesMutationResult,
   RoutinesStorePort,
@@ -722,21 +723,22 @@ describe("Webhook presets, filter builder, controls, capture mode, and deliverie
   });
 
   it("keeps confirmed Capture OFF when an overlapping bot owner change resolves later with a stale captureMode:true snapshot, and refuses failed replay deliveries", async () => {
+    const initialSchedule: RoutineWebhookSchedule = {
+      type: "webhook",
+      preset: "github",
+      scheme: "HmacSha256",
+      signatureSet: true,
+      signatureHeader: "X-Hub-Signature-256",
+      webhookUrl: "https://hooks.goat.dev/v1/wh_overlap_1234",
+      secretPreview: "••••••••1234",
+      captureMode: true,
+    };
     const initialRoutine: RoutineEntry = {
       id: "rt-overlap",
       title: "Overlap Guard Hook",
       prompt: "Triage {{body}}",
       enabled: true,
-      schedule: {
-        type: "webhook",
-        preset: "github",
-        scheme: "HmacSha256",
-        signatureSet: true,
-        signatureHeader: "X-Hub-Signature-256",
-        webhookUrl: "https://hooks.goat.dev/v1/wh_overlap_1234",
-        secretPreview: "••••••••1234",
-        captureMode: true,
-      },
+      schedule: initialSchedule,
       nextRunAt: null,
       lastRunAt: null,
       lastRunStatus: "never",
@@ -848,7 +850,7 @@ describe("Webhook presets, filter builder, controls, capture mode, and deliverie
         ok: true,
         routine: {
           ...initialRoutine,
-          schedule: { ...initialRoutine.schedule, type: "webhook", captureMode: false },
+          schedule: { ...initialSchedule, captureMode: false },
         },
       });
     });
@@ -866,7 +868,7 @@ describe("Webhook presets, filter builder, controls, capture mode, and deliverie
         routine: {
           ...initialRoutine,
           boundThreadId: "bot-b",
-          schedule: { ...initialRoutine.schedule, type: "webhook", captureMode: true },
+          schedule: { ...initialSchedule, captureMode: true },
         },
       });
     });

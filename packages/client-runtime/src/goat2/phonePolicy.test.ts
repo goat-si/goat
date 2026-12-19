@@ -9,3 +9,13 @@ describe("phone branch policy", () => {
     expect(isGoat2PhoneLocalOnlyRpcMethod(WS_METHODS.vcsCreateWorktree)).toBe(true);
   });
 });
+
+it("keeps app event commands local to the desktop", () => {
+  for (const method of [
+    WS_METHODS.scheduledTasksListAppEventCatalog,
+    WS_METHODS.scheduledTasksListAppEventAttempts,
+    WS_METHODS.scheduledTasksTestAppEvent,
+  ]) {
+    expect(isGoat2PhoneLocalOnlyRpcMethod(method)).toBe(true);
+  }
+});

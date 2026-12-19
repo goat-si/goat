@@ -32,6 +32,7 @@ export type StartCommandType =
   | "memory_semantic_action" | "memory_effective_prompt" | "memory_remove_file" | "list_scheduled_tasks"
   | "memory_external_sources" | "memory_external_source_add" | "memory_external_source_refresh" | "memory_external_source_remove"
   | "create_scheduled_task" | "update_scheduled_task" | "delete_scheduled_task" | "run_scheduled_task"
+  | "list_app_event_catalog" | "test_app_event_task" | "list_app_event_attempts"
   | "list_bot_waits" | "cancel_bot_wait" | "list_team_routines"
   | "list_secrets" | "create_secret" | "rotate_secret" | "revoke_secret" | "slack_channel" | "bot_channel" | "bot_api" | "proactive_action" | "import_from_dev"
   | "dismiss_dev_import_offer" | "import_goat1_threads";
@@ -740,6 +741,7 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
       case "update_scheduled_task":
       case "delete_scheduled_task":
       case "run_scheduled_task":
+      case "list_app_event_catalog": case "test_app_event_task": case "list_app_event_attempts":
         return this.unavailable("not_available", "unavailable", "Scheduled tasks are not available on the demo host.");
       case "list_bot_waits":
       case "cancel_bot_wait":

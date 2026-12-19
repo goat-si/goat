@@ -1,0 +1,6 @@
+{
+  "type": "rotate_scheduled_task_webhook_token",
+  "reqId": "req-sched-rotate-1",
+  "clientRequestId": "creq-sched-rotate-1",
+  "scheduledTaskId": "sched_1"
+}
