@@ -21,6 +21,10 @@ data class HostConnectionSummary(
     val latencyMs: Int? = null,
     val activeBotCount: Int = 0,
     val activeThreadCount: Int = 0,
+    val waitingCount: Int = 0,
+    val runningCount: Int = 0,
+    /** RN fleetModel.ts:75-95; null derives presence from isOnline. */
+    val fleetStatus: FleetStatus? = null,
 )
 
 sealed interface PairingState {

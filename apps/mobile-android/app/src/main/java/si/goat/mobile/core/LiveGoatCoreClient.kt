@@ -291,11 +291,6 @@ class LiveGoatCoreClient(
         return CoreActionResult.Accepted
     }
 
-    override suspend fun launchBotQuickPrompt(botId: String, prompt: String): Pair<CoreActionResult, String?> {
-        if (prompt.isBlank()) return CoreActionResult.Rejected("Enter a prompt to launch this bot.") to null
-        return startThreadRpc(JSONObject().apply { put("kind", "bot"); put("botId", botId); put("text", prompt.trim()) })
-    }
-
     override suspend fun createThread(title: String?, botId: String?): Pair<CoreActionResult, String?> {
         val params = JSONObject().apply {
             put("kind", if (!botId.isNullOrBlank()) "bot" else "user")

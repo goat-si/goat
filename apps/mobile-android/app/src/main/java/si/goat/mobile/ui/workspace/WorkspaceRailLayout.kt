@@ -19,9 +19,13 @@ import si.goat.mobile.CutoverMigrationState
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.LibrarySectionId
 import si.goat.mobile.core.WorkspaceSnapshot
+import si.goat.mobile.core.fleetMachines
+import si.goat.mobile.ui.features.bots.BotsTabState
+import si.goat.mobile.ui.features.bots.BotsTabHeaderTitle
 import si.goat.mobile.features.pullrequests.thread.threadPullRequestsRef
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.LocalGoatNavigator
+
 import si.goat.mobile.ui.features.thread.ThreadDetailScreen
 import si.goat.mobile.ui.features.thread.ThreadDraftStore
 import si.goat.mobile.ui.theme.GoatTheme
@@ -44,6 +48,7 @@ internal fun AdaptiveRailWorkspace(
     selectedTab: WorkspaceTab,
     selectedThreadId: String?,
     headerTrailingAction: (@Composable () -> Unit)?,
+    botsState: BotsTabState,
     isPreviewDemoActive: Boolean,
     onTogglePreviewDemo: (() -> Unit)?,
     onSelectTab: (WorkspaceTab) -> Unit,
@@ -79,6 +84,13 @@ internal fun AdaptiveRailWorkspace(
                 accountInitial = snapshot.accountInitial,
                 onOpenAccount = onOpenPairing,
                 trailingAction = headerTrailingAction,
+                titleSlot = if (selectedTab == WorkspaceTab.BOTS) {{
+                    val machines = snapshot.fleetMachines()
+                    BotsTabHeaderTitle(machines.find { it.id == botsState.fleetState.selectedMachineId }?.label,
+                        machines.count { it.status == si.goat.mobile.core.FleetStatus.ONLINE }, machines.size,
+                        machines.sumOf { it.waitingCount }, botsState.fleetState.selectedMachineId != null,
+                        if (machines.isEmpty() && !botsState.canPair()) null else { { botsState.openFleet(snapshot) } })
+                }} else null,
                 subRow = if (showTopCutoverAlert || workspaceNotice != null) {
                     {
                         WorkspaceHeaderBanners(
@@ -97,6 +109,7 @@ internal fun AdaptiveRailWorkspace(
                     selectedTab = selectedTab,
                     coreClient = coreClient,
                     tabViewModels = tabViewModels,
+                    botsState = botsState,
                     cutoverStateFlow = cutoverStateFlow,
                     onRetryCutover = onRetryCutover,
                     isPreviewDemoActive = isPreviewDemoActive,
@@ -138,4 +151,3 @@ internal fun AdaptiveRailWorkspace(
         }
     }
 }
-

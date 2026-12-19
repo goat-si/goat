@@ -42,6 +42,7 @@ import si.goat.mobile.ui.theme.GoatTokens
  * Leading account button (`48dp` slot), centered title, and trailing action (`48dp` slot) keep
  * identical geometry on every tab so switching tabs never shifts chrome (`PHIL-04`).
  * Top-bar icons stay flat and borderless monochrome (`DESIGN.md` §3.4 NO 5).
+ * Custom title follows RN apps/mobile/src/features/workspace/BotsTabScreen.tsx:763-774.
  */
 @Composable
 fun WorkspaceTabHeader(
@@ -51,6 +52,7 @@ fun WorkspaceTabHeader(
     trailingAction: (@Composable () -> Unit)? = null,
     subRow: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
+    titleSlot: (@Composable () -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     val accountDescription = stringResource(R.string.action_open_account)
@@ -95,7 +97,7 @@ fun WorkspaceTabHeader(
                 modifier = Modifier.weight(1f),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
+                if (titleSlot != null) titleSlot() else Text(
                     text = title,
                     style = MaterialTheme.typography.titleLarge,
                     color = colors.foreground,

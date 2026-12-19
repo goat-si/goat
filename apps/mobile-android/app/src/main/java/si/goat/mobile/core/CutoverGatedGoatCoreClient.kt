@@ -327,8 +327,6 @@ class CutoverGatedGoatCoreClient(
     override suspend fun reconnectActiveHost() = gatedAction { it.reconnectActiveHost() }
     override suspend fun disconnectHost(hostId: String) = gatedAction { it.disconnectHost(hostId) }
     override suspend fun removeHost(hostId: String) = gatedAction { it.removeHost(hostId) }
-    override suspend fun launchBotQuickPrompt(botId: String, prompt: String) =
-        gatedPair { it.launchBotQuickPrompt(botId, prompt) }
     override suspend fun createThread(title: String?, botId: String?) =
         gatedPair { it.createThread(title, botId) }
     override suspend fun toggleThreadPin(threadId: String) = gatedAction { it.toggleThreadPin(threadId) }
