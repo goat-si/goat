@@ -308,39 +308,41 @@ public struct PullRequestListRowView: View {
 
     @ViewBuilder
     private var contextMenuItems: some View {
-        Button {
-            onSelect()
-        } label: {
-            Label(PullRequestListFormatting.openLabel(for: entry), systemImage: "arrow.up.right")
-        }
-
-        if canMutate && (entry.state == .open || entry.state == .draft) {
+        Section(PullRequestNumberFormatting.targetSubtitle(number: entry.number, repository: entry.repository)) {
             Button {
-                onRequestReview()
+                onSelect()
             } label: {
-                Label("Request review", systemImage: "person.badge.plus")
+                Label(PullRequestListFormatting.openLabel(for: entry), systemImage: "arrow.up.right")
             }
 
-            let isDraftState = entry.isDraft || entry.state == .draft
-            Button {
-                onRequestMutation(isDraftState ? .ready : .draft)
-            } label: {
-                Label(
-                    isDraftState ? "Mark ready for review" : "Convert to draft",
-                    systemImage: "pencil"
-                )
-            }
+            if canMutate && (entry.state == .open || entry.state == .draft) {
+                Button {
+                    onRequestReview()
+                } label: {
+                    Label("Request review", systemImage: "person.badge.plus")
+                }
 
-            Button(role: .destructive) {
-                onRequestMutation(.close)
-            } label: {
-                Label(PullRequestListFormatting.closeLabel(for: entry), systemImage: "xmark")
-            }
-        } else if canMutate && entry.state == .closed {
-            Button {
-                onRequestMutation(.reopen)
-            } label: {
-                Label(PullRequestListFormatting.reopenLabel(for: entry), systemImage: "arrow.clockwise")
+                let isDraftState = entry.isDraft || entry.state == .draft
+                Button {
+                    onRequestMutation(isDraftState ? .ready : .draft)
+                } label: {
+                    Label(
+                        isDraftState ? "Mark ready for review" : "Convert to draft",
+                        systemImage: "pencil"
+                    )
+                }
+
+                Button(role: .destructive) {
+                    onRequestMutation(.close)
+                } label: {
+                    Label(PullRequestListFormatting.closeLabel(for: entry), systemImage: "xmark")
+                }
+            } else if canMutate && entry.state == .closed {
+                Button {
+                    onRequestMutation(.reopen)
+                } label: {
+                    Label(PullRequestListFormatting.reopenLabel(for: entry), systemImage: "arrow.clockwise")
+                }
             }
         }
 

@@ -76,6 +76,14 @@
   - Added `PreviewPullRequestV2Backing+DemoGitPR.swift` and wired `ensureDemoGitCreatedPullRequest(for:reviewAndGit:)` into `PreviewGoatCoreClient+PullRequestsV2.swift`, returning a live-shape `#6599` detail/activity/diff/threads record derived from `reviewAndGit.statusByThread` (while unknown PR numbers like `#9999` still fail with not found).
 - **Tests:** Added `S12PullRequestNumberAndDemoGitTests` covering plain-string builders for numbers > 999, a source-level guard against `LocalizedStringKey` `#\(` / line-number `Int` interpolation across `Features/PullRequests` and `Features/ReviewAndDecisions`, and end-to-end Preview `.createPR` -> `PullRequestLinkParser.route` -> `loadPullRequestDetailV2` / `PullRequestDetailViewModel.loadAll()`.
 
+## Pass-14 & Pass-10 Parity Rows (`goat2_nt_ios_s12_pass14_rows`, cut from `217bd23bea`)
+
+- **`P14C-05`:** Added `Section(PullRequestNumberFormatting.targetSubtitle(number:repository:))` context-menu titles to `PullRequestsComponents.swift` and `ThreadPullRequestsSheetView.swift` matching RN `PullRequestListRow.tsx:68` and `LinkedPullRequestList.tsx:171` (`<Menu title="#number · repository">`), while keeping RN's row-header order `{repository} #{number}` (`PullRequestListRow.tsx:113`, `LinkedPullRequestList.tsx:116-119`).
+- **`P14C-06`:** Updated Stack card rows in `PullRequestOverviewContentView.swift` to show `layer.title ?? layer.headBranch` as the title and `#number · i of n` as the detail (`PullRequestNumberFormatting.stackLayerPrimaryTitle` / `stackLayerDetail`, matching RN `PullRequestStackCard.tsx:68-73`).
+- **`P14C-07`:** Updated `PRReviewRules.reviewSubtitle(number:headSHA:repository:)` in `PRReviewModels.swift` and its call sites (`PullRequestReviewRouteScreens.swift`, `PRInlineReviewSubmitSheet.swift`) to fall back to `#number · repository` when `headSHA` is missing (matching RN `PullRequestReviewSheet.tsx:148`).
+- **`P10O1-05`:** Added `PullRequestMergeButtonPresentation.resolve(...)` and updated `PullRequestOverviewContentView.mergeSplitRow` so conflicting PRs display `"Resolve conflicts to merge"` with `"exclamationmark.triangle.fill"` instead of disabled `"Merge (<method>)"` (matching RN `pullRequestActions.ts:146-147`).
+- **Tests:** Added `S12PullRequestsPass14Tests` covering all four rows (`P14C-05`, `P14C-06`, `P14C-07`, `P10O1-05`).
+
 ## Verification & `NOT RUN:`
 
 - `node scripts/check-discipline.ts origin/goat2_native_ios_trunk HEAD`: 0 findings.
