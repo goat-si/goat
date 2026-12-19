@@ -184,18 +184,14 @@ struct SettingsMemoryV2TabsTests {
         try client.setPreviewMemorySettingsAccess(environmentID: online.id, state: "no_permission")
         let deadline = ContinuousClock.now.advanced(by: .seconds(5))
         // discipline-allow: test-fixed-sleep Bounded polling of an in-process Preview stream; no child process is started.
-        while route.v2.settingsAccess.unavailableReason == nil && ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        while route.v2.settingsAccess.unavailableReason == nil && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
         #expect(route.v2.settingsAccess.unavailableReason == "This phone is not allowed to change settings on Test hub.")
         #expect(route.v2.canEditSettings == false)
 
         try client.setPreviewMemorySettingsAccess(environmentID: online.id, state: "outdated")
         let deadline2 = ContinuousClock.now.advanced(by: .seconds(5))
         // discipline-allow: test-fixed-sleep Bounded polling of an in-process Preview stream; no child process is started.
-        while route.v2.settingsAccess.unavailableReason != "Update GOAT on Test hub to change these settings from your phone." && ContinuousClock.now < deadline2 {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        while route.v2.settingsAccess.unavailableReason != "Update GOAT on Test hub to change these settings from your phone." && ContinuousClock.now < deadline2 { try await Task.sleep(for: .milliseconds(10)) }
         #expect(route.v2.settingsAccess.unavailableReason == "Update GOAT on Test hub to change these settings from your phone.")
     }
 
