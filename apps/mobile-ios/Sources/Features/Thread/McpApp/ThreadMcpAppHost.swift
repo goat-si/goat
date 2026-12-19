@@ -65,7 +65,9 @@ final class ThreadMcpAppHost {
     /// The teardown request in flight; every caller of `teardown()` waits for the same one.
     private var teardownID: String?
     private var teardownWaiters: [CheckedContinuation<Void, Never>] = []
-    private var requestTasks: [Task<Void, Never>] = []
+    /// The answer tasks still running, by token; each removes itself when it answers.
+    private var requestTasks: [Int: Task<Void, Never>] = [:]
+    private var nextRequestToken = 0
 
     init(options: ThreadMcpAppHostOptions) {
         self.options = options
@@ -97,6 +99,8 @@ final class ThreadMcpAppHost {
             return
         }
         pending += 1
+        let token = nextRequestToken
+        nextRequestToken += 1
         let task = Task { @MainActor in
             do {
                 let result = try await run()
@@ -106,15 +110,18 @@ final class ThreadMcpAppHost {
                 pending -= 1
                 fail(id, -32000, Self.errorMessage(error))
             }
+            requestTasks[token] = nil
         }
-        requestTasks.append(task)
+        requestTasks[token] = task
     }
+
+    /// Requests whose answer task is still running (tests check nothing outlives its answer).
+    var retainedRequestCount: Int { requestTasks.count }
 
     /// Waits for every request in flight to answer (tests use it in place of timing).
     func settle() async {
         while !requestTasks.isEmpty {
-            let tasks = requestTasks
-            requestTasks.removeAll()
+            let tasks = Array(requestTasks.values)
             for task in tasks { await task.value }
         }
     }
