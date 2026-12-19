@@ -26,22 +26,12 @@ public struct SettingsMachineDetailPage: View {
                     .accessibilityLabel(connection.accessibilityLabel)
                     .listRowBackground(palette.groupedCard.color)
                     if model.connectionExpanded {
-                        Button { Task { await model.reconnect() } } label: {
-                            Label(model.reconnectTitle, systemImage: "arrow.clockwise")
-                                .font(.body)
-                                .foregroundStyle(palette.foreground.color)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(model.reconnectTitle)
-                        .listRowBackground(palette.groupedCard.color)
-                        Button { model.requestRemove() } label: {
-                            Label("Remove", systemImage: "trash")
-                                .font(.body)
-                                .foregroundStyle(palette.danger.color)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(model.removeAccessibility)
-                        .listRowBackground(palette.groupedCard.color)
+                        SettingsMachineActionRow(title: model.reconnectTitle, systemImage: "arrow.clockwise",
+                                                 accessibilityLabel: model.reconnectTitle) { Task { await model.reconnect() } }
+                            .listRowBackground(palette.groupedCard.color)
+                        SettingsMachineActionRow(title: "Remove", systemImage: "trash", destructive: true,
+                                                 accessibilityLabel: model.removeAccessibility) { model.requestRemove() }
+                            .listRowBackground(palette.groupedCard.color)
                     }
                 } header: {
                     Text("Connection")
@@ -104,13 +94,9 @@ public struct SettingsMachineDetailPage: View {
                             .listRowBackground(palette.groupedCard.color)
                         }
                         if model.showsAddRoute {
-                            Button(action: model.addRoute) {
-                                Label(model.addRouteTitle, systemImage: "plus")
-                                    .font(.body)
-                                    .foregroundStyle(palette.foreground.color)
-                            }
-                            .buttonStyle(.plain)
-                            .listRowBackground(palette.groupedCard.color)
+                            SettingsMachineActionRow(title: model.addRouteTitle, systemImage: "plus",
+                                                     accessibilityLabel: model.addRouteTitle, action: model.addRoute)
+                                .listRowBackground(palette.groupedCard.color)
                         }
                     } header: {
                         Text("Routes")
