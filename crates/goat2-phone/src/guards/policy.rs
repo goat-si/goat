@@ -2,6 +2,23 @@
 
 use super::*;
 
+#[path = "policy_bundles.rs"]
+mod policy_bundles;
+#[path = "policy_url.rs"]
+mod policy_url;
+
+pub use policy_bundles::{
+    DEFAULT_SENSITIVE_PHONE_BUNDLE_PREFIXES, DEFAULT_SENSITIVE_PHONE_BUNDLES,
+    IMMUTABLE_PROTECTED_PHONE_BUNDLES, LegacyProtectedAppsV1, MAX_BUNDLE_ID_LEN,
+    MAX_CUSTOM_PROTECTED_APP_ENTRIES, PROTECTED_APPS_SCHEMA_VERSION, ProtectedAppsConfig,
+    ProtectedAppsMigrationResult, is_immutable_protected, migrate_protected_apps_once,
+    normalize_bundle_id,
+};
+pub use policy_url::{
+    DEFAULT_ALLOWED_URL_SCHEMES, HARD_BLOCKED_URL_SCHEMES, MAX_OPEN_URL_BYTES, UrlOpenPolicy,
+    UrlValidationError, ValidatedOpenUrl, is_hard_blocked_scheme, validate_open_url,
+};
+
 // ---------------------------------------------------------------------------
 // Privacy Curtain Gate
 // ---------------------------------------------------------------------------
@@ -207,113 +224,17 @@ impl PolicyGuard for NeutralPolicyGuard {
     }
 }
 
-/// Default Tier-A sensitive mobile bundle denylist (password managers, Apple Passwords,
-/// Passbook/Wallet, Keychain, AuthKit/LocalAuthentication prompts, authenticators, and
-/// banking, identity, exchanges and mobile wallets). General system settings (`com.apple.Preferences`) stay allowed.
-pub const DEFAULT_SENSITIVE_PHONE_BUNDLES: &[&str] = &[
-    // Korean banking, payments and PASS. Android and iOS often use different IDs.
-    "viva.republica.toss",
-    "com.viva.republica.toss",
-    "com.vivarepublica.cash",
-    "com.kakaobank.channel",
-    "com.kakaopay.app",
-    "com.kakaopay.payapp.store",
-    "com.naverfin.payapp",
-    "com.kbstar.kbbank",
-    "com.shinhan.sbanking",
-    "com.shinhan.sbank",
-    "com.wooribank.smart.npib",
-    "com.hanabank.oqf",
-    "com.kebhana.hanapush",
-    "com.nonghyup.nhallonebank",
-    "com.nonghyup.newsmartbanking",
-    "nh.smart.banking",
-    "com.kbankwith.smartbank",
-    "com.sktelecom.tauth",
-    "com.kt.ktauth",
-    "com.lguplus.smartotp",
-    "com.lguplus.auth.ios",
-    // Exchanges and crypto wallets.
-    "com.dunamu.exchange",
-    "com.dunamu.exchange.global",
-    "com.dunamu.upbit",
-    "com.btckorea.bithumb",
-    "coinone.co.kr.official",
-    "kr.co.coinone.officialapp",
-    "com.korbit.exchange",
-    "io.metamask",
-    "io.metamask.metamask",
-    "io.metamask.flask",
-    "app.phantom",
-    "com.coinbase.android",
-    "com.vilcsak.bitcoin2",
-    "org.toshi",
-    "org.toshi.distribution",
-    "com.binance.dev",
-    "com.czzhao.binance",
-    "us.binance.fiat",
-    // Password managers, authenticators, OS keychains and payment prompts.
-    "com.1password.1password",
-    "com.8bit.bitwarden",
-    "com.agilebits.onepassword-ios",
-    "com.agilebits.onepassword7",
-    "com.android.keychain",
-    "com.apple.authkitui",
-    "com.apple.coreauthui",
-    "com.apple.keychainaccess",
-    "com.apple.localauthentication",
-    "com.apple.localauthenticationui",
-    "com.apple.passbook",
-    "com.apple.passwords",
-    "com.apple.securityagent",
-    "com.apple.wallet",
-    "com.authy",
-    "com.authy.authy",
-    "com.azure.authenticator",
-    "com.bitwarden.authenticator",
-    "com.bitwarden.desktop",
-    "com.dashlane.dashlane",
-    "com.dashlane.dashlanephonefinal",
-    "com.duosecurity.duomobile",
-    "com.google.android.apps.authenticator2",
-    "com.google.android.apps.walletnfcrel",
-    "com.google.authenticator",
-    "com.keepersecurity.keeper",
-    "com.keepassdroid",
-    "com.lastpass.authenticator",
-    "com.lastpass.ilastpass",
-    "com.lastpass.lpandroid",
-    "com.microsoft.authenticator",
-    "com.microsoft.azureauthenticator",
-    "com.nordsec.nordpass",
-    "com.okta.android.auth",
-    "com.okta.okta-verify",
-    "com.onepassword.android",
-    "com.samsung.android.spay",
-    "com.x8bit.bitwarden",
-    "in.sinew.walletx",
-    "me.proton.pass",
-    "org.keepassxc.keepassxc",
-    "proton.android.pass",
-];
-
-/// Prefix patterns matched case-insensitively by [`DenylistPolicyGuard::default_sensitive`].
-pub const DEFAULT_SENSITIVE_PHONE_BUNDLE_PREFIXES: &[&str] = &[
-    "com.1password.",
-    "com.agilebits.onepassword",
-    "com.bitwarden.",
-    "me.proton.pass.",
-];
-
 /// Tier-A fail-closed sensitive-app policy guard for Phone Use.
 ///
 /// Refuses mutations — and, when `block_read_on_denied` is true, observations — whenever the
-/// foreground app matches a hard-denied bundle ID or prefix, delegating all other apps to
-/// [`NeutralPolicyGuard`].
+/// foreground app matches a hard-denied bundle ID or prefix (including owner custom additions),
+/// respecting owner exclusions only for non-immutable default apps, and delegating all other apps
+/// to [`NeutralPolicyGuard`].
 #[derive(Debug, Clone)]
 pub struct DenylistPolicyGuard {
     denied_bundles: BTreeSet<String>,
     denied_prefixes: Vec<String>,
+    owner_config: ProtectedAppsConfig,
     block_read_on_denied: bool,
     fail_closed_on_unknown: bool,
 }
@@ -322,18 +243,39 @@ impl DenylistPolicyGuard {
     /// Builds the default sensitive-app denylist (`block_read_on_denied = true`,
     /// `fail_closed_on_unknown = true` for mutating calls).
     pub fn default_sensitive() -> Self {
+        Self::with_owner_config(ProtectedAppsConfig::default())
+    }
+
+    /// Builds the sensitive-app denylist with owner custom additions and non-immutable exclusions.
+    pub fn with_owner_config(config: ProtectedAppsConfig) -> Self {
+        let owner_config = config.normalized();
+        let mut denied_bundles: BTreeSet<String> = DEFAULT_SENSITIVE_PHONE_BUNDLES
+            .iter()
+            .map(|b| (*b).to_owned())
+            .collect();
+        for excluded in &owner_config.excluded {
+            if !is_immutable_protected(excluded) {
+                denied_bundles.remove(excluded);
+            }
+        }
+        for added in &owner_config.added {
+            denied_bundles.insert(added.clone());
+        }
         Self {
-            denied_bundles: DEFAULT_SENSITIVE_PHONE_BUNDLES
-                .iter()
-                .map(|b| (*b).to_owned())
-                .collect(),
+            denied_bundles,
             denied_prefixes: DEFAULT_SENSITIVE_PHONE_BUNDLE_PREFIXES
                 .iter()
                 .map(|p| (*p).to_owned())
                 .collect(),
+            owner_config,
             block_read_on_denied: true,
             fail_closed_on_unknown: true,
         }
+    }
+
+    /// Returns the normalized owner custom protected-apps configuration applied to this guard.
+    pub fn owner_config(&self) -> &ProtectedAppsConfig {
+        &self.owner_config
     }
 
     /// Returns `true` when `bundle_id` matches a hard-denied sensitive app (case-insensitive).
@@ -342,7 +284,8 @@ impl DenylistPolicyGuard {
         if norm.is_empty() {
             return false;
         }
-        self.denied_bundles.contains(&norm)
+        is_immutable_protected(&norm)
+            || self.denied_bundles.contains(&norm)
             || self
                 .denied_prefixes
                 .iter()
@@ -479,95 +422,5 @@ impl TaintTracker {
 }
 
 #[cfg(test)]
-mod phone_guard_tests {
-    use super::*;
-    use crate::Platform;
-
-    #[test]
-    fn sensitive_android_packages_and_ios_bundles_refuse_reads_and_writes() {
-        let guard = DenylistPolicyGuard::default_sensitive();
-        let mut missed = Vec::new();
-        for (android, ios) in [
-            ("viva.republica.toss", "com.vivarepublica.cash"), // Toss
-            ("com.kakaobank.channel", "com.kakaobank.channel"), // KakaoBank
-            ("com.kakaopay.app", "com.kakaopay.payapp.store"), // KakaoPay
-            ("com.naverfin.payapp", "com.naverfin.payapp"),    // Naver Pay
-            ("com.kbstar.kbbank", "com.kbstar.kbbank"),        // KB Star
-            ("com.shinhan.sbanking", "com.shinhan.sbank"),     // Shinhan SOL
-            ("com.wooribank.smart.npib", "com.wooribank.smart.npib"), // Woori WON
-            ("com.hanabank.oqf", "com.hanabank.oqf"),          // Hana 1Q
-            ("com.kebhana.hanapush", "com.kebhana.hanapush"),  // Hana 1Q (legacy)
-            ("com.nonghyup.nhallonebank", "com.nonghyup.nhallonebank"), // NH AllOne
-            ("com.kbankwith.smartbank", "com.kbankwith.smartbank"), // Kbank
-            ("com.sktelecom.tauth", "com.sktelecom.tauth"),    // PASS SKT
-            ("com.kt.ktauth", "com.kt.ktauth"),                // PASS KT
-            ("com.lguplus.smartotp", "com.lguplus.auth.ios"),  // PASS U+
-            ("com.dunamu.exchange", "com.dunamu.upbit"),       // Upbit
-            ("com.btckorea.bithumb", "com.btckorea.bithumb"),  // Bithumb
-            ("coinone.co.kr.official", "kr.co.coinone.officialapp"), // Coinone
-            ("com.korbit.exchange", "com.korbit.exchange"),    // Korbit
-            ("io.metamask", "io.metamask.MetaMask"),           // MetaMask
-            ("app.phantom", "app.phantom"),                    // Phantom
-            ("com.coinbase.android", "com.vilcsak.bitcoin2"),  // Coinbase
-            ("org.toshi", "org.toshi.distribution"),           // Coinbase Wallet
-            ("com.binance.dev", "com.czzhao.binance"),         // Binance
-            ("com.onepassword.android", "com.1password.1password"), // 1Password
-            ("com.x8bit.bitwarden", "com.8bit.bitwarden"),     // Bitwarden
-            ("com.android.keychain", "com.apple.KeychainAccess"), // Keychain
-            (
-                "com.google.android.apps.authenticator2",
-                "com.google.Authenticator",
-            ), // Google Authenticator
-            (
-                "com.azure.authenticator",
-                "com.microsoft.azureauthenticator",
-            ), // Microsoft Authenticator
-            ("com.authy.authy", "com.authy"),                  // Authy
-            ("com.duosecurity.duomobile", "com.duosecurity.DuoMobile"), // Duo Mobile
-            ("com.bitwarden.authenticator", "com.bitwarden.authenticator"), // Bitwarden Authenticator
-        ] {
-            for (platform, id) in [
-                (Platform::PhysicalAndroid, android),
-                (Platform::PhysicalIos, ios),
-            ] {
-                for is_mutating in [false, true] {
-                    let decision = guard.evaluate(&PolicyContext {
-                        device_id: "test".into(),
-                        platform,
-                        foreground_bundle: Some(format!(" {} ", id.to_ascii_uppercase())),
-                        allow_control: true,
-                        method: if is_mutating {
-                            "phone.tap"
-                        } else {
-                            "phone.observe"
-                        }
-                        .into(),
-                        is_mutating,
-                        secret_handle: None,
-                    });
-                    if !matches!(decision, PolicyDecision::Deny { ref code, .. } if code == "hard_denied_app")
-                    {
-                        missed.push((platform, id, is_mutating));
-                    }
-                }
-            }
-        }
-        assert!(missed.is_empty(), "missing policy denials: {missed:?}");
-    }
-
-    #[test]
-    fn exact_identifiers_leave_unrelated_apps_accessible() {
-        let guard = DenylistPolicyGuard::default_sensitive();
-        for allowed in [
-            "com.apple.Preferences",
-            "com.kakao.talk",
-            "com.nhn.android.search",
-            "com.kt.ktmyr",
-            "app.phantomatic",
-            "org.example.toss",
-            "io.metamaskdemo",
-        ] {
-            assert!(!guard.is_denied(allowed), "{allowed}");
-        }
-    }
-}
+#[path = "policy_tests.rs"]
+mod policy_tests;

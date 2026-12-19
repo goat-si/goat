@@ -108,7 +108,7 @@ vi.mock("../../state/use-composer-attachment-actions", () => ({ useComposerAttac
 vi.mock("../../state/composerDraftOperations", () => ({ abortComposerDraftOperations: vi.fn() }));
 vi.mock("../../state/use-composer-drafts", () => ({
   composerContextImportsAtom: {}, getComposerDraftSnapshot: () => ({ text: "start", attachments: [] }),
-  clearComposerDraftContent: vi.fn(),
+  clearComposerDraftContent: vi.fn(), scheduleUnusedComposerAttachmentCleanup: vi.fn(),
 }));
 vi.mock("../../state/composer-attachment-uploads", () => ({
   composerAttachmentUploadsAtom: {}, composerAttachmentUploadBlockReason: () => null,

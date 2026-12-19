@@ -484,6 +484,14 @@ pub struct RepoFacts {
 
 impl RepoFacts {
     pub async fn read_all(git: &Git, pending: &[&PendingCheck<'_>]) -> HashMap<PathBuf, RepoFacts> {
+        Self::read_all_for_repos_root(git, None, pending).await
+    }
+
+    pub async fn read_all_for_repos_root(
+        git: &Git,
+        managed_repos_root: Option<&Path>,
+        pending: &[&PendingCheck<'_>],
+    ) -> HashMap<PathBuf, RepoFacts> {
         let mut heads: HashMap<PathBuf, Vec<String>> = HashMap::new();
         for p in pending {
             let entry = heads.entry(p.facts.entry.repository.clone()).or_default();
@@ -495,7 +503,12 @@ impl RepoFacts {
         }
         let mut out = HashMap::new();
         for (repository, heads) in heads {
-            let facts = RepoFacts::read(git, &repository, &heads).await;
+            let repo_git = super::managed_repo::git_for_verified_repos_root(
+                git,
+                managed_repos_root,
+                &repository,
+            );
+            let facts = RepoFacts::read(&repo_git, &repository, &heads).await;
             out.insert(repository, facts);
         }
         out

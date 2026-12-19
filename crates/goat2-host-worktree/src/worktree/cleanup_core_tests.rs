@@ -253,6 +253,7 @@ async fn repository_facts_answer_as_the_per_worktree_checks_do() {
             threads: vec![],
             project_roots: vec![repo.clone()],
             managed_roots: vec![wts.clone()],
+            managed_repos_root: None,
             managed_records: vec![],
         };
         let git = Git::default();
@@ -337,6 +338,7 @@ async fn still_listed_matches_scan_one_with_fewer_git_calls() {
         threads: vec![],
         project_roots: vec![other.clone(), repo.clone()],
         managed_roots: vec![wts.clone()],
+        managed_repos_root: None,
         managed_records: vec![],
     };
     let git = Git::default();

@@ -400,7 +400,8 @@ pub(crate) fn admit(
         | Command::PromoteToSteer { thread_id, .. }
         | Command::RetryThread { thread_id, .. }
         | Command::GoalControl { thread_id, .. }
-        | Command::ResolveRequest { thread_id, .. } => {
+        | Command::ResolveRequest { thread_id, .. }
+        | Command::SendChatApproval { thread_id, .. } => {
             let Some(card) = host
                 .store()
                 .card(thread_id)

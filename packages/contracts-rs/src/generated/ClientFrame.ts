@@ -11,15 +11,18 @@ import type { AttachmentUploadRequest } from "./AttachmentUploadRequest.ts";
 import type { BoardEpoch } from "./BoardEpoch.ts";
 import type { BoardId } from "./BoardId.ts";
 import type { BoardWsAction } from "./BoardWsAction.ts";
+import type { BotCachePolicyConfig } from "./BotCachePolicyConfig.ts";
 import type { BotChannelOp } from "./BotChannelOp.ts";
 import type { BotChatTabAction } from "./BotChatTabAction.ts";
 import type { BotConnectorBindings } from "./BotConnectorBindings.ts";
 import type { BotFace } from "./BotFace.ts";
+import type { BotFastRoutingConfig } from "./BotFastRoutingConfig.ts";
 import type { BotId } from "./BotId.ts";
 import type { BotSessionCapabilities } from "./BotSessionCapabilities.ts";
 import type { BotTools } from "./BotTools.ts";
 import type { CardCursor } from "./CardCursor.ts";
 import type { CardsOptions } from "./CardsOptions.ts";
+import type { ChatApprovalTargetBinding } from "./ChatApprovalTargetBinding.ts";
 import type { ChatAttachment } from "./ChatAttachment.ts";
 import type { ChatAttachmentInput } from "./ChatAttachmentInput.ts";
 import type { CleanupPreviewId } from "./CleanupPreviewId.ts";
@@ -711,7 +714,19 @@ machine?: MachineRef,
  * secondary (`machine` names the Hub). That secondary refuses the change unless its
  * applied owner still matches; it never forwards this field, and the Hub checks its own.
  */
-expectedPoolOwner?: ExpectedPoolOwner, } | { "type": "archive_bot", reqId: string, clientRequestId: string, botId: BotId,
+expectedPoolOwner?: ExpectedPoolOwner,
+/**
+ * Replaces `BotProfile.fastRouting` (B-13) when present; absent leaves it. Sent only to
+ * a host whose `host_status.botTurnEconomy` is true; checked with
+ * [crate::BotFastRoutingConfig::validate].
+ */
+fastRouting?: BotFastRoutingConfig,
+/**
+ * Replaces `BotProfile.cachePolicy` (B-13) when present; absent leaves it. Sent only to
+ * a host whose `host_status.botTurnEconomy` is true; checked with
+ * [crate::BotCachePolicyConfig::validate].
+ */
+cachePolicy?: BotCachePolicyConfig, } | { "type": "archive_bot", reqId: string, clientRequestId: string, botId: BotId,
 /**
  * Settings > Bots & Channels for another Pen-linked machine (only sent when
  * `host_status.remoteBots`): that machine's bots and channels answer.
@@ -1252,7 +1267,7 @@ expectedQueueRevision?: number, } | { "type": "resolve_request", reqId: string, 
  * Kind `decision`: the chosen option id (with outcome `decided`). A typed answer is
  * outcome `answered` with `text` and no `optionId` (host status `decisionFreeText`).
  */
-optionId?: string, } | { "type": "retry_thread", reqId: string, clientRequestId: string, threadId: ThreadId,
+optionId?: string, } | { "type": "send_chat_approval", reqId: string, clientRequestId: string, threadId: ThreadId, text: string, chatApprovalBinding: ChatApprovalTargetBinding, } | { "type": "retry_thread", reqId: string, clientRequestId: string, threadId: ThreadId,
 /**
  * The thread's machine when it runs on another one: this host forwards the command there
  * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).

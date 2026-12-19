@@ -79,9 +79,13 @@ const NEVER_EXTERNAL_PROTOCOLS: ReadonlySet<string> = new Set([
   "devtools:",
   "file:",
   "filesystem:",
+  "goat:",
+  "goat-thread:",
   "goat2:",
   "goat2-dev:",
+  "goat2-doc-viewer:",
   "goat2-nightly:",
+  "goat2-preview:",
   "goat2-local-preview:",
   "http:",
   "https:",
@@ -630,6 +634,10 @@ export const installBrowserPermissions = (
   };
   browserSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
     if (permission === "openExternal") {
+      if ("isMainFrame" in details && details.isMainFrame === false) {
+        callback(false);
+        return;
+      }
       confirmOpenExternal(
         webContents,
         "externalURL" in details ? details.externalURL : undefined,

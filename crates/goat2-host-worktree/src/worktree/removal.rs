@@ -393,15 +393,8 @@ async fn tree_of(
 /// would also drop the entry of any other worktree whose folder is missing right now, such as one
 /// on an unmounted volume). Under the repository's admin lock (admin.rs), after checking that the
 /// entry still names the moved folder.
-async fn forget_entry(git: &Git, prepared: &Prepared) -> Result<(), String> {
-    let _admin = super::admin::lock(git, &prepared.repository)
-        .await
-        .map_err(|e| {
-            format!(
-                "could not lock the repository's worktree list: {}",
-                e.detail
-            )
-        })?;
+async fn forget_entry(_git: &Git, prepared: &Prepared) -> Result<(), String> {
+    let _admin = super::admin::lock_resolved(&prepared.common_dir).await;
     let prepared = prepared.clone();
     tokio::task::spawn_blocking(move || {
         let _admin = _admin;

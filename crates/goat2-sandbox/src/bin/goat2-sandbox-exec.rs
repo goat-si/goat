@@ -21,6 +21,7 @@ use std::process::ExitCode;
 struct CliArgs {
     policy_fd: i32,
     status_fd: Option<i32>,
+    argv0: Option<OsString>,
     check_only: bool,
     use_bwrap: bool,
     program: Option<OsString>,
@@ -47,6 +48,7 @@ where
     let mut iter = args.into_iter().map(Into::into);
     let mut policy_fd: Option<i32> = None;
     let mut status_fd: Option<i32> = None;
+    let mut argv0: Option<OsString> = None;
     let mut check_only = false;
     let mut use_bwrap = false;
     let mut program: Option<OsString> = None;
@@ -85,6 +87,14 @@ where
             };
             let fd = val.to_str().map(parse_fd_value).transpose()?;
             status_fd = Some(fd.ok_or_else(|| "non-UTF-8 value for --status-fd".to_string())?);
+        } else if text == "--argv0" {
+            let Some(val) = iter.next().filter(|_| argv0.is_none()) else {
+                return Err("missing or duplicate --argv0".to_string());
+            };
+            if val.is_empty() || val.to_str().is_some_and(|s| s.contains('\0')) {
+                return Err("invalid empty or NUL --argv0 value".to_string());
+            }
+            argv0 = Some(val);
         } else if text == "--check-only" {
             if check_only {
                 return Err("duplicate --check-only flag".to_string());
@@ -126,6 +136,7 @@ where
     Ok(CliArgs {
         policy_fd,
         status_fd,
+        argv0,
         check_only,
         use_bwrap,
         program,
@@ -140,12 +151,19 @@ fn run(args: CliArgs) -> Result<(), String> {
     use std::process::Command;
 
     use goat2_sandbox::{
-        ImmutableSafetyGate, apply_rlimits, candidate_home_dirs_with_policy,
-        clear_process_environment, close_extra_fds, read_policy_from_fd, validate_os_sandbox_plan,
-        validate_posix_exec_target,
+        DEFAULT_HELPER_OOM_SCORE_ADJ, ImmutableSafetyGate, apply_helper_oom_score_adj,
+        apply_rlimits, candidate_home_dirs_with_policy, clear_process_environment, close_extra_fds,
+        mask_process_environ_secrets_in_place, read_policy_from_fd,
+        resolve_exec_target_preserving_argv0, restore_default_sigpipe, suppress_sigpipe,
+        validate_os_sandbox_plan,
     };
 
-    // 0. The status descriptor must not reach the program: close-on-exec.
+    // 0. Harden launcher process: suppress SIGPIPE during setup/status writes and raise
+    //    Linux oom_score_adj so sandbox helpers are reaped before the host under OOM.
+    let _ = suppress_sigpipe();
+    let _ = apply_helper_oom_score_adj(DEFAULT_HELPER_OOM_SCORE_ADJ);
+
+    // 0b. The status descriptor must not reach the program: close-on-exec.
     if let Some(fd) = args.status_fd
         && unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } != 0
     {
@@ -182,15 +200,27 @@ fn run(args: CliArgs) -> Result<(), String> {
         .program
         .ok_or_else(|| "missing target program".to_string())?;
 
-    // 5. Snapshot & scrub inherited environment, enforce POSIX exec hijacking checks, then wipe env.
+    // 5. Snapshot & scrub inherited environment, enforce POSIX exec hijacking checks (preserving
+    //    BusyBox argv[0] and absolute paths containing `=`), mask `/proc/self/environ` secret
+    //    values in-place, then wipe env.
     let inherited: Vec<(String, String)> = std::env::vars().collect();
     let scrubbed_env = policy
         .scrub_environment(&inherited)
         .map_err(|e| format!("environment scrub failed: {e}"))?;
-    if policy.block_exec_hijacking {
-        validate_posix_exec_target(Path::new(&program), &scrubbed_env)
-            .map_err(|e| format!("exec hijacking check failed: {e}"))?;
-    }
+    let resolved_target = if policy.block_exec_hijacking {
+        Some(
+            resolve_exec_target_preserving_argv0(Path::new(&program), &scrubbed_env)
+                .map_err(|e| format!("exec hijacking check failed: {e}"))?,
+        )
+    } else {
+        None
+    };
+    let effective_argv0 = args
+        .argv0
+        .or_else(|| resolved_target.as_ref().map(|t| t.argv0.clone()))
+        .unwrap_or_else(|| program.clone());
+    // SAFETY: `goat2-sandbox-exec` is strictly single-threaded from process entry through `exec`.
+    let _ = unsafe { mask_process_environ_secrets_in_place() };
     clear_process_environment().map_err(|e| format!("environment clear failed: {e}"))?;
 
     // 6. Switch working directory if requested.
@@ -211,6 +241,8 @@ fn run(args: CliArgs) -> Result<(), String> {
     if args.use_bwrap {
         #[cfg(target_os = "linux")]
         {
+            // Restore default SIGPIPE before exec'ing bwrap so child processes never inherit SIG_IGN.
+            let _ = restore_default_sigpipe();
             return goat2_sandbox::exec_bwrap_sandbox(
                 &policy,
                 &captured_homes,
@@ -239,15 +271,17 @@ fn run(args: CliArgs) -> Result<(), String> {
             .map_err(|e| format!("OS sandbox enforcement failed: {e}"))?;
     }
 
-    // 11. Replace process image with target program and scrubbed environment.
+    // 11. Replace process image with target program, preserved argv[0], and scrubbed environment.
     if let Some(fd) = args.status_fd {
         write_status(fd, "exec\n");
     }
-    let err = Command::new(&program)
+    let _ = restore_default_sigpipe();
+    let mut cmd = Command::new(&program);
+    cmd.arg0(&effective_argv0)
         .args(&args.program_args)
         .env_clear()
-        .envs(&scrubbed_env)
-        .exec();
+        .envs(&scrubbed_env);
+    let err = cmd.exec();
 
     Err(format!("exec failed for {program:?}: {err}"))
 }

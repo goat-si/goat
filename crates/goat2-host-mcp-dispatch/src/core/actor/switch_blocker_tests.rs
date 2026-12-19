@@ -815,6 +815,8 @@ async fn deferred_bot_switch_interaction_mode_survives_provider_disable() {
     // Defer a switch to cursor while codex is running.
     host.command(ClientFrame::UpdateBot {
         default_work_machine_id: None,
+        fast_routing: None,
+        cache_policy: None,
         runtime_mode: None,
         machine: None,
         tools: None,

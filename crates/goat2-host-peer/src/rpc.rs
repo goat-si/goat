@@ -353,22 +353,19 @@ pub struct UiStartRequest {
     pub text: Option<String>,
     pub project_id: Option<ProjectId>,
     pub workspace_strategy: Option<WorkspaceStrategy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<goat2_contracts::ChatAttachment>>,
 }
 
 fn default_true() -> bool {
     true
 }
 
-/// Raw bytes in one [PeerRpcBody::UiAttachmentChunk] (1 MiB; about 1.4 MB as base64, well under
-/// the 8 MiB frame cap).
+/// Raw bytes in one [PeerRpcBody::UiAttachmentChunk] (1 MiB; about 1.4 MB as base64, under the 8 MiB cap).
 pub const REMOTE_ATTACHMENT_CHUNK_BYTES: usize = 1024 * 1024;
-
-/// Most bytes one [PeerRpcBody::UiAssetRead] asks for (base64 grows them by a third, under the
-/// peer frame limit).
+/// Most bytes one [PeerRpcBody::UiAssetRead] asks for (under the peer frame limit after base64).
 pub const REMOTE_ASSET_CHUNK_BYTES: u32 = 1024 * 1024;
-
-/// Most bytes one [PeerRpcBody::ArtifactRead] or [PeerRpcBody::ArtifactPutChunk] carries (about
-/// 1.4 MB as base64, under the 8 MiB frame cap).
+/// Most bytes one [PeerRpcBody::ArtifactRead] or [PeerRpcBody::ArtifactPutChunk] carries.
 pub const ARTIFACT_CHUNK_BYTES: u32 = 1024 * 1024;
 
 /// The answer to [PeerRpcBody::ArtifactOpen]: the session the bytes are read from, and the file's

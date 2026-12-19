@@ -2,6 +2,7 @@
 // and frameId -> flattened CDP sessionId routing with viewport coordinate translation.
 import { redactAxTreePasswords } from "@goat2/browser-core";
 import { isSensitiveField } from "@goat2/secret-redaction";
+import { buildWorkletSafeAutoAttach } from "../cdpAutoAttach.ts";
 import {
   collectSafeOopifObservations,
   isSensitiveOopifOrigin,
@@ -704,12 +705,7 @@ export function createOopifRouter() {
 
       debuggerOf.on("message", onMessage);
       try {
-        const autoAttachParams = {
-          autoAttach: true,
-          waitForDebuggerOnStart: false,
-          flatten: true,
-          filter: [{ type: "iframe", exclude: false }, { exclude: true }],
-        };
+        const autoAttachParams = buildWorkletSafeAutoAttach(false);
         const detachExcluded = (entry: LiveAttachedTarget) => {
           liveAttachedByTab.get(tabId)?.delete(entry.targetId);
           detachSession(tabId, entry.sessionId, debuggerOf);

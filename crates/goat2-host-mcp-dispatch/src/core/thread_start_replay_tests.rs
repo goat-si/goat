@@ -89,6 +89,8 @@ fn half_made_child(host: &Host, dir: &tempfile::TempDir, caller: &Caller) -> Thr
         branch: None,
         start_from_origin: Some(false),
         submodules: None,
+        repo_url: None,
+        github_repo: None,
     };
     create_thread_with_workspace(
         host,

@@ -8,23 +8,78 @@ final class GoatTokensAndNavigationTests: XCTestCase {
         let dark = GoatColorPalette.dark
 
         // Exact neutral ink & focus/status tokens from M2-B spec
-        XCTAssertEqual(light.primary.hexString, "#0D0D0D")
-        XCTAssertEqual(dark.primary.hexString, "#ECECEC")
-        XCTAssertEqual(light.focus.hexString, "#0169CC")
+        XCTAssertEqual(light.primary.hexString, "#15171B")
+        XCTAssertEqual(dark.primary.hexString, "#F1F2F5")
+        XCTAssertEqual(light.focus.hexString, "#115EA6")
         XCTAssertEqual(dark.focus.hexString, "#339CFF")
-        XCTAssertEqual(light.attention.hexString, "#B45309")
+        XCTAssertEqual(light.attention.hexString, "#9A4708")
         XCTAssertEqual(dark.attention.hexString, "#FBBF24")
-        XCTAssertEqual(light.statusOnline.hexString, "#059669")
+        XCTAssertEqual(light.statusOnline.hexString, "#0F6D43")
         XCTAssertEqual(dark.statusOnline.hexString, "#34D399")
 
-        // Exact dark flat opaque surfaces — zero pure #000000 canvas
-        XCTAssertEqual(dark.screen.hexString, "#181818")
-        XCTAssertEqual(dark.card.hexString, "#212121")
-        XCTAssertEqual(dark.groupedCard.hexString, "#2C2C2C")
-        XCTAssertEqual(dark.border.hexString, "#2F2F2F")
+        // Recessed Precision floors (DESIGN.md §2.1 / §10.2): obsidian #0B0B0D and porcelain #F1F2F4
+        XCTAssertEqual(dark.screen.hexString, "#0B0B0D")
+        XCTAssertEqual(dark.card.hexString, "#24262C")
+        XCTAssertEqual(dark.groupedCard.hexString, "#2B2E35")
+        XCTAssertEqual(dark.border.hexString, "#2D3038")
+        XCTAssertEqual(light.screen.hexString, "#F1F2F4")
+        XCTAssertEqual(light.card.hexString, "#FDFDFE")
+        XCTAssertEqual(light.groupedCard.hexString, "#EAECF0")
+        XCTAssertEqual(light.border.hexString, "#DCDFE5")
         XCTAssertNotEqual(dark.screen.hexString, "#000000")
         XCTAssertNotEqual(dark.card.hexString, "#000000")
         XCTAssertNotEqual(dark.groupedCard.hexString, "#000000")
+    }
+
+    func testRecessedPrecisionSurfacesAndFullInkContrastMatrixPassWCAG22AA() {
+        for (name, palette) in [("light", GoatColorPalette.light), ("dark", GoatColorPalette.dark)] {
+            let surfaces: [(String, GoatHexColor)] = [
+                ("screen", palette.screen), ("card", palette.card), ("groupedCard", palette.groupedCard),
+                ("sheet", palette.sheet), ("recessedTray", palette.recessedTray), ("rowSelected", palette.rowSelected),
+            ]
+            let inks: [(String, GoatHexColor)] = [
+                ("foreground", palette.foreground), ("foregroundMuted", palette.foregroundMuted),
+                ("icon", palette.icon), ("iconMuted", palette.iconMuted),
+                ("focus", palette.focus), ("attention", palette.attention),
+                ("warning", palette.warning), ("danger", palette.danger),
+            ]
+            // Status and PR badge hues appear as text on the floor, cards and grouped controls.
+            let badgeInks: [(String, GoatHexColor)] = [
+                ("statusOnline", palette.statusOnline), ("prOpen", palette.prOpen), ("prMerged", palette.prMerged),
+                ("prClosed", palette.prClosed), ("prDraft", palette.prDraft),
+            ]
+            for (surfaceName, surface) in surfaces.prefix(4) {
+                for (inkName, ink) in badgeInks {
+                    XCTAssertGreaterThanOrEqual(
+                        ink.contrastRatio(against: surface), 4.5,
+                        "\(name) \(inkName) on \(surfaceName) is below WCAG 2.2 AA 4.5:1"
+                    )
+                }
+            }
+            for (surfaceName, surface) in surfaces {
+                for (inkName, ink) in inks {
+                    XCTAssertGreaterThanOrEqual(
+                        ink.contrastRatio(against: surface), 4.5,
+                        "\(name) \(inkName) on \(surfaceName) is below WCAG 2.2 AA 4.5:1"
+                    )
+                }
+            }
+            XCTAssertGreaterThanOrEqual(palette.primaryForeground.contrastRatio(against: palette.primary), 4.5, name)
+            // The slider's full-bodied ink fill reads against its recessed groove (non-text 3:1, WCAG 1.4.11).
+            XCTAssertGreaterThanOrEqual(palette.primary.contrastRatio(against: palette.recessedTray), 3.0, name)
+            // Raised cards and the selected row stay a distinct tonal step from what they sit on.
+            XCTAssertNotEqual(palette.card, palette.screen, name)
+            XCTAssertNotEqual(palette.rowSelected, palette.card, name)
+            XCTAssertNotEqual(palette.border, palette.card, name)
+            XCTAssertGreaterThan(palette.card.contrastRatio(against: palette.screen), 1.05, name)
+            XCTAssertGreaterThan(palette.rowSelected.contrastRatio(against: palette.card), 1.05, name)
+        }
+        // Light raises cards brighter than the porcelain floor; dark raises them lighter than obsidian.
+        XCTAssertGreaterThan(GoatColorPalette.light.card.relativeLuminance, GoatColorPalette.light.screen.relativeLuminance)
+        XCTAssertGreaterThan(GoatColorPalette.dark.card.relativeLuminance, GoatColorPalette.dark.screen.relativeLuminance)
+        XCTAssertEqual(GoatColorPalette.light.sheet.hexString, "#F1F2F4")
+        XCTAssertEqual(GoatColorPalette.dark.sheet.hexString, "#0B0B0D")
+        XCTAssertEqual(GoatTokens.Layout.hairlineWidth, 0.5)
     }
 
     func testWCAGAAContrastRatiosForLightAndDarkPalettes() {

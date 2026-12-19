@@ -612,6 +612,7 @@ fn strip_wire_only(card: &mut ThreadCard) {
     card.queue_held = false;
     card.queue_revision = None;
     card.pre_compaction_recommended = false;
+    card.cache_keep_warm = None;
     card.can_promote_to_steer = None;
     card.active_background_processes = None;
 }

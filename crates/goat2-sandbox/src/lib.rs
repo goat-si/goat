@@ -1,15 +1,22 @@
 //! Cross-platform OS sandbox policy compiler and fail-closed runtime enforcement.
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod container_mounts;
 pub mod credentials;
+pub mod egress_fence;
 pub mod error;
+pub mod exec_approval;
 pub mod exec_guard;
+pub mod exec_reviewer;
 #[cfg(unix)]
 pub mod launch;
 pub mod limits;
 pub mod linux;
+mod login_shell_script;
 pub mod macos;
+pub mod permission_ceiling;
 pub mod policy;
+pub mod process_hardening;
 pub mod safety_gate;
 mod unix_paths;
 pub mod windows;
@@ -18,14 +25,32 @@ mod windows_paths;
 mod windows_runtime;
 mod windows_token;
 
+pub use container_mounts::{
+    ContainerBindMountSpec, ContainerLifecycleGate, ContainerMountError, ContainerStartGuard,
+    VerifiedBindMount,
+};
 pub use credentials::{
     CredentialMaskKind, CredentialMaskTarget, is_sensitive_credential_env_key,
     unix_credential_targets_for_home, windows_credential_targets_for_profile,
 };
+pub use egress_fence::{
+    MANAGED_EGRESS_NO_PROXY_KEYS, MANAGED_EGRESS_PROXY_KEYS, apply_managed_egress_env_fence,
+    is_no_proxy_env_key, is_proxy_env_key, managed_egress_proxy_url, validate_managed_egress_env,
+};
 pub use error::SandboxError;
+pub use exec_approval::{
+    AllowOnceGrant, AllowOnceRegistry, DEFAULT_MAX_ALLOW_ONCE_ENTRIES, DecoupledExecDeadline,
+    ExecExecutionMode, compute_script_bytes_sha256, extract_login_shell_single_script,
+};
 pub use exec_guard::{
-    sanitize_posix_path_env, unsafe_posix_path_entry_reason, validate_posix_exec_target,
-    validate_posix_path_env,
+    ParsedDirectExec, ResolvedExecTarget, is_posix_env_assignment_token, parse_direct_exec_target,
+    resolve_exec_target_preserving_argv0, sanitize_posix_path_env, unsafe_posix_path_entry_reason,
+    validate_posix_exec_target, validate_posix_path_env,
+};
+pub use exec_reviewer::{
+    AUTO_ESCALATE_ON_REJECT, DEFAULT_MAX_REJECTION_TRACKER_KEYS, ExecRejectionTracker,
+    ReviewerDecision, ReviewerExecMetadata, SanitizedReviewerInput, is_raw_transcript_field_key,
+    sanitize_reviewer_payload,
 };
 pub use linux::bwrap::{
     BubblewrapPlan, BwrapFdBinding, BwrapFdKind, BwrapFileMaskCache, FileMaskCacheEntry,
@@ -41,10 +66,24 @@ pub use macos::{
     SeatbeltCredentialRule, compile_seatbelt_profile, compile_seatbelt_profile_for_homes,
     escape_sbpl_string, seatbelt_credential_files,
 };
+pub use permission_ceiling::{
+    ERR_EXEC_APPROVAL_ALREADY_CONSUMED, ERR_EXEC_APPROVAL_CWD_MISMATCH,
+    ERR_EXEC_APPROVAL_SCRIPT_HASH_MISMATCH, ERR_EXEC_APPROVAL_UNSANDBOXED_RETRY_NEW_ID,
+    ERR_EXEC_APPROVAL_WAIT_TIMED_OUT, ERR_EXEC_REVIEWER_PAYLOAD_INVALID,
+    ERR_TURN_CEILING_ESCALATION_DENIED, ExecApprovalError, ImmutableExecGrant, PermissionCeiling,
+    TurnPermissionState,
+};
 pub use policy::{
     EnvPolicy, MAX_POLICY_BYTES, NetworkPolicy, POLICY_VERSION, ResourceLimits, SandboxPolicy,
     is_dangerous_env_key,
 };
+pub use process_hardening::{
+    DEFAULT_HELPER_OOM_SCORE_ADJ, HelperHardeningReport, MAX_OOM_SCORE_ADJ, MIN_OOM_SCORE_ADJ,
+    OomScoreOutcome, apply_helper_oom_score_adj, apply_helper_startup_hardening,
+    is_process_secret_env_key, mask_environ_buffer_in_place, mask_process_environ_secrets_in_place,
+};
+#[cfg(unix)]
+pub use process_hardening::{restore_default_sigpipe, suppress_sigpipe};
 pub use safety_gate::{
     ERR_IMMUTABLE_SAFETY_GATE_DENIED, ImmutableSafetyGate, SafetyGateViolation,
     is_prohibited_bypass_env_key,

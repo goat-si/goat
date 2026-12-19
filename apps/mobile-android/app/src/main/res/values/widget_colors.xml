@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="widget_surface">#FDFDFE</color>
+    <color name="widget_border">#DCDFE5</color>
+    <color name="widget_progress_track">#D8DCE3</color>
+    <color name="widget_progress_fill">#15171B</color>
+    <color name="widget_danger_track">#F2D5D9</color>
+    <color name="widget_danger_fill">#B51D2B</color>
+    <color name="widget_ink_primary">#15171B</color>
+    <color name="widget_ink_muted">#363E49</color>
+    <color name="widget_ink_danger">#B51D2B</color>
+</resources>

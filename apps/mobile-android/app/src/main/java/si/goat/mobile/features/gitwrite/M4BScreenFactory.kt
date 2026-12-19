@@ -9,7 +9,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import si.goat.mobile.features.liveview.LiveViewScreen
 import si.goat.mobile.features.mediastudio.MediaStudioScreen
 import si.goat.mobile.features.memory.MemoryScreen
 import si.goat.mobile.features.notes.NotesScreen
@@ -56,12 +55,6 @@ object M4BScreenFactory {
 
             M4BRoute.MEDIA_STUDIO -> MediaStudioScreen(
                 client = clients.mediaStudio,
-                onBack = onBack,
-                modifier = modifier,
-            )
-
-            M4BRoute.LIVE_VIEW -> LiveViewScreen(
-                client = clients.liveView,
                 onBack = onBack,
                 modifier = modifier,
             )

@@ -257,6 +257,10 @@ fn registry_examples_decode() {
                     serde_json::from_value::<schedule::ScheduleDeliveryListArgs>(a)
                         .map(|a| assert_eq!(schedule::validate_delivery_list(&a), Ok(())))
                 }
+                "schedule.test_filter" => {
+                    serde_json::from_value::<schedule::ScheduleTestFilterArgs>(a)
+                        .map(|a| assert_eq!(schedule::validate_test_filter(&a), Ok(())))
+                }
                 "scheduler.status" => {
                     serde_json::from_value::<schedule::SchedulerStatusArgs>(a).map(|_| ())
                 }

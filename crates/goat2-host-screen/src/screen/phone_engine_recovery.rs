@@ -143,7 +143,7 @@ impl PhoneEngineDiagnostics {
                     .get(device_id)
                     .copied();
                 let Some(cal) = cal else {
-                    return Err(super::support::refusal("coord_space_uncalibrated"));
+                    return Err(super::refusals::refusal("coord_space_uncalibrated"));
                 };
                 let lx = x / cal.scale_x;
                 let ly = y / cal.scale_y;
@@ -203,7 +203,11 @@ impl PhoneEngineDiagnostics {
     ) {
         let redacted = matches!(
             method,
-            PhoneMethod::PhoneFillSecret | PhoneMethod::PhoneFillLogin | PhoneMethod::PhoneType
+            PhoneMethod::PhoneFillSecret
+                | PhoneMethod::PhoneFillLogin
+                | PhoneMethod::PhoneType
+                | PhoneMethod::PhoneClipboard
+                | PhoneMethod::PhoneOpenUrl
         );
         let effect_str = match effect {
             Effect::NotSent => "not_sent",

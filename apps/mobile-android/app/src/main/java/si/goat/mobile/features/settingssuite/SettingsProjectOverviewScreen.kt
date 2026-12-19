@@ -1,0 +1,294 @@
+package si.goat.mobile.features.settingssuite
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.FilterList
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import si.goat.mobile.ui.theme.GoatTheme
+
+/**
+ * Interactive Project overview screen (RN SettingsProjectOverviewRouteScreen.tsx:95-474).
+ * Provides scope filter selection, scope hints when no project or checkout matches, rename + Save,
+ * Pin, Archive/Unarchive project, checkouts list with per-checkout removal, and Remove project confirm.
+ */
+@Composable
+internal fun SettingsProjectOverviewScreen(
+    snapshot: SettingsSuiteSnapshot,
+    state: SettingsSuiteUiState,
+    viewModel: SettingsSuiteViewModel,
+) {
+    val colors = GoatTheme.colors
+    var scopeOpen by remember { mutableStateOf(false) }
+    val resolved = SettingsProjectOverviewLogic.resolve(snapshot, state.scope)
+
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            val envIds = snapshot.environments.map { it.id }.toSet()
+            val scopeSummary = listOf(
+                SettingsScopeFilter.environmentsActionTitle(state.scope.selectedEnvironmentIds?.size, envIds.size),
+                SettingsScopeFilter.projectTitle(state.scope.selectedProjectKey, snapshot.projectGroups),
+            ).joinToString(" \u00b7 ")
+            Text(
+                text = scopeSummary,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.foregroundMuted,
+                modifier = Modifier.weight(1f),
+            )
+            Box {
+                IconButton(onClick = { scopeOpen = true }) {
+                    Icon(
+                        imageVector = Icons.Outlined.FilterList,
+                        contentDescription = SettingsScopeFilter.A11Y,
+                        tint = colors.foregroundMuted,
+                    )
+                }
+                DropdownMenu(expanded = scopeOpen, onDismissRequest = { scopeOpen = false }) {
+                    Text(
+                        text = SettingsScopeFilter.MENU_TITLE,
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.padding(16.dp),
+                    )
+                    DropdownMenuItem(
+                        text = { Text("All environments") },
+                        onClick = { viewModel.setScope(state.scope.copy(selectedEnvironmentIds = null)) },
+                    )
+                    snapshot.environments.forEach { env ->
+                        val selected = state.scope.selectedEnvironmentIds ?: envIds
+                        DropdownMenuItem(
+                            text = { Text((if (env.id in selected) "\u2713 " else "") + env.label) },
+                            onClick = {
+                                val next = if (env.id in selected) selected - env.id else selected + env.id
+                                viewModel.setScope(SettingsScopeFilter.select(state.scope, next, envIds))
+                            },
+                        )
+                    }
+                    HorizontalDivider(color = colors.divider)
+                    DropdownMenuItem(
+                        text = { Text("All projects") },
+                        onClick = {
+                            viewModel.setScope(state.scope.copy(selectedProjectKey = null))
+                            scopeOpen = false
+                        },
+                    )
+                    snapshot.projectGroups.forEach { group ->
+                        DropdownMenuItem(
+                            text = { Text(SettingsScopeFilter.projectTitle(group.key, snapshot.projectGroups)) },
+                            onClick = {
+                                viewModel.setScope(state.scope.copy(selectedProjectKey = group.key))
+                                scopeOpen = false
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
+        LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            when (resolved) {
+                ProjectOverviewState.NoProjectSelected -> {
+                    item {
+                        Text(
+                            text = SettingsProjectOverviewLogic.HINT_NO_PROJECT,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.foregroundMuted,
+                        )
+                    }
+                }
+                ProjectOverviewState.NoCheckoutsInScope -> {
+                    item {
+                        Text(
+                            text = SettingsProjectOverviewLogic.HINT_NO_CHECKOUTS,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.foregroundMuted,
+                        )
+                    }
+                }
+                is ProjectOverviewState.Ready -> {
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = resolved.displayName,
+                                style = MaterialTheme.typography.titleLarge,
+                                color = colors.foreground,
+                            )
+                            Text(
+                                text = SettingsProjectOverviewLogic.checkoutCountLabel(resolved.visibleCheckouts.size),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.foregroundMuted,
+                            )
+                        }
+                    }
+
+                    item {
+                        var draftName by remember(resolved.group.key, resolved.displayName) {
+                            mutableStateOf(resolved.displayName)
+                        }
+                        val trimmed = draftName.trim()
+                        val canSave = !state.isMutating && trimmed.isNotEmpty() && trimmed != resolved.displayName
+                        AutomationInsetSection(title = "Project") {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text("Name", style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    OutlinedTextField(
+                                        value = draftName,
+                                        onValueChange = { draftName = it },
+                                        singleLine = true,
+                                        enabled = !state.isMutating,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .semantics { contentDescription = "Project name" },
+                                    )
+                                    if (canSave) {
+                                        AutomationPillButton(
+                                            label = "Save",
+                                            accessibilityLabel = "Save project name",
+                                            enabled = canSave,
+                                            onClick = {
+                                                viewModel.apply(SettingsMutation.RenameProject(resolved.group.key, trimmed))
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (resolved.canOrganize) {
+                        item {
+                            AutomationInsetSection(title = "Organize") {
+                                AutomationToggleRow(
+                                    label = "Pin",
+                                    subtitle = SettingsProjectOverviewLogic.pinSubtitle(resolved.anyMemberOffline),
+                                    checked = resolved.group.pinned,
+                                    enabled = !state.isMutating && !resolved.anyMemberOffline,
+                                    onCheckedChange = { pinned ->
+                                        viewModel.apply(SettingsMutation.SetProjectPinned(resolved.group.key, pinned))
+                                    },
+                                )
+                                HorizontalDivider(color = colors.divider)
+                                AutomationValueRow(
+                                    label = SettingsProjectOverviewLogic.archiveLabel(resolved.group.archived),
+                                    subtitle = SettingsProjectOverviewLogic.archiveDescription(resolved.group.archived),
+                                    value = null,
+                                    enabled = !state.isMutating && !resolved.anyMemberOffline,
+                                    onClick = {
+                                        viewModel.apply(
+                                            SettingsMutation.SetProjectArchived(
+                                                resolved.group.key,
+                                                !resolved.group.archived,
+                                            ),
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    item {
+                        val showRemoveCheckout = resolved.visibleCheckouts.size > 1 || resolved.hasOtherMembers
+                        AutomationInsetSection(title = "Checkouts") {
+                            resolved.visibleCheckouts.forEachIndexed { index, checkout ->
+                                if (index > 0) HorizontalDivider(color = colors.divider)
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        text = checkout.environmentLabel,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = colors.foreground,
+                                    )
+                                    checkout.displayUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                                        Text(url, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                                    }
+                                    Text(
+                                        text = checkout.workspaceRoot,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.foregroundMuted,
+                                    )
+                                    if (showRemoveCheckout) {
+                                        AutomationPillButton(
+                                            label = "Remove checkout",
+                                            accessibilityLabel = SettingsProjectOverviewLogic.removeCheckoutAccessibility(
+                                                checkout.workspaceRoot,
+                                            ),
+                                            destructive = true,
+                                            enabled = !state.isMutating && checkout.canRemove,
+                                            onClick = {
+                                                viewModel.request(
+                                                    SettingsConfirmation.RemoveCheckout(
+                                                        projectKey = resolved.group.key,
+                                                        checkoutId = checkout.id,
+                                                        environmentId = checkout.environmentId,
+                                                        path = checkout.workspaceRoot,
+                                                    ),
+                                                )
+                                            },
+                                            modifier = Modifier.padding(top = 6.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        AutomationInsetSection(title = "Danger") {
+                            AutomationValueRow(
+                                label = SettingsProjectOverviewLogic.removeLabel(
+                                    resolved.hasOtherMembers,
+                                    resolved.visibleCheckouts.size,
+                                ),
+                                subtitle = SettingsProjectOverviewLogic.removeDescription(
+                                    resolved.hasOtherMembers,
+                                    resolved.visibleCheckouts.size,
+                                ),
+                                value = null,
+                                destructive = true,
+                                enabled = !state.isMutating && resolved.canRemove,
+                                onClick = {
+                                    viewModel.request(SettingsConfirmation.RemoveProject(resolved.displayName))
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

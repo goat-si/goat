@@ -269,6 +269,8 @@ async fn execute_create(
         let update_req_id = client.next_id("bot-update");
         let update_frame = ClientFrame::UpdateBot {
             default_work_machine_id: None,
+            fast_routing: None,
+            cache_policy: None,
             runtime_mode: None,
             final_confirm: None,
             machine: None,
@@ -473,6 +475,8 @@ async fn execute_update(
     let req_id = client.next_id("bot-update");
     let frame = ClientFrame::UpdateBot {
         default_work_machine_id: None,
+        fast_routing: None,
+        cache_policy: None,
         runtime_mode: None,
         final_confirm: None,
         machine: None,

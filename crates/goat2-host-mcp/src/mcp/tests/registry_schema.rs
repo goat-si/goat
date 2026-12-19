@@ -404,6 +404,25 @@ fn registry_schema_fields_match_structs() {
                 fields::<schedule::ScheduleRunArgs>(&full);
             }
             "schedule.delivery_list" => fields_host::<schedule::ScheduleDeliveryListArgs>(e),
+            "schedule.test_filter" => {
+                fields_of::<schedule::ScheduleTestFilterArgs>(
+                    e,
+                    json!({
+                        "scheduledTaskId": "sched-webhook-1",
+                        "prompt": "CI {{body.conclusion}}",
+                        "filters": [{"path": "body.action", "op": "equals", "value": "completed"}],
+                        "semanticFilter": {"instruction": "A failed CI run", "minConfidence": 0.8},
+                        "deliveryMode": "post",
+                        "sample": {
+                            "body": {"action": "completed", "conclusion": "failure"},
+                            "headers": {"x-github-event": "check_run"},
+                            "query": "repo=goat"
+                        },
+                        "signatureHeader": "x-integrity",
+                        "evaluateSemanticFilter": false
+                    }),
+                );
+            }
             "scheduler.status" => {
                 let mut full = e.clone();
                 full["examples"][0]["args"] = json!({ "local": true, "host": "m-b" });
@@ -716,6 +735,163 @@ fn registry_schema_fields_match_structs() {
             path => panic!("no schema comparison for {path}"),
         }
     }
+}
+
+#[test]
+fn schedule_test_filter_output_schema_accepts_serialized_reports() {
+    use goat2_host_ports::scheduled_tasks::semantic_filter::{
+        ClassificationVerdict, SemanticDecision,
+    };
+    use goat2_host_ports::scheduled_tasks::webhook_dry_run::{
+        DryRunReport, DryRunTarget, FilterCheck, RenderedPreview, SemanticDryRun,
+    };
+    use goat2_host_ports::scheduled_tasks::{StoredWebhookDeliveryMode, StoredWebhookFilterOp};
+
+    let evaluated = DryRunReport {
+        dry_run: true,
+        filters: vec![FilterCheck {
+            index: 0,
+            path: "body.action".into(),
+            op: StoredWebhookFilterOp::Equals,
+            value: Some(json!("completed")),
+            passed: true,
+        }],
+        filters_passed: true,
+        semantic_filter: Some(SemanticDryRun {
+            instruction: "A failed CI run".into(),
+            min_confidence: 0.8,
+            evaluated: true,
+            skipped_reason: None,
+            decision: Some(SemanticDecision {
+                passed: true,
+                min_confidence: 0.8,
+                verdict: Some(ClassificationVerdict {
+                    matches: true,
+                    confidence: 0.95,
+                    reason: "The check run failed".into(),
+                }),
+                error: None,
+            }),
+        }),
+        would_fire: Some(true),
+        delivery_mode: StoredWebhookDeliveryMode::Run,
+        target: DryRunTarget::NewThread,
+        rendered: RenderedPreview {
+            text: "framed prompt".into(),
+            missing_fields: vec![],
+        },
+    };
+    let skipped = DryRunReport {
+        semantic_filter: Some(SemanticDryRun {
+            instruction: "A failed CI run".into(),
+            min_confidence: 0.8,
+            evaluated: false,
+            skipped_reason: Some("evaluateSemanticFilter is false".into()),
+            decision: None,
+        }),
+        would_fire: None,
+        delivery_mode: StoredWebhookDeliveryMode::Post,
+        target: DryRunTarget::BoundThread {
+            thread_id: "thr-ci".into(),
+        },
+        rendered: RenderedPreview {
+            text: "plain text".into(),
+            missing_fields: vec!["body.conclusion".into()],
+        },
+        ..evaluated.clone()
+    };
+    let failed = DryRunReport {
+        semantic_filter: Some(SemanticDryRun {
+            decision: Some(SemanticDecision {
+                passed: false,
+                min_confidence: 0.8,
+                verdict: None,
+                error: Some("the classifier call failed".into()),
+            }),
+            ..evaluated.semantic_filter.clone().unwrap()
+        }),
+        would_fire: Some(false),
+        target: DryRunTarget::BoundThread {
+            thread_id: "thr-ci".into(),
+        },
+        ..evaluated.clone()
+    };
+
+    let schema =
+        jsonschema::validator_for(&entry("schedule.test_filter").unwrap()["outputSchema"]).unwrap();
+    for report in [&evaluated, &skipped, &failed] {
+        let serialized = serde_json::to_value(report).unwrap();
+        assert!(
+            schema.is_valid(&serialized),
+            "{}",
+            schema.validate(&serialized).unwrap_err()
+        );
+    }
+}
+
+#[test]
+fn schedule_test_filter_input_schema_rejects_invalid_samples() {
+    let schema =
+        jsonschema::validator_for(&entry("schedule.test_filter").unwrap()["inputSchema"]).unwrap();
+    for args in [
+        json!({"prompt": "CI", "sample": {}, "unknown": true}),
+        json!({"prompt": "CI"}),
+        json!({"prompt": "CI", "sample": {"headers": {"x-test": 3}}}),
+        json!({
+            "prompt": "CI",
+            "semanticFilter": {"instruction": "failed CI", "minConfidence": 1.1},
+            "sample": {}
+        }),
+        json!({
+            "prompt": "CI",
+            "filters": [{"path": "body.action", "op": "unknown"}],
+            "sample": {}
+        }),
+    ] {
+        assert!(!schema.is_valid(&args), "{args}");
+    }
+}
+
+#[test]
+fn schedule_webhook_routing_schema_matches_trigger_input() {
+    let trigger = json!({
+        "type": "webhook",
+        "semanticFilter": {"instruction": "A failed CI run", "minConfidence": 0.8},
+        "deliveryMode": "post"
+    });
+    for path in ["schedule.create", "schedule.update"] {
+        let schema = jsonschema::validator_for(
+            &entry(path).unwrap()["inputSchema"]["properties"]["schedule"],
+        )
+        .unwrap();
+        assert!(schema.is_valid(&trigger), "{path}");
+        let cleared = json!({
+            "type": "webhook",
+            "semanticFilter": null,
+            "deliveryMode": null
+        });
+        assert!(schema.is_valid(&cleared), "{path}");
+        // A board target is not offered: the schema and the arguments both refuse it.
+        let board = json!({"type": "webhook", "deliveryMode": "post", "postBoardId": "b"});
+        assert!(!schema.is_valid(&board), "{path}");
+    }
+
+    let decoded: schedule::ScheduleTriggerInput = serde_json::from_value(trigger.clone()).unwrap();
+    assert_eq!(serde_json::to_value(decoded).unwrap(), trigger);
+    let cleared: schedule::ScheduleTriggerInput = serde_json::from_value(json!({
+        "type": "webhook",
+        "semanticFilter": null,
+        "deliveryMode": null
+    }))
+    .unwrap();
+    assert_eq!(cleared.semantic_filter, Some(None));
+    assert_eq!(cleared.delivery_mode, Some(None));
+    assert!(
+        serde_json::from_value::<schedule::ScheduleTriggerInput>(
+            json!({"type": "webhook", "postBoardId": "b"})
+        )
+        .is_err()
+    );
 }
 
 #[test]

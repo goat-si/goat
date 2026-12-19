@@ -187,8 +187,12 @@ pub async fn get_thread_workspace_status(
     let Ok(wire_branch) = cleanup_text(loaded.branch.clone()) else {
         return none();
     };
-    let git = Git::default();
     let data_dir = host.options().data_dir.clone();
+    let git = goat2_host_worktree::managed_repo::git_for_verified_root(
+        &Git::default(),
+        &data_dir,
+        &loaded.project_root,
+    );
 
     if is_present(&git, &data_dir, &loaded.worktree_path, &loaded.project_root).await {
         return ThreadWorkspaceStatus {

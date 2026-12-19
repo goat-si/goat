@@ -666,6 +666,13 @@ impl SnapshotStore {
         self.read()
     }
 
+    fn git_for_root(&self, git: &Git, root: &Path) -> Git {
+        match self.file.parent() {
+            Some(data_dir) => super::managed_repo::git_for_verified_root(git, data_dir, root),
+            None => git.clone(),
+        }
+    }
+
     /// v1 `capture`: captures, publishes the ref (create-only), verifies it against a fresh
     /// capture and records the row, returning only after all of that. A failure after the ref
     /// was published deletes it again (compare-and-swap on the captured commit).
@@ -677,19 +684,21 @@ impl SnapshotStore {
         let now = now_ms();
         let captured = capture(git, &input.worktree_path).await?;
         let snapshot_ref = ref_name(&input.thread_id, now);
+        let root_git = self.git_for_root(git, &input.workspace_root);
         let fail = |detail: &str| SnapshotError {
             worktree_path: input.worktree_path.clone(),
             detail: detail.to_string(),
         };
         // The empty old value makes update-ref create only (v1 "").
-        git.run(
-            "worktree.snapshot",
-            &input.workspace_root,
-            &["update-ref", &snapshot_ref, &captured.snapshot_sha, ""],
-            GitOptions::default(),
-        )
-        .await
-        .map_err(|_| fail("snapshot ledger failed"))?;
+        root_git
+            .run(
+                "worktree.snapshot",
+                &input.workspace_root,
+                &["update-ref", &snapshot_ref, &captured.snapshot_sha, ""],
+                GitOptions::default(),
+            )
+            .await
+            .map_err(|_| fail("snapshot ledger failed"))?;
         let recorded = async {
             verify(git, &input.worktree_path, &snapshot_ref, &captured).await?;
             let row = SnapshotRow {
@@ -713,7 +722,7 @@ impl SnapshotStore {
         }
         .await;
         if recorded.is_err() {
-            let _ = git
+            let _ = root_git
                 .run(
                     "worktree.snapshot",
                     &input.workspace_root,
@@ -737,7 +746,8 @@ impl SnapshotStore {
         rows.reverse();
         rows.sort_by_key(|r| std::cmp::Reverse(r.created_at));
         for row in rows {
-            let resolved = git
+            let root_git = self.git_for_root(git, &row.workspace_root);
+            let resolved = root_git
                 .run(
                     "worktree.snapshot",
                     &row.workspace_root,
@@ -773,7 +783,8 @@ impl SnapshotStore {
         };
         let mut gone = Vec::new();
         for row in rows.iter().filter(|r| pick(r)) {
-            let deleted = git
+            let root_git = self.git_for_root(git, &row.workspace_root);
+            let deleted = root_git
                 .run(
                     "worktree.snapshot",
                     &row.workspace_root,
@@ -781,7 +792,7 @@ impl SnapshotStore {
                     GitOptions::default(),
                 )
                 .await;
-            if deleted.is_ok() || ref_is_gone(git, row).await {
+            if deleted.is_ok() || ref_is_gone(&root_git, row).await {
                 gone.push((row.snapshot_ref.clone(), row.snapshot_sha.clone()));
             }
         }

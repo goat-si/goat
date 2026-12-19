@@ -51,13 +51,28 @@ pub(super) async fn key(git: &Git, cwd: &Path) -> Result<PathBuf, GitCommandErro
 /// Waits for the repository's admin lock.
 pub async fn lock(git: &Git, cwd: &Path) -> Result<OwnedMutexGuard<()>, GitCommandError> {
     let key = key(git, cwd).await?;
+    Ok(lock_key(key).await)
+}
+
+/// Waits for the repository's admin lock using an already-canonicalized common Git directory
+/// (avoids re-probing bare repositories under `safe.bareRepository=explicit`).
+pub async fn lock_resolved(common_dir: &Path) -> OwnedMutexGuard<()> {
+    let key = if cfg!(any(target_os = "macos", windows)) {
+        PathBuf::from(common_dir.to_string_lossy().to_lowercase())
+    } else {
+        common_dir.to_path_buf()
+    };
+    lock_key(key).await
+}
+
+async fn lock_key(key: PathBuf) -> OwnedMutexGuard<()> {
     let mutex = LOCKS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .entry(key)
         .or_default()
         .clone();
-    Ok(mutex.lock_owned().await)
+    mutex.lock_owned().await
 }
 
 /// Git's messages for an admin folder another git process is writing, or a lock file it holds.

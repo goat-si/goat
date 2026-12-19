@@ -43,7 +43,13 @@ use crate::mcp::remote_dispatch::{
 use crate::ws::peer::Peer;
 
 mod send;
-pub use send::{forward, forward_agent_files};
+mod ui_start;
+pub use send::{forward, forward_agent_files, forward_start};
+pub use ui_start::{
+    forward_ui_start_attachments, map_ui_start_remote_error, prepare_ui_start_command,
+    ui_start_attachments_denied, ui_start_owned, ui_start_peer_prefix,
+    verify_ui_start_peer_attachments,
+};
 
 /// Send on the exact peer stream already selected and fenced by the caller.
 pub trait AttachmentSender: super::agent_attachments::AttachmentHost {
@@ -414,12 +420,11 @@ fn admit(
     })
 }
 
-/// `ui_attachment_offer` on the owner: the upload for these bytes (made now, or the one a
-/// previous offer made), and its stored attachment when the bytes are already here.
+/// `ui_attachment_offer` on the owner: stages into `thread_id` (existing thread) or the draft area (`None`, new remote start).
 pub async fn offer(
     host: &impl AttachmentOwner,
     peer: &Peer,
-    thread_id: ThreadId,
+    thread_id: Option<ThreadId>,
     source_id: String,
     meta: UiAttachmentMeta,
     sha256: String,
@@ -432,27 +437,14 @@ pub async fn offer(
             false,
         );
     }
-    // The sender's keys for this file: `mesh-<digest of peer, draft and bytes>.<n>`.
-    let base = hex(&Sha256::digest(
-        format!(
-            "{}
-{source_id}
-{sha256}",
-            peer.node_id
-        )
-        .as_bytes(),
-    ))[..40]
-        .to_owned();
-    offer_into(
-        host,
-        peer,
-        Some(thread_id),
-        format!("mesh-{base}."),
-        meta,
-        sha256,
-        false,
-    )
-    .await
+    let digest = hex(&Sha256::digest(
+        format!("{}\n{source_id}\n{sha256}", peer.node_id).as_bytes(),
+    ));
+    let prefix = match &thread_id {
+        Some(_) => format!("mesh-{}.", &digest[..40]),
+        None => format!("{}{}.", ui_start_peer_prefix(&peer.node_id), &digest[..32]),
+    };
+    offer_into(host, peer, thread_id, prefix, meta, sha256, false).await
 }
 
 /// An offer into `target` (`None`: the draft area, bound by the first input of a thread made
@@ -504,10 +496,11 @@ async fn offer_into(
         let record = record.clone();
         let prefix = prefix.clone();
         let sha256 = sha256.clone();
+        let peer_id = peer.node_id.clone();
         tokio::task::spawn_blocking(move || {
             let open_after = uploads.now_ms().saturating_add(URL_MARGIN_MS);
             (
-                uploads.keyed_uploads(&record, &prefix, &sha256, open_after),
+                uploads.keyed_uploads(&record, Some(&peer_id), &prefix, &sha256, open_after),
                 open_after,
             )
         })
@@ -546,8 +539,9 @@ async fn offer_into(
             let target = target.clone();
             let record = record.clone();
             let request = request.clone();
+            let peer_id = peer.node_id.clone();
             tokio::task::spawn_blocking(move || {
-                let url = uploads.create(target.as_ref(), &key, request)?;
+                let url = uploads.create_for_peer(target.as_ref(), &peer_id, &key, request)?;
                 let stored = uploads.stored_upload(&record, &url.attachment_id);
                 Ok::<_, CreateError>((url, stored))
             })
@@ -667,7 +661,7 @@ pub async fn agent_chunk(
     let record = grant
         .target
         .unwrap_or_else(crate::assets::uploads::draft_thread_id);
-    chunk(host, peer, record, attachment_id, offset, data, last).await
+    chunk(host, peer, Some(record), attachment_id, offset, data, last).await
 }
 
 /// Whether every attachment an operation names is an upload made under `grant` (in its thread, or
@@ -788,12 +782,13 @@ fn upload_refusal(error: UploadError) -> SurfaceResult {
 pub async fn chunk(
     host: &impl AttachmentOwner,
     peer: &Peer,
-    thread_id: ThreadId,
+    thread_id: Option<ThreadId>,
     attachment_id: String,
     offset: u64,
     data: String,
     last: bool,
 ) -> SurfaceResult {
+    let thread_id = thread_id.unwrap_or_else(crate::assets::uploads::draft_thread_id);
     let receiver = host.receiver();
     let key = (peer.node_id.clone(), attachment_id);
     let Some(session) = receiver.session(&key) else {

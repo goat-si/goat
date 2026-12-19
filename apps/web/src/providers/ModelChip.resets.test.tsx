@@ -4,7 +4,8 @@
 // off; each new openRequestNonce opens the picker once.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ModelPicker as DeferredModelPicker } from "./deferredModelPicker.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import type { HostClient } from "../host/client.ts";
 import { demoProviderEntries } from "../host/fakeProviders.ts";
@@ -71,6 +72,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+beforeAll(() => DeferredModelPicker.preload()); // The picker panel is its own chunk: loaded first, as the idle preload does.
 describe("useQueuedModelChange across queues", () => {
   it("drops the pick and error of the previous queue, and answers that arrive for it, also after switching back", async () => {
     const resolvers: Array<(value: { ok: boolean; error?: { message: string } }) => void> = [];
