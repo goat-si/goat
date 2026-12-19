@@ -4,6 +4,18 @@ import Testing
 
 @Suite("Settings Memory legacy upsert")
 struct SettingsMemoryLegacyUpsertTests {
+    @Test func previewDoesNotInventImportProvenance() async throws {
+        let client = PreviewGoatCoreClient()
+        let input = GoatCoreLegacyMemoryUpsertInput(memorySpaceId: "00000000-0000-4000-8000-000000000001",
+            operationId: "00000000-0000-4000-8000-000000000010", memoryId: "00000000-0000-4000-8000-000000000002",
+            expectedHeads: ["00000000-0000-4000-8000-000000000004"], scope: .user, assertionKind: "fact",
+            payload: .init(text: "Imported synthetic body", evidence: [.init(origin: "import", messageIds: [], importSourceId: "00000000-0000-4000-8000-000000000025")], derivedFromMemoryRevisions: []),
+            baseBoundary: nil)
+        do {
+            _ = try await client.upsertLegacyMemory(environmentID: "synthetic-selected-tunnel", input: input)
+            Issue.record("Preview must not claim an import it cannot represent")
+        } catch { }
+    }
     @Test func previewEditFencesThePriorRevisionAndReplays() async throws {
         let client = PreviewGoatCoreClient()
         let environment = "synthetic-selected-tunnel"
