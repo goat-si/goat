@@ -18,21 +18,30 @@ final class SettingsMemoryRouteSnapshotTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let online = SettingsMachineRecord(id: "synthetic-selected-tunnel", label: "Test hub", status: .online)
         let offline = SettingsMachineRecord(id: "two", label: "Two", status: .offline)
+        let knownOffline = SettingsMachineRecord(id: online.id, label: online.label, status: .offline)
         let fixtures: [(String, [String: String], [SettingsMachineRecord])] = [
             ("chooser", [:], [online, offline]),
             ("invalid", ["memoryId": "bad"], [online]),
             ("offline", ["environmentId": "two"], [offline]),
-            ("connected", ["environmentId": "synthetic-selected-tunnel"], [online])
+            ("loading", ["environmentId": online.id], [online]),
+            ("failure", ["environmentId": online.id], [online]),
+            ("connected", ["environmentId": online.id], [online]),
+            ("offline-known", ["environmentId": online.id], [online])
         ]
         for (name, params, machines) in fixtures {
             for scheme in [ColorScheme.light, .dark] {
-                let model = SettingsMemoryRouteViewModel(params: params, machines: machines, client: PreviewGoatCoreClient())
-                await model.load()
+                let client = PreviewGoatCoreClient()
+                if name == "failure" { client.forcedError = .rpcFailure(message: "Synthetic failure") }
+                let model = SettingsMemoryRouteViewModel(params: params, machines: machines, client: client)
+                if name != "loading" { await model.load() }
+                if name == "offline-known" { await model.updateMachines([knownOffline]) }
                 let palette = GoatColorPalette.resolved(for: scheme)
-                let root = NavigationStack { SettingsMemoryRouteView(model: model, canOpen: { _ in false }, onOpen: { _ in }) }
+                let page = SettingsMemoryRouteView(model: model, canOpen: { _ in false }, onOpen: { _ in })
+                let root = NavigationStack { page.snapshotContent }
                     .environment(\.goatPalette, palette).tint(palette.focus.color)
                 let suffix = scheme == .dark ? "dark" : "light"
                 try render(root, scheme: scheme, to: directory.appendingPathComponent("settings-memory-\(name)-\(suffix).png"))
+                model.stop()
             }
         }
         #else
