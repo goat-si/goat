@@ -239,6 +239,10 @@ interface GoatCoreClient {
     suspend fun openNewTaskFleetMachine(transportEnvironmentId: String, machineEnvironmentId: String): CoreValueResult<Unit> =
         newTaskNotAttached()
 
+    /** RN rememberExecutionMachine (NewTaskDraftScreen.tsx:980): the next New thread on [hostEnvironmentId] runs on this machine. */
+    suspend fun rememberNewTaskExecutionMachine(hostEnvironmentId: String, machineEnvironmentId: String): CoreActionResult =
+        CoreActionResult.Unavailable(UnboundGoatCoreClient.DEFAULT_UNBOUND_REASON)
+
     // Command palette (lane A10). Defaults fail as not attached until the live client implements them.
 
     /** RN useProjects (features/keyboard/CommandPalette.tsx:214): every project of the paired machines. */

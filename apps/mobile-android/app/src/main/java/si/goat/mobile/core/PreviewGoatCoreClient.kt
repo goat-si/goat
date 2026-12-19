@@ -116,6 +116,8 @@ class PreviewGoatCoreClient(
     override suspend fun openNewTaskFleetMachine(transportEnvironmentId: String, machineEnvironmentId: String) =
         newTaskStore.openFleetMachine(machineEnvironmentId)
 
+    override suspend fun rememberNewTaskExecutionMachine(hostEnvironmentId: String, machineEnvironmentId: String) = CoreActionResult.Accepted
+
     override fun observeStreamingDelta(threadId: String): StateFlow<String> =
         threadStore.observeStreamingDelta(threadId)
 

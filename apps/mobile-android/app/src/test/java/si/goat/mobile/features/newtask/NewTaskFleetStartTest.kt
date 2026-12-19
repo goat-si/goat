@@ -38,6 +38,7 @@ internal class FleetClient(private val base: PreviewGoatCoreClient = PreviewGoat
     var uploadResult: (List<ComposerAttachment>) -> CoreValueResult<List<NewTaskUploadedAttachment>> =
         { list -> CoreValueResult.Success(list.map { NewTaskUploadedAttachment(it.id, "upload/" + it.id) }) }
     val startResults = ArrayDeque<NewTaskFleetStartResult>()
+    val rememberedMachines = mutableListOf<Pair<String, String>>()
     val catalog = MutableStateFlow(
         base.newTaskCatalog.value.copy(
             environments = base.newTaskCatalog.value.environments +
@@ -59,6 +60,11 @@ internal class FleetClient(private val base: PreviewGoatCoreClient = PreviewGoat
     override suspend fun startNewTask(request: NewTaskStartRequest): CoreValueResult<NewTaskStarted> {
         pairedStarts += request
         return base.startNewTask(request)
+    }
+
+    override suspend fun rememberNewTaskExecutionMachine(hostEnvironmentId: String, machineEnvironmentId: String): si.goat.mobile.core.CoreActionResult {
+        rememberedMachines += hostEnvironmentId to machineEnvironmentId
+        return si.goat.mobile.core.CoreActionResult.Accepted
     }
 
     companion object {
@@ -116,6 +122,8 @@ class NewTaskFleetStartTest {
         assertEquals(listOf(NewTaskUploadedAttachment("a1", "upload/a1")), request.uploadedAttachments)
         assertEquals(NewTaskStartOutcome.Started(GoatThreadRef("host-mac-lan", "fleet-thread-1")), outcome)
         assertTrue(client.pairedStarts.isEmpty())
+        // R5-01: the machine is remembered for the next New thread (RN NewTaskDraftScreen.tsx:980).
+        assertEquals(listOf("host-mac-lan" to FleetClient.STUDIO), client.rememberedMachines)
     }
 
     @Test

@@ -421,6 +421,8 @@ class NewTaskDraftController(
             // RN unknown_outcome: the start may have happened, so a retry keeps the id and cannot start it twice.
             is NewTaskFleetStartResult.UnknownOutcome -> failure(result.message)
             is NewTaskFleetStartResult.Started -> {
+                // RN rememberExecutionMachine(primaryHost ?? transport, machine): New thread there starts on this machine next.
+                coreClient.rememberNewTaskExecutionMachine(fleet.transportEnvironmentId, project.environmentId)
                 // RN submittedThreadParams(transport, created): the thread lives on the relaying host's side.
                 val started = NewTaskStartOutcome.Started(GoatThreadRef(fleet.transportEnvironmentId, result.threadId))
                 store.update(requestId) { it.copy(submitting = false, startResult = started) }
