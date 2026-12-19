@@ -14,7 +14,7 @@ public final class SettingsMemoryRouteViewModel {
     public private(set) var errorMessage: String?
     public private(set) var chooserMachines: [SettingsMachineRecord] = []
     public var selectedTab: Tab = .overview
-    public let machines: [SettingsMachineRecord]
+    public private(set) var machines: [SettingsMachineRecord]
     public let params: [String: String]
     public let environmentID: String?
     private let client: any GoatCoreClientProtocol
@@ -39,6 +39,8 @@ public final class SettingsMemoryRouteViewModel {
 
     /// apps/mobile/src/features/settings/MemoryV2Screen.tsx:952-972 shows only its banner while offline.
     public var showsTabs: Bool { state == .connected && errorMessage == nil }
+    /// A known GOAT 2 snapshot uses the offline banner, not legacy connection links.
+    public var showsOfflineConnectionActions: Bool { state == .offline && snapshot == nil }
 
     public func load() async {
         if state == .chooser {
@@ -98,6 +100,24 @@ public final class SettingsMemoryRouteViewModel {
         liveStatus = status
         snapshot = GoatCoreMemorySnapshot(status: nil, files: files, available: true)
         errorMessage = nil
+    }
+
+    /// SettingsMemoryRouteScreen.tsx:245-258 retains a GOAT 2 snapshot across disconnects.
+    public func updateMachines(_ updated: [SettingsMachineRecord]) async {
+        guard machines != updated else { return }
+        machines = updated
+        if state == .chooser { await load(); return }
+        guard state != .invalidLink, let environmentID else { return }
+        let online = updated.contains { $0.id == environmentID && $0.isOnline }
+        if !online {
+            updatesTask?.cancel()
+            updatesTask = nil
+            errorMessage = nil
+            state = .offline
+        } else if state == .offline {
+            state = .loading
+            await load()
+        }
     }
 
     public func stop() {

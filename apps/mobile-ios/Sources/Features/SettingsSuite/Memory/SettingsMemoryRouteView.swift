@@ -5,12 +5,15 @@ public struct SettingsMemoryRouteView: View {
     @Bindable var model: SettingsMemoryRouteViewModel
     let canOpen: @MainActor (SettingsRouteName) -> Bool
     let onOpen: @MainActor (SettingsRouteRequest) -> Void
+    let machines: (@MainActor () -> [SettingsMachineRecord])?
 
     public init(model: SettingsMemoryRouteViewModel, canOpen: @escaping @MainActor (SettingsRouteName) -> Bool,
-                onOpen: @escaping @MainActor (SettingsRouteRequest) -> Void) {
+                onOpen: @escaping @MainActor (SettingsRouteRequest) -> Void,
+                machines: (@MainActor () -> [SettingsMachineRecord])? = nil) {
         self.model = model
         self.canOpen = canOpen
         self.onOpen = onOpen
+        self.machines = machines
     }
 
     public var body: some View {
@@ -36,9 +39,11 @@ public struct SettingsMemoryRouteView: View {
                 Text("This memory link is invalid. Open Memory from Settings.")
             case .offline:
                 Text("Reconnect this environment to manage its memory.")
-                ForEach(SettingsMemoryRouteActions.offline(environmentID: model.environmentID, canOpen: canOpen)) { action in
-                    Button { onOpen(action.request) } label: {
-                        Label(action.title, systemImage: "desktopcomputer")
+                if model.showsOfflineConnectionActions {
+                    ForEach(SettingsMemoryRouteActions.offline(environmentID: model.environmentID, canOpen: canOpen)) { action in
+                        Button { onOpen(action.request) } label: {
+                            Label(action.title, systemImage: "desktopcomputer")
+                        }
                     }
                 }
             case .loading:
@@ -71,6 +76,9 @@ public struct SettingsMemoryRouteView: View {
             }
         }
         .task { await model.load() }
+        .onChange(of: machines?() ?? model.machines) { _, updated in
+            Task { await model.updateMachines(updated) }
+        }
         .onDisappear { model.stop() }
     }
 }
@@ -79,7 +87,7 @@ extension SettingsPageDestinations {
     @MainActor public static func memoryBuilders(_ context: SettingsPageContext) -> [SettingsRouteName: Builder] {
         [.settingsMemory: { request, open in
             AnyView(SettingsStatefulPage(SettingsMemoryRouteViewModel(params: request.params, machines: context.machines(), client: context.client)) {
-                SettingsMemoryRouteView(model: $0, canOpen: context.canOpenExternal, onOpen: open)
+                SettingsMemoryRouteView(model: $0, canOpen: context.canOpenExternal, onOpen: open, machines: context.machines)
             })
         }]
     }
