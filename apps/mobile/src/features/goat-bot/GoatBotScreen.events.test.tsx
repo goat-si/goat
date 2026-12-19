@@ -316,6 +316,7 @@ vi.mock("../../state/server", () => ({
   serverEnvironment: {
     scheduledTasksLive: () => "routines",
     setScheduledTaskEnabled: { permissionAtom: () => "permission" },
+    upsertScheduledTask: { permissionAtom: () => "permission" },
     runScheduledTaskNow: { permissionAtom: () => "permission" },
   },
 }));

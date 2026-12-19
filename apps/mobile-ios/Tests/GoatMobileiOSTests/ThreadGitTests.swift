@@ -311,8 +311,8 @@ final class ThreadGitTests: XCTestCase {
         XCTAssertFalse(pushRow.item.disabled)
         XCTAssertEqual(vm.resolveSelection(for: pushRow), .navigate(.gitConfirm(thread, confirmAction: .push)))
 
-        // Feature branch with open PR -> Push dismisses & runs; View PR is hidden until `.pullRequest` is registered,
-        // and navigates to the in-app `.pullRequest` route once registered (never Safari).
+        // Feature branch with open PR -> Push dismisses & runs; View PR prefers in-app `.pullRequest`
+        // when registered and falls back to the external browser otherwise (P15C-03, P10T1-04).
         spy.status = ThreadGitStatusSnapshot(
             isRepo: true, refName: "feat/ship", isDefaultRef: false,
             hasPrimaryRemote: true, hasUpstream: true, aheadCount: 1,
@@ -325,7 +325,7 @@ final class ThreadGitTests: XCTestCase {
             vm.resolveSelection(for: featPushRow),
             .dismissAndRunAction(ThreadGitActionRequest(action: .push))
         )
-        XCTAssertFalse(vm.visibleMenuRows(canOpenPullRequest: false).contains(where: { $0.item.kind == .openPR }))
+        XCTAssertTrue(vm.visibleMenuRows(canOpenPullRequest: false).contains(where: { $0.item.kind == .openPR }))
         let prRow = try XCTUnwrap(vm.visibleMenuRows(canOpenPullRequest: true).first(where: { $0.item.id == .pr }))
         XCTAssertEqual(
             vm.resolveSelection(for: prRow, canOpenPullRequest: true),
@@ -339,9 +339,12 @@ final class ThreadGitTests: XCTestCase {
                 navigationUrl: "https://github.com/goat-si/goat/pull/9"
             ))
         )
-        XCTAssertEqual(vm.resolveSelection(for: prRow, canOpenPullRequest: false), .none)
+        XCTAssertEqual(
+            vm.resolveSelection(for: prRow, canOpenPullRequest: false),
+            .openExternalURL(try XCTUnwrap(URL(string: "https://github.com/goat-si/goat/pull/9")))
+        )
 
-        // Unparseable PR URL hides View PR even when `.pullRequest` is registered (P7T2a-02).
+        // Unsupported forge URL stays visible and opens externally; disallowed schemes alert (P15C-03, P10T1-04).
         spy.status = ThreadGitStatusSnapshot(
             isRepo: true, refName: "feat/ship", isDefaultRef: false,
             hasPrimaryRemote: true, hasUpstream: true, aheadCount: 1,
@@ -350,15 +353,12 @@ final class ThreadGitTests: XCTestCase {
         )
         await vm.refresh()
         XCTAssertNil(vm.openPullRequestRoute)
-        XCTAssertFalse(vm.visibleMenuRows(canOpenPullRequest: true).contains(where: { $0.item.kind == .openPR }))
-
-        let overviewURL = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("Sources/Features/Git/GitOverviewSheetView.swift")
-        let overviewSource = try String(contentsOf: overviewURL, encoding: .utf8)
-        XCTAssertFalse(overviewSource.contains("openURL"))
+        XCTAssertTrue(vm.visibleMenuRows(canOpenPullRequest: true).contains(where: { $0.item.kind == .openPR }))
+        let unsupportedRow = try XCTUnwrap(vm.visibleMenuRows(canOpenPullRequest: true).first(where: { $0.item.kind == .openPR }))
+        XCTAssertEqual(
+            vm.resolveSelection(for: unsupportedRow, canOpenPullRequest: true),
+            .openExternalURL(try XCTUnwrap(URL(string: "https://example.com/not-a-pr")))
+        )
     }
 
     // MARK: - GitCommitViewModel (U5-33)

@@ -3,7 +3,8 @@ import Foundation
 struct BackgroundWorkRow: Identifiable {
     let item: ThreadBackgroundWork.Item
     var id: String { item.taskID }
-    var childThreadID: String? { item.childThreadID }
+    /// RN keeps a child thread only on subagent rows (`threadExecution.ts:814`).
+    var childThreadID: String? { item.kind == .subagent ? item.childThreadID : nil }
     var kindLabel: String {
         switch item.kind {
         case .subagent: "Subagent"

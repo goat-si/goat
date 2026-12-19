@@ -67,6 +67,19 @@ fn seed_phones(dir: &std::path::Path, phones: &[StoredPhone]) {
     .unwrap();
 }
 
+/// Send one command frame on a phone socket and wait for its command_result.
+macro_rules! phone_cmd {
+    ($ws:expr, $req:expr, $frame:expr) => {{
+        $ws.send(Message::text($frame.to_string())).await.unwrap();
+        let req: &str = $req;
+        let (res, _) = until(&mut $ws, |f| {
+            f["type"] == "command_result" && f["reqId"] == req
+        })
+        .await;
+        res
+    }};
+}
+
 async fn setup_harness() -> PhoneHarness {
     setup_harness_with_script(FakeScript::default()).await
 }
@@ -1269,7 +1282,7 @@ async fn admin_memory_and_machine_trust_frames_stay_denied_and_revoked_phone_fai
 }
 
 #[tokio::test]
-async fn paired_phone_can_list_toggle_and_run_scheduled_tasks_but_not_create_edit_or_delete() {
+async fn paired_owner_phone_manages_scheduled_tasks_but_never_gate_scripts_or_webhooks() {
     let h = setup_harness().await;
 
     // Seed one routine directly through the host's scheduled task service (as desktop would).
@@ -1345,107 +1358,187 @@ async fn paired_phone_can_list_toggle_and_run_scheduled_tasks_but_not_create_edi
     assert_eq!(res["ok"], true, "{res}");
     assert_eq!(res["value"]["scheduledTask"]["enabled"], false);
 
-    // 3. UpdateScheduledTask with any non-`enabled` field is denied with permission_denied.
-    ws.send(Message::text(
+    // 3. An owner phone with orchestration:operate and settings:write edits a routine (W2-B09).
+    let res = phone_cmd!(
+        ws,
+        "req-sched-edit-title",
         json!({
             "type": "update_scheduled_task",
             "reqId": "req-sched-edit-title",
             "clientRequestId": "cid-sched-edit-title",
             "scheduledTaskId": task_id,
             "enabled": true,
-            "title": "Tampered from phone"
+            "title": "Edited from phone"
         })
-        .to_string(),
-    ))
-    .await
-    .unwrap();
-    let (res, _) = until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "req-sched-edit-title"
-    })
-    .await;
-    assert_eq!(res["ok"], false);
-    assert_eq!(res["error"]["code"], "permission_denied");
-    assert_eq!(res["error"]["reason"], "not_authorized");
-
-    // Verify neither title nor enabled changed.
+    );
+    assert_eq!(res["ok"], true, "{res}");
     let current = h
         .host
         .scheduled_tasks()
         .get_task(&task_id)
         .unwrap()
         .expect("task still exists");
-    assert_eq!(current.title, "Morning digest");
-    assert!(!current.enabled);
+    assert_eq!(current.title, "Edited from phone");
+    assert!(current.enabled);
 
-    // 4. UpdateScheduledTask with boundThreadId: null (unbind) is denied.
-    ws.send(Message::text(
+    // 4. Unbinding (present-nullable boundThreadId: null) moves where runs and gates execute: local-UI only.
+    let res = phone_cmd!(
+        ws,
+        "req-sched-unbind",
         json!({
             "type": "update_scheduled_task",
             "reqId": "req-sched-unbind",
             "clientRequestId": "cid-sched-unbind",
             "scheduledTaskId": task_id,
-            "enabled": true,
             "boundThreadId": null
         })
-        .to_string(),
-    ))
-    .await
-    .unwrap();
-    let (res, _) = until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "req-sched-unbind"
-    })
-    .await;
-    assert_eq!(res["ok"], false);
+    );
+    assert_eq!(res["ok"], false, "{res}");
     assert_eq!(res["error"]["code"], "permission_denied");
-    assert_eq!(res["error"]["reason"], "not_authorized");
 
-    // 5. CreateScheduledTask and DeleteScheduledTask are denied with permission_denied.
-    ws.send(Message::text(
+    // 4b. A gate script is a shell command this machine runs: setting or clearing it stays local-UI only.
+    for (req, gate) in [
+        ("req-sched-gate-set", json!("echo hi")),
+        ("req-sched-gate-clear", serde_json::Value::Null),
+    ] {
+        let res = phone_cmd!(
+            ws,
+            req,
+            json!({
+                "type": "update_scheduled_task",
+                "reqId": req,
+                "clientRequestId": format!("cid-{req}"),
+                "scheduledTaskId": task_id,
+                "gateScript": gate
+            })
+        );
+        assert_eq!(res["ok"], false, "{res}");
+        assert_eq!(res["error"]["code"], "permission_denied");
+        assert_eq!(res["error"]["reason"], "not_authorized");
+    }
+    let res = phone_cmd!(
+        ws,
+        "req-sched-create-gate",
         json!({
             "type": "create_scheduled_task",
-            "reqId": "req-sched-create",
-            "clientRequestId": "cid-sched-create",
-            "title": "Phone routine",
-            "prompt": "Should be denied",
-            "schedule": { "type": "interval", "everyMs": 60_000 }
+            "reqId": "req-sched-create-gate",
+            "clientRequestId": "cid-sched-create-gate",
+            "prompt": "Gate from phone",
+            "schedule": { "type": "interval", "everyMs": 60_000 },
+            "gateTimeoutMs": 1000
         })
-        .to_string(),
-    ))
-    .await
-    .unwrap();
-    let (res, _) = until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "req-sched-create"
-    })
-    .await;
-    assert_eq!(res["ok"], false);
+    );
+    assert_eq!(res["ok"], false, "{res}");
     assert_eq!(res["error"]["code"], "permission_denied");
-    assert_eq!(res["error"]["reason"], "not_authorized");
-
-    ws.send(Message::text(
-        json!({
-            "type": "delete_scheduled_task",
-            "reqId": "req-sched-delete",
-            "clientRequestId": "cid-sched-delete",
-            "scheduledTaskId": task_id
-        })
-        .to_string(),
-    ))
-    .await
-    .unwrap();
-    let (res, _) = until(&mut ws, |f| {
-        f["type"] == "command_result" && f["reqId"] == "req-sched-delete"
-    })
-    .await;
-    assert_eq!(res["ok"], false);
-    assert_eq!(res["error"]["code"], "permission_denied");
-    assert_eq!(res["error"]["reason"], "not_authorized");
     assert!(
         h.host
             .scheduled_tasks()
             .get_task(&task_id)
             .unwrap()
-            .is_some(),
-        "DeleteScheduledTask must not delete task on a phone connection"
+            .unwrap()
+            .gate_script
+            .is_none()
+    );
+
+    // 5. Create is allowed; a webhook schedule (and with it any signature, secret or secretRef) is
+    //    refused at the phone boundary (webhook routines ship on the desktop, #6383), so a phone
+    //    cannot name a host secret or set up a webhook trigger.
+    let res = phone_cmd!(
+        ws,
+        "req-sched-create",
+        json!({
+            "type": "create_scheduled_task",
+            "reqId": "req-sched-create",
+            "clientRequestId": "cid-sched-create",
+            "title": "Phone routine",
+            "prompt": "Made on the phone",
+            "schedule": { "type": "interval", "everyMs": 60_000 }
+        })
+    );
+    assert_eq!(res["ok"], true, "{res}");
+    let created_id = res["value"]["scheduledTask"]["scheduledTaskId"]
+        .as_str()
+        .expect("created id")
+        .to_owned();
+    let res = phone_cmd!(
+        ws,
+        "req-sched-create-webhook",
+        json!({
+            "type": "create_scheduled_task",
+            "reqId": "req-sched-create-webhook",
+            "clientRequestId": "cid-sched-create-webhook",
+            "prompt": "Webhook from phone",
+            "schedule": {
+                "type": "webhook",
+                "signature": { "header": "x-sig", "secretRef": "host-secret" }
+            }
+        })
+    );
+    assert_eq!(res["ok"], false, "{res}");
+    assert_eq!(res["error"]["code"], "permission_denied", "{res}");
+    assert_eq!(res["error"]["reason"], "not_authorized", "{res}");
+    for (req, frame) in [
+        (
+            "req-sched-create-token-webhook",
+            json!({ "type": "create_scheduled_task", "reqId": "req-sched-create-token-webhook",
+                    "clientRequestId": "cid-sched-create-token-webhook", "prompt": "Token hook",
+                    "schedule": { "type": "webhook" } }),
+        ),
+        (
+            "req-sched-update-webhook",
+            json!({ "type": "update_scheduled_task", "reqId": "req-sched-update-webhook",
+                    "clientRequestId": "cid-sched-update-webhook", "scheduledTaskId": created_id,
+                    "schedule": { "type": "webhook",
+                                  "signature": { "header": "x-sig", "secret": "phone-secret" } } }),
+        ),
+    ] {
+        let res = phone_cmd!(ws, req, frame);
+        assert_eq!(res["ok"], false, "{res}");
+        assert_eq!(res["error"]["reason"], "not_authorized", "{res}");
+    }
+    assert!(
+        !h.host
+            .scheduled_tasks()
+            .get_task(&created_id)
+            .unwrap()
+            .expect("phone routine kept")
+            .schedule
+            .is_webhook(),
+        "a phone never switches a routine to a webhook trigger"
+    );
+
+    // 5b. Rotating a routine that has no webhook trigger is refused, with nothing minted.
+    let res = phone_cmd!(
+        ws,
+        "req-sched-rotate",
+        json!({
+            "type": "rotate_scheduled_task_webhook_token",
+            "reqId": "req-sched-rotate",
+            "clientRequestId": "cid-sched-rotate",
+            "scheduledTaskId": task_id
+        })
+    );
+    assert_eq!(res["ok"], false, "{res}");
+    assert_eq!(res["error"]["code"], "invalid_request", "{res}");
+
+    // 5c. Delete is allowed for the owner phone.
+    let res = phone_cmd!(
+        ws,
+        "req-sched-delete",
+        json!({
+            "type": "delete_scheduled_task",
+            "reqId": "req-sched-delete",
+            "clientRequestId": "cid-sched-delete",
+            "scheduledTaskId": created_id
+        })
+    );
+    assert_eq!(res["ok"], true, "{res}");
+    assert!(
+        h.host
+            .scheduled_tasks()
+            .get_task(&created_id)
+            .unwrap()
+            .is_none()
     );
 
     // 6. RunScheduledTask is allowed on the phone socket.
@@ -1466,6 +1559,85 @@ async fn paired_phone_can_list_toggle_and_run_scheduled_tasks_but_not_create_edi
     .await;
     assert_eq!(res["ok"], true, "{res}");
     assert_eq!(res["value"]["scheduledTaskRun"]["scheduledTaskId"], task_id);
+}
+
+#[tokio::test]
+async fn phone_without_settings_write_only_lists_pauses_and_runs_scheduled_tasks() {
+    let scopes: Vec<String> = default_owner_scopes()
+        .into_iter()
+        .filter(|s| s != "settings:write")
+        .collect();
+    let h = setup_harness_with_phones(
+        &[StoredPhone {
+            id: PHONE_ID.into(),
+            noise_pub: PHONE_KEY.into(),
+            sign_pub: None,
+            name: "Operate-only phone".into(),
+            platform: "ios".into(),
+            paired_at: "2026-12-01T00:00:00Z".into(),
+            last_seen_at: None,
+            trust_level: goat2_contracts::PhoneTrustLevel::Owner.into(),
+            scopes,
+            newer_fields: Default::default(),
+        }],
+        FakeScript::default(),
+    )
+    .await;
+    let task_id = h
+        .host
+        .scheduled_tasks()
+        .create_task(goat2_host::scheduled_tasks::CreateTaskRequest {
+            project_id: "default".into(),
+            title: "Morning digest".into(),
+            prompt: "Summarize overnight checks".into(),
+            enabled: true,
+            schedule: goat2_host::scheduled_tasks::StoredSchedule::Interval { every_ms: 600_000 },
+            notification_policy: goat2_host::scheduled_tasks::StoredNotificationPolicy::AllRuns,
+            ..Default::default()
+        })
+        .expect("seed scheduled task")
+        .scheduled_task_id;
+    let mut ws = dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)
+        .await
+        .unwrap();
+    assert_eq!(next_json(&mut ws).await.unwrap()["type"], "phone_hello");
+
+    let res = phone_cmd!(
+        ws,
+        "req-pause",
+        json!({
+            "type": "update_scheduled_task",
+            "reqId": "req-pause",
+            "clientRequestId": "cid-pause",
+            "scheduledTaskId": task_id,
+            "enabled": false
+        })
+    );
+    assert_eq!(res["ok"], true, "{res}");
+
+    let denied = [
+        json!({ "type": "update_scheduled_task", "reqId": "d1", "clientRequestId": "d1",
+                "scheduledTaskId": task_id, "title": "Tampered" }),
+        json!({ "type": "create_scheduled_task", "reqId": "d2", "clientRequestId": "d2",
+                "prompt": "Denied", "schedule": { "type": "interval", "everyMs": 60_000 } }),
+        json!({ "type": "delete_scheduled_task", "reqId": "d3", "clientRequestId": "d3",
+                "scheduledTaskId": task_id }),
+        json!({ "type": "rotate_scheduled_task_webhook_token", "reqId": "d4",
+                "clientRequestId": "d4", "scheduledTaskId": task_id }),
+    ];
+    for frame in denied {
+        let req = frame["reqId"].as_str().unwrap().to_owned();
+        let res = phone_cmd!(ws, &req, frame);
+        assert_eq!(res["ok"], false, "{res}");
+        assert_eq!(res["error"]["code"], "permission_denied", "{res}");
+    }
+    let task = h
+        .host
+        .scheduled_tasks()
+        .get_task(&task_id)
+        .unwrap()
+        .expect("kept");
+    assert_eq!(task.title, "Morning digest");
 }
 
 #[tokio::test]

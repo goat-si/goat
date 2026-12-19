@@ -10,7 +10,8 @@ extension PreviewGoatCoreClient {
                 throw GoatCoreError.environmentOffline(environmentID: machineID)
             }
             // A side chat the demo started opens like any thread; its prompt is its first message (P10T1-01).
-            let allThreads = snapshot.threads + page2Threads + Array(sideChatChildByParentID.values)
+            // Agent child threads open from the Agents sheet (PreviewGoatCoreClient+ThreadAgents.swift).
+            let allThreads = snapshot.threads + page2Threads + Array(sideChatChildByParentID.values) + agentChildren.all
             guard let summary = allThreads.first(where: { $0.id == threadID }) else {
                 throw GoatCoreError.rpcFailure(message: "This thread was not found.")
             }

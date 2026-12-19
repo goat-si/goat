@@ -1,6 +1,8 @@
 import { CardPreview } from "../../CardPreview.tsx";
 import { HostErrorText } from "../../i18n/HostErrorText";
 import { useRef, useState, type CSSProperties, type ReactNode } from "react";
+import type { AppEventAttemptView } from "@goat2/contracts-rs";
+import { useOptionalHostClient } from "../../host/HostProvider.tsx";
 import type { WebLocale } from "../../i18n/index.ts";
 import { FAINT, INK, LINE, MUTED, Toggle, text } from "../../providers/ui.tsx";
 import {
@@ -13,6 +15,8 @@ import {
   type PillTone,
 } from "../projects/styles.tsx";
 import type { RoutinesCopy } from "./copy.ts";
+import { AppEventAttemptsDrawer } from "./AppEventAttemptsDrawer.tsx";
+import { listAppEventAttempts } from "./appEventHost.ts";
 import {
   formatRoutineSchedule,
   formatRoutineTimestamp,
@@ -127,15 +131,33 @@ export function RoutineRowCard({
   onReplayWebhookDelivery,
   preCheckSlot,
 }: RoutineRowCardProps) {
+  const hostClient = useOptionalHostClient();
   const [togglePending, setTogglePending] = useState(false);
   const [runPending, setRunPending] = useState(false);
   const [botPending, setBotPending] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [deletePending, setDeletePending] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [attemptsOpen, setAttemptsOpen] = useState(false);
+  const [attemptsOpening, setAttemptsOpening] = useState(false);
+  const [drawerInitial, setDrawerInitial] = useState<{
+    readonly initialAttempts: readonly AppEventAttemptView[];
+    readonly initialLoadState: "ready" | "disconnected" | "unavailable" | "error";
+  } | null>(null);
   const inFlightRef = useRef(false);
 
-  const busy = togglePending || runPending || deletePending || botPending;
+  const busy = togglePending || runPending || deletePending || botPending || attemptsOpening;
+
+  const openAttempts = async () => {
+    if (attemptsOpening) return;
+    setAttemptsOpening(true);
+    const result = await listAppEventAttempts(hostClient, routine.id);
+    setDrawerInitial(result.ok
+      ? { initialAttempts: result.value, initialLoadState: "ready" }
+      : { initialAttempts: [], initialLoadState: result.kind });
+    setAttemptsOpening(false);
+    setAttemptsOpen(true);
+  };
 
   const handleChangeBot = async (value: string) => {
     if (!onChangeBot || busy || inFlightRef.current) return;
@@ -229,8 +251,8 @@ export function RoutineRowCard({
   const scheduleSummary = formatRoutineSchedule(routine.schedule, locale);
   const nextRunText = !routine.enabled
     ? copy.pausedText
-    : routine.schedule.type === "webhook"
-      ? copy.webhookTriggerText
+    : routine.schedule.type === "webhook" || routine.schedule.type === "app_event"
+      ? routine.schedule.type === "webhook" ? copy.webhookTriggerText : copy.appEvent.triggerText
       : formatRoutineTimestamp(routine.nextRunAt, locale);
 
   return (
@@ -307,6 +329,11 @@ export function RoutineRowCard({
             label={copy.toggleLabel(routine.title)}
             onChange={(next) => void handleToggle(next)}
           />
+          {routine.schedule.type === "app_event" ? (
+            <button type="button" data-app-event-attempts-open="" disabled={busy} onClick={() => void openAttempts()} style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy) }}>
+              {attemptsOpening ? copy.appEvent.attemptsLoading : copy.appEvent.attemptsButton}
+            </button>
+          ) : null}
           <button
             type="button"
             data-routine-btn="secondary"
@@ -482,6 +509,17 @@ export function RoutineRowCard({
             </button>
           </div>
         </div>
+      ) : null}
+      {attemptsOpen && drawerInitial && routine.schedule.type === "app_event" ? (
+        <AppEventAttemptsDrawer
+          scheduledTaskId={routine.id}
+          title={routine.title}
+          locale={locale}
+          copy={copy}
+          hostClient={hostClient}
+          {...drawerInitial}
+          onClose={() => setAttemptsOpen(false)}
+        />
       ) : null}
     </article>
   );

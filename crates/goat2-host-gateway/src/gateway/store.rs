@@ -131,12 +131,14 @@ impl GatewayStore {
         })
     }
 
-    /// Atomically claim replay keys with independent expirations and persist the delivery.
+    /// Atomically claim replay keys with independent expirations and persist the delivery,
+    /// with the delivery's own proof that a signature scheme (not a URL token alone) verified it.
     pub(super) fn enqueue_webhook_with_replay_expirations(
         &self,
         delivery: &PendingWebhook,
         keys: &[(String, u64)],
         now_ms: u64,
+        signature_verified: bool,
     ) -> Result<bool, GatewayStoreError> {
         let now = i64::try_from(now_ms)
             .map_err(|_| GatewayStoreError::CorruptData("timestamp overflow"))?;
@@ -193,6 +195,11 @@ impl GatewayStore {
         if inserted == 0 {
             return Ok(false);
         }
+        tx.execute(
+            "INSERT OR REPLACE INTO webhook_signature_proofs (delivery_id, verified) VALUES (?1, ?2)",
+            params![delivery.delivery_id, signature_verified],
+        )
+        .map_err(|_| GatewayStoreError::Sqlite)?;
         for ((key, _), expires) in keys.iter().zip(expirations) {
             tx.execute("INSERT INTO webhook_replay_nonces (webhook_id, replay_key, expires_at_ms) VALUES (?1, ?2, ?3)", params![delivery.webhook_id, key, expires]).map_err(|_| GatewayStoreError::Sqlite)?;
         }

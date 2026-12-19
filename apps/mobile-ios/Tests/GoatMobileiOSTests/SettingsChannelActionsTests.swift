@@ -127,13 +127,16 @@ extension SettingsChannelActionsTests {
         await model.run(.configureByob(platform: .slack, connectionID: nil, botToken: "fixture-bot", appToken: "fixture-app", signingSecret: nil))
         #expect(captured == .configureByob(platform: .slack, connectionID: nil, botToken: "fixture-bot", appToken: "fixture-app", signingSecret: nil))
     }
-    @Test func unsupportedNativeSchemeCannotBeginChannelOAuth() async {
+    /// A return scheme this build does not register cannot begin Slack or Discord sign-in (P12U-02). Telegram links by
+    /// code and needs no return URL.
+    @Test func unregisteredSchemeCannotBeginChannelOAuth() async {
         var invoked = false
         let model = SettingsBotChannelsModel(load: { .noComputer }, callbackScheme: "goat2-native-dev", run: { _ in
             invoked = true
             return .message("unexpected")
-        })
+        }, acceptsScheme: { _ in false })
         #expect(!model.canConnect(.slack))
+        #expect(!model.canConnect(.discord))
         #expect(model.canConnect(.telegram))
         await model.connect(.slack)
         #expect(!invoked)

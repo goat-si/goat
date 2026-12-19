@@ -279,16 +279,19 @@ impl Goat2PhoneEngine {
                     .access_policy()
                     .check_mutation(&ctx.thread, &binding.device_id)
                     .await;
+                let device_stopped = self.is_device_stopped(&binding.device_id)
+                    || summary_lock_is_paused(&summary, &binding.device_id);
                 reconcile_describe_summary(
                     &mut summary,
                     &binding.device_id,
                     &decision,
                     self.is_emergency_stopped(),
-                    self.is_device_stopped(&binding.device_id),
+                    device_stopped,
                 );
-                let collab = self.collab_state(
+                let collab = self.collab_state_with_paused(
                     &binding.device_id,
                     matches!(decision, PhoneAccessDecision::Denied { .. }),
+                    device_stopped,
                 );
                 if let Some(obj) = summary.as_object_mut() {
                     obj.insert("collabState".into(), json!(collab.as_str()));

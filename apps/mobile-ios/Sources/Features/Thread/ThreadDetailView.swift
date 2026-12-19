@@ -62,22 +62,12 @@ public struct ThreadDetailView: View {
                             availableWidth: Double(floatingWidth), control: floatingState, stopping: backgroundStopping
                         ),
                         onOpenStatus: openBackgroundWork,
-                        onWidth: { floatingWidth = $0 }
+                        onWidth: { floatingWidth = ThreadFloatingControlLogic.availableWidth(measured: $0) }
                     )
                     .threadFeedTapExcluded()
                 }
                 .overlay(alignment: .top) {
                     findBar
-                }
-                // RN mounts the Git action toast over the screen under the header (ThreadRouteScreen.tsx:1220-1224).
-                .overlay(alignment: .top) {
-                    ThreadGitProgressOverlay(
-                        thread: gitActionThread,
-                        store: .shared,
-                        openChangeRequest: resolvedDestinations.openChangeRequest
-                    )
-                    .padding(.horizontal, 12)
-                    .padding(.top, 8)
                 }
         } pending: {
             // RN shows the background card first in the composer cards when the capsule has no room
@@ -122,6 +112,19 @@ public struct ThreadDetailView: View {
             .onChange(of: viewModel.isComposerSlotHidden) { _, hidden in
                 if hidden { viewModel.requestComposerBlur() }
             }
+        }
+        // RN mounts the Git action toast on the screen, before and outside the thread's content, under the header
+        // (ThreadRouteScreen.tsx:1220-1224). Over the column, not the feed: an overlay on the feed's scroll view
+        // left its text and buttons out of the accessibility tree.
+        .overlay(alignment: .top) {
+            ThreadGitProgressOverlay(
+                thread: gitActionThread,
+                store: .shared,
+                openChangeRequest: resolvedDestinations.openChangeRequest
+            )
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
+            .accessibilitySortPriority(1)
         }
         .onChange(of: viewModel.keyboardDismissRequests) { _, _ in
             (navigator?.effects ?? .platformDefault).dismissKeyboard()
@@ -236,10 +239,9 @@ public struct ThreadDetailView: View {
         let entries = resolvedDestinations.floating
         var input = ThreadFloatingControlInput()
         input.isDraft = chrome.snapshot.isDraft
-        // RN `contentPresentationKind === "ready"`: the thread loaded and shows its feed, not the empty placeholder.
-        if case .loaded(let detail) = viewModel.loadState {
-            input.isReady = ThreadFeedPlaceholderView.loadedContent(for: detail) == nil
-        }
+        // RN `contentPresentationKind === "ready"` means the thread detail loaded, with or without messages
+        // (threadContentPresentation.ts:22-25); the background status uses the same rule.
+        input.isReady = ThreadFloatingControlLogic.isBackgroundReady(viewModel.loadState)
         input.followsEnd = viewModel.scrollState.isPinnedToBottom
         input.devicePreviewCount = floating.devicePreviewCount
         input.browserTabCount = floating.browserTabCount
@@ -259,11 +261,13 @@ public struct ThreadDetailView: View {
         func open(_ action: (() -> Void)?) -> () -> Void {
             { viewModel.requestKeyboardDismissal(); action?() }
         }
+        let machine = floatingThread.environmentId
+        func onMachine(_ action: ((String) -> Void)?) -> (() -> Void)? { action.map { open in { open(machine) } } }
         return FloatingControlActions(
-            openDevicePreview: open(entries.openDevicePreview),
-            openBrowserPreview: open(entries.openBrowserPreview),
-            openAgents: open(entries.openAgents.map { open in { open(floatingThread.environmentId) } }),
-            openQueue: open(entries.openQueue),
+            openDevicePreview: open(onMachine(entries.openDevicePreview)),
+            openBrowserPreview: open(onMachine(entries.openBrowserPreview)),
+            openAgents: open(onMachine(entries.openAgents)),
+            openQueue: open(onMachine(entries.openQueue)),
             stop: stopBackgroundWork,
             scrollToEnd: {
                 // RN `handleScrollToEnd` plays a selection haptic (ThreadDetailScreen.tsx:1382-1383).
@@ -343,7 +347,8 @@ public struct ThreadDetailView: View {
 
     /// RN opens the side chat a /side or /btw started (`useSideChatCommand.ts`, `useOpenLinkedThread.ts:21-34`).
     private var sideChatOpener: ((ThreadSummary) -> Void)? {
-        destinations.openThread.map { open in { child in open(child.id) } }
+        let machine = floatingThread.environmentId
+        return destinations.openThread.map { open in { child in open(child.id, machine) } }
     }
 
     private var navigationTitle: String {

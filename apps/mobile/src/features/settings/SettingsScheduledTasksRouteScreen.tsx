@@ -1,14 +1,18 @@
 import { useScheduledTaskBase } from "./useScheduledTaskBase";
 import { useFormattingLocale, useSafeGT } from "../../i18n/safeGT";
 import * as Schema from "effect/Schema";
-import { AuthOrchestrationOperateScope, ScheduledTaskNotificationPolicy } from "@goat2/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  AuthSettingsWriteScope,
+  ScheduledTaskNotificationPolicy,
+} from "@goat2/contracts";
 import { FormField, SelectRow } from "./ScheduledTaskFormFields";
 import { ScheduledTaskContextSections } from "./ScheduledTaskContextSections";
 import { ScheduledTaskNotificationPolicySection } from "./ScheduledTaskNotificationPolicySection";
 import { scheduledTaskRunPresentation } from "@goat2/client/scheduled-task-run";
 import * as Dialog from "../../components/ui/Dialog";
 import { useAtomValue } from "@effect/atom-react";
-import { readEnvironmentScope } from "../../state/session";
+import { readEnvironmentScope, useEnvironmentsWithScope } from "../../state/session";
 import type {
   EnvironmentId,
   ProjectId,
@@ -104,7 +108,9 @@ import {
   timePickerValue,
 } from "./scheduledTaskPresentation";
 import { OperationalRoutinesSection } from "../routines/OperationalRoutinesSection";
+import { WebhookSecretOnceSheet } from "./WebhookSecretOnceSheet";
 import { PLAN_MODE_ENABLED } from "../../state/legacy-plan-mode";
+import { useHostRoutineCrudCapabilities } from "../../state/hostRoutineCrud";
 import {
   canCreateRoutinesInTargets,
   isGoat2PairedPhonePresentation,
@@ -212,13 +218,30 @@ export function SettingsScheduledTasksRouteScreen() {
     selectedTargets,
     selectedProjectKey === null ? null : selectedGroup,
   );
-  const canCreate = canCreateRoutinesInTargets(visibleEnvironments);
-  const { startEditor, resetEditor } = useScheduledTaskEditor();
+  const routineCrud = useHostRoutineCrudCapabilities(
+    visibleEnvironments.map((target) => target.environmentId),
+  );
+  const writableEnvironments = useEnvironmentsWithScope(
+    visibleEnvironments,
+    AuthSettingsWriteScope,
+  );
+  const canUseRoutineTarget = (target: SettingsTarget) =>
+    !isGoat2PairedPhonePresentation(target) ||
+    (routineCrud.get(target.environmentId) === true &&
+      writableEnvironments.has(target.environmentId));
+  const canCreate = canCreateRoutinesInTargets(visibleEnvironments, canUseRoutineTarget);
+  const { startEditor, draftForEnvironment } = useScheduledTaskEditor();
   const navigation = useNavigation<NativeStackNavigationProp<ScheduledTaskRoutes>>();
   const insets = useSafeAreaInsets();
   const newTask = () => {
     if (!canCreate) return;
-    resetEditor();
+    const target = visibleEnvironments.find(canUseRoutineTarget);
+    if (!target) return;
+    startEditor({
+      environmentId: target.environmentId,
+      environmentLabel: target.label,
+      draft: draftForEnvironment(target.environmentId),
+    });
     navigation.navigate("SettingsScheduledTaskNew");
   };
 
@@ -280,6 +303,26 @@ export function SettingsScheduledTasksRouteScreen() {
                       )
                       .map((member) => member.project.id) ?? []);
               if (isGoat2PairedPhonePresentation(environment)) {
+                if (routineCrud.get(environment.environmentId) === true) {
+                  return (
+                    <EnvironmentTasks
+                      key={environment.environmentId}
+                      environment={environment}
+                      now={now}
+                      projectIds={projectIds}
+                      goat2Phone
+                      mobileRoutineCrud
+                      onEdit={(task) => {
+                        startEditor({
+                          environmentId: environment.environmentId,
+                          environmentLabel: environment.label,
+                          draft: editDraft(task),
+                        });
+                        navigation.navigate("SettingsScheduledTaskEdit");
+                      }}
+                    />
+                  );
+                }
                 return (
                   <OperationalRoutinesSection
                     key={environment.environmentId}
@@ -337,9 +380,21 @@ function SettingsScheduledTaskEditorScreen({ title }: { readonly title: string }
   const { editor, voiceOwnerKey, readEditor, setEditor, hasChanges, draftForEnvironment } =
     taskEditor;
   const { availableTargets: allTargets } = useSettingsEnvironmentFilter();
-  const availableTargets = allTargets.filter(
-    (target) => !isGoat2PairedPhonePresentation(target),
+  const routineCrud = useHostRoutineCrudCapabilities(
+    allTargets.map((target) => target.environmentId),
   );
+  const writableEnvironments = useEnvironmentsWithScope(allTargets, AuthSettingsWriteScope);
+  const availableTargets = allTargets.filter(
+    (target) =>
+      !isGoat2PairedPhonePresentation(target) ||
+      (routineCrud.get(target.environmentId) === true &&
+        writableEnvironments.has(target.environmentId)),
+  );
+  const editorTarget = editor
+    ? allTargets.find((target) => target.environmentId === editor.environmentId)
+    : undefined;
+  const goat2Phone = isGoat2PairedPhonePresentation(editorTarget);
+  const mobileRoutineCrud = editor ? (routineCrud.get(editor.environmentId) ?? null) : null;
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   // Set once the save lands, so the removal guard lets the editor close.
@@ -444,6 +499,8 @@ function SettingsScheduledTaskEditorScreen({ title }: { readonly title: string }
                 ?.label ?? editor.environmentLabel
             }
             availableTargets={availableTargets}
+            goat2Phone={goat2Phone}
+            mobileRoutineCrud={mobileRoutineCrud}
             draft={editor.draft}
             saving={taskEditor.saving}
             setSaving={taskEditor.setSaving}
@@ -485,7 +542,9 @@ function SettingsScheduledTaskEditorScreen({ title }: { readonly title: string }
           <Text className="px-2 text-base text-foreground-muted">
             {availableTargets.length === 0
               ? gt("Connect an environment to create a scheduled task.")
-              : gt("No environments match the current filters. Change the filters to create a task.")}
+              : gt(
+                  "No environments match the current filters. Change the filters to create a task.",
+                )}
           </Text>
         )}
       </ScrollView>
@@ -493,10 +552,12 @@ function SettingsScheduledTaskEditorScreen({ title }: { readonly title: string }
   );
 }
 
-function TaskForm({
+export function TaskForm({
   environmentId,
   environmentLabel,
   availableTargets,
+  goat2Phone,
+  mobileRoutineCrud,
   draft,
   saving,
   setSaving,
@@ -509,6 +570,8 @@ function TaskForm({
   readonly environmentId: EnvironmentId;
   readonly environmentLabel: string;
   readonly availableTargets: readonly SettingsTarget[];
+  readonly goat2Phone: boolean;
+  readonly mobileRoutineCrud: boolean | null;
   readonly draft: Draft;
   readonly saving: boolean;
   readonly setSaving: (saving: boolean) => void;
@@ -527,9 +590,11 @@ function TaskForm({
   const { projects, baseLoading, worktreeBase } = useScheduledTaskBase(environmentId, draft);
   const config = useEnvironmentServerConfig(environmentId);
   const threadModes = config?.environment?.capabilities?.scheduledTaskThreadModes === true;
-  const canOperate = useAtomValue(
+  const canWrite = useAtomValue(
     serverEnvironment.upsertScheduledTask.permissionAtom(environmentId),
   );
+  const canManage = canWrite && (!goat2Phone || mobileRoutineCrud === true);
+  const webhookReadOnly = goat2Phone && draft.task?.schedule.type === "webhook";
   const upsert = useAtomCommand(serverEnvironment.upsertScheduledTask, {
     label: "scheduled task upsert",
     reportFailure: false,
@@ -553,6 +618,8 @@ function TaskForm({
 
   const save = async () => {
     if (
+      !canManage ||
+      webhookReadOnly ||
       !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) ||
       submissionPending.current ||
       saving ||
@@ -612,6 +679,8 @@ function TaskForm({
     }
     const input: ScheduledTaskUpsertInput = {
       ...(draft.task ? { id: draft.task.id, requireExisting: true } : {}),
+      // A GOAT 2 host's edit sends only what changed since the editor opened the task.
+      ...(draft.task && goat2Phone ? { baselineTask: draft.task } : {}),
       title: draft.title.trim(),
       prompt: draft.prompt.trim(),
       projectId: context.projectId,
@@ -725,16 +794,23 @@ function TaskForm({
           onPickModel={() => navigation.navigate("SettingsScheduledTaskModel")}
           onPickBranch={() => navigation.navigate("SettingsScheduledTaskBranch")}
           baseBranch={baseLoading ? null : worktreeBase}
+          fixedRunContext={goat2Phone === true}
         />
 
         <SettingsSection title={gt("Schedule")}>
           <View className="px-4 py-3">
             <SegmentedControl
-              options={[
-                { value: "fixed_time", label: gt("At a time") },
-                { value: "interval", label: gt("Interval") },
-                { value: "webhook", label: gt("On webhook") },
-              ]}
+              options={
+                webhookReadOnly
+                  ? [{ value: "webhook" as const, label: gt("On webhook") }]
+                  : [
+                      { value: "fixed_time" as const, label: gt("At a time") },
+                      { value: "interval" as const, label: gt("Interval") },
+                      ...(!goat2Phone
+                        ? [{ value: "webhook" as const, label: gt("On webhook") }]
+                        : []),
+                    ]
+              }
               selected={draft.schedule.mode}
               onSelect={(mode) => {
                 setTimePickerOpen(false);
@@ -840,7 +916,8 @@ function TaskForm({
                     : draft.task
                 }
                 signatureConfigured={draft.schedule.signature !== null}
-                disabled={!canOperate || saving || environmentUnavailable}
+                disabled={!canManage || saving || environmentUnavailable}
+                goat2Phone={goat2Phone}
               />
               <FormField
                 label={gt("Skip requests older than (minutes)")}
@@ -946,13 +1023,23 @@ function TaskForm({
             {gt("Time uses the environment's time zone, which may differ from your phone's.")}
           </Text>
         ) : null}
+        {webhookReadOnly ? (
+          <Text className="px-2 text-sm text-foreground-muted">
+            {gt("This host supports rotating this webhook's URL, but not editing its schedule.")}
+          </Text>
+        ) : null}
       </View>
       <Button
         tone="primary"
         fullWidth
         loading={saving}
         disabled={
-          !canOperate || dictationPending || taskMissing || environmentUnavailable || baseLoading
+          !canManage ||
+          webhookReadOnly ||
+          dictationPending ||
+          taskMissing ||
+          environmentUnavailable ||
+          baseLoading
         }
         onPress={() => void save()}
         label={saving ? gt("Saving…") : draft.task ? gt("Save changes") : gt("Create task")}
@@ -961,107 +1048,171 @@ function TaskForm({
   );
 }
 
-function WebhookScheduleDetails({
+export function WebhookScheduleDetails({
   environmentId,
   task,
   signatureConfigured,
   disabled,
+  goat2Phone = false,
 }: {
   readonly environmentId: EnvironmentId;
   readonly task: ScheduledTask | null;
   readonly signatureConfigured: boolean;
   readonly disabled: boolean;
+  /**
+   * A paired phone on a GOAT 2 host rotates only a signed routine's signing secret (shown once);
+   * the URL token rotates at the desktop. Other hosts keep URL rotation.
+   */
+  readonly goat2Phone?: boolean;
 }) {
   const gt = useSafeGT();
   const [rotating, setRotating] = useState(false);
-  const rotate = useAtomCommand(serverEnvironment.rotateScheduledTaskWebhookToken, {
+  const [webhookSecretOnce, setWebhookSecretOnce] = useState<string | null>(null);
+  const [secretAlreadyRevealed, setSecretAlreadyRevealed] = useState(false);
+  const rotateUrl = useAtomCommand(serverEnvironment.rotateScheduledTaskWebhookToken, {
     label: "scheduled task rotate webhook token",
     reportFailure: false,
   });
+  const rotateSecret = useAtomCommand(serverEnvironment.rotateScheduledTaskWebhookSecret, {
+    label: "scheduled task rotate webhook secret",
+    reportFailure: false,
+  });
+  const canRotate = !goat2Phone || signatureConfigured;
   const preparedConnection = usePreparedConnection(environmentId);
   const httpBaseUrl =
     preparedConnection._tag === "Some" ? preparedConnection.value.httpBaseUrl : null;
   const webhook = task?.schedule.type === "webhook" ? task.webhook : undefined;
   const resolved = webhook ? webhookAddress(webhook, httpBaseUrl) : null;
   return (
-    <View className="gap-2 border-t border-border-subtle px-4 py-3">
-      <Text className="text-sm text-foreground-muted">
-        {gt("The prompt can use {variables}. The filled-in prompt is all the agent sees.", {
-          variables: "{{body.a.b}}, {{headers.name}}, {{query.name}}, {{body}}, {{request}}",
-        })}
-      </Text>
-      {task === null || resolved === null ? (
+    <>
+      <View className="gap-2 border-t border-border-subtle px-4 py-3">
         <Text className="text-sm text-foreground-muted">
-          {gt("Save the task to get its webhook URL.")}
+          {gt("The prompt can use {variables}. The filled-in prompt is all the agent sees.", {
+            variables: "{{body.a.b}}, {{headers.name}}, {{query.name}}, {{body}}, {{request}}",
+          })}
         </Text>
-      ) : (
-        <>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={gt("Copy webhook URL")}
-            accessibilityHint={gt("Copies the URL to the clipboard")}
-            disabled={!resolved.copyable}
-            onPress={() => void tryCopyTextWithHaptic(resolved.address)}
-            className="gap-1 active:opacity-70"
-          >
-            <Text className="text-lg text-foreground">
-              {resolved.copyable ? gt("Webhook URL") : gt("Webhook path")}
-            </Text>
-            <Text className="text-sm text-foreground-muted" numberOfLines={2} selectable>
-              {resolved.address}
-            </Text>
-          </Pressable>
-          {resolved.note !== null ? (
-            <Text className="text-sm text-foreground-muted">{resolved.note}</Text>
-          ) : null}
-          <Button
-            label={rotating ? gt("Rotating…") : gt("Rotate URL")}
-            tone="danger"
-            disabled={disabled || rotating}
-            onPress={() =>
-              Dialog.alert(gt("Rotate URL?"), gt("The current URL stops working immediately."), [
-                { text: gt("Cancel"), style: "cancel" },
-                {
-                  text: gt("Rotate"),
-                  style: "destructive",
-                  onPress: () => {
-                    setRotating(true);
-                    void rotate({ environmentId, input: { id: task.id } }).then((result) => {
-                      setRotating(false);
-                      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-                        Dialog.alert(
-                          gt("Could not rotate URL"),
-                          String(squashAtomCommandFailure(result)),
-                        );
-                      }
-                    });
-                  },
-                },
-              ])
-            }
-            loading={rotating}
-          />
-        </>
-      )}
-      {signatureConfigured ? (
-        <Text className="text-sm text-foreground-muted">
-          {gt("Signature check configured on desktop/web.")}
-        </Text>
+        {task === null || resolved === null ? (
+          <Text className="text-sm text-foreground-muted">
+            {gt("Save the task to get its webhook URL.")}
+          </Text>
+        ) : (
+          <>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={gt("Copy webhook URL")}
+              accessibilityHint={gt("Copies the URL to the clipboard")}
+              disabled={!resolved.copyable}
+              onPress={() => void tryCopyTextWithHaptic(resolved.address)}
+              className="gap-1 active:opacity-70"
+            >
+              <Text className="text-lg text-foreground">
+                {resolved.copyable ? gt("Webhook URL") : gt("Webhook path")}
+              </Text>
+              <Text className="text-sm text-foreground-muted" numberOfLines={2} selectable>
+                {resolved.address}
+              </Text>
+            </Pressable>
+            {resolved.note !== null ? (
+              <Text className="text-sm text-foreground-muted">{resolved.note}</Text>
+            ) : null}
+            {canRotate ? (
+              <Button
+                label={
+                  rotating
+                    ? gt("Rotating…")
+                    : goat2Phone
+                      ? gt("Rotate signing secret")
+                      : gt("Rotate URL")
+                }
+                tone="danger"
+                disabled={disabled || rotating}
+                onPress={() =>
+                  Dialog.alert(
+                    goat2Phone ? gt("Rotate signing secret?") : gt("Rotate URL?"),
+                    goat2Phone
+                      ? gt("Senders using the current secret are refused immediately.")
+                      : gt("The current URL stops working immediately."),
+                    [
+                      { text: gt("Cancel"), style: "cancel" },
+                      {
+                        text: gt("Rotate"),
+                        style: "destructive",
+                        onPress: () => {
+                          setRotating(true);
+                          setSecretAlreadyRevealed(false);
+                          const input = { environmentId, input: { id: task.id } };
+                          if (!goat2Phone) {
+                            void rotateUrl(input).then((result) => {
+                              setRotating(false);
+                              if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+                                Dialog.alert(
+                                  gt("Could not rotate URL"),
+                                  String(squashAtomCommandFailure(result)),
+                                );
+                              }
+                            });
+                            return;
+                          }
+                          void rotateSecret(input).then((result) => {
+                            setRotating(false);
+                            if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+                              Dialog.alert(
+                                gt("Could not rotate signing secret"),
+                                String(squashAtomCommandFailure(result)),
+                              );
+                            } else if (result._tag === "Success") {
+                              if (result.value.webhookSecretOnce !== undefined) {
+                                setWebhookSecretOnce(result.value.webhookSecretOnce);
+                              } else if (result.value.secretAlreadyRevealed) {
+                                setSecretAlreadyRevealed(true);
+                              }
+                            }
+                          });
+                        },
+                      },
+                    ],
+                  )
+                }
+                loading={rotating}
+              />
+            ) : null}
+            {secretAlreadyRevealed ? (
+              <Text className="text-sm text-foreground-muted">
+                {gt("This rotation already happened. Rotate again for a new secret.")}
+              </Text>
+            ) : null}
+          </>
+        )}
+        {signatureConfigured ? (
+          <Text className="text-sm text-foreground-muted">
+            {gt("Signature check configured on desktop/web.")}
+          </Text>
+        ) : null}
+      </View>
+      {webhookSecretOnce !== null ? (
+        <WebhookSecretOnceSheet
+          secret={webhookSecretOnce}
+          onClose={() => setWebhookSecretOnce(null)}
+        />
       ) : null}
-    </View>
+    </>
   );
 }
 
-function EnvironmentTasks({
+export function EnvironmentTasks({
   environment,
   now,
   projectIds,
   onEdit,
+  goat2Phone = false,
+  mobileRoutineCrud = null,
 }: {
   readonly environment: SettingsTarget;
   readonly now: number;
   readonly projectIds: readonly ProjectId[] | null;
   readonly onEdit: (task: ScheduledTask) => void;
+  readonly goat2Phone?: boolean;
+  readonly mobileRoutineCrud?: boolean | null;
 }) {
   const gt = useSafeGT();
   const formattingLocale = useFormattingLocale();
@@ -1072,8 +1223,15 @@ function EnvironmentTasks({
   const visibleTasks = tasks.data?.tasks.filter(
     (task) => projectIds === null || projectIds.includes(task.projectId),
   );
-  const canOperate = useAtomValue(
+  const canWrite = useAtomValue(
     serverEnvironment.upsertScheduledTask.permissionAtom(environmentId),
+  );
+  const canManage = canWrite && (!goat2Phone || mobileRoutineCrud === true);
+  const canToggle = useAtomValue(
+    serverEnvironment.setScheduledTaskEnabled.permissionAtom(environmentId),
+  );
+  const canRunNow = useAtomValue(
+    serverEnvironment.runScheduledTaskNow.permissionAtom(environmentId),
   );
   const setEnabled = useAtomCommand(serverEnvironment.setScheduledTaskEnabled, {
     label: "scheduled task enabled",
@@ -1095,6 +1253,12 @@ function EnvironmentTasks({
 
   const act = async (task: ScheduledTask, action: "run" | "toggle" | "delete") => {
     if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return;
+    if (
+      (action === "delete" && !canManage) ||
+      (action === "toggle" && !canToggle) ||
+      (action === "run" && !canRunNow)
+    )
+      return;
     const result =
       action === "run"
         ? await runNow({ environmentId, input: { id: task.id } })
@@ -1114,6 +1278,11 @@ function EnvironmentTasks({
   return (
     <SettingsSection
       title={environment.label}
+      footer={
+        goat2Phone && !canWrite
+          ? gt("Settings write permission is required on this device.")
+          : undefined
+      }
       titleIcon={
         <EnvironmentMachineSymbol
           kind={resolveEnvironmentMachineKind(environment.serverConfig)}
@@ -1151,10 +1320,12 @@ function EnvironmentTasks({
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={gt("Edit {title}", { title: task.title })}
+              accessibilityState={{ disabled: !canManage }}
+              disabled={!canManage}
               onPress={() => {
-                onEdit(task);
+                if (canManage) onEdit(task);
               }}
-              className="min-w-0 flex-1 gap-1 active:opacity-70"
+              className="min-w-0 flex-1 gap-1 active:opacity-70 disabled:opacity-50"
             >
               <Text className="text-lg font-goat-medium text-foreground" numberOfLines={1}>
                 {task.title}
@@ -1180,25 +1351,25 @@ function EnvironmentTasks({
             </Pressable>
             <Menu
               actions={[
-                { id: "edit", title: gt("Edit") },
+                { id: "edit", title: gt("Edit"), attributes: { disabled: !canManage } },
                 {
                   id: "toggle",
                   title: task.enabled ? gt("Pause") : gt("Resume"),
-                  attributes: { disabled: !canOperate },
+                  attributes: { disabled: !canToggle },
                 },
                 ...(task.schedule.type === "webhook"
                   ? []
-                  : [{ id: "run", title: gt("Run now"), attributes: { disabled: !canOperate } }]),
+                  : [{ id: "run", title: gt("Run now"), attributes: { disabled: !canRunNow } }]),
                 {
                   id: "delete",
                   title: gt("Delete"),
-                  attributes: { destructive: true, disabled: !canOperate },
+                  attributes: { destructive: true, disabled: !canManage },
                 },
               ]}
               onPressAction={({ nativeEvent }) => {
                 const action = nativeEvent.event;
                 if (action === "edit") {
-                  onEdit(task);
+                  if (canManage) onEdit(task);
                 } else if (action === "delete") {
                   Dialog.alert(gt("Delete task?"), task.title, [
                     { text: gt("Cancel"), style: "cancel" },

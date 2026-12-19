@@ -277,7 +277,8 @@ enum ThreadFeedNavigation {
         if let caller { return caller }
         guard let navigator, navigator.canOpen(.thread) else { return nil }
         return { threadID in
-            _ = navigator.navigate(.thread(.existing(GoatThreadRef(environmentId: environmentID, threadId: threadID))))
+            // Shell hook (S1, P15B-01): back to the thread below instead of a duplicate card (RN `useOpenLinkedThread`).
+            navigator.openLinkedThread(GoatThreadRef(environmentId: environmentID, threadId: threadID))
         }
     }
 

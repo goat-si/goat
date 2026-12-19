@@ -1,5 +1,6 @@
-// Fenced live visuals in assistant Markdown (`live-html`, `chart-json`), split out of the text ahead of the native
-// Markdown renderer. Pure, so a bot bubble can ask whether it holds one without loading the renderer.
+// Fenced live visuals in assistant Markdown (`live-html`, `chart-json`, `genui`, `interactive-card`), split out of
+// the text ahead of the native Markdown renderer. Pure, so a bot bubble can ask whether it holds one without loading
+// the renderer.
 import { parseLiveVisualFenceMeta } from "@goat2/client";
 import type { LiveVisualMode } from "./LiveVisualWebView";
 
@@ -26,9 +27,67 @@ export type LiveVisualBlockSegment =
       readonly closed: boolean;
       readonly isFinal: boolean;
       readonly sourceOffset: number;
+    }
+  | {
+      readonly kind: "genui";
+      readonly code: string;
+      readonly language: "genui" | "interactive-card";
+      readonly title?: string | undefined;
+      readonly closed: boolean;
+      readonly isFinal: boolean;
+      readonly sourceOffset: number;
     };
 
-const LIVE_VISUAL_QUICK_CHECK = /live-html|chart-json/i;
+export const MAX_GENUI_CARDS_PER_MESSAGE = 8;
+export const MAX_GENUI_SOURCE_BYTES_PER_MESSAGE = 262_144;
+
+/** GenUI cards (and UTF-8 source bytes) a message may still render; the rest stay code blocks. */
+export interface GenUiBudget {
+  readonly cards: number;
+  readonly bytes: number;
+}
+
+/** A whole message's GenUI budget. */
+export const GENUI_MESSAGE_BUDGET: GenUiBudget = {
+  cards: MAX_GENUI_CARDS_PER_MESSAGE,
+  bytes: MAX_GENUI_SOURCE_BYTES_PER_MESSAGE,
+};
+
+function utf8Bytes(text: string): number {
+  return new TextEncoder().encode(text).byteLength;
+}
+
+/**
+ * The budget left after `markdown`'s cards. A message split into pieces (artifact templates,
+ * details folds, streaming chunks) hands each later piece only what the earlier ones left.
+ */
+export function genUiBudgetAfter(
+  markdown: string,
+  budget: GenUiBudget,
+  streaming = false,
+): GenUiBudget {
+  let { cards, bytes } = budget;
+  for (const segment of splitLiveVisualBlocks(markdown, streaming, budget)) {
+    if (segment.kind !== "genui") continue;
+    cards -= 1;
+    bytes -= utf8Bytes(segment.code);
+  }
+  return { cards, bytes };
+}
+
+/**
+ * A fenced code block that `code` cannot close early: the fence is longer than any backtick run
+ * inside it, so nothing after a run of backticks in the source renders as Markdown (links, images).
+ */
+export function fencedCodeBlock(language: string, code: string): string {
+  let longest = 0;
+  for (const run of code.match(/`+/g) ?? []) longest = Math.max(longest, run.length);
+  const fence = "`".repeat(Math.max(3, longest + 1));
+  const info = language.replace(/[`\r\n]/g, "");
+  return `${fence}${info}\n${code}\n${fence}`;
+}
+
+const LIVE_VISUAL_QUICK_CHECK = /live-html|chart-json|genui|interactive-card/i;
 const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)$/;
 
 function isClosingFenceLine(line: string, fenceChar: "`" | "~", minLen: number): boolean {
@@ -58,13 +117,14 @@ function isClosingFenceLine(line: string, fenceChar: "`" | "~", minLen: number):
 }
 
 /**
- * Extracts fenced `live-html` and `chart-json` blocks (both streaming/unclosed and closed)
+ * Extracts fenced live visual and GenUI blocks (both streaming/unclosed and closed)
  * ahead of `SelectableMarkdownText` while respecting outer code fences and preserving exact
  * `sourceOffset`s so native text selection and streaming React keys remain stable.
  */
 export function splitLiveVisualBlocks(
   markdown: string,
   streaming = false,
+  budget: GenUiBudget = GENUI_MESSAGE_BUDGET,
 ): ReadonlyArray<LiveVisualBlockSegment> {
   if (!LIVE_VISUAL_QUICK_CHECK.test(markdown)) {
     return [{ kind: "markdown", markdown, sourceOffset: 0 }];
@@ -75,6 +135,8 @@ export function splitLiveVisualBlocks(
   let markdownStart = 0;
   let outerFenceChar: "`" | "~" | null = null;
   let outerFenceLen = 0;
+  let genUiCardCount = 0;
+  let genUiSourceBytes = 0;
 
   while (cursor < markdown.length) {
     const lineStart = cursor;
@@ -110,7 +172,7 @@ export function splitLiveVisualBlocks(
 
     const firstSpace = info.search(/\s/);
     const lang = (firstSpace === -1 ? info : info.slice(0, firstSpace)).toLowerCase();
-    if (lang !== "live-html" && lang !== "chart-json") {
+    if (lang !== "live-html" && lang !== "chart-json" && lang !== "genui" && lang !== "interactive-card") {
       outerFenceChar = fenceChar;
       outerFenceLen = fence.length;
       cursor = nextCursor;
@@ -150,7 +212,30 @@ export function splitLiveVisualBlocks(
     }
 
     const body = markdown.slice(bodyStart, bodyEnd).replace(/\r?\n$/, "");
-    if (lang === "chart-json") {
+    if (lang === "genui" || lang === "interactive-card") {
+      const sourceBytes = utf8Bytes(body);
+      const capped =
+        genUiCardCount >= budget.cards || genUiSourceBytes + sourceBytes > budget.bytes;
+      if (capped) {
+        segments.push({
+          kind: "markdown",
+          markdown: markdown.slice(lineStart, scan),
+          sourceOffset: lineStart,
+        });
+      } else {
+        genUiCardCount += 1;
+        genUiSourceBytes += sourceBytes;
+        segments.push({
+          kind: "genui",
+          code: body,
+          language: lang,
+          ...(title ? { title } : {}),
+          closed,
+          isFinal: closed || !streaming,
+          sourceOffset: lineStart,
+        });
+      }
+    } else if (lang === "chart-json") {
       segments.push({
         kind: "chart-json",
         rawJson: body,

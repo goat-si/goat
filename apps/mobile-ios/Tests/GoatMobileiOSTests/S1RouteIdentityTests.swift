@@ -194,6 +194,25 @@ final class S1RouteIdentityTests: XCTestCase {
         XCTAssertTrue(thread.isDetailLoaded)
     }
 
+    /// P14B-02: RN's `navigate` (React Navigation 7.5) updates the focused screen when it has the same name instead of
+    /// pushing, so the open file opened again at another line takes its own place.
+    func testOpeningAFileOverTheOpenFileTakesItsPlace() {
+        let navigator = GoatNavigator(
+            registry: GoatDestinationRegistry(),
+            effects: .none,
+            onUnregisteredRoute: { route in XCTFail("Unregistered route \(route.name.rawValue)") }
+        )
+        navigator.registry.register(.thread) { _ in Text("Thread") }
+        navigator.registry.register(.threadFile) { _ in Text("File") }
+        let ref = GoatThreadRef(environmentId: "mac-studio", threadId: "thr-1")
+        let context = GoatFilesContext(ref)
+        navigator.path = [.thread(.existing(ref))]
+        navigator.navigate(.threadFile(context, path: "Sources/App.swift", line: 7))
+        XCTAssertEqual(navigator.path.count, 2, "from the thread the file is pushed")
+        navigator.navigate(.threadFile(context, path: "Sources/App.swift", line: 40))
+        XCTAssertEqual(navigator.path, [.thread(.existing(ref)), .threadFile(context, path: "Sources/App.swift", line: 40)])
+    }
+
     #if canImport(UIKit)
     private func host(_ navigator: GoatNavigator) -> UIWindow {
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 820, height: 1180))

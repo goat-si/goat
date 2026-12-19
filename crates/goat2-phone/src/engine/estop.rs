@@ -39,10 +39,14 @@ impl CommandEngine {
             if let Some(session) = state.sessions.get_mut(device_id) {
                 session.emergency_stopped = true;
                 let driver = Arc::clone(&session.driver);
-                let _ = state.locks.pause(device_id);
+                if state.locks.pause(device_id).is_ok() {
+                    self.note_device_paused(device_id, true);
+                }
                 (1usize, Some(driver))
             } else {
-                let _ = state.locks.pause(device_id);
+                if state.locks.pause(device_id).is_ok() {
+                    self.note_device_paused(device_id, true);
+                }
                 (0usize, None)
             }
         };
@@ -92,9 +96,15 @@ impl CommandEngine {
             for (id, session) in state.sessions.iter_mut() {
                 session.emergency_stopped = true;
                 self.privacy_curtain.set_device_curtain(id, true);
+                self.note_device_paused(id, true);
             }
             self.privacy_curtain.set_global_curtain(true);
             let stopped_devices = state.locks.emergency_stop_all();
+            for id in state.locks.device_ids() {
+                if state.locks.get(&id).is_some_and(|l| l.paused) {
+                    self.note_device_paused(&id, true);
+                }
+            }
             let targets: Vec<(String, Arc<dyn PhoneDriver>)> = state
                 .sessions
                 .iter()
