@@ -148,3 +148,15 @@ N8-307 `75579103c8` + `230e95b0fe`, N8-308 `f53e0c00bf` + `42f9d362be`, N10-101 
 Observed at `af5530ff3c` (one fresh `:app:testDebugUnitTest :app:assemblePreviewDebug`, BUILD SUCCESSFUL): each of
 dev, production and preview 179 classes, 1119 tests, 0 failed, 6 skipped; `contactSheetPreviewDebug` 22/22;
 check-discipline 0 findings. NOT RUN: emulator or device; live host calls.
+
+### Delta on #6700 (keeper walk at 9983a66ffe)
+
+- In-app pull requests in the demo: the resolver also resolves an unlinked pull request of the thread's repository,
+  as RN nativePullRequestDestination does (`0524121f63`), and the demo branch PR #6436, unknown to lane A7's
+  fixtures, became #6541 (`b9d14fc83b`). The #6547 row the keeper saw came from A8's old git-status copy, which
+  #6700 removes; after #6700 and A7's #6701 the linked rows come from A7's fixtures.
+- Media Studio "Library": the only Library control is the prompt capsule's + menu item, and it works like RN
+  (Choose image mode with the Images filter). A tap-through render pins it (`9acecfdd03`). Not reproduced
+  headless; the keeper's emulator walk is the check.
+- Observed at `9acecfdd03`: each flavor 179 classes, 1120 tests, 0 failed, 6 skipped; contactSheetPreviewDebug 22/22;
+  check-discipline 0. NOT RUN: emulator.
