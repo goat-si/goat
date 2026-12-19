@@ -288,6 +288,7 @@ internal class LiveGoatCoreClientPairing(
         val identity = try {
             getOrCreatePhoneIdentity()
         } catch (error: Throwable) {
+            if (error is kotlinx.coroutines.CancellationException) throw error
             if (!isAttemptCurrent(generation)) return PenPairingOutcome.Finished(null)
             GoatCoreLog.e("Unable to load phone Pen identity", error)
             val msg = "Unable to load phone Pen identity (${error::class.simpleName})."
@@ -312,6 +313,7 @@ internal class LiveGoatCoreClientPairing(
         val opened = try {
             bridge.pairOpen(dial, qr.inviteSecretB64)
         } catch (error: Throwable) {
+            if (error is kotlinx.coroutines.CancellationException) throw error
             if (!isAttemptCurrent(generation)) return PenPairingOutcome.Finished(null)
             GoatCoreLog.w("Pen pairOpen failed nodeId=${qr.nodeId}", error)
             val msg = sanitizePairingError(error, "Could not reach Mac host over Pen.")
@@ -439,6 +441,7 @@ internal class LiveGoatCoreClientPairing(
                 }
             }
         } catch (error: Throwable) {
+            if (error is kotlinx.coroutines.CancellationException) throw error
             if (!isAttemptCurrent(generation)) return PenPairingOutcome.Finished(null)
             GoatCoreLog.w("Pen pairing handshake failed nodeId=${qr.nodeId}", error)
             val msg = sanitizePairingError(error, "Pairing handshake failed.")

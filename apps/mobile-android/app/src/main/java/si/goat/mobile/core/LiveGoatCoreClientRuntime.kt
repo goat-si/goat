@@ -103,7 +103,7 @@ internal class LiveGoatCoreClientRuntime(
             }
         }
         bridge.setSocketCloseDetailListener { envId, socketId, code, _, refusalReason ->
-            if (!refusalReason.isNullOrBlank()) {
+            if (!refusalReason.isNullOrBlank() && isCurrentOrPendingSocket(envId, socketId)) {
                 lastRefusalReasonByEnv[envId] = refusalReason
             }
             if (socketId.isNotBlank() && pendingSockets.remove(envId, socketId)) {
@@ -181,7 +181,7 @@ internal class LiveGoatCoreClientRuntime(
     }
 
     fun openManagedSocket(host: PersistedPairedHost, identity: PenPhoneIdentityRecord) {
-        reconnect.cancelTimer(host.environmentId)
+        reconnect.cancelPendingTimer(host.environmentId)
         val gen = socketGenerationCounter.getAndIncrement()
         val socketId = "pen-${host.environmentId}-$gen"
         val previousPending = pendingSockets.put(host.environmentId, socketId)
@@ -300,9 +300,8 @@ internal class LiveGoatCoreClientRuntime(
         val existing = attachedSockets[envId]
         val prevEpoch = latestEpochByEnv[envId] ?: 0L
         val resolvedEpoch = when {
-            incomingEpoch > 0L -> maxOf(incomingEpoch, prevEpoch, 1L)
-            existing != null && existing.socketId == socketId -> maxOf(existing.attachmentEpoch, prevEpoch, 1L)
-            else -> maxOf(prevEpoch + 1L, 1L)
+            existing != null && existing.socketId == socketId -> maxOf(incomingEpoch, existing.attachmentEpoch, prevEpoch, 1L)
+            else -> maxOf(incomingEpoch, prevEpoch + 1L, 1L)
         }
         latestEpochByEnv[envId] = resolvedEpoch
         pendingSockets.remove(envId, socketId)
@@ -345,10 +344,20 @@ internal class LiveGoatCoreClientRuntime(
     ) {
         val active = attachedSockets[envId]
         val pendingId = pendingSockets[envId]
-        val matchesActive = active != null &&
-            (socketId.isBlank() || active.socketId == socketId || (attachmentEpoch > 0L && active.attachmentEpoch <= attachmentEpoch))
+        val matchesActive = active != null && if (socketId.isNotBlank()) {
+            active.socketId == socketId
+        } else {
+            attachmentEpoch == 0L || active.attachmentEpoch <= attachmentEpoch
+        }
         val matchesPending = alreadyRemovedPending || (pendingId != null && (socketId.isBlank() || pendingId == socketId))
         if (!matchesActive && !matchesPending && (active != null || pendingId != null)) return
+        // If a pending dial failed while an older socket is still actively connected, leave the active socket intact.
+        if (!matchesActive && active != null) {
+            if (pendingId != null && (socketId.isBlank() || pendingId == socketId)) {
+                pendingSockets.remove(envId, pendingId)
+            }
+            return
+        }
         if (matchesActive && active != null) {
             attachedSockets.remove(envId, active)
             connectedSocketIdsByEnv.remove(envId, active.socketId)

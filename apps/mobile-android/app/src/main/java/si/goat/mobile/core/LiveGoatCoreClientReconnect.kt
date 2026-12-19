@@ -5,6 +5,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.coroutineContext
 
 /**
  * Continuous exponential-backoff reconnect coordinator for [LiveGoatCoreClientRuntime]
@@ -34,17 +35,18 @@ internal class LiveGoatCoreClientReconnect(
 
     fun markUserDisconnected(environmentId: String) {
         userDisconnectedEnvs.add(environmentId)
-        cancelTimer(environmentId)
+        resetBackoff(environmentId)
     }
 
     fun clearUserDisconnected(environmentId: String) {
         userDisconnectedEnvs.remove(environmentId)
         revokedEnvs.remove(environmentId)
+        resetBackoff(environmentId)
     }
 
     fun markRevoked(environmentId: String) {
         revokedEnvs.add(environmentId)
-        cancelTimer(environmentId)
+        resetBackoff(environmentId)
     }
 
     fun isRevoked(environmentId: String): Boolean = revokedEnvs.contains(environmentId)
@@ -54,10 +56,16 @@ internal class LiveGoatCoreClientReconnect(
     fun onConnected(environmentId: String) {
         userDisconnectedEnvs.remove(environmentId)
         revokedEnvs.remove(environmentId)
-        cancelTimer(environmentId)
+        resetBackoff(environmentId)
     }
 
-    fun cancelTimer(environmentId: String) {
+    /** Cancels any sleeping backoff timer without wiping [reconnectAttempts] so backoff keeps escalating. */
+    fun cancelPendingTimer(environmentId: String) {
+        reconnectJobs.remove(environmentId)?.cancel()
+    }
+
+    /** Cancels any pending timer AND resets the exponential backoff attempt counter back to 0. */
+    fun resetBackoff(environmentId: String) {
         reconnectJobs.remove(environmentId)?.cancel()
         reconnectAttempts.remove(environmentId)
     }
@@ -75,6 +83,9 @@ internal class LiveGoatCoreClientReconnect(
         reconnectJobs.remove(environmentId)?.cancel()
         val job = scope.launch {
             delay(delayMs)
+            coroutineContext[Job]?.let { currentJob ->
+                reconnectJobs.remove(environmentId, currentJob)
+            }
             if (isConnected(environmentId) ||
                 hasPendingSocket(environmentId) ||
                 userDisconnectedEnvs.contains(environmentId) ||
@@ -104,7 +115,7 @@ internal class LiveGoatCoreClientReconnect(
         if (targets.isEmpty()) return
         GoatCoreLog.i("Immediate Pen reconnect triggered reason=$reason hosts=${targets.size}")
         for (host in targets) {
-            cancelTimer(host.environmentId)
+            resetBackoff(host.environmentId)
             scope.launch {
                 if (isConnected(host.environmentId) || hasPendingSocket(host.environmentId)) return@launch
                 runCatching { reconnectHost(host) }

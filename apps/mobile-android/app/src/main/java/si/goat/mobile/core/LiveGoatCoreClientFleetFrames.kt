@@ -103,8 +103,14 @@ internal class LiveGoatCoreClientFleetState(
             if (updated != null) {
                 for (i in 0 until updated.length()) {
                     val entry = updated.optJSONObject(i) ?: continue
-                    val rec = parseFleetMachineSummary(environmentId, entry) ?: continue
-                    map[rec.nodeId] = rec
+                    val rec = parseFleetMachineSummary(environmentId, entry)
+                    if (rec != null) {
+                        map[rec.nodeId] = rec
+                    } else {
+                        val hiddenNodeId = (entry.optJSONObject("machine")?.optNonNullString("nodeId")
+                            ?: entry.optNonNullString("nodeId")).trim()
+                        if (hiddenNodeId.isNotEmpty()) map.remove(hiddenNodeId)
+                    }
                 }
             }
         }
