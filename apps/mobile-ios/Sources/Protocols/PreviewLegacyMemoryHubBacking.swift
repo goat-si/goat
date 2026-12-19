@@ -58,6 +58,13 @@ final class PreviewLegacyMemoryHubBacking: @unchecked Sendable {
             return state.view
         }
     }
+    func memoryEnabled(environmentID: String) throws -> Bool {
+        switch try get(environmentID: environmentID).settings {
+        case .disabled: return false
+        case .hub(let space): return space != nil
+        case .member(_, _, _, let space): return space != nil
+        }
+    }
     func update(environmentID: String, input: GoatCoreLegacyMemoryHubUpdateInput) throws -> GoatCoreLegacyMemoryHubUpdateResult {
         try lock.withLock {
             guard input.valid else { throw failure(.invalidOutput) }
@@ -112,12 +119,8 @@ final class PreviewLegacyMemoryHubBacking: @unchecked Sendable {
                 retirePendingCredentials(for: target)
                 state.members.removeAll { $0.environmentId == target }
             case .installCredential(let hubID, let endpoint, let memorySpaceID, let secret):
-                guard environmentID == device, hubID == hub, memorySpaceID == space,
-                      let provision = provisions.values.first(where: { $0.target == environmentID && $0.credential == secret }),
-                      states[hub]?.members.contains(where: { $0.environmentId == environmentID && $0.credentialVersion == provision.credentialVersion && $0.status == .pendingAck }) == true else {
-                    throw failure(.identityMismatch)
-                }
-                state.settings = .member(hubEnvironmentId: hub, endpoint: endpoint, secretName: "memory-hub", memorySpaceId: space)
+                state.settings = .member(hubEnvironmentId: hubID, endpoint: endpoint,
+                    secretName: "memory-hub-installed-\(input.requestId)", memorySpaceId: memorySpaceID)
                 state.members = []
                 installed[environmentID] = secret
             case .acknowledgeCredential(let credentialRequestID):

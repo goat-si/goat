@@ -2,7 +2,7 @@ import Foundation
 
 // apps/mobile/src/testing/memoryNativeHarness.tsx:557-631.
 enum PreviewLegacyMemoryStatusFixture {
-    static func make(pendingSync: Int, includeRetainedLocalSpaceId: Bool) throws -> GoatCoreLegacyMemorySyncStatus {
+    static func make(pendingSync: Int, includeRetainedLocalSpaceId: Bool, hubEnabled: Bool = true) throws -> GoatCoreLegacyMemorySyncStatus {
         let null = NSNull()
         let metrics = ["memoryLogicalBytes", "memoryAllocatedBytes", "ftsAllocatedBytes", "dbFileBytes", "walBytes", "freelistBytes"]
         let deltas: [[String: Any]] = [1, 7, 30].flatMap { days in
@@ -25,10 +25,11 @@ enum PreviewLegacyMemoryStatusFixture {
             "walBytes": null, "freelistBytes": null, "freelistRatio": null, "retentionFloor": 0,
             "checkpointSequence": 0, "compaction": compaction, "ftsAdmission": fts,
             "growth": ["current": null, "deltas": deltas], "warnings": []]
-        var object: [String: Any] = ["memorySpaceId": "00000000-0000-4000-8000-000000000001", "state": "online",
+        let localSpace = "00000000-0000-4000-8000-000000000001"
+        var object: [String: Any] = ["memorySpaceId": hubEnabled ? localSpace as Any : null, "state": hubEnabled ? "online" : "disabled",
             "pendingSync": pendingSync, "quarantined": 0, "parked": 0, "lastSuccessfulSyncAtUtc": null,
             "lastHubSequence": 0, "processing": processing, "storage": storage]
-        if includeRetainedLocalSpaceId { object["retainedLocalSpaceId"] = null }
+        if includeRetainedLocalSpaceId { object["retainedLocalSpaceId"] = hubEnabled ? null as Any : localSpace as Any }
         let data = try JSONSerialization.data(withJSONObject: object)
         return try JSONDecoder().decode(GoatCoreLegacyMemorySyncStatus.self, from: data)
     }

@@ -25,11 +25,12 @@ final class PreviewLegacyMemoryImportBacking: @unchecked Sendable {
     private func validate(environmentID: String, spaceID: String) throws {
         guard environmentID == environment, spaceID == space else { throw GoatCoreLegacyMemoryError(code: .unavailable) }
     }
-    private func status(memory: PreviewLegacyMemoryCollection) throws -> GoatCoreLegacyMemorySyncStatus {
-        try PreviewLegacyMemoryStatusFixture.make(pendingSync: memory.pendingCount(environmentID: environment), includeRetainedLocalSpaceId: false)
+    private func status(memory: PreviewLegacyMemoryCollection, hub: PreviewLegacyMemoryHubBacking) throws -> GoatCoreLegacyMemorySyncStatus {
+        try PreviewLegacyMemoryStatusFixture.make(pendingSync: memory.pendingCount(environmentID: environment),
+            includeRetainedLocalSpaceId: false, hubEnabled: hub.memoryEnabled(environmentID: environment))
     }
     func perform(environmentID: String, input: GoatCoreLegacyMemoryImportInput, memory: PreviewLegacyMemoryCollection,
-                 projects: PreviewLegacyMemoryProjectBacking) throws -> GoatCoreLegacyMemoryImportResult {
+                 projects: PreviewLegacyMemoryProjectBacking, hub: PreviewLegacyMemoryHubBacking) throws -> GoatCoreLegacyMemoryImportResult {
         try lock.withLock {
             do { _ = try JSONEncoder().encode(input) }
             catch { throw GoatCoreLegacyMemoryError(code: .invalidOutput) }
@@ -54,13 +55,14 @@ final class PreviewLegacyMemoryImportBacking: @unchecked Sendable {
             case .status(let memorySpaceID, let operationID):
                 try validate(environmentID: environmentID, spaceID: memorySpaceID)
                 guard let (_, receipt) = receipts[operationID] else { throw GoatCoreLegacyMemoryError(code: .notFound) }
-                return .status(receipt: receipt, syncStatus: try status(memory: memory))
+                return .status(receipt: receipt, syncStatus: try status(memory: memory, hub: hub))
             case .apply(let memorySpaceID, let sourceID, let sessionID, let operationID, let items):
                 try validate(environmentID: environmentID, spaceID: memorySpaceID)
                 if let (previous, receipt) = receipts[operationID] {
                     guard previous == input else { throw GoatCoreLegacyMemoryError(code: .operationIdReused) }
-                    return .apply(receipt: receipt, syncStatus: try status(memory: memory))
+                    return .apply(receipt: receipt, syncStatus: try status(memory: memory, hub: hub))
                 }
+                guard try hub.memoryEnabled(environmentID: environmentID) else { throw GoatCoreLegacyMemoryImportError(issue: .bootstrapRequired, operationId: operationID) }
                 guard sourceID == source else { throw GoatCoreLegacyMemoryImportError(issue: .sourceMissing, operationId: operationID) }
                 guard sessionID == activeSession, items.count == 1, let item = items.first,
                       item.sourceItemKey == itemKey, item.sourceFingerprint == fingerprint else {
@@ -94,7 +96,7 @@ final class PreviewLegacyMemoryImportBacking: @unchecked Sendable {
                 let receipt = GoatCoreLegacyMemoryImportReceipt(operationId: operationID, sourceId: source, sessionId: sessionID,
                     sessionNewItems: sessionNewItems, sessionBodyBytes: sessionBodyBytes, state: "completed", items: [result], remaining: 0)
                 receipts[operationID] = (input, receipt)
-                return .apply(receipt: receipt, syncStatus: try status(memory: memory))
+                return .apply(receipt: receipt, syncStatus: try status(memory: memory, hub: hub))
             case .baseline(let memorySpaceID, _):
                 try validate(environmentID: environmentID, spaceID: memorySpaceID)
                 guard !forgotten, importedMemoryID != nil, let importedScope else { return .baseline(sourceId: nil, items: [], next: nil) }

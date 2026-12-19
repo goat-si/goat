@@ -42,7 +42,7 @@ public extension PreviewGoatCoreClient {
         case .discover, .preview, .apply, .status: operation = .importProvider
         }
         return try legacyMemoryAccess.withAuthorization(environmentID: environmentID, operation: operation) {
-            try legacyMemoryImport.perform(environmentID: environmentID, input: input, memory: legacyMemory, projects: legacyMemoryProjects)
+            try legacyMemoryImport.perform(environmentID: environmentID, input: input, memory: legacyMemory, projects: legacyMemoryProjects, hub: legacyMemoryHub)
         }
     }
 
@@ -127,7 +127,9 @@ public extension PreviewGoatCoreClient {
         try checkForcedError()
         return try legacyMemoryAccess.withAuthorization(environmentID: environmentID, operation: .read) {
             let pending = try legacyMemory.pendingCount(environmentID: environmentID)
-            return try PreviewLegacyMemoryStatusFixture.make(pendingSync: pending, includeRetainedLocalSpaceId: input.includeRetainedLocalSpaceId)
+            let enabled = try legacyMemoryHub.memoryEnabled(environmentID: environmentID)
+            return try PreviewLegacyMemoryStatusFixture.make(pendingSync: pending,
+                includeRetainedLocalSpaceId: input.includeRetainedLocalSpaceId, hubEnabled: enabled)
         }
     }
     func subscribeLegacyMemoryChanges(environmentID: String, memorySpaceID: String) async throws -> AsyncThrowingStream<GoatCoreLegacyMemoryChangeSignal, any Error> {
