@@ -127,6 +127,29 @@ describe("phone wire", () => {
     ]);
     expect(result.caps).toMatchObject({ remoteSideChatFork: true, remoteMoreThreadCommands: true, remoteThreadCommands: false });
   });
+  it("answers mobileRoutineCrud after the first host status instead of a permanent null (W2-B09)", async () => {
+    const result = await run(scoped((h, w) => Effect.gen(function*() {
+      yield* w.hello;
+      const early = yield* Effect.forkChild(w.awaitMobileRoutineCrud());
+      yield* Effect.yieldNow;
+      const before = w.mobileRoutineCrud();
+      h.push({ type: "host_status", mobileRoutineCrud: true });
+      const answered = yield* Fiber.join(early);
+      h.push({ type: "host_status" });
+      yield* Effect.yieldNow;
+      const older = yield* w.awaitMobileRoutineCrud();
+      return { before, answered, older };
+    })));
+    expect(result).toEqual({ before: null, answered: true, older: false });
+    const closed = await run(scoped((h, w) => Effect.gen(function*() {
+      yield* w.hello;
+      const waiting = yield* Effect.forkChild(w.awaitMobileRoutineCrud());
+      yield* Effect.yieldNow;
+      h.drop(1006, "gone");
+      return yield* Fiber.join(waiting);
+    })));
+    expect(closed).toBeNull();
+  });
   it("demultiplexes subscriptions, unsubscribes, and isolates errors", async () => {
     const result = await run(scoped((h, w) => Effect.gen(function*() {
       yield* w.hello;

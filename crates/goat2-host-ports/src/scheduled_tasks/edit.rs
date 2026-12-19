@@ -87,6 +87,9 @@ pub fn new_task_record(
     }
 
     let mut schedule = req.schedule.validate_and_normalize()?;
+    if schedule.is_app_event() {
+        refuse_app_event_team_routine(prompt)?;
+    }
     let is_webhook = schedule.is_webhook();
     if is_webhook {
         check_webhook_secret(&schedule, None, req.webhook_secret.as_deref())?;
@@ -312,6 +315,9 @@ pub fn updated_task_record(
             new.scheme = old.scheme.clone();
         }
     }
+    if next_schedule.is_app_event() {
+        refuse_app_event_team_routine(&next_prompt)?;
+    }
     if next_schedule.is_webhook() {
         refuse_webhook_team_routine(&next_prompt)?;
         let new_secret = match &req.webhook_secret {
@@ -467,6 +473,17 @@ pub(crate) fn refuse_webhook_team_routine(prompt: &str) -> Result<(), ScheduleEr
     Ok(())
 }
 
+/// A team routine definition is not an app event prompt either: the event frame appended to the
+/// prompt would corrupt the inline team spec, so the combination is refused on save.
+pub(crate) fn refuse_app_event_team_routine(prompt: &str) -> Result<(), ScheduleError> {
+    if is_team_routine_prompt(prompt) {
+        return Err(ScheduleError::InvalidRequest(
+            "team routines cannot use an app event trigger yet; use an interval or fixed_time schedule".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 /// A signed webhook routine needs its signing secret: on create, and again whenever the way it
 /// authenticates changes (a new scheme verifies a differently encoded key). A Standard Webhooks
 /// secret must decode (`whsec_` + base64). Runs before anything is stored.
@@ -497,6 +514,29 @@ pub(crate) fn check_webhook_secret(
 }
 
 /// Maps a [ScheduleError] to the WebSocket [crate::api::CommandError] envelope.
+pub use super::pending_rotations::rotate_ws_command;
+
+/// A WebSocket `list_scheduled_tasks` project filter: validated when present, trimmed, blank as none.
+#[allow(clippy::result_large_err)] // reason: CommandError is the standard host command error type
+pub fn ws_project_filter(
+    project_id: Option<&str>,
+) -> Result<Option<&str>, crate::api::CommandError> {
+    use crate::mcp::schedule::{MAX_ID_UTF16, validate_nonblank_bounded};
+    if let Some(pid) = project_id {
+        validate_nonblank_bounded("projectId", pid, MAX_ID_UTF16)
+            .map_err(|msg| crate::api::command_error(crate::api::Reason::InvalidRequest, msg))?;
+    }
+    Ok(project_id.map(str::trim).filter(|s| !s.is_empty()))
+}
+
+/// A WebSocket command's `scheduledTaskId`: nonblank and within the id bound.
+#[allow(clippy::result_large_err)] // reason: CommandError is the standard host command error type
+pub fn validate_ws_task_id(id: &str) -> Result<(), crate::api::CommandError> {
+    use crate::mcp::schedule::{MAX_ID_UTF16, validate_nonblank_bounded};
+    validate_nonblank_bounded("scheduledTaskId", id, MAX_ID_UTF16)
+        .map_err(|msg| crate::api::command_error(crate::api::Reason::InvalidRequest, msg))
+}
+
 pub fn schedule_command_error(error: ScheduleError) -> crate::api::CommandError {
     use crate::api::{Reason, command_error};
     match error {
@@ -548,6 +588,7 @@ pub fn validate_ws_schedule(
         ScheduledTaskSchedule::Webhook { signature, .. } => {
             super::ws_webhooks::validate_signature(signature.as_ref())
         }
+        s => super::ws_app_events::validate_schedule(s),
     }
 }
 
@@ -555,6 +596,16 @@ pub fn validate_ws_schedule(
 pub fn is_team_routine_prompt(prompt: &str) -> bool {
     let trimmed = prompt.trim();
     trimmed.starts_with("goat-team-routine/v1\n") || trimmed.starts_with("team-routine:")
+}
+
+/// What a phone or temporary web socket sees instead of an inline team-routine body.
+pub const TEAM_ROUTINE_REDACTED_PROMPT: &str = "[team routine definition available on desktop]";
+
+/// Whether a prompt a phone sends must stay local-UI only: a team routine (which acquires
+/// full-access authority and runs nested gate commands) or the redaction placeholder itself
+/// (which would overwrite the stored definition).
+pub fn is_local_ui_only_prompt(prompt: &str) -> bool {
+    is_team_routine_prompt(prompt) || prompt.trim() == TEAM_ROUTINE_REDACTED_PROMPT
 }
 
 /// Strips desktop-only `gate_script`, `gate_timeout_ms`, and inline team-routine bodies (which
@@ -567,7 +618,7 @@ pub fn strip_nonlocal_scheduled_task_fields(value: &mut goat2_contracts::Command
         // The ingress path carries the routine's URL token: the local owner UI only.
         task.webhook_path = None;
         if task.prompt.trim_start().starts_with("goat-team-routine/v1") {
-            task.prompt = "[team routine definition available on desktop]".to_owned();
+            task.prompt = TEAM_ROUTINE_REDACTED_PROMPT.to_owned();
         }
     }
     if let Some(tasks) = value.scheduled_tasks.as_mut() {
@@ -580,6 +631,9 @@ pub fn strip_nonlocal_scheduled_task_fields(value: &mut goat2_contracts::Command
     }
     if let Some(run) = value.scheduled_task_run.as_deref_mut() {
         strip_task(&mut run.task);
+    }
+    if let Some(rotation) = value.scheduled_task_webhook_rotation.as_deref_mut() {
+        strip_task(&mut rotation.task);
     }
 }
 

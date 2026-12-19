@@ -386,3 +386,11 @@ it("guards webhook test, replay and rotation, and leaves delivery reads open lik
     expect(clientRpcRequiredScopes(method, {}), method).toEqual(["orchestration:operate"]);
   }
 });
+
+it("requires operate permission only for app event tests", () => {
+  expect(clientRpcRequiredScopes(WS_METHODS.scheduledTasksTestAppEvent, {})).toEqual([
+    "orchestration:operate",
+  ]);
+  expect(clientRpcRequiredScopes(WS_METHODS.scheduledTasksListAppEventCatalog, {})).toEqual([]);
+  expect(clientRpcRequiredScopes(WS_METHODS.scheduledTasksListAppEventAttempts, {})).toEqual([]);
+});

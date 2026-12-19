@@ -21,4 +21,13 @@ final class ThreadAgentsRowDetailsTests: XCTestCase {
         XCTAssertEqual(agentToneHex(.failed, dark: true), GoatHexColor(hex: 0xFB7185))
         XCTAssertNil(agentToneHex(.stopped, dark: false))
     }
+
+    /// RN shows "Not reported" when no model is known, so the metadata line is never a bare icon
+    /// (subagentDisplay.ts:79-83, SubagentRow.tsx:213-225).
+    func testAnAgentWithoutAModelSaysNotReported() {
+        XCTAssertEqual(agentMetadataLabel(nil), "Not reported")
+        XCTAssertEqual(agentMetadataLabel("  "), "Not reported")
+        XCTAssertEqual(agentMetadataLabel("Codex · High"), "Codex · High")
+    }
 }
+

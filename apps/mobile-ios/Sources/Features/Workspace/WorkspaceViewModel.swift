@@ -24,6 +24,8 @@ public final class WorkspaceViewModel {
     public let client: any GoatCoreClientProtocol
     /// The board service each thread screen gets, when the client reaches boards (`GoatThreadBoardProviding`).
     public let threadBoardService: (any ThreadBoardServiceProtocol)?
+    /// The GOAT account calls behind the pairing page's account card, when the client serves them (`GoatCloudAccountProviding`).
+    public let cloudAccountClient: (any CloudAccountClient)?
     public let identity: GoatAppIdentity
     public let protectedDataGate: ProtectedDataGate?
     public let cutoverGate: BootstrapCutoverGate?
@@ -80,6 +82,10 @@ public final class WorkspaceViewModel {
     public var isNewTerminalLauncherPresented: Bool = false
     /// The window width the shell lays out in, for the iPad files inspector rule.
     public var inspectorViewportWidth: CGFloat = 0
+    /// The window's leading plus trailing safe area, which RN takes off the width in the sidebar rule (`lib/layout.ts:315`).
+    public var inspectorHorizontalSafeArea: CGFloat = 0
+    /// The files column's width as drawn, which the person can drag (RN `nativeInspectorWidth`); nil before it shows.
+    public var inspectorColumnWidth: CGFloat?
     /// RN `fileInspectorPreferredVisible` (`AdaptiveWorkspaceLayout.tsx:191`): starts open, closed by Close files.
     public var filesInspectorPreferredVisible: Bool = true
     /// The thread whose header asked for files (RN `inspectorSelection` with mode files).
@@ -132,6 +138,7 @@ public final class WorkspaceViewModel {
             self.client = client
         }
         self.threadBoardService = (client as? any GoatThreadBoardProviding)?.makeThreadBoardService()
+        self.cloudAccountClient = (client as? any GoatCloudAccountProviding)?.makeCloudAccountClient()
         self.identity = identity
         self.protectedDataGate = protectedDataGate
         self.navigator = navigator ?? GoatNavigator(registry: GoatDestinationRegistry())

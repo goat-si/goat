@@ -83,4 +83,21 @@ final class ThreadFeedEndFollowTests: XCTestCase {
         XCTAssertTrue(follow.screenMoved(to: "m-last", jumped: true, tailRowIDs: ["w1", "w2", "w3"]), "Latest")
         XCTAssertTrue(follow.shouldScrollToEnd(nearBottom: false, disclosing: false))
     }
+
+    /// #6680 review P2: a find reveal near the end holds there; being near the bottom does not resume following until the
+    /// user scrolls or jumps to the end (RN suspends following for a find jump, ThreadFeed.tsx:430-433).
+    func testARevealNearTheEndHoldsUntilTheUserScrollsOrJumps() {
+        var follow = ThreadFeedEndFollow()
+        _ = follow.begin(key: "t1:filled")
+        follow.settled()
+        follow.revealed()
+        follow.geometryChanged(nearBottom: true, userScrolling: false)
+        XCTAssertFalse(follow.shouldScrollToEnd(nearBottom: false, disclosing: false), "the match stays in view")
+        follow.userScrollBegan()
+        follow.geometryChanged(nearBottom: true, userScrolling: true)
+        XCTAssertTrue(follow.shouldScrollToEnd(nearBottom: false, disclosing: false), "the user's own return to the end follows again")
+        follow.revealed()
+        follow.jumpedToEnd()
+        XCTAssertTrue(follow.shouldScrollToEnd(nearBottom: false, disclosing: false), "Latest follows again")
+    }
 }

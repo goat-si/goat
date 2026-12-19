@@ -165,51 +165,57 @@ extension LiveGoatCoreClient {
 
     public func snoozeInboxItem(itemID: String, durationLabel: String) async throws {
         let (envID, rawThreadID) = try resolveDecisionTarget(decisionID: itemID)
-        let params = LiveGoatCoreClientProjections.encodeJSON([
-            "threadId": rawThreadID,
+        let scoped = HostScopedThreadID.format(environmentID: envID, threadID: rawThreadID)
+        let target = try resolveThreadListTarget(for: scoped, remoteCapability: \.remoteThreadCommands)
+        var params: [String: Any] = [
+            "threadId": target.rawThreadID,
             "snoozedUntil": LiveGoatCoreClientProjections.snoozedUntilRFC3339(durationLabel: durationLabel),
-        ])
+        ]
+        if let machine = target.remoteMachineWire { params["machine"] = machine }
         _ = try await performCanonicalRPC(
-            environmentID: envID,
+            environmentID: target.transportEnvironmentID,
             method: "snooze_thread",
-            paramsJSON: params,
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
             clientRequestID: UUID().uuidString
         )
     }
 
     public func unsnoozeInboxItem(itemID: String) async throws {
         let (envID, rawThreadID) = try resolveDecisionTarget(decisionID: itemID)
-        let params = LiveGoatCoreClientProjections.encodeJSON(["threadId": rawThreadID])
-        _ = try await performCanonicalRPC(
-            environmentID: envID,
-            method: "unsnooze_thread",
-            paramsJSON: params,
-            clientRequestID: UUID().uuidString
-        )
+        let scoped = HostScopedThreadID.format(environmentID: envID, threadID: rawThreadID)
+        try await unsnoozeThread(threadID: scoped)
     }
 
     public func markInboxItemRead(itemID: String) async throws {
         let (envID, rawThreadID) = try resolveDecisionTarget(decisionID: itemID)
         let scoped = HostScopedThreadID.format(environmentID: envID, threadID: rawThreadID)
-        let seq = max(UInt64(1), lock.withLock { maxSeqByScopedThread[scoped] ?? 1 })
-        let params = LiveGoatCoreClientProjections.encodeJSON([
-            "threadId": rawThreadID,
-            "seq": seq,
-        ])
-        _ = try await performCanonicalRPC(
-            environmentID: envID,
-            method: "mark_read",
-            paramsJSON: params,
-            clientRequestID: UUID().uuidString
-        )
+        try await markThreadRead(threadID: scoped, visitedAt: nil)
     }
 
     public func markAllInboxRead() async throws {
-        let items = (try? bridge.listActivityItems(environmentID: nil)) ?? []
-        for item in items where item.unread {
+        var targetScopedIDs: [String] = []
+        var seen = Set<String>()
+        let cachedItems = (try? bridge.listActivityItems(environmentID: nil)) ?? []
+        for item in cachedItems where item.unread {
             let scoped = HostScopedThreadID.format(environmentID: item.environmentID, threadID: item.threadID)
-            try await markInboxItemRead(itemID: scoped)
+            if seen.insert(scoped).inserted { targetScopedIDs.append(scoped) }
         }
+        let now = Date()
+        for summary in frames.liveThreads() {
+            let rec = frames.threadList.lifecycleRecord(forScopedID: summary.id)
+            // Skip threads with open asks (matches RN `selectPriorityClear`, threadListPriority.ts:256-287).
+            if (rec?.openAsks ?? 0) > 0 { continue }
+            let life = frames.threadList.buildThreadListLifecycle(
+                forScopedID: summary.id,
+                hasLocalOutboxSend: false,
+                isConnected: true,
+                now: now
+            )
+            if (summary.unreadCount > 0 || life.isWoke), seen.insert(summary.id).inserted {
+                targetScopedIDs.append(summary.id)
+            }
+        }
+        try await markAllThreadsRead(threadIDs: targetScopedIDs, visitedAt: nil)
     }
 
     // MARK: - Path 3 & 4: Thread Detail, Streaming Feed & Send-First Outbox
@@ -257,14 +263,32 @@ extension LiveGoatCoreClient {
         let outboxRecords = (try? bridge.listOutbox(environmentID: envID, scopeID: rawThreadID)) ?? []
         let outboxEntries = LiveGoatCoreClientProjections.projectOutboxEntries(outboxRecords)
         let summary = try await fetchThreadSummary(environmentID: envID, rawThreadID: rawThreadID, fallbackPinned: nil, fallbackArchived: nil)
-        let config = lock.withLock { composerConfigByScopedThread[scoped] } ?? ComposerConfiguration()
+        let cardMeta = frames.threadCardMetadata(environmentID: envID, rawThreadID: rawThreadID)
+        let availableModels = frames.catalog.liveModelsByEnvironment()[envID]?.models ?? []
+        let storedConfig = lock.withLock { composerConfigByScopedThread[scoped] }
+        let storedBaseline = frames.catalog.composerConfigBaseline(forScopedThread: scoped)
+        let config: ComposerConfiguration
+        if let engine = cardMeta?.engine {
+            if let storedConfig, storedBaseline == engine {
+                config = LiveThreadEngineConfig.enrichLabel(for: storedConfig, availableModels: availableModels)
+            } else {
+                if storedConfig != nil || storedBaseline != nil {
+                    lock.withLock { _ = composerConfigByScopedThread.removeValue(forKey: scoped) }
+                    frames.catalog.setComposerConfigBaseline(nil, forScopedThread: scoped)
+                }
+                config = engine.toComposerConfiguration(availableModels: availableModels)
+            }
+        } else if let storedConfig {
+            config = LiveThreadEngineConfig.enrichLabel(for: storedConfig, availableModels: availableModels)
+        } else {
+            config = ComposerConfiguration()
+        }
         let isStreaming: Bool
         if projected.sawRunLifecycle && !projected.hasOpenRun {
             isStreaming = false
         } else {
             isStreaming = projected.hasOpenRun || summary.runState == .running || activeMarkdown != nil
         }
-        let cardMeta = frames.threadCardMetadata(environmentID: envID, rawThreadID: rawThreadID)
         let workspaceRoot = cardMeta?.workspaceRoot ?? summary.projectWorkspaceRoot
         let feedSource = LiveGoatCoreClientFeedProjection.projectFeedSource(
             json: pageJSON,
@@ -276,7 +300,7 @@ extension LiveGoatCoreClient {
             messages: projected.messages,
             activeModelLabel: config.modelLabel,
             composerConfig: config,
-            availableModels: [],
+            availableModels: availableModels,
             autocompleteItems: [],
             outboxEntries: outboxEntries,
             isStreamingActive: isStreaming,
@@ -432,8 +456,41 @@ extension LiveGoatCoreClient {
     ) async throws -> ComposerConfiguration {
         let (envID, rawThreadID) = try resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
         let scoped = HostScopedThreadID.format(environmentID: envID, threadID: rawThreadID)
-        lock.withLock { composerConfigByScopedThread[scoped] = configuration }
-        return configuration
+        guard lock.withLock({ socketIDByEnv[envID] != nil }) else {
+            throw GoatCoreError.environmentOffline(environmentID: envID)
+        }
+        let availableModels = frames.catalog.liveModelsByEnvironment()[envID]?.models ?? []
+        let enriched = LiveThreadEngineConfig.enrichLabel(for: configuration, availableModels: availableModels)
+        let priorEngine = frames.threadCardMetadata(environmentID: envID, rawThreadID: rawThreadID)?.engine
+        var params: [String: Any] = [
+            "threadId": rawThreadID,
+            "runtimeMode": enriched.runtimeMode.rawValue,
+            "interactionMode": enriched.interactionMode.rawValue,
+        ]
+        if !enriched.modelID.isEmpty, enriched.modelID != "default" {
+            let instanceID = frames.catalog.providerInstanceID(forModelID: enriched.modelID, environmentID: envID) ?? "default"
+            let matchedModel = availableModels.first(where: { $0.id == enriched.modelID })
+            var selection: [String: Any] = [
+                "instanceId": instanceID,
+                "model": enriched.modelID,
+            ]
+            let wireOpts = LiveThreadEngineConfig.wireOptions(for: enriched, matchedModel: matchedModel)
+            if !wireOpts.isEmpty {
+                selection["options"] = wireOpts
+            }
+            params["modelSelection"] = selection
+        }
+        _ = try await performCanonicalRPC(
+            environmentID: envID,
+            method: "change_thread",
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
+            clientRequestID: UUID().uuidString
+        )
+        lock.withLock {
+            composerConfigByScopedThread[scoped] = enriched
+        }
+        frames.catalog.setComposerConfigBaseline(priorEngine, forScopedThread: scoped)
+        return enriched
     }
 
     public func queueOutboxMessage(

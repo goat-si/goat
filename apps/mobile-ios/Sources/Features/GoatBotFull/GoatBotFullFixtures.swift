@@ -144,10 +144,10 @@ public enum GoatBotFullFixtures {
         sourcesScanned: ["GitHub", "Slack"]
     )
 
-    public static func home(botID: String) -> GoatBotHomeSnapshot {
+    public static func home(botID: String, routineAccess: GoatBotRoutineAccess = .readOnly) -> GoatBotHomeSnapshot {
         let machine = bots.first(where: { $0.id == botID })?.machineName ?? "mac-studio"
         guard botID == "bot-goat" else {
-            return GoatBotHomeSnapshot(botID: botID, machineLabel: machine, routines: [], channels: .ready([]))
+            return GoatBotHomeSnapshot(botID: botID, machineLabel: machine, routines: [], channels: .ready([]), routineAccess: routineAccess)
         }
         return GoatBotHomeSnapshot(
             botID: botID,
@@ -216,7 +216,8 @@ public enum GoatBotFullFixtures {
                 GoatBotChannelConnection(id: "ch-slack", kind: .slack, isConnected: true),
                 GoatBotChannelConnection(id: "ch-discord", kind: .discord, isConnected: true),
                 GoatBotChannelConnection(id: "ch-telegram", kind: .telegram, isConnected: false),
-            ])
+            ]),
+            routineAccess: routineAccess
         )
     }
 }

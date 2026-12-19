@@ -5,6 +5,7 @@ import Foundation
 /// Production app launch (`GoatMobileiOSApp` / `GoatAppRootView`) ALWAYS defaults to `UnconfiguredGoatCoreClient`
 /// until `M3-INT` attaches live UniFFI + `GoatMobileKit` handles.
 public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendable {
+    var previewMcpStatus = "Ready"
     var previewBotProfiles: [SettingsBotProfile] = [
         .init(id: "main", name: "GOAT Bot", isMain: true, archived: false, sessionThreadID: "thr-ios-scaffold"),
         .init(id: "member", name: "Research", isMain: false, archived: false),
@@ -52,6 +53,9 @@ public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sen
     let newTask = PreviewNewTaskBacking()
     let backgroundWork = PreviewBackgroundWorkBacking()
     let scheduledTasks = PreviewScheduledTasksBacking()
+    let hostNotifications = PreviewHostNotificationsBacking()
+    let threadSettings = PreviewThreadSettingsBacking()
+    let agentChildren = PreviewAgentChildren()
     var previewChannelSnapshot: SettingsBotChannelsSnapshot = .available(computer: "Studio", connections: [
         .init(id: "slack", platform: .slack, name: "Slack", status: "connected"),
     ])
@@ -62,7 +66,7 @@ public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sen
         .init(id: "bot", name: "GOAT Bot", defaultAccess: .readWrite, connectorAccess: [:]),
     ]
     var previewConnectorGrants: [SettingsConnectorGrant] = []
-    var previewConnectorApprovals: [SettingsConnectorApproval] = []
+    var previewConnectorApprovals: [SettingsConnectorApproval] = PreviewGoatCoreClient.demoConnectorApprovals()
     var previewConnectorSecrets: [String: String] = [:]
     var botAlertComputers: [SettingsBotAlertComputer] = [
         .init(id: "studio", label: "Studio", connected: true, supportsAttention: true,
