@@ -298,10 +298,11 @@ public extension PreviewGoatCoreClient {
         try checkForcedError()
         return GoatCoreMemoryExternalSources(sources: [], supported: true)
     }
-    // apps/mobile/src/testing/memoryNativeHarness.tsx:494-495,894-907 advertises Memory on both synthetic environments.
+    // The legacy harness environments and the Preview workspace's GOAT 2 hosts use separate fixture IDs.
     func loadMemoryReachability() async throws -> [String: Bool] {
         try checkForcedError()
-        return ["synthetic-selected-tunnel": true, "synthetic-device": true]
+        return ["synthetic-selected-tunnel": true, "synthetic-device": true,
+                "mac-studio": true, "macbookpro2": true]
     }
     func loadHostMemorySnapshot(environmentID: String) async throws -> GoatCoreMemorySnapshot {
         try checkForcedError()
