@@ -33,6 +33,18 @@ final class ThreadBandReserveTests: XCTestCase {
                        ThreadFloatingControlLogic.coverage)
     }
 
+    /// P18B-06: a larger Dynamic Type size grows the capsule past RN's 44 pt control, and the band's room grows with it,
+    /// so neither the feed's last row nor the room above the card is short.
+    func testALargerCapsuleWidensTheBandsRoom() {
+        XCTAssertEqual(ThreadFloatingControlLogic.coverage(capsuleHeight: 44), ThreadFloatingControlLogic.coverage)
+        XCTAssertEqual(ThreadFloatingControlLogic.coverage(capsuleHeight: 30), ThreadFloatingControlLogic.coverage)
+        XCTAssertEqual(ThreadFloatingControlLogic.coverage(capsuleHeight: 60), ThreadFloatingControlLogic.coverage + 16)
+        XCTAssertEqual(
+            ThreadFloatingControlLogic.pendingTopReserve(state(agents: true), hasStatus: false, findBarHeight: 0, capsuleHeight: 60),
+            ThreadFloatingControlLogic.coverage + 16
+        )
+    }
+
     /// A short column with the keyboard up: the card's cap leaves the band's room above it.
     func testAShortColumnKeepsTheBandBelowTheHeader() {
         let reserve = ThreadFloatingControlLogic.pendingTopReserve(state(agents: true), hasStatus: false)
