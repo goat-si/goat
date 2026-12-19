@@ -1,0 +1,61 @@
+import Foundation
+
+/// Preview file mutations follow Goat2Memory.ts:20-32, including empty-revision restore.
+final class PreviewMemoryFilesBacking: @unchecked Sendable {
+    private let lock = NSLock()
+    private var files: [String: [String: GoatCoreMemoryFileDocument]] = [:]
+
+    private func documents(_ environmentID: String) -> [String: GoatCoreMemoryFileDocument] {
+        files[environmentID] ?? [PreviewMemoryFixture.path: PreviewMemoryFixture.document]
+    }
+
+    func list(environmentID: String) -> [GoatCoreMemoryFileEntry] {
+        lock.withLock {
+            documents(environmentID).values.sorted { $0.path < $1.path }.map { document in
+                GoatCoreMemoryFileEntry(path: document.path, kind: document.kind, bytes: document.bytes,
+                    revision: document.revision, updatedAt: document.updatedAt, synced: document.synced,
+                    virtualMerged: document.virtualMerged, hasConflict: !document.conflicts.isEmpty,
+                    title: document.path == PreviewMemoryFixture.path ? "User Profile" : nil)
+            }
+        }
+    }
+
+    func read(environmentID: String, path: String) throws -> GoatCoreMemoryFileDocument {
+        try lock.withLock {
+            guard let document = documents(environmentID)[path] else {
+                throw GoatCoreError.rpcFailure(message: "Memory file not found: \(path)")
+            }
+            return document
+        }
+    }
+
+    func remove(environmentID: String, path: String, baseRevision: String) throws -> GoatCoreMemoryRemoveResult {
+        try lock.withLock {
+            var current = documents(environmentID)
+            guard let document = current[path], document.revision == baseRevision else {
+                throw GoatCoreError.rpcFailure(message: "Memory revision conflict")
+            }
+            current.removeValue(forKey: path)
+            files[environmentID] = current
+            return GoatCoreMemoryRemoveResult(path: path, runId: UUID().uuidString, removed: true)
+        }
+    }
+
+    func write(environmentID: String, path: String, content: String, baseRevision: String) throws -> GoatCoreMemoryEditResult {
+        try lock.withLock {
+            var current = documents(environmentID)
+            let old = current[path]
+            guard (old?.revision ?? "") == baseRevision, path == PreviewMemoryFixture.path else {
+                throw GoatCoreError.rpcFailure(message: "Memory revision conflict")
+            }
+            let revision = UUID().uuidString
+            let updated = GoatCoreMemoryFileDocument(path: path, kind: old?.kind ?? PreviewMemoryFixture.document.kind,
+                content: content, revision: revision, bytes: content.utf8.count,
+                updatedAt: ISO8601DateFormatter().string(from: Date()), synced: true, virtualMerged: false, conflicts: [])
+            current[path] = updated
+            files[environmentID] = current
+            return GoatCoreMemoryEditResult(path: path, revision: revision, previousRevision: old?.revision,
+                bytes: updated.bytes, created: old == nil)
+        }
+    }
+}

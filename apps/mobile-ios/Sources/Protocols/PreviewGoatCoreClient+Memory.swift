@@ -2,7 +2,7 @@ import Foundation
 
 // Preview only. The synthetic body comes from RN memoryNativeHarness.tsx:494-521;
 // the USER.md file shape comes from MemoryV2Screen.test.tsx:290-302.
-private enum PreviewMemoryFixture {
+enum PreviewMemoryFixture {
     static let path = "USER.md"
     static let content = "Synthetic memory body"
     static let revision = "00000000-0000-4000-8000-000000000004"
@@ -37,23 +37,30 @@ public extension PreviewGoatCoreClient {
     }
     func loadHostMemorySnapshot(environmentID: String) async throws -> GoatCoreMemorySnapshot {
         try checkForcedError()
-        return GoatCoreMemorySnapshot(status: nil, files: [PreviewMemoryFixture.file], available: true)
+        return GoatCoreMemorySnapshot(status: nil, files: memoryFiles.list(environmentID: environmentID), available: true)
     }
 
     func readHostMemoryFile(environmentID: String, path: String) async throws -> GoatCoreMemoryFileDocument {
         try checkForcedError()
-        guard path == PreviewMemoryFixture.path else {
-            throw GoatCoreError.rpcFailure(message: "Memory file not found: \(path)")
-        }
-        return PreviewMemoryFixture.document
+        return try memoryFiles.read(environmentID: environmentID, path: path)
     }
 
     func listMemoryFiles(environmentID: String, includeConflicts: Bool) async throws -> [GoatCoreMemoryFileEntry] {
         try checkForcedError()
-        return [PreviewMemoryFixture.file]
+        return memoryFiles.list(environmentID: environmentID)
     }
 
     func readMemoryFile(environmentID: String, path: String, includeHistory: Bool) async throws -> GoatCoreMemoryFileDocument {
         try await readHostMemoryFile(environmentID: environmentID, path: path)
+    }
+
+    func removeMemoryFile(environmentID: String, path: String, baseRevision: String) async throws -> GoatCoreMemoryRemoveResult {
+        try checkForcedError()
+        return try memoryFiles.remove(environmentID: environmentID, path: path, baseRevision: baseRevision)
+    }
+
+    func writeMemoryFile(environmentID: String, path: String, content: String, baseRevision: String) async throws -> GoatCoreMemoryEditResult {
+        try checkForcedError()
+        return try memoryFiles.write(environmentID: environmentID, path: path, content: content, baseRevision: baseRevision)
     }
 }
