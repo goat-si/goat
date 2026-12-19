@@ -47,6 +47,7 @@ import si.goat.mobile.ui.components.GoatInboxRow
 import si.goat.mobile.ui.components.GoatInboxUnreachable
 import si.goat.mobile.ui.components.GoatInboxUndo
 import si.goat.mobile.ui.components.GoatInboxActionCard
+import si.goat.mobile.ui.components.GoatInboxError
 import si.goat.mobile.ui.components.fleet.FleetSwitcherSheet
 import si.goat.mobile.ui.components.fleet.MachinePill
 import si.goat.mobile.ui.theme.GoatTheme
@@ -232,6 +233,9 @@ fun InboxScreen(
                                 val unresolved = queue.checkingItem?.id?.takeIf { it != item.id }
                                 current.copy(focusedId = item.id, skipped = if (unresolved == null || unresolved in current.skipped) current.skipped else current.skipped + unresolved)
                             }
+                        }
+                        if (!open) actionState.errors[item.id]?.let { error ->
+                            GoatInboxError(error, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp))
                         }
                         if (open) Column(Modifier.fillMaxWidth().background(colors.groupedCard).padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)) {

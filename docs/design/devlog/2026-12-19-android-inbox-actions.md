@@ -67,6 +67,8 @@ The queue session is held by the shell's Inbox view model so question drafts,
 selected request, view mode and kind filter survive tab switches, as in
 `InboxTabScreen.tsx:329-342,399-405`. The shell-session unit test passes; the
 tab-switch UI tests are written and not yet run.
+Failed staged responses remain visible beneath collapsed rows, as at
+`InboxTabScreen.tsx:1352-1360`; a headless regression is written and pending.
 Approval options wrap as in `InboxTabScreen.tsx:1395-1447`, so long provider
 labels remain visible without a separate horizontal scroll.
 Focused option checks also cover permission, computer-use, sign-in and custom

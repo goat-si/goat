@@ -16,6 +16,7 @@ import si.goat.mobile.core.*
 import si.goat.mobile.ui.components.GoatInboxCustomAnswer
 import si.goat.mobile.ui.components.GoatInboxActionPill
 import si.goat.mobile.ui.components.GoatInboxLink
+import si.goat.mobile.ui.components.GoatInboxError
 import si.goat.mobile.ui.components.GoatInboxQuestionOption
 import si.goat.mobile.ui.theme.GoatTheme
 
@@ -104,7 +105,7 @@ fun InboxRequestBody(
                 }
             }
         }
-        state.errors[item.id]?.let { Text(it, color = colors.danger, style = MaterialTheme.typography.bodySmall) }
+        state.errors[item.id]?.let { GoatInboxError(it) }
         if (!focus && onOpenThread != null) GoatInboxLink(stringResource(R.string.inbox_queue_open_thread), onClick = onOpenThread)
     }
 }

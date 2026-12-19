@@ -211,6 +211,19 @@ class InboxInteractionTest {
         assertDisabled(ui, "Allow once")
     }
 
+    @Test fun failedStagedApprovalShowsErrorEvenAfterRowCollapses() {
+        val (ui, client) = start()
+        val snapshot = client.inboxQueue.value
+        client.setPreviewInboxQueue(snapshot.copy(items = snapshot.items.map {
+            if (it.id == "approval") it.copy(responseCapability = null) else it
+        }))
+        ui.settle()
+        ui.click("Run release checks, Approval")
+        ui.click("Allow once")
+        ui.settle(4_000)
+        ui.assertShows("This decision is no longer available to answer. Open its thread to continue.")
+    }
+
     @Test fun focusExplainsWhenApprovalIsNoLongerLive() {
         val (ui, client) = start()
         val snapshot = client.inboxQueue.value

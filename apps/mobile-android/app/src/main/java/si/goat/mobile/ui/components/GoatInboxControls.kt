@@ -111,3 +111,10 @@ fun GoatInboxLink(label: String, expanded: Boolean? = null, onClick: () -> Unit)
         .wrapContentHeight(Alignment.CenterVertically), color = GoatTheme.colors.foregroundMuted,
         style = MaterialTheme.typography.labelMedium, textDecoration = TextDecoration.Underline)
 }
+
+/** RN InboxTabScreen.tsx:1352-1360, 1564-1572. */
+@Composable
+fun GoatInboxError(message: String, modifier: Modifier = Modifier) {
+    Text(message, modifier.semantics { liveRegion = LiveRegionMode.Assertive },
+        color = GoatTheme.colors.danger, style = MaterialTheme.typography.bodySmall)
+}
