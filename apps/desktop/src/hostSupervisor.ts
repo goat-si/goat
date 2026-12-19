@@ -48,6 +48,7 @@ import { processIdentity, proveReplaceable } from "./hostOwnership.ts";
 import { applyPasskeyBridgeEnv } from "./passkeys/passkeyBridgeEnv.ts";
 import { ALREADY_RUNNING_EXIT, parseAnnounce, type HostAnnounce, type HostState, type HostSupervisorOptions, type ReplaceOutcome } from "./hostSupervisorContract.ts";
 import { endRecordedEngineGroups, killGroup, sleep } from "./hostProcessGroup.ts";
+import { shouldEmitDesktopHostStopped } from "./app/quitTrace.ts";
 
 export { ALREADY_RUNNING_EXIT, parseAnnounce, type HostAnnounce, type HostPhase, type HostState, type HostSupervisorOptions, type ReplaceOutcome } from "./hostSupervisorContract.ts";
 export { endRecordedEngineGroups, groupAlive, killGroup, type KillGroupOptions, type ProcessTreeOps } from "./hostProcessGroup.ts";
@@ -63,19 +64,8 @@ export class HostSupervisor {
   #restartTimer: ReturnType<typeof setTimeout> | null = null;
   #record: RecoveryRecord = emptyRecoveryRecord();
   #state: HostState = {
-    phase: "stopped",
-    pid: null,
-    restarts: 0,
-    lastExit: null,
-    announce: null,
-    stuckGroup: null,
-    mode: null,
-    token: null,
-    owner: null,
-    updateNeeded: false,
-    replaceQueued: false,
-    blockedBy: null,
-    lastError: null,
+    phase: "stopped", pid: null, restarts: 0, lastExit: null, announce: null, stuckGroup: null,
+    mode: null, token: null, owner: null, updateNeeded: false, replaceQueued: false, blockedBy: null, lastError: null,
   };
   #stopping = false;
   #stopPromise: Promise<void> | null = null;
@@ -338,7 +328,7 @@ export class HostSupervisor {
         this.#set({ mode: "attached", owner: decision === "detached" ? "service" : null });
       } else if (child?.pid !== undefined) {
         // The host stopped itself or could not be asked; the group signal ends what is left, then its engines.
-        this.#set({ phase: "stopping" });
+        this.#set({ phase: "stopping", intentionalStop: true });
         const pgid = child.pid;
         const empty = await (this.#opts.killGroup ?? killGroup)(pgid, this.#opts.stopGraceMs ?? 5_000, this.#opts.killWaitMs, { leaderExited: exitSeen(child) });
         if (empty) {
@@ -353,7 +343,7 @@ export class HostSupervisor {
       // A crash cleanup that was already running finishes before we report stopped.
       await this.#recovering;
       // An attached host was never ours: only disconnected.
-      this.#set({ phase: "stopped", pid: null, mode: null });
+      this.#set({ phase: "stopped", pid: null, mode: null, intentionalStop: true });
     })();
     return this.#stopPromise;
   }
@@ -598,7 +588,7 @@ export class HostSupervisor {
       // Accepted by the host: this app ends it and starts its own.
       this.#endLookups();
       this.#log(`replacing attached host pid=${record.pid} version=${record.version}: proven started by this app and idle`);
-      this.#set({ phase: "restarting", mode: null, pid: null, announce: null, token: null, owner: null, updateNeeded: false });
+      this.#set({ phase: "restarting", mode: null, pid: null, announce: null, token: null, owner: null, updateNeeded: false, intentionalRestart: true });
       const deadline = Date.now() + (this.#opts.stopGraceMs ?? 5_000) + 5_000;
       while (processAlive(record.pid) && Date.now() < deadline) await sleep(100);
       // The host stops its engines (own groups) itself. Only if its leader is still running, with the
@@ -703,7 +693,7 @@ export class HostSupervisor {
       this.#child = null;
       this.#log("host restart requested");
       // A crash cleanup holding a group that survived SIGKILL keeps showing "stuck" until it is gone.
-      this.#set({ phase: this.#state.phase === "stuck" ? "stuck" : "restarting", pid: null, announce: null });
+      this.#set({ phase: this.#state.phase === "stuck" ? "stuck" : "restarting", pid: null, announce: null, intentionalRestart: true });
       if (child?.pid !== undefined) {
         const decision = await this.#decideEnd(child, child.pid, exited);
         if (decision !== "signal") {
@@ -989,8 +979,13 @@ export class HostSupervisor {
   }
 
   #set(patch: Partial<HostState>): void {
-    this.#state = { ...this.#state, ...patch };
+    const previous = this.#state;
+    const normalizedPatch = patch.phase === "ready" ? { ...patch, intentionalRestart: false, intentionalStop: false } : patch;
+    this.#state = { ...previous, ...normalizedPatch };
     this.#opts.onState?.(this.#state);
+    if (shouldEmitDesktopHostStopped(previous, this.#state)) {
+      this.#opts.onHostStopped?.(this.#state);
+    }
   }
 
   #log(line: string): void {

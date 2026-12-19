@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Connected machines management card inside Library / Settings.
+/// Connected machines management inset-grouped section (`cornerRadius: 24`, `groupedCard`, `1px` outer border).
 public struct ConnectedMachinesSettingsCard: View {
     @Environment(\.goatPalette) private var palette
     public let machines: [MachineSummary]
@@ -21,51 +21,58 @@ public struct ConnectedMachinesSettingsCard: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Connected machines")
-                    .font(GoatTokens.Typography.sectionTitle)
-                    .foregroundStyle(palette.foreground.color)
-                Spacer()
-                Text("\(machines.count)")
-                    .font(GoatTokens.Typography.badge)
-                    .foregroundStyle(palette.foregroundMuted.color)
-                    .goatTabularDigits()
-            }
-
-            if machines.isEmpty {
-                Text("No paired machines yet. Pair a computer to sync bots and threads.")
-                    .font(GoatTokens.Typography.caption)
-                    .foregroundStyle(palette.foregroundMuted.color)
-            } else {
-                ForEach(machines) { machine in
-                    HStack(spacing: 10) {
-                        Circle()
-                            .fill(statusColor(machine.status))
-                            .frame(width: 8, height: 8)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(machine.name)
-                                .font(GoatTokens.Typography.pill)
-                                .foregroundStyle(palette.foreground.color)
-                            Text(machine.hostAddress.isEmpty ? machine.transportLabel : machine.hostAddress)
-                                .font(GoatTokens.Typography.mono)
-                                .foregroundStyle(palette.foregroundMuted.color)
-                                .lineLimit(1)
+        RNInsetListSection(title: "Connected machines") {
+            VStack(alignment: .leading, spacing: 0) {
+                if machines.isEmpty {
+                    Text("No paired machines yet. Pair a computer to sync bots and threads.")
+                        .font(GoatTokens.Typography.caption)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .padding(16)
+                } else {
+                    ForEach(Array(machines.enumerated()), id: \.element.id) { index, machine in
+                        HStack(spacing: 10) {
+                            Circle()
+                                .fill(statusColor(machine.status))
+                                .frame(width: 8, height: 8)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(machine.name)
+                                    .font(.system(size: 16, weight: .medium))
+                                    .foregroundStyle(palette.foreground.color)
+                                    .lineLimit(1)
+                                Text(machine.hostAddress.isEmpty ? machine.transportLabel : machine.hostAddress)
+                                    .font(GoatTokens.Typography.mono)
+                                    .foregroundStyle(palette.foregroundMuted.color)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 8)
+                            GoatCardRouteBadge(routeKind: machine.routeKind, latencyMillis: machine.latencyMillis)
                         }
-                        Spacer()
-                        GoatRouteBadge(routeKind: machine.routeKind, latencyMillis: machine.latencyMillis)
-                    }
-                    .padding(.vertical, 4)
-                }
-            }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel("\(machine.name), \(machine.status.rawValue), \(machine.routeKind.rawValue)")
 
-            HStack(spacing: 8) {
-                GoatPrimaryButton("Pair machine", systemImage: "plus", action: onPairNew)
-                GoatSecondaryButton("Switch / Manage", systemImage: "desktopcomputer", action: onManageHosts)
+                        if index < machines.count - 1 {
+                            Rectangle()
+                                .fill(RNWorkspaceSurfaces.borderSubtle(for: palette))
+                                .frame(height: 1)
+                                .padding(.leading, 34)
+                        }
+                    }
+                }
+
+                Rectangle()
+                    .fill(RNWorkspaceSurfaces.borderSubtle(for: palette))
+                    .frame(height: 1)
+
+                HStack(spacing: 8) {
+                    GoatPrimaryButton("Pair machine", systemImage: "plus", action: onPairNew)
+                    GoatCardActionButton("Switch / Manage", systemImage: "desktopcomputer", action: onManageHosts)
+                    Spacer(minLength: 0)
+                }
+                .padding(14)
             }
         }
-        .padding(GoatTokens.Layout.cardPadding)
-        .goatCardStyle(palette)
     }
 
     private func statusColor(_ status: MachineConnectionStatus) -> Color {
@@ -80,7 +87,7 @@ public struct ConnectedMachinesSettingsCard: View {
     }
 }
 
-/// Notification privacy card enforcing `safe_generic` lock-screen default.
+/// Notification privacy inset-grouped section enforcing `safe_generic` lock-screen default.
 public struct NotificationPrivacySettingsCard: View {
     @Environment(\.goatPalette) private var palette
     public let selectedMode: NotificationPrivacyMode
@@ -95,51 +102,30 @@ public struct NotificationPrivacySettingsCard: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Image(systemName: "bell.badge")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(palette.icon.color)
-                Text("Lock-screen notification privacy")
-                    .font(GoatTokens.Typography.sectionTitle)
-                    .foregroundStyle(palette.foreground.color)
-            }
-
-            ForEach(NotificationPrivacyMode.allCases) { mode in
-                let isSelected = selectedMode == mode
-                Button {
+        RNInsetListSection(title: "Lock-screen notification privacy") {
+            ForEach(Array(NotificationPrivacyMode.allCases.enumerated()), id: \.element.id) { index, mode in
+                GoatFlatChoiceRow(
+                    title: mode.displayTitle,
+                    subtitle: mode.explanation,
+                    isSelected: selectedMode == mode
+                ) {
                     onSelectMode(mode)
-                } label: {
-                    HStack(alignment: .top, spacing: 10) {
-                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                            .font(.system(size: 16, weight: .medium))
-                            .foregroundStyle(isSelected ? palette.primary.color : palette.iconMuted.color)
-                            .padding(.top, 2)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(mode.displayTitle)
-                                .font(GoatTokens.Typography.pill)
-                                .foregroundStyle(palette.foreground.color)
-                            Text(mode.explanation)
-                                .font(GoatTokens.Typography.caption)
-                                .foregroundStyle(palette.foregroundMuted.color)
-                                .multilineTextAlignment(.leading)
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    .padding(10)
-                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                    .background(palette.groupedCard.color)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
-                .buttonStyle(.plain)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 6)
+
+                if index < NotificationPrivacyMode.allCases.count - 1 {
+                    Rectangle()
+                        .fill(RNWorkspaceSurfaces.borderSubtle(for: palette))
+                        .frame(height: 1)
+                        .padding(.leading, 16)
+                }
             }
         }
-        .padding(GoatTokens.Layout.cardPadding)
-        .goatCardStyle(palette)
     }
 }
 
-/// Appearance preference selector (`System` / `Light` / `Dark`).
+/// Appearance preference inset-grouped section (`System` / `Light` / `Dark`).
 public struct AppearanceSettingsCard: View {
     @Environment(\.goatPalette) private var palette
     public let selectedPreference: AppearancePreference
@@ -154,26 +140,29 @@ public struct AppearanceSettingsCard: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Appearance")
-                .font(GoatTokens.Typography.sectionTitle)
-                .foregroundStyle(palette.foreground.color)
-
-            HStack(spacing: 8) {
-                ForEach(AppearancePreference.allCases) { preference in
-                    GoatFilterChip(preference.rawValue, isSelected: selectedPreference == preference) {
-                        onSelect(preference)
-                    }
+        RNInsetListSection(title: "Appearance") {
+            ForEach(Array(AppearancePreference.allCases.enumerated()), id: \.element.id) { index, preference in
+                GoatFlatChoiceRow(
+                    title: preference.rawValue,
+                    isSelected: selectedPreference == preference
+                ) {
+                    onSelect(preference)
                 }
-                Spacer()
+                .padding(.horizontal, 16)
+                .padding(.vertical, 4)
+
+                if index < AppearancePreference.allCases.count - 1 {
+                    Rectangle()
+                        .fill(RNWorkspaceSurfaces.borderSubtle(for: palette))
+                        .frame(height: 1)
+                        .padding(.leading, 16)
+                }
             }
         }
-        .padding(GoatTokens.Layout.cardPadding)
-        .goatCardStyle(palette)
     }
 }
 
-/// Storage inspection and volatile cache clearing card (preserves durable credentials & metadata).
+/// Storage inspection and volatile cache clearing inset-grouped section (preserves durable credentials & metadata).
 public struct StorageAndCacheCard: View {
     @Environment(\.goatPalette) private var palette
     public let storage: StorageCacheBreakdown
@@ -191,67 +180,69 @@ public struct StorageAndCacheCard: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Storage & volatile cache")
-                    .font(GoatTokens.Typography.sectionTitle)
-                    .foregroundStyle(palette.foreground.color)
-                Spacer()
-                Text(storage.formattedTotalVolatile)
-                    .font(GoatTokens.Typography.badge)
-                    .foregroundStyle(palette.foreground.color)
-                    .goatTabularDigits()
+        RNInsetListSection(
+            title: "Storage & volatile cache",
+            footer: "Durable metadata preserved: \(storage.durableMetadataCount) records, \(storage.pairedMachineCredentialsCount) paired host credential(s)."
+        ) {
+            VStack(alignment: .leading, spacing: 0) {
+                metricRow("Total volatile", storage.formattedTotalVolatile, boldValue: true)
+                insetDivider
+                metricRow("Render cache", StorageCacheBreakdown.formatBytes(storage.volatileRenderCacheBytes))
+                insetDivider
+                metricRow("Media thumbnails", StorageCacheBreakdown.formatBytes(storage.volatileMediaThumbnailBytes))
+                insetDivider
+                metricRow("Offline thread cache", StorageCacheBreakdown.formatBytes(storage.volatileOfflineThreadsBytes))
+                insetDivider
+
+                VStack(alignment: .leading, spacing: 10) {
+                    if case .cleared(let preserved) = clearState {
+                        Text("Volatile cache cleared. \(preserved) durable metadata record(s) stayed intact.")
+                            .font(GoatTokens.Typography.caption)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .goatTabularDigits()
+                    } else if let lastCleared = storage.lastClearedLabel {
+                        Text(lastCleared)
+                            .font(GoatTokens.Typography.caption)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                    }
+
+                    GoatCardActionButton(
+                        clearState == .clearing ? "Clearing…" : "Clear volatile cache",
+                        systemImage: "trash",
+                        isDestructive: true,
+                        isDisabled: clearState == .clearing || storage.totalVolatileBytes == 0,
+                        action: onClearVolatileCache
+                    )
+                }
+                .padding(16)
             }
-
-            metricRow("Render cache", StorageCacheBreakdown.formatBytes(storage.volatileRenderCacheBytes))
-            metricRow("Media thumbnails", StorageCacheBreakdown.formatBytes(storage.volatileMediaThumbnailBytes))
-            metricRow("Offline thread cache", StorageCacheBreakdown.formatBytes(storage.volatileOfflineThreadsBytes))
-
-            Divider().overlay(palette.border.color)
-
-            Text("Durable metadata preserved: \(storage.durableMetadataCount) records, \(storage.pairedMachineCredentialsCount) paired host credential(s).")
-                .font(GoatTokens.Typography.caption)
-                .foregroundStyle(palette.foregroundMuted.color)
-                .goatTabularDigits()
-
-            if case .cleared(let preserved) = clearState {
-                Text("Volatile cache cleared. \(preserved) durable metadata record(s) stayed intact.")
-                    .font(GoatTokens.Typography.caption)
-                    .foregroundStyle(palette.statusOnline.color)
-                    .goatTabularDigits()
-            } else if let lastCleared = storage.lastClearedLabel {
-                Text(lastCleared)
-                    .font(GoatTokens.Typography.caption)
-                    .foregroundStyle(palette.foregroundMuted.color)
-            }
-
-            GoatSecondaryButton(
-                clearState == .clearing ? "Clearing..." : "Clear volatile cache",
-                systemImage: "trash",
-                isDestructive: true,
-                isDisabled: clearState == .clearing || storage.totalVolatileBytes == 0,
-                action: onClearVolatileCache
-            )
         }
-        .padding(GoatTokens.Layout.cardPadding)
-        .goatCardStyle(palette)
     }
 
-    private func metricRow(_ label: String, _ value: String) -> some View {
+    private var insetDivider: some View {
+        Rectangle()
+            .fill(RNWorkspaceSurfaces.borderSubtle(for: palette))
+            .frame(height: 1)
+            .padding(.leading, 16)
+    }
+
+    private func metricRow(_ label: String, _ value: String, boldValue: Bool = false) -> some View {
         HStack {
             Text(label)
-                .font(GoatTokens.Typography.caption)
+                .font(.system(size: 15, weight: .regular))
                 .foregroundStyle(palette.foregroundMuted.color)
             Spacer()
             Text(value)
-                .font(GoatTokens.Typography.caption)
+                .font(.system(size: 15, weight: boldValue ? .semibold : .regular))
                 .foregroundStyle(palette.foreground.color)
                 .goatTabularDigits()
         }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
     }
 }
 
-/// Diagnostics & build info card showing version, flavor, Pen channel, route, and cutover state.
+/// Diagnostics & build info inset-grouped section showing version, flavor, Pen channel, route, and cutover state.
 public struct DiagnosticsAndBuildCard: View {
     @Environment(\.goatPalette) private var palette
     public let diagnostics: DiagnosticsSnapshot
@@ -269,48 +260,51 @@ public struct DiagnosticsAndBuildCard: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Diagnostics & build")
-                    .font(GoatTokens.Typography.sectionTitle)
-                    .foregroundStyle(palette.foreground.color)
-                Spacer()
-                Text(diagnostics.penChannelLabel)
-                    .font(GoatTokens.Typography.badge)
-                    .foregroundStyle(palette.foregroundMuted.color)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(palette.groupedCard.color)
-                    .clipShape(Capsule())
-            }
+        RNInsetListSection(title: "Diagnostics & build") {
+            VStack(alignment: .leading, spacing: 0) {
+                infoRow("Channel", diagnostics.penChannelLabel)
+                insetDivider
+                infoRow("Version", "\(diagnostics.appVersion) (\(diagnostics.buildNumber))")
+                insetDivider
+                infoRow("Flavor", diagnostics.flavorLabel)
+                insetDivider
+                infoRow("Bundle ID", diagnostics.bundleIdentifier, mono: true)
+                insetDivider
+                infoRow("Active route", diagnostics.activeRouteSummary)
+                insetDivider
+                infoRow("Keychain cutover", cutoverState.statusLabel)
+                insetDivider
+                infoRow("SQLite quiesce", diagnostics.sqliteSuspensionSummary)
 
-            infoRow("Version", "\(diagnostics.appVersion) (\(diagnostics.buildNumber))")
-            infoRow("Flavor", diagnostics.flavorLabel)
-            infoRow("Bundle ID", diagnostics.bundleIdentifier, mono: true)
-            infoRow("Active route", diagnostics.activeRouteSummary)
-            infoRow("Keychain cutover", cutoverState.statusLabel)
-            infoRow("SQLite quiesce", diagnostics.sqliteSuspensionSummary)
-
-            if cutoverState.needsAttentionBanner {
-                GoatSecondaryButton("Retry Keychain cutover", systemImage: "arrow.clockwise", action: onRetryCutover)
-                    .padding(.top, 4)
+                if cutoverState.needsAttentionBanner {
+                    insetDivider
+                    GoatCardActionButton("Retry Keychain cutover", systemImage: "arrow.clockwise", action: onRetryCutover)
+                        .padding(16)
+                }
             }
         }
-        .padding(GoatTokens.Layout.cardPadding)
-        .goatCardStyle(palette)
+    }
+
+    private var insetDivider: some View {
+        Rectangle()
+            .fill(RNWorkspaceSurfaces.borderSubtle(for: palette))
+            .frame(height: 1)
+            .padding(.leading, 16)
     }
 
     private func infoRow(_ label: String, _ value: String, mono: Bool = false) -> some View {
         HStack(alignment: .top, spacing: 8) {
             Text(label)
-                .font(GoatTokens.Typography.caption)
+                .font(.system(size: 14, weight: .regular))
                 .foregroundStyle(palette.foregroundMuted.color)
             Spacer(minLength: 8)
             Text(value)
-                .font(mono ? GoatTokens.Typography.mono : GoatTokens.Typography.caption)
+                .font(mono ? GoatTokens.Typography.mono : .system(size: 14, weight: .regular))
                 .foregroundStyle(palette.foreground.color)
                 .multilineTextAlignment(.trailing)
                 .goatTabularDigits()
         }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
     }
 }

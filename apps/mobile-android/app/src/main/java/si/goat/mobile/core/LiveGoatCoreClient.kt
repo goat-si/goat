@@ -8,6 +8,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import si.goat.mobile.core.pairing.LivePairingHost
+import si.goat.mobile.core.pairing.PairingHost
 import si.goat.mobile.cutover.SecureSecretStore
 import si.goat.mobile.lifecycle.GoatLifecycleParticipant
 import si.goat.mobile.lifecycle.GoatMemoryTrimParticipant
@@ -113,6 +115,31 @@ class LiveGoatCoreClient(
         runtime.scheduleDrain()
     }
 
+    override val pairingHost: PairingHost by lazy {
+        LivePairingHost(
+            scope = runtime.scope,
+            workspaceFlow = workspace,
+            pairingController = pairingController,
+            isConnected = { envId -> runtime.isConnected(envId) },
+            isAuthExpired = { _workspace.value.connectionState is CoreConnectionState.AuthExpired },
+            onSelectHost = { envId -> switchActiveHost(envId) },
+            onReconnectHost = { envId -> reconnectHostById(envId) },
+            onForgetHost = { envId -> removeHost(envId) },
+            clockMs = clockMs,
+        )
+    }
+
+    private suspend fun reconnectHostById(envId: String): CoreActionResult {
+        val host = pairingController.getHost(envId) ?: return CoreActionResult.Unavailable("Host metadata not found.")
+        runtime.clearUserDisconnected(envId)
+        return try {
+            pairingController.openManagedSocketForHost(host)
+            CoreActionResult.Accepted
+        } catch (error: Throwable) {
+            CoreActionResult.Unavailable("Reconnect failed (${error::class.simpleName}).")
+        }
+    }
+
     fun ffiMetricsSnapshot(): FfiBoundaryMetricsSnapshot =
         runCatching { bridge.ffiMetrics() }.getOrDefault(FfiBoundaryMetricsSnapshot())
 
@@ -165,15 +192,7 @@ class LiveGoatCoreClient(
 
     override suspend fun reconnectActiveHost(): CoreActionResult {
         val envId = runtime.activeEnvironmentId ?: return CoreActionResult.Unavailable("No host selected.")
-        val host = pairingController.getHost(envId)
-            ?: return CoreActionResult.Unavailable("Host metadata not found.")
-        runtime.clearUserDisconnected(envId)
-        return try {
-            pairingController.openManagedSocketForHost(host)
-            CoreActionResult.Accepted
-        } catch (error: Throwable) {
-            CoreActionResult.Unavailable("Reconnect failed (${error::class.simpleName}).")
-        }
+        return reconnectHostById(envId)
     }
 
     override suspend fun disconnectHost(hostId: String): CoreActionResult {
@@ -200,12 +219,7 @@ class LiveGoatCoreClient(
 
     override suspend fun launchBotQuickPrompt(botId: String, prompt: String): Pair<CoreActionResult, String?> {
         if (prompt.isBlank()) return CoreActionResult.Rejected("Enter a prompt to launch this bot.") to null
-        val params = JSONObject().apply {
-            put("kind", "bot")
-            put("botId", botId)
-            put("text", prompt.trim())
-        }
-        return startThreadRpc(params)
+        return startThreadRpc(JSONObject().apply { put("kind", "bot"); put("botId", botId); put("text", prompt.trim()) })
     }
 
     override suspend fun createThread(title: String?, botId: String?): Pair<CoreActionResult, String?> {
@@ -434,8 +448,21 @@ class LiveGoatCoreClient(
         return CoreActionResult.Accepted
     }
 
+    override suspend fun setThemeId(themeId: String): CoreActionResult {
+        val normalized = AppPreferences.normalizeThemeId(themeId)
+        _preferences.update { it.copy(themeId = normalized, dynamicColorEnabled = normalized == AppPreferences.MATERIAL_YOU_THEME_ID) }
+        return CoreActionResult.Accepted
+    }
+
     override suspend fun setDynamicColorEnabled(enabled: Boolean): CoreActionResult {
-        _preferences.update { it.copy(dynamicColorEnabled = enabled) }
+        _preferences.update { current ->
+            val nextThemeId = when {
+                enabled -> AppPreferences.MATERIAL_YOU_THEME_ID
+                current.themeId == AppPreferences.MATERIAL_YOU_THEME_ID -> AppPreferences.DEFAULT_THEME_ID
+                else -> current.themeId
+            }
+            current.copy(themeId = nextThemeId, dynamicColorEnabled = enabled)
+        }
         return CoreActionResult.Accepted
     }
 
@@ -447,13 +474,7 @@ class LiveGoatCoreClient(
     override suspend fun clearVolatileCache(): CoreActionResult {
         bridge.clearVolatileCache()
         _workspace.update {
-            it.copy(
-                cacheSummary = it.cacheSummary.copy(
-                    volatileBytes = 0L,
-                    durableMetadataPreserved = true,
-                    lastClearedLabel = "Just now",
-                ),
-            )
+            it.copy(cacheSummary = it.cacheSummary.copy(volatileBytes = 0L, durableMetadataPreserved = true, lastClearedLabel = "Just now"))
         }
         return CoreActionResult.Accepted
     }
@@ -495,37 +516,28 @@ class LiveGoatCoreClient(
     override fun willEnterForeground() { runCatching { bridge.resumeWrites(clockMs()) } }
 
     override fun didBecomeActive() {
-        runCatching {
-            bridge.resumeWrites(clockMs())
-            bridge.setActiveSurface(lastForegroundSurface, clockMs())
-        }
+        runCatching { bridge.resumeWrites(clockMs()); bridge.setActiveSurface(lastForegroundSurface, clockMs()) }
         val activeEnv = runtime.activeEnvironmentId
         if (!activeEnv.isNullOrBlank() && !runtime.isConnected(activeEnv)) {
             val host = pairingController.getHost(activeEnv)
             if (host != null && _workspace.value.connectionState !is CoreConnectionState.AuthExpired) {
-                runtime.scope.launch {
-                    runCatching { pairingController.openManagedSocketForHost(host) }
-                }
+                runtime.scope.launch { runCatching { pairingController.openManagedSocketForHost(host) } }
             }
         }
         runtime.scheduleDrain()
     }
 
     override fun onUiHidden() { runCatching { bridge.trimMemory(keepActiveSurface = true) } }
-
     override fun onTrimMemory(androidLevel: Int, severity: MemoryPressureLevel) {
         runCatching { bridge.trimMemory(keepActiveSurface = severity != MemoryPressureLevel.CRITICAL) }
     }
-
-    // ---- Private Helpers ----
 
     private suspend fun startThreadRpc(params: JSONObject): Pair<CoreActionResult, String?> =
         when (val res = runtime.performCanonicalRpc(null, METHOD_START_THREAD, params, UUID.randomUUID().toString())) {
             is CoreValueResult.Failure -> CoreActionResult.Unavailable(res.message) to null
             is CoreValueResult.Success -> {
                 val createdId = runCatching { JSONObject(res.value).optString("threadId", "") }.getOrDefault("")
-                val scopedId = createdId.takeIf { it.isNotEmpty() }
-                    ?.let { HostScopedThreadId.format(runtime.activeEnvironmentId, it) }
+                val scopedId = createdId.takeIf { it.isNotEmpty() }?.let { HostScopedThreadId.format(runtime.activeEnvironmentId, it) }
                 CoreActionResult.Accepted to scopedId
             }
         }
@@ -533,32 +545,16 @@ class LiveGoatCoreClient(
     private suspend fun rpcToAction(envId: String?, method: String, params: JSONObject): CoreActionResult =
         when (val res = runtime.performCanonicalRpc(envId, method, params, UUID.randomUUID().toString())) {
             is CoreValueResult.Success -> CoreActionResult.Accepted
-            is CoreValueResult.Failure ->
-                if (res.isUnavailable) CoreActionResult.Unavailable(res.message)
-                else CoreActionResult.Rejected(res.message)
+            is CoreValueResult.Failure -> if (res.isUnavailable) CoreActionResult.Unavailable(res.message) else CoreActionResult.Rejected(res.message)
         }
 
-    private suspend fun resolveRequestOrQueue(
-        environmentId: String?,
-        rawThreadId: String,
-        params: JSONObject,
-    ): CoreActionResult {
+    private suspend fun resolveRequestOrQueue(environmentId: String?, rawThreadId: String, params: JSONObject): CoreActionResult {
         val envId = environmentId ?: runtime.activeEnvironmentId.orEmpty()
         val cid = "crq-${UUID.randomUUID()}"
         if (envId.isNotEmpty() && !runtime.isConnected(envId)) {
             val outboxId = "approval-${UUID.randomUUID()}"
-            bridge.enqueueOutboxMessage(
-                entryId = outboxId,
-                clientRequestId = cid,
-                environmentId = envId,
-                threadId = rawThreadId,
-                payloadJson = JSONObject().apply {
-                    put("rpcMethod", METHOD_RESOLVE_REQUEST)
-                    put("params", params)
-                }.toString(),
-                nowMs = clockMs(),
-                kind = NativeOutboxKind.OFFLINE_APPROVAL,
-            )
+            val payload = JSONObject().apply { put("rpcMethod", METHOD_RESOLVE_REQUEST); put("params", params) }.toString()
+            bridge.enqueueOutboxMessage(outboxId, cid, envId, rawThreadId, payload, clockMs(), NativeOutboxKind.OFFLINE_APPROVAL)
             return CoreActionResult.QueuedOffline(outboxId, "Queued offline approval; will deliver on reconnect.")
         }
         return rpcToAction(environmentId, METHOD_RESOLVE_REQUEST, params)

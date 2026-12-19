@@ -1,6 +1,6 @@
 // Native OS file drag bridge lifted from GOAT v1 apps/desktop/src/ipc/methods/fileDrag.ts.
 // Adapted to plain Node/Electron without Effect services; adds icon fallback when OS file icons fail.
-import { realpath, stat } from "node:fs/promises";
+import { rawFs } from "../updates/rawFs.ts";
 
 /** 1x1 transparent PNG data URL fallback when app.getFileIcon fails or returns empty. */
 export const FALLBACK_DRAG_ICON_DATA_URL =
@@ -19,8 +19,8 @@ export interface FileDragFs {
 }
 
 const defaultFileDragFs: FileDragFs = {
-  realpath: (filePath) => realpath(filePath),
-  stat: (filePath) => stat(filePath),
+  realpath: (filePath) => rawFs.realpath(filePath),
+  stat: (filePath) => rawFs.stat(filePath),
 };
 
 export function validateFileDragPath(rawPath: unknown, platform: NodeJS.Platform): string | null {

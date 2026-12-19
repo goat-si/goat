@@ -388,27 +388,27 @@ internal class LiveGoatCoreClientFrames(
         obj: JSONObject,
         nowMs: Long,
     ): Pair<ThreadSummary, String?>? {
-        val rawId = obj.optString("id", "").trim()
+        val rawId = obj.optNonNullString("id").trim()
         if (rawId.isEmpty()) return null
         val remoteMachine = obj.optJSONObject("machine")
-        val envId = remoteMachine?.optString("nodeId", "").orEmpty().trim().ifEmpty { environmentId }
-        val envName = remoteMachine?.optString("name", "").orEmpty().trim().ifEmpty { defaultEnvName }
-        val title = obj.optString("title", "").trim().ifEmpty { "Untitled thread" }
-        val rawProjectId = obj.optString("projectId", "").trim().takeIf { it.isNotEmpty() }
+        val envId = remoteMachine?.optNonNullString("nodeId").orEmpty().trim().ifEmpty { environmentId }
+        val envName = remoteMachine?.optNonNullString("name").orEmpty().trim().ifEmpty { defaultEnvName }
+        val title = obj.optNonNullString("title").trim().ifEmpty { "Untitled thread" }
+        val rawProjectId = obj.optNonNullString("projectId").trim().takeIf { it.isNotEmpty() }
         val resolvedProject = rawProjectId?.let { projectNames[it] }
-            ?: obj.optString("projectName", "").trim().takeIf { it.isNotEmpty() && !LiveGoatCoreClientProjections.looksLikeUuid(it) }
-            ?: LiveGoatCoreClientProjections.lastPathSegment(obj.optString("effectiveCwd", "").ifBlank { obj.optString("cwd", "") })
+            ?: obj.optNonNullString("projectName").trim().takeIf { it.isNotEmpty() && !LiveGoatCoreClientProjections.looksLikeUuid(it) }
+            ?: LiveGoatCoreClientProjections.lastPathSegment(obj.optNonNullString("effectiveCwd").ifBlank { obj.optNonNullString("cwd") })
             ?: rawProjectId?.takeIf { !LiveGoatCoreClientProjections.looksLikeUuid(it) }
             ?: ""
-        val rawStatus = obj.optString("status", "idle").lowercase()
+        val rawStatus = obj.optNonNullString("status").ifBlank { "idle" }.lowercase()
         val hasNeedsYou = obj.optJSONObject("needsYou") != null ||
             obj.optInt("openAsks", 0) > 0 ||
             rawStatus == "needs_you"
-        val isRunning = !obj.optString("activeRunId", "").isNullOrBlank() ||
+        val isRunning = obj.optNonNullString("activeRunId").isNotBlank() ||
             rawStatus == "running" ||
             rawStatus == "working"
-        val updatedRaw = obj.optString("lastActivityAt", "").ifBlank {
-            obj.optString("updatedAt", "")
+        val updatedRaw = obj.optNonNullString("lastActivityAt").ifBlank {
+            obj.optNonNullString("updatedAt")
         }
         val updatedMs = LiveGoatCoreClientProjections.parseRfc3339Ms(updatedRaw) ?: nowMs
         val unreadFlag = obj.optBoolean("unread", false)
@@ -424,13 +424,16 @@ internal class LiveGoatCoreClientFrames(
             needsAttention = hasNeedsYou,
             isRunning = isRunning,
             environmentId = envId,
-            isPinned = !obj.optString("pinnedAt", "").isNullOrBlank(),
-            isArchived = !obj.optString("archivedAt", "").isNullOrBlank(),
-            isOwnedByMe = obj.optString("kind", "user").lowercase() != "worker",
-            lastMessagePreview = obj.optString("latestAnswerExcerpt", ""),
+            isPinned = obj.optNonNullString("pinnedAt").isNotBlank(),
+            isArchived = obj.optNonNullString("archivedAt").isNotBlank(),
+            isOwnedByMe = obj.optNonNullString("kind").ifBlank { "user" }.lowercase() != "worker",
+            lastMessagePreview = obj.optNonNullString("latestAnswerExcerpt"),
             updatedEpochMs = updatedMs,
         ) to rawProjectId
     }
+
+    private fun JSONObject.optNonNullString(key: String): String =
+        if (isNull(key)) "" else optString(key, "")
 
     private fun parseDecisionItem(
         environmentId: String,
@@ -442,6 +445,7 @@ internal class LiveGoatCoreClientFrames(
         if (itemId.isEmpty()) return null
         val source = obj.optString("source", "pending_request").lowercase()
         val rawKind = obj.optString("kind", "").lowercase()
+        if (rawKind == "usage_limit") return null
         val fromObj = obj.optJSONObject("from")
         val dockObj = obj.optJSONObject("dock")
         val pendingObj = obj.optJSONObject("pending")

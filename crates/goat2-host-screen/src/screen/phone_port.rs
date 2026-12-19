@@ -26,6 +26,11 @@ mod remote;
 #[path = "phone_wait_auths.rs"]
 mod wait_auths;
 pub use engine::{Goat2PhoneEngine, LastPhoneAction};
+pub use observe_image::{
+    CachedPhoneScreenshot, CallerScreenshotCache, MAX_CACHED_SCREENSHOTS, ScreenContext,
+    ScreenContextMismatch, ScreenOrientation, ScreenshotCallerKey,
+    validate_screen_context_consistency,
+};
 pub use remote::{
     RemotePhoneCaller, RemotePhoneOwner, RemotePhoneTransport, RemotePhoneTransportError,
     RoutingPhoneEngine, remote_method, serve_remote_phone_call,
@@ -67,10 +72,12 @@ pub enum PhoneMethod {
     PhoneScrollUntilVisible,
     PhonePinch,
     PhoneRotate,
+    PhoneOpenUrl,
+    PhoneClipboard,
 }
 
 impl PhoneMethod {
-    pub const ALL: [PhoneMethod; 23] = [
+    pub const ALL: [PhoneMethod; 25] = [
         PhoneMethod::PhoneBind,
         PhoneMethod::PhoneDescribe,
         PhoneMethod::PhoneObserve,
@@ -94,6 +101,8 @@ impl PhoneMethod {
         PhoneMethod::PhoneScrollUntilVisible,
         PhoneMethod::PhonePinch,
         PhoneMethod::PhoneRotate,
+        PhoneMethod::PhoneOpenUrl,
+        PhoneMethod::PhoneClipboard,
     ];
 
     pub fn wire_name(self) -> &'static str {
@@ -121,6 +130,8 @@ impl PhoneMethod {
             PhoneMethod::PhoneScrollUntilVisible => "phone_scroll_until_visible",
             PhoneMethod::PhonePinch => "phone_pinch",
             PhoneMethod::PhoneRotate => "phone_rotate",
+            PhoneMethod::PhoneOpenUrl => "phone_open_url",
+            PhoneMethod::PhoneClipboard => "phone_clipboard",
         }
     }
 
@@ -152,6 +163,8 @@ impl PhoneMethod {
                 | PhoneMethod::PhoneScrollUntilVisible
                 | PhoneMethod::PhonePinch
                 | PhoneMethod::PhoneRotate
+                | PhoneMethod::PhoneOpenUrl
+                | PhoneMethod::PhoneClipboard
         )
     }
 }
@@ -559,3 +572,7 @@ mod ios_field_tests;
 #[cfg(test)]
 #[path = "phone_frontier_tests.rs"]
 mod frontier_tests;
+
+#[cfg(test)]
+#[path = "phone_surface_security_tests.rs"]
+mod surface_security_tests;

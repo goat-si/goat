@@ -4969,6 +4969,36 @@ async fn mixed_version_peer_without_lineage_capability_receives_strict_v1_launch
         "a run wait frame reached the old peer"
     );
 
+    // A repo-bootstrapped worktree launch is sent only to a peer advertising
+    // remote_dispatch.repo_bootstrap/1; older peers decode WorkspaceStrategy closed.
+    let bootstrap_launch: ThreadLaunchArgs = serde_json::from_value(serde_json::json!({
+        "title": "Legacy Repo Bootstrap Launch",
+        "host": "peer-legacy",
+        "workspaceStrategy": {
+            "type": "worktree",
+            "githubRepo": "goat-si/goat"
+        }
+    }))
+    .unwrap();
+    let refused = surface_error(
+        peer_a
+            .host
+            .mcp()
+            .thread_launch(&coord_caller, bootstrap_launch)
+            .await,
+    );
+    assert_eq!(refused.reason, "remote_outdated", "{refused:?}");
+    assert!(
+        refused
+            .message
+            .contains(goat2_host::ws::peer::MESH_CAP_REMOTE_REPO_BOOTSTRAP),
+        "{refused:?}"
+    );
+    assert!(
+        captured.lock().unwrap().is_none(),
+        "a repo-bootstrap launch frame reached the old peer"
+    );
+
     let stop = serde_json::from_value(serde_json::json!({
         "type":"stop_thread", "reqId":"r-old", "clientRequestId":"ui-old",
         "threadId":"thr_legacy_remote_1", "machine":{"nodeId":"peer-legacy", "name":"Legacy Mac"}
@@ -5139,6 +5169,8 @@ async fn restricted_bot_remote_launch_keeps_a_no_personal_surface() {
         .host
         .command(ClientFrame::UpdateBot {
             default_work_machine_id: None,
+            fast_routing: None,
+            cache_policy: None,
             runtime_mode: None,
             machine: None,
             capabilities: Some(Caps::INCOGNITO_CAPABILITIES),
@@ -5783,6 +5815,8 @@ async fn remote_launch_files_by_cwd_and_refuses_a_worktree_without_a_repository(
         branch: None,
         start_from_origin: None,
         submodules: None,
+        repo_url: None,
+        github_repo: None,
     };
     let refused = a
         .host
@@ -5881,6 +5915,8 @@ async fn a_remote_launch_without_a_folder_is_refused_and_never_lands_in_the_peer
         branch: None,
         start_from_origin: None,
         submodules: None,
+        repo_url: None,
+        github_repo: None,
     };
     let cards_on_b = b.host.store().cards().len();
     for (args, needle) in [
@@ -9051,5 +9087,138 @@ async fn display_parent_ui_keys_are_scoped_to_each_trusted_peer() {
             .organized_parent_thread_id,
         Some(Some(parent))
     );
+    b.host.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn remote_launch_with_github_repo_bootstraps_bare_repo_without_project_registration() {
+    let fixture_root = tempfile::tempdir().unwrap();
+    let work = fixture_root.path().join("upstream-work");
+    let bare = fixture_root.path().join("upstream.git");
+    std::fs::create_dir_all(&work).unwrap();
+    let git = |cwd: &std::path::Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .current_dir(cwd)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&work, &["init", "-b", "main"]);
+    std::fs::write(work.join("HELLO.txt"), "phase-a\n").unwrap();
+    git(&work, &["add", "."]);
+    git(&work, &["commit", "-m", "initial"]);
+    git(
+        fixture_root.path(),
+        &[
+            "clone",
+            "--bare",
+            &work.to_string_lossy(),
+            &bare.to_string_lossy(),
+        ],
+    );
+
+    let slug = format!("pen2-org/boot-{}", uuid::Uuid::new_v4().simple());
+    let canonical_url = format!("https://github.com/{slug}.git");
+    goat2_host::worktree::managed_repo::test_hooks::TRANSPORT_OVERRIDES
+        .lock()
+        .unwrap()
+        .insert(canonical_url.clone(), bare);
+    struct Cleanup(String);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            goat2_host::worktree::managed_repo::test_hooks::TRANSPORT_OVERRIDES
+                .lock()
+                .unwrap()
+                .remove(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(canonical_url);
+
+    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
+    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
+    let dialer_a = LoopbackMeshDialer::new("peer-a", "Peer A");
+    dialer_a.register("peer-b", "peer-b", b.streams.clone());
+    a.host.set_peer_dialer(dialer_a);
+    let dialer_b = LoopbackMeshDialer::new("peer-b", "Peer B");
+    dialer_b.register("peer-a", "peer-a", a.streams.clone());
+    b.host.set_peer_dialer(dialer_b);
+    let (_, caller) =
+        create_active_thread(&a.host, &a.fake, "coord", "Coord", RuntimeMode::FullAccess).await;
+
+    let mut card_updates = b.host.subscribe_card_updates();
+    let args: ThreadLaunchArgs = serde_json::from_value(serde_json::json!({
+        "title": "Zero-registration remote worktree",
+        "host": "peer-b",
+        "workspaceStrategy": {
+            "type": "worktree",
+            "githubRepo": slug
+        },
+        "message": "Check HELLO.txt",
+        "clientRequestId": "boot-pen2-1"
+    }))
+    .unwrap();
+    let launched = unwrap_ok(a.host.mcp().thread_launch(&caller, args).await);
+    let remote_id = ThreadId::new(launched["threadId"].as_str().unwrap());
+
+    // Wait for peer-b's thread actor to bootstrap the bare repo and prepare the linked worktree.
+    let ready_workspace = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if let Some(ws) = b.host.store().card(&remote_id).and_then(|c| c.workspace) {
+                match ws.preparation {
+                    Some(goat2_contracts::WorktreePreparation::Ready) => break ws,
+                    Some(goat2_contracts::WorktreePreparation::Failed) => {
+                        panic!("remote repo bootstrap worktree failed: {ws:?}");
+                    }
+                    _ => {}
+                }
+            }
+            match card_updates.recv().await {
+                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                    panic!("card updates channel closed before worktree became ready");
+                }
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "remote repo bootstrap worktree did not become ready: {:?}",
+            b.host.store().card(&remote_id).and_then(|c| c.workspace)
+        )
+    });
+
+    assert!(
+        b.host
+            .store()
+            .card(&remote_id)
+            .unwrap()
+            .project_id
+            .is_none()
+    );
+    let wt_path = std::path::PathBuf::from(ready_workspace.worktree_path.as_deref().unwrap());
+    assert_eq!(
+        std::fs::read_to_string(wt_path.join("HELLO.txt")).unwrap(),
+        "phase-a\n"
+    );
+    assert!(
+        std::path::Path::new(&ready_workspace.root)
+            .starts_with(b.host.options().data_dir.join("repos")),
+        "unexpected bare repo root: {}",
+        ready_workspace.root
+    );
+
+    a.host.shutdown().await;
     b.host.shutdown().await;
 }

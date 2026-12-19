@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
@@ -17,6 +18,17 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import si.goat.mobile.CutoverMigrationState
+import si.goat.mobile.core.pairing.AccountSessionSnapshot
+import si.goat.mobile.core.pairing.ConnectHubIntent
+import si.goat.mobile.core.pairing.HubConnectResult
+import si.goat.mobile.core.pairing.PairingConnectionsSnapshot
+import si.goat.mobile.core.pairing.PairingHost
+import si.goat.mobile.core.pairing.PenIdentityOutcome
+import si.goat.mobile.core.pairing.PenMachinesSnapshot
+import si.goat.mobile.core.pairing.PenPairingOutcome
+import si.goat.mobile.core.pairing.PenPairingRequest
+import si.goat.mobile.core.pairing.PenPairingView
+import si.goat.mobile.core.pairing.PullRequestRouting
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -86,6 +98,86 @@ class CutoverGatedGoatCoreClient(
             isOffline = false,
             isLoading = state is CutoverMigrationState.Pending || state is CutoverMigrationState.Running,
         )
+
+    override val pairingHost: PairingHost = object : PairingHost {
+        override val connections: StateFlow<PairingConnectionsSnapshot> =
+            combine(cutoverState, resolvedClientFlow) { state, client -> state to client }
+                .flatMapLatest { (state, client) ->
+                    if (isCutoverAllowed(state) && client != null) client.pairingHost.connections
+                    else flowOf(PairingConnectionsSnapshot(attached = false, loaded = false))
+                }
+                .stateIn(scope, SharingStarted.Eagerly, PairingConnectionsSnapshot(attached = false, loaded = false))
+
+        override val accountSession: StateFlow<AccountSessionSnapshot> =
+            combine(cutoverState, resolvedClientFlow) { state, client -> state to client }
+                .flatMapLatest { (state, client) ->
+                    if (isCutoverAllowed(state) && client != null) client.pairingHost.accountSession
+                    else flowOf(AccountSessionSnapshot())
+                }
+                .stateIn(scope, SharingStarted.Eagerly, AccountSessionSnapshot())
+
+        override suspend fun connectHub(pairingUrl: String, routeFor: String?, preferRoute: Boolean): HubConnectResult =
+            resolveActiveClientOffMain()?.pairingHost?.connectHub(pairingUrl, routeFor, preferRoute)
+                ?: HubConnectResult.Failed(gateReason().ifBlank { PairingHost.NOT_ATTACHED }, diagnosis = null)
+
+        override suspend fun rememberHub(intent: ConnectHubIntent, environmentId: String): CoreActionResult =
+            gatedAction { it.pairingHost.rememberHub(intent, environmentId) }
+
+        override suspend fun hubDependentsNotice(environmentId: String, hubLabel: String): String? =
+            resolveActiveClientOffMain()?.pairingHost?.hubDependentsNotice(environmentId, hubLabel)
+
+        override suspend fun removeEnvironment(environmentId: String): CoreActionResult =
+            gatedAction { it.pairingHost.removeEnvironment(environmentId) }
+
+        override suspend fun runPenPairing(request: PenPairingRequest, onView: (PenPairingView) -> Unit): PenPairingOutcome =
+            resolveActiveClientOffMain()?.pairingHost?.runPenPairing(request, onView)
+                ?: PenPairingOutcome.Failed(gateReason().ifBlank { PairingHost.NOT_ATTACHED })
+
+        override suspend fun awaitPenIdentity(): PenIdentityOutcome =
+            resolveActiveClientOffMain()?.pairingHost?.awaitPenIdentity() ?: PenIdentityOutcome.PENDING
+
+        override suspend fun cancelPenPairing(discardPending: Boolean) {
+            resolveActiveClientOffMain()?.pairingHost?.cancelPenPairing(discardPending)
+        }
+
+        override suspend fun discardPendingPen(nodeId: String?) {
+            resolveActiveClientOffMain()?.pairingHost?.discardPendingPen(nodeId)
+        }
+
+        override suspend fun verifyPenRoute(routeFor: String, payload: String?, resumeNodeId: String?): String? =
+            resolveActiveClientOffMain()?.pairingHost?.verifyPenRoute(routeFor, payload, resumeNodeId)
+                ?: gateReason().ifBlank { PairingHost.NOT_ATTACHED }
+
+        override suspend fun inspectPenInvite(payload: String): String? {
+            // Cold-start `goat2-native-dev://pair?pen=...` links invoke `inspectPenInvite` once
+            // while startup secure-storage cutover is still `Pending`/`Running`. Suspend until
+            // cutover settles (fail-closed on `Incomplete`/`Failed`) so `IncomingPenLinkCard`
+            // does not falsely lock to "Invalid pairing link".
+            val settled = cutoverState.first {
+                it !is CutoverMigrationState.Pending && it !is CutoverMigrationState.Running
+            }
+            if (!isCutoverAllowed(settled)) return null
+            return resolveActiveClientOffMain()?.pairingHost?.inspectPenInvite(payload)
+        }
+
+        override suspend fun listPenMachines(): CoreValueResult<PenMachinesSnapshot> =
+            gatedValue { it.pairingHost.listPenMachines() }
+
+        override suspend fun recoverPenIdentities(): CoreActionResult =
+            gatedAction { it.pairingHost.recoverPenIdentities() }
+
+        override suspend fun reconnectEnvironment(environmentId: String): CoreActionResult =
+            gatedAction { it.pairingHost.reconnectEnvironment(environmentId) }
+
+        override suspend fun setEnvironmentEnabled(environmentId: String, enabled: Boolean): CoreActionResult =
+            gatedAction { it.pairingHost.setEnvironmentEnabled(environmentId, enabled) }
+
+        override suspend fun updateEnvironment(environmentId: String, label: String, url: String): CoreActionResult =
+            gatedAction { it.pairingHost.updateEnvironment(environmentId, label, url) }
+
+        override suspend fun setPullRequestRouting(environmentId: String, routing: PullRequestRouting): CoreActionResult =
+            gatedAction { it.pairingHost.setPullRequestRouting(environmentId, routing) }
+    }
 
     override val workspace: StateFlow<WorkspaceSnapshot> = combine(cutoverState, resolvedClientFlow) { state, client ->
         state to client
@@ -255,8 +347,23 @@ class CutoverGatedGoatCoreClient(
         return resolveActiveClientOffMain()?.updateAppTheme(mode) ?: CoreActionResult.Accepted
     }
 
+    override suspend fun setThemeId(themeId: String): CoreActionResult {
+        val normalized = AppPreferences.normalizeThemeId(themeId)
+        gatedPreferences.value = gatedPreferences.value.copy(
+            themeId = normalized,
+            dynamicColorEnabled = normalized == AppPreferences.MATERIAL_YOU_THEME_ID,
+        )
+        return resolveActiveClientOffMain()?.setThemeId(themeId) ?: CoreActionResult.Accepted
+    }
+
     override suspend fun setDynamicColorEnabled(enabled: Boolean): CoreActionResult {
-        gatedPreferences.value = gatedPreferences.value.copy(dynamicColorEnabled = enabled)
+        val current = gatedPreferences.value
+        val nextThemeId = when {
+            enabled -> AppPreferences.MATERIAL_YOU_THEME_ID
+            current.themeId == AppPreferences.MATERIAL_YOU_THEME_ID -> AppPreferences.DEFAULT_THEME_ID
+            else -> current.themeId
+        }
+        gatedPreferences.value = current.copy(themeId = nextThemeId, dynamicColorEnabled = enabled)
         return resolveActiveClientOffMain()?.setDynamicColorEnabled(enabled) ?: CoreActionResult.Accepted
     }
 

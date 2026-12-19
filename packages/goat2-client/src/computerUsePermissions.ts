@@ -198,6 +198,8 @@ export type HostCapabilityField =
   | "remoteFleetRouting"
   | "remoteUsageLedger"
   | "botModelPolicy"
+  | "botTurnEconomy"
+  | "botCacheKeepwarm"
   | "botTools"
   | "botWorkLedger"
   | "botStallAlerts"
@@ -239,6 +241,8 @@ const EMPTY_CAPABILITIES: Record<HostCapabilityField, boolean | null> = {
   remoteFleetRouting: null,
   remoteUsageLedger: null,
   botModelPolicy: null,
+  botTurnEconomy: null,
+  botCacheKeepwarm: null,
   botTools: null,
   botWorkLedger: null,
   botStallAlerts: null,
@@ -377,6 +381,10 @@ export class HostCapabilityFeed {
       remoteUsageLedger: remote === null ? (errored ? false : null) : remote.remoteUsageLedger,
       // S5c-C1b: read without the generated field so this builds before and after it lands.
       botModelPolicy: value === null ? null : hostStatusBotModelPolicy(value),
+      // B-13: BotProfile.fastRouting / cachePolicy and ThreadCard.cacheKeepWarm.
+      botTurnEconomy: value === null ? null : value.botTurnEconomy === true,
+      // B-13: an engine of the host serves cache keepwarm and expiry compaction.
+      botCacheKeepwarm: value === null ? null : value.botCacheKeepwarm === true,
       // goat2_p7_host_events S1: BotProfile.tools and update_bot.tools (GOAT2_BOT_TOOLS on the host).
       botTools: value === null ? null : value.botTools === true,
       // goat2_p7_host_events S5 / S2 (GOAT2_BOT_WATCHDOG on the host): ledger rows and the stall Stop/Wait line.

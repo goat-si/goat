@@ -35,7 +35,7 @@
         },
         "schedule": {
           "type": "object",
-          "description": "Trigger: {type:'interval',everyMs}, {type:'fixed_time',timeOfDay,weekdays?}, or {type:'webhook'}.",
+          "description": "Trigger; see guide.",
           "properties": {
             "type": {
               "type": "string",
@@ -43,13 +43,11 @@
             },
             "everyMs": {
               "type": "integer",
-              "minimum": 60000,
-              "description": "Interval cadence in milliseconds (minimum 60000). Required for type=interval."
+              "minimum": 60000
             },
             "timeOfDay": {
               "type": "string",
-              "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
-              "description": "24-hour local HH:MM run time. Required for type=fixed_time."
+              "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
             },
             "weekdays": {
               "type": ["array", "null"],
@@ -60,7 +58,7 @@
               },
               "minItems": 1,
               "maxItems": 7,
-              "description": "Optional days of week (0=Sunday..6=Saturday). Null or omitted: every day."
+              "description": "Null or omitted: every day."
             },
             "signature": {
               "type": ["object", "null"],
@@ -146,6 +144,8 @@
             "allowChecksWithoutPullRequest": {
               "type": ["boolean", "null"]
             },
+            "semanticFilter": { "type": ["object", "null"] },
+            "deliveryMode": { "enum": ["run", "post", null] },
             "captureMode": {
               "type": ["boolean", "null"]
             }
@@ -470,6 +470,16 @@
             "allowChecksWithoutPullRequest": {
               "type": ["boolean", "null"]
             },
+            "semanticFilter": {
+              "type": ["object", "null"],
+              "properties": {
+                "instruction": { "type": "string", "minLength": 1, "maxLength": 2000 },
+                "minConfidence": { "type": "number", "minimum": 0, "maximum": 1 }
+              },
+              "required": ["instruction"],
+              "additionalProperties": false
+            },
+            "deliveryMode": { "enum": ["run", "post", null] },
             "captureMode": {
               "type": ["boolean", "null"]
             }
@@ -832,6 +842,349 @@
         "title": "Inspect local scheduler status only",
         "args": {
           "local": true
+        }
+      }
+    ]
+  },
+  {
+    "path": "schedule.test_filter",
+    "name": "goat_schedule_test_filter",
+    "effect": "read",
+    "requires": "either",
+    "hostRoutable": false,
+    "annotations": {
+      "title": "Dry-run a webhook task's filters",
+      "idempotentHint": true,
+      "openWorldHint": true
+    },
+    "summary": "Dry-run webhook filters, semantic classification, and rendering",
+    "description": "Evaluate JSON-path filters, an optional natural-language semantic filter, and the rendered prompt against a sample webhook payload. Nothing is recorded or fired.",
+    "guide": "Pass scheduledTaskId to start from a saved webhook task in the caller's project, or omit it and pass prompt for an inline preview. Supplied prompt, filters, semanticFilter and deliveryMode override the saved values. semanticFilter {instruction, minConfidence (0..1, default 0.7)} is a natural-language condition an LLM classifier checks after the JSON-path filters pass; it fails closed and runs only on a background text-generation model that proves a tool-free call. evaluateSemanticFilter:false skips that model call and makes wouldFire null. deliveryMode run (default) starts a turn with the framed prompt; post puts the rendered text, credentials redacted, on the bound thread as a notice without a turn (needs bindToCurrentThread:true). The report lists each filter result, the target, the rendered text and missing template fields. Nothing is recorded or fired.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "scheduledTaskId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Saved webhook task to preview; required when prompt is omitted."
+        },
+        "prompt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120000,
+          "description": "Template override. Required without scheduledTaskId."
+        },
+        "filters": {
+          "type": "array",
+          "maxItems": 16,
+          "description": "JSON-path predicates that must all pass.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "equals",
+                  "notEquals",
+                  "startsWith",
+                  "in",
+                  "exists"
+                ]
+              },
+              "value": {}
+            },
+            "required": [
+              "path",
+              "op"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "semanticFilter": {
+          "type": "object",
+          "description": "Natural-language condition evaluated after filters.",
+          "properties": {
+            "instruction": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2000
+            },
+            "minConfidence": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            }
+          },
+          "required": [
+            "instruction"
+          ],
+          "additionalProperties": false
+        },
+        "deliveryMode": {
+          "type": "string",
+          "enum": [
+            "run",
+            "post"
+          ],
+          "description": "Preview a framed agent prompt (run) or the plain-text thread notice (post)."
+        },
+        "sample": {
+          "type": "object",
+          "description": "Webhook request to evaluate. A string body is sent raw; other JSON is serialized.",
+          "properties": {
+            "body": {},
+            "headers": {
+              "type": "object",
+              "maxProperties": 64,
+              "propertyNames": {
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "additionalProperties": {
+                "type": "string",
+                "maxLength": 8192
+              }
+            },
+            "query": {
+              "type": "string",
+              "maxLength": 8192
+            }
+          },
+          "additionalProperties": false
+        },
+        "signatureHeader": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Signature header scrubbed from the sample like a live delivery; default: the saved task's signature.header."
+        },
+        "evaluateSemanticFilter": {
+          "type": "boolean",
+          "description": "Call the classifier when configured (default true); false skips the model call."
+        }
+      },
+      "required": [
+        "sample"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "dryRun": {
+          "type": "boolean"
+        },
+        "filters": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "index": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "path": {
+                "type": "string"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "equals",
+                  "notEquals",
+                  "startsWith",
+                  "in",
+                  "exists"
+                ]
+              },
+              "value": {},
+              "passed": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "index",
+              "path",
+              "op",
+              "passed"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "filtersPassed": {
+          "type": "boolean"
+        },
+        "semanticFilter": {
+          "type": "object",
+          "properties": {
+            "instruction": {
+              "type": "string"
+            },
+            "minConfidence": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "evaluated": {
+              "type": "boolean"
+            },
+            "skippedReason": {
+              "type": "string"
+            },
+            "decision": {
+              "type": "object",
+              "properties": {
+                "passed": {
+                  "type": "boolean"
+                },
+                "minConfidence": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "verdict": {
+                  "type": "object",
+                  "properties": {
+                    "matches": {
+                      "type": "boolean"
+                    },
+                    "confidence": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 1
+                    },
+                    "reason": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "matches",
+                    "confidence",
+                    "reason"
+                  ],
+                  "additionalProperties": false
+                },
+                "error": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "passed",
+                "minConfidence"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "instruction",
+            "minConfidence",
+            "evaluated"
+          ],
+          "additionalProperties": false
+        },
+        "wouldFire": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "deliveryMode": {
+          "type": "string",
+          "enum": [
+            "run",
+            "post"
+          ]
+        },
+        "target": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "new_thread",
+                "bound_thread"
+              ]
+            },
+            "threadId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        "rendered": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "missingFields": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "text",
+            "missingFields"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "dryRun",
+        "filters",
+        "filtersPassed",
+        "wouldFire",
+        "deliveryMode",
+        "target",
+        "rendered"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Preview inline webhook filters and rendering",
+        "args": {
+          "prompt": "CI result: {{body.conclusion}}",
+          "filters": [
+            {
+              "path": "body.action",
+              "op": "equals",
+              "value": "completed"
+            }
+          ],
+          "sample": {
+            "body": {
+              "action": "completed",
+              "conclusion": "failure"
+            },
+            "headers": {
+              "x-github-event": "check_run"
+            },
+            "query": "repo=goat"
+          }
+        }
+      },
+      {
+        "title": "Preview a saved task without calling the classifier",
+        "args": {
+          "scheduledTaskId": "sched-webhook-1",
+          "evaluateSemanticFilter": false,
+          "sample": {
+            "body": {
+              "action": "completed",
+              "conclusion": "failure"
+            }
+          }
         }
       }
     ]

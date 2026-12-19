@@ -8,8 +8,11 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.BuildConfig
+import si.goat.mobile.core.pairing.PenPairingOutcome
+import si.goat.mobile.core.pairing.PenPairingView
 import si.goat.mobile.cutover.SecureSecretStore
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.coroutineContext
 
 /**
@@ -49,6 +52,12 @@ internal class LiveGoatCoreClientPairing(
     private val hostsByEnvId = LinkedHashMap<String, PersistedPairedHost>()
     private val pairedInviteByNode = LinkedHashMap<String, String>()
     private val pairingInFlight = AtomicBoolean(false)
+    private val activePairingId = AtomicReference<String?>(null)
+    private val activePairingCancelled = AtomicBoolean(false)
+
+    @Volatile
+    var lastPairedEnvironmentId: String? = null
+        private set
 
     @Volatile
     private var cachedIdentity: PenPhoneIdentityRecord? = null
@@ -164,7 +173,53 @@ internal class LiveGoatCoreClientPairing(
         }
     }
 
-    private suspend fun pairWithPenQr(qr: DecodedPenPairQr): CoreActionResult =
+    fun cancelActivePenPairing() {
+        activePairingCancelled.set(true)
+        activePairingId.getAndSet(null)?.let { id -> runCatching { bridge.pairClose(id) } }
+    }
+
+    fun inspectPenInviteAddress(rawPayload: String): String? {
+        val compiledRelays = runCatching { bridge.compiledRelays() }
+            .getOrDefault(penChannel.compiledDefaultRelays())
+        val parsed = PairingLinkParser.parse(rawPayload, compiledRelays, clockMs() / 1000L)
+        val qr = ((parsed as? PairingParseResult.Valid)?.payload as? ParsedPairingPayload.PenQr)?.qr ?: return null
+        return qr.direct.firstOrNull()?.takeIf { it.isNotBlank() } ?: qr.nodeId.takeIf { it.isNotBlank() }
+    }
+
+    suspend fun runPenPairingForHost(
+        rawPayload: String,
+        onView: (PenPairingView) -> Unit,
+    ): PenPairingOutcome {
+        val compiledRelays = runCatching { bridge.compiledRelays() }
+            .getOrDefault(penChannel.compiledDefaultRelays())
+        return when (val parsed = PairingLinkParser.parse(rawPayload, compiledRelays, clockMs() / 1000L)) {
+            is PairingParseResult.Invalid -> PenPairingOutcome.Failed(parsed.reason)
+            is PairingParseResult.Valid -> when (val payload = parsed.payload) {
+                is ParsedPairingPayload.PenQr -> pairWithPenQrOutcome(payload.qr, onView)
+                else -> PenPairingOutcome.Failed("Pairing link is missing a valid Pen QR payload.")
+            }
+        }
+    }
+
+    private suspend fun pairWithPenQr(qr: DecodedPenPairQr): CoreActionResult {
+        val outcome = pairWithPenQrOutcome(qr, onView = null)
+        return when (outcome) {
+            is PenPairingOutcome.Finished -> when (val view = outcome.view) {
+                is PenPairingView.Paired -> CoreActionResult.Accepted
+                is PenPairingView.Refused -> CoreActionResult.Rejected(view.reason)
+                is PenPairingView.NotPaired -> CoreActionResult.Rejected(view.reason)
+                PenPairingView.NotConfirmed -> CoreActionResult.Unavailable("Pairing timed out waiting for confirmation on your Mac.")
+                null -> CoreActionResult.Rejected("Pairing cancelled.")
+                else -> CoreActionResult.Accepted
+            }
+            is PenPairingOutcome.Failed -> CoreActionResult.Unavailable(outcome.message)
+        }
+    }
+
+    private suspend fun pairWithPenQrOutcome(
+        qr: DecodedPenPairQr,
+        onView: ((PenPairingView) -> Unit)?,
+    ): PenPairingOutcome =
         withContext(ioDispatcher) {
             val existingHost = synchronized(lock) {
                 if (pairedInviteByNode[qr.nodeId] == qr.inviteSecretB64) {
@@ -175,21 +230,31 @@ internal class LiveGoatCoreClientPairing(
             }
             if (existingHost != null) {
                 GoatCoreLog.i("Ignoring duplicate submit of already-paired Pen QR nodeId=${qr.nodeId} env=${existingHost.environmentId}")
+                lastPairedEnvironmentId = existingHost.environmentId
                 onPairingState(PairingState.Paired(existingHost.label, existingHost.routeKind))
-                return@withContext CoreActionResult.Accepted
+                val pairedView = PenPairingView.Paired(deviceId = existingHost.deviceId, machineNodeId = existingHost.nodeId)
+                onView?.invoke(pairedView)
+                return@withContext PenPairingOutcome.Finished(pairedView)
             }
             if (!pairingInFlight.compareAndSet(false, true)) {
                 GoatCoreLog.w("Pairing attempt ignored while another Pen pairing is already in flight")
-                return@withContext CoreActionResult.Rejected("Pairing is already in progress.")
+                return@withContext PenPairingOutcome.Failed("Pairing is already in progress.")
             }
+            activePairingCancelled.set(false)
             try {
-                executePenQrPairing(qr)
+                executePenQrPairing(qr, onView)
             } finally {
+                activePairingId.set(null)
                 pairingInFlight.set(false)
             }
         }
 
-    private suspend fun executePenQrPairing(qr: DecodedPenPairQr): CoreActionResult {
+    private suspend fun executePenQrPairing(
+        qr: DecodedPenPairQr,
+        onView: ((PenPairingView) -> Unit)?,
+    ): PenPairingOutcome {
+        val replacing = synchronized(lock) { hostsByEnvId.values.any { it.nodeId == qr.nodeId } }
+        onView?.invoke(PenPairingView.Dialling(replacing = replacing))
         onPairingState(PairingState.Submitting("Dialling host via Pen..."))
         val identity = try {
             getOrCreatePhoneIdentity()
@@ -197,7 +262,7 @@ internal class LiveGoatCoreClientPairing(
             GoatCoreLog.e("Unable to load phone Pen identity", error)
             val msg = "Unable to load phone Pen identity (${error::class.simpleName})."
             onPairingState(PairingState.Failed(msg))
-            return CoreActionResult.Unavailable(msg)
+            return PenPairingOutcome.Failed(msg)
         }
 
         val relays = qr.relays.ifEmpty {
@@ -220,11 +285,14 @@ internal class LiveGoatCoreClientPairing(
             GoatCoreLog.w("Pen pairOpen failed nodeId=${qr.nodeId}", error)
             val msg = sanitizePairingError(error, "Could not reach Mac host over Pen.")
             onPairingState(PairingState.Failed(msg))
-            return CoreActionResult.Unavailable(msg)
+            return PenPairingOutcome.Failed(msg)
         }
+        activePairingId.set(opened.pairingId)
 
         return try {
-            GoatCoreLog.i("Pen pairing opened nodeId=${qr.nodeId} awaiting host confirmation")
+            if (activePairingCancelled.get()) return PenPairingOutcome.Finished(null)
+            GoatCoreLog.i("Pen pairing opened nodeId=${qr.nodeId} code=${opened.code} awaiting host confirmation")
+            onView?.invoke(PenPairingView.Requesting)
             onPairingState(PairingState.Submitting("Confirm code ${opened.code} on your Mac"))
             val requestBody = JSONObject().apply {
                 put("name", sanitizeDeviceName(android.os.Build.MODEL))
@@ -239,16 +307,21 @@ internal class LiveGoatCoreClientPairing(
                 body = requestBody,
                 timeoutMs = PAIR_REQUEST_TIMEOUT_MS,
             )
+            if (response.status == 202 || response.status == 204) {
+                onView?.invoke(PenPairingView.Code(opened.code))
+            }
 
             var polls = 0
             while ((response.status == 202 || response.status == 204) &&
                 polls < MAX_PAIR_POLLS &&
+                !activePairingCancelled.get() &&
                 coroutineContext.isActive
             ) {
                 polls += 1
                 if (response.status == 204) {
                     delay(250L)
                 }
+                if (activePairingCancelled.get()) return PenPairingOutcome.Finished(null)
                 response = bridge.pairRequest(
                     pairingId = opened.pairingId,
                     method = "GET",
@@ -257,6 +330,7 @@ internal class LiveGoatCoreClientPairing(
                     timeoutMs = PAIR_POLL_TIMEOUT_MS,
                 )
             }
+            if (activePairingCancelled.get()) return PenPairingOutcome.Finished(null)
 
             when (response.status) {
                 200 -> {
@@ -267,7 +341,7 @@ internal class LiveGoatCoreClientPairing(
                     if (deviceId.isEmpty() || environmentId.isEmpty() || label.isEmpty()) {
                         val msg = "Host returned an incomplete pairing response."
                         onPairingState(PairingState.Failed(msg))
-                        return CoreActionResult.Rejected(msg)
+                        return PenPairingOutcome.Failed(msg)
                     }
 
                     val routeKind = when {
@@ -289,12 +363,15 @@ internal class LiveGoatCoreClientPairing(
                         hostsByEnvId[environmentId] = host
                         pairedInviteByNode[qr.nodeId] = qr.inviteSecretB64
                     }
+                    lastPairedEnvironmentId = environmentId
                     persistHostsLocked()
                     GoatCoreLog.i("Pen pairing accepted env=$environmentId label=$label deviceId=$deviceId route=$routeKind")
                     onPairingState(PairingState.Paired(label, routeKind))
                     onHostPaired(host)
                     onOpenManagedSocket(host, identity)
-                    CoreActionResult.Accepted
+                    val pairedView = PenPairingView.Paired(deviceId = deviceId, machineNodeId = qr.nodeId)
+                    onView?.invoke(pairedView)
+                    PenPairingOutcome.Finished(pairedView)
                 }
 
                 409 -> {
@@ -303,22 +380,27 @@ internal class LiveGoatCoreClientPairing(
                     }.getOrDefault("Pairing was declined on the host.")
                     GoatCoreLog.w("Pen pairing refused (409) nodeId=${qr.nodeId} reason=$reason")
                     onPairingState(PairingState.Failed(reason))
-                    CoreActionResult.Rejected(reason)
+                    val refusedView = PenPairingView.Refused(reason)
+                    onView?.invoke(refusedView)
+                    PenPairingOutcome.Finished(refusedView)
                 }
 
                 else -> {
                     GoatCoreLog.w("Pen pairing timed out nodeId=${qr.nodeId} status=${response.status}")
                     val msg = "Pairing timed out waiting for confirmation on your Mac (HTTP ${response.status})."
                     onPairingState(PairingState.Failed(msg))
-                    CoreActionResult.Unavailable(msg)
+                    onView?.invoke(PenPairingView.NotConfirmed)
+                    PenPairingOutcome.Finished(PenPairingView.NotConfirmed)
                 }
             }
         } catch (error: Throwable) {
+            if (activePairingCancelled.get()) return PenPairingOutcome.Finished(null)
             GoatCoreLog.w("Pen pairing handshake failed nodeId=${qr.nodeId}", error)
             val msg = sanitizePairingError(error, "Pairing handshake failed.")
             onPairingState(PairingState.Failed(msg))
-            CoreActionResult.Unavailable(msg)
+            PenPairingOutcome.Failed(msg)
         } finally {
+            activePairingId.compareAndSet(opened.pairingId, null)
             bridge.pairClose(opened.pairingId)
         }
     }

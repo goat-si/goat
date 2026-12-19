@@ -21,6 +21,9 @@ import si.goat.mobile.core.UniFFIReflectionSupport.readNullableString
 import si.goat.mobile.core.UniFFIReflectionSupport.readProperty
 import si.goat.mobile.core.UniFFIReflectionSupport.readString
 import java.lang.reflect.Proxy
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 
 /**
  * Live `M1-INT` UniFFI implementation of [NativeClientBridge] binding directly to the Rust
@@ -37,6 +40,9 @@ class UniFFINativeClientBridge private constructor(
     private val shellCacheHandle: Any by lazy { invokeInstance(handle, "shellCache")!! }
     private val threadSessionHandle: Any by lazy { invokeInstance(handle, "threadSession")!! }
     private val composerOutboxHandle: Any by lazy { invokeInstance(handle, "composerOutbox")!! }
+    private val callbackExecutor: ExecutorService = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "goat-pen-callback-dispatch").apply { isDaemon = true }
+    }
 
     @Volatile
     private var inboundFrameListener: ((environmentId: String, socketId: String, rawJson: String) -> Unit)? = null
@@ -69,7 +75,9 @@ class UniFFINativeClientBridge private constructor(
                 "onNativeChangesAvailable" -> {
                     if (!args.isNullOrEmpty() && args[0] != null) {
                         val signal = args[0]!!
-                        onWake(readLong(signal, "revision"), readLong(signal, "pendingChanges"))
+                        val rev = readLong(signal, "revision")
+                        val pending = readLong(signal, "pendingChanges")
+                        try { callbackExecutor.execute { runCatching { onWake(rev, pending) } } } catch (_: RejectedExecutionException) {}
                     }
                     Unit
                 }
@@ -123,6 +131,7 @@ class UniFFINativeClientBridge private constructor(
             val proxy = UniFFIPenSocketProxy.build(
                 listenerInterface = listenerInterface,
                 environmentId = environmentId,
+                callbackExecutor = callbackExecutor,
                 onAttach = { socketId, tsMs -> attachSocket(environmentId, socketId, tsMs) },
                 onIngest = { socketId, epoch, text, tsMs ->
                     ingestRawFrame(environmentId, socketId, epoch, text, tsMs)
@@ -482,7 +491,9 @@ class UniFFINativeClientBridge private constructor(
 
     override fun shutdown(nowMs: Long): NativeQuiesceReport {
         runCatching { penPairingService?.let { invokeInstance(it, "shutdown") } }
-        return parseQuiesceReport(invokeInstance(handle, "shutdown", nowMs))
+        val report = parseQuiesceReport(invokeInstance(handle, "shutdown", nowMs))
+        callbackExecutor.shutdown()
+        return report
     }
 
     override fun ffiMetrics(): FfiBoundaryMetricsSnapshot {

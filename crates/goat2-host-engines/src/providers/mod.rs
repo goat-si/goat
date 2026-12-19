@@ -847,6 +847,12 @@ impl Providers {
         Some(self.factory_of(&instance)?.capabilities())
     }
 
+    /// The driver factory of an instance, without preparing anything for a start (no folders,
+    /// permissions or secrets, unlike [Self::factory_for_start]): for capability questions only.
+    pub fn factory_of_instance(&self, instance_id: &str) -> Option<Arc<dyn EngineFactory>> {
+        self.factory_of(&self.instance(instance_id)?)
+    }
+
     /// A saved provider instance, if any.
     pub fn instance(&self, instance_id: &str) -> Option<ProviderInstance> {
         let state = self.state.lock().expect("providers");

@@ -656,8 +656,13 @@ async fn run_pass_inner(
                     .as_ref()
                     .and_then(super::managed_record::moved_check),
             };
-            let outcome = remove(
+            let scoped_git = goat2_host_worktree::managed_repo::git_for_verified_root(
                 &git,
+                &data_dir,
+                &d.facts.entry.repository,
+            );
+            let outcome = remove(
+                &scoped_git,
                 host.forge_state().worktree_snapshots(),
                 &input,
                 None,

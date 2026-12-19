@@ -31,6 +31,20 @@ impl CuaAppEngine {
         // neither consulted nor asked. Excluded apps above still apply; the caller's Plan mode is
         // enforced on its own machine before the call leaves.
         if goat2_contracts::is_remote_app_thread(&ctx.thread) {
+            if super::remote_proxy_guard::is_remote_blocked_app(app) {
+                return Err(not_sent(
+                    "remote_admin_tool_blocked",
+                    "This admin or system app cannot be controlled remotely.",
+                    "Use a non-admin application or perform this step locally on the host.",
+                ));
+            }
+            if !self.remote_proxy_guard.is_approved(&ctx.thread, app) {
+                return Err(not_sent(
+                    "remote_approval_required",
+                    "Remote desktop control requires explicit host approval for this app.",
+                    "Approve remote access for this app on the host, then retry.",
+                ));
+            }
             return Ok(());
         }
         let pending_key = (ctx.thread.clone(), app_key(app));

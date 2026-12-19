@@ -2,7 +2,8 @@
 // Composer controls v23 (Wave 5E): the compact effort popover's Persistent circle and its speed / options sub-cards.
 import { act, createElement, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, afterEach, describe, expect, it, vi } from "vitest";
+import { ModelPicker as DeferredModelPicker } from "./deferredModelPicker.ts";
 import { demoProviderEntries } from "../host/fakeProviders.ts";
 import { ProvidersProvider } from "./context.tsx";
 import type { HostProviderPort } from "./hostProviderPort.ts";
@@ -34,6 +35,7 @@ function makePort(entries: ServerProviderEntry[]): HostProviderPort {
   } as unknown as HostProviderPort;
 }
 
+beforeAll(() => DeferredModelPicker.preload()); // The picker panel is its own chunk: loaded first, as the idle preload does.
 describe("compact effort popover (v23)", () => {
   const entries = demoProviderEntries("2026-11-30T11:55:00.000Z");
   const initialSelection: Selection = { instanceId: "codex", model: "gpt-6.1-sol" };

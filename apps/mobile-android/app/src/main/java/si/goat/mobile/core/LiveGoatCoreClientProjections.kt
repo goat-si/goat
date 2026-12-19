@@ -49,20 +49,20 @@ internal object LiveGoatCoreClientProjections {
         hostsById: Map<String, HostConnectionSummary>,
         nowMs: Long = System.currentTimeMillis(),
     ): List<InboxItem> = records
+        .filter { it.bucket == InboxBucket.NEEDS_YOU && it.requiresAction }
         .sortedByDescending { it.lastActivityAtMs }
         .map { rec ->
             val envName = hostsById[rec.environmentId]?.name ?: rec.environmentId.ifBlank { "Host" }
-            val scopedThreadId = HostScopedThreadId.format(rec.environmentId, rec.itemId)
             InboxItem(
                 id = rec.itemId,
-                threadId = scopedThreadId,
+                threadId = HostScopedThreadId.format(rec.environmentId, rec.itemId),
                 title = rec.title.ifBlank { "Attention needed" },
-                summary = if (rec.requiresAction) "Action required on $envName" else envName,
+                summary = "Action required on $envName",
                 environmentName = envName,
                 kind = rec.kind,
                 createdRelativeLabel = formatRelativeTime(rec.lastActivityAtMs, nowMs),
-                requiresAction = rec.requiresAction,
-                bucket = rec.bucket,
+                requiresAction = true,
+                bucket = InboxBucket.NEEDS_YOU,
                 isRead = !rec.isUnread,
             )
         }
@@ -78,12 +78,30 @@ internal object LiveGoatCoreClientProjections {
             ?: root.optJSONArray("messages")
             ?: return ParsedThreadPage(emptyList(), 0L)
         val hostRequestIdByItemId = LinkedHashMap<String, String>()
+        val coveredInputIds = HashSet<String>()
+        val suppressedInputIds = HashSet<String>()
         for (i in 0 until array.length()) {
             val obj = array.optJSONObject(i) ?: continue
-            if (obj.optString("type", "").lowercase() == "request.opened") {
-                val reqId = obj.optString("requestId", "").trim()
-                val itemId = obj.optString("itemId", "").trim()
-                if (reqId.isNotEmpty() && itemId.isNotEmpty()) hostRequestIdByItemId[itemId] = reqId
+            val tag = obj.optString("type", "").lowercase()
+            when {
+                tag == "request.opened" -> {
+                    val reqId = obj.optString("requestId", "").trim()
+                    val itemId = obj.optString("itemId", "").trim()
+                    if (reqId.isNotEmpty() && itemId.isNotEmpty()) hostRequestIdByItemId[itemId] = reqId
+                }
+                tag == "input.cancelled" || tag == "input.dropped" ||
+                    (tag == "input.changed" && obj.optBoolean("cancelled", false)) ||
+                    (tag == "input.delivered" && obj.optString("outcome", "").equals("refused", ignoreCase = true)) -> {
+                    val inputId = obj.optString("inputId", "").trim().ifEmpty { obj.optString("id", "").trim() }
+                    if (inputId.isNotEmpty()) suppressedInputIds.add(inputId)
+                }
+                tag == "item.completed" -> {
+                    val nested = obj.optJSONObject("item")
+                    if (nested != null && nested.optString("type", "").equals("user_message", ignoreCase = true)) {
+                        nested.optString("messageId", "").trim().takeIf { it.isNotEmpty() }?.let { coveredInputIds.add(it) }
+                        nested.optString("id", "").trim().takeIf { it.isNotEmpty() }?.let { coveredInputIds.add(it) }
+                    }
+                }
             }
         }
         val result = ArrayList<ThreadFeedItem>(array.length())
@@ -92,27 +110,61 @@ internal object LiveGoatCoreClientProjections {
             val obj = array.optJSONObject(i) ?: continue
             val seq = obj.optLong("seq", 0L)
             if (seq > maxSeq) maxSeq = seq
-            if (obj.optString("type", "") == "request.resolved") {
-                val reqId = obj.optString("requestId", "").trim()
-                val outcome = obj.optString("outcome", "").lowercase()
-                if (reqId.isNotEmpty()) {
-                    for (j in result.indices) {
-                        val existing = result[j]
-                        if (existing.approval?.approvalId == reqId) {
-                            val decision = when (outcome) {
-                                "accept", "acceptforsession", "acceptalways", "approved" -> InlineDecisionState.APPROVED
-                                "decline", "denied", "expired", "cancelled", "cancel" -> InlineDecisionState.DENIED
-                                else -> existing.approval.decisionState
-                            }
-                            result[j] = existing.copy(approval = existing.approval.copy(decisionState = decision))
-                        }
-                    }
-                }
+            val tag = obj.optString("type", "").lowercase()
+            if (tag == "input.accepted") {
+                val inputId = obj.optString("inputId", "").trim().ifEmpty { obj.optString("id", "").trim() }
+                if (inputId.isNotEmpty() && (inputId in coveredInputIds || inputId in suppressedInputIds)) continue
+            }
+            if (tag == "request.resolved") {
+                applyRequestResolution(obj, result)
                 continue
             }
             parseLogLine(obj, i, hostRequestIdByItemId)?.let { appendOrDeduplicateDecisionItem(it, result) }
         }
         return ParsedThreadPage(items = result, maxSeq = maxSeq)
+    }
+
+    private fun applyRequestResolution(obj: JSONObject, result: MutableList<ThreadFeedItem>) {
+        val reqId = obj.optString("requestId", "").trim()
+        if (reqId.isEmpty()) return
+        val outcome = obj.optString("outcome", "").lowercase()
+        val answerText = formatResolvedAnswer(obj, outcome)
+        for (j in result.indices) {
+            val existing = result[j]
+            if (existing.approval?.approvalId == reqId) {
+                val decision = when (outcome) {
+                    "accept", "acceptforsession", "acceptalways", "approved" -> InlineDecisionState.APPROVED
+                    "decline", "denied", "expired", "cancelled", "cancel" -> InlineDecisionState.DENIED
+                    else -> existing.approval.decisionState
+                }
+                result[j] = existing.copy(approval = existing.approval.copy(decisionState = decision))
+            }
+            if (existing.ask?.askId == reqId && answerText != null) {
+                result[j] = existing.copy(ask = existing.ask.copy(selectedAnswer = answerText))
+            }
+        }
+    }
+
+    private fun formatResolvedAnswer(obj: JSONObject, outcome: String): String? {
+        val answersObj = obj.optJSONObject("answers")
+        if (answersObj != null && answersObj.length() > 0) {
+            val parts = buildList {
+                val keys = answersObj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val v = answersObj.optString(key, "").trim()
+                    if (v.isNotEmpty()) add(v)
+                }
+            }
+            if (parts.isNotEmpty()) return parts.joinToString(", ")
+        }
+        val text = obj.optString("text", "").trim()
+        if (text.isNotEmpty()) return text
+        return when (outcome) {
+            "cancel", "cancelled", "withdrawn", "expired" -> "Dismissed"
+            "answered", "decided" -> "Answered"
+            else -> null
+        }
     }
 
     fun appendOrDeduplicateDecisionItem(item: ThreadFeedItem, target: MutableList<ThreadFeedItem>) {
@@ -225,34 +277,16 @@ internal object LiveGoatCoreClientProjections {
         return when (bodyType) {
             "user_message" -> {
                 val text = item.optString("text", "")
-                if (text.isBlank()) null else ThreadFeedItem(
-                    id = id,
-                    kind = ThreadMessageKind.USER,
-                    authorLabel = "You",
-                    body = text,
-                    timestampLabel = timestampLabel,
-                )
+                val msgId = item.optString("messageId", "").trim().ifEmpty { id }
+                if (text.isBlank()) null else ThreadFeedItem(id = msgId, kind = ThreadMessageKind.USER, authorLabel = "You", body = text, timestampLabel = timestampLabel)
             }
             "assistant_message" -> {
                 val text = item.optString("text", "")
-                if (text.isBlank()) null else ThreadFeedItem(
-                    id = id,
-                    kind = ThreadMessageKind.ASSISTANT,
-                    authorLabel = "Assistant",
-                    body = text,
-                    timestampLabel = timestampLabel,
-                    isStreaming = item.optBoolean("streaming", false),
-                )
+                if (text.isBlank()) null else ThreadFeedItem(id = id, kind = ThreadMessageKind.ASSISTANT, authorLabel = "Assistant", body = text, timestampLabel = timestampLabel, isStreaming = item.optBoolean("streaming", false))
             }
             "proposed_plan" -> {
                 val md = item.optString("markdown", "")
-                if (md.isBlank()) null else ThreadFeedItem(
-                    id = id,
-                    kind = ThreadMessageKind.ASSISTANT,
-                    authorLabel = "Plan",
-                    body = md,
-                    timestampLabel = timestampLabel,
-                )
+                if (md.isBlank()) null else ThreadFeedItem(id = id, kind = ThreadMessageKind.ASSISTANT, authorLabel = "Plan", body = md, timestampLabel = timestampLabel)
             }
             "command_execution" -> {
                 val cmd = item.optString("input", "")
@@ -415,37 +449,26 @@ internal object LiveGoatCoreClientProjections {
 
         val ask = if (kind == ThreadMessageKind.ASK) {
             InlineAskPayload(
-                askId = obj.optString("requestId", id),
-                question = obj.optString("question", body),
-                options = parseStringList(obj.optJSONArray("options")),
-                selectedAnswer = obj.optString("answer", "").ifBlank { null },
+                askId = obj.optString("requestId", id), question = obj.optString("question", body),
+                options = parseStringList(obj.optJSONArray("options")), selectedAnswer = obj.optString("answer", "").ifBlank { null },
             )
-        } else {
-            null
-        }
-
+        } else null
         return ThreadFeedItem(
-            id = id,
-            kind = kind,
-            authorLabel = author,
-            body = body,
-            timestampLabel = timestampLabel,
-            isStreaming = obj.optBoolean("isStreaming", false),
-            toolCall = toolCall,
-            approval = approval,
-            ask = ask,
+            id = id, kind = kind, authorLabel = author, body = body, timestampLabel = timestampLabel,
+            isStreaming = obj.optBoolean("isStreaming", false), toolCall = toolCall, approval = approval, ask = ask,
         )
     }
 
     fun parseBotsList(rawJson: String, environmentName: String): List<BotSummary> {
         val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return emptyList()
-        val botsArr = root.optJSONArray("bots")
-            ?: root.optJSONObject("result")?.optJSONArray("bots")
-            ?: return emptyList()
+        val botsArr = root.optJSONArray("bots") ?: root.optJSONObject("result")?.optJSONArray("bots") ?: return emptyList()
         return buildList {
             for (i in 0 until botsArr.length()) {
                 val b = botsArr.optJSONObject(i) ?: continue
-                val id = b.optString("id", "").ifBlank { b.optString("botId", "bot-$i") }
+                if (!b.isNull("archivedAt") && b.optString("archivedAt", "").isNotBlank()) continue
+                val id = (if (b.isNull("botId")) "" else b.optString("botId", "")).ifBlank {
+                    (if (b.isNull("id")) "" else b.optString("id", "")).ifBlank { "bot-$i" }
+                }
                 val name = b.optString("name", "").ifBlank { id }
                 val rawStatus = b.optString("status", "online").lowercase()
                 val status = when {
@@ -455,46 +478,31 @@ internal object LiveGoatCoreClientProjections {
                     rawStatus.contains("off") -> BotRunStatus.OFFLINE
                     else -> BotRunStatus.ONLINE
                 }
+                val modelObj = b.optJSONObject("defaultModelSelection")
+                val modelLabel = modelObj?.optString("model", "").orEmpty().ifBlank { b.optString("defaultModel", "Auto") }
+                val roleSummary = b.optString("purpose", "").ifBlank { b.optString("description", b.optString("role", "")) }
                 add(
                     BotSummary(
-                        id = id,
-                        name = name,
-                        environmentName = environmentName,
-                        status = status,
+                        id = id, name = name, environmentName = environmentName, status = status,
                         statusDetail = b.optString("statusDetail", rawStatus.replaceFirstChar { it.uppercaseChar() }),
-                        activeThreadCount = b.optInt("activeThreadCount", 0),
-                        isOwnedByMe = b.optBoolean("ownedByMe", true),
-                        roleSummary = b.optString("description", b.optString("role", "")),
-                        defaultModelLabel = b.optString("defaultModel", "Auto"),
+                        activeThreadCount = b.optInt("activeThreadCount", 0), isOwnedByMe = b.optBoolean("ownedByMe", true),
+                        roleSummary = roleSummary, defaultModelLabel = modelLabel,
                     ),
                 )
             }
         }
     }
 
-    fun projectOutboxItems(
-        entries: List<NativeOutboxEntryRecord>,
-        environmentId: String,
-        rawThreadId: String,
-    ): List<OutboxMessageItem> = entries
-        .filter {
-            it.kind == NativeOutboxKind.THREAD_MESSAGE &&
-                it.environmentId == environmentId &&
-                it.threadId == rawThreadId
-        }
-        .map { entry ->
-            val payload = runCatching { JSONObject(entry.payloadJson) }.getOrNull()
-            val text = payload?.optString("text", "") ?: ""
-            val scopedThreadId = HostScopedThreadId.format(entry.environmentId, entry.threadId)
-            OutboxMessageItem(
-                id = entry.entryId,
-                threadId = scopedThreadId,
-                text = text,
-                status = entry.status,
-                errorReason = entry.lastError,
-                createdRelativeLabel = "now",
-            )
-        }
+    fun projectOutboxItems(entries: List<NativeOutboxEntryRecord>, environmentId: String, rawThreadId: String): List<OutboxMessageItem> =
+        entries
+            .filter { it.kind == NativeOutboxKind.THREAD_MESSAGE && it.environmentId == environmentId && it.threadId == rawThreadId }
+            .map { entry ->
+                val text = runCatching { JSONObject(entry.payloadJson) }.getOrNull()?.optString("text", "") ?: ""
+                OutboxMessageItem(
+                    id = entry.entryId, threadId = HostScopedThreadId.format(entry.environmentId, entry.threadId),
+                    text = text, status = entry.status, errorReason = entry.lastError, createdRelativeLabel = "now",
+                )
+            }
 
     fun mapComposerModeToInputMode(rawMode: String): String = when (rawMode.trim().lowercase()) {
         "steer" -> "steer"
@@ -563,6 +571,7 @@ internal object LiveGoatCoreClientProjections {
     private val IGNORED_LOG_LINE_TYPES = setOf(
         "thread.created", "thread.changed", "run.started", "run.accepted", "run.finished",
         "input.delivered", "input.changed", "input.steering", "input.steer_read",
+        "input.cancelled", "input.dropped",
         "checkpoint", "goal.updated", "provider.switched", "session.cleared",
         "branch.switched", "child.started", "child.reported",
     )

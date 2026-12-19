@@ -3100,6 +3100,29 @@ const __phone = (bound) => {
         throw new ScreenError('invalid_argument', 'phone.openApp(bundleId) requires a nonempty bundleId; nothing was sent.', true);
       return phoneCall('phone_open_app', { bundleId: bundleId.trim() });
     },
+    openUrl: (url, opts = {}) => {
+      if (typeof url !== 'string' || url.length === 0 || url.length > 2048)
+        throw new ScreenError('invalid_argument', 'phone.openUrl(url, opts?) requires a nonempty URL string; nothing was sent.', true);
+      const checked = __only('phone openUrl options', opts, ['targetBundleId']);
+      if (checked.targetBundleId !== undefined && (typeof checked.targetBundleId !== 'string' || checked.targetBundleId.trim().length === 0 || checked.targetBundleId.trim().length > 256))
+        throw new ScreenError('invalid_argument', 'phone.openUrl targetBundleId must be a nonempty string; nothing was sent.', true);
+      return phoneCall('phone_open_url', {
+        url,
+        ...(checked.targetBundleId !== undefined ? { targetBundleId: checked.targetBundleId.trim() } : {}),
+      });
+    },
+    clipboard: (opts = {}) => {
+      const checked = __only('phone clipboard options', opts, ['action', 'text', 'scope']);
+      if (checked.action !== 'read' && checked.action !== 'write')
+        throw new ScreenError('invalid_argument', 'phone.clipboard({ action, text?, scope? }) requires action "read" or "write"; nothing was sent.', true);
+      if (checked.action === 'read' && checked.text !== undefined)
+        throw new ScreenError('invalid_argument', 'phone.clipboard read does not accept text; nothing was sent.', true);
+      if (checked.action === 'write' && typeof checked.text !== 'string')
+        throw new ScreenError('invalid_argument', 'phone.clipboard write requires a text string; nothing was sent.', true);
+      if (checked.scope !== undefined && checked.scope !== 'none' && checked.scope !== 'read_only' && checked.scope !== 'write_only' && checked.scope !== 'read_write')
+        throw new ScreenError('invalid_argument', 'phone.clipboard scope must be "none", "read_only", "write_only", or "read_write"; nothing was sent.', true);
+      return phoneCall('phone_clipboard', checked);
+    },
     pressKey: (key, ...extra) => {
       if (extra.length > 0 || typeof key !== 'string' || key.trim().length === 0 || key.trim().length > 64)
         throw new ScreenError('invalid_argument', 'phone.pressKey(key) takes one nonempty key name (for example "enter" or "delete"); nothing was sent.', true);
@@ -3519,7 +3542,7 @@ const __screen = { values: __values, state: __guestState, cursor: __cursor,
     'phone_press', 'phone_open_app', 'phone_fill_secret', 'phone_claim_control',
     'phone_release_control', 'phone_emergency_stop', 'phone_press_key', 'phone_wait_for',
     'phone_wait_gone', 'phone_wait_stable', 'phone_release_hid', 'phone_wait_auth', 'phone_batch',
-    'phone_scroll_until_visible', 'phone_pinch', 'phone_rotate',
+    'phone_scroll_until_visible', 'phone_pinch', 'phone_rotate', 'phone_open_url', 'phone_clipboard',
   ].map(method => [method, async (...args) => {
     if (__lowTargetInputs.has(method)) {
       if (args.length !== 1 || !args[0] || typeof args[0] !== 'object' || Array.isArray(args[0]))

@@ -483,10 +483,10 @@ async fn cancellation_drops_waiter_and_kills_running_child() {
         entered: AtomicUsize::new(0),
         entered_notify: Notify::new(),
     });
-    let s = Arc::new(Supervisor::with_app_engine(
-        path(),
-        Some(blocking_app.clone()),
-    ));
+    let s = Arc::new(
+        Supervisor::with_app_engine(path(), Some(blocking_app.clone()))
+            .with_single_screen_exclusion(false),
+    );
     // Boot each child before testing the running-cell cancellation.
     for thread in ["a", "b", "c", "d"] {
         cell(&s, thread, "ready", "1", false).await;
@@ -1134,4 +1134,56 @@ async fn screen_cursor_multi_run_collision_returns_honest_enabled_and_restores_o
         "{}",
         b_ceiling.frame
     );
+}
+
+#[tokio::test]
+async fn single_screen_exclusion_serializes_screen_lane_while_non_screen_caps_at_4() {
+    use goat2_host_kit::exec_concurrency::{ConcurrencyError, ExecutionLane};
+
+    // Default Supervisor enables single-screen exclusion out of the box.
+    let s = Arc::new(Supervisor::new(path()));
+    let gate = s.concurrency_gate();
+
+    // Non-screen lane allows 4 parallel permits and rejects the 5th.
+    let n1 = gate.try_acquire(ExecutionLane::NonScreen).unwrap();
+    let n2 = gate.try_acquire(ExecutionLane::NonScreen).unwrap();
+    let n3 = gate.try_acquire(ExecutionLane::NonScreen).unwrap();
+    let n4 = gate.try_acquire(ExecutionLane::NonScreen).unwrap();
+    assert!(matches!(
+        gate.try_acquire(ExecutionLane::NonScreen),
+        Err(ConcurrencyError::NonScreenCapacityFull { cap: 4 })
+    ));
+
+    // Screen lane enforces strict single-screen exclusion without starving on non-screen permits.
+    let s1 = gate.try_acquire(ExecutionLane::Screen).unwrap();
+    assert!(matches!(
+        gate.try_acquire(ExecutionLane::Screen),
+        Err(ConcurrencyError::ScreenBusy)
+    ));
+    drop((n1, n2, n3, n4, s1));
+    assert_eq!(gate.active_non_screen(), 0);
+    assert_eq!(gate.active_screen(), 0);
+
+    // P0-3 deadlock regression: 5 concurrent Screen tickets admitted BEFORE any run() starts
+    // MUST all complete cleanly without AB-BA deadlock between `slots` (cap 4) and `Screen` (cap 1).
+    let tickets: Vec<_> = ["t1", "t2", "t3", "t4", "t5"]
+        .into_iter()
+        .map(|tid| (tid, s.admit(tid).unwrap()))
+        .collect();
+    let mut handles = Vec::new();
+    for (tid, ticket) in tickets {
+        let sup = Arc::clone(&s);
+        handles.push(tokio::spawn(async move {
+            sup.run(ticket, request(tid, "return 1", false)).await
+        }));
+    }
+    for handle in handles {
+        let res = tokio::time::timeout(Duration::from_secs(30), handle)
+            .await
+            .expect("5 concurrent Screen tickets must not AB-BA deadlock")
+            .unwrap()
+            .unwrap();
+        assert_eq!(res.frame["value"], 1);
+    }
+    assert_eq!(s.concurrency_gate().active_screen(), 0);
 }
