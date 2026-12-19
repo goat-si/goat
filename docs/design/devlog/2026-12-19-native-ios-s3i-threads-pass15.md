@@ -24,3 +24,8 @@ Lane S3, branch `goat2_nt_ios_s3i_threads_pass15`, stacked on #6728 (`fcff682322
 
 ## Verification
 
+- Merged with trunk eff3c556a8 (#6728). `swift test -j 4` (package, macOS host): 2203 XCTest tests, 56 skipped, 0
+  failures; 366 Swift Testing tests passed. `swift build -Xswiftc -warnings-as-errors`: Build complete.
+  check-discipline: 0 findings.
+- Evidence: headless `ThreadsTabSnapshotTests` on GOAT Dev iPhone through `apps/mobile-ios/scripts/with-sim-lock.sh`.
+- NOT RUN: VoiceOver on a device; interactive simulator capture through Phone Use (`device_access_disabled`).
