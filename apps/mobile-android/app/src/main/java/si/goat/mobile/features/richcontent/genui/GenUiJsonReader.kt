@@ -51,6 +51,11 @@ internal sealed interface GenUiJsonValue {
         val entries: Map<String, GenUiJsonValue>,
         val duplicateKeys: Set<String> = emptySet(),
         val keysWithLoneSurrogate: Set<String> = emptySet(),
+        /**
+         * Earlier values of repeated keys, in document order. serde deserializes every occurrence of a map entry before
+         * the map keeps the last, so the two contract maps (initialState, intents) check these for shape.
+         */
+        val overwrittenValues: Map<String, List<GenUiJsonValue>> = emptyMap(),
     ) : GenUiJsonValue {
         /** Reads a known struct field, rejecting duplicate keys the way serde rejects duplicate struct fields. */
         fun field(name: String): GenUiJsonValue? {
@@ -97,6 +102,7 @@ private class StrictJsonCursor(
             val map: LinkedHashMap<String, GenUiJsonValue> = LinkedHashMap(),
             val duplicates: LinkedHashSet<String> = LinkedHashSet(),
             val surrogateKeys: LinkedHashSet<String> = LinkedHashSet(),
+            val overwritten: LinkedHashMap<String, MutableList<GenUiJsonValue>> = LinkedHashMap(),
             var pendingKey: String? = null,
         ) : Frame
     }
@@ -187,7 +193,8 @@ private class StrictJsonCursor(
                     is Frame.Obj -> {
                         val key = top.pendingKey!!
                         top.pendingKey = null
-                        top.map[key] = completed
+                        val previous = top.map.put(key, completed)
+                        if (previous != null) top.overwritten.getOrPut(key) { ArrayList() }.add(previous)
                         skipWhitespace()
                         if (pos >= len) syntaxError("unterminated JSON object")
                         when (input[pos]) {
@@ -203,6 +210,7 @@ private class StrictJsonCursor(
                                     entries = top.map,
                                     duplicateKeys = if (top.duplicates.isEmpty()) emptySet() else top.duplicates,
                                     keysWithLoneSurrogate = if (top.surrogateKeys.isEmpty()) emptySet() else top.surrogateKeys,
+                                    overwrittenValues = if (top.overwritten.isEmpty()) emptyMap() else top.overwritten,
                                 )
                             }
                             else -> syntaxError("expected ',' or '}' at offset $pos")
