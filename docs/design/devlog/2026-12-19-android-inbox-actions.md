@@ -1,6 +1,7 @@
 # Android Inbox actions
 
-RN reference: `apps/mobile/src/features/workspace/InboxTabScreen.tsx` at `origin/goat2`.
+RN reference: `apps/mobile/src/features/workspace/InboxTabScreen.tsx` at
+`c878475c3d7587d35a033c62ebfa98f6c6bcc6d3`.
 The existing queue model supplied no default approval choices. RN lines 95–110
 use `accept`, `acceptForSession`, and `decline`, with the labels Allow once,
 Allow session, and Decline. The preview used a different session decision.
@@ -9,3 +10,36 @@ The `InboxQueueRulesTest.approvalDefaultsMatchProviderDecisions` assertion faile
 before the change and passed afterwards with `:app:testPreviewDebugUnitTest`.
 The action cards, undo, question drafts, Focus, full flavor gate and screenshots
 remain in progress.
+
+Plan: extend the optional queue seam with explicit capability and response data;
+keep timed staging and drafts in testable state; render those actions in grouped
+and Focus views; route thread links through the registered navigator. The
+preview client is the only implementation; unbound remains without a queue seam.
+RN uses a 3,500 ms grouped undo window and flushes pending choices on unmount
+(lines 475–575). Focus answers immediately (lines 1138–1146).
+
+Audit: approval operations must recheck availability and the selected option
+when committed, and a failed response must remain visible. Question options
+only modify drafts; all required drafts are sent on explicit submission. A tab
+exit must commit, rather than discard, staged approvals.
+
+`useDecisionInbox.ts:139-154,475-480` moves a skipped item to the end of the
+ordered queue before selecting the next. `decisionInbox.ts:416-437` defines
+that order, so Next can still show `1 of 5` for the newly selected first item.
+The Focus approval card treats an empty options list as a request for its
+kind-specific fallback and requires a live response capability
+(`PendingApprovalCard.tsx:150-159`); grouped rows preserve an explicit empty
+list and also accept an unspecified capability (`InboxTabScreen.tsx:1299-1305`).
+
+The new copy uses the RN translation catalogs for all eight Android locales.
+An XML/key/format-argument check covers the matching keys in each catalog.
+
+The standalone Robolectric run of the pre-change screen failed on the missing
+Focus position, absent question options, and absent approval button. The
+preview's blank-answer check and a changed-options-at-commit regression also
+failed before their fixes; the standalone Kotlin/JUnit follow-up passed 15
+queue, action and preview tests. The standalone Kotlin UI compilation uses a generated
+resource-symbol stub and does not replace Android resource compilation.
+
+NOT RUN: the three flavor unit-test tasks, contact-sheet gate, preview assemble,
+changed-files discipline check, and Part 2 screenshot inspection remain pending.

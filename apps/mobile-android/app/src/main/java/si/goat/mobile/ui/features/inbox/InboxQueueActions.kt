@@ -1,0 +1,171 @@
+package si.goat.mobile.ui.features.inbox
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
+import si.goat.mobile.core.*
+
+/** RN InboxTabScreen.tsx:75, 475-575. */
+fun interface InboxUndoClock { suspend fun waitForUndo() }
+
+data class InboxQuestionDraft(val selected: List<String> = emptyList(), val custom: String? = null)
+data class InboxPendingApproval(val item: InboxQueueItem, val decision: String)
+data class InboxActionState(
+    val pending: Map<String, InboxPendingApproval> = emptyMap(),
+    val busy: Set<String> = emptySet(),
+    val drafts: Map<String, Map<String, InboxQuestionDraft>> = emptyMap(),
+    val errors: Map<String, String> = emptyMap(),
+)
+
+/** Holds request drafts and RN's timed grouped decisions; the client remains authoritative. */
+class InboxQueueActions(
+    private val client: InboxQueueClient,
+    private val scope: CoroutineScope,
+    private val clock: InboxUndoClock = InboxUndoClock { delay(3_500) },
+) {
+    private val state = MutableStateFlow(InboxActionState())
+    val actions = state.asStateFlow()
+    private val timers = mutableMapOf<String, Job>()
+    private val sends = mutableSetOf<Job>()
+
+    private fun current(item: InboxQueueItem): InboxQueueItem? = client.inboxQueue.value.items
+        .find { it.id == item.id && it.requestId != null && it.requestId == item.requestId }
+
+    private fun enabled(item: InboxQueueItem): Boolean = item.canOperate && !item.paused &&
+        !item.responding && item.id !in state.value.busy && item.id !in state.value.pending
+
+    /** RN grouped approval stages, while Focus responds immediately: InboxTabScreen.tsx:530-575, 1138-1145. */
+    fun approve(item: InboxQueueItem, decision: String, grouped: Boolean): Boolean {
+        val live = current(item) ?: return false
+        val options = if (grouped) live.groupedApprovalOptions else inboxFocusApprovalOptions(live)
+        val capability = if (grouped) live.responseCapability in listOf(null, InboxResponseCapability.LIVE)
+            else live.responseCapability == InboxResponseCapability.LIVE
+        if (live.kind != InboxQueueKind.APPROVAL || !enabled(live) || !capability ||
+            options.none { it.decision == decision }) return false
+        if (!grouped) {
+            sendApproval(live, decision, grouped = false)
+            return true
+        }
+        state.update { it.copy(pending = it.pending + (live.id to InboxPendingApproval(live, decision)), errors = it.errors - live.id) }
+        timers[live.id] = scope.launch { clock.waitForUndo(); commit(live.id) }
+        return true
+    }
+
+    fun undo(id: String): Boolean {
+        if (id !in state.value.pending) return false
+        timers.remove(id)?.cancel()
+        state.update { it.copy(pending = it.pending - id) }
+        return true
+    }
+
+    private fun commit(id: String) {
+        val pending = state.value.pending[id] ?: return
+        timers.remove(id)
+        state.update { it.copy(pending = it.pending - id) }
+        sendApproval(pending.item, pending.decision, grouped = true)
+    }
+
+    private fun sendApproval(item: InboxQueueItem, decision: String, grouped: Boolean) {
+        perform(item.id) {
+            val live = current(item)
+            val options = live?.let { if (grouped) it.groupedApprovalOptions else inboxFocusApprovalOptions(it) }.orEmpty()
+            val capable = live != null && if (grouped) live.responseCapability in listOf(null, InboxResponseCapability.LIVE)
+                else live.responseCapability == InboxResponseCapability.LIVE
+            if (live == null || !live.canOperate || live.paused || live.responding || !capable ||
+                options.none { it.decision == decision }) {
+                CoreActionResult.Rejected("This approval is no longer available.")
+            } else client.respondInboxApproval(live.id, requireNotNull(live.requestId), decision)
+        }
+    }
+
+    /** RN userInputDraft.ts:109-181; choosing an option edits a draft, never submits. */
+    fun select(item: InboxQueueItem, question: InboxQuestion, value: String) {
+        val live = current(item) ?: return
+        if (!enabled(live) || live.responseCapability == InboxResponseCapability.NOT_RESUMABLE ||
+            live.questions.none { it == question } || question.options.none { it.answerValue() == value }) return
+        val previous = draft(item.id, question)
+        val selected = if (!question.multiSelect) listOf(value) else if (value in previous.selected)
+            previous.selected - value else previous.selected + value
+        putDraft(item.id, question.id, InboxQuestionDraft(selected, ""))
+    }
+
+    fun custom(item: InboxQueueItem, question: InboxQuestion, value: String) {
+        val live = current(item) ?: return
+        if (!enabled(live) || live.responseCapability == InboxResponseCapability.NOT_RESUMABLE ||
+            live.questions.none { it == question } || !question.allowCustomAnswer) return
+        val previous = draft(item.id, question)
+        putDraft(item.id, question.id, previous.copy(selected = if (value.isNotBlank() || question.initialAnswer != null) emptyList() else previous.selected, custom = value))
+    }
+
+    fun draft(itemId: String, question: InboxQuestion): InboxQuestionDraft =
+        state.value.drafts[itemId]?.get(question.id) ?: InboxQuestionDraft(custom = question.initialAnswer)
+
+    private fun putDraft(itemId: String, questionId: String, draft: InboxQuestionDraft) {
+        state.update { it.copy(drafts = it.drafts + (itemId to (it.drafts[itemId].orEmpty() + (questionId to draft)))) }
+    }
+
+    fun answers(item: InboxQueueItem): Map<String, InboxQuestionAnswer>? {
+        val result = mutableMapOf<String, InboxQuestionAnswer>()
+        for (question in item.questions) {
+            val draft = draft(item.id, question)
+            val custom = if (!question.allowCustomAnswer) null else if (question.initialAnswer != null) draft.custom else draft.custom?.trim()?.takeIf { it.isNotEmpty() }
+            val offered = question.options.map { it.answerValue() }.toSet()
+            val selected = draft.selected.filter { it in offered }.distinct()
+            val answer = when {
+                !custom.isNullOrEmpty() -> InboxQuestionAnswer.Single(custom)
+                selected.isNotEmpty() && question.multiSelect -> InboxQuestionAnswer.Multiple(selected)
+                selected.isNotEmpty() -> InboxQuestionAnswer.Single(selected.first())
+                custom != null -> InboxQuestionAnswer.Single(custom)
+                else -> null
+            }
+            if (answer == null && !question.optional) return null
+            if (answer != null) result[question.id] = answer
+        }
+        return result
+    }
+
+    fun submit(item: InboxQueueItem) {
+        val live = current(item) ?: return
+        if (live.kind != InboxQueueKind.QUESTION || !enabled(live) || live.responseCapability == InboxResponseCapability.NOT_RESUMABLE) return
+        val answers = answers(live) ?: return
+        perform(live.id) { client.answerInboxQuestions(live.id, requireNotNull(live.requestId), answers) }
+    }
+
+    private fun perform(id: String, operation: suspend () -> CoreActionResult) {
+        if (id in state.value.busy) return
+        state.update { it.copy(busy = it.busy + id, errors = it.errors - id) }
+        val job = scope.launch {
+            try {
+                val error = when (val result = operation()) {
+                    CoreActionResult.Accepted -> null
+                    is CoreActionResult.Rejected -> result.message
+                    is CoreActionResult.Unavailable -> result.reason
+                    is CoreActionResult.QueuedOffline -> result.message
+                }
+                state.update { it.copy(errors = if (error == null) it.errors - id else it.errors + (id to error)) }
+            } catch (e: CancellationException) { throw e
+            } catch (e: Exception) {
+                state.update { it.copy(errors = it.errors + (id to (e.message ?: "Unable to respond."))) }
+            } finally { state.update { it.copy(busy = it.busy - id) } }
+        }
+        sends += job
+        job.invokeOnCompletion { sends -= job }
+    }
+
+    /** RN flushes pending approvals on tab blur/unmount (InboxTabScreen.tsx:507-524). */
+    fun close() {
+        timers.values.forEach { it.cancel() }
+        timers.clear()
+        state.value.pending.keys.toList().forEach(::commit)
+        scope.launch { sends.toList().joinAll(); scope.cancel() }
+    }
+}
+
+fun InboxQuestionOption.answerValue(): String = value ?: label.trim()

@@ -1,0 +1,24 @@
+package si.goat.mobile.core
+
+/** Focus defaults from RN features/threads/PendingApprovalCard.tsx:49-145, 150-156. */
+fun inboxFocusApprovalOptions(item: InboxQueueItem): List<InboxApprovalOption> {
+    item.approvalOptions?.takeIf { it.isNotEmpty() }?.let { return it }
+    val app = item.approvalAppName.orEmpty().trim()
+    val text = "$app ${item.detail.orEmpty()} ${item.approvalReason.orEmpty()}"
+    val computer = item.requestId?.startsWith("cua_") == true
+    val pause = Regex("paused,\\s*you\\s+used\\s+the\\s+screen|stopped\\s+sending\\s+input\\s+to\\s+apps\\s+when\\s+you\\s+used\\s+the\\s+mouse\\s+or\\s+keyboard", RegexOption.IGNORE_CASE)
+    val permission = Regex("accessibility|screen\\s*(?:&|and)?\\s*(?:system\\s+audio\\s+)?recording|computer[\\s-]use\\s+permission|helper\\s+(?:did\\s+not|didn't)\\s+(?:answer|respond)|wayland[_\\s-]*portal|desktop\\s+portal|at[\\s_-]*spi|toolkit-accessibility|uac[_\\s-]*secure[_\\s-]*desktop|secure\\s+desktop|session[\\s_-]*0|uia[_\\s-]*helper|ui\\s+automation", RegexOption.IGNORE_CASE)
+    val single = Regex("this\\s+exact\\s+single\\s+call\\s+only|code[\\s_-]*cell", RegexOption.IGNORE_CASE)
+    return when {
+        app == "Sign in" -> listOf(InboxApprovalOption("accept", "Continue"), InboxApprovalOption("cancel", "Cancel"))
+        app == "Computer use paused" || computer && pause.containsMatchIn(text) ->
+            listOf(InboxApprovalOption("accept", "Resume"), InboxApprovalOption("decline", "Keep paused"))
+        app == "Computer use permission" || computer && permission.containsMatchIn(text) ->
+            listOf(InboxApprovalOption("accept", "Check again"), InboxApprovalOption("cancel", "Not now"))
+        app.startsWith("Computer use") || computer || single.containsMatchIn(text) ->
+            listOf(InboxApprovalOption("accept", "Allow once"), InboxApprovalOption("decline", "Decline"))
+        else -> item.groupedApprovalOptions.ifEmpty {
+            listOf(InboxApprovalOption("accept", "Allow once"), InboxApprovalOption("acceptForSession", "Allow session"), InboxApprovalOption("decline", "Decline"))
+        }
+    }
+}

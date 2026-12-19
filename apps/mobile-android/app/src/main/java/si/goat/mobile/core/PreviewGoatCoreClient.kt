@@ -15,7 +15,29 @@ class PreviewGoatCoreClient(
 ) : GoatCoreClient, FleetHubClient, GoatBotRosterClient, InboxQueueClient {
     private val _inboxQueue = MutableStateFlow(previewInboxQueue())
     override val inboxQueue: StateFlow<InboxQueueSnapshot> = _inboxQueue.asStateFlow()
-    fun setPreviewInboxQueue(snapshot: InboxQueueSnapshot) { _inboxQueue.value = snapshot }
+    fun setPreviewInboxQueue(snapshot: InboxQueueSnapshot) = synchronized(_inboxQueue) { _inboxQueue.value = snapshot }
+    override suspend fun respondInboxApproval(itemId: String, requestId: String, decision: String): CoreActionResult = synchronized(_inboxQueue) {
+        val item = _inboxQueue.value.items.find { it.id == itemId }
+        if (item == null || item.requestId != requestId || item.kind != InboxQueueKind.APPROVAL || !item.canOperate || item.paused ||
+            item.responding || item.responseCapability !in listOf(null, InboxResponseCapability.LIVE) ||
+            (item.groupedApprovalOptions + inboxFocusApprovalOptions(item)).none { it.decision == decision }) {
+            CoreActionResult.Rejected("This approval is no longer available.")
+        } else {
+            _inboxQueue.value = _inboxQueue.value.copy(items = _inboxQueue.value.items.filterNot { it.id == itemId })
+            CoreActionResult.Accepted
+        }
+    }
+    override suspend fun answerInboxQuestions(itemId: String, requestId: String, answers: Map<String, InboxQuestionAnswer>): CoreActionResult = synchronized(_inboxQueue) {
+        val item = _inboxQueue.value.items.find { it.id == itemId }
+        if (item == null || item.requestId != requestId || item.kind != InboxQueueKind.QUESTION || !item.canOperate || item.paused ||
+            item.responding || item.responseCapability == InboxResponseCapability.NOT_RESUMABLE ||
+            !previewAnswersValid(item, answers)) {
+            CoreActionResult.Rejected("These questions are no longer available.")
+        } else {
+            _inboxQueue.value = _inboxQueue.value.copy(items = _inboxQueue.value.items.filterNot { it.id == itemId })
+            CoreActionResult.Accepted
+        }
+    }
     private val previewRosters = mutableMapOf<String, BotRosterSnapshot>()
     private val botCreateRequests = mutableMapOf<String, Pair<List<String>, BotCreationResult>>()
     private val _botRoster = MutableStateFlow(previewBotRoster())

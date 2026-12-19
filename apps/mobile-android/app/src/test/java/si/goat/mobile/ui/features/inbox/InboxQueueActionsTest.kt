@@ -1,0 +1,113 @@
+package si.goat.mobile.ui.features.inbox
+
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.*
+import org.junit.Test
+import si.goat.mobile.core.*
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class InboxQueueActionsTest {
+    private val approval = InboxQueueItem("a", InboxQueueKind.APPROVAL, "m", "Mac", "Thread", "Approval",
+        requestId = "r", canOperate = true, responseCapability = InboxResponseCapability.LIVE)
+    private val question = InboxQueueItem("q", InboxQueueKind.QUESTION, "m", "Mac", "Thread", "Question",
+        requestId = "rq", canOperate = true, responseCapability = InboxResponseCapability.LIVE,
+        questions = listOf(InboxQuestion("one", "One?", listOf(InboxQuestionOption("A", "value-a"))),
+            InboxQuestion("two", "Two?", listOf(InboxQuestionOption("B")))))
+
+    private class Client(items: List<InboxQueueItem>) : InboxQueueClient {
+        override val inboxQueue = MutableStateFlow(InboxQueueSnapshot(items))
+        val approvals = mutableListOf<Triple<String, String, String>>()
+        val answers = mutableListOf<Map<String, InboxQuestionAnswer>>()
+        override suspend fun respondInboxApproval(itemId: String, requestId: String, decision: String): CoreActionResult {
+            approvals += Triple(itemId, requestId, decision); return CoreActionResult.Accepted
+        }
+        override suspend fun answerInboxQuestions(itemId: String, requestId: String, answers: Map<String, InboxQuestionAnswer>): CoreActionResult {
+            this.answers += answers; return CoreActionResult.Accepted
+        }
+    }
+
+    @Test fun groupedUndoCancelsAndWindowCommitsAt3500ms() = runTest {
+        val client = Client(listOf(approval))
+        val actions = InboxQueueActions(client, backgroundScope, InboxUndoClock { delay(3_500) })
+        assertTrue(actions.approve(approval, "accept", true))
+        assertEquals("accept", actions.actions.value.pending["a"]?.decision)
+        runCurrent(); advanceTimeBy(3_499); runCurrent()
+        assertTrue(client.approvals.isEmpty())
+        assertTrue(actions.undo("a"))
+        advanceTimeBy(2); runCurrent()
+        assertTrue(client.approvals.isEmpty())
+        assertTrue(actions.approve(approval, "acceptForSession", true))
+        runCurrent(); advanceTimeBy(3_499); runCurrent()
+        assertTrue(client.approvals.isEmpty())
+        advanceTimeBy(1); runCurrent()
+        assertEquals(listOf(Triple("a", "r", "acceptForSession")), client.approvals)
+    }
+
+    @Test fun questionDraftsDoNotSendUntilCompleteSubmission() = runTest {
+        val client = Client(listOf(question))
+        val actions = InboxQueueActions(client, backgroundScope)
+        actions.select(question, question.questions[0], "value-a")
+        actions.submit(question); runCurrent()
+        assertTrue(client.answers.isEmpty())
+        actions.custom(question, question.questions[1], "  custom  ")
+        assertTrue(client.answers.isEmpty())
+        actions.submit(question); runCurrent()
+        assertEquals(listOf(mapOf("one" to InboxQuestionAnswer.Single("value-a"),
+            "two" to InboxQuestionAnswer.Single("custom"))), client.answers)
+    }
+
+    @Test fun stalePausedAndNonLiveApprovalsCannotBeSent() = runTest {
+        val client = Client(listOf(approval))
+        val actions = InboxQueueActions(client, backgroundScope, InboxUndoClock { delay(3_500) })
+        assertTrue(actions.approve(approval, "accept", true))
+        runCurrent()
+        client.inboxQueue.value = InboxQueueSnapshot(listOf(approval.copy(requestId = "replacement")))
+        advanceTimeBy(3_500); runCurrent()
+        assertTrue(client.approvals.isEmpty())
+        client.inboxQueue.value = InboxQueueSnapshot(listOf(approval.copy(paused = true)))
+        assertFalse(actions.approve(approval, "accept", true))
+        client.inboxQueue.value = InboxQueueSnapshot(listOf(approval.copy(responseCapability = InboxResponseCapability.OTHER)))
+        assertFalse(actions.approve(approval, "accept", true))
+    }
+
+    @Test fun changedApprovalOptionsCannotBeCommitted() = runTest {
+        val client = Client(listOf(approval))
+        val actions = InboxQueueActions(client, backgroundScope, InboxUndoClock { delay(3_500) })
+        assertTrue(actions.approve(approval, "accept", true))
+        runCurrent()
+        client.inboxQueue.value = InboxQueueSnapshot(listOf(approval.copy(
+            approvalOptions = listOf(InboxApprovalOption("decline", "Decline")))))
+        advanceTimeBy(3_500); runCurrent()
+        assertTrue(client.approvals.isEmpty())
+    }
+
+    @Test fun leavingFlushesPendingApproval() = runTest {
+        val client = Client(listOf(approval))
+        val actions = InboxQueueActions(client, backgroundScope, InboxUndoClock { delay(3_500) })
+        assertTrue(actions.approve(approval, "decline", true))
+        actions.close(); runCurrent()
+        assertEquals(listOf(Triple("a", "r", "decline")), client.approvals)
+    }
+
+    @Test fun focusFallbacksFollowRequestKind() {
+        assertEquals(listOf("Continue", "Cancel"), inboxFocusApprovalOptions(approval.copy(approvalAppName = "Sign in")).map { it.label })
+        assertEquals(listOf("Resume", "Keep paused"), inboxFocusApprovalOptions(approval.copy(approvalAppName = "Computer use paused")).map { it.label })
+        assertEquals(listOf("Allow once", "Decline"), inboxFocusApprovalOptions(approval.copy(approvalAppName = "Computer use: Browser")).map { it.label })
+    }
+
+    @Test fun focusApprovalSendsImmediatelyOnlyWithLiveCapability() = runTest {
+        val client = Client(listOf(approval.copy(responseCapability = null)))
+        val actions = InboxQueueActions(client, backgroundScope)
+        assertFalse(actions.approve(approval, "accept", false))
+        client.inboxQueue.value = InboxQueueSnapshot(listOf(approval))
+        assertTrue(actions.approve(approval, "accept", false))
+        runCurrent()
+        assertEquals(listOf(Triple("a", "r", "accept")), client.approvals)
+        assertTrue(actions.actions.value.pending.isEmpty())
+    }
+}

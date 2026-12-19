@@ -12,9 +12,10 @@ class InboxQueueRulesTest {
     private val question = InboxQueueItem("q", InboxQueueKind.QUESTION, "two", "Two", "Thread", "Question")
 
     @Test fun approvalDefaultsMatchProviderDecisions() {
-        assertEquals(listOf("accept", "acceptForSession", "decline"), approval.approvalOptions.map { it.decision })
-        assertEquals(listOf("Allow once", "Allow session", "Decline"), approval.approvalOptions.map { it.label })
-        assertTrue(question.approvalOptions.isEmpty())
+        assertEquals(listOf("accept", "acceptForSession", "decline"), approval.groupedApprovalOptions.map { it.decision })
+        assertEquals(listOf("Allow once", "Allow session", "Decline"), approval.groupedApprovalOptions.map { it.label })
+        assertTrue(question.groupedApprovalOptions.isEmpty())
+        assertTrue(approval.copy(approvalOptions = emptyList()).groupedApprovalOptions.isEmpty())
     }
 
     @Test fun chipsHideEmptyKindsButKeepAll() {
