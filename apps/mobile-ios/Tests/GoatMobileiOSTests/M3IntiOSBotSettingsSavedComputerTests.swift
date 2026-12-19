@@ -149,6 +149,19 @@ final class M3IntiOSBotSettingsSavedComputerTests: XCTestCase {
     }
 
     @MainActor
+    func testRNWritersSaveTheBotAndSwitchOnlyWithoutHomeClaims() throws {
+        let storage = MemoryPreferenceStorage()
+        let preferences = SettingsPreferences(storage: storage)
+        preferences.switchGoatBotComputer(to: "env-b", homeSupported: true)
+        XCTAssertEqual(GoatBotDeviceSelection.read(from: storage), .none, "Claims move with changeBotSettingsHome")
+        preferences.saveGoatBot(SettingsGoatBotRef(environmentId: "env-a", projectId: "p", threadId: "t"))
+        XCTAssertEqual(GoatBotDeviceSelection.read(from: storage), GoatBotDeviceSelection(botEnvironmentID: "env-a", pickedEnvironmentID: nil))
+        preferences.switchGoatBotComputer(to: "env-b", homeSupported: false)
+        XCTAssertEqual(GoatBotDeviceSelection.read(from: storage), GoatBotDeviceSelection(botEnvironmentID: nil, pickedEnvironmentID: "env-b"))
+        XCTAssertEqual(SettingsPreferences(storage: storage).document.goatBotRef?.environmentId, "env-a", "The saved bot stays on its computer")
+    }
+
+    @MainActor
     func testPreferenceDocumentRoundTripsTheBotSelectionAndAPickOnAnotherComputerHidesTheSavedBot() throws {
         let storage = MemoryPreferenceStorage(data: Data(#"{"goatBotRef":{"environmentId":"env-a","projectId":"p","threadId":"t"},"goatBotEnvironmentId":"env-b","other":1}"#.utf8))
         XCTAssertEqual(

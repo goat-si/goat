@@ -219,7 +219,7 @@ extension LiveGoatCoreClient {
             }.first
             // No Pool primary: the device's saved or picked computer comes before the answering brain (P19K-02).
             if let chosen = goatBotSelection().chosenEnvironmentID {
-                return deviceChosenHomeState(chosen, state: state, snapshotsByEnv: snapshotsByEnv, targets: targets)
+                return deviceChosenHomeState(chosen, supported: true, state: state, snapshotsByEnv: snapshotsByEnv, targets: targets)
             }
             let channelsFallback = poolAnswering
                 ?? sortedByLabel(poolTargets.filter { $0.connected && $0.supportsBot }).first?.id
@@ -239,7 +239,7 @@ extension LiveGoatCoreClient {
         //    but Fleet home (`fleetHomeNodeID`) or first connected bot machine by label governs Channels & Proactive.
         //    The device's saved or picked computer comes first (P19K-02).
         if let chosen = goatBotSelection().chosenEnvironmentID {
-            return deviceChosenHomeState(chosen, state: state, snapshotsByEnv: snapshotsByEnv, targets: targets)
+            return deviceChosenHomeState(chosen, supported: false, state: state, snapshotsByEnv: snapshotsByEnv, targets: targets)
         }
         let orderedAll = targets.filter(\.connected) + targets.filter { !$0.connected }
         let rawFleetHome: String? = orderedAll.compactMap { target in
@@ -280,19 +280,21 @@ extension LiveGoatCoreClient {
 
     /// RN pickMobileGoatBotEnvironment (goatBotHomeMode.ts:117-137): on hosts without Home claims the saved bot's
     /// computer, else the computer picked by hand, owns GOAT Bot even while it is offline. Nothing moves to another
-    /// machine by itself: an offline or unpaired choice shows as offline (Channels fail closed on it).
+    /// machine by itself: an offline choice shows as offline (Channels fail closed on it) and a choice that is not
+    /// paired here resolves to no computer, as RN's lookup returns null. [supported] keeps the Pool Home picker.
     private func deviceChosenHomeState(
         _ chosen: String,
+        supported: Bool,
         state: (order: [String], records: [String: PersistedPairedMachineRecord], activeID: String?, statuses: [String: MachineConnectionStatus]),
         snapshotsByEnv: [String: LiveGoatCoreClientBotSettingsStore.EnvironmentSnapshot],
         targets: [SettingsBotHomeTarget]
     ) -> ResolvedBotSettingsHomeState {
         let matched = matchPairedEnvironmentID(chosen, state: state)
         return ResolvedBotSettingsHomeState(
-            supported: false,
+            supported: supported,
             hasClaimCapableHost: false,
             resolutionKnown: true,
-            homeID: matched ?? chosen,
+            homeID: matched,
             channelsTargetID: matched,
             channelsTargetHostStatusReceived: matched.flatMap { snapshotsByEnv[$0]?.hostStatusReceived } ?? false,
             proactiveEnvironmentID: matched,
