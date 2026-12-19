@@ -62,8 +62,10 @@ final class ThreadMcpAppHost {
     private var sentContext: [String: Any]?
     var appDisplayModes: [String]?
     private var nextHostRequestID = 0
-    private var hostRequests: Set<String> = []
-    private var teardownContinuation: CheckedContinuation<Void, Never>?
+    /// The teardown request in flight; every caller of `teardown()` waits for the same one.
+    private var teardownID: String?
+    private var teardownWaiters: [CheckedContinuation<Void, Never>] = []
+    private var requestTasks: [Task<Void, Never>] = []
 
     init(options: ThreadMcpAppHostOptions) {
         self.options = options
@@ -95,7 +97,7 @@ final class ThreadMcpAppHost {
             return
         }
         pending += 1
-        Task { @MainActor in
+        let task = Task { @MainActor in
             do {
                 let result = try await run()
                 pending -= 1
@@ -104,6 +106,16 @@ final class ThreadMcpAppHost {
                 pending -= 1
                 fail(id, -32000, Self.errorMessage(error))
             }
+        }
+        requestTasks.append(task)
+    }
+
+    /// Waits for every request in flight to answer (tests use it in place of timing).
+    func settle() async {
+        while !requestTasks.isEmpty {
+            let tasks = requestTasks
+            requestTasks.removeAll()
+            for task in tasks { await task.value }
         }
     }
 
@@ -174,7 +186,6 @@ final class ThreadMcpAppHost {
 
     private func handleResponse(_ id: Any) {
         let key = "\(id)"
-        guard hostRequests.contains(key) else { return }
         finishTeardown(key)
     }
 
@@ -210,18 +221,23 @@ final class ThreadMcpAppHost {
     }
 
     /// Asks the app to wrap up (`ui/resource-teardown`) and returns once it answers or after the timeout; then the host is
-    /// disposed. Before initialization the app has nothing to save, so it ends at once.
+    /// disposed. Before initialization the app has nothing to save, so it ends at once. A second call while one runs waits for
+    /// the same request.
     func teardown() async {
         guard !disposed, initialized else {
             disposed = true
             return
         }
+        if teardownID != nil {
+            await withCheckedContinuation { teardownWaiters.append($0) }
+            return
+        }
         let id = "goat-host-\(nextHostRequestID)"
         nextHostRequestID += 1
+        teardownID = id
         let timeout = options.teardownTimeout
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            teardownContinuation = continuation
-            hostRequests.insert(id)
+            teardownWaiters.append(continuation)
             post(["jsonrpc": "2.0", "id": id, "method": "ui/resource-teardown", "params": [String: Any]()])
             Task { @MainActor in
                 try? await Task.sleep(for: timeout)
@@ -231,10 +247,12 @@ final class ThreadMcpAppHost {
     }
 
     private func finishTeardown(_ id: String) {
-        guard hostRequests.remove(id) != nil else { return }
+        guard teardownID == id else { return }
+        teardownID = nil
         disposed = true
-        teardownContinuation?.resume()
-        teardownContinuation = nil
+        let waiters = teardownWaiters
+        teardownWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
     }
 
     func dispose() {
