@@ -14,6 +14,10 @@ public struct ThreadDetailView: View {
     @State private var chrome: ThreadChromeViewModel
     @State private var floating = ThreadFloatingControlModel()
     @State private var floatingWidth: CGFloat = 0
+    /// The open find bar's height with its top inset, kept above the band when the feed is short (P16N-02).
+    @State private var findBarHeight: CGFloat = 0
+    /// The composer's open '@' or '/' menu height (ComposerPopoverHeightKey).
+    @State private var composerPopoverHeight: CGFloat = 0
     @State private var scrolledMessageID: String?
     @State private var windowMetrics: ThreadWindowMetrics?
     private let destinations: ThreadChromeDestinations
@@ -62,7 +66,10 @@ public struct ThreadDetailView: View {
                             availableWidth: Double(floatingWidth), control: floatingState, stopping: backgroundStopping
                         ),
                         onOpenStatus: openBackgroundWork,
-                        onWidth: { floatingWidth = ThreadFloatingControlLogic.availableWidth(measured: $0) }
+                        onWidth: { floatingWidth = ThreadFloatingControlLogic.availableWidth(measured: $0) },
+                        lift: ThreadFloatingControlLogic.popoverLift(
+                            popoverHeight: composerPopoverHeight, composerHidden: viewModel.isComposerSlotHidden
+                        )
                     )
                     .threadFeedTapExcluded()
                 }
@@ -113,6 +120,7 @@ public struct ThreadDetailView: View {
                 if hidden { viewModel.requestComposerBlur() }
             }
         }
+        .onPreferenceChange(ComposerPopoverHeightKey.self) { composerPopoverHeight = $0 }
         // RN mounts the Git action toast on the screen, before and outside the thread's content, under the header
         // (ThreadRouteScreen.tsx:1220-1224). Over the column, not the feed: an overlay on the feed's scroll view
         // left its text and buttons out of the accessibility tree.
@@ -284,7 +292,8 @@ public struct ThreadDetailView: View {
         let background = backgroundStatus
         let capsuleStatus = background.flatMap { $0.kind == .background && $0.placement == .capsule ? $0 : nil }
         return ThreadFloatingControlLogic.pendingTopReserve(
-            ThreadFloatingControlLogic.withBackgroundStop(floatingState, status: background), hasStatus: capsuleStatus != nil
+            ThreadFloatingControlLogic.withBackgroundStop(floatingState, status: background), hasStatus: capsuleStatus != nil,
+            findBarHeight: chrome.findViewModel == nil ? 0 : findBarHeight
         )
     }
 
@@ -425,6 +434,7 @@ public struct ThreadDetailView: View {
             .threadFeedTapExcluded()
             .padding(.horizontal, 12)
             .padding(.top, 8)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { findBarHeight = $0 }
         }
     }
 

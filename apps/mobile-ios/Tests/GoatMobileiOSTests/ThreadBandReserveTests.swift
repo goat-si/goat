@@ -27,4 +27,19 @@ final class ThreadBandReserveTests: XCTestCase {
         let card = ThreadPendingRequestsLayout.cap(available: available, composerHeight: composer, topReserve: reserve)
         XCTAssertGreaterThanOrEqual(available - composer - card, ThreadFloatingControlLogic.coverage)
     }
+
+    /// An open find bar sits at the feed's top edge, so the room above the card holds it and the band without overlap.
+    func testAnOpenFindBarKeepsItsOwnRoomAboveTheBand() {
+        XCTAssertEqual(ThreadFloatingControlLogic.pendingTopReserve(state(agents: true), hasStatus: false, findBarHeight: 52),
+                       ThreadFloatingControlLogic.coverage + 52)
+        XCTAssertEqual(ThreadFloatingControlLogic.pendingTopReserve(state(agents: false), hasStatus: false, findBarHeight: 52), 52)
+    }
+
+    /// RN composerPopoverLift (ThreadDetailScreen.tsx:1180-1184): an open '@' or '/' menu lifts the control by its
+    /// height plus 8 pt, and nothing while the composer slot is hidden or no menu is open.
+    func testAnOpenComposerMenuLiftsTheBandAboveIt() {
+        XCTAssertEqual(ThreadFloatingControlLogic.popoverLift(popoverHeight: 220, composerHidden: false), 228)
+        XCTAssertEqual(ThreadFloatingControlLogic.popoverLift(popoverHeight: 0, composerHidden: false), 0)
+        XCTAssertEqual(ThreadFloatingControlLogic.popoverLift(popoverHeight: 220, composerHidden: true), 0)
+    }
 }

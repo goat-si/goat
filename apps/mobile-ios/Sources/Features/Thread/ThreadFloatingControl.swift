@@ -93,8 +93,15 @@ public enum ThreadFloatingControlLogic {
     /// Room the pending card leaves above itself for the band (P16N-02): the band's coverage while it reserves one.
     /// RN lifts the control above the card by the card's coverage (`ThreadDetailScreen.tsx:1186-1197`); native keeps
     /// the band at the card's top edge and caps the card so the band stays below the header.
-    static func pendingTopReserve(_ state: FloatingControlState, hasStatus: Bool) -> CGFloat {
-        reservesCoverage(state, hasStatus: hasStatus) ? coverage : 0
+    /// An open find bar at the feed's top edge keeps its own height above the band, so the two never overlap.
+    static func pendingTopReserve(_ state: FloatingControlState, hasStatus: Bool, findBarHeight: CGFloat = 0) -> CGFloat {
+        (reservesCoverage(state, hasStatus: hasStatus) ? coverage : 0) + max(0, findBarHeight)
+    }
+
+    /// RN `composerPopoverLift` (`ThreadDetailScreen.tsx:1180-1184`): an open '@' or '/' menu lifts the control by its
+    /// height plus 8 pt, so the control never sits over the menu's rows; nothing while the composer slot is hidden.
+    static func popoverLift(popoverHeight: CGFloat, composerHidden: Bool) -> CGFloat {
+        !composerHidden && popoverHeight > 0 ? popoverHeight + 8 : 0
     }
 
     /// RN `threadMachineKey` (`fleet/threadMachine.ts:6-21`): a relayed thread's id is `goat2-remote:<node>:<id>`. The native
@@ -188,6 +195,8 @@ struct ThreadFloatingControlBand: View {
     var onOpenStatus: () -> Void = {}
     /// The band's width, which decides whether the background status fits (RN `measuredComposerWidth`).
     var onWidth: (CGFloat) -> Void = { _ in }
+    /// How far an open composer menu lifts the control (RN `floatingControlLift`), a move, not coverage.
+    var lift: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -201,10 +210,12 @@ struct ThreadFloatingControlBand: View {
                 capsule
                     .padding(.bottom, ThreadFloatingControlLogic.bottomGap)
                     .fixedSize(horizontal: false, vertical: true)
+                    .offset(y: -lift)
             }
             .onGeometryChange(for: CGFloat.self, of: { $0.size.width }, action: onWidth)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.24), value: state)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.24), value: reserves)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: lift)
     }
 
     @ViewBuilder
