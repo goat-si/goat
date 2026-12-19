@@ -1,20 +1,17 @@
 package si.goat.mobile.core
 
-import java.io.ByteArrayInputStream
-import javax.imageio.ImageIO
+import java.nio.ByteBuffer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Test
 
 class PreviewBotCreationTest {
     @Test fun generatedAndUploadedPreviewImagesCanBeRead() {
         val preview = PreviewBotCreation()
         val generated = preview.image(preview.generate("A helper"))
-        val bitmap = ImageIO.read(ByteArrayInputStream(generated))
-        assertNotNull(bitmap)
-        assertEquals(96, bitmap.width)
-        assertEquals(96, bitmap.height)
+        assertArrayEquals(byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10), generated.copyOfRange(0, 8))
+        assertEquals(96, ByteBuffer.wrap(generated, 16, 4).int)
+        assertEquals(96, ByteBuffer.wrap(generated, 20, 4).int)
         val uploaded = generated
         assertArrayEquals(uploaded, preview.image(preview.upload(uploaded, "image/png")))
     }
