@@ -108,3 +108,28 @@ cutover contracts first, then use #6708's single overlay host and the shared ren
 - NOT RUN: full gate, contact sheets including SplitThreadPullRequestsTest, emulator, live host, hosted CI.
   Shared QA should open a linked PR from the thread list in split view, dismiss the sheet, and verify one
   Thread actions menu, one populated Board and a Find jump after toggling a fold.
+
+## 2026-12-20 B1 A06 and A10 integration
+
+`goat2_b1_android_a06_genui` combines header `1e9d56bfcc` and the immutable A10
+`goat2_nt_android_b1_genui_cards` at `f16e99b008`. The four-file integration is `9e776b02f5`.
+The whole-message RichMarkdownDocument parses the source once with the streaming flag and A10's
+nested-fold budget. The feed supplies RichContentScope and reuses A10's file path validation.
+
+RN `262794c8b540` at `apps/mobile/src/features/threads/AssistantMarkdownContent.tsx:54-65` passes
+link handlers into AssistantMarkdownBlocks. At `AssistantMarkdownBlocks.tsx:252-261` the file action
+uses that link handler. Neither follow-up nor prefill is supplied for coding thread replies. Those
+bindings belong to `features/goat-bot/GoatBotTimelineRow.tsx:160-161`. The thread callback for a file
+checks route registration, machine, thread, relative path and drawability. Offline, read-only and streaming
+replies disable host actions, including closed fences inside an unfinished reply.
+
+Observed two ThreadRichScopeTest failures before wiring. With the final sources,
+`:app:compilePreviewDebugKotlin :app:testPreviewDebugUnitTest` filtered to ThreadRichScope, ThreadFence,
+ThreadLiveProjection, ThreadHeaderModel, Wave11FMount, GenUiCardInteractions, RichMarkdownGenUiBudget,
+RichFeedFenceClosure, FenceOpenerVectors, InlineMathSetting and GenUiCardLogicAndBudget passed
+54 tests across 11 classes with zero failures and skips. Gradle toolchain download was disabled.
+A merge-tree calculation with `11c0366488` found no textual conflict. This does not exercise live transport.
+
+NOT RUN: contact sheets, emulator, live host, full suites or CI. For shared QA exercise the 700 × 800 dp
+question slot with both cards and the IME, dismiss a non-resumable request, check a rejected attached answer
+retains the draft, follow a file and line on a second host, then place the ninth GenUI card after a nested fold.
