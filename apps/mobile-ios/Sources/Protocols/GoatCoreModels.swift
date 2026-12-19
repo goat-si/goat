@@ -28,7 +28,16 @@ public enum GoatCoreError: Error, Sendable, Equatable, LocalizedError {
         case .rpcFailure(let message):
             return message
         case .mcpAppRefused(let reason):
-            return reason
+            // RN `McpAppRequestError.message` (`packages/contracts/src/mcpApps.ts:78-93`); an unknown reason reads as a failed request.
+            switch reason {
+            case "not-an-app": return "This tool call has no MCP app."
+            case "provider-unsupported": return "This thread's provider cannot run MCP app requests."
+            case "session-stopped":
+                return "The app's thread is not running. Send a message in the thread that created it to use the app again."
+            case "tool-not-callable": return "This app cannot call that tool."
+            case "unsupported-content": return "Only text and structured content are supported."
+            default: return "The app's MCP server request failed."
+            }
         case .remoteOutdated:
             return "The remote machine needs an update."
         }
