@@ -96,6 +96,9 @@ pub enum TransferError {
     Io,
     Journal,
     InvalidState,
+    /// A URL-token routine whose gateway endpoint does not carry its current token (a save whose gateway sync
+    /// failed): exporting would make the old credential live on the target. Saving the routine again fixes it.
+    EndpointOutOfSync,
 }
 
 impl std::fmt::Display for TransferError {
@@ -121,6 +124,9 @@ impl std::fmt::Display for TransferError {
             Self::Io => "webhook transfer I/O failed",
             Self::Journal => "webhook transfer journal failed",
             Self::InvalidState => "invalid webhook transfer state",
+            Self::EndpointOutOfSync => {
+                "the routine's webhook endpoint does not match its URL token; save the routine again"
+            }
         };
         f.write_str(text)
     }
@@ -292,6 +298,13 @@ pub fn export_portable_webhook(
     }) {
         return Err(TransferError::Draining);
     }
+    // A URL-token routine's endpoint credential is its token (`gateway_sync::routine_endpoint`). A save whose
+    // gateway sync failed leaves the old one: refuse that pair and hand the routine back to its owner. A signed
+    // routine's secret is its own and is not compared, but it never has a URL-token endpoint.
+    if !endpoint_matches_routine(&task.task, &gateway_snapshot.endpoint) {
+        abort_export(source_data_dir, gateway, &mut journal)?;
+        return Err(TransferError::EndpointOutOfSync);
+    }
     let sealed_secret = crypto::seal_webhook_secret(
         &gateway_snapshot.endpoint.secret,
         &request.transfer_id,
@@ -342,6 +355,28 @@ pub fn export_portable_webhook(
     journal.state = ExportJournalState::Exported;
     journal.save(source_data_dir)?;
     Ok(bundle)
+}
+
+/// Whether the gateway endpoint is the one the routine sync registers for this routine, as far as a transfer can
+/// check: a URL-token routine's URL-token endpoint holds exactly its token, and a signed routine has no URL-token
+/// endpoint.
+fn endpoint_matches_routine(
+    task: &goat2_host_ports::scheduled_tasks::TaskRecord,
+    endpoint: &goat2_host_core::gateway::webhooks::WebhookEndpoint,
+) -> bool {
+    let url_token_endpoint = endpoint.scheme
+        == goat2_host_core::gateway::webhooks::WebhookAuthScheme::BearerOrPathSecret;
+    match (
+        task.schedule.webhook_signature().is_none(),
+        url_token_endpoint,
+    ) {
+        (true, true) => task
+            .webhook_token
+            .as_deref()
+            .is_some_and(|token| token.as_bytes() == endpoint.secret.as_bytes()),
+        (false, true) => false,
+        _ => true,
+    }
 }
 
 /// Release the fence and the task lock of an export whose bundle never left this machine (journal `Fenced`). An

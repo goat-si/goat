@@ -262,6 +262,19 @@ Open P2 from round 2, left for fix-forward: `get_scheme` (used before verificati
 `goat2-host-core/src/gateway/mod.rs`) now reads the store on the async ingress task. Moving that lookup into the
 blocking verification step needs an edit to that handler beyond the one-line hook this lane may make there.
 
+## PR #6402 verifier round on the goat2 merge 49fdd79e21 (v5, 2026-12-19)
+
+The hub merged `origin/goat2` `c878475c3d` (with #6401, B-06) onto `c8f7863e67` as `49fdd79e21`. Its verifier found
+two P1s, fixed in one commit on top.
+
+| Finding | Fix | Red on `49fdd79e21` -> green |
+|---|---|---|
+| B-06 keeps a routine's routing (semantic filter, delivery mode `post`) in its own column `webhook_routing_json`, and the transfer snapshot and import left it out, so a post-only or filtered routine became a plain `run` routine on the target | `WebhookTaskSnapshot.routing` is read in the snapshot transaction and written in the import transaction. An identical retry must also match the routing. `validate` refuses routing that is invalid, not normalized, or the default spelled out, and an unreadable source column fails the snapshot | `webhook_routing_survives_the_transfer`, `a_retry_with_other_webhook_routing_is_refused`, `an_unreadable_webhook_routing_fails_the_snapshot` and the end-to-end `webhook_routing_survives_export_stage_and_activation` failed. `an_invalid_webhook_routing_is_never_imported` was added with the fix |
+| A URL-token rotation whose gateway sync failed leaves the endpoint on the old token, and a later export paired the new token with the old credential | Before sealing, the export checks that a URL-token routine's URL-token endpoint holds exactly its token, and that a signed routine has no URL-token endpoint. Otherwise it aborts (fence and task lock released, journal `Aborted`) with `EndpointOutOfSync`, and saving the routine again lets the next export through. A signed routine's own secret is not compared with the token | `an_export_refuses_a_url_token_routine_whose_endpoint_is_out_of_sync` failed (inconsistent pair exported) |
+
+The routing change took `webhook_transfer.rs` over the 1000-line ratchet, so its transfer-lock section moved to
+`webhook_transfer_locks.rs` (same public functions, re-exported).
+
 ## Open Gaps
 
 1. Stage 2 (after P3-D): serve `webhook_ingress` from the relay listener, implement `HubUplink` over the Pen framing

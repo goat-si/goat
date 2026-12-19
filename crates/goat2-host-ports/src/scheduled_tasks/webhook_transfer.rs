@@ -18,13 +18,21 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use super::timing::StoredTiming;
 use super::{
     LastRunRecord, LastRunStatus, SCHEDULED_TASKS_DB_FILE, ScheduleError, StoredNotificationPolicy,
-    StoredSchedule, TaskRecord, WebhookDeliveryRecord, WebhookRequestLog,
+    StoredSchedule, StoredWebhookRouting, TaskRecord, WebhookDeliveryRecord, WebhookRequestLog,
 };
 
 /// Maximum task histories carried by one portable webhook.
 pub const MAX_TRANSFER_DELIVERIES: usize = 4096;
 /// Maximum admission records carried by one portable webhook.
 pub const MAX_TRANSFER_ADMISSIONS: usize = 4096;
+
+#[path = "webhook_transfer_locks.rs"]
+mod locks;
+use locks::{LOCK_TARGET, take_transfer_lock, transfer_lock_of};
+pub use locks::{
+    lock_webhook_task_for_export, owner_webhook_writes, release_webhook_task_lock,
+    webhook_task_transfer_lock,
+};
 
 const SELECT_TASK_COLUMNS: &str = "
     id, project_id, title, prompt, enabled, bound_thread_id, fresh_session, schedule_json,
@@ -61,6 +69,11 @@ pub struct WebhookTaskSnapshot {
     /// When capture mode was armed (`webhook_capture_arms`): only requests received from then on are captured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capture_armed_at_ms: Option<i64>,
+    /// The routing stored beside the task row (B-06, `webhook_routing_json`): semantic filter and delivery mode.
+    /// `None` is the default (no semantic filter, `run`). Without it a post-only or filtered routine would start
+    /// the model turns its owner turned off once it lands on the target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing: Option<StoredWebhookRouting>,
 }
 
 impl WebhookTaskSnapshot {
@@ -83,6 +96,18 @@ impl WebhookTaskSnapshot {
             if row.task_id != self.task.id || !delivery_ids.insert(row.id.as_str()) {
                 return Err(ScheduleError::InvalidRequest(
                     "invalid portable webhook delivery history".into(),
+                ));
+            }
+        }
+        // Routing is stored normalized and never as the default (that is NULL); anything else fails closed.
+        if let Some(routing) = &self.routing {
+            let normalized = routing
+                .clone()
+                .validate_and_normalize(self.task.bound_thread_id.as_deref())
+                .map_err(ScheduleError::InvalidRequest)?;
+            if routing.is_default() || &normalized != routing {
+                return Err(ScheduleError::InvalidRequest(
+                    "invalid portable webhook routing".into(),
                 ));
             }
         }
@@ -181,119 +206,17 @@ pub fn snapshot_webhook_task(
         )
         .optional()
         .map_err(db_err)?;
+    let routing = read_routing(&tx, task_id)?;
     tx.commit().map_err(db_err)?;
     let snapshot = WebhookTaskSnapshot {
         task,
         admissions,
         deliveries,
         capture_armed_at_ms,
+        routing,
     };
     snapshot.validate()?;
     Ok(Some(snapshot))
-}
-
-/// The process-wide lock that serializes owner routine writes, from their task commit through their gateway sync,
-/// for one data directory. [`super::ScheduledTaskService`] holds it for every routine write, and a source export
-/// holds it while it takes the task lock and the gateway fence, so an export never lands between an owner write's
-/// commit and its gateway sync (the bundle's URL token and gateway secret stay one pair).
-pub fn owner_webhook_writes(data_dir: &Path) -> std::sync::Arc<std::sync::Mutex<()>> {
-    use std::collections::HashMap;
-    use std::path::PathBuf;
-    use std::sync::{Arc, Mutex, OnceLock};
-    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
-    let key = std::fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
-    let mut locks = LOCKS
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
-    Arc::clone(locks.entry(key).or_default())
-}
-
-/// Source side, before the gateway fence: `transfer_id` takes the webhook task, so owner writes (update, token
-/// rotation, delete) are refused before they commit until [`release_webhook_task_lock`] (abort) or retirement.
-/// Idempotent for the same transfer. Taken in a write transaction, so an owner write either committed before it
-/// (and the export's later snapshot carries it) or is refused.
-pub fn lock_webhook_task_for_export(
-    data_dir: &Path,
-    task_id: &str,
-    transfer_id: &str,
-) -> Result<(), ScheduleError> {
-    let mut conn = open(data_dir)?;
-    let tx = conn
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(db_err)?;
-    if read_task(&tx, task_id)?.is_none() {
-        return Err(ScheduleError::NotFound("webhook task not found".into()));
-    }
-    take_transfer_lock(&tx, task_id, transfer_id, LOCK_SOURCE)?;
-    tx.commit().map_err(db_err)
-}
-
-/// Source side, abort: hand the task back to its owner. Returns whether this transfer held it.
-pub fn release_webhook_task_lock(
-    data_dir: &Path,
-    task_id: &str,
-    transfer_id: &str,
-) -> Result<bool, ScheduleError> {
-    let conn = open(data_dir)?;
-    let n = conn
-        .execute(
-            "DELETE FROM webhook_transfer_locks WHERE task_id = ?1 AND transfer_id = ?2",
-            params![task_id, transfer_id],
-        )
-        .map_err(db_err)?;
-    Ok(n > 0)
-}
-
-/// The transfer holding a webhook task, as `(transfer_id, role)` with role `source` or `target`.
-pub fn webhook_task_transfer_lock(
-    data_dir: &Path,
-    task_id: &str,
-) -> Result<Option<(String, String)>, ScheduleError> {
-    let conn = open(data_dir)?;
-    transfer_lock_of(&conn, task_id)
-}
-
-const LOCK_SOURCE: &str = "source";
-const LOCK_TARGET: &str = "target";
-
-fn transfer_lock_of(
-    conn: &Connection,
-    task_id: &str,
-) -> Result<Option<(String, String)>, ScheduleError> {
-    conn.query_row(
-        "SELECT transfer_id, role FROM webhook_transfer_locks WHERE task_id = ?1",
-        params![task_id],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )
-    .optional()
-    .map_err(db_err)
-}
-
-fn take_transfer_lock(
-    tx: &Transaction<'_>,
-    task_id: &str,
-    transfer_id: &str,
-    role: &str,
-) -> Result<(), ScheduleError> {
-    match transfer_lock_of(tx, task_id)? {
-        Some((holder, held_role)) if holder == transfer_id && held_role == role => Ok(()),
-        Some(_) => Err(ScheduleError::Conflict(
-            "another transfer holds this webhook task".into(),
-        )),
-        None => {
-            let now_ms = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
-            tx.execute(
-                "INSERT INTO webhook_transfer_locks (task_id, transfer_id, role, created_at_ms) \
-                 VALUES (?1, ?2, ?3, ?4)",
-                params![task_id, transfer_id, role, now_ms],
-            )
-            .map_err(db_err)?;
-            Ok(())
-        }
-    }
 }
 
 /// Import a snapshot in one transaction with `enabled = false` and `next_run_at_ms = NULL`, held by
@@ -320,13 +243,25 @@ pub fn import_webhook_task(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(db_err)?;
     if let Some(existing) = read_task(&tx, &snapshot.task.id)? {
-        if existing != imported_task {
+        if existing != imported_task || read_routing(&tx, &snapshot.task.id)? != snapshot.routing {
             return Err(ScheduleError::Conflict(
                 "webhook task id already exists on the target".into(),
             ));
         }
     } else {
         insert_task(&tx, &imported_task)?;
+        // The routing is written in the import transaction, so the task never exists here without it.
+        let routing_json = snapshot
+            .routing
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(de_err)?;
+        tx.execute(
+            "UPDATE scheduled_tasks SET webhook_routing_json = ?2 WHERE id = ?1",
+            params![snapshot.task.id, routing_json],
+        )
+        .map_err(db_err)?;
     }
     take_transfer_lock(&tx, &snapshot.task.id, transfer_id, LOCK_TARGET)?;
     for row in &snapshot.deliveries {
@@ -497,6 +432,30 @@ fn delete_task_generation(
     )
     .map_err(db_err)?;
     tx.commit().map_err(db_err)
+}
+
+/// A task's stored routing (`webhook_routing_json`); unreadable JSON fails closed.
+fn read_routing(
+    conn: &Connection,
+    task_id: &str,
+) -> Result<Option<StoredWebhookRouting>, ScheduleError> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT webhook_routing_json FROM scheduled_tasks WHERE id = ?1",
+            params![task_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db_err)?
+        .flatten();
+    raw.map(|json| {
+        serde_json::from_str(&json).map_err(|_| {
+            ScheduleError::Internal(format!(
+                "scheduled task '{task_id}' has an unreadable webhook routing"
+            ))
+        })
+    })
+    .transpose()
 }
 
 fn read_task(conn: &Connection, id: &str) -> Result<Option<TaskRecord>, ScheduleError> {

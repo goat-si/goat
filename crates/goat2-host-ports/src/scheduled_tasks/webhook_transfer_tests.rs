@@ -129,6 +129,7 @@ fn import_refuses_collision_and_gate_scripts_without_writing() {
         admissions: vec![],
         deliveries: vec![],
         capture_armed_at_ms: None,
+        routing: None,
     };
     assert!(matches!(
         import_webhook_task(&dir, &snapshot, "transfer-1"),
@@ -150,6 +151,7 @@ fn import_refuses_collision_and_gate_scripts_without_writing() {
         admissions: vec![],
         deliveries: vec![],
         capture_armed_at_ms: None,
+        routing: None,
     };
     assert!(matches!(
         import_webhook_task(&dir, &snapshot, "transfer-1"),
@@ -168,6 +170,7 @@ fn rollback_deletes_only_the_imported_generation() {
         admissions: vec![],
         deliveries: vec![],
         capture_armed_at_ms: None,
+        routing: None,
     };
     import_webhook_task(&dir, &snapshot, "transfer-1").unwrap();
     rollback_imported_webhook_task(&dir, "hook", 999, "transfer-1").unwrap();
@@ -320,6 +323,7 @@ fn an_import_is_held_until_activation_hands_it_to_the_owner() {
         admissions: vec![],
         deliveries: vec![],
         capture_armed_at_ms: None,
+        routing: None,
     };
     import_webhook_task(&dir, &snapshot, "transfer-1").unwrap();
     assert_eq!(
@@ -364,6 +368,7 @@ fn a_stale_rollback_never_deletes_a_newer_import() {
         admissions: vec![],
         deliveries: vec![delivery("delivery-1", "hook")],
         capture_armed_at_ms: None,
+        routing: None,
     };
     import_webhook_task(&dir, &snapshot, "transfer-1").unwrap();
     rollback_imported_webhook_task(&dir, "hook", 100, "transfer-1").unwrap();
@@ -379,4 +384,122 @@ fn a_stale_rollback_never_deletes_a_newer_import() {
     rollback_imported_webhook_task(&dir, "hook", 100, "transfer-2").unwrap();
     assert!(snapshot_webhook_task(&dir, "hook").unwrap().is_none());
     assert_eq!(webhook_task_transfer_lock(&dir, "hook").unwrap(), None);
+}
+
+fn post_with_semantic_filter() -> StoredWebhookRouting {
+    StoredWebhookRouting {
+        semantic_filter: Some(crate::scheduled_tasks::StoredSemanticFilter {
+            instruction: "a failed deploy of the api service".into(),
+            min_confidence: 0.8,
+        }),
+        delivery_mode: crate::scheduled_tasks::StoredWebhookDeliveryMode::Post,
+    }
+}
+
+/// #6402 verifier (B-06 x B-02): the routing (semantic filter, delivery mode) lives in its own column beside the
+/// task row and travels in the snapshot, so a post-only, filtered routine never becomes a plain "run" on the target.
+#[test]
+fn webhook_routing_survives_the_transfer() {
+    let temp = tempfile::tempdir().unwrap();
+    let source_dir = temp.path().join("source");
+    let target_dir = temp.path().join("target");
+    let mut source = store(&source_dir);
+    source.insert_task(&task("hook", 100)).unwrap();
+    let routing = post_with_semantic_filter();
+    source.set_webhook_routing("hook", Some(&routing)).unwrap();
+    let snapshot = snapshot_webhook_task(&source_dir, "hook").unwrap().unwrap();
+    let decoded: WebhookTaskSnapshot =
+        serde_json::from_str(&serde_json::to_string(&snapshot).unwrap()).unwrap();
+    let target = store(&target_dir);
+    import_webhook_task(&target_dir, &decoded, "transfer-1").unwrap();
+    assert_eq!(
+        target.webhook_routing("hook").unwrap(),
+        Some(routing.clone())
+    );
+    import_webhook_task(&target_dir, &decoded, "transfer-1")
+        .expect("identical import is idempotent");
+    assert_eq!(target.webhook_routing("hook").unwrap(), Some(routing));
+}
+
+/// A retry whose routing differs from the earlier attempt's import is refused like any other changed field.
+#[test]
+fn a_retry_with_other_webhook_routing_is_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    let source_dir = temp.path().join("source");
+    let target_dir = temp.path().join("target");
+    let mut source = store(&source_dir);
+    source.insert_task(&task("hook", 100)).unwrap();
+    source
+        .set_webhook_routing("hook", Some(&post_with_semantic_filter()))
+        .unwrap();
+    let snapshot = snapshot_webhook_task(&source_dir, "hook").unwrap().unwrap();
+    let mut target = store(&target_dir);
+    import_webhook_task(&target_dir, &snapshot, "transfer-1").unwrap();
+    let mut other = post_with_semantic_filter();
+    other.delivery_mode = crate::scheduled_tasks::StoredWebhookDeliveryMode::Run;
+    target.set_webhook_routing("hook", Some(&other)).unwrap();
+    assert!(matches!(
+        import_webhook_task(&target_dir, &snapshot, "transfer-1"),
+        Err(ScheduleError::Conflict(_))
+    ));
+    assert_eq!(target.webhook_routing("hook").unwrap(), Some(other));
+}
+
+/// Unreadable routing on the source fails the snapshot closed instead of travelling as "no routing".
+#[test]
+fn an_unreadable_webhook_routing_fails_the_snapshot() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("source");
+    let mut source = store(&dir);
+    source.insert_task(&task("hook", 100)).unwrap();
+    drop(source);
+    rusqlite::Connection::open(dir.join(crate::scheduled_tasks::SCHEDULED_TASKS_DB_FILE))
+        .unwrap()
+        .execute(
+            "UPDATE scheduled_tasks SET webhook_routing_json = '{\"deliveryMode\":\"broadcast\"}' WHERE id = 'hook'",
+            [],
+        )
+        .unwrap();
+    assert!(snapshot_webhook_task(&dir, "hook").is_err());
+}
+
+/// An invalid routing in a snapshot (blank instruction, confidence out of range, "post" without a bound thread, or
+/// the default spelled out) fails validation, so an import never stores it.
+#[test]
+fn an_invalid_webhook_routing_is_never_imported() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("target");
+    let _target = store(&dir);
+    let mut unbound = task("hook", 100);
+    unbound.bound_thread_id = None;
+    let blank = StoredWebhookRouting {
+        semantic_filter: Some(crate::scheduled_tasks::StoredSemanticFilter {
+            instruction: "  ".into(),
+            min_confidence: 0.8,
+        }),
+        ..Default::default()
+    };
+    let mut out_of_range = post_with_semantic_filter();
+    out_of_range
+        .semantic_filter
+        .as_mut()
+        .unwrap()
+        .min_confidence = 1.5;
+    for (task, routing) in [
+        (task("hook", 100), blank),
+        (task("hook", 100), out_of_range),
+        (unbound, post_with_semantic_filter()),
+        (task("hook", 100), StoredWebhookRouting::default()),
+    ] {
+        let snapshot = WebhookTaskSnapshot {
+            task,
+            admissions: vec![],
+            deliveries: vec![],
+            capture_armed_at_ms: None,
+            routing: Some(routing),
+        };
+        assert!(snapshot.validate().is_err());
+        assert!(import_webhook_task(&dir, &snapshot, "transfer-1").is_err());
+        assert!(snapshot_webhook_task(&dir, "hook").unwrap().is_none());
+    }
 }

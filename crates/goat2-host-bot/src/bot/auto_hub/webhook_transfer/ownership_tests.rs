@@ -625,3 +625,114 @@ fn an_export_waits_for_an_owner_write_to_reach_the_gateway() {
     );
     rotated.unwrap();
 }
+
+/// #6402 verifier (B-06 x B-02): a post-only routine with a semantic filter keeps its routing through the whole
+/// transfer, so the target never starts the model turn the owner turned off.
+#[test]
+fn webhook_routing_survives_export_stage_and_activation() {
+    let world = World::new();
+    let routing = goat2_host_ports::scheduled_tasks::StoredWebhookRouting {
+        semantic_filter: Some(goat2_host_ports::scheduled_tasks::StoredSemanticFilter {
+            instruction: "a failed deploy of the api service".into(),
+            min_confidence: 0.8,
+        }),
+        delivery_mode: goat2_host_ports::scheduled_tasks::StoredWebhookDeliveryMode::Post,
+    };
+    ScheduleStore::open(&world.source_dir)
+        .unwrap()
+        .set_webhook_routing("hook", Some(&routing))
+        .unwrap();
+    let bundle = PortableWebhookBundle::from_json(
+        &world
+            .export("transfer-routing", true)
+            .unwrap()
+            .to_json()
+            .unwrap(),
+    )
+    .unwrap();
+    world.stage(&bundle, true).unwrap();
+    world.activate("transfer-routing").unwrap();
+    assert_eq!(
+        ScheduleStore::open(&world.target_dir)
+            .unwrap()
+            .webhook_routing("hook")
+            .unwrap(),
+        Some(routing)
+    );
+}
+
+/// #6402 verifier: a URL-token rotation whose gateway sync failed leaves the endpoint on the old token. The export
+/// refuses that pair (it would make the old credential live on the target) and hands the routine back to its
+/// owner; once a save brings the endpoint up to date, the export carries one consistent pair.
+#[test]
+fn an_export_refuses_a_url_token_routine_whose_endpoint_is_out_of_sync() {
+    let world = World::new();
+    // The boot routine sync gives the URL-token routine its own endpoint (credential = the token).
+    let (service, _) = booted_service(&world.source_dir, &world.source_gateway, &world.now);
+    let endpoint = world
+        .source_gateway
+        .load_webhook_endpoint("hook")
+        .unwrap()
+        .unwrap();
+    assert_eq!(endpoint.secret.as_bytes(), TOKEN.as_bytes());
+    let gateway_db = world.source_dir.join("gateway.sqlite");
+    exec_sql(
+        gateway_db.clone(),
+        "CREATE TRIGGER fail_endpoint_update BEFORE UPDATE ON webhook_endpoints \
+         BEGIN SELECT RAISE(ABORT, 'injected sync failure'); END;",
+    );
+    assert!(service.rotate_webhook_token("hook", None).is_err());
+    exec_sql(gateway_db, "DROP TRIGGER fail_endpoint_update;");
+    let rotated = service
+        .get_task("hook")
+        .unwrap()
+        .unwrap()
+        .webhook_token
+        .unwrap();
+    assert_ne!(rotated, TOKEN);
+    assert_eq!(
+        world
+            .source_gateway
+            .load_webhook_endpoint("hook")
+            .unwrap()
+            .unwrap()
+            .secret
+            .as_bytes(),
+        TOKEN.as_bytes()
+    );
+
+    assert!(
+        world.export("transfer-out-of-sync", true).is_err(),
+        "the export paired the rotated URL token with the old endpoint credential"
+    );
+    assert!(
+        world
+            .source_gateway
+            .webhook_transfer_fence("hook")
+            .unwrap()
+            .is_none()
+    );
+    service
+        .update_task(UpdateTaskRequest {
+            id: "hook".into(),
+            title: Some("Saved again".into()),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let bundle = world.export("transfer-in-sync", true).unwrap();
+    let own = *world.target.noise_priv();
+    let target = world.target.node_id();
+    let secret =
+        crypto::open_webhook_secret(&bundle.sealed_secret, "transfer-in-sync", &target, &own)
+            .unwrap();
+    let token = crypto::open_url_token(
+        bundle.sealed_url_token.as_ref().unwrap(),
+        "transfer-in-sync",
+        &target,
+        &own,
+    )
+    .unwrap();
+    assert_eq!(token, rotated);
+    assert_eq!(secret.as_bytes(), token.as_bytes());
+}
