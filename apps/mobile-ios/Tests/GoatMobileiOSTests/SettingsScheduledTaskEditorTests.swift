@@ -521,4 +521,58 @@ struct SettingsScheduledTaskEditorTests {
         #expect(capture.updates.count == 1)
         #expect(capture.updates[0].schedule == .interval(everyMilliseconds: 60_000))
     }
+
+    @Test func editorStoreConsumesSessionSoLaterDeepLinkedNewResolvesFreshState() async {
+        let store = SettingsScheduledTaskEditorStore()
+        let staleProjects = [GoatScheduledTaskProject(id: "stale-proj", title: "Stale Project")]
+        let staleEnv = SettingsScheduledTaskEditorEnvironment(
+            id: "studio",
+            label: "Mac Studio",
+            projects: staleProjects,
+            timeZone: "UTC"
+        )
+        store.start(
+            SettingsScheduledTaskEditorSession(
+                environmentID: "studio",
+                environmentLabel: "Mac Studio",
+                task: nil,
+                projects: staleProjects,
+                timeZone: "UTC",
+                mobileRoutineCrud: true,
+                canWrite: true,
+                availableEnvironments: [staleEnv]
+            ),
+            onDidMutate: { _ in }
+        )
+        let machines = [SettingsMachineRecord(id: "studio", label: "Mac Studio", status: .online)]
+
+        // First open consumes the handoff session and clears both session and mutation callback.
+        let first = await SettingsScheduledTaskEditorRouteHost.resolveModel(
+            mode: .create,
+            store: store,
+            client: PreviewGoatCoreClient(),
+            machines: { machines }
+        )
+        #expect(first?.projects.map(\.id) == ["stale-proj"])
+        #expect(store.session == nil)
+        #expect(store.onDidMutate == nil)
+
+        // Later deep-linked New must not reopen the stale session; it fetches fresh projects from the host.
+        let second = await SettingsScheduledTaskEditorRouteHost.resolveModel(
+            mode: .create,
+            store: store,
+            client: PreviewGoatCoreClient(),
+            machines: { machines }
+        )
+        #expect(second?.projects.map(\.id) == ["project", "docs"])
+
+        // Deep-linked New when the host no longer supports CRUD fails closed (nil) rather than reusing stale capability.
+        let third = await SettingsScheduledTaskEditorRouteHost.resolveModel(
+            mode: .create,
+            store: store,
+            client: UnconfiguredGoatCoreClient(),
+            machines: { machines }
+        )
+        #expect(third == nil)
+    }
 }
