@@ -27,6 +27,8 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -108,6 +110,7 @@ internal fun ArtifactShareSheet(
 ) {
     val context = LocalContext.current
     val colors = GoatTheme.colors
+    val scope = rememberCoroutineScope()
 
     ArtifactSheetContainer(title = "Share", onDismiss = onDismiss) {
         SheetActionRow(
@@ -134,8 +137,11 @@ internal fun ArtifactShareSheet(
             onClick = {
                 val fileName = artifactExportFileName(viewer.artifact)
                 val mimeType = artifactMimeType(viewer.artifact.kind)
-                if (!RichContentSharing.shareBytes(context, fileName, mimeType, readyText.toByteArray(Charsets.UTF_8))) {
-                    onActionError("Could not save file.")
+                // RN shareAsync writes the file off the UI thread (ArtifactsBrowser.tsx:110-120).
+                scope.launch {
+                    if (!RichContentSharing.shareBytesInBackground(context, fileName, mimeType, readyText.toByteArray(Charsets.UTF_8))) {
+                        onActionError("Could not save file.")
+                    }
                 }
             },
         )

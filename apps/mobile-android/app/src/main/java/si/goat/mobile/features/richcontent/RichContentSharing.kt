@@ -7,6 +7,9 @@ import android.content.Intent
 import androidx.core.content.FileProvider
 import java.io.File
 import java.util.UUID
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * Share, copy and save for rich content, the Android form of RN `Share.share`, `Clipboard.setStringAsync`
@@ -44,13 +47,34 @@ object RichContentSharing {
 
     /** RN `Sharing.shareAsync(file.uri)`: writes [bytes] under [fileName] and opens the share sheet. */
     fun shareBytes(context: Context, fileName: String, mimeType: String, bytes: ByteArray): Boolean = runCatching {
+        launchShare(context, writeShareFile(context, fileName, bytes), mimeType)
+    }.getOrDefault(false)
+
+    /**
+     * [shareBytes] with the file written on [io], off the main thread, and the share sheet opened from the
+     * caller's dispatcher (the main thread in a composable's scope).
+     */
+    suspend fun shareBytesInBackground(
+        context: Context,
+        fileName: String,
+        mimeType: String,
+        bytes: ByteArray,
+        io: CoroutineDispatcher = Dispatchers.IO,
+    ): Boolean {
+        val file = runCatching { withContext(io) { writeShareFile(context, fileName, bytes) } }.getOrNull() ?: return false
+        return runCatching { launchShare(context, file, mimeType) }.getOrDefault(false)
+    }
+
+    private fun writeShareFile(context: Context, fileName: String, bytes: ByteArray): File {
         val folder = File(context.cacheDir, FOLDER)
         staleShareFolders(folder.listFiles()?.toList().orEmpty(), System.currentTimeMillis()).forEach { it.deleteRecursively() }
         val dir = File(folder, UUID.randomUUID().toString()).apply { mkdirs() }
-        val file = File(dir, safeFileName(fileName))
-        file.writeBytes(bytes)
+        return File(dir, safeFileName(fileName)).apply { writeBytes(bytes) }
+    }
+
+    private fun launchShare(context: Context, file: File, mimeType: String): Boolean {
         val uri = FileProvider.getUriForFile(context, authority(context), file)
-        launch(
+        return launch(
             context,
             Intent(Intent.ACTION_SEND).apply {
                 type = mimeType.ifBlank { "application/octet-stream" }
@@ -58,7 +82,7 @@ object RichContentSharing {
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             },
         )
-    }.getOrDefault(false)
+    }
 
     /**
      * The earlier share folders to remove before a new share at [nowMs]: those older than [SHARE_KEEP_MS],

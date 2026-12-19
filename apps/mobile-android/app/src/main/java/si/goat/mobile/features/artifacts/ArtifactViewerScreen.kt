@@ -48,7 +48,7 @@ import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
-private enum class InitialLoadStatus {
+internal enum class InitialLoadStatus {
     LOADING,
     WAITING,
     FAILED,
@@ -127,6 +127,43 @@ fun ArtifactViewerScreen(
     }
 }
 
+/**
+ * RN ArtifactViewerScreen's first load (ArtifactViewerScreen.tsx:79-97): a cached copy opens at once; offline it
+ * waits or fails; otherwise it reads the artifact live. A refused read clears the offline copies and still ends
+ * failed, so the screen shows "Could not load artifacts" and Retry instead of loading forever.
+ */
+internal suspend fun loadInitialArtifact(
+    host: GoatRichContentHost,
+    cache: ArtifactCache,
+    args: ArtifactViewerRouteArgs,
+    connected: Boolean,
+    connecting: Boolean,
+    onStatus: (InitialLoadStatus) -> Unit,
+    onArtifact: (ArtifactRecord) -> Unit,
+) {
+    val cached = cache.readDetail(args.artifactId)?.value?.artifact
+        ?: cache.readList()?.value?.firstOrNull { it.artifactId == args.artifactId }
+    if (cached != null) {
+        onArtifact(cached)
+        return
+    }
+    if (!connected) {
+        onStatus(if (connecting) InitialLoadStatus.WAITING else InitialLoadStatus.FAILED)
+        return
+    }
+    onStatus(InitialLoadStatus.LOADING)
+    val result = host.getArtifact(args.environmentId, args.artifactId)
+    if (!cache.current()) return
+    when (result) {
+        is HostCallResult.Success -> onArtifact(result.value.artifact)
+        is HostCallResult.Failure -> {
+            if (result.error.isDenied) cache.clear()
+            onStatus(InitialLoadStatus.FAILED)
+        }
+    }
+}
+
+
 @Composable
 private fun ArtifactViewerPlaceholder(
     title: String,
@@ -164,29 +201,7 @@ private fun ArtifactViewerLoaded(
     var attempt by remember(args.environmentId, args.artifactId, cache) { mutableIntStateOf(0) }
 
     LaunchedEffect(args.environmentId, args.artifactId, cache, connected, connecting, attempt) {
-        val cached = cache.readDetail(args.artifactId)?.value?.artifact
-            ?: cache.readList()?.value?.firstOrNull { it.artifactId == args.artifactId }
-        if (cached != null) {
-            artifact = cached
-            return@LaunchedEffect
-        }
-        if (!connected) {
-            status = if (connecting) InitialLoadStatus.WAITING else InitialLoadStatus.FAILED
-            return@LaunchedEffect
-        }
-        status = InitialLoadStatus.LOADING
-        val result = host.getArtifact(args.environmentId, args.artifactId)
-        if (!cache.current()) return@LaunchedEffect
-        when (result) {
-            is HostCallResult.Success -> artifact = result.value.artifact
-            is HostCallResult.Failure -> {
-                if (result.error.isDenied) {
-                    cache.clear()
-                } else {
-                    status = InitialLoadStatus.FAILED
-                }
-            }
-        }
+        loadInitialArtifact(host, cache, args, connected, connecting, onStatus = { status = it }) { artifact = it }
     }
 
     val currentArtifact = artifact
