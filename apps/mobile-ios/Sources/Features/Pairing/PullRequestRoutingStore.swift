@@ -1,11 +1,10 @@
 import Foundation
 
-/// The Pull request routing section stays unmounted until a pull request feature reads the choice (coordinator ruling
-/// on P15B-06): a control that saves what nothing consults would be presented as working. The PR lane flips this when
-/// its screens read `DevicePullRequestRoutingStore`; it mounts the section on the Environments sheet
-/// (`ConnectionsSheetModel.pullRequestRouting`) and on Settings > Machines (`SettingsPageRegistry.machinesBuilder`).
+/// Mounts the Pull request routing section on the Environments sheet (`ConnectionsSheetModel.pullRequestRouting`)
+/// and on Settings > Machines (`SettingsPageRegistry.machinesBuilder`). Enabled once the native PR screens read
+/// `DevicePullRequestRoutingStore` via `PullRequestRoutingClient` (`PullRequestsDestinations.register`).
 public enum PullRequestRoutingSwitch {
-    public static let showsSection = false
+    public static let showsSection = true
 }
 
 /// The pull request routing choice per environment, kept on this device (RN `pullRequestRoutingPermissions.ts`). Trust

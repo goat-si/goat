@@ -183,14 +183,16 @@ final class PullRequestRoutingStoreTests: XCTestCase {
         XCTAssertEqual(after.first?.permission, .off, "sheet refresh on loaded-empty reconciles and revokes trust")
     }
 
-    /// Coordinator ruling on P15B-06: unmounted until the PR lane reads the choice (`PullRequestRoutingSwitch`).
-    func testTheSectionStaysUnmountedByDefault() async {
-        XCTAssertFalse(PullRequestRoutingSwitch.showsSection)
+    /// Once the native PR screens read `DevicePullRequestRoutingStore` (`PullRequestRoutingClient`),
+    /// the Pull request routing section mounts by default whenever an environment is paired.
+    func testTheSectionMountsByDefaultOncePullRequestsReadRouting() async {
+        XCTAssertTrue(PullRequestRoutingSwitch.showsSection)
         let store = DevicePullRequestRoutingStore(defaults: defaults) { [Self.machine("mac-studio")] }
         let model = ConnectionsSheetModel(client: NoMachines(), routing: store, onAdd: {})
         model.adopt([Self.machine("mac-studio")])
         await model.refreshRouting()
-        XCTAssertNil(model.pullRequestRouting)
+        XCTAssertEqual(model.pullRequestRouting?.title, "Pull request routing")
+        XCTAssertEqual(model.pullRequestRouting?.rows.map(\.id), ["mac-studio"])
     }
 
     private final class RemovingMachines: SettingsMachinesClienting {
