@@ -48,6 +48,9 @@ internal class LiveGoatCoreClientRuntime(
     var activeEnvironmentId: String? = null
 
     private val attachedSockets = ConcurrentHashMap<String, AttachedSocket>()
+    private val dialLocks = ConcurrentHashMap<String, Any>()
+    private val managedHosts = ConcurrentHashMap.newKeySet<String>()
+    private fun dialLock(id: String) = dialLocks.computeIfAbsent(id) { Any() }
     private val pendingSockets = ConcurrentHashMap<String, String>()
     private val latestEpochByEnv = ConcurrentHashMap<String, Long>()
     private val connectedSocketIdsByEnv = ConcurrentHashMap<String, String>()
@@ -63,6 +66,7 @@ internal class LiveGoatCoreClientRuntime(
         hasPendingSocket = { envId -> pendingSockets.containsKey(envId) },
         reconnectHost = { host -> reconnectHostCallback?.invoke(host) },
         baseDelayMs = reconnectBaseDelayMs,
+        dialLock = ::dialLock,
     )
 
     private val rpc = LiveGoatCoreClientRpc(
@@ -105,18 +109,13 @@ internal class LiveGoatCoreClientRuntime(
             }
         }
         bridge.setSocketCloseDetailListener { envId, socketId, code, _, refusalReason ->
-            if (!refusalReason.isNullOrBlank() && isCurrentOrPendingSocket(envId, socketId)) {
-                lastRefusalReasonByEnv[envId] = refusalReason
-            }
-            if (socketId.isNotBlank() && pendingSockets.remove(envId, socketId)) {
-                handleTerminalSocketClose(
-                    envId = envId,
-                    socketId = socketId,
-                    attachmentEpoch = 0L,
-                    closeCode = code,
-                    explicitRefusalReason = refusalReason,
-                    alreadyRemovedPending = true,
-                )
+            synchronized(dialLock(envId)) {
+                if (!refusalReason.isNullOrBlank() && isCurrentOrPendingSocket(envId, socketId)) {
+                    lastRefusalReasonByEnv[envId] = refusalReason
+                }
+                if (socketId.isNotBlank() && pendingSockets[envId] == socketId) {
+                    handleTerminalSocketClose(envId, socketId, 0L, code, refusalReason)
+                }
             }
         }
     }
@@ -125,13 +124,16 @@ internal class LiveGoatCoreClientRuntime(
         if (socketId.isBlank()) return true
         val active = attachedSockets[environmentId]
         val pending = pendingSockets[environmentId]
-        if (active == null && pending == null) return true
+        if (active == null && pending == null) return !managedHosts.contains(environmentId)
         return active?.socketId == socketId || pending == socketId
     }
 
-    fun markUserDisconnected(environmentId: String) {
+    fun disconnect(environmentId: String): AttachedSocket? = synchronized(dialLock(environmentId)) {
         reconnect.markUserDisconnected(environmentId)
-        pendingSockets.remove(environmentId)
+        managedHosts.add(environmentId)
+        val attached = removeAttachedSocket(environmentId)
+        pendingSockets.remove(environmentId)?.let { bridge.closePenSocket(it, 1000, "user_disconnect") }
+        attached
     }
 
     fun clearUserDisconnected(environmentId: String) = reconnect.clearUserDisconnected(environmentId)
@@ -176,22 +178,31 @@ internal class LiveGoatCoreClientRuntime(
         return attachedSockets.values.firstOrNull()
     }
 
-    fun removeAttachedSocket(environmentId: String): AttachedSocket? {
-        pendingSockets.remove(environmentId)
+    private fun removeAttachedSocket(environmentId: String): AttachedSocket? {
         connectedSocketIdsByEnv.remove(environmentId)
         return attachedSockets.remove(environmentId)
     }
 
-    fun openManagedSocket(host: PersistedPairedHost, identity: PenPhoneIdentityRecord) {
+    fun openManagedSocket(host: PersistedPairedHost, identity: PenPhoneIdentityRecord) =
+        synchronized(dialLock(host.environmentId)) { openSerially(host, identity) }
+
+    private fun openSerially(host: PersistedPairedHost, identity: PenPhoneIdentityRecord) {
         reconnect.cancelPendingTimer(host.environmentId)
         val gen = socketGenerationCounter.getAndIncrement()
         val socketId = "pen-${host.environmentId}-$gen"
+        managedHosts.add(host.environmentId)
         val previousPending = pendingSockets.put(host.environmentId, socketId)
         if (previousPending != null && previousPending != socketId) {
             bridge.closePenSocket(previousPending, 1000, "superseded_pending")
         }
-        val fallbackRelays = runCatching { bridge.compiledRelays() }
-            .getOrDefault(penChannel.compiledDefaultRelays())
+        val fallbackRelays = try {
+            bridge.compiledRelays()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            pendingSockets.remove(host.environmentId, socketId)
+            throw cancelled
+        } catch (_: Exception) {
+            penChannel.compiledDefaultRelays()
+        }
         // Only the active machine drives the header; dialing another paired machine must not relabel it.
         val active = activeEnvironmentId
         if (active == null || active == host.environmentId) {
@@ -221,8 +232,12 @@ internal class LiveGoatCoreClientRuntime(
                 ),
                 nowMs = clockMs(),
             )
+            if (!isCurrentOrPendingSocket(host.environmentId, socketId)) {
+                bridge.closePenSocket(socketId, 1000, "superseded_pending")
+            }
         } catch (error: Throwable) {
-            pendingSockets.remove(host.environmentId, socketId)
+            if (!pendingSockets.remove(host.environmentId, socketId)) throw error
+            if (error is kotlinx.coroutines.CancellationException) throw error
             if (activeEnvironmentId == host.environmentId) {
                 workspaceFlow.update {
                     it.copy(connectionState = CoreConnectionState.Disconnected, isOffline = true)
@@ -286,7 +301,7 @@ internal class LiveGoatCoreClientRuntime(
         }
     }
 
-    private fun handleSocketStateChanged(change: NativeClientChange) {
+    private fun handleSocketStateChanged(change: NativeClientChange) = synchronized(dialLock(change.environmentId)) {
         if (change.connected) {
             markSocketConnected(change.environmentId, change.socketId, change.attachmentEpoch)
         } else {
@@ -296,13 +311,20 @@ internal class LiveGoatCoreClientRuntime(
                 attachmentEpoch = change.attachmentEpoch,
                 closeCode = change.closeCode,
                 explicitRefusalReason = null,
-                alreadyRemovedPending = false,
             )
         }
     }
 
     private fun markSocketConnected(envId: String, socketId: String, incomingEpoch: Long) {
+        val lock = dialLocks[envId]
+        if (lock == null) attachCurrent(envId, socketId, incomingEpoch)
+        else synchronized(lock) { attachCurrent(envId, socketId, incomingEpoch) }
+    }
+
+    private fun attachCurrent(envId: String, socketId: String, incomingEpoch: Long) {
         if (envId.isBlank() || socketId.isBlank()) return
+        if (managedHosts.contains(envId) && pendingSockets[envId] != socketId &&
+            attachedSockets[envId]?.socketId != socketId) return
         val existing = attachedSockets[envId]
         val prevEpoch = latestEpochByEnv[envId] ?: 0L
         val resolvedEpoch = when {
@@ -346,7 +368,6 @@ internal class LiveGoatCoreClientRuntime(
         attachmentEpoch: Long,
         closeCode: Int?,
         explicitRefusalReason: String?,
-        alreadyRemovedPending: Boolean,
     ) {
         val active = attachedSockets[envId]
         val pendingId = pendingSockets[envId]
@@ -355,7 +376,7 @@ internal class LiveGoatCoreClientRuntime(
         } else {
             attachmentEpoch == 0L || active.attachmentEpoch <= attachmentEpoch
         }
-        val matchesPending = alreadyRemovedPending || (pendingId != null && (socketId.isBlank() || pendingId == socketId))
+        val matchesPending = (pendingId != null && (socketId.isBlank() || pendingId == socketId))
         if (!matchesActive && !matchesPending) return
         // If a pending dial failed while an older socket is still actively connected, leave the active socket intact.
         if (!matchesActive && active != null) {

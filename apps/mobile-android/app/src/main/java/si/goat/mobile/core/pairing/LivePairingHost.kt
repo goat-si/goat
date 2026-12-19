@@ -49,12 +49,12 @@ internal class LivePairingHost(
     override suspend fun rememberHub(intent: ConnectHubIntent, environmentId: String): CoreActionResult {
         val trimmed = environmentId.trim()
         if (trimmed.isEmpty()) return CoreActionResult.Rejected("Missing environment id.")
-        rememberedHubId = trimmed
-        return if (pairingController.getHost(trimmed) != null) {
-            onSelectHost(trimmed)
-        } else {
-            CoreActionResult.Accepted
+        if (pairingController.getHost(trimmed) != null) {
+            val result = onSelectHost(trimmed)
+            if (result != CoreActionResult.Accepted) return result
         }
+        rememberedHubId = trimmed
+        return CoreActionResult.Accepted
     }
 
     override suspend fun inspectPenInvite(payload: String): String? =
@@ -168,7 +168,8 @@ internal class LivePairingHost(
         val hosts = pairingController.allHosts()
         if (hosts.isEmpty()) return CoreActionResult.Accepted
         hosts.forEach { host ->
-            runCatching { onReconnectHost(host.environmentId) }
+            val result = onReconnectHost(host.environmentId)
+            if (result != CoreActionResult.Accepted) return result
         }
         return CoreActionResult.Accepted
     }
