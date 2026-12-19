@@ -191,8 +191,24 @@ internal fun previewApplyConfirmed(snapshot: SettingsSuiteSnapshot, confirmation
         }
         is SettingsConfirmation.ResetBotMemory -> snapshot
         is SettingsConfirmation.RemoveCheckout -> snapshot
+        is SettingsConfirmation.DeleteArchivedThread -> return previewDeleteArchivedThread(
+            snapshot,
+            confirmation.environmentId,
+            confirmation.threadId,
+        )
     }
     return M4CResult.Success(next)
+}
+
+internal fun previewDeleteArchivedThread(
+    snapshot: SettingsSuiteSnapshot,
+    environmentId: String,
+    threadId: String,
+): M4CResult<SettingsSuiteSnapshot> {
+    val target = snapshot.archived.firstOrNull {
+        it.id == threadId && (environmentId.isBlank() || it.environmentId.isBlank() || it.environmentId == environmentId)
+    } ?: return M4CResult.Failure(M4CServiceError.NotFound("Archived thread"))
+    return M4CResult.Success(snapshot.copy(archived = snapshot.archived.filterNot { it === target }))
 }
 
 object SettingsSuiteFixtures {

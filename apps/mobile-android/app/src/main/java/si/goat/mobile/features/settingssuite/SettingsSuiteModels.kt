@@ -506,4 +506,32 @@ sealed interface SettingsConfirmation {
         override val message: String =
             "Remove checkout " + '"' + path + '"' + " and delete its threads? Files on disk are not touched."
     }
+
+    /**
+     * Archived thread deletion confirmation (RN useThreadListActions.ts:255-313).
+     * [softDeleteReceipts] mirrors RN's `host_status.softDeleteReceipts`: `null` (unknown) promises no recovery.
+     */
+    data class DeleteArchivedThread(
+        val threadId: String,
+        val environmentId: String = "",
+        val threadTitle: String,
+        val softDeleteReceipts: Boolean? = null,
+        val isRemoteMachine: Boolean = false,
+        val machine: String = "",
+    ) : SettingsConfirmation {
+        override val title: String = "Delete thread?"
+        override val confirmLabel: String = "Delete"
+        override val message: String = when {
+            isRemoteMachine -> {
+                val host = machine.trim().ifEmpty { "its machine" }
+                "\u201c$threadTitle\u201d is deleted on $host. Only $host can restore it, from its Recently deleted list if it keeps one."
+            }
+            softDeleteReceipts == false ->
+                "\u201c$threadTitle\u201d and its conversation history are deleted permanently."
+            softDeleteReceipts == true ->
+                "\u201c$threadTitle\u201d moves to Recently deleted. You can restore it for 7 days from Settings \u203a Memory & Storage \u203a Archived threads on your computer."
+            else ->
+                "\u201c$threadTitle\u201d may be deleted permanently: the paired host has not said whether it keeps deleted threads for 7 days."
+        }
+    }
 }

@@ -255,6 +255,10 @@ class SettingsSuiteViewModel(
             runMemoryUndoOp { current -> MemoryUndoRunner.forgetWithUndo(service, current, confirmation.memoryId) }
             return
         }
+        if (confirmation is SettingsConfirmation.DeleteArchivedThread) {
+            runSnapshotOp(call = { service.deleteArchivedThread(confirmation.environmentId, confirmation.threadId) })
+            return
+        }
         apply(SettingsMutation.RunConfirmed(confirmation))
     }
 
@@ -466,27 +470,7 @@ class SettingsSuiteViewModel(
     }
 
     private fun updateDeletionSnapshot(snapshot: SettingsSuiteSnapshot) {
-        state.update { latest ->
-            when {
-                snapshot.account.deleted -> latest.copy(
-                    loadState = SettingsSuiteLoadState.Loaded(snapshot),
-                    actionErrorMessage = null,
-                    statusBannerMessage = "Account deleted.",
-                    deletionForm = SettingsDeletionForm(),
-                    deletionCompletions = latest.deletionCompletions + 1,
-                )
-                snapshot.account.deletionInFlight -> latest.copy(
-                    loadState = SettingsSuiteLoadState.Loaded(snapshot),
-                    actionErrorMessage = "Account deletion is still finishing. Checking live status…",
-                    statusBannerMessage = null,
-                )
-                else -> latest.copy(
-                    loadState = SettingsSuiteLoadState.Loaded(snapshot),
-                    actionErrorMessage = "Could not finish deleting your account. Please try again.",
-                    statusBannerMessage = null,
-                )
-            }
-        }
+        state.update { latest -> applyDeletionSnapshot(latest, snapshot) }
     }
 
     /** Refreshes account status through the service (RN SettingsAccountRouteScreen.tsx:139-163). */
