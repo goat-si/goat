@@ -336,3 +336,10 @@ Evidence: headless Robolectric renders on the demo launch, Light and Dark, uploa
   the changed UI and core seams succeeded against prior build outputs; it is not a merged-tree gate.
   NOT RUN: wrapper-driven merged-tree tests, all-flavor gate, final renders and inspection,
   discipline check, emulator/device, live-host behavior, and independent review.
+- 2026-12-20: standalone `PreviewBotCreationTest` compiled and ran two JUnit tests with zero
+  failures, checking the generated PNG and upload validation. A standalone compile of the
+  changed Compose and core seam files succeeded against previous build outputs. An attempted
+  standalone compile of the merged preview client could not resolve newer trunk-only classes
+  absent from those outputs; it does not establish whether the merged client compiles.
+  The wrapper-driven test and final flavor gate remain pending. NOT RUN: merged-tree Gradle
+  verification, complete UI test/captures, final discipline check, device and live-host checks.
