@@ -56,11 +56,16 @@ final class ThreadMcpAppWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
     func createWebView() -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
+        // No pop-up windows from script (RN `javaScriptCanOpenWindowsAutomatically={false}`, McpAppWebView.tsx:750).
+        config.preferences.javaScriptCanOpenWindowsAutomatically = false
         let controller = config.userContentController
         controller.add(WeakScriptMessageHandler(target: self), contentWorld: .defaultClient, name: "mcpRelay")
         controller.addUserScript(WKUserScript(source: ThreadMcpAppDocument.relay(secret: secret, generation: generation, asset: asset),
                                              injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
         let view = WKWebView(frame: .zero, configuration: config)
+        // A long-press preview loads and opens the link outside the navigation policy, the CSP and the link confirmation
+        // (independent review P0; react-native-webview keeps `allowsLinkPreview` false by default).
+        view.allowsLinkPreview = false
         view.navigationDelegate = self; view.uiDelegate = self; webView = view
         view.loadHTMLString(ThreadMcpAppDocument.html(asset: asset), baseURL: nil)
         return view
