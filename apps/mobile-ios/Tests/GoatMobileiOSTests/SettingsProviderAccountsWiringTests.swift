@@ -18,6 +18,14 @@ struct SettingsProviderAccountsWiringTests {
         #expect(SettingsPageDestinations.live(context(SettingsScopeStore())).canOpen(.settingsProviderAccounts))
     }
 
+    /// P16M-02: a client that cannot serve the provider-account calls gets no route, so Media Studio's setup link and
+    /// every other entry stay hidden instead of opening a page that can only fail.
+    @Test func routeStaysUnregisteredWhenTheClientCannotServeProviderAccounts() {
+        let live = SettingsPageContext(client: UnconfiguredGoatCoreClient(), preferences: SettingsPreferences(storage: MemoryPreferenceStorage()),
+            identity: .dev, machines: { [] }, scope: SettingsScopeStore())
+        #expect(!SettingsPageDestinations.live(live).canOpen(.settingsProviderAccounts))
+    }
+
     @Test func pageReadsTheSharedSettingsScope() {
         let store = SettingsScopeStore()
         let scope = SettingsProviderAccountsScope.shared(context(store))
