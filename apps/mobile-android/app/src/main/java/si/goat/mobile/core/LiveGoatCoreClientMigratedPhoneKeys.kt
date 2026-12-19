@@ -1,5 +1,6 @@
 package si.goat.mobile.core
 
+import kotlinx.coroutines.flow.update
 import si.goat.mobile.cutover.CutoverMachineHydrator
 import si.goat.mobile.cutover.SecureSecretStore
 
@@ -35,4 +36,43 @@ internal class MigratedPhoneIdentities(
         val loaded = bridge.identityFromNoiseKey(key)
         return synchronized(lock) { identitiesByRef.getOrPut(phoneKeyRef) { loaded } }
     }
+}
+
+/**
+ * Points the header at [host] when it already has a socket, for a switch between connected machines
+ * (no new dial, so no connect event would update it).
+ */
+internal fun LiveGoatCoreClientRuntime.projectConnectedActiveHost(host: PersistedPairedHost): Boolean {
+    if (!isConnected(host.environmentId)) return false
+    workspaceFlow.update {
+        it.copy(
+            connectionState = CoreConnectionState.Connected(
+                environmentId = host.environmentId,
+                environmentName = host.label,
+                transportLabel = host.routeKind.label,
+                routeKind = host.routeKind,
+            ),
+            activeEnvironmentName = host.label,
+            isOffline = false,
+        )
+    }
+    return true
+}
+
+/**
+ * A restored machine whose migrated key is unusable can only be fixed by pairing it again: stop
+ * automatic retries (a manual reconnect clears this and tries once more) and show [message] for it.
+ */
+internal fun LiveGoatCoreClientRuntime.markPhoneKeyMissing(host: PersistedPairedHost, message: String) {
+    reconnect.markRevoked(host.environmentId)
+    if (activeEnvironmentId == host.environmentId) {
+        workspaceFlow.update {
+            it.copy(
+                connectionState = CoreConnectionState.AuthExpired(host.label, message),
+                activeEnvironmentName = host.label,
+                isOffline = true,
+            )
+        }
+    }
+    rebuildHostList()
 }

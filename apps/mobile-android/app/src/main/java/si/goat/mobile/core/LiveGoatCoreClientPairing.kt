@@ -96,7 +96,13 @@ internal class LiveGoatCoreClientPairing(
                             relays = relays.ifEmpty { penChannel.compiledDefaultRelays() },
                             direct = direct,
                             routeKind = route,
-                            phoneKeyRef = o.optString("phoneKeyRef", "").trim().ifEmpty { null },
+                            // Absent means natively paired. Present but blank, null or not a string stays
+                            // unusable ("") so the machine fails closed and never takes the shared key.
+                            phoneKeyRef = if (o.has("phoneKeyRef")) {
+                                (o.opt("phoneKeyRef") as? String)?.trim().orEmpty()
+                            } else {
+                                null
+                            },
                         ),
                     )
                 }
