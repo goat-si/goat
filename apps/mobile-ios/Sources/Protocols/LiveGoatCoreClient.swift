@@ -15,6 +15,8 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     let identity: GoatAppIdentity
     let frames = LiveGoatCoreClientFrames()
     public let suspensionParticipant: NativeClientSuspensionParticipant
+    let reconnectBaseDelaySeconds: TimeInterval
+    let reconnectMaxDelaySeconds: TimeInterval
 
     let lock = NSLock()
     let drainQueue = DispatchQueue(label: "si.goat.native.live-client.drain", qos: .userInitiated)
@@ -33,7 +35,14 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     var cachedBotsRawJSONByEnv: [String: String] = [:]
     var composerConfigByScopedThread: [String: ComposerConfiguration] = [:]
     var outboxScopeByEntryID: [String: (environmentID: String, threadID: String, clientRequestID: String, payloadJSON: String)] = [:]
+    var newThreadEnqueuedByMessageID: [String: GoatThreadRef] = [:]
+    var uploadedAttachmentsByKey: [String: UploadedAttachmentWireMetadata] = [:]
     var pendingSocketIDByEnv: [String: String] = [:]
+    var reconnectAttemptByEnv: [String: Int] = [:]
+    var reconnectWorkItemByEnv: [String: DispatchWorkItem] = [:]
+    var reconnectTokenByEnv: [String: UUID] = [:]
+    var revokedEnvIDs: Set<String> = []
+    var networkMonitorCancel: (@Sendable () -> Void)?
 
     var pendingRPCs: [String: (environmentID: String, continuation: CheckedContinuation<String?, any Error>)] = [:]
     var earlyRPCResponses: [String: Result<String?, any Error>] = [:]
@@ -50,12 +59,17 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     public init(
         bridge: any NativeClientBridgeProtocol,
         identity: GoatAppIdentity = .current(),
-        machineStore: NativePairedMachineStore? = nil
+        machineStore: NativePairedMachineStore? = nil,
+        reconnectBaseDelaySeconds: TimeInterval = 1.0,
+        reconnectMaxDelaySeconds: TimeInterval = 30.0,
+        enableNetworkMonitor: Bool = true
     ) {
         self.bridge = bridge
         self.identity = identity
         self.machineStore = machineStore ?? NativePairedMachineStore(accessGroup: identity.keychainAccessGroup)
         self.suspensionParticipant = NativeClientSuspensionParticipant(bridge: bridge)
+        self.reconnectBaseDelaySeconds = max(0.01, reconnectBaseDelaySeconds)
+        self.reconnectMaxDelaySeconds = max(self.reconnectBaseDelaySeconds, reconnectMaxDelaySeconds)
 
         let restored = self.machineStore.loadPairedMachines()
         for record in restored {
@@ -79,6 +93,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         }
         bridge.setInboundFrameHandler { [weak self] envID, socketID, rawJSON in
             guard let self else { return }
+            guard self.isCurrentSocket(environmentID: envID, socketID: socketID) else { return }
             self.frames.handleInboundFrame(
                 environmentID: envID,
                 socketID: socketID,
@@ -86,9 +101,13 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
                 machineNameLookup: { self.machineDisplayName(for: $0) }
             )
         }
+        if enableNetworkMonitor {
+            startNetworkPathMonitoring()
+        }
     }
 
     deinit {
+        stopReconnectAndNetworkMonitoring()
         bridge.setInboundFrameHandler(nil)
         if let token = wakeToken {
             bridge.unsubscribeWake(token: token)
@@ -107,7 +126,12 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
 
         let offlineMachines = lock.withLock { () -> [PersistedPairedMachineRecord] in
             machineOrder.compactMap { envID in
-                guard socketIDByEnv[envID] == nil, pendingSocketIDByEnv[envID] == nil else { return nil }
+                guard socketIDByEnv[envID] == nil,
+                      pendingSocketIDByEnv[envID] == nil,
+                      reconnectWorkItemByEnv[envID] == nil,
+                      !revokedEnvIDs.contains(envID) else {
+                    return nil
+                }
                 return pairedMachines[envID]
             }
         }
@@ -145,7 +169,12 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             activeMachineID = id
             return found
         }
-        if lock.withLock({ socketIDByEnv[id] == nil && pendingSocketIDByEnv[id] == nil }) {
+        if lock.withLock({
+            socketIDByEnv[id] == nil
+                && pendingSocketIDByEnv[id] == nil
+                && reconnectWorkItemByEnv[id] == nil
+                && !revokedEnvIDs.contains(id)
+        }) {
             _ = try? connectMachineSocket(machine)
         }
         return try await loadWorkspaceSnapshot()
@@ -158,6 +187,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             }
             return found
         }
+        resetReconnectBackoff(for: id)
         if let oldSocket = lock.withLock({ socketIDByEnv.removeValue(forKey: id) ?? pendingSocketIDByEnv.removeValue(forKey: id) }) {
             bridge.closeManagedSocket(socketID: oldSocket, reason: "reconnect")
             lock.withLock { _ = subscribedThreadsByEnv.removeValue(forKey: id) }
@@ -174,6 +204,10 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             connectionStatusByEnv.removeValue(forKey: id)
             subscribedThreadsByEnv.removeValue(forKey: id)
             cachedBotsRawJSONByEnv.removeValue(forKey: id)
+            reconnectWorkItemByEnv.removeValue(forKey: id)?.cancel()
+            reconnectTokenByEnv.removeValue(forKey: id)
+            reconnectAttemptByEnv.removeValue(forKey: id)
+            revokedEnvIDs.remove(id)
             if activeMachineID == id { activeMachineID = machineOrder.first }
             return socketIDByEnv.removeValue(forKey: id) ?? pendingSocketIDByEnv.removeValue(forKey: id)
         }
@@ -237,6 +271,10 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
                     connectionStatusByEnv.removeValue(forKey: oldEnv)
                     subscribedThreadsByEnv.removeValue(forKey: oldEnv)
                     cachedBotsRawJSONByEnv.removeValue(forKey: oldEnv)
+                    reconnectWorkItemByEnv.removeValue(forKey: oldEnv)?.cancel()
+                    reconnectTokenByEnv.removeValue(forKey: oldEnv)
+                    reconnectAttemptByEnv.removeValue(forKey: oldEnv)
+                    revokedEnvIDs.remove(oldEnv)
                     if let oldSock = socketIDByEnv.removeValue(forKey: oldEnv) ?? pendingSocketIDByEnv.removeValue(forKey: oldEnv) {
                         bridge.closeManagedSocket(socketID: oldSock, reason: "replaced")
                     }
@@ -247,6 +285,10 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
                 }
                 activeMachineID = record.environmentID
                 connectionStatusByEnv[record.environmentID] = .connecting
+                reconnectWorkItemByEnv.removeValue(forKey: record.environmentID)?.cancel()
+                reconnectTokenByEnv.removeValue(forKey: record.environmentID)
+                reconnectAttemptByEnv.removeValue(forKey: record.environmentID)
+                revokedEnvIDs.remove(record.environmentID)
                 return stale
             }
             for oldEnv in evictedEnvIDs {

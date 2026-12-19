@@ -60,6 +60,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     private var threadRequestTargetsByID: [String: (environmentID: String, threadID: String)] = [:]
     private var pendingInboxParts: [String: PendingInboxParts] = [:]
     private var hostLabelsByEnv: [String: String] = [:]
+    let catalog = LiveHostCatalogStore()
 
     var onPhoneHello: (@Sendable (_ environmentID: String, _ socketID: String) -> Void)?
     var onWorkspaceChanged: (@Sendable () -> Void)?
@@ -151,6 +152,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             threadRequestTargetsByID = threadRequestTargetsByID.filter { $0.value.environmentID != environmentID }
         }
         threadList.clearEnvironment(environmentID)
+        catalog.clearEnvironment(environmentID)
     }
 
     func handleInboundFrame(
@@ -176,13 +178,19 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
 
         case "projects":
             handleProjectsFrame(root, environmentID: environmentID)
+            catalog.updateProjects(from: root, environmentID: environmentID)
             onWorkspaceChanged?()
 
         case "providers":
+            catalog.updateProviders(from: root, environmentID: environmentID)
             if threadList.updateProviders(from: root, environmentID: environmentID) {
                 backPatchProviderDrivers(for: environmentID)
-                onWorkspaceChanged?()
             }
+            onWorkspaceChanged?()
+
+        case "fleet":
+            catalog.updateFleet(from: root, transportEnvironmentID: environmentID)
+            onWorkspaceChanged?()
 
         case "host_status":
             threadList.updateHostStatus(from: root, environmentID: environmentID)

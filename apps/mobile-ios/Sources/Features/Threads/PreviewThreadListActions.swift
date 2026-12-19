@@ -22,6 +22,8 @@ final class PreviewThreadListState: @unchecked Sendable {
         "thr-page2-markdown": ThreadListLifecycle(snoozedUntil: Date().addingTimeInterval(3 * 3600)),
         "thr-page2-push": ThreadListLifecycle(isWorking: true, branch: "main", canMarkUnread: true),
     ]
+    /// Every visit the preview host received, in order.
+    var visits: [(threadID: String, visitedAt: Date?)] = []
 }
 
 extension PreviewGoatCoreClient: ThreadListActionsClient {
@@ -70,8 +72,9 @@ extension PreviewGoatCoreClient: ThreadListActionsClient {
     public func unsnoozeThread(threadID: String) async throws { try update(threadID) { $0.snoozedUntil = nil } }
     public func markThreadUnread(threadID: String) async throws { try update(threadID) { $0.canMarkUnread = false } }
     /// The preview host's visit: nothing unseen and no wake (RN `threadEnvironment.visit`).
-    public func markThreadRead(threadID: String) async throws {
+    public func markThreadRead(threadID: String, visitedAt: Date?) async throws {
         try update(threadID) { $0.isWoke = false }
+        listState.lock.withLock { listState.visits.append((threadID, visitedAt)) }
         lock.withLock {
             snapshot = snapshot.replacingThreads(snapshot.threads.map { $0.id == threadID ? $0.withNothingUnseen : $0 })
             page2Threads = page2Threads.map { $0.id == threadID ? $0.withNothingUnseen : $0 }

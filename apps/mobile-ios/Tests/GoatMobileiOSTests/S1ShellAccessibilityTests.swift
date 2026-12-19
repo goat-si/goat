@@ -58,6 +58,27 @@ final class S1ShellAccessibilityTests: XCTestCase {
         #endif
     }
 
+    /// RN marks the dock row `tablist` and each slot `tab` (`WorkspaceMuseDock.tsx:217-245`); VoiceOver reads a
+    /// tab bar from the `.tabBar` trait on the container that holds the tabs.
+    func testDockTabsSitInATabBarContainer() async throws {
+        #if canImport(UIKit)
+        let model = await workspace()
+        let host = try host(WorkspaceShellView(viewModel: model))
+        for tab in WorkspaceTab.allCases {
+            model.selectedTab = tab
+            _ = reachableLabels(host)
+            var tabBars: [[String]] = []
+            collectTabBars(host.view as Any, into: &tabBars, depth: 0)
+            let dockBar = tabBars.first { labels in
+                Self.dockLabels.allSatisfy(labels.contains) && labels.contains { $0.hasPrefix("Inbox") }
+            }
+            XCTAssertNotNil(dockBar, "\(tab.title): no tab-bar container holds the dock tabs. Tab bars: \(tabBars)")
+        }
+        #else
+        throw XCTSkip("Needs UIKit accessibility (iOS Simulator)")
+        #endif
+    }
+
     #if canImport(UIKit)
     private var windows: [UIWindow] = []
 
@@ -101,6 +122,32 @@ final class S1ShellAccessibilityTests: XCTestCase {
             collect(root, into: &labels, depth: 0)
         }
         return labels
+    }
+
+    /// Every container with the tab-bar trait, with the labels VoiceOver reaches inside it.
+    private func collectTabBars(_ node: Any, into tabBars: inout [[String]], depth: Int) {
+        guard depth < 80, let object = node as? NSObject else { return }
+        if object.accessibilityElementsHidden { return }
+        if let view = object as? UIView, view.isHidden || view.alpha < 0.01 { return }
+        if object.isAccessibilityElement { return }
+        if object.accessibilityTraits.contains(.tabBar) {
+            var labels: [String] = []
+            collect(object, into: &labels, depth: depth)
+            tabBars.append(labels)
+            return
+        }
+        for child in accessibilityChildren(of: object) {
+            collectTabBars(child, into: &tabBars, depth: depth + 1)
+        }
+    }
+
+    private func accessibilityChildren(of object: NSObject) -> [Any] {
+        if let elements = object.accessibilityElements, !elements.isEmpty { return elements }
+        let count = object.accessibilityElementCount()
+        if count != NSNotFound, count > 0 {
+            return (0..<count).compactMap { object.accessibilityElement(at: $0) }
+        }
+        return (object as? UIView)?.subviews ?? []
     }
 
     /// VoiceOver order: an element contributes its label; a container contributes its children. When one child

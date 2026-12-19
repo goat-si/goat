@@ -10,6 +10,8 @@ public enum ThreadRowAction: Hashable, Sendable {
     case customSnooze
     case stop
     case markRead
+    /// RN `handleAcknowledgeWoke`: the Woke label's tap.
+    case dismissWoke
     case pin
     case unpin
     case arrange

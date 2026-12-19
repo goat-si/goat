@@ -4,9 +4,14 @@ import Foundation
 /// read them.
 enum ThreadRowVoiceOver {
     /// RN `resolveThreadListRowStatus`: the host status, or Waiting while the runtime is idle or blocked on another
-    /// thread, which the lifecycle reports for a row the host still calls ready.
+    /// thread, which the lifecycle reports for a row the host still calls ready. A failed run the person has seen
+    /// reads as ready (`threadListPriority.ts:86-94`); unread stands in for RN's unseen failure.
     static func status(_ row: ThreadListRowModel) -> ThreadListStatus {
-        row.thread.status == .ready && row.lifecycle.isWaiting ? .waiting : row.thread.status
+        switch row.thread.status {
+        case .ready where row.lifecycle.isWaiting: return .waiting
+        case .failed where row.thread.unreadCount == 0: return .ready
+        case let status: return status
+        }
     }
 
     /// RN `isUnread` (`thread-list-v2-items.tsx:481-482`): an unseen completion on a ready row only.

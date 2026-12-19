@@ -15,6 +15,19 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
         #endif
     }
 
+    /// Resolves the monotonic Rust `ComposerOutboxHandle` dispatch generation for an environment so
+    /// reconnected sockets (epoch >= 2) never pass a stale generation `1` to `takeReadyForDispatch`.
+    static func resolvedOutboxDispatchGeneration(
+        environmentID: String,
+        activeSocketID: String?,
+        attachmentEpochsBySocket: [String: UInt64],
+        latestEpochByEnv: [String: UInt64]
+    ) -> UInt64 {
+        let socketEpoch = activeSocketID.flatMap { attachmentEpochsBySocket[$0] } ?? 0
+        let envEpoch = latestEpochByEnv[environmentID] ?? 0
+        return max(socketEpoch, envEpoch, 1)
+    }
+
     #if canImport(GoatClientCore)
     private final class WakeListenerAdapter: NativeClientWakeListener, @unchecked Sendable {
         private let onWake: @Sendable () -> Void
@@ -43,7 +56,7 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
                     nowMs: now
                 )
                 lock.withLock { attachmentEpoch = outcome.attachmentEpoch }
-                bridge.recordAttachmentEpoch(socketID: socketId, epoch: outcome.attachmentEpoch)
+                bridge.recordAttachmentEpoch(environmentID: environmentID, socketID: socketId, epoch: outcome.attachmentEpoch)
                 GoatCoreLog.info("Pen socket opened env=\(environmentID) socketId=\(socketId) epoch=\(outcome.attachmentEpoch) path=\(path)")
             } catch {
                 GoatCoreLog.error("Pen socket onOpen attach failed env=\(environmentID) socketId=\(socketId): \(error)")
@@ -73,7 +86,7 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
                 reason: event.reason,
                 refusalReason: event.refusalReason
             )
-            bridge.clearAttachmentEpoch(socketID: event.socketId)
+            bridge.clearAttachmentEpoch(environmentID: environmentID, socketID: event.socketId)
             _ = try? bridge.handle.onSocketClosed(
                 environmentId: environmentID,
                 socketId: event.socketId,
@@ -86,6 +99,7 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
 
         private func handleFrame(socketId: String, text: String) {
             guard let bridge, !text.isEmpty else { return }
+            guard !bridge.isStaleSocket(environmentID: environmentID, socketID: socketId) else { return }
             if let pong = LiveGoatCoreClientFrames.buildPongReplyIfPing(text) {
                 try? bridge.sendRawText(socketID: socketId, text: pong)
             }
@@ -103,9 +117,13 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
 
     private let handle: NativeClientHandle
     private let pairingService: GoatClientCore.PenPairingService
-    private let lock = NSLock()
+    let penChannel: GoatPenChannel
+    let lock = NSLock()
+    var penHttpMediaStorage: PenHttpMedia?
     private var wakeListeners: [UInt64: WakeListenerAdapter] = [:]
     private var attachmentEpochsBySocket: [String: UInt64] = [:]
+    private var latestAttachmentEpochByEnv: [String: UInt64] = [:]
+    private var activeSocketByEnv: [String: String] = [:]
     private var outboxEnvByClientRequestID: [String: String] = [:]
     private var inboundFrameHandler: (@Sendable (String, String, String) -> Void)?
     private var socketCloseDetailHandler: (@Sendable (String, String, UInt16, String, String?) -> Void)?
@@ -119,6 +137,7 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
         shellStorePath: String? = nil,
         penChannel: GoatPenChannel = .release
     ) throws {
+        self.penChannel = penChannel
         var config = defaultNativeClientConfig(conversationsDbPath: conversationsDBPath)
         if let shellStorePath, !shellStorePath.isEmpty {
             config.shellStorePath = shellStorePath
@@ -129,6 +148,10 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
         var pairingConfig = defaultPenPairingConfig()
         pairingConfig.channel = penChannel == .dev ? .dev : .release
         self.pairingService = GoatClientCore.PenPairingService(config: pairingConfig)
+    }
+
+    deinit {
+        penHttpMediaStorage?.shutdown()
     }
 
     private static func nowMs() -> UInt64 {
@@ -157,9 +180,17 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
             rpcResponsesReceived &+= mapped.rpcResponseCount
             for update in mapped.socketUpdates {
                 if let epoch = update.epoch {
-                    attachmentEpochsBySocket[update.socketID] = epoch
+                    let currentLatest = latestAttachmentEpochByEnv[update.environmentID] ?? 0
+                    if epoch >= currentLatest {
+                        attachmentEpochsBySocket[update.socketID] = epoch
+                        latestAttachmentEpochByEnv[update.environmentID] = epoch
+                        activeSocketByEnv[update.environmentID] = update.socketID
+                    }
                 } else {
                     attachmentEpochsBySocket.removeValue(forKey: update.socketID)
+                    if activeSocketByEnv[update.environmentID] == update.socketID {
+                        activeSocketByEnv.removeValue(forKey: update.environmentID)
+                    }
                 }
             }
         }
@@ -225,12 +256,30 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
         lock.withLock { socketCloseDetailHandler = handler }
     }
 
-    private func recordAttachmentEpoch(socketID: String, epoch: UInt64) {
-        lock.withLock { attachmentEpochsBySocket[socketID] = epoch }
+    private func recordAttachmentEpoch(environmentID: String, socketID: String, epoch: UInt64) {
+        lock.withLock {
+            let currentLatest = latestAttachmentEpochByEnv[environmentID] ?? 0
+            guard epoch >= currentLatest else { return }
+            attachmentEpochsBySocket[socketID] = epoch
+            latestAttachmentEpochByEnv[environmentID] = epoch
+            activeSocketByEnv[environmentID] = socketID
+        }
     }
 
-    private func clearAttachmentEpoch(socketID: String) {
-        lock.withLock { _ = attachmentEpochsBySocket.removeValue(forKey: socketID) }
+    private func clearAttachmentEpoch(environmentID: String, socketID: String) {
+        lock.withLock {
+            _ = attachmentEpochsBySocket.removeValue(forKey: socketID)
+            if activeSocketByEnv[environmentID] == socketID {
+                activeSocketByEnv.removeValue(forKey: environmentID)
+            }
+        }
+    }
+
+    private func isStaleSocket(environmentID: String, socketID: String) -> Bool {
+        lock.withLock {
+            guard let active = activeSocketByEnv[environmentID] else { return false }
+            return active != socketID
+        }
     }
 
     private func notifyInboundFrame(environmentID: String, socketID: String, rawJSON: String) {
@@ -407,7 +456,7 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
     }
 
     public func activeMarkdownSnapshot(environmentID: String, threadID: String) -> String? {
-        guard let snap = try? handle.activeMarkdownSnapshot() else { return nil }
+        guard let snap = try? handle.activeMarkdownSnapshot(), !snap.finished else { return nil }
         return Self.extractMarkdownText(from: snap)
     }
 
@@ -451,14 +500,27 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
             return
         }
         let queued = (try? handle.composerOutbox().listOutboxEntries(environmentId: envID, scopeId: nil)) ?? []
+        let dispatchGeneration = lock.withLock {
+            Self.resolvedOutboxDispatchGeneration(
+                environmentID: envID,
+                activeSocketID: activeSocketByEnv[envID],
+                attachmentEpochsBySocket: attachmentEpochsBySocket,
+                latestEpochByEnv: latestAttachmentEpochByEnv
+            )
+        }
         if queued.first?.clientRequestId == clientRequestID {
             _ = try? handle.composerOutbox().takeReadyForDispatch(
                 environmentId: envID,
-                socketGeneration: 1,
+                socketGeneration: dispatchGeneration,
                 nowMs: now,
                 maxEntries: 1
             )
-            _ = try handle.composerOutbox().ackDelivered(clientRequestId: clientRequestID, nowMs: now)
+            if (try? handle.composerOutbox().ackDelivered(clientRequestId: clientRequestID, nowMs: now)) != nil {
+                return
+            }
+            if let match = queued.first(where: { $0.clientRequestId == clientRequestID }) {
+                _ = try? handle.composerOutbox().cancelOutboxEntry(entryId: match.entryId, nowMs: now)
+            }
         } else if let match = queued.first(where: { $0.clientRequestId == clientRequestID }) {
             // Avoid flipping unrelated queued entries ahead of this request to `in_flight` (L9-09).
             _ = try handle.composerOutbox().cancelOutboxEntry(entryId: match.entryId, nowMs: now)
@@ -502,85 +564,5 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
     public init(conversationsDBPath: String, shellStorePath: String? = nil, penChannel: GoatPenChannel = .release) throws {
         throw GoatCoreError.coreBindingNotAttached(operation: "UniFFINativeClientBridge.init")
     }
-    public func subscribeWake(_ onWake: @escaping @Sendable () -> Void) throws -> UInt64 {
-        throw GoatCoreError.coreBindingNotAttached(operation: "subscribeWake")
-    }
-    public func unsubscribeWake(token: UInt64) {}
-    public func drainChanges(maxItems: UInt32) -> NativeChangeBatch { NativeChangeBatch(changes: [], hasMore: false) }
-    public func setActiveSurface(_ surface: NativeClientSurface) {}
-    public func metricsSnapshot() -> FfiBoundaryMetricsSnapshot { FfiBoundaryMetricsSnapshot() }
-    public func canonicalMethodName(_ method: String) -> String { method }
-    public func openManagedSocket(environmentID: String, request: PenOpenSocketRequest) throws {
-        throw GoatCoreError.coreBindingNotAttached(operation: "openManagedSocket")
-    }
-    public func closeManagedSocket(socketID: String, reason: String) {}
-    public func sendRawText(socketID: String, text: String) throws {
-        throw GoatCoreError.coreBindingNotAttached(operation: "sendRawText")
-    }
-    public func sendRpcRequest(
-        socketID: String,
-        environmentID: String,
-        method: String,
-        paramsJSON: String,
-        clientRequestID: String?,
-        timeoutMs: UInt64?
-    ) throws -> String {
-        throw GoatCoreError.coreBindingNotAttached(operation: "sendRpcRequest(\(method))")
-    }
-    public func subscribeTopic(
-        socketID: String,
-        environmentID: String,
-        topic: String,
-        paramsJSON: String?,
-        cursor: String?
-    ) throws {
-        throw GoatCoreError.coreBindingNotAttached(operation: "subscribeTopic(\(topic))")
-    }
-    public func newPhoneIdentity() throws -> PenPhoneIdentityRecord {
-        throw GoatCoreError.coreBindingNotAttached(operation: "newPhoneIdentity")
-    }
-    public func phoneIdentity(fromNoiseKeyB64 noiseKeyB64: String) throws -> PenPhoneIdentityRecord {
-        throw GoatCoreError.coreBindingNotAttached(operation: "phoneIdentity")
-    }
-    public func pairOpen(request: PenPairingDialRequest) throws -> PenPairingOpenedRecord {
-        throw GoatCoreError.coreBindingNotAttached(operation: "pairOpen")
-    }
-    public func pairHttp(handleID: String, method: String, path: String, bodyText: String?, timeoutMs: UInt32) throws -> PenPairingHttpResponse {
-        throw GoatCoreError.coreBindingNotAttached(operation: "pairHttp")
-    }
-    public func pairClose(handleID: String) {}
-    public func shellSummary() -> NativeShellSummaryRecord? { nil }
-    public func queryShellCards(environmentID: String?, limit: UInt32) throws -> [NativeShellCardRecord] {
-        throw GoatCoreError.coreBindingNotAttached(operation: "queryShellCards")
-    }
-    public func listActivityItems(environmentID: String?) throws -> [NativeActivityItemRecord] {
-        throw GoatCoreError.coreBindingNotAttached(operation: "listActivityItems")
-    }
-    public func activeMarkdownSnapshot(environmentID: String, threadID: String) -> String? { nil }
-    public func enqueueOutbox(
-        entryID: String, clientRequestID: String, environmentID: String, scopeID: String,
-        kind: NativeOutboxKind, payloadJSON: String, attachmentPaths: [String]
-    ) throws -> NativeOutboxEntryRecord {
-        throw GoatCoreError.coreBindingNotAttached(operation: "enqueueOutbox")
-    }
-    public func listOutbox(environmentID: String, scopeID: String) throws -> [NativeOutboxEntryRecord] {
-        throw GoatCoreError.coreBindingNotAttached(operation: "listOutbox")
-    }
-    public func ackOutboxDelivered(clientRequestID: String) throws {
-        throw GoatCoreError.coreBindingNotAttached(operation: "ackOutboxDelivered")
-    }
-    public func cancelOutbox(entryID: String) throws -> Bool {
-        throw GoatCoreError.coreBindingNotAttached(operation: "cancelOutbox")
-    }
-    public func retryOutbox(entryID: String) throws -> Bool {
-        throw GoatCoreError.coreBindingNotAttached(operation: "retryOutbox")
-    }
-    public func pauseWrites() -> NativeLifecycleReport { NativeLifecycleReport(lifecycleGeneration: 0, openConnections: 0) }
-    public func quiesceAndClose(generation: UInt64, deadlineMs: UInt32) throws -> NativeQuiesceReport {
-        throw GoatCoreError.coreBindingNotAttached(operation: "quiesceAndClose")
-    }
-    public func willEnterForeground() -> NativeLifecycleReport { NativeLifecycleReport(lifecycleGeneration: 0, openConnections: 0) }
-    public func didBecomeActive() -> NativeLifecycleReport { NativeLifecycleReport(lifecycleGeneration: 0, openConnections: 0) }
-    public func trimMemory() -> NativeTrimReport { NativeTrimReport(freedBytes: 0) }
     #endif
 }

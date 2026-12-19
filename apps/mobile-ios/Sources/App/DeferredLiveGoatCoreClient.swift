@@ -4,11 +4,15 @@ import Foundation
 /// Defers opening `conversations.sqlite` / `shell-store.sqlite` until the first operation
 /// runs AFTER `CutoverGatedGoatCoreClient` confirms Keychain cutover completed.
 /// Holds a `weak` reference to `GoatAppBootstrap` (falling back honestly to `UnconfiguredGoatCoreClient`).
-final class DeferredLiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendable {
+final class DeferredLiveGoatCoreClient: GoatCoreClientProtocol, LiveReconnectLifecycleClient, @unchecked Sendable {
     private weak var bootstrap: GoatAppBootstrap?
 
     init(bootstrap: GoatAppBootstrap) {
         self.bootstrap = bootstrap
+    }
+
+    func handleSceneDidBecomeActive() {
+        (bootstrap?.existingLiveClientIfInitialized() as? any LiveReconnectLifecycleClient)?.handleSceneDidBecomeActive()
     }
 
     private func resolve() -> any GoatCoreClientProtocol {
@@ -17,6 +21,10 @@ final class DeferredLiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Senda
 
     func resolveForPenPairing() -> any GoatCoreClientProtocol {
         resolve()
+    }
+
+    func resolvedClientIfReady() -> (any GoatCoreClientProtocol)? {
+        bootstrap?.resolvedLiveClientIfReady()
     }
 
     func loadWorkspaceSnapshot() async throws -> WorkspaceSnapshot {

@@ -332,9 +332,9 @@ final class S12PullRequestsPass8Tests: XCTestCase {
         XCTAssertTrue(labels.contains("ToolbarItem(placement: .principal)"))
         XCTAssertTrue(labels.contains("PullRequestNumberFormatting.targetSubtitle(number: target.number, repository: target.repository)"))
 
-        // P8B2-02 & P9O2-02: auto-merge pending copy + disabled primary button, offline guard before state branches, Retry stack lookup
+        // P8B2-02 & P9O2-02 & P10O1-05: auto-merge pending / conflict copy via PullRequestMergeButtonPresentation, offline guard, Retry stack lookup
         XCTAssertTrue(overview.contains("detail.autoMergeMethod == nil"))
-        XCTAssertTrue(overview.contains("Auto-merge pending (\\($0.rawValue))"))
+        XCTAssertTrue(overview.contains("PullRequestMergeButtonPresentation.resolve("))
         XCTAssertTrue(overview.contains("if !viewModel.isConnected {"))
         XCTAssertTrue(overview.contains("\"Reconnect to merge\""))
         XCTAssertTrue(overview.contains("\"Retry stack lookup\""))

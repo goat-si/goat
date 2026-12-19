@@ -58,11 +58,11 @@ extension DeferredLiveGoatCoreClient: ThreadListActionsClient {
         try await list.markThreadUnread(threadID: threadID)
     }
 
-    func markThreadRead(threadID: String) async throws {
+    func markThreadRead(threadID: String, visitedAt: Date?) async throws {
         guard let list = resolveForPenPairing() as? any ThreadListActionsClient else {
             throw GoatCoreError.coreBindingNotAttached(operation: "markThreadRead")
         }
-        try await list.markThreadRead(threadID: threadID)
+        try await list.markThreadRead(threadID: threadID, visitedAt: visitedAt)
     }
 
     func moveThread(threadID: String, direction: ThreadListMoveDirection) async throws {

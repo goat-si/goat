@@ -18,6 +18,8 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
     var pendingBatches: [NativeChangeBatch] = []
     var openedSockets: [PenOpenSocketRequest] = []
     var failingConnectEnvironments: Set<String> = []
+    /// Optional per-attempt override for `openManagedSocket` so tests can simulate `4404` closes before success.
+    var openSocketHandler: (@Sendable (_ environmentID: String, _ request: PenOpenSocketRequest, _ attempt: Int) -> NativeChangeBatch?)?
     var closedSockets: [String] = []
     var rawFramesSent: [(socketID: String, text: String)] = []
     var subscribedTopics: [(environmentID: String, topic: String, paramsJSON: String?)] = []
@@ -25,6 +27,8 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
     var pairHttpCalls: [(method: String, path: String, body: String?)] = []
     var rpcResponder: (@Sendable (_ method: String, _ paramsJSON: String) -> (ok: Bool, resultJSON: String?, error: String?))?
     var pairHttpResponder: (@Sendable (_ method: String, _ path: String, _ body: String?) -> PenPairingHttpResponse)?
+    var recordedPenHttpUploads: [PenHttpUploadRequest] = []
+    var penHttpUploadHandler: (@Sendable (_ request: PenHttpUploadRequest) throws -> PenHttpUploadResponse)?
     var shellCards: [NativeShellCardRecord] = []
     var shellSummaryResult: NativeShellSummaryRecord?
     var activityItems: [NativeActivityItemRecord] = []
@@ -93,13 +97,21 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
     func canonicalMethodName(_ method: String) -> String { method }
 
     func openManagedSocket(environmentID: String, request: PenOpenSocketRequest) throws {
-        let shouldFail = lock.withLock { () -> Bool in
-            if failingConnectEnvironments.contains(environmentID) { return true }
+        let (shouldFail, handler, attempt) = lock.withLock {
+            () -> (Bool, (@Sendable (String, PenOpenSocketRequest, Int) -> NativeChangeBatch?)?, Int) in
+            if failingConnectEnvironments.contains(environmentID) { return (true, nil, 0) }
             openedSockets.append(request)
-            return false
+            let count = openedSockets.filter { $0.nodeID == request.nodeID }.count
+            return (false, openSocketHandler, count)
         }
         if shouldFail {
             throw GoatCoreError.environmentOffline(environmentID: environmentID)
+        }
+        if let handler {
+            if let customBatch = handler(environmentID, request, attempt) {
+                triggerWake(with: customBatch)
+            }
+            return
         }
         // Mirror async Tokio `InternalPenSocketBridge::on_open` emitting `.socketStateChanged(connected)`.
         triggerWake(with: NativeChangeBatch(
@@ -246,6 +258,21 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
                 $0.environmentID == environmentID && (scopeID.isEmpty || $0.scopeID == scopeID)
             }
         }
+    }
+
+    func penHttpUpload(
+        request: PenHttpUploadRequest,
+        progress: @escaping @Sendable (_ bytesSent: UInt64, _ totalBytes: UInt64) -> Void
+    ) async throws -> PenHttpUploadResponse {
+        let handler = lock.withLock { () -> (@Sendable (PenHttpUploadRequest) throws -> PenHttpUploadResponse)? in
+            recordedPenHttpUploads.append(request)
+            return penHttpUploadHandler
+        }
+        progress(100, 100)
+        if let handler {
+            return try handler(request)
+        }
+        return PenHttpUploadResponse(status: 204, contentType: "application/json", body: "")
     }
 
     func ackOutboxDelivered(clientRequestID: String) throws {

@@ -93,19 +93,31 @@ extension LiveGoatCoreClient {
             localNoiseKeyB64: phoneIdentity.noiseKeyB64,
             compiledRelays: bridge.compiledRelays()
         )
-        lock.withLock {
+        let replacedPendingSocket = lock.withLock { () -> String? in
+            reconnectWorkItemByEnv.removeValue(forKey: machine.environmentID)?.cancel()
+            reconnectTokenByEnv.removeValue(forKey: machine.environmentID)
+            let previousPending = pendingSocketIDByEnv[machine.environmentID]
             pendingSocketIDByEnv[machine.environmentID] = req.socketID
             connectionStatusByEnv[machine.environmentID] = .connecting
             subscribedThreadsByEnv.removeValue(forKey: machine.environmentID)
+            return previousPending == req.socketID ? nil : previousPending
+        }
+        if let replacedPendingSocket {
+            bridge.closeManagedSocket(socketID: replacedPendingSocket, reason: "superseded-pending")
         }
         do {
             try bridge.openManagedSocket(environmentID: machine.environmentID, request: req)
         } catch {
-            lock.withLock {
+            let shouldRetry = lock.withLock { () -> Bool in
                 if pendingSocketIDByEnv[machine.environmentID] == req.socketID {
                     pendingSocketIDByEnv.removeValue(forKey: machine.environmentID)
                 }
                 connectionStatusByEnv[machine.environmentID] = .offline
+                return pairedMachines[machine.environmentID] != nil && !revokedEnvIDs.contains(machine.environmentID)
+            }
+            notifyWorkspaceChanged()
+            if shouldRetry {
+                scheduleReconnectBackoff(for: machine.environmentID)
             }
             throw error
         }
@@ -153,6 +165,10 @@ extension LiveGoatCoreClient {
             let previous = socketIDByEnv[environmentID]
             socketIDByEnv[environmentID] = resolvedSocket
             connectionStatusByEnv[environmentID] = .online
+            reconnectWorkItemByEnv.removeValue(forKey: environmentID)?.cancel()
+            reconnectTokenByEnv.removeValue(forKey: environmentID)
+            reconnectAttemptByEnv.removeValue(forKey: environmentID)
+            revokedEnvIDs.remove(environmentID)
             if previous != resolvedSocket {
                 subscribedThreadsByEnv.removeValue(forKey: environmentID)
                 return resolvedSocket
@@ -267,6 +283,10 @@ extension LiveGoatCoreClient {
                     let previous = socketIDByEnv[envID]
                     socketIDByEnv[envID] = socketID
                     connectionStatusByEnv[envID] = .online
+                    reconnectWorkItemByEnv.removeValue(forKey: envID)?.cancel()
+                    reconnectTokenByEnv.removeValue(forKey: envID)
+                    reconnectAttemptByEnv.removeValue(forKey: envID)
+                    revokedEnvIDs.remove(envID)
                     if previous != socketID {
                         subscribedThreadsByEnv.removeValue(forKey: envID)
                         return true
@@ -280,33 +300,36 @@ extension LiveGoatCoreClient {
                 notifyWorkspaceChanged()
             } else {
                 let isRevoked = (detail ?? "").contains("4401")
-                let (disconnectedActive, reconnectRecord) = lock.withLock { () -> (Bool, PersistedPairedMachineRecord?) in
-                    if pendingSocketIDByEnv[envID] == socketID {
+                let (wasActive, wasPending, shouldRetry) = lock.withLock { () -> (Bool, Bool, Bool) in
+                    let activeMatch = (socketIDByEnv[envID] == socketID || socketID.isEmpty)
+                    let pendingMatch = (pendingSocketIDByEnv[envID] == socketID)
+                    if pendingMatch {
                         pendingSocketIDByEnv.removeValue(forKey: envID)
                     }
-                    if socketIDByEnv[envID] == socketID || socketID.isEmpty {
+                    if activeMatch {
                         socketIDByEnv.removeValue(forKey: envID)
-                        connectionStatusByEnv[envID] = isRevoked ? .authExpired : .offline
                         subscribedThreadsByEnv.removeValue(forKey: envID)
-                        return (true, isRevoked ? nil : pairedMachines[envID])
                     }
-                    return (false, nil)
+                    guard activeMatch || pendingMatch else {
+                        return (false, false, false)
+                    }
+                    connectionStatusByEnv[envID] = isRevoked ? .authExpired : .offline
+                    if isRevoked {
+                        revokedEnvIDs.insert(envID)
+                        reconnectWorkItemByEnv.removeValue(forKey: envID)?.cancel()
+                        reconnectTokenByEnv.removeValue(forKey: envID)
+                        reconnectAttemptByEnv.removeValue(forKey: envID)
+                        return (activeMatch, pendingMatch, false)
+                    }
+                    return (activeMatch, pendingMatch, pairedMachines[envID] != nil)
                 }
-                if disconnectedActive {
+                if wasActive {
                     failPendingRPCs(for: envID, error: GoatCoreError.environmentOffline(environmentID: envID))
+                }
+                if wasActive || wasPending {
                     notifyWorkspaceChanged()
-                    if let record = reconnectRecord {
-                        drainQueue.asyncAfter(deadline: .now() + 2.0) { [weak self] in
-                            guard let self else { return }
-                            let shouldReconnect = self.lock.withLock {
-                                self.pairedMachines[envID] != nil
-                                    && self.socketIDByEnv[envID] == nil
-                                    && self.pendingSocketIDByEnv[envID] == nil
-                            }
-                            if shouldReconnect {
-                                _ = try? self.connectMachineSocket(record)
-                            }
-                        }
+                    if shouldRetry {
+                        scheduleReconnectBackoff(for: envID)
                     }
                 }
             }
