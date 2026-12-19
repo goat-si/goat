@@ -27,7 +27,7 @@ class Wave12F3SearchScopeTest {
         environments = listOf(
             SettingsEnvironment(
                 id = "env-studio",
-                label = "Studio Mac",
+                label = "Mac Studio (Office)",
                 kind = SettingsEnvironmentKind.GOAT2,
                 displayUrl = "studio.local",
                 connected = true,
@@ -35,7 +35,7 @@ class Wave12F3SearchScopeTest {
             ),
             SettingsEnvironment(
                 id = "env-linux",
-                label = "Build Box",
+                label = "cc-03 (Linux Builder)",
                 kind = SettingsEnvironmentKind.GOAT2,
                 displayUrl = "build.tailnet.ts.net",
                 connected = true,
@@ -50,8 +50,8 @@ class Wave12F3SearchScopeTest {
             ),
         ),
         machines = listOf(
-            SettingsMachine("env-studio", "Studio Mac", isHub = true, online = true, displayUrl = "studio.local", machineKind = "mac-studio"),
-            SettingsMachine("env-linux", "Build Box", isHub = false, online = true, displayUrl = "build.tailnet.ts.net", machineKind = "linux"),
+            SettingsMachine("env-studio", "Mac Studio (Office)", isHub = true, online = true, displayUrl = "studio.local", machineKind = "mac-studio"),
+            SettingsMachine("env-linux", "cc-03 (Linux Builder)", isHub = false, online = true, displayUrl = "build.tailnet.ts.net", machineKind = "linux"),
             SettingsMachine("env-cloud", "Cloud Runner", isHub = false, online = true, machineKind = "cloud"),
         ),
         projectGroups = listOf(

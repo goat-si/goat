@@ -121,7 +121,7 @@ class Wave12F3ArchiveLanguageTest {
         val threadA = SettingsArchivedThread(
             id = "t-alpha",
             title = "Fix build cache",
-            machine = "Studio Mac",
+            machine = "Mac Studio (Office)",
             archivedAtMillis = 2_000L,
             environmentId = "env-studio",
             projectTitle = "goat",
@@ -129,7 +129,7 @@ class Wave12F3ArchiveLanguageTest {
         val threadB = SettingsArchivedThread(
             id = "t-beta",
             title = "Keep me",
-            machine = "Studio Mac",
+            machine = "Mac Studio (Office)",
             archivedAtMillis = 1_000L,
             environmentId = "env-studio",
             projectTitle = "goat",
@@ -222,7 +222,7 @@ class Wave12F3ArchiveLanguageTest {
         val notice = MemoryInterruptedUndoNotice(
             name = "USER.md",
             deviceId = "pen-studio-1",
-            machine = "Studio Mac",
+            machine = "Mac Studio (Office)",
         )
 
         val writer = SharedPreferencesMemoryUndoNoticeStore(prefs)
@@ -284,7 +284,7 @@ class Wave12F3ArchiveLanguageTest {
         assertNotNull("Interrupted undo notice must survive restart through holder", interrupted)
         assertEquals("USER.md", interrupted!!.name)
         assertEquals("pen-studio", interrupted.deviceId)
-        assertEquals("Studio Mac", interrupted.machine)
+        assertEquals("Mac Studio (Office)", interrupted.machine)
     }
 
     // --- N8-205 tests ---

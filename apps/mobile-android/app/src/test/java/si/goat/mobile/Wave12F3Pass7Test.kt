@@ -6,6 +6,9 @@ import si.goat.mobile.features.settingssuite.SettingsProjectGroup
 import si.goat.mobile.features.settingssuite.scopeController
 import si.goat.mobile.features.settingssuite.SettingsSuiteViewModel
 import si.goat.mobile.features.settingssuite.PreviewSettingsSuiteService
+import si.goat.mobile.features.goatbotfull.GoatBotFullFixtures
+import si.goat.mobile.core.pairing.PreviewPairingHost
+import si.goat.mobile.core.PreviewFixtures
 import org.junit.Assert.assertTrue
 import si.goat.mobile.core.PreviewGoatCoreClient
 import si.goat.mobile.features.goatbotfull.goatBotArtifactRoute
@@ -163,5 +166,14 @@ class Wave12F3Pass7Test {
         assertEquals(null, vm.uiState.value.scope.selectedProjectKey)
         controller.setScope(SettingsScope(selectedEnvironmentIds = setOf("env-studio")))
         assertEquals(setOf("env-studio"), controller.selectedEnvironmentIds)
+    }
+
+    @Test
+    fun previewSettingsUseThePreviewClientsMachines() {
+        val labels = SettingsSuiteFixtures.snapshot().environments.map { it.label }.toSet()
+        val studio = PreviewPairingHost.DEMO_CONNECTIONS.environments.single().label
+        assertTrue(studio in labels)
+        assertTrue(labels.all { label -> label == studio || PreviewFixtures.initialHosts.any { it.name == label } })
+        assertEquals(studio, GoatBotFullFixtures.MACHINE_NAME)
     }
 }

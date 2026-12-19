@@ -229,7 +229,7 @@ class Wave12FHeadlessEvidenceRenderTest {
         val minute = 60_000L
         return si.goat.mobile.features.goatbotfull.GoatBotFullSnapshot(
             botName = "GOAT Bot",
-            machineName = "Studio Mac",
+            machineName = "Mac Studio (Office)",
             isOnline = true,
             entries = listOf(
                 si.goat.mobile.features.goatbotfull.GoatBotEntry.User(

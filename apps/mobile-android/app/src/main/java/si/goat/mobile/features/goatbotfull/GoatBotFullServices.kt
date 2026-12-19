@@ -3,6 +3,7 @@ package si.goat.mobile.features.goatbotfull
 import si.goat.mobile.core.ComposerSelection
 import si.goat.mobile.core.PreviewFixtures
 import si.goat.mobile.features.settings.M4CResult
+import si.goat.mobile.features.settingssuite.PREVIEW_STUDIO_LABEL
 import si.goat.mobile.features.settings.M4CServiceError
 
 interface GoatBotFullService {
@@ -139,7 +140,7 @@ class UnconfiguredGoatBotFullService : GoatBotFullService {
 
 object GoatBotFullFixtures {
     const val BOT_NAME = "GOAT Bot"
-    const val MACHINE_NAME = "Studio Mac"
+    val MACHINE_NAME: String get() = PREVIEW_STUDIO_LABEL
     const val PREVIEW_REPLY = "Noted."
 
     fun snapshot(nowMillis: Long = 0L): GoatBotFullSnapshot = GoatBotFullSnapshot(
@@ -210,7 +211,7 @@ object GoatBotFullFixtures {
                 startedLabel = "Started Today, 2:00 PM",
                 unread = true,
                 workKind = GoatBotWorkKind.CODING,
-                remoteHosts = listOf("Studio Mac"),
+                remoteHosts = listOf(MACHINE_NAME),
                 threads = listOf(
                     GoatBotWorkThreadRef(
                         environmentId = "env-studio",
