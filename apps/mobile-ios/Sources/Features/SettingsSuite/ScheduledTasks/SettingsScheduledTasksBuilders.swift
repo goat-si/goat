@@ -39,7 +39,10 @@ extension SettingsPageDestinations {
                     canOpen: { name in name == .settingsScheduledTaskNew || name == .settingsScheduledTaskEdit },
                     onOpen: open
                 )) { model in SettingsScheduledTasksScopedPage(
-                    model: model, scope: scope, menu: SettingsPageScopeSource(store: context.scope, machines: context.machines)
+                    model: model,
+                    scope: scope,
+                    machines: context.machines,
+                    menu: SettingsPageScopeSource(store: context.scope, machines: context.machines)
                 ) })
             },
             .settingsScheduledTaskNew: { _, _ in
@@ -65,16 +68,21 @@ extension SettingsPageDestinations {
 private struct SettingsScheduledTasksScopedPage: View {
     @Bindable var model: SettingsScheduledTasksModel
     let scope: @MainActor () -> SettingsScheduledTasksScope
+    let machines: @MainActor () -> [SettingsMachineRecord]
     let menu: SettingsPageScopeSource
 
     var body: some View {
         let selection = scope()
+        let currentMachines = machines()
         SettingsScheduledTasksPage(model: model)
             // RN draws the Settings filter header on this screen (SettingsScheduledTasksRouteScreen.tsx:227-242).
             .toolbar { ToolbarItem(placement: .primaryAction) { SettingsScopeMenu(model: menu) } }
             .onChange(of: selection, initial: true) { _, next in
                 model.targets = next.targets
                 model.hasAvailableTargets = next.hasAvailableTargets
+            }
+            .onChange(of: currentMachines, initial: true) { _, next in
+                Task { await model.syncConnectionStates(next) }
             }
     }
 }
@@ -101,6 +109,7 @@ struct SettingsScheduledTaskEditorRouteHost: View {
     @State private var loadingDeepLink = false
 
     var body: some View {
+        let currentMachines = machines()
         Group {
             if let model {
                 SettingsScheduledTaskEditorPage(model: model)
@@ -117,6 +126,10 @@ struct SettingsScheduledTaskEditorRouteHost: View {
                 #endif
                 .navigationTitle(mode.title)
             }
+        }
+        .onChange(of: currentMachines) { _, next in
+            guard let model else { return }
+            Task { await model.syncConnectionStates(next) }
         }
         .task {
             if model != nil { return }

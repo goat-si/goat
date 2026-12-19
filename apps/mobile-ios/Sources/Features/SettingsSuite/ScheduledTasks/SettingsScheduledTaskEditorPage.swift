@@ -35,6 +35,7 @@ public struct SettingsScheduledTaskEditorPage: View {
         #endif
         .navigationTitle(model.navigationTitle)
         .tint(palette.primary.color)
+        .task(id: model.draft.environmentID) { await model.refreshAccess() }
         .navigationBarBackButtonHidden(model.shouldPreventLeave)
         .interactiveDismissDisabled(model.shouldPreventLeave)
         .toolbar {

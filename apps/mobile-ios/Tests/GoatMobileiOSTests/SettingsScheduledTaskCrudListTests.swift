@@ -208,9 +208,14 @@ struct SettingsScheduledTaskCrudListTests {
         #expect(model.canDeleteRow(target))
     }
 
+    @MainActor private final class HostAccessBox {
+        var crud: Bool? = true
+        var canWrite = true
+        var deleteCalls = 0
+    }
+
     @Test func disconnectFallsBackToOperationalViewWithoutDeniedFlashAndReconnectReReadsCapability() async {
-        var hostCrud: Bool? = true
-        var hostCanWrite = true
+        let host = HostAccessBox()
         let model = SettingsScheduledTasksModel(
             targets: [target],
             hasAvailableTargets: true,
@@ -221,10 +226,10 @@ struct SettingsScheduledTaskCrudListTests {
                     canToggle: true,
                     canRunNow: true,
                     mobileRoutineCrud: nil,
-                    canWrite: hostCanWrite
+                    canWrite: host.canWrite
                 )
             },
-            readRoutineCrud: { _ in hostCrud },
+            readRoutineCrud: { _ in host.crud },
             setEnabled: { _, _, _ in },
             runNow: { _, _ in }
         )
@@ -243,14 +248,14 @@ struct SettingsScheduledTaskCrudListTests {
         #expect(model.sectionFooter(target) == "Create, edit, or delete routines on desktop.")
 
         // Reconnect re-reads capability; if host no longer advertises mobileRoutineCrud, stay operational.
-        hostCrud = false
+        host.crud = false
         await model.handleConnectionChange(environmentID: target.id, isConnected: true)
         #expect(!model.isCrudMode(target))
         #expect(model.sectionFooter(target) == "Create, edit, or delete routines on desktop.")
 
         // Reconnect with flag true and narrowed write grant enters read-only CRUD with Edit/Delete disabled.
-        hostCrud = true
-        hostCanWrite = false
+        host.crud = true
+        host.canWrite = false
         await model.handleConnectionChange(environmentID: target.id, isConnected: true)
         #expect(model.isCrudMode(target))
         #expect(!model.canCreate)
@@ -260,8 +265,7 @@ struct SettingsScheduledTaskCrudListTests {
     }
 
     @Test func narrowedGrantOnRefreshDisablesDeleteAndCancelsPendingDelete() async {
-        var hostCanWrite = true
-        var deleteCalls = 0
+        let host = HostAccessBox()
         let model = SettingsScheduledTasksModel(
             targets: [target],
             hasAvailableTargets: true,
@@ -272,18 +276,18 @@ struct SettingsScheduledTaskCrudListTests {
                     canToggle: true,
                     canRunNow: true,
                     mobileRoutineCrud: true,
-                    canWrite: hostCanWrite
+                    canWrite: host.canWrite
                 )
             },
             setEnabled: { _, _, _ in },
             runNow: { _, _ in },
-            deleteTask: { _, _ in deleteCalls += 1 }
+            deleteTask: { _, _ in host.deleteCalls += 1 }
         )
         await model.refresh(target)
         model.requestDelete(target: target, task: sampleTask)
         #expect(model.pendingDelete != nil)
 
-        hostCanWrite = false
+        host.canWrite = false
         await model.refresh(target)
         #expect(!model.canCreate)
         #expect(!model.canEditRow(target))
@@ -291,7 +295,7 @@ struct SettingsScheduledTaskCrudListTests {
         #expect(model.pendingDelete == nil)
 
         await model.confirmDelete()
-        #expect(deleteCalls == 0)
+        #expect(host.deleteCalls == 0)
     }
 
     @Test func olderRefreshNeverOverwritesNewerOneOnList() async {

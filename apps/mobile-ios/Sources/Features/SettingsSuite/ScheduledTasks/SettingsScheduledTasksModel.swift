@@ -34,6 +34,20 @@ public struct SettingsScheduledTaskAlertError: Equatable {
     public let message: String
 }
 
+struct ScheduledTaskConnectionSnapshot: Equatable {
+    let status: MachineConnectionStatus
+    let routeKind: ConnectionRouteKind?
+
+    init(machine: SettingsMachineRecord) {
+        self.status = machine.status
+        self.routeKind = machine.routeKind
+    }
+
+    var isConnected: Bool {
+        status == .online || status == .degraded
+    }
+}
+
 @MainActor @Observable
 public final class SettingsScheduledTasksModel {
     public private(set) var states: [String: SettingsScheduledTasksState] = [:]
@@ -47,13 +61,15 @@ public final class SettingsScheduledTasksModel {
     public var hasAvailableTargets: Bool
 
     @ObservationIgnored private let load: @MainActor (String) async throws -> GoatScheduledTasksResult
-    @ObservationIgnored private let readRoutineCrud: @MainActor (String) async throws -> Bool?
+    @ObservationIgnored private let readRoutineCrud: (@MainActor (String) async throws -> Bool?)?
     @ObservationIgnored private let changeEnabled: @MainActor (String, String, Bool) async throws -> Void
     @ObservationIgnored private let run: @MainActor (String, String) async throws -> Void
     @ObservationIgnored private let delete: @MainActor (String, String) async throws -> Void
     @ObservationIgnored private let canOpenRoute: @MainActor (SettingsRouteName) -> Bool
     @ObservationIgnored private let onOpen: @MainActor (SettingsRouteRequest) -> Void
     @ObservationIgnored private let editorStore: SettingsScheduledTaskEditorStore?
+    @ObservationIgnored private var refreshGenerations: [String: Int] = [:]
+    @ObservationIgnored private var connectionSnapshots: [String: ScheduledTaskConnectionSnapshot] = [:]
 
     public convenience init(
         client: any GoatCoreClientProtocol,
@@ -81,7 +97,7 @@ public final class SettingsScheduledTasksModel {
         targets: [SettingsScheduledTasksTarget],
         hasAvailableTargets: Bool,
         load: @escaping @MainActor (String) async throws -> GoatScheduledTasksResult,
-        readRoutineCrud: @escaping @MainActor (String) async throws -> Bool? = { _ in nil },
+        readRoutineCrud: (@MainActor (String) async throws -> Bool?)? = nil,
         setEnabled: @escaping @MainActor (String, String, Bool) async throws -> Void,
         runNow: @escaping @MainActor (String, String) async throws -> Void,
         deleteTask: @escaping @MainActor (String, String) async throws -> Void = { _, _ in },
@@ -101,16 +117,89 @@ public final class SettingsScheduledTasksModel {
         self.hasAvailableTargets = hasAvailableTargets
     }
 
+    private func nextRefreshGeneration(for environmentID: String) -> Int {
+        let next = (refreshGenerations[environmentID] ?? 0) + 1
+        refreshGenerations[environmentID] = next
+        return next
+    }
+
+    private func dropCapabilityFailClosed(for environmentID: String) {
+        if case var .loaded(result) = states[environmentID] {
+            result.mobileRoutineCrud = nil
+            result.canWrite = false
+            states[environmentID] = .loaded(result)
+        }
+        if pendingDelete?.target.id == environmentID {
+            pendingDelete = nil
+        }
+    }
+
+    /// Immediately drops an environment to the operational view on disconnect and invalidates any in-flight refresh
+    /// (RN `hostRoutineCrud.ts:65-70,87-105` — fail closed with no false settings:write denied flash).
+    public func handleDisconnect(environmentID: String) {
+        _ = nextRefreshGeneration(for: environmentID)
+        dropCapabilityFailClosed(for: environmentID)
+    }
+
+    /// Re-reads capability and tasks on connection change; fails closed immediately before awaiting the host
+    /// (RN `hostRoutineCrud.ts:65-70,87-105`).
+    public func handleConnectionChange(environmentID: String, isConnected: Bool) async {
+        guard isConnected else {
+            handleDisconnect(environmentID: environmentID)
+            return
+        }
+        handleDisconnect(environmentID: environmentID)
+        guard let target = targets.first(where: { $0.id == environmentID }) else { return }
+        await refresh(target)
+    }
+
+    public func syncConnectionStates(_ machines: [SettingsMachineRecord]) async {
+        let byID = Dictionary(uniqueKeysWithValues: machines.map { ($0.id, ScheduledTaskConnectionSnapshot(machine: $0)) })
+        let knownIDs = Set(connectionSnapshots.keys).union(states.keys).union(byID.keys)
+        var reconnectIDs: [String] = []
+        for id in knownIDs {
+            let previous = connectionSnapshots[id]
+            let current = byID[id]
+            if let current {
+                connectionSnapshots[id] = current
+                if !current.isConnected {
+                    handleDisconnect(environmentID: id)
+                } else if let previous, previous != current {
+                    reconnectIDs.append(id)
+                }
+            } else {
+                connectionSnapshots.removeValue(forKey: id)
+                handleDisconnect(environmentID: id)
+            }
+        }
+        for id in reconnectIDs {
+            await handleConnectionChange(environmentID: id, isConnected: true)
+        }
+    }
+
     public func refresh(_ target: SettingsScheduledTasksTarget) async {
-        states[target.id] = .loading
+        let generation = nextRefreshGeneration(for: target.id)
+        if case .loaded = states[target.id] {
+            // Fail closed while re-reading so stale capability never lingers and no false denied footer flashes.
+            dropCapabilityFailClosed(for: target.id)
+        } else {
+            states[target.id] = .loading
+        }
         do {
             var result = try await load(target.id)
-            if result.mobileRoutineCrud == nil {
-                // Fail closed: any error or missing binding leaves mobileRoutineCrud as nil (operational view).
-                result.mobileRoutineCrud = (try? await readRoutineCrud(target.id)) ?? nil
+            guard refreshGenerations[target.id] == generation else { return }
+            if let readRoutineCrud {
+                // Re-read host_status.mobileRoutineCrud on every refresh; any error or nil fails closed.
+                let hostFlag = (try? await readRoutineCrud(target.id)) ?? nil
+                guard refreshGenerations[target.id] == generation else { return }
+                result.mobileRoutineCrud = (hostFlag == true && result.mobileRoutineCrud != false) ? true : hostFlag
             }
             states[target.id] = .loaded(result)
+            if let pending = pendingDelete, pending.target.id == target.id, !canDeleteRow(pending.target) {
+                pendingDelete = nil
+            }
         } catch {
+            guard refreshGenerations[target.id] == generation else { return }
             states[target.id] = .failed(error.localizedDescription)
         }
     }

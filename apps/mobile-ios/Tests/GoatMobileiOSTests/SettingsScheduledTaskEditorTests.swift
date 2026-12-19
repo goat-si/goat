@@ -217,6 +217,12 @@ struct SettingsScheduledTaskEditorTests {
         #expect(makeCreateModel(mobileRoutineCrud: true, canWrite: true).canSubmit)
     }
 
+    @MainActor private final class EditorAccessBox {
+        var crud: Bool? = true
+        var canWrite = true
+        var updateCalls = 0
+    }
+
     @Test func narrowedGrantDuringEditingDisablesSave() async {
         let baseline = GoatScheduledTask(
             id: "task-narrow",
@@ -227,9 +233,7 @@ struct SettingsScheduledTaskEditorTests {
             schedule: .interval(everyMilliseconds: 300_000),
             notificationPolicy: "all_runs"
         )
-        var hostCrud: Bool? = true
-        var hostCanWrite = true
-        var updateCalls = 0
+        let host = EditorAccessBox()
         let env = SettingsScheduledTaskEditorEnvironment(id: "studio", label: "Mac Studio", projects: projects, timeZone: "UTC")
         let model = SettingsScheduledTaskEditorModel(
             session: SettingsScheduledTaskEditorSession(
@@ -244,7 +248,7 @@ struct SettingsScheduledTaskEditorTests {
             ),
             createTask: { _, _ in fatalError("Unexpected create") },
             updateTask: { _, _ in
-                updateCalls += 1
+                host.updateCalls += 1
                 return baseline
             },
             rotateWebhookSecret: { _, _ in fatalError("Unexpected rotate") },
@@ -255,18 +259,18 @@ struct SettingsScheduledTaskEditorTests {
                     timeZone: "UTC",
                     canToggle: true,
                     canRunNow: true,
-                    mobileRoutineCrud: hostCrud,
-                    canWrite: hostCanWrite
+                    mobileRoutineCrud: host.crud,
+                    canWrite: host.canWrite
                 )
             },
-            readRoutineCrud: { _ in hostCrud }
+            readRoutineCrud: { _ in host.crud }
         )
 
         #expect(model.canSubmit)
         model.draft.title = "Nightly v2"
 
         // Narrowed settings:write during editing must disable Save and block submission.
-        hostCanWrite = false
+        host.canWrite = false
         await model.refreshAccess()
         #expect(!model.canManage)
         #expect(!model.canSubmit)
@@ -274,11 +278,11 @@ struct SettingsScheduledTaskEditorTests {
         var didSave = false
         await model.save { didSave = true }
         #expect(!didSave)
-        #expect(updateCalls == 0)
+        #expect(host.updateCalls == 0)
 
         // Losing mobileRoutineCrud flag also disables Save even if write is restored.
-        hostCanWrite = true
-        hostCrud = false
+        host.canWrite = true
+        host.crud = false
         await model.refreshAccess()
         #expect(!model.canManage)
         #expect(!model.canSubmit)
@@ -293,8 +297,7 @@ struct SettingsScheduledTaskEditorTests {
             enabled: true,
             schedule: .interval(everyMilliseconds: 3_600_000)
         )
-        var hostCrud: Bool? = true
-        var hostCanWrite = true
+        let host = EditorAccessBox()
         let env = SettingsScheduledTaskEditorEnvironment(id: "studio", label: "Mac Studio", projects: projects, timeZone: "UTC")
         let model = SettingsScheduledTaskEditorModel(
             session: SettingsScheduledTaskEditorSession(
@@ -317,11 +320,11 @@ struct SettingsScheduledTaskEditorTests {
                     timeZone: "UTC",
                     canToggle: true,
                     canRunNow: true,
-                    mobileRoutineCrud: hostCrud,
-                    canWrite: hostCanWrite
+                    mobileRoutineCrud: host.crud,
+                    canWrite: host.canWrite
                 )
             },
-            readRoutineCrud: { _ in hostCrud }
+            readRoutineCrud: { _ in host.crud }
         )
 
         await model.syncConnectionStates([SettingsMachineRecord(id: "studio", label: "Mac Studio", status: .online)])
@@ -335,8 +338,8 @@ struct SettingsScheduledTaskEditorTests {
         #expect(!model.canSubmit)
 
         // Reconnect re-reads live capability and grants.
-        hostCrud = true
-        hostCanWrite = false
+        host.crud = true
+        host.canWrite = false
         await model.syncConnectionStates([SettingsMachineRecord(id: "studio", label: "Mac Studio", status: .online)])
         #expect(!model.environmentUnavailable)
         #expect(model.mobileRoutineCrud == true)

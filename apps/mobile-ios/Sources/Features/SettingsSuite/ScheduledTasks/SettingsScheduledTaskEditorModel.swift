@@ -1,131 +1,6 @@
 import Foundation
 import Observation
 
-public enum SettingsScheduledTaskScheduleMode: String, CaseIterable, Equatable, Hashable, Sendable {
-    case fixedTime = "fixed_time"
-    case interval = "interval"
-    case webhook = "webhook"
-
-    public var label: String {
-        switch self {
-        case .fixedTime: "At a time"
-        case .interval: "Interval"
-        case .webhook: "On webhook"
-        }
-    }
-}
-
-public enum SettingsScheduledTaskLeaveGuardAlert: Equatable {
-    case saving
-    case discardChanges
-
-    public var title: String {
-        switch self {
-        case .saving: "Saving task"
-        case .discardChanges: "Discard changes?"
-        }
-    }
-
-    public var message: String {
-        switch self {
-        case .saving: "Wait for the task to finish saving before leaving."
-        case .discardChanges: "Your unsaved changes will be lost."
-        }
-    }
-}
-
-public struct SettingsScheduledTaskEditorDraft: Equatable {
-    public var environmentID: String
-    public var title: String
-    public var prompt: String
-    public var projectID: String?
-    public var scheduleMode: SettingsScheduledTaskScheduleMode
-    public var timeOfDay: String
-    public var weekdays: [Int]
-    public var intervalMinutes: String
-    public var notificationPolicy: String
-    public var enabled: Bool
-
-    public static func create(environmentID: String, projectID: String?) -> Self {
-        Self(
-            environmentID: environmentID,
-            title: "",
-            prompt: "",
-            projectID: projectID,
-            scheduleMode: .fixedTime,
-            timeOfDay: "09:00",
-            weekdays: [1, 2, 3, 4, 5],
-            intervalMinutes: "15",
-            notificationPolicy: GoatScheduledTaskNotificationPolicy.allRuns.rawValue,
-            enabled: true
-        )
-    }
-
-    public static func edit(environmentID: String, task: GoatScheduledTask) -> Self {
-        let mode: SettingsScheduledTaskScheduleMode
-        var timeOfDay = "09:00"
-        var weekdays = [1, 2, 3, 4, 5]
-        var intervalMinutes = "15"
-        switch task.schedule {
-        case let .fixedTime(time, days):
-            mode = .fixedTime
-            timeOfDay = time
-            weekdays = (days?.isEmpty == false) ? Array(Set(days ?? [])).sorted() : [0, 1, 2, 3, 4, 5, 6]
-        case let .interval(ms):
-            mode = .interval
-            let minutes = max(1.0, Double(ms) / 60_000.0)
-            intervalMinutes = minutes.rounded() == minutes ? String(Int(minutes)) : String(minutes)
-        case .webhook:
-            mode = .webhook
-        }
-        return Self(
-            environmentID: environmentID,
-            title: task.title,
-            prompt: task.prompt,
-            projectID: task.projectID,
-            scheduleMode: mode,
-            timeOfDay: timeOfDay,
-            weekdays: weekdays,
-            intervalMinutes: intervalMinutes,
-            notificationPolicy: task.notificationPolicy,
-            enabled: task.enabled
-        )
-    }
-
-    public func normalizedForDiff() -> Self {
-        var copy = self
-        copy.weekdays = Array(Set(weekdays)).sorted()
-        return copy
-    }
-
-    public static func parseIntervalMinutes(_ value: String) -> Double {
-        let cleaned = value.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: ".")
-        return Double(cleaned) ?? .nan
-    }
-
-    /// RN `scheduleFromDraft` (scheduledTaskDraft.ts:127-191).
-    public func buildSchedule() -> GoatScheduledTaskSchedule? {
-        switch scheduleMode {
-        case .webhook:
-            return .webhook
-        case .interval:
-            let minutes = Self.parseIntervalMinutes(intervalMinutes)
-            guard minutes.isFinite, minutes >= 1 else { return nil }
-            let everyMs = Int((minutes * 60_000.0).rounded())
-            guard everyMs >= 60_000 else { return nil }
-            return .interval(everyMilliseconds: everyMs)
-        case .fixedTime:
-            let sortedDays = Array(Set(weekdays)).sorted()
-            guard !sortedDays.isEmpty,
-                  sortedDays.allSatisfy({ (0...6).contains($0) }),
-                  timeOfDay.range(of: #"^([01]?\d|2[0-3]):[0-5]\d$"#, options: .regularExpression) != nil else {
-                return nil
-            }
-            return .fixedTime(timeOfDay: timeOfDay, weekdays: sortedDays.count == 7 ? nil : sortedDays)
-        }
-    }
-}
-
 /// ViewModel for `SettingsScheduledTaskNew` and `SettingsScheduledTaskEdit` on GOAT 2 hosts.
 /// RN truth: `SettingsScheduledTasksRouteScreen.tsx:367-1049`, `ScheduledTaskContextSections.tsx:107-153`,
 /// `ScheduledTaskNotificationPolicySection.tsx:18-59`, `scheduledTasksMethods.ts:655-732`.
@@ -140,6 +15,7 @@ public final class SettingsScheduledTaskEditorModel {
     public private(set) var timeZone: String?
     public private(set) var mobileRoutineCrud: Bool?
     public private(set) var canWrite: Bool
+    public private(set) var isEnvironmentDisconnected = false
     public private(set) var isSaving = false
     public private(set) var didSave = false
     public private(set) var isRotatingSecret = false
@@ -153,8 +29,12 @@ public final class SettingsScheduledTaskEditorModel {
     @ObservationIgnored private let createTask: @MainActor (String, GoatScheduledTaskCreateInput) async throws -> GoatScheduledTask
     @ObservationIgnored private let updateTask: @MainActor (String, GoatScheduledTaskUpdateInput) async throws -> GoatScheduledTask
     @ObservationIgnored let rotateWebhookSecretCall: @MainActor (String, String) async throws -> GoatScheduledTaskWebhookRotationResult
+    @ObservationIgnored private let loadTasks: (@MainActor (String) async throws -> GoatScheduledTasksResult)?
+    @ObservationIgnored private let readRoutineCrud: (@MainActor (String) async throws -> Bool?)?
     @ObservationIgnored private let copyText: @MainActor (String) -> Bool
     @ObservationIgnored private let onDidMutate: (@MainActor (String) async -> Void)?
+    @ObservationIgnored private var accessGeneration = 0
+    @ObservationIgnored private var connectionSnapshots: [String: ScheduledTaskConnectionSnapshot] = [:]
 
     public convenience init(
         session: SettingsScheduledTaskEditorSession,
@@ -167,6 +47,8 @@ public final class SettingsScheduledTaskEditorModel {
             createTask: { try await client.createScheduledTask(environmentID: $0, input: $1) },
             updateTask: { try await client.updateScheduledTask(environmentID: $0, input: $1) },
             rotateWebhookSecret: { try await client.rotateScheduledTaskWebhookSecret(environmentID: $0, taskID: $1) },
+            loadTasks: { try await client.loadScheduledTasks(environmentID: $0) },
+            readRoutineCrud: { try await client.readHostRoutineCrud(environmentID: $0) },
             copyText: copyText ?? { SystemReportCopier().copy($0) },
             onDidMutate: onDidMutate
         )
@@ -177,6 +59,8 @@ public final class SettingsScheduledTaskEditorModel {
         createTask: @escaping @MainActor (String, GoatScheduledTaskCreateInput) async throws -> GoatScheduledTask,
         updateTask: @escaping @MainActor (String, GoatScheduledTaskUpdateInput) async throws -> GoatScheduledTask,
         rotateWebhookSecret: @escaping @MainActor (String, String) async throws -> GoatScheduledTaskWebhookRotationResult,
+        loadTasks: (@MainActor (String) async throws -> GoatScheduledTasksResult)? = nil,
+        readRoutineCrud: (@MainActor (String) async throws -> Bool?)? = nil,
         copyText: @escaping @MainActor (String) -> Bool = { SystemReportCopier().copy($0) },
         onDidMutate: (@MainActor (String) async -> Void)? = nil
     ) {
@@ -198,6 +82,8 @@ public final class SettingsScheduledTaskEditorModel {
         self.createTask = createTask
         self.updateTask = updateTask
         self.rotateWebhookSecretCall = rotateWebhookSecret
+        self.loadTasks = loadTasks
+        self.readRoutineCrud = readRoutineCrud
         self.copyText = copyText
         self.onDidMutate = onDidMutate
     }
@@ -240,7 +126,8 @@ public final class SettingsScheduledTaskEditorModel {
     public var rotateConfirmationMessage: String { GoatL10n.string(.scheduledTasksRotateSigningSecretDetail) }
     public var secretAlreadyRevealedNote: String { GoatL10n.string(.scheduledTasksRotateSigningSecretAlreadyRevealed) }
     public var environmentUnavailable: Bool {
-        !availableEnvironments.isEmpty && !availableEnvironments.contains { $0.id == draft.environmentID }
+        isEnvironmentDisconnected ||
+            (!availableEnvironments.isEmpty && !availableEnvironments.contains { $0.id == draft.environmentID })
     }
 
     /// RN SettingsScheduledTasksRouteScreen.tsx:802-813: on GOAT 2, new/non-webhook tasks offer only
@@ -307,11 +194,91 @@ public final class SettingsScheduledTaskEditorModel {
     public func selectEnvironment(_ id: String) {
         guard !isEnvironmentLocked,
               let target = availableEnvironments.first(where: { $0.id == id }) else { return }
+        accessGeneration += 1
+        isEnvironmentDisconnected = false
         draft.environmentID = target.id
         environmentLabel = target.label
         projects = target.projects
         timeZone = target.timeZone
         draft.projectID = target.projects.first?.id
+    }
+
+    /// Re-reads `host_status.mobileRoutineCrud` and `settings:write` for the active environment with a generation
+    /// guard so an older refresh never overwrites a newer one (RN `hostRoutineCrud.ts:65-70,87-105`).
+    public func refreshAccess() async {
+        guard loadTasks != nil || readRoutineCrud != nil else { return }
+        accessGeneration += 1
+        let generation = accessGeneration
+        let envID = draft.environmentID
+        do {
+            let loaded = try await loadTasks?(envID)
+            guard accessGeneration == generation, draft.environmentID == envID else { return }
+            let hostFlag: Bool?
+            if let readRoutineCrud {
+                hostFlag = (try? await readRoutineCrud(envID)) ?? nil
+                guard accessGeneration == generation, draft.environmentID == envID else { return }
+            } else {
+                hostFlag = loaded?.mobileRoutineCrud
+            }
+            if let loaded {
+                mobileRoutineCrud = (hostFlag == true && loaded.mobileRoutineCrud != false) ? true : hostFlag
+                canWrite = loaded.canWrite
+                if !loaded.projects.isEmpty {
+                    projects = loaded.projects
+                }
+                timeZone = loaded.timeZone
+            } else {
+                mobileRoutineCrud = hostFlag
+            }
+            isEnvironmentDisconnected = false
+            if !canRotateSigningSecret {
+                showRotateSecretConfirmation = false
+            }
+        } catch {
+            guard accessGeneration == generation, draft.environmentID == envID else { return }
+            mobileRoutineCrud = nil
+            canWrite = false
+            showRotateSecretConfirmation = false
+        }
+    }
+
+    public func handleDisconnect(environmentID: String) {
+        guard environmentID == draft.environmentID else { return }
+        accessGeneration += 1
+        isEnvironmentDisconnected = true
+        mobileRoutineCrud = nil
+        canWrite = false
+        showRotateSecretConfirmation = false
+    }
+
+    public func handleConnectionChange(environmentID: String, isConnected: Bool) async {
+        guard environmentID == draft.environmentID else { return }
+        guard isConnected else {
+            handleDisconnect(environmentID: environmentID)
+            return
+        }
+        accessGeneration += 1
+        mobileRoutineCrud = nil
+        canWrite = false
+        showRotateSecretConfirmation = false
+        await refreshAccess()
+    }
+
+    public func syncConnectionStates(_ machines: [SettingsMachineRecord]) async {
+        let envID = draft.environmentID
+        let current = machines.first(where: { $0.id == envID }).map(ScheduledTaskConnectionSnapshot.init(machine:))
+        let previous = connectionSnapshots[envID]
+        if let current {
+            connectionSnapshots[envID] = current
+            if !current.isConnected {
+                handleDisconnect(environmentID: envID)
+            } else if isEnvironmentDisconnected || (previous != nil && previous != current) {
+                await handleConnectionChange(environmentID: envID, isConnected: true)
+            }
+        } else {
+            connectionSnapshots.removeValue(forKey: envID)
+            handleDisconnect(environmentID: envID)
+        }
     }
 
     public func selectProject(_ id: String) {
