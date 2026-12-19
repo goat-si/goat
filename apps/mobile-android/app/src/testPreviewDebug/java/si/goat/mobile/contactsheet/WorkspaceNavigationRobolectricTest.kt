@@ -101,6 +101,7 @@ class WorkspaceNavigationRobolectricTest {
         afterRecreationBackClosesTheDiffBeforeThePullRequestsPage()
         aTabsOwnBackRunsBeforeTheReturnToBotsAndAHiddenTabsNever()
         aPushedCardClearsTheStatusBarOnce()
+        backKeepsACardWhoseScreenBlocksRemoval()
         WorkspaceShellScenarios(ui, ::launch, ::removeWindowsExcept).runAll()
     }
 
@@ -193,6 +194,37 @@ class WorkspaceNavigationRobolectricTest {
         is androidx.compose.ui.platform.ViewRootForTest -> listOf(view)
         is android.view.ViewGroup -> (0 until view.childCount).flatMap { composeViews(view.getChildAt(it)) }
         else -> emptyList()
+    }
+
+    /** RN beforeRemove for every presentation (pass-13 N14-307): Back on a card whose screen keeps itself leaves it up. */
+    private fun backKeepsACardWhoseScreenBlocksRemoval() {
+        val controller = launch()
+        val activity = controller.get()
+        var blocking by mutableStateOf(true)
+        val registry = GoatDestinationRegistry().apply {
+            register(GoatRouteName.PullRequests) {
+                si.goat.mobile.navigation.GoatBeforeRemove { blocking }
+                Text("Guarded card")
+            }
+        }
+        val navigator = GoatNavigator(GoatNavigationState(), registry)
+        activity.setContent {
+            GoatNativeTheme(darkTheme = false, dynamicColor = false) {
+                GoatNavigationHost(navigator) { Text("Home") }
+            }
+        }
+        ui.settle()
+        navigator.navigate(GoatRoute.PullRequests)
+        ui.settle()
+        activity.onBackPressedDispatcher.onBackPressed()
+        ui.settle()
+        assertEquals(listOf(GoatRouteName.PullRequests), navigator.stack.map { it.route.name })
+        blocking = false
+        activity.onBackPressedDispatcher.onBackPressed()
+        ui.settle()
+        assertEquals(emptyList<GoatRouteName>(), navigator.stack.map { it.route.name })
+        controller.pause().stop().destroy()
+        removeWindowsExcept(keep = null)
     }
 
     private fun aSheetHidesEverythingUnderItFromAccessibilityAndOnlyTheSheetFollowsTheGesture() {
