@@ -14,7 +14,10 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 class PreviewGoatCoreClient(
     override val penChannel: PenChannel = PenChannel.RELEASE,
-) : GoatCoreClient {
+) : GoatCoreClient,
+    GitHostCalls by PreviewGitHostCalls(),
+    NotesHostCalls by PreviewNotesHostCalls(),
+    MediaHostCalls by PreviewMediaHostCalls() {
 
     private val sequence = AtomicInteger(100)
     private var loadedExtraPage = false
