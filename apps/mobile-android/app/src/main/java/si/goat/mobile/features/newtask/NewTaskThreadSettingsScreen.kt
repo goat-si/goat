@@ -69,7 +69,6 @@ fun NewTaskThreadSettingsScreen(flow: NewTaskFlow) {
     val picker = ModelPickerState.open(selection)
     fun apply(next: ModelPickerState) = flow.controller.setSelection(state.requestId, next.draft)
     Column(Modifier.fillMaxWidth().background(colors.card).navigationBarsPadding()) {
-        NewTaskScreenHeader(title = "Model", onBack = { navigator.goBack() })
         PickerEffortStage(
             model = model,
             draft = selection,
