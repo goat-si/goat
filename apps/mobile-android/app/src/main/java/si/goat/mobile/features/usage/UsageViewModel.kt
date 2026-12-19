@@ -87,6 +87,36 @@ data class UsageScreenUiState(
         get() = selectedEnvironmentIds == null ||
             (environments.isNotEmpty() && environments.all { it.environmentId in selectedEnvironmentIds })
 
+    val hasVisibleDirectEnvironment: Boolean
+        get() = when (val currentScope = scope) {
+            is UsageScope.Machine -> environments.any { it.connected && it.localNodeId == currentScope.nodeId }
+            UsageScope.Connected, UsageScope.Fleet -> {
+                val selected = if (selectedEnvironmentIds == null) {
+                    environments
+                } else {
+                    environments.filter { it.environmentId in selectedEnvironmentIds }
+                }
+                selected.any { it.connected }
+            }
+        }
+
+    val canPullToRefresh: Boolean
+        get() = when (tab) {
+            UsageTab.FLEET -> false
+            UsageTab.LIMITS -> hasVisibleDirectEnvironment
+            UsageTab.USAGE -> when (scope) {
+                UsageScope.Connected -> {
+                    val selected = if (selectedEnvironmentIds == null) {
+                        environments
+                    } else {
+                        environments.filter { it.environmentId in selectedEnvironmentIds }
+                    }
+                    selected.any { it.canReadDiagnostics } || snapshot == null
+                }
+                UsageScope.Fleet, is UsageScope.Machine -> true
+            }
+        }
+
     val showHeatmap: Boolean
         get() = heatmapRangeOf(range) != null && longRangeView == UsageLongRangeView.HEATMAP
 
@@ -249,9 +279,16 @@ class UsageViewModel(
         }
         activeLoadJob = viewModelScope.launch {
             try {
+                val snapshotBefore = _uiState.value
                 val result = runCancellableValue("Could not load usage telemetry.") {
-                    if (refresh && _uiState.value.tab == UsageTab.LIMITS) {
-                        coreClient.refreshUsageLimits(environmentIds = _uiState.value.selectedEnvironmentIds)
+                    if (refresh && snapshotBefore.tab == UsageTab.LIMITS && snapshotBefore.snapshot != null) {
+                        val envIds = when (val currentScope = snapshotBefore.scope) {
+                            is UsageScope.Machine -> snapshotBefore.environments
+                                .firstOrNull { it.connected && it.localNodeId == currentScope.nodeId }
+                                ?.let { setOf(it.environmentId) }
+                            UsageScope.Connected, UsageScope.Fleet -> snapshotBefore.selectedEnvironmentIds
+                        }
+                        coreClient.refreshUsageLimits(environmentIds = envIds)
                     } else {
                         coreClient.loadUsageSummary(window = window, environmentIds = null, refresh = refresh)
                     }
@@ -342,7 +379,13 @@ class UsageViewModel(
         activeScopedJob?.cancel()
         scopedGeneration.incrementAndGet()
         _uiState.update {
-            it.copy(selectedEnvironmentIds = null, scope = UsageScope.Connected, scopedLedger = null, scopedErrorMessage = null)
+            it.copy(
+                selectedEnvironmentIds = null,
+                scope = UsageScope.Connected,
+                scopedLedger = null,
+                scopedErrorMessage = null,
+                isRefreshing = if (activeLoadJob?.isActive == true) it.isRefreshing else false,
+            )
         }
     }
 
@@ -369,17 +412,28 @@ class UsageViewModel(
                 scope = UsageScope.Connected,
                 scopedLedger = null,
                 scopedErrorMessage = null,
+                isRefreshing = if (activeLoadJob?.isActive == true) current.isRefreshing else false,
             )
         }
     }
 
     fun refresh() {
-        if (_uiState.value.isRefreshing) return
-        load(refresh = true)
-        when (val currentScope = _uiState.value.scope) {
-            UsageScope.Connected -> Unit
-            UsageScope.Fleet -> loadScopedLedger(UsageScopedTarget.Fleet, refresh = true)
-            is UsageScope.Machine -> loadScopedLedger(UsageScopedTarget.Machine(currentScope.nodeId, currentScope.name), refresh = true)
+        val current = _uiState.value
+        if (current.isRefreshing) return
+        when (current.tab) {
+            UsageTab.FLEET -> return
+            UsageTab.LIMITS -> {
+                if (!current.hasVisibleDirectEnvironment && current.snapshot != null) return
+                load(refresh = true)
+            }
+            UsageTab.USAGE -> when (val currentScope = current.scope) {
+                UsageScope.Connected -> load(refresh = true)
+                UsageScope.Fleet -> loadScopedLedger(UsageScopedTarget.Fleet, refresh = true)
+                is UsageScope.Machine -> loadScopedLedger(
+                    UsageScopedTarget.Machine(currentScope.nodeId, currentScope.name),
+                    refresh = true,
+                )
+            }
         }
     }
 
@@ -458,7 +512,13 @@ class UsageViewModel(
     private fun loadScopedLedger(target: UsageScopedTarget, refresh: Boolean) {
         activeScopedJob?.cancel()
         val gen = scopedGeneration.incrementAndGet()
-        _uiState.update { it.copy(isLoading = !refresh && it.scopedLedger == null, scopedErrorMessage = null) }
+        _uiState.update {
+            it.copy(
+                isLoading = !refresh && it.scopedLedger == null,
+                isRefreshing = refresh,
+                scopedErrorMessage = null,
+            )
+        }
         activeScopedJob = viewModelScope.launch {
             try {
                 val result = runCancellableValue("Could not load scoped usage ledger.") {
@@ -467,14 +527,31 @@ class UsageViewModel(
                 if (gen != scopedGeneration.get()) return@launch
                 when (result) {
                     is CoreValueResult.Success -> _uiState.update {
-                        it.copy(scopedLedger = result.value, scopedErrorMessage = null, isLoading = false)
+                        it.copy(
+                            scopedLedger = result.value,
+                            scopedErrorMessage = null,
+                            isLoading = false,
+                            isRefreshing = if (refresh) false else it.isRefreshing,
+                        )
                     }
                     is CoreValueResult.Failure -> _uiState.update {
-                        it.copy(scopedLedger = null, scopedErrorMessage = result.message, isLoading = false)
+                        it.copy(
+                            scopedLedger = null,
+                            scopedErrorMessage = result.message,
+                            isLoading = false,
+                            isRefreshing = if (refresh) false else it.isRefreshing,
+                        )
                     }
                 }
             } finally {
-                if (gen == scopedGeneration.get()) _uiState.update { it.copy(isLoading = false) }
+                if (gen == scopedGeneration.get()) {
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            isRefreshing = if (refresh) false else it.isRefreshing,
+                        )
+                    }
+                }
             }
         }
     }

@@ -319,13 +319,7 @@ fun UsageScreenContent(
             }
 
             UsageTab.LIMITS -> {
-                PullToRefreshBox(
-                    isRefreshing = state.isRefreshing,
-                    onRefresh = onRefresh,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                ) {
+                val limitsBody: @Composable (Modifier) -> Unit = { paneModifier ->
                     UsageLimitsPane(
                         state = state,
                         onOpenAccount = { accountKey, windowId, windowKind ->
@@ -333,19 +327,30 @@ fun UsageScreenContent(
                         },
                         onEnableCursorKeychain = onEnableCursorKeychain,
                         onOpenExternalUrl = onOpenExternalUrl,
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = paneModifier,
+                    )
+                }
+                if (state.canPullToRefresh) {
+                    PullToRefreshBox(
+                        isRefreshing = state.isRefreshing,
+                        onRefresh = onRefresh,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                    ) {
+                        limitsBody(Modifier.fillMaxSize())
+                    }
+                } else {
+                    limitsBody(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
                     )
                 }
             }
 
             UsageTab.USAGE -> {
-                PullToRefreshBox(
-                    isRefreshing = state.isRefreshing,
-                    onRefresh = onRefresh,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                ) {
+                val tokensBody: @Composable (Modifier) -> Unit = { paneModifier ->
                     UsageTokensPane(
                         state = state,
                         onSelectRange = onSelectRange,
@@ -359,7 +364,24 @@ fun UsageScreenContent(
                         onRetry = onRefresh,
                         onEnableCursorKeychain = onEnableCursorKeychain,
                         onOpenExternalUrl = onOpenExternalUrl,
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = paneModifier,
+                    )
+                }
+                if (state.canPullToRefresh) {
+                    PullToRefreshBox(
+                        isRefreshing = state.isRefreshing,
+                        onRefresh = onRefresh,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                    ) {
+                        tokensBody(Modifier.fillMaxSize())
+                    }
+                } else {
+                    tokensBody(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
                     )
                 }
             }
