@@ -18,6 +18,16 @@ struct SettingsMemoryPreviewTests {
         let sources = try await client.loadMemoryExternalSources(environmentID: environment)
         #expect(sources.sources.isEmpty)
     }
+
+    @Test func previewStatusFeedTracksSettingsChanges() async throws {
+        let client = PreviewGoatCoreClient()
+        let environment = "synthetic-selected-tunnel"
+        let stream = try await client.subscribeMemoryStatus(environmentID: environment)
+        var iterator = stream.makeAsyncIterator()
+        #expect(try await iterator.next()?.enabled == true)
+        try await client.updateMemorySettings(environmentID: environment, patch: .init(memoryEnabled: false))
+        #expect(try await iterator.next()?.enabled == false)
+    }
     @Test func previewSearchAndForgetFollowCurrentFiles() async throws {
         let client = PreviewGoatCoreClient()
         let environment = "synthetic-selected-tunnel"
