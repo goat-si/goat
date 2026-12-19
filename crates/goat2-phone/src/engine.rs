@@ -1,7 +1,7 @@
 //! Local in-process [`CommandEngine`] and deterministic [`MockPhoneDriver`] for hermetic
 //! unit tests and injected [`PhoneDriver`] contracts without spawning an external sidecar.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
@@ -127,6 +127,7 @@ pub struct CommandEngine {
     url_policy: StdMutex<UrlOpenPolicy>,
     clipboard_scope: StdMutex<ClipboardCapabilityScope>,
     secret_provider: Option<Arc<dyn SecretProvider>>,
+    paused_devices: StdMutex<BTreeSet<String>>,
     _pixel_guard: PixelGuard,
 }
 
@@ -146,8 +147,39 @@ impl CommandEngine {
             url_policy: StdMutex::new(UrlOpenPolicy::default()),
             clipboard_scope: StdMutex::new(ClipboardCapabilityScope::None),
             secret_provider: None,
+            paused_devices: StdMutex::new(BTreeSet::new()),
             _pixel_guard: PixelGuard::default(),
         }
+    }
+
+    pub(crate) fn note_device_paused(&self, device_id: &str, paused: bool) {
+        let key = device_id.trim().to_ascii_lowercase();
+        let mut set = self
+            .paused_devices
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if paused {
+            set.insert(key);
+        } else {
+            set.remove(&key);
+        }
+    }
+
+    pub(crate) fn clear_all_paused_devices(&self) {
+        self.paused_devices
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
+
+    /// Synchronous lock-free check of whether `device_id` is currently paused in this engine's
+    /// control lock table.
+    pub fn is_device_paused(&self, device_id: &str) -> bool {
+        let key = device_id.trim().to_ascii_lowercase();
+        self.paused_devices
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&key)
     }
 
     pub fn with_privacy_curtain(mut self, gate: Arc<PrivacyCurtainGate>) -> Self {
@@ -250,6 +282,7 @@ impl CommandEngine {
             secret_provider: Some(Arc::new(
                 InMemorySecretProvider::with_default_mock_passcode(),
             )),
+            paused_devices: StdMutex::new(BTreeSet::new()),
             _pixel_guard: PixelGuard::default(),
         }
     }
@@ -458,6 +491,7 @@ impl CommandEngine {
         let (epoch, driver) = {
             let mut state = self.state.lock().await;
             let epoch = state.locks.pause(device_id)?;
+            self.note_device_paused(device_id, true);
             let driver = state.sessions.get(device_id).map(|s| Arc::clone(&s.driver));
             (epoch, driver)
         };
@@ -470,6 +504,7 @@ impl CommandEngine {
     pub async fn resume(&self, device_id: &str) -> Result<u64, PhoneError> {
         let mut state = self.state.lock().await;
         let epoch = state.locks.resume(device_id)?;
+        self.note_device_paused(device_id, false);
         if let Some(session) = state.sessions.get_mut(device_id) {
             session.emergency_stopped = false;
         }
@@ -496,6 +531,21 @@ impl CommandEngine {
         state.emergency_stopped = false;
         self.privacy_curtain.set_global_curtain(false);
         Ok(epoch)
+    }
+
+    /// Resumes `device_id` if present in this local engine, clearing any stale `paused_devices`
+    /// entry and demoting any global emergency stop onto still-paused local devices. Returns
+    /// `Ok(true)` when a local lock existed and was resumed, `Ok(false)` when not registered here.
+    pub async fn resume_if_present(&self, device_id: &str) -> Result<bool, PhoneError> {
+        match self.resume(device_id).await {
+            Ok(_) => Ok(true),
+            Err(PhoneError::DeviceNotFound(_)) => {
+                self.note_device_paused(device_id, false);
+                self.demote_global_emergency_stop().await;
+                Ok(false)
+            }
+            Err(err) => Err(err),
+        }
     }
 
     /// Demotes any global emergency stop onto remaining paused local sessions without resuming them.
@@ -540,6 +590,7 @@ impl CommandEngine {
             }
         }
         state.emergency_stopped = false;
+        self.clear_all_paused_devices();
         resumed
     }
 
