@@ -96,8 +96,9 @@ pub enum TransferError {
     Io,
     Journal,
     InvalidState,
-    /// A URL-token routine whose gateway endpoint does not carry its current token (a save whose gateway sync
-    /// failed): exporting would make the old credential live on the target. Saving the routine again fixes it.
+    /// The gateway endpoint is not the one the routine's last save asked for (a save whose gateway sync failed):
+    /// the wrong kind for the routine, or a URL-token endpoint without the current token. Exporting would make the
+    /// old credential live on the target. Saving the routine again fixes it.
     EndpointOutOfSync,
 }
 
@@ -125,7 +126,7 @@ impl std::fmt::Display for TransferError {
             Self::Journal => "webhook transfer journal failed",
             Self::InvalidState => "invalid webhook transfer state",
             Self::EndpointOutOfSync => {
-                "the routine's webhook endpoint does not match its URL token; save the routine again"
+                "the routine's webhook endpoint does not match its last save; save the routine again"
             }
         };
         f.write_str(text)
@@ -298,9 +299,9 @@ pub fn export_portable_webhook(
     }) {
         return Err(TransferError::Draining);
     }
-    // A URL-token routine's endpoint credential is its token (`gateway_sync::routine_endpoint`). A save whose
-    // gateway sync failed leaves the old one: refuse that pair and hand the routine back to its owner. A signed
-    // routine's secret is its own and is not compared, but it never has a URL-token endpoint.
+    // The endpoint must be the kind the routine sync registers for this routine, and a URL-token routine's
+    // credential its token (`gateway_sync::routine_endpoint`). A save whose gateway sync failed leaves the previous
+    // kind or token: refuse that pair and hand the routine back to its owner.
     if !endpoint_matches_routine(&task.task, &gateway_snapshot.endpoint) {
         abort_export(source_data_dir, gateway, &mut journal)?;
         return Err(TransferError::EndpointOutOfSync);
@@ -357,25 +358,29 @@ pub fn export_portable_webhook(
     Ok(bundle)
 }
 
-/// Whether the gateway endpoint is the one the routine sync registers for this routine, as far as a transfer can
-/// check: a URL-token routine's URL-token endpoint holds exactly its token, and a signed routine has no URL-token
-/// endpoint.
+/// Whether the gateway endpoint is the kind the routine sync registers for this routine, in both directions (a
+/// save whose gateway sync failed leaves the previous kind): a URL-token routine has a URL-token endpoint whose
+/// credential is exactly its token, and a signed routine has the HMAC endpoint of its own scheme (`hmac` also
+/// accepts the older `standard` kind). A signed routine's secret is its own and is not compared with the token.
 fn endpoint_matches_routine(
     task: &goat2_host_ports::scheduled_tasks::TaskRecord,
     endpoint: &goat2_host_core::gateway::webhooks::WebhookEndpoint,
 ) -> bool {
-    let url_token_endpoint = endpoint.scheme
-        == goat2_host_core::gateway::webhooks::WebhookAuthScheme::BearerOrPathSecret;
-    match (
-        task.schedule.webhook_signature().is_none(),
-        url_token_endpoint,
-    ) {
-        (true, true) => task
-            .webhook_token
-            .as_deref()
-            .is_some_and(|token| token.as_bytes() == endpoint.secret.as_bytes()),
-        (false, true) => false,
-        _ => true,
+    use goat2_host_core::gateway::webhooks::WebhookAuthScheme as Scheme;
+    match task.schedule.webhook_signature() {
+        None => {
+            endpoint.scheme == Scheme::BearerOrPathSecret
+                && task
+                    .webhook_token
+                    .as_deref()
+                    .is_some_and(|token| token.as_bytes() == endpoint.secret.as_bytes())
+        }
+        Some(signature) => match signature.effective_scheme() {
+            "github" => endpoint.scheme == Scheme::GitHub,
+            "slack" => endpoint.scheme == Scheme::Slack,
+            "standard_webhooks" => endpoint.scheme == Scheme::StandardWebhooks,
+            _ => matches!(endpoint.scheme, Scheme::BodyHmac | Scheme::Standard),
+        },
     }
 }
 

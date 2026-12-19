@@ -95,11 +95,7 @@ fn the_url_token_travels_only_sealed_and_is_restored_on_the_target() {
 /// replay or enable act on it. Recovery then rolls the import back.
 #[test]
 fn a_target_crash_between_task_import_and_gateway_staging_is_left_to_recovery() {
-    let world = World::new();
-    world
-        .source_ingress
-        .verify_delivery(&world.request("github-delivery-1"))
-        .unwrap();
+    let world = World::with_url_token_routine();
     let bundle = world.export("transfer-crash-import", true).unwrap();
     let gateway_db = world.target_dir.join("gateway.sqlite");
     exec_sql(
@@ -176,7 +172,7 @@ fn a_target_crash_between_task_import_and_gateway_staging_is_left_to_recovery() 
 /// sync must not register the endpoint again, and recovery finishes the retirement.
 #[test]
 fn a_source_crash_between_gateway_retirement_and_task_deletion_recreates_nothing() {
-    let world = World::new();
+    let world = World::with_url_token_routine();
     let bundle = world.export("transfer-crash-retire", true).unwrap();
     world.stage(&bundle, true).unwrap();
     let journal = world.activate("transfer-crash-retire").unwrap();
@@ -452,7 +448,7 @@ fn the_target_task_stays_held_until_promotion_finishes() {
 /// between never leaves an inert task without its fence for the boot routine sync.
 #[test]
 fn rollback_keeps_the_fence_until_the_imported_task_is_gone() {
-    let world = World::new();
+    let world = World::with_url_token_routine();
     let bundle = world.export("transfer-rollback", true).unwrap();
     world.stage(&bundle, true).unwrap();
     let tasks_db = world
@@ -558,15 +554,7 @@ impl goat2_host_ports::scheduled_tasks::WebhookEndpointSync for PausingSync {
 /// bundle's URL token and gateway secret are one consistent pair.
 #[test]
 fn an_export_waits_for_an_owner_write_to_reach_the_gateway() {
-    let world = Arc::new(World::new());
-    // Make the source endpoint the routine's own (URL token), as the routine sync registers it.
-    world
-        .source_ingress
-        .register_endpoint(WebhookEndpoint::bearer_or_path_secret(
-            "hook",
-            WebhookSecret::new(TOKEN.as_bytes().to_vec()).unwrap(),
-        ))
-        .unwrap();
+    let world = Arc::new(World::with_url_token_routine());
     let service = ScheduledTaskService::open(&world.source_dir, None).unwrap();
     let now = Arc::clone(&world.now);
     let clock: goat2_host_core::gateway::share_links::ClockFn =
@@ -666,7 +654,7 @@ fn webhook_routing_survives_export_stage_and_activation() {
 /// owner; once a save brings the endpoint up to date, the export carries one consistent pair.
 #[test]
 fn an_export_refuses_a_url_token_routine_whose_endpoint_is_out_of_sync() {
-    let world = World::new();
+    let world = World::with_url_token_routine();
     // The boot routine sync gives the URL-token routine its own endpoint (credential = the token).
     let (service, _) = booted_service(&world.source_dir, &world.source_gateway, &world.now);
     let endpoint = world
@@ -735,4 +723,101 @@ fn an_export_refuses_a_url_token_routine_whose_endpoint_is_out_of_sync() {
     .unwrap();
     assert_eq!(token, rotated);
     assert_eq!(secret.as_bytes(), token.as_bytes());
+}
+
+/// #6402 verifier: the owner switches a signed routine to a URL token and the gateway sync of that save fails, so
+/// the endpoint still verifies the old signature. The export refuses the pair (the target would serve the signed
+/// scheme for a URL-token routine), hands the routine back, and a save that reaches the gateway lets it through.
+#[test]
+fn an_export_refuses_a_routine_switched_to_a_url_token_whose_endpoint_is_still_signed() {
+    let world = World::new();
+    let (service, _) = booted_service(&world.source_dir, &world.source_gateway, &world.now);
+    let signed = service.get_task("hook").unwrap().unwrap();
+    assert!(signed.schedule.webhook_signature().is_some());
+    let mut url_token = signed.schedule.clone();
+    if let goat2_host_ports::scheduled_tasks::StoredSchedule::Webhook { signature, .. } =
+        &mut url_token
+    {
+        *signature = None;
+    }
+    let gateway_db = world.source_dir.join("gateway.sqlite");
+    exec_sql(
+        gateway_db.clone(),
+        "CREATE TRIGGER fail_endpoint_update BEFORE UPDATE ON webhook_endpoints \
+         BEGIN SELECT RAISE(ABORT, 'injected sync failure'); END;",
+    );
+    assert!(
+        service
+            .update_task(UpdateTaskRequest {
+                id: "hook".into(),
+                schedule: Some(url_token),
+                ..Default::default()
+            })
+            .is_err()
+    );
+    exec_sql(gateway_db, "DROP TRIGGER fail_endpoint_update;");
+    assert!(
+        service
+            .get_task("hook")
+            .unwrap()
+            .unwrap()
+            .schedule
+            .webhook_signature()
+            .is_none()
+    );
+    assert_eq!(
+        world
+            .source_gateway
+            .load_webhook_endpoint("hook")
+            .unwrap()
+            .unwrap()
+            .scheme,
+        goat2_host_core::gateway::webhooks::WebhookAuthScheme::GitHub
+    );
+
+    assert_eq!(
+        world.export("transfer-switched", true).unwrap_err(),
+        TransferError::EndpointOutOfSync
+    );
+    assert_eq!(
+        ExportJournal::load(&world.source_dir, "transfer-switched")
+            .unwrap()
+            .state,
+        ExportJournalState::Aborted
+    );
+    assert!(
+        world
+            .source_gateway
+            .webhook_transfer_fence("hook")
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        goat2_host_ports::scheduled_tasks::webhook_transfer::webhook_task_transfer_lock(
+            &world.source_dir,
+            "hook"
+        )
+        .unwrap(),
+        None
+    );
+
+    service
+        .update_task(UpdateTaskRequest {
+            id: "hook".into(),
+            title: Some("Saved again".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let bundle = world.export("transfer-switched-again", true).unwrap();
+    assert_eq!(bundle.scheme, WebhookSchemeTransfer::BearerOrPathSecret);
+    let own = *world.target.noise_priv();
+    let target = world.target.node_id();
+    let secret = crypto::open_webhook_secret(
+        &bundle.sealed_secret,
+        "transfer-switched-again",
+        &target,
+        &own,
+    )
+    .unwrap();
+    assert_eq!(secret.as_bytes(), TOKEN.as_bytes());
 }

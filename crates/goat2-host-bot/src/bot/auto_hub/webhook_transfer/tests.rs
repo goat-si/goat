@@ -254,6 +254,28 @@ impl World {
         }
     }
 
+    /// A `World` whose routine is a URL-token routine (no signature) with its own URL-token endpoint, as the
+    /// routine sync registers it (the credential is the routine's URL token).
+    fn with_url_token_routine() -> Self {
+        let world = Self::new();
+        let mut tasks = ScheduleStore::open(&world.source_dir).unwrap();
+        let mut routine = tasks.get_task("hook").unwrap().unwrap();
+        if let StoredSchedule::Webhook { signature, .. } = &mut routine.schedule {
+            *signature = None;
+        }
+        tasks.update_task(&routine).unwrap();
+        drop(tasks);
+        let token = routine.webhook_token.unwrap();
+        world
+            .source_ingress
+            .register_endpoint(WebhookEndpoint::bearer_or_path_secret(
+                "hook",
+                WebhookSecret::new(token.into_bytes()).unwrap(),
+            ))
+            .unwrap();
+        world
+    }
+
     fn request(&self, delivery_id: &str) -> InboundWebhookRequest {
         github_request("hook", &self.secret, delivery_id)
     }
@@ -359,8 +381,17 @@ fn task(id: &str, gated: bool) -> TaskRecord {
         enabled: true,
         bound_thread_id: Some("thr_source".into()),
         fresh_session: false,
+        // A GitHub-signed routine, matching the GitHub endpoint `World` registers for it.
         schedule: StoredSchedule::Webhook {
-            signature: None,
+            signature: Some(goat2_host_ports::scheduled_tasks::StoredWebhookSignature {
+                header: "X-Hub-Signature-256".into(),
+                prefix: Some("sha256=".into()),
+                encoding: Some("hex".into()),
+                required: None,
+                secret_set: true,
+                secret_ref: None,
+                scheme: Some("github".into()),
+            }),
             max_delivery_age_minutes: None,
             dedupe: None,
             filters: None,

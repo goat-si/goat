@@ -275,6 +275,18 @@ two P1s, fixed in one commit on top.
 The routing change took `webhook_transfer.rs` over the 1000-line ratchet, so its transfer-lock section moved to
 `webhook_transfer_locks.rs` (same public functions, re-exported).
 
+### Follow-up (v6): the check in both directions
+
+The verifier found the reverse case of the v5 endpoint check. A routine switched from a signature to a URL token,
+whose gateway sync failed, kept its signed endpoint, and the export let that pair through. The export now
+requires the endpoint kind the routine sync registers, in both directions. A URL-token routine needs a URL-token
+endpoint holding its token, and a signed routine needs the HMAC endpoint of its own scheme (`hmac` also accepts
+the older `standard` kind). Signed secrets are still not compared with the token. The test fixture's routine now
+carries the GitHub signature matching its GitHub endpoint, and the tests about URL-token routines use
+`World::with_url_token_routine` (a URL-token routine with its own URL-token endpoint).
+`an_export_refuses_a_routine_switched_to_a_url_token_whose_endpoint_is_still_signed` failed on `e588e1df52` (the
+bundle carried the GitHub scheme for a URL-token routine) and passes with the fix.
+
 ## Open Gaps
 
 1. Stage 2 (after P3-D): serve `webhook_ingress` from the relay listener, implement `HubUplink` over the Pen framing
