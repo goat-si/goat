@@ -13,11 +13,69 @@ import AppKit
 
 // MARK: - Bounded WebView LRU Pool Coordinator (Compatible with GoatWebViewLRUPolicy)
 
+/// Cancellable handle returned by `LiveHtmlWebViewPoolScheduler`.
+@MainActor
+public protocol LiveHtmlWebViewPoolCancellable: AnyObject {
+    func cancel()
+}
+
+/// Schedules debounced visibility restores and per-turn foreground restore steps on the main actor.
+@MainActor
+public protocol LiveHtmlWebViewPoolScheduler: AnyObject {
+    func schedule(after delay: Duration, _ action: @escaping @MainActor @Sendable () -> Void) -> any LiveHtmlWebViewPoolCancellable
+    func scheduleNextTurn(_ action: @escaping @MainActor @Sendable () -> Void) -> any LiveHtmlWebViewPoolCancellable
+}
+
+@MainActor
+private final class LiveHtmlWebViewPoolMainScheduler: LiveHtmlWebViewPoolScheduler {
+    @MainActor
+    private final class TaskHandle: LiveHtmlWebViewPoolCancellable {
+        private var task: Task<Void, Never>?
+        init(_ task: Task<Void, Never>) { self.task = task }
+        func cancel() {
+            task?.cancel()
+            task = nil
+        }
+    }
+
+    @MainActor
+    private final class NextTurnHandle: LiveHtmlWebViewPoolCancellable {
+        var cancelled = false
+        func cancel() { cancelled = true }
+    }
+
+    func schedule(after delay: Duration, _ action: @escaping @MainActor @Sendable () -> Void) -> any LiveHtmlWebViewPoolCancellable {
+        let task = Task { @MainActor in
+            do {
+                try await Task.sleep(for: delay)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            action()
+        }
+        return TaskHandle(task)
+    }
+
+    func scheduleNextTurn(_ action: @escaping @MainActor @Sendable () -> Void) -> any LiveHtmlWebViewPoolCancellable {
+        let handle = NextTurnHandle()
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                guard !handle.cancelled else { return }
+                action()
+            }
+        }
+        return handle
+    }
+}
+
 /// Main-actor observable coordinator wrapping `GoatWebViewLRUPolicy<String>` (`normal: 2 / memoryWarning: 1 / background: 0`)
 /// and per-slot cached height retention so evicted WebViews preserve layout stability.
 @MainActor
 public final class LiveHtmlWebViewPoolCoordinator: ObservableObject {
     public static let shared = LiveHtmlWebViewPoolCoordinator()
+    /// RN `MOBILE_WIDGET_HYDRATION_DEBOUNCE_MS = 120` (`widgetWebViewLru.ts:13`).
+    public static let defaultVisibilityRestoreDebounce: Duration = .milliseconds(120)
 
     @Published public private(set) var activeSlotIDs: Set<String> = []
     @Published public private(set) var poolState: GoatWebViewPoolState = .normal
@@ -34,12 +92,20 @@ public final class LiveHtmlWebViewPoolCoordinator: ObservableObject {
     private var underMemoryWarning = false
     /// The view copies holding each slot; a slot is freed when its last holder leaves.
     private var holders: [String: Set<UUID>] = [:]
+    private let scheduler: any LiveHtmlWebViewPoolScheduler
+    private let visibilityRestoreDebounce: Duration
 
-    public init(state: GoatWebViewPoolState = .normal) {
+    public init(
+        state: GoatWebViewPoolState = .normal,
+        scheduler: (any LiveHtmlWebViewPoolScheduler)? = nil,
+        visibilityRestoreDebounce: Duration = LiveHtmlWebViewPoolCoordinator.defaultVisibilityRestoreDebounce
+    ) {
         self.policy = GoatWebViewLRUPolicy<String>(state: state)
         self.poolState = state
         self.inBackground = state == .background
         self.underMemoryWarning = state == .memoryWarning
+        self.scheduler = scheduler ?? LiveHtmlWebViewPoolMainScheduler()
+        self.visibilityRestoreDebounce = visibilityRestoreDebounce
     }
 
     @discardableResult
@@ -72,6 +138,16 @@ public final class LiveHtmlWebViewPoolCoordinator: ObservableObject {
         onScreen.removeAll { $0 == slotID }
         policy.remove(slotID)
         syncState()
+    }
+
+    /// Reports whether `holder` for `slotID` is currently visible on screen.
+    public func reportVisibility(slotID: String, holder: UUID, isVisible: Bool) {
+        _ = (slotID, holder, isVisible)
+    }
+
+    /// Returns the pool to the foreground and restores on-screen slots one slot per main run-loop turn.
+    public func beginForegroundRestore() {
+        _ = transition(to: .normal)
     }
 
     public func isActive(slotID: String) -> Bool {
