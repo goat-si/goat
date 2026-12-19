@@ -55,7 +55,7 @@ fun InboxRequestBody(
                     style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
             }
             InboxQueueKind.QUESTION -> {
-                Text(stringResource(R.string.inbox_queue_answer_continue), style = MaterialTheme.typography.titleMedium, color = colors.foreground)
+                if (focus) Text(stringResource(R.string.inbox_queue_answer_continue), style = MaterialTheme.typography.titleMedium, color = colors.foreground)
                 val canAnswer = enabled && item.responseCapability != InboxResponseCapability.NOT_RESUMABLE
                 if (item.responseCapability == InboxResponseCapability.NOT_RESUMABLE) Text(
                     stringResource(R.string.inbox_queue_not_resumable), style = MaterialTheme.typography.bodySmall,

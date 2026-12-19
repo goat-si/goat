@@ -46,6 +46,8 @@ reopens on Undo. Focus presents the selected request and can show an unresolved
 selection as `Checking…`; action cards use shared Inbox controls. The headless
 capture walk covers expanded approval, staged approval, question draft, Focus,
 and handoff in both themes. The capture walk is not yet verified.
+The `Answer to continue` heading appears in Focus only, matching
+`InboxTabScreen.tsx:1150-1154,1480-1544`.
 
 NOT RUN: the three flavor unit-test tasks, contact-sheet gate, preview assemble,
 changed-files discipline check, and Part 2 screenshot inspection remain pending.
