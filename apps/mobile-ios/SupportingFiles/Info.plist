@@ -72,8 +72,6 @@
 	<string>Allow GOAT 2 to use your camera to take photos for your messages and scan pairing QR codes.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Allow GOAT 2 to use Face ID to confirm device approvals and temporary web logins.</string>
-	<key>NSCameraUsageDescription</key>
-	<string>Allow GOAT 2 to use your camera to take photos for your messages and scan pairing QR codes.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Allow GOAT 2 to connect to GOAT 2 servers on your local network or tailnet.</string>
 	<key>NSMicrophoneUsageDescription</key>

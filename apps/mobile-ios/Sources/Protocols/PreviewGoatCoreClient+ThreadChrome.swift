@@ -3,42 +3,43 @@ import Foundation
 extension PreviewGoatCoreClient {
     // MARK: - Thread chrome
 
-    /// Deterministic header data for previews and demos: a feature branch with local changes and two
-    /// commits ahead, a project with scripts, one running terminal and a board.
+    /// Deterministic header data for previews and demos: reads the same `previewGitStatusUnsafe(for:)` source
+    /// as `loadThreadGitStatus` (P14B-06) so the header Git menu and Git overview sheet always agree for both
+    /// seeded and unseeded threads. The project is the thread record's own so Preview has one project-id space
+    /// (P10T1-10); an unknown thread has none.
     public func loadThreadChrome(threadID: String) async throws -> ThreadChromeSnapshot {
         try checkForcedError()
-        let projectId: String
-        let branch: String
-        let openCR: ThreadOpenChangeRequest?
-        switch threadID {
-        case "thr-keychain":
-            projectId = "proj-goat"
-            branch = "goat2_nt_ios_s12_pull_requests"
-            openCR = ThreadOpenChangeRequest(number: 6528, url: "https://github.com/goat-si/goat/pull/6528")
-        case "thr-ci-nightly":
-            projectId = "proj-pen"
-            branch = "feat/cellular-backoff"
-            openCR = ThreadOpenChangeRequest(number: 6540, url: "https://github.com/goat-si/pen/pull/6540")
-        default:
-            projectId = "proj-goat"
-            branch = "goat/thread-chrome"
-            openCR = nil
+        let (projectId, liveStatus): (String?, ThreadGitStatusSnapshot) = lock.withLock {
+            (resolvedPreviewProjectIDUnsafe(for: threadID), previewGitStatusUnsafe(for: threadID))
         }
+
+        let openCR: ThreadOpenChangeRequest? = liveStatus.pr.flatMap { pr in
+            guard pr.state == "open", let number = pr.number, let url = pr.url else { return nil }
+            return ThreadOpenChangeRequest(number: number, url: url)
+        }
+        let gitStatus = ThreadGitStatusSummary(
+            isRepo: liveStatus.isRepo,
+            refName: liveStatus.refName,
+            hasWorkingTreeChanges: liveStatus.hasWorkingTreeChanges,
+            changedFileCount: liveStatus.workingTreeFiles.count,
+            aheadCount: liveStatus.aheadCount,
+            behindCount: liveStatus.behindCount,
+            aheadOfDefaultCount: liveStatus.aheadOfDefaultCount,
+            hasUpstream: liveStatus.hasUpstream,
+            hasPrimaryRemote: liveStatus.hasPrimaryRemote,
+            isDefaultRef: liveStatus.isDefaultRef,
+            openChangeRequest: openCR,
+            terminology: ChangeRequestTerminology.forProvider(liveStatus.sourceControlProviderKind),
+            canCreateChangeRequest: liveStatus.sourceControlProviderKind != .unknown
+        )
+
         return ThreadChromeSnapshot(
             threadID: threadID,
             projectId: projectId,
-            currentBranch: branch,
-            gitStatus: ThreadGitStatusSummary(
-                refName: branch,
-                hasWorkingTreeChanges: threadID != "thr-keychain",
-                changedFileCount: threadID == "thr-keychain" ? 0 : 3,
-                aheadCount: threadID == "thr-keychain" ? 0 : 2,
-                hasUpstream: true,
-                hasPrimaryRemote: true,
-                openChangeRequest: openCR
-            ),
-            gitPullSupported: true,
-            canWriteSourceControl: true,
+            currentBranch: liveStatus.refName,
+            gitStatus: gitStatus,
+            gitPullSupported: liveStatus.capabilities.gitPullSupported,
+            canWriteSourceControl: liveStatus.capabilities.canWriteSourceControl,
             canOpenFiles: true,
             canOpenTerminal: true,
             canOperateTerminal: true,

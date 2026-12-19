@@ -1,12 +1,13 @@
 import { CardPreview } from "../../CardPreview.tsx";
 import { HostErrorText } from "../../i18n/HostErrorText";
 import { useRef, useState, type CSSProperties, type ReactNode } from "react";
+import type { AppEventAttemptView } from "@goat2/contracts-rs";
+import { useOptionalHostClient } from "../../host/HostProvider.tsx";
 import type { WebLocale } from "../../i18n/index.ts";
 import { FAINT, INK, LINE, MUTED, Toggle, text } from "../../providers/ui.tsx";
 import {
   CARD_STYLE,
   disabledStyle,
-  MONO_TEXT,
   SECONDARY_BUTTON,
   SELECT_STYLE,
   StatusPill,
@@ -14,6 +15,8 @@ import {
   type PillTone,
 } from "../projects/styles.tsx";
 import type { RoutinesCopy } from "./copy.ts";
+import { AppEventAttemptsDrawer } from "./AppEventAttemptsDrawer.tsx";
+import { listAppEventAttempts } from "./appEventHost.ts";
 import {
   formatRoutineSchedule,
   formatRoutineTimestamp,
@@ -23,7 +26,14 @@ import {
   type RoutineLastRunStatus,
   type RoutinesMutationResult,
   type UpdateRoutineInput,
+  type WebhookDeliveriesListResult,
 } from "./types.ts";
+import { WebhookRoutinePanel } from "./WebhookRoutinePanel.tsx";
+import type {
+  WebhookDeliveryRecord,
+  WebhookSecretRotateResult,
+  WebhookTestEventResult,
+} from "./webhookPresets.ts";
 
 const TABULAR_VALUE: CSSProperties = {
   ...text(12, INK),
@@ -72,6 +82,32 @@ export interface RoutineRowCardProps {
   readonly bots?: readonly RoutineBotOption[];
   /** Moves the routine to another bot's chat, or to no bot (a new thread per run). */
   readonly onChangeBot?: (id: string, input: UpdateRoutineInput) => Promise<RoutinesMutationResult<RoutineEntry>>;
+  readonly onRotateWebhookSecret?: (
+    id: string,
+  ) => Promise<RoutinesMutationResult<WebhookSecretRotateResult>>;
+  readonly onReplaceWebhookSigningSecret?: (
+    id: string,
+    secret: string,
+  ) => Promise<RoutinesMutationResult<RoutineEntry>>;
+  readonly onToggleCaptureMode?: (
+    id: string,
+    captureMode: boolean,
+  ) => Promise<RoutinesMutationResult<RoutineEntry>>;
+  readonly onSendWebhookTestEvent?: (
+    id: string,
+  ) => Promise<RoutinesMutationResult<WebhookTestEventResult>>;
+  readonly onListWebhookDeliveries?: (
+    id: string,
+    limit?: number,
+  ) => Promise<WebhookDeliveriesListResult>;
+  readonly onGetWebhookDelivery?: (
+    id: string,
+    deliveryId: string,
+  ) => Promise<RoutinesMutationResult<WebhookDeliveryRecord>>;
+  readonly onReplayWebhookDelivery?: (
+    id: string,
+    deliveryId: string,
+  ) => Promise<RoutinesMutationResult<WebhookDeliveryRecord>>;
   /** Optional single mount slot for routine pre-check configuration (`GateScriptSection`). */
   readonly preCheckSlot?: ReactNode;
 }
@@ -86,17 +122,42 @@ export function RoutineRowCard({
   onOpenThread,
   bots = [],
   onChangeBot,
+  onRotateWebhookSecret,
+  onReplaceWebhookSigningSecret,
+  onToggleCaptureMode,
+  onSendWebhookTestEvent,
+  onListWebhookDeliveries,
+  onGetWebhookDelivery,
+  onReplayWebhookDelivery,
   preCheckSlot,
 }: RoutineRowCardProps) {
+  const hostClient = useOptionalHostClient();
   const [togglePending, setTogglePending] = useState(false);
   const [runPending, setRunPending] = useState(false);
   const [botPending, setBotPending] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [deletePending, setDeletePending] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [attemptsOpen, setAttemptsOpen] = useState(false);
+  const [attemptsOpening, setAttemptsOpening] = useState(false);
+  const [drawerInitial, setDrawerInitial] = useState<{
+    readonly initialAttempts: readonly AppEventAttemptView[];
+    readonly initialLoadState: "ready" | "disconnected" | "unavailable" | "error";
+  } | null>(null);
   const inFlightRef = useRef(false);
 
-  const busy = togglePending || runPending || deletePending || botPending;
+  const busy = togglePending || runPending || deletePending || botPending || attemptsOpening;
+
+  const openAttempts = async () => {
+    if (attemptsOpening) return;
+    setAttemptsOpening(true);
+    const result = await listAppEventAttempts(hostClient, routine.id);
+    setDrawerInitial(result.ok
+      ? { initialAttempts: result.value, initialLoadState: "ready" }
+      : { initialAttempts: [], initialLoadState: result.kind });
+    setAttemptsOpening(false);
+    setAttemptsOpen(true);
+  };
 
   const handleChangeBot = async (value: string) => {
     if (!onChangeBot || busy || inFlightRef.current) return;
@@ -190,8 +251,8 @@ export function RoutineRowCard({
   const scheduleSummary = formatRoutineSchedule(routine.schedule, locale);
   const nextRunText = !routine.enabled
     ? copy.pausedText
-    : routine.schedule.type === "webhook"
-      ? copy.webhookTriggerText
+    : routine.schedule.type === "webhook" || routine.schedule.type === "app_event"
+      ? routine.schedule.type === "webhook" ? copy.webhookTriggerText : copy.appEvent.triggerText
       : formatRoutineTimestamp(routine.nextRunAt, locale);
 
   return (
@@ -268,6 +329,11 @@ export function RoutineRowCard({
             label={copy.toggleLabel(routine.title)}
             onChange={(next) => void handleToggle(next)}
           />
+          {routine.schedule.type === "app_event" ? (
+            <button type="button" data-app-event-attempts-open="" disabled={busy} onClick={() => void openAttempts()} style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy) }}>
+              {attemptsOpening ? copy.appEvent.attemptsLoading : copy.appEvent.attemptsButton}
+            </button>
+          ) : null}
           <button
             type="button"
             data-routine-btn="secondary"
@@ -372,31 +438,23 @@ export function RoutineRowCard({
       {preCheckSlot ?? null}
 
       {routine.schedule.type === "webhook" ? (
-        <div style={{ ...SUBTLE_BOX_STYLE, gap: 4 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <StatusPill
-              label={
-                routine.schedule.signatureSet
-                  ? copy.webhookSignatureSet
-                  : copy.webhookSignatureNone
-              }
-              tone={routine.schedule.signatureSet ? "ready" : "muted"}
-              dot
-            />
-            {routine.schedule.signatureHeader ? (
-              <span style={{ ...text(12, MUTED), ...MONO_TEXT }}>
-                <CardPreview text={routine.schedule.signatureHeader} />
-              </span>
-            ) : null}
-          </div>
-          {routine.schedule.webhookUrl ? (
-            <div style={{ ...text(12, INK), ...MONO_TEXT }}><CardPreview text={routine.schedule.webhookUrl} /></div>
-          ) : routine.schedule.webhookUrlUnavailableReason ? (
-            <div style={{ ...text(12, MUTED), maxWidth: "65ch" }}>
-              <CardPreview text={routine.schedule.webhookUrlUnavailableReason} />
-            </div>
-          ) : null}
-        </div>
+        <WebhookRoutinePanel
+          routine={routine}
+          schedule={routine.schedule}
+          locale={locale}
+          copy={copy}
+          disabled={busy}
+          {...(onRotateWebhookSecret ? { onRotateSecret: onRotateWebhookSecret } : {})}
+          {...(onReplaceWebhookSigningSecret
+            ? { onReplaceSigningSecret: onReplaceWebhookSigningSecret }
+            : {})}
+          {...(onToggleCaptureMode ? { onToggleCaptureMode } : {})}
+          {...(onSendWebhookTestEvent ? { onSendTestEvent: onSendWebhookTestEvent } : {})}
+          {...(onListWebhookDeliveries ? { onListDeliveries: onListWebhookDeliveries } : {})}
+          {...(onGetWebhookDelivery ? { onGetDelivery: onGetWebhookDelivery } : {})}
+          {...(onReplayWebhookDelivery ? { onReplayDelivery: onReplayWebhookDelivery } : {})}
+          {...(onOpenThread ? { onOpenThread } : {})}
+        />
       ) : null}
 
       {routine.lastRunStatus === "failed" && routine.lastRunError ? (
@@ -451,6 +509,17 @@ export function RoutineRowCard({
             </button>
           </div>
         </div>
+      ) : null}
+      {attemptsOpen && drawerInitial && routine.schedule.type === "app_event" ? (
+        <AppEventAttemptsDrawer
+          scheduledTaskId={routine.id}
+          title={routine.title}
+          locale={locale}
+          copy={copy}
+          hostClient={hostClient}
+          {...drawerInitial}
+          onClose={() => setAttemptsOpen(false)}
+        />
       ) : null}
     </article>
   );

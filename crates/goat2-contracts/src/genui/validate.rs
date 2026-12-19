@@ -168,6 +168,13 @@ pub fn validate_genui_relative_path(path: &str) -> Result<(), GenUiValidationErr
             "relativePath must be workspace-relative",
         ));
     }
+    // "~" and "~user" expand to a home folder in file viewers: never workspace-relative.
+    if normalized.starts_with('~') {
+        return Err(GenUiValidationError::new(
+            "unsafe_path",
+            "relativePath cannot start with ~",
+        ));
+    }
     let bytes = normalized.as_bytes();
     if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
         return Err(GenUiValidationError::new(

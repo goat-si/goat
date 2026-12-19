@@ -6,12 +6,16 @@ extension ThreadsViewModel {
     /// `searchQuery` on `queryRustShellThreadPage`). The project filter stays local because `ThreadSearchQuery` has
     /// no project scope (missing host call, RN `projectSearchScope`).
     public var pagerScope: ThreadListPager.Scope {
-        ThreadListPager.Scope(machineID: selectedMachineID, query: browsing ? "" : trimmedSearch)
+        ThreadListPager.Scope(machineID: selectedMachineID, query: browsing ? "" : trimmedSearch,
+                              projectKey: showsTerminals ? nil : selectedProjectName)
     }
 
     /// Changes whenever the list must ask the host again.
     public var pageRequestKey: String {
-        "\(pagerScope.machineID ?? "*")|\(pagerScope.query)|\(pageLimit)|\(pager.extra)|\(reloadToken)|\(hostRevision)"
+        // RN's request key carries the whole scope, project refs included (`useRustShellQueries.ts:350-363`).
+        let scope = pagerScope
+        return "\(scope.machineID ?? "*")|\(scope.projectKey ?? "*")|\(scope.query)|\(pageLimit)|\(pager.extra)|"
+            + "\(reloadToken)|\(hostRevision)"
     }
 
     /// The workspace's threads changed: ask the host again, keeping the page on screen (RN `storeRevision` in the
@@ -114,7 +118,11 @@ extension ThreadsViewModel {
 
     /// RN `hasAnyThreads` (`HomeScreen.tsx:775-778`): any thread at all, a settled row, or a page to load.
     public func hasAnyThreads(layout: ThreadListLayout, snapshot: WorkspaceSnapshot) -> Bool {
-        layout.hasAnyThreads || snapshot.threads.contains { !$0.isArchived } || layout.settledCount > 0
+        let hidesBots = !appPreferences.document.resolvedShowGoatBotThreads
+        let listable = snapshot.threads.contains { thread in
+            !thread.isArchived && !(hidesBots && ThreadGoatBotVisibility.isGoatBotThread(id: thread.id))
+        }
+        return layout.hasAnyThreads || listable || layout.settledCount > 0
             || paging(layout: layout)?.offersMore == true
     }
 }

@@ -67,6 +67,47 @@ impl Actor {
         }
     }
 
+    /// W2-B12: answers the one open approval a typed word is bound to (checks in host-ports).
+    pub(super) async fn chat_approve(
+        &mut self,
+        cmd: goat2_host_ports::core::chat_approval::ChatApprovalCommand,
+    ) -> Result<RequestOutcome, Refusal> {
+        let fold = self.host.inner.store.fold(&self.id);
+        let open = fold.map(|f| f.open_requests).unwrap_or_default();
+        let id = self.id.clone();
+        // An earlier Decline in the request's run, or an unreadable log, leaves the card for a tap.
+        let lines = self.host.inner.store.read_after(&self.id, 0).ok();
+        let declined = |r: &RequestOpened| {
+            lines.as_ref().is_none_or(|lines| {
+                goat2_host_ports::core::chat_approval::declined_earlier_in_run(
+                    lines.iter().map(|l| &l.event),
+                    r,
+                )
+            })
+        };
+        let host_only = |r: &RequestOpened| {
+            crate::cua::desk::is_person_cua_card(&id, r)
+                || crate::bot::escalation::is_request(&r.request_id)
+                || declined(r)
+        };
+        let (request_id, outcome) = goat2_host_ports::core::chat_approval::authorize(
+            &open,
+            &cmd,
+            goat2_engine_api::time::now_ms(),
+            host_only,
+        )?;
+        let (option_id, text, answers, answered_by) = (None, None, None, None);
+        let r = Resolution {
+            request_id,
+            outcome: outcome.clone(),
+            option_id,
+            text,
+            answers,
+            answered_by,
+        };
+        self.resolve(r).await.map(|()| outcome)
+    }
+
     #[inline(never)]
     pub(super) fn resolve(&mut self, r: Resolution) -> BoxFuture<'_, Result<(), Refusal>> {
         Box::pin(self.resolve_inner(r))

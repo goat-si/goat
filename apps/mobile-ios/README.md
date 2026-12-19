@@ -8,7 +8,8 @@ Standalone pure-SwiftUI iOS preview app scaffold (`M2-B`) for GOAT 2 Native (`si
 |---|---|---|---|---|---|
 | `GOAT2Native` (`Configs/Preview.xcconfig`) | `si.goat.goat2.native` | `GOAT 2 Native` | `goat2-native` | `release` | `$(AppIdentifierPrefix)si.goat.goat2.native` |
 | `GOAT2NativeDev` (`Configs/Dev.xcconfig`) | `si.goat.goat2.native.dev` | `GOAT 2 Native Dev` | `goat2-native-dev` | `dev` | `$(AppIdentifierPrefix)si.goat.goat2.native.dev` |
-| M5 Cutover (`Configs/ProductionCutover.xcconfig`) | `si.goat.goat2.mobile` | `GOAT 2` | `goat2` | `release` | `$(AppIdentifierPrefix)si.goat.goat2.mobile` |
+| `GOAT2DevCutover` (`Configs/DevCutover.xcconfig`) | `si.goat.goat2.mobile.dev` | `GOAT 2 Dev` | `goat2-dev` | `dev` | `$(AppIdentifierPrefix)si.goat.goat2.mobile.dev` |
+| `GOAT2ProductionCutover` (`Configs/ProductionCutover.xcconfig`) | `si.goat.goat2.mobile` | `GOAT 2` | `goat2` | `release` | `$(AppIdentifierPrefix)si.goat.goat2.mobile` |
 
 ## Architecture & Cutover Primitives (Preparatory M2-B Scaffold)
 

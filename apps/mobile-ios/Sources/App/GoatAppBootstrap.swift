@@ -71,19 +71,47 @@ public actor BootstrapCutoverGate {
         case .pending, .running, .incomplete, .failed:
             state = .running
             uiState = .migrating
+            GoatCoreLog.info("Keychain cutover starting (waitForUnlock=\(waitForUnlock), protectedDataAvailable=\(migrator.isProtectedDataAvailableNow))")
             let outcome = await migrator.runMigration(waitForUnlock: waitForUnlock)
             let mapped = CutoverMigrationState(from: outcome)
             state = mapped
             uiState = outcome
+            Self.logOutcome(mapped: mapped, uiState: outcome)
             return (mapped, outcome)
+        }
+    }
+
+    private static func logOutcome(mapped: CutoverMigrationState, uiState: KeychainCutoverMigrationState) {
+        switch uiState {
+        case .completed(let report):
+            let label = mapped == .noLegacyData ? "no_legacy_data" : "completed"
+            GoatCoreLog.info(
+                "Keychain cutover outcome=\(label) migrated=\(report.migratedKeys.count) preserved=\(report.preservedExistingNativeKeys.count) skipped=\(report.skippedNotPresentCount) postponed=\(report.postponedKeys.count)"
+            )
+        case .postponed(let report):
+            GoatCoreLog.warning(
+                "Keychain cutover outcome=postponed migrated=\(report.migratedKeys.count) preserved=\(report.preservedExistingNativeKeys.count) postponed=\(report.postponedKeys.count) protectedDataReady=\(report.protectedDataReady)"
+            )
+        case .waitingForDeviceUnlock:
+            GoatCoreLog.warning("Keychain cutover outcome=waiting_for_device_unlock")
+        case .failed(let message):
+            GoatCoreLog.error("Keychain cutover outcome=failed reason=\(message)")
+        case .idle, .migrating:
+            break
         }
     }
 }
 
 /// Runtime bootstrap container wiring `GoatAppIdentity` (including explicit `penChannel`),
 /// `ProtectedDataGate`, `LegacyExpoSecureStoreReader`, `LegacyExpoSecureStoreMigrator`,
-/// shared `BootstrapCutoverGate`, and `GoatSuspensionDriver`.
-public final class GoatAppBootstrap: Sendable {
+/// shared `BootstrapCutoverGate`, `GoatSuspensionDriver`, and memoized post-cutover `coreClient`.
+public final class GoatAppBootstrap: @unchecked Sendable {
+    public typealias NativeBridgeFactory = @Sendable (
+        _ conversationsDBPath: String,
+        _ shellStorePath: String,
+        _ penChannel: GoatPenChannel
+    ) throws -> any NativeClientBridgeProtocol
+
     public let identity: GoatAppIdentity
     public let protectedDataGate: ProtectedDataGate
     public let legacySecureStoreReader: LegacyExpoSecureStoreReader
@@ -92,16 +120,42 @@ public final class GoatAppBootstrap: Sendable {
     public let suspensionCoordinator: SerialSuspensionCoordinator
     public let suspensionDriver: GoatSuspensionDriver
 
+    private let keychainBackend: any KeychainStorageBackend
+    private let localCatalogMetadataProvider: any LocalCatalogMetadataProvider
+    private let cacheDirectoryOverride: URL?
+    private let bridgeFactory: NativeBridgeFactory?
+    /// Guards fast pointer/string reads (`memoizedCoreClient`, `resolvedPostCutoverClient`,
+    /// `startupStatusLine`). Never held across SQLite/FFI startup so `@MainActor` callers
+    /// such as `cancelActivePenPairing()` never block on cold-start initialization.
+    private let clientLock = NSLock()
+    /// Serializes one-time post-cutover SQLite/FFI initialization off the fast state lock.
+    private let initLock = NSLock()
+    private var memoizedCoreClient: (any GoatCoreClientProtocol)?
+    private var resolvedPostCutoverClient: (any GoatCoreClientProtocol)?
+    private var startupStatusLine: String = "pending"
+
+    /// Human-readable startup status line emitted to `os_log` when the post-cutover client resolves.
+    public var lastCoreStartupStatus: String {
+        clientLock.withLock { startupStatusLine }
+    }
+
     public init(
         identity: GoatAppIdentity = .current(),
         protectedDataGate: ProtectedDataGate,
         taskRunner: any SuspensionBackgroundTaskRunner,
         keychainBackend: any KeychainStorageBackend = SecurityFrameworkKeychainBackend(),
         localCatalogMetadataProvider: (any LocalCatalogMetadataProvider)? = nil,
-        suspensionCoordinator: SerialSuspensionCoordinator = SerialSuspensionCoordinator()
+        suspensionCoordinator: SerialSuspensionCoordinator = SerialSuspensionCoordinator(),
+        cacheDirectoryOverride: URL? = nil,
+        bridgeFactory: NativeBridgeFactory? = nil
     ) {
         self.identity = identity
         self.protectedDataGate = protectedDataGate
+        self.keychainBackend = keychainBackend
+        let catalogProvider = localCatalogMetadataProvider ?? SQLiteHotShellCatalogMetadataProvider()
+        self.localCatalogMetadataProvider = catalogProvider
+        self.cacheDirectoryOverride = cacheDirectoryOverride
+        self.bridgeFactory = bridgeFactory
         let reader = LegacyExpoSecureStoreReader(
             accessGroup: identity.keychainAccessGroup,
             backend: keychainBackend,
@@ -111,8 +165,7 @@ public final class GoatAppBootstrap: Sendable {
         let migrator = LegacyExpoSecureStoreMigrator(
             reader: reader,
             protectedDataGate: protectedDataGate,
-            localCatalogMetadataProvider: localCatalogMetadataProvider
-                ?? SQLiteHotShellCatalogMetadataProvider()
+            localCatalogMetadataProvider: catalogProvider
         )
         self.legacySecureStoreMigrator = migrator
         self.cutoverGate = BootstrapCutoverGate(migrator: migrator)
@@ -121,6 +174,136 @@ public final class GoatAppBootstrap: Sendable {
             target: suspensionCoordinator,
             taskRunner: taskRunner
         )
+    }
+
+    /// Memoized cutover-gated core client. Never opens SQLite before Keychain cutover completes;
+    /// on first post-cutover call, initializes `LiveGoatCoreClient` when `GoatClientCore` (or a
+    /// custom `bridgeFactory`) is attached, or honestly falls back to `UnconfiguredGoatCoreClient`.
+    public var coreClient: any GoatCoreClientProtocol {
+        clientLock.withLock {
+            if let existing = memoizedCoreClient {
+                return existing
+            }
+            let gated = CutoverGatedGoatCoreClient(
+                underlying: DeferredLiveGoatCoreClient(bootstrap: self),
+                cutoverGate: cutoverGate
+            )
+            memoizedCoreClient = gated
+            return gated
+        }
+    }
+
+    /// Returns the concrete post-cutover client ONLY if it has already been resolved, without
+    /// opening SQLite or reading Keychain. Safe for synchronous pre-cutover queries.
+    func resolvedLiveClientIfReady() -> (any GoatCoreClientProtocol)? {
+        existingLiveClientIfInitialized()
+    }
+
+    /// Returns the already-initialized post-cutover client without triggering lazy SQLite startup.
+    func existingLiveClientIfInitialized() -> (any GoatCoreClientProtocol)? {
+        clientLock.withLock { resolvedPostCutoverClient }
+    }
+
+    /// Resolves and caches the concrete `LiveGoatCoreClient` strictly post-cutover, preparing
+    /// `Application Support/goat-conversation-cache` with backup exclusion & iOS file protection,
+    /// and registering the dual-SQLite `0xdead10cc` suspension participant.
+    func resolveLiveClientPostCutover() -> any GoatCoreClientProtocol {
+        if let existing = clientLock.withLock({ resolvedPostCutoverClient }) {
+            return existing
+        }
+        return initLock.withLock {
+            if let existing = clientLock.withLock({ resolvedPostCutoverClient }) {
+                return existing
+            }
+            guard bridgeFactory != nil || UniFFINativeClientBridge.isAvailable else {
+                let status = "Active core client: UnconfiguredGoatCoreClient (penChannel=\(identity.penChannel.rawValue), reason=GoatClientCore UniFFI module not linked)"
+                GoatCoreLog.warning(status)
+                let unconfigured = UnconfiguredGoatCoreClient()
+                clientLock.withLock {
+                    startupStatusLine = status
+                    resolvedPostCutoverClient = unconfigured
+                }
+                return unconfigured
+            }
+            do {
+                let cacheDir = try Self.prepareConversationCacheDirectory(override: cacheDirectoryOverride)
+                let conversationsDB = cacheDir.appendingPathComponent("conversations.sqlite").path
+                let shellStoreDB = cacheDir.appendingPathComponent("shell-store.sqlite").path
+                let bridge: any NativeClientBridgeProtocol
+                if let factory = bridgeFactory {
+                    bridge = try factory(conversationsDB, shellStoreDB, identity.penChannel)
+                } else {
+                    bridge = try UniFFINativeClientBridge(
+                        conversationsDBPath: conversationsDB,
+                        shellStorePath: shellStoreDB,
+                        penChannel: identity.penChannel
+                    )
+                }
+                let store = NativePairedMachineStore(
+                    backend: keychainBackend,
+                    accessGroup: identity.keychainAccessGroup
+                )
+                let live = LiveGoatCoreClient(
+                    bridge: bridge,
+                    identity: identity,
+                    machineStore: store,
+                    localCatalogMetadataProvider: localCatalogMetadataProvider
+                )
+                _ = suspensionCoordinator.register(live.suspensionParticipant)
+                let status = "Active core client: LiveGoatCoreClient (penChannel=\(identity.penChannel.rawValue), bundle=\(identity.bundleIdentifier))"
+                GoatCoreLog.info(status)
+                clientLock.withLock {
+                    startupStatusLine = status
+                    resolvedPostCutoverClient = live
+                }
+                return live
+            } catch {
+                let status = "Active core client: UnconfiguredGoatCoreClient (penChannel=\(identity.penChannel.rawValue), reason=\(type(of: error)): \(error.localizedDescription))"
+                GoatCoreLog.error(status)
+                let unconfigured = UnconfiguredGoatCoreClient()
+                clientLock.withLock {
+                    startupStatusLine = status
+                    resolvedPostCutoverClient = unconfigured
+                }
+                return unconfigured
+            }
+        }
+    }
+
+    static func prepareConversationCacheDirectory(override: URL? = nil, fileManager: FileManager = .default) throws -> URL {
+        let dir: URL
+        if let override {
+            dir = override
+        } else {
+            dir = try fileManager
+                .url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+                .appendingPathComponent("goat-conversation-cache", isDirectory: true)
+        }
+        #if os(iOS) || os(tvOS) || os(watchOS) || targetEnvironment(macCatalyst)
+        let attrs: [FileAttributeKey: Any] = [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
+        try fileManager.createDirectory(at: dir, withIntermediateDirectories: true, attributes: attrs)
+        try fileManager.setAttributes(attrs, ofItemAtPath: dir.path)
+        #else
+        try fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
+        #endif
+        var dirValues = URLResourceValues()
+        dirValues.isExcludedFromBackup = true
+        var mutableDir = dir
+        try mutableDir.setResourceValues(dirValues)
+
+        for base in ["conversations.sqlite", "shell-store.sqlite"] {
+            for suffix in ["", "-wal", "-shm"] {
+                var fileURL = dir.appendingPathComponent(base + suffix)
+                guard fileManager.fileExists(atPath: fileURL.path) else { continue }
+                #if os(iOS) || os(tvOS) || os(watchOS) || targetEnvironment(macCatalyst)
+                try fileManager.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: fileURL.path)
+                #endif
+                var fileValues = URLResourceValues()
+                fileValues.isExcludedFromBackup = true
+                try fileURL.setResourceValues(fileValues)
+            }
+        }
+        return dir
     }
 
     /// Current startup cutover migration state (`pending`, `running`, `noLegacyData`, `completed`, `incomplete`, `failed`).

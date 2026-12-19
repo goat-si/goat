@@ -4,6 +4,7 @@ import SwiftUI
 public struct GitOverviewSheetView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
 
     @State private var viewModel: GitOverviewViewModel
@@ -28,6 +29,44 @@ public struct GitOverviewSheetView: View {
             VStack(alignment: .leading, spacing: 14) {
                 ThreadGitActionFailureBanner(thread: viewModel.thread, store: viewModel.feedbackStore)
 
+                if let connectionError = viewModel.connectionErrorMessage, !connectionError.isEmpty {
+                    HStack(alignment: .center, spacing: 10) {
+                        Image(systemName: "wifi.exclamationmark")
+                            .font(.subheadline)
+                            .foregroundStyle(palette.warning.color)
+                            .accessibilityHidden(true)
+                        Text(connectionError)
+                            .font(.subheadline)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Button {
+                            viewModel.dismissConnectionError()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(palette.icon.color)
+                                .frame(
+                                    width: GoatTokens.Layout.minTouchTarget,
+                                    height: GoatTokens.Layout.minTouchTarget
+                                )
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.trailing, -12)
+                        .padding(.vertical, -10)
+                        .accessibilityLabel("Dismiss connection error")
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .background(palette.card.color)
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)
+                    )
+                }
+
                 if viewModel.status == nil, let errorMessage = viewModel.loadErrorMessage {
                     GitSheetLoadErrorCard(
                         title: "Could not load git status",
@@ -46,19 +85,8 @@ public struct GitOverviewSheetView: View {
                             links: viewModel.linkedPullRequests,
                             canEdit: viewModel.canLinkPullRequests,
                             canWatch: viewModel.canWatchPullRequests,
-                            canOpenLink: { link in
-                                ThreadGitPullRequestRouting.canOpen(
-                                    route: viewModel.resolveLinkedPullRequestRoute(link),
-                                    navigator: navigator
-                                )
-                            },
                             onOpen: { link in
-                                guard let route = viewModel.resolveLinkedPullRequestRoute(link),
-                                      let navigator,
-                                      ThreadGitPullRequestRouting.canOpen(route: route, navigator: navigator)
-                                else { return }
-                                navigator.dismissPresentation()
-                                navigator.navigate(route)
+                                openLinkedPullRequest(link)
                             },
                             onToggleWatch: { link in
                                 Task { _ = await viewModel.toggleWatch(link) }
@@ -237,12 +265,39 @@ public struct GitOverviewSheetView: View {
                   ThreadGitPullRequestRouting.canOpen(route: route, navigator: navigator) else { return }
             navigator.dismissPresentation()
             navigator.navigate(route)
+        case .openExternalURL(let url):
+            openExternalPullRequestURL(url)
         case .dismissAndRunAction(let request):
             let model = viewModel
             closeSheet()
             Task { _ = await model.runAction(request) }
         case .showAlert(let title, let message):
             viewModel.presentAlert(title: title, message: message)
+        }
+    }
+
+    private func openLinkedPullRequest(_ link: ThreadGitLinkedPullRequest) {
+        let canOpenInApp = ThreadGitPullRequestRouting.canOpen(
+            route: viewModel.resolveLinkedPullRequestRoute(link),
+            navigator: navigator
+        )
+        switch viewModel.resolveLinkedPullRequestDestination(link, canOpenInApp: canOpenInApp) {
+        case .inApp(let route):
+            guard let navigator else { return }
+            navigator.dismissPresentation()
+            navigator.navigate(route)
+        case .externalBrowser(let url):
+            openExternalPullRequestURL(url)
+        case nil:
+            viewModel.reportOpenPRFailed()
+        }
+    }
+
+    private func openExternalPullRequestURL(_ url: URL) {
+        openURL(url) { accepted in
+            if !accepted {
+                viewModel.reportOpenPRFailed()
+            }
         }
     }
 

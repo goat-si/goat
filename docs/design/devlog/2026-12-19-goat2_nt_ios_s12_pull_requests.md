@@ -66,6 +66,30 @@
 - **`P8B2-03` (P2) closed:** Added RN's expanded Stack card footer (`"Base: <base>. Open a layer to review it or merge the stack through that layer."`) and replaced remaining hardcoded `"pull request"` labels/prompts with `entry.changeRequestSingular` across `PullRequestOverviewContentView`, `PullRequestDetailView`, and `PullRequestFileScreenView`.
 - **Tests:** Added `S12PullRequestsPass8Tests` covering `P8B2-01..03`, `reloadStack()` recovery from a failing stack lookup, and persisted URL-target label round-trip reads.
 
+## Device Follow-up (`goat2_nt_ios_s12_pr_number_formatting`, cut from `957c5033315`)
+
+- **P1 (PR/line numbers formatted with thousands separators):**
+  - Root cause: PR screens passed string literals interpolating `Int` directly into SwiftUI `LocalizedStringKey` initializers (`.navigationTitle("#\(viewModel.target.number)")`, `Text("#\(target.number) · \(target.repository)")`, `Text("#\(entry.number)")`, etc.), which invokes `NumberFormatter` grouping (`#6,599`, `#6,528 · goat-si/goat`). By contrast, the thread row PR badge (`ThreadPullRequestBadge.swift` -> `ThreadRowView.swift:244` `Text(badge.label)`) and Git sheet rows (`GitOverviewLinkedPullRequestsSection.swift:102` `Text("#\(String(link.number))")`, `ThreadGitActionsLogic.swift:270,526`) pass plain `String` values, bypassing `LocalizedStringKey`.
+  - Fix: Added `PullRequestNumberFormatting` (`numberTag`, `targetSubtitle`, `stackLayerTitle`, `lineRange`, `lineLocation` returning plain `String`) and updated all 12 `LocalizedStringKey` sites across `PullRequestDetailView`, `PullRequestEditView`, `PullRequestLabelsView`, `PullRequestReviewersView`, `PullRequestOverviewContentView`, `PullRequestsComponents`, `ThreadPullRequestsSheetView`, `PullRequestGuideView`, and `PRInlineReviewView`.
+- **P2 (Demo Git created PR `#6599` not in PR V2 Preview backing):**
+  - Coordinated read-only with `PreviewGoatCoreClient+ReviewAndGit.swift:308-332` (`.createPR` / `.commitPushPR` report `#6599`, `https://github.com/goat-si/goat/pull/6599`) without editing that file.
+  - Added `PreviewPullRequestV2Backing+DemoGitPR.swift` and wired `ensureDemoGitCreatedPullRequest(for:reviewAndGit:)` into `PreviewGoatCoreClient+PullRequestsV2.swift`, returning a live-shape `#6599` detail/activity/diff/threads record derived from `reviewAndGit.statusByThread` (while unknown PR numbers like `#9999` still fail with not found).
+- **Tests:** Added `S12PullRequestNumberAndDemoGitTests` covering plain-string builders for numbers > 999, a source-level guard against `LocalizedStringKey` `#\(` / line-number `Int` interpolation across `Features/PullRequests` and `Features/ReviewAndDecisions`, and end-to-end Preview `.createPR` -> `PullRequestLinkParser.route` -> `loadPullRequestDetailV2` / `PullRequestDetailViewModel.loadAll()`.
+
+## Pass-14 & Pass-10 Parity Rows (`goat2_nt_ios_s12_pass14_rows`, cut from `217bd23bea`)
+
+- **`P14C-05`:** Added `Section(PullRequestNumberFormatting.targetSubtitle(number:repository:))` context-menu titles to `PullRequestsComponents.swift` and `ThreadPullRequestsSheetView.swift` matching RN `PullRequestListRow.tsx:68` and `LinkedPullRequestList.tsx:171` (`<Menu title="#number · repository">`), while keeping RN's row-header order `{repository} #{number}` (`PullRequestListRow.tsx:113`, `LinkedPullRequestList.tsx:116-119`).
+- **`P14C-06`:** Updated Stack card rows in `PullRequestOverviewContentView.swift` to show `layer.title ?? layer.headBranch` as the title and `#number · i of n` as the detail (`PullRequestNumberFormatting.stackLayerPrimaryTitle` / `stackLayerDetail`, matching RN `PullRequestStackCard.tsx:68-73`).
+- **`P14C-07`:** Updated `PRReviewRules.reviewSubtitle(number:headSHA:repository:)` in `PRReviewModels.swift` and its call sites (`PullRequestReviewRouteScreens.swift`, `PRInlineReviewSubmitSheet.swift`) to fall back to `#number · repository` when `headSHA` is missing (matching RN `PullRequestReviewSheet.tsx:148`).
+- **`P10O1-05`:** Added `PullRequestMergeButtonPresentation.resolve(...)` and updated `PullRequestOverviewContentView.mergeSplitRow` so conflicting PRs display `"Resolve conflicts to merge"` with `"exclamationmark.triangle.fill"` instead of disabled `"Merge (<method>)"` (matching RN `pullRequestActions.ts:146-147`).
+- **Tests:** Added `S12PullRequestsPass14Tests` covering all four rows (`P14C-05`, `P14C-06`, `P14C-07`, `P10O1-05`).
+
+## Pass-15 Parity Rows (`goat2_nt_ios_s12_pass15_rows`, cut from `352c969333`)
+
+- **`P15B-04`:** Added `PullRequestNumberFormatting.stackLayerStatusLabel(state:isDraft:)` (`Open`, `Draft`, `Merged`, `Closed`) and displayed it beside the chevron for non-current layers in the expanded Stack card (`PullRequestOverviewContentView.swift`, matching RN `PullRequestStackCard.tsx:72`).
+- **`P15B-05`:** Changed conflicting merge button glyph in `PullRequestMergeButtonPresentation.resolve(...)` from filled `exclamationmark.triangle.fill` to outline `exclamationmark.triangle` (matching RN `pullRequestGlyphs.ts:9` / `pullRequestActions.ts:143`).
+- **Tests:** Extended `S12PullRequestsPass14Tests` with `testStackLayerStatusLabelCoversAllStates` and updated the conflict icon assertion to `exclamationmark.triangle`.
+
 ## Verification & `NOT RUN:`
 
 - `node scripts/check-discipline.ts origin/goat2_native_ios_trunk HEAD`: 0 findings.

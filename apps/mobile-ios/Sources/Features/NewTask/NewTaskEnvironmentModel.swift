@@ -42,6 +42,9 @@ public struct NewTaskEnvironmentPickerRow: Identifiable, Sendable, Equatable {
     public let isSelected: Bool
     public let isSwitching: Bool
     public let isDisabled: Bool
+    public let isFleet: Bool
+    public let viaLabel: String?
+    public let canReconnect: Bool
 
     public init(
         id: String,
@@ -51,18 +54,56 @@ public struct NewTaskEnvironmentPickerRow: Identifiable, Sendable, Equatable {
         status: NewTaskEnvironmentStatus,
         isSelected: Bool,
         isSwitching: Bool,
-        isDisabled: Bool
+        isDisabled: Bool,
+        isFleet: Bool = false,
+        viaLabel: String? = nil,
+        canReconnect: Bool = false
     ) {
         self.id = id
         self.label = label
         self.kind = kind
         self.symbolName = symbolName
         self.status = status
-        self.statusLabel = status.label
+        if let viaLabel, !viaLabel.isEmpty {
+            self.statusLabel = "\(status.label) · via \(viaLabel)"
+        } else {
+            self.statusLabel = status.label
+        }
         self.isSelected = isSelected
         self.isSwitching = isSwitching
         self.isDisabled = isDisabled
+        self.isFleet = isFleet
+        self.viaLabel = viaLabel
+        self.canReconnect = canReconnect
     }
+}
+
+/// RN `matchCarriedFleetProject` (`new-task-project-selection.ts:98-125`): the one project on a fleet machine that
+/// carries the draft's project there, or nil for a person's choice. The same repository when exactly one project there
+/// has it (several: the one in a folder of the same name), else a unique folder-name match among projects that name no
+/// other repository. Never by title, and never the first of several.
+public func matchCarriedNewTaskFleetProject(
+    projectsOnTarget: [NewTaskProjectOption],
+    selectedProject: NewTaskProjectOption?
+) -> NewTaskProjectOption? {
+    guard let selectedProject else { return nil }
+    let carriedKey = normalizedNewTaskRepositoryIdentity(selectedProject.repositoryIdentity)
+    let folder = newTaskWorkspaceFolderName(selectedProject.workspaceRoot)
+    func sameFolder(_ project: NewTaskProjectOption) -> Bool {
+        folder != nil && newTaskWorkspaceFolderName(project.workspaceRoot) == folder
+    }
+    if let carriedKey {
+        let byKey = projectsOnTarget.filter { normalizedNewTaskRepositoryIdentity($0.repositoryIdentity) == carriedKey }
+        if byKey.count == 1 { return byKey[0] }
+        if byKey.count > 1 {
+            let byFolder = byKey.filter(sameFolder)
+            return byFolder.count == 1 ? byFolder[0] : nil
+        }
+    }
+    let byFolder = projectsOnTarget.filter {
+        sameFolder($0) && (carriedKey == nil || normalizedNewTaskRepositoryIdentity($0.repositoryIdentity) == nil)
+    }
+    return byFolder.count == 1 ? byFolder[0] : nil
 }
 
 /// RN `resolveEnvironmentProjectMatch` (`new-task-project-selection.ts:49-90`):
@@ -142,14 +183,20 @@ public enum NewTaskEnvironmentPickerModel {
     /// RN `newTaskEnvironmentOptions` (`new-task-environment-options.ts:14-74`) for paired machines.
     public static func options(
         context: NewTaskContextSnapshot,
-        activeRecord: NewTaskDraftRecord?
+        activeRecord: NewTaskDraftRecord?,
+        fleetEnvironmentIds: Set<String> = []
     ) -> [NewTaskEnvironmentOption] {
         let selectedProject = activeRecord.flatMap {
             context.project(environmentId: $0.environmentId, projectId: $0.projectId)
         }
+        // RN lists every machine of the paired hosts' fleets, whatever projects it has (they load when it is picked),
+        // after the paired machines (`new-task-environment-options.ts:24-34, 78-90`).
+        let fleet = context.environments.filter { fleetEnvironmentIds.contains($0.id) }
         if isScratchOrStartLocationDraft(record: activeRecord, selectedProject: selectedProject) {
-            return context.environments.filter(\.isConnected)
+            return context.environments.filter { $0.isConnected && !fleetEnvironmentIds.contains($0.id) } + fleet
         }
+        // While a fleet machine runs the draft, every paired machine is offered: the repository may be on none of them.
+        let draftOnFleet = activeRecord?.environmentId.map(fleetEnvironmentIds.contains) ?? false
 
         let selectedRepoKey = normalizedNewTaskRepositoryIdentity(selectedProject?.repositoryIdentity)
         let selectedBasename = selectedProject.flatMap { newTaskWorkspaceFolderName($0.workspaceRoot) }
@@ -161,7 +208,7 @@ public enum NewTaskEnvironmentPickerModel {
                   managedWorktreeSourceFolder(project.workspaceRoot) == nil else {
                 return false
             }
-            if selectedRepoKey == nil && selectedBasename == nil {
+            if draftOnFleet || (selectedRepoKey == nil && selectedBasename == nil) {
                 return true
             }
             let projectRepoKey = normalizedNewTaskRepositoryIdentity(project.repositoryIdentity)
@@ -178,6 +225,7 @@ public enum NewTaskEnvironmentPickerModel {
         var result: [NewTaskEnvironmentOption] = []
         for project in context.projects {
             guard hostsSelectedRepository(project),
+                  !fleetEnvironmentIds.contains(project.environmentId),
                   !seen.contains(project.environmentId),
                   let environment = environmentsById[project.environmentId] else {
                 continue
@@ -185,27 +233,38 @@ public enum NewTaskEnvironmentPickerModel {
             seen.insert(project.environmentId)
             result.append(environment)
         }
-        return result
+        return result + fleet
     }
 
     public static func buildRows(
         context: NewTaskContextSnapshot?,
         activeRecord: NewTaskDraftRecord?,
-        switchingToEnvironmentId: String?
+        switchingToEnvironmentId: String?,
+        fleetClient: (any GoatCoreNewTaskFleetClient)? = nil
     ) -> [NewTaskEnvironmentPickerRow] {
         guard let context else { return [] }
         let selectedEnvironmentId = activeRecord?.environmentId
         let isSwitchingAny = switchingToEnvironmentId != nil
-        return options(context: context, activeRecord: activeRecord).map { env in
-            NewTaskEnvironmentPickerRow(
+        let fleetIds = Set(context.environments.map(\.id).filter { fleetClient?.fleetTarget(environmentId: $0) != nil })
+        return options(context: context, activeRecord: activeRecord, fleetEnvironmentIds: fleetIds).map { env in
+            let status = NewTaskEnvironmentStatus(environment: env)
+            let fleetTarget = fleetClient?.fleetTarget(environmentId: env.id)
+            let isFleet = fleetTarget != nil
+            let viaLabel = fleetTarget.flatMap { context.environment($0.transportEnvironmentId)?.label }
+            let isSelectable = !isFleet || status == .online
+            let canReconnect = !isFleet && status != .online
+            return NewTaskEnvironmentPickerRow(
                 id: env.id,
                 label: env.label,
                 kind: env.kind,
                 symbolName: symbolName(for: env.kind),
-                status: NewTaskEnvironmentStatus(environment: env),
+                status: status,
                 isSelected: env.id == selectedEnvironmentId,
                 isSwitching: env.id == switchingToEnvironmentId,
-                isDisabled: isSwitchingAny
+                isDisabled: isSwitchingAny || !isSelectable,
+                isFleet: isFleet,
+                viaLabel: viaLabel,
+                canReconnect: canReconnect
             )
         }
     }

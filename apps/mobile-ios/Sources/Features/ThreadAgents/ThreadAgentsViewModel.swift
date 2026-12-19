@@ -1,0 +1,90 @@
+import Foundation
+import Observation
+
+public enum ThreadAgentsState: Equatable {
+    case loading, empty, loaded, failed(String)
+}
+
+@MainActor @Observable
+public final class ThreadAgentsViewModel {
+    public let environmentID: String
+    public let threadID: String
+    private let client: any GoatCoreClientProtocol
+    private let stopOperation: @Sendable (String, AgentStopTarget) async throws -> Void
+    public var state: ThreadAgentsState = .loading
+    public var roster: ThreadAgentRoster?
+    public var stopPermission = false
+    public var permissionFailure: String?
+    public var stoppingAgentIDs: Set<String> = []
+    public var stopFailure: String?
+    public var stopFailureTitle = "Could not stop agent"
+    public var retryID = 0
+
+    public init(environmentID: String, threadID: String, client: any GoatCoreClientProtocol,
+        stopOperation: (@Sendable (String, AgentStopTarget) async throws -> Void)? = nil) {
+        self.environmentID = environmentID
+        self.threadID = threadID
+        self.client = client
+        self.stopOperation = stopOperation ?? { environmentID, target in
+            try await client.stopThreadAgent(environmentID: environmentID, target: target)
+        }
+    }
+
+    public func receive(_ roster: ThreadAgentRoster) {
+        self.roster = roster
+        state = deriveAgentTurnRoster(runs: roster.runs, agents: roster.agents) == nil ? .empty : .loaded
+    }
+    public func receiveFailure(_ message: String) { state = .failed(message) }
+    public func prepareRetry() { state = .loading; retryID += 1 }
+    public func canStop(_ target: AgentStopTarget) -> Bool {
+        stopPermission && !stoppingAgentIDs.contains(target.subagentID)
+    }
+
+    public func listen() async {
+        stopPermission = false
+        permissionFailure = nil
+        let permissionTask = Task {
+            do {
+                let allowed = try await client.canStopThreadAgents(environmentID: environmentID)
+                if !Task.isCancelled { stopPermission = allowed }
+            } catch {
+                // Permission cannot be inferred on failure; the stream still shows the roster.
+                if !Task.isCancelled {
+                    stopPermission = false
+                    permissionFailure = error.localizedDescription
+                }
+            }
+        }
+        defer { permissionTask.cancel() }
+        do {
+            for try await value in client.subscribeThreadAgents(environmentID: environmentID, threadID: threadID) {
+                if Task.isCancelled { return }
+                receive(value)
+            }
+            if !Task.isCancelled, case .loading = state { receiveFailure("The agents stream ended before a roster arrived.") }
+        } catch {
+            if !Task.isCancelled { receiveFailure(error.localizedDescription) }
+        }
+    }
+
+    public func stop(_ target: AgentStopTarget) async {
+        guard canStop(target) else { return }
+        let id = target.subagentID
+        stoppingAgentIDs.insert(id)
+        defer { stoppingAgentIDs.remove(id) }
+        do { try await stopOperation(environmentID, target) }
+        catch {
+            if case .workflow = target { stopFailureTitle = "Could not stop workflow" }
+            else { stopFailureTitle = "Could not stop agent" }
+            stopFailure = error.localizedDescription
+        }
+    }
+
+    public func row(for agent: AgentSnapshot, now: Date) -> AgentSheetRow {
+        let hosts = roster?.hostEnvironments ?? [:]
+        var row = resolveAgentSheetRow(agent, environmentID: environmentID, resolveHost: { hosts[$0] },
+            nowMs: now.timeIntervalSince1970 * 1000, metadata: roster?.metadataByAgentID[agent.id])
+        if !stopPermission { row.stop = nil; row.stopConfirmation = nil }
+        return row
+    }
+}

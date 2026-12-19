@@ -67,7 +67,7 @@ pub fn compute_next_run_ms(schedule: &StoredSchedule, now_ms: i64) -> Option<i64
             let (hour, minute) = parse_time_of_day(time_of_day).ok()?;
             compute_next_fixed_time_in_tz(&Local, hour, minute, weekdays.as_deref(), now_ms)
         }
-        StoredSchedule::Webhook { .. } => None,
+        StoredSchedule::Webhook { .. } | StoredSchedule::AppEvent { .. } => None,
     }
 }
 

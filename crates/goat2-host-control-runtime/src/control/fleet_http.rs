@@ -1,6 +1,6 @@
 //! Fleet control HTTP for the local UI (`/api/fleet/drain-state`, `cordon`, `uncordon`, `drain`,
-//! `complete-drain`, `hide`, `unhide`, `home`, `home/step-down`, `decommission`, `decommissions`)
-//! and the CORS helpers the host's HTTP routes share. Moved out of the goat2-host facade (#4438).
+//! `complete-drain`, `hide`, `unhide`, `home`, `home/step-down`, `voters`, `decommission`,
+//! `decommissions`) and the CORS helpers the host's HTTP routes share.
 
 use axum::Router;
 use axum::routing::get;
@@ -9,51 +9,9 @@ use serde_json::json;
 
 use crate::core::Host;
 
-pub fn attach_origin_cors(
-    guard: &crate::http_guard::HttpGuard,
-    headers: &axum::http::HeaderMap,
-    response: &mut axum::response::Response,
-) {
-    use axum::http::{HeaderValue, header};
-    // Validate `Origin` against the exact local/desktop allowlist before echoing CORS headers.
-    if let Some(origin) = guard.allowed_origin_header(headers) {
-        response
-            .headers_mut()
-            .insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
-        response
-            .headers_mut()
-            .insert(header::VARY, HeaderValue::from_static("Origin"));
-    }
-}
-
-pub fn cors_preflight_response(
-    guard: &crate::http_guard::HttpGuard,
-    headers: &axum::http::HeaderMap,
-    allow_methods: &'static str,
-    allow_headers: &'static str,
-) -> axum::response::Response {
-    use axum::http::{HeaderValue, StatusCode, header};
-    use axum::response::IntoResponse;
-    if headers.contains_key(header::ORIGIN) && guard.allowed_origin_header(headers).is_none() {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    let mut response = StatusCode::NO_CONTENT.into_response();
-    attach_origin_cors(guard, headers, &mut response);
-    let h = response.headers_mut();
-    h.insert(
-        header::ACCESS_CONTROL_ALLOW_METHODS,
-        HeaderValue::from_static(allow_methods),
-    );
-    h.insert(
-        header::ACCESS_CONTROL_ALLOW_HEADERS,
-        HeaderValue::from_static(allow_headers),
-    );
-    h.insert(
-        header::ACCESS_CONTROL_MAX_AGE,
-        HeaderValue::from_static("600"),
-    );
-    response
-}
+mod cors;
+pub use cors::{attach_origin_cors, cors_preflight_response};
+use cors::{json_err, surface_to_http};
 
 const FLEET_MUTATION_MAX_BODY_BYTES: usize = 64 * 1024;
 
@@ -89,6 +47,15 @@ struct FleetStepDownBody {
     target_node_id: Option<String>,
 }
 
+/// `POST /api/fleet/voters`: sets the exact Raft voter set (`1`, `3`, or `5` machines; #6394).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct FleetSetVotersBody {
+    voter_node_ids: Vec<String>,
+    #[serde(default)]
+    confirm_shrink: bool,
+}
+
 /// `POST /api/fleet/decommission` (#4437): the person's Fleet dialog.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -112,25 +79,9 @@ fn fleet_auth_ok(headers: &axum::http::HeaderMap, ui_token: &str) -> bool {
         .is_some_and(|given| goat2_host_kit::util::token_eq(given, ui_token))
 }
 
-fn json_err(
-    status: axum::http::StatusCode,
-    reason: &'static str,
-    message: &'static str,
-) -> axum::response::Response {
-    use axum::response::IntoResponse;
-    (
-        status,
-        axum::Json(json!({
-            "status": "error",
-            "error": { "code": "invalid_request", "reason": reason, "message": message, "retryable": false }
-        })),
-    )
-        .into_response()
-}
-
-fn hub_result_to_surface(
+fn hub_result_to_surface<T: serde::Serialize>(
     host: &Host,
-    res: Result<crate::control_plane::HubMutationOutcome, crate::control_plane::HubOpError>,
+    res: Result<T, crate::control_plane::HubOpError>,
 ) -> crate::api::SurfaceResult {
     use crate::api::{ErrorCode, SurfaceError, SurfaceResult};
     use crate::control_plane::HubOpErrorKind;
@@ -173,40 +124,6 @@ fn fleet_snapshot_or_err(
             }
             .into(),
         )),
-    }
-}
-
-fn surface_to_http(res: crate::api::SurfaceResult) -> axum::response::Response {
-    use axum::http::StatusCode;
-    use axum::response::IntoResponse;
-    match res {
-        crate::api::SurfaceResult::Ok { value, .. } => (
-            StatusCode::OK,
-            axum::Json(json!({ "status": "ok", "value": value })),
-        )
-            .into_response(),
-        crate::api::SurfaceResult::Error { error } => {
-            let status = match error.code {
-                crate::api::ErrorCode::InvalidRequest => StatusCode::BAD_REQUEST,
-                crate::api::ErrorCode::NotFound => StatusCode::NOT_FOUND,
-                crate::api::ErrorCode::PermissionDenied => StatusCode::FORBIDDEN,
-                crate::api::ErrorCode::Conflict | crate::api::ErrorCode::FailedPrecondition => {
-                    StatusCode::CONFLICT
-                }
-                crate::api::ErrorCode::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
-                _ => StatusCode::INTERNAL_SERVER_ERROR,
-            };
-            (
-                status,
-                axum::Json(json!({ "status": "error", "error": error })),
-            )
-                .into_response()
-        }
-        crate::api::SurfaceResult::NeedsHuman { handoff, next, .. } => (
-            StatusCode::CONFLICT,
-            axum::Json(json!({ "status": "needs_human", "handoff": handoff, "next": next })),
-        )
-            .into_response(),
     }
 }
 
@@ -493,7 +410,7 @@ pub fn fleet_control_router(
                     Err(err) => return *err,
                 };
                 if host.control_plane().is_auto() {
-                    return hub_result_to_surface(
+                    return hub_result_to_surface::<()>(
                         &host,
                         Err(crate::control_plane::HubOpError {
                             kind: crate::control_plane::HubOpErrorKind::FailedPrecondition,
@@ -513,6 +430,37 @@ pub fn fleet_control_router(
                         },
                     )
                     .await;
+                hub_result_to_surface(&host, res)
+            },
+        )
+        .await
+    }
+
+    async fn post_set_voters(
+        State(s): State<FleetControlState>,
+        h: HeaderMap,
+        b: Body,
+    ) -> axum::response::Response {
+        handle_json_post::<FleetSetVotersBody, _>(
+            &s,
+            &h,
+            b,
+            "request body must be a voter membership request",
+            |host, p| async move {
+                let snapshot = match fleet_snapshot_or_err(&host) {
+                    Ok(snap) => snap,
+                    Err(err) => return *err,
+                };
+                let request = crate::control_plane::SetVotersRequest {
+                    voter_node_ids: p.voter_node_ids,
+                    confirm_shrink: p.confirm_shrink,
+                };
+                let cp = host.control_plane();
+                let res = if cp.is_auto() {
+                    host.bot_runtime().set_hub_voters(&host, request).await
+                } else {
+                    cp.set_hub_voters(&snapshot, request).await
+                };
                 hub_result_to_surface(&host, res)
             },
         )
@@ -606,6 +554,10 @@ pub fn fleet_control_router(
         .route(
             "/api/fleet/home/step-down",
             post(post_step_down_home).options(preflight_post),
+        )
+        .route(
+            "/api/fleet/voters",
+            post(post_set_voters).options(preflight_post),
         )
         .with_state(FleetControlState {
             host,

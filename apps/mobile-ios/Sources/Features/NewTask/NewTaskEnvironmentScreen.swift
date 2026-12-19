@@ -6,22 +6,28 @@ public struct NewTaskEnvironmentScreen: View {
     @Environment(\.goatHaptics) private var haptics
     @Bindable private var flow: NewTaskFlowStore
     private let onBack: () -> Void
+    private let onReplaceWithProjectPicker: (() -> Void)?
 
     @State private var switchingToEnvironmentId: String?
+    @State private var expandedEnvironmentIDs: Set<String> = []
+    @State private var reconnectingEnvironmentIDs: Set<String> = []
 
     public init(
         flow: NewTaskFlowStore,
-        onBack: @escaping () -> Void
+        onBack: @escaping () -> Void,
+        onReplaceWithProjectPicker: (() -> Void)? = nil
     ) {
         self.flow = flow
         self.onBack = onBack
+        self.onReplaceWithProjectPicker = onReplaceWithProjectPicker
     }
 
     private var rows: [NewTaskEnvironmentPickerRow] {
         NewTaskEnvironmentPickerModel.buildRows(
             context: flow.context,
             activeRecord: flow.activeRecord,
-            switchingToEnvironmentId: switchingToEnvironmentId
+            switchingToEnvironmentId: switchingToEnvironmentId,
+            fleetClient: flow.client as? any GoatCoreNewTaskFleetClient
         )
     }
 
@@ -78,54 +84,98 @@ public struct NewTaskEnvironmentScreen: View {
     }
 
     private func environmentRow(_ row: NewTaskEnvironmentPickerRow) -> some View {
-        Button {
-            select(row)
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: row.symbolName)
-                    .font(.system(size: 18, weight: .medium))
-                    .foregroundStyle(palette.iconMuted.color)
-                    .frame(width: 24, height: 24)
-                    .accessibilityHidden(true)
+        let isExpanded = !row.isFleet && expandedEnvironmentIDs.contains(row.id)
+        let isReconnecting = reconnectingEnvironmentIDs.contains(row.id)
+        let isDimmed = row.isFleet && row.isDisabled && !row.isSwitching
 
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(row.label)
-                        .font(GoatTokens.Typography.rowTitle)
-                        .foregroundStyle(palette.foreground.color)
-                        .lineLimit(1)
-
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(statusDotColor(for: row.status))
-                            .frame(width: 6, height: 6)
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 0) {
+                Button {
+                    select(row)
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: row.symbolName)
+                            .font(.system(size: 18, weight: .medium))
+                            .foregroundStyle(palette.iconMuted.color)
+                            .frame(width: 24, height: 24)
                             .accessibilityHidden(true)
-                        Text(row.statusLabel)
-                            .font(GoatTokens.Typography.caption)
-                            .foregroundStyle(palette.foregroundMuted.color)
-                            .lineLimit(2)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
 
-                if row.isSwitching {
-                    ProgressView()
-                        .controlSize(.small)
-                } else if row.isSelected {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(palette.icon.color)
-                        .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(row.label)
+                                .font(GoatTokens.Typography.rowTitle)
+                                .foregroundStyle(palette.foreground.color)
+                                .lineLimit(1)
+
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(statusDotColor(for: row.status))
+                                    .frame(width: 6, height: 6)
+                                    .accessibilityHidden(true)
+                                Text(row.statusLabel)
+                                    .font(GoatTokens.Typography.caption)
+                                    .foregroundStyle(palette.foregroundMuted.color)
+                                    .lineLimit(2)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                        if row.isSwitching {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else if row.isSelected {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(palette.icon.color)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .padding(.leading, 16)
+                    .padding(.trailing, row.isFleet ? 16 : 8)
+                    .padding(.vertical, 12)
+                    .frame(minHeight: 64)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(GoatPlainChromeButtonStyle())
+                .disabled(row.isDisabled)
+                .opacity(isDimmed ? 0.5 : 1)
+                .accessibilityLabel("\(row.label), \(row.statusLabel)")
+                .accessibilityAddTraits(row.isSelected ? [.isButton, .isSelected] : [.isButton])
+
+                if !row.isFleet {
+                    Button {
+                        if isExpanded {
+                            expandedEnvironmentIDs.remove(row.id)
+                        } else {
+                            expandedEnvironmentIDs.insert(row.id)
+                        }
+                    } label: {
+                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(palette.iconMuted.color)
+                            .frame(minWidth: GoatTokens.Layout.minTouchTarget, minHeight: GoatTokens.Layout.minTouchTarget)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(GoatPlainChromeButtonStyle())
+                    .accessibilityLabel("\(isExpanded ? "Hide" : "Show") connection details for \(row.label)")
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .frame(minHeight: 64)
-            .contentShape(Rectangle())
+
+            if isExpanded {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(row.statusLabel)
+                        .font(GoatTokens.Typography.caption)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                    if row.canReconnect {
+                        GoatSecondaryButton(isReconnecting ? "Reconnecting…" : "Reconnect now") {
+                            reconnect(row.id)
+                        }
+                        .disabled(isReconnecting)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 14)
+            }
         }
-        .buttonStyle(GoatPlainChromeButtonStyle())
-        .disabled(row.isDisabled)
-        .accessibilityLabel("\(row.label), \(row.statusLabel)")
-        .accessibilityAddTraits(row.isSelected ? [.isButton, .isSelected] : [.isButton])
     }
 
     private var emptyView: some View {
@@ -162,15 +212,33 @@ public struct NewTaskEnvironmentScreen: View {
     }
 
     private func select(_ row: NewTaskEnvironmentPickerRow) {
-        guard switchingToEnvironmentId == nil else { return }
+        guard switchingToEnvironmentId == nil, !row.isDisabled else { return }
         haptics?.selectionTick()
         switchingToEnvironmentId = row.id
         Task {
             defer { switchingToEnvironmentId = nil }
-            let switched = await flow.selectEnvironment(environmentId: row.id)
-            if switched {
+            switch await flow.selectEnvironmentOutcome(environmentId: row.id) {
+            case .switched:
                 onBack()
+            case .chooseProject:
+                if let onReplaceWithProjectPicker {
+                    onReplaceWithProjectPicker()
+                } else {
+                    flow.openRoute(.newTaskProject(defaultMachine: false))
+                }
+            case .failed:
+                break
             }
+        }
+    }
+
+    private func reconnect(_ environmentId: String) {
+        guard !reconnectingEnvironmentIDs.contains(environmentId) else { return }
+        reconnectingEnvironmentIDs.insert(environmentId)
+        Task {
+            defer { reconnectingEnvironmentIDs.remove(environmentId) }
+            _ = try? await flow.client.reconnectMachine(id: environmentId)
+            _ = await flow.refreshContext()
         }
     }
 }

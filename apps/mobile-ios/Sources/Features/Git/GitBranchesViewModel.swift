@@ -133,7 +133,7 @@ public final class GitBranchesViewModel {
         } catch {
             if !feedbackStore.isRunning(for: thread) {
                 feedbackStore.recordFailure(
-                    title: "Could not load more branches",
+                    title: ThreadGitActionFeedbackStore.defaultFailureTitle,
                     description: error.localizedDescription,
                     for: thread
                 )
@@ -155,6 +155,7 @@ public final class GitBranchesViewModel {
         do {
             status = try await client.createThreadGitBranch(thread: thread, branchName: sanitized)
             newBranchName = ""
+            feedbackStore.recordStatusChange(for: thread)
             feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
             return true
         } catch is CancellationError {
@@ -162,7 +163,7 @@ public final class GitBranchesViewModel {
             return false
         } catch {
             feedbackStore.recordFailure(
-                title: "Could not create branch",
+                title: ThreadGitActionFeedbackStore.defaultFailureTitle,
                 description: error.localizedDescription,
                 for: thread,
                 actionToken: token
@@ -187,6 +188,7 @@ public final class GitBranchesViewModel {
                 input: ThreadGitCreateWorktreeInput(baseBranch: baseBranch, newBranch: newBranch)
             )
             worktreeBranchName = ""
+            feedbackStore.recordStatusChange(for: thread)
             feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
             return true
         } catch is CancellationError {
@@ -194,7 +196,7 @@ public final class GitBranchesViewModel {
             return false
         } catch {
             feedbackStore.recordFailure(
-                title: "Could not create worktree",
+                title: ThreadGitActionFeedbackStore.defaultFailureTitle,
                 description: error.localizedDescription,
                 for: thread,
                 actionToken: token
@@ -211,6 +213,7 @@ public final class GitBranchesViewModel {
         let token = feedbackStore.beginRunning(label: "Switching branch", for: thread)
         do {
             status = try await client.checkoutThreadGitBranch(thread: thread, branchName: branch.name)
+            feedbackStore.recordStatusChange(for: thread)
             feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
             return true
         } catch is CancellationError {
@@ -218,7 +221,7 @@ public final class GitBranchesViewModel {
             return false
         } catch {
             feedbackStore.recordFailure(
-                title: "Could not switch branch",
+                title: ThreadGitActionFeedbackStore.defaultFailureTitle,
                 description: error.localizedDescription,
                 for: thread,
                 actionToken: token

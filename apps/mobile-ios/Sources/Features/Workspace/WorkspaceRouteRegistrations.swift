@@ -11,7 +11,8 @@ extension WorkspaceViewModel {
             return AnyView(
                 ThreadDetailView(
                     viewModel: self.detailViewModel(for: ref.threadId, machineID: machineID),
-                    destinations: self.threadChromeDestinations(for: ref)
+                    destinations: self.threadChromeDestinations(for: ref),
+                    boardService: self.threadBoardService
                 )
             )
         }

@@ -75,9 +75,7 @@ final class S8P8TerminalOutputHookTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), payload.text)
 
         // Mounted ThreadDetailViewModel syncs the newly attached terminal output without losing draft text.
-        for _ in 0..<20 where !vm.stagedAttachments.contains(where: { $0.id == attached.id }) {
-            await Task.yield()
-        }
+        await waitUntilPolled("terminal attachment staged") { vm.stagedAttachments.contains(where: { $0.id == attached.id }) }
         XCTAssertEqual(vm.draftText, "Please inspect this output")
         XCTAssertEqual(vm.stagedAttachments.map(\.id), [attached.id])
 

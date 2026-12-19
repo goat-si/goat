@@ -13,7 +13,8 @@ public enum WorkspaceSlot: Hashable, Sendable {
 /// stack, the way react-native-screens nests pushes inside a presented modal.
 public struct GoatPresentedLayer: Identifiable, Hashable, Sendable {
     public let id: UUID
-    public let root: GoatRoute
+    /// Replaced in place when a link refills the open form (RN `REPLACE_PARAMS`), so the sheet stays presented.
+    public internal(set) var root: GoatRoute
     public var path: [GoatRoute]
 
     init(root: GoatRoute) {
@@ -81,6 +82,8 @@ public final class GoatNavigator {
     /// on screen right now (a branch checkout in flight). Every navigation that would drop such a route from the
     /// root path or any presented stack is refused as a whole, before any state changes.
     @ObservationIgnored public var removalGuard: (@MainActor (GoatRoute) -> Bool)?
+    /// The URL schemes `open(url:)` takes: the ones this build registers (`GoatDeepLink.appSchemes`).
+    @ObservationIgnored public var linkSchemes: Set<String> = GoatDeepLink.appSchemes
     /// Receives `goat2://new?prompt=...` links (RN `usePromptLinkResolver`). Links that arrive before a handler is
     /// installed wait in `pendingPromptLink` and are delivered when it is set.
     @ObservationIgnored public var promptLinkHandler: (@MainActor (Result<NewThreadLink, PromptLinkError>) -> Void)? {
@@ -135,6 +138,9 @@ public final class GoatNavigator {
         guard ensureDrawable(route) else { return false }
         switch route.presentation {
         case .card:
+            // RN `navigate` (React Navigation 7.5) updates the focused screen of the same name in place; the open file at
+            // another line takes its own place and scrolls (P14B-02). Other files push, as RN's folder screen does.
+            if replacesFocusedFile(with: route) { return true }
             if presentations.isEmpty {
                 path.append(route)
             } else {
@@ -142,6 +148,19 @@ public final class GoatNavigator {
             }
         case .formSheet, .fullScreenModal:
             presentations.append(GoatPresentedLayer(root: route))
+        }
+        return true
+    }
+
+    private func replacesFocusedFile(with route: GoatRoute) -> Bool {
+        guard case .threadFile = route else { return false }
+        if presentations.isEmpty {
+            guard let top = path.last, top.screenIdentity == route.screenIdentity else { return false }
+            path[path.count - 1] = route
+        } else {
+            let layer = presentations.count - 1
+            guard let top = presentations[layer].path.last, top.screenIdentity == route.screenIdentity else { return false }
+            presentations[layer].path[presentations[layer].path.count - 1] = route
         }
         return true
     }

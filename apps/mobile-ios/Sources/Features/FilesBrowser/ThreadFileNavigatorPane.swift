@@ -78,6 +78,8 @@ public struct ThreadFileNavigatorPane: View {
     private let context: GoatFilesContext
     private let rootDirectoryPath: String?
     private let selectedPath: String?
+    /// The header's subtitle, the files' project (RN `subtitle={props.projectName}`, `:205-206`); set by the shell.
+    private let subtitle: String?
     private let onSelectFile: (String) -> Void
     private let onClose: () -> Void
 
@@ -86,6 +88,7 @@ public struct ThreadFileNavigatorPane: View {
         rootDirectoryPath: String? = nil,
         client: any GoatCoreClientProtocol,
         selectedPath: String?,
+        subtitle: String? = nil,
         onSelectFile: @escaping (String) -> Void,
         onClose: @escaping () -> Void
     ) {
@@ -93,6 +96,7 @@ public struct ThreadFileNavigatorPane: View {
         self.context = context
         self.rootDirectoryPath = rootDirectoryPath
         self.selectedPath = selectedPath
+        self.subtitle = subtitle
         self.onSelectFile = onSelectFile
         self.onClose = onClose
     }
@@ -107,6 +111,7 @@ public struct ThreadFileNavigatorPane: View {
             .background(palette.screen.color.ignoresSafeArea())
             .searchable(text: $browser.searchQuery, prompt: "Search files")
             .navigationTitle("Files")
+            .modifier(FileNavigatorSubtitle(subtitle: subtitle))
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -130,5 +135,22 @@ public struct ThreadFileNavigatorPane: View {
         }
         .onChange(of: context) { _, next in model.show(context: next, rootDirectoryPath: rootDirectoryPath) }
         .onChange(of: rootDirectoryPath) { _, next in model.show(context: context, rootDirectoryPath: next) }
+    }
+}
+
+/// iOS 26 shows the header's subtitle line; earlier systems show none, as RN's native header does.
+private struct FileNavigatorSubtitle: ViewModifier {
+    let subtitle: String?
+
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        if #available(iOS 26.0, *), let subtitle {
+            content.navigationSubtitle(subtitle)
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
     }
 }

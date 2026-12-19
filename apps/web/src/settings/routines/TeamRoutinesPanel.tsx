@@ -73,6 +73,7 @@ function toRoutineSchedule(schedule: ScheduledTaskSchedule): RoutineSchedule {
     const weekdays = normalizeWeekdays(schedule.weekdays);
     return { type: "fixed_time", timeOfDay: schedule.timeOfDay, ...(weekdays ? { weekdays } : {}) };
   }
+  if (schedule.type === "app_event") return schedule;
   return {
     type: "webhook",
     ...(schedule.signature?.secretSet !== undefined ? { signatureSet: schedule.signature.secretSet } : {}),

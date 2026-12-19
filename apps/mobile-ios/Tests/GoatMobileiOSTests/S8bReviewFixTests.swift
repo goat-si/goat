@@ -107,14 +107,14 @@ final class S8bReviewFixTests: XCTestCase {
         vm.draftText = "x"
         XCTAssertNil(vm.draftPersistenceError)
         scheduler.fireAll()
-        for _ in 0..<20 where vm.draftPersistenceError == nil { await Task.yield() }
+        await waitUntilPolled("draft persistence error") { vm.draftPersistenceError != nil }
         XCTAssertNotNil(vm.draftPersistenceError)
     }
 
     /// R2 P1: a typed /side without an opener is refused with the RN title, never sent into the parent thread.
     @MainActor
     func testTypedSideWithoutOpenerIsRefused() async {
-        let client = PreviewGoatCoreClient()
+        let client = PreviewGoatCoreClient().settlingPendingQuestions()
         let vm = ThreadDetailViewModel(threadID: "thr-ios-scaffold", machineID: "mac-studio", client: client)
         await vm.load()
         vm.draftText = "/side hello"

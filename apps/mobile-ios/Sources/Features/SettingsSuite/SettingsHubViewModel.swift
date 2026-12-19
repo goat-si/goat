@@ -33,7 +33,9 @@ public struct SystemNotificationPermissionReader: SettingsNotificationPermission
 public final class SettingsHubViewModel {
     public private(set) var machines: [SettingsHubMachine] = []
     public private(set) var notificationPermission: SettingsNotificationPermission = .checking
-    public private(set) var scope = SettingsScopeSelection()
+    /// The shared Settings scope (pages read the same store).
+    public var scope: SettingsScopeSelection { scopeStore.selection }
+    @ObservationIgnored private let scopeStore: SettingsScopeStore
     public let capabilities: SettingsHostCapabilities
     public let preferences: SettingsPreferences
     /// RN `reviewOpen` (MobileSetupChecklistSection.tsx:92): Show on a finished checklist opens it for this visit.
@@ -56,8 +58,10 @@ public final class SettingsHubViewModel {
         permissionReader: any SettingsNotificationPermissionReading,
         probeBotHome: (@MainActor () async throws -> Bool)? = nil,
         canOpen: @escaping @MainActor (SettingsRouteName) -> Bool = { _ in true },
+        scopeStore: SettingsScopeStore = SettingsScopeStore(),
         onOpen: @escaping @MainActor (SettingsRouteRequest) -> Void
     ) {
+        self.scopeStore = scopeStore
         self.canOpen = canOpen
         self.probeBotHome = probeBotHome
         self.loadMachines = loadMachines
@@ -140,20 +144,20 @@ public final class SettingsHubViewModel {
     public var connectedMachines: [SettingsHubMachine] { machines.filter(\.isOnline) }
 
     public func toggleEnvironment(_ id: String) {
-        scope.toggleEnvironment(id, connected: connectedMachines.map(\.id), known: machines.map(\.id))
+        scopeStore.selection.toggleEnvironment(id, connected: connectedMachines.map(\.id), known: machines.map(\.id))
     }
 
     public func selectAllEnvironments() {
-        scope.selectAllEnvironments()
+        scopeStore.selection.selectAllEnvironments()
     }
 
     public func selectProject(_ key: String?) {
-        scope.selectProject(key)
+        scopeStore.selection.selectProject(key)
     }
 
     /// The shell calls this when the Settings tab closes.
     public func settingsClosed() {
-        scope.reset()
+        scopeStore.selection.reset()
         checklistReviewOpen = false
     }
 

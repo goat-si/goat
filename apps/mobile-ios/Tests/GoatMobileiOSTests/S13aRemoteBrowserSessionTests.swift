@@ -179,17 +179,11 @@ extension S13aRemoteBrowserSessionTests {
         let service = OverlappingLoadsService()
         let model = RemoteBrowserViewModel(service: service, threadId: "thread")
         let oldLoad = Task { await model.load() }
-        for _ in 0..<10_000 {
-            if await service.hasHeldLoad() { break }
-            await Task.yield()
-        }
+        await waitUntilPolled("held load") { await service.hasHeldLoad() }
         let held = await service.hasHeldLoad()
         XCTAssertTrue(held)
         await service.base.pushSessionState(.connected(generation: 2))
-        for _ in 0..<10_000 {
-            if model.loadState == .live { break }
-            await Task.yield()
-        }
+        await waitUntilPolled("browser live") { model.loadState == .live }
         XCTAssertEqual(model.loadState, .live)
         XCTAssertEqual(model.capabilities, .all)
         await service.releaseOldLoad()

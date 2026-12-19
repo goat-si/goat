@@ -39,6 +39,28 @@ macro_rules! client_frame_thread_lifecycle {
                 #[ts(optional)]
                 option_id: Option<String>,
             },
+            /// A person's short chat reply to the one approval card they see ("yes", "y", "approve",
+            /// "승인", "허용", "응", "ㅇㅇ" accept; "no", "n", "deny", "reject", "거절", "취소" decline),
+            /// sent instead of `send_input` only when the composer shows exactly one card that is
+            /// eligible for a chat answer. The host answers that card once (`accept` or
+            /// `decline`), starts no turn and grants nothing beyond this request. Refusals:
+            /// `invalid_request` ("Approval card changed; tap the card to review.") when the
+            /// binding no longer matches the thread's single open request or that request cannot
+            /// be answered from chat; `not_allowed` for any caller other than the owner's local
+            /// app or a listed owner phone; `invalid_params` for text that is not exactly one of
+            /// the words above (send it with `send_input` as a normal message).
+            SendChatApproval {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                thread_id: ThreadId,
+                #[schemars(length(max = 64))]
+                text: String,
+                chat_approval_binding: crate::ChatApprovalTargetBinding,
+            },
             /// Retry without typing a new message: a workspace_preparation failure, or a run the host
             /// stopped because its provider did not recover (the card's providerWait is exhausted): that
             /// run's messages are sent again as follow-ups (once per run and message, so a repeated Retry

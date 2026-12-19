@@ -10,6 +10,13 @@ public enum ThreadGoatBotVisibility {
     ]
 
     public static func isGoatBotThread(id: String) -> Bool {
-        prefixes.contains { id.hasPrefix($0) }
+        let raw = rawThreadID(id)
+        return prefixes.contains { raw.hasPrefix($0) }
+    }
+
+    /// The host's own thread id: the live client scopes ids to their host as `<environment>::<raw id>`.
+    static func rawThreadID(_ id: String) -> String {
+        guard let range = id.range(of: "::") else { return id }
+        return String(id[range.upperBound...])
     }
 }

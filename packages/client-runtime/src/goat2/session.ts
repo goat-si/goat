@@ -94,6 +94,7 @@ import { registerGoat2RemoteLiveAccessMethods } from "./remoteLiveAccessMethods.
 import { registerGoat2ScheduledTaskMethods } from "./scheduledTasksMethods.ts";
 import { registerGoat2SlackChannelMethods } from "./slackChannelMethods.ts";
 import { registerGoat2UnifiedBotChannelMethods } from "./unifiedBotChannelMethods.ts";
+import { registerGoat2UnifiedBotApiMethods } from "./unifiedBotChannelMethods.ts";
 import {
   executionSettingsFromFrame,
   GOAT2_PHONE_CAPABILITY_MODEL_FAVORITES,
@@ -275,6 +276,8 @@ export type Goat2PhoneCapability =
 export const GOAT2_PHONE_CAPABILITIES_METHOD = "goat2.phoneCapabilities" as const;
 /** The paired host's `host_status.softDeleteReceipts` (true, false, or null before a status / from an older host). */
 export const GOAT2_SOFT_DELETE_RECEIPTS_METHOD = "goat2.softDeleteReceipts" as const;
+/** The paired host's `host_status.mobileRoutineCrud` (true, false, or null before a status / from an older host). */
+export const GOAT2_MOBILE_ROUTINE_CRUD_METHOD = "goat2.mobileRoutineCrud" as const;
 /** The paired host's `host_status.lanConnections` (Part 8 TS-4): `{ known: false }` before a status, else the status or null. */
 export const GOAT2_LAN_CONNECTIONS_METHOD = "goat2.lanConnections" as const;
 export const GOAT2_OPEN_MACHINE_METHOD = "goat2.openMachine" as const;
@@ -901,6 +904,7 @@ export const registerGoat2MemoryLibraryMethods = () => ({
 export const registerGoat2MachineMethods = () => ({
   [GOAT2_PHONE_CAPABILITIES_METHOD]: (wire: Wire) => readGoat2PhoneCapabilities(wire),
   [GOAT2_SOFT_DELETE_RECEIPTS_METHOD]: (wire: Wire) => Effect.sync(() => wire.softDeleteReceipts()),
+  [GOAT2_MOBILE_ROUTINE_CRUD_METHOD]: (wire: Wire) => wire.awaitMobileRoutineCrud(),
   [GOAT2_LAN_CONNECTIONS_METHOD]: (wire: Wire) => Effect.sync(() => wire.lanConnections()),
   [GOAT2_OPEN_MACHINE_METHOD]: (wire: Wire, input: unknown) =>
     openGoat2Machine(wire, input as OpenGoat2MachineInput),
@@ -990,6 +994,7 @@ export const goat2Methods: Record<
   registerGoat2ScheduledTaskMethods(),
   registerGoat2SlackChannelMethods(),
   registerGoat2UnifiedBotChannelMethods(),
+  registerGoat2UnifiedBotApiMethods(),
   registerGoat2NotificationsMethods(),
   registerGoat2RemoteLiveAccessMethods(),
 );

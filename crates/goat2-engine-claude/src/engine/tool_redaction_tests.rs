@@ -49,6 +49,7 @@ pub(super) fn test_inner_with_events(
         usage_cache: ClaudeUsageCache::default(),
         model_routes: ClaudeModelRoutes::default(),
         strict_mcp_only_tools: None,
+        bot_api_confined: false,
         state: Mutex::new(State {
             session_id: "sess-redaction-test".into(),
             model: CompiledModel::compile(&goat2_contracts::ModelSelection {

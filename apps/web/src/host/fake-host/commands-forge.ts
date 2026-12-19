@@ -624,6 +624,7 @@ export abstract class FakeHostForgeCommands extends FakeHostThreadCommands {
       case "test_webhook_task":
       case "replay_webhook_delivery":
       case "rotate_webhook_token":
+      case "rotate_scheduled_task_webhook_token":
         return this.fail("not_available", "Scheduled tasks are not available on the demo host.");
       case "board_action":
         throw new Error("Board actions must be handled by the connection dispatcher");

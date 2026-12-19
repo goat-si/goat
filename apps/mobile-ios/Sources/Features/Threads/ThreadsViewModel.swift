@@ -195,10 +195,18 @@ public final class ThreadsViewModel {
             .filter { seen.insert($0.key).inserted }
     }
 
-    /// The chosen project's label; a key no listed thread carries reads as its own label unless it is an id.
+    /// RN `findHomeProjectScope` (`HomeScreen.tsx:421-426,506`): the chosen project when a listed project carries its
+    /// key; a stale key (an archived project, another machine's project) reads as all projects in the list.
+    public func scopedProjectKey(in options: [ThreadProjectOption]) -> String? {
+        guard let key = selectedProjectName, options.contains(where: { $0.key == key }) else { return nil }
+        return key
+    }
+
+    /// The chosen project's label, or nil (All projects) for a stale key, as RN's chip reads only a listed project
+    /// (`ThreadListFilters.tsx:320-322,404`); no piece of the key ever prints.
     public func selectedProjectLabel(in options: [ThreadProjectOption]) -> String? {
-        guard let key = selectedProjectName else { return nil }
-        return options.first { $0.key == key }?.label ?? ThreadProjectLabel.folderLabel(nil, key) ?? "Project"
+        guard let key = scopedProjectKey(in: options) else { return nil }
+        return options.first(where: { $0.key == key })?.label
     }
 
     // MARK: Search (RN ThreadsTabHeader.tsx:40-118)
@@ -234,7 +242,7 @@ public final class ThreadsViewModel {
         input.lifecycle = lifecycle
         input.searchQuery = isSearchPresented ? searchQuery : ""
         input.machineID = selectedMachineID
-        input.projectName = showsTerminals ? nil : selectedProjectName
+        input.projectName = showsTerminals ? nil : scopedProjectKey(in: projectOptions(from: threads))
         input.preferences = preferences.shelves
         input.selectedThreadID = selectedThreadID
         input.priorityHolds = priorityHolds
@@ -253,20 +261,82 @@ public final class ThreadsViewModel {
         }
     }
 
-    /// Clear read threads: drop held rows that no longer qualify on their own.
-    public func clearReadThreads(threads: [ThreadSummary]) {
-        priorityHolds = priorityHolds.filter { id, _ in
-            guard let thread = threads.first(where: { $0.id == id }) else { return false }
+    /// RN `selectPriorityClear` (`threadListPriority.ts:256-291`): a held row with no rank of its own is released; a
+    /// Priority row with an unseen completion or a wake (rank 2) is released and marked read where this connection
+    /// may operate it and the read call exists. Requests and work in progress stay. Only the rows this layout's
+    /// Priority header shows are considered (`thread-list-v2-priority-header.tsx:32-47`).
+    public func priorityClearPlan(threads: [ThreadSummary]) -> ThreadsPriorityClearPlan {
+        let priorityIDs = layout(threads: threads, selectedThreadID: nil).priorityThreadIDs
+        var release = Set(priorityIDs.filter { id in
+            guard priorityHolds[id] != nil, let thread = threads.first(where: { $0.id == id }) else { return false }
             let life = lifecycle.lifecycle(for: id)
-            return ThreadListPartition.priorityRank(thread, lifecycle: life, settled: life.settled, heldSettled: nil) != nil
+            return ThreadListPartition.priorityRank(thread, lifecycle: life, settled: life.settled, heldSettled: nil) == nil
+        })
+        var markRead: [String] = []
+        if lifecycle.calls.contains(.markRead) {
+            for id in priorityIDs {
+                guard let thread = threads.first(where: { $0.id == id }) else { continue }
+                let life = lifecycle.lifecycle(for: id)
+                guard life.canOperate,
+                      ThreadListPartition.priorityRank(thread, lifecycle: life, settled: life.settled, heldSettled: nil) == 2
+                else { continue }
+                markRead.append(id)
+                release.insert(id)
+            }
         }
+        return ThreadsPriorityClearPlan(releaseIDs: release.sorted(), markReadIDs: markRead)
     }
 
     public func canClearRead(threads: [ThreadSummary]) -> Bool {
-        priorityHolds.keys.contains { id in
-            guard let thread = threads.first(where: { $0.id == id }) else { return true }
+        !priorityClearPlan(threads: threads).isEmpty
+    }
+
+    /// Clear read threads: release the plan's rows, then mark its rows read.
+    public func clearReadThreads(threads: [ThreadSummary], client: any GoatCoreClientProtocol,
+                                 refresh: @escaping @MainActor () async -> Void) async {
+        await runPriorityRead(priorityClearPlan(threads: threads), threads: threads, client: client, refresh: refresh)
+    }
+
+    /// RN `selectPriorityMarkReadTargets` (`threadListPriority.ts:228-248`): every Priority row, whatever its rank, with an
+    /// unseen completion or a wake that this connection may operate; each is released and visited with the single-row
+    /// read call (RN has no bulk call).
+    public func priorityMarkAllPlan(threads: [ThreadSummary]) -> ThreadsPriorityClearPlan {
+        guard lifecycle.calls.contains(.markRead) else { return ThreadsPriorityClearPlan(releaseIDs: [], markReadIDs: []) }
+        let targets = layout(threads: threads, selectedThreadID: nil).priorityThreadIDs.filter { id in
+            guard let thread = threads.first(where: { $0.id == id }) else { return false }
             let life = lifecycle.lifecycle(for: id)
-            return ThreadListPartition.priorityRank(thread, lifecycle: life, settled: life.settled, heldSettled: nil) == nil
+            return life.canOperate && (thread.unreadCount > 0 || life.isWoke)
+        }
+        return ThreadsPriorityClearPlan(releaseIDs: targets, markReadIDs: targets)
+    }
+
+    public func canMarkAllRead(threads: [ThreadSummary]) -> Bool {
+        !priorityMarkAllPlan(threads: threads).isEmpty
+    }
+
+    /// Mark all as read: release the plan's rows, then mark its rows read.
+    public func markAllRead(threads: [ThreadSummary], client: any GoatCoreClientProtocol,
+                            refresh: @escaping @MainActor () async -> Void) async {
+        await runPriorityRead(priorityMarkAllPlan(threads: threads), threads: threads, client: client, refresh: refresh)
+    }
+
+    /// RN `markPriorityRead` with the visit time RN's header picks (`thread-list-v2-priority-header.tsx:49-73`,
+    /// `threadListPriority.ts:294-310`): rows leave Priority at once, each is visited at the latest wake still ahead of
+    /// now among every row the header shows (else now), and a row whose visit fails comes back.
+    private func runPriorityRead(_ plan: ThreadsPriorityClearPlan, threads: [ThreadSummary],
+                                 client: any GoatCoreClientProtocol,
+                                 refresh: @escaping @MainActor () async -> Void) async {
+        let shown = layout(threads: threads, selectedThreadID: nil).priorityThreadIDs
+        let released = Dictionary(uniqueKeysWithValues: plan.releaseIDs.compactMap { id in priorityHolds[id].map { (id, $0) } })
+        for id in plan.releaseIDs { priorityHolds[id] = nil }
+        guard !plan.markReadIDs.isEmpty, let list = ThreadListClientResolver.resolve(client) else { return }
+        let start = now()
+        let visitedAt = shown.compactMap { lifecycle.lifecycle(for: $0).wokeAt }.filter { $0 > start }.max()
+        for id in plan.markReadIDs {
+            let visited = await run("Mark thread as read", refresh) {
+                try await list.markThreadRead(threadID: id, visitedAt: visitedAt)
+            }
+            if !visited { priorityHolds[id] = released[id] ?? lifecycle.lifecycle(for: id).settled }
         }
     }
 

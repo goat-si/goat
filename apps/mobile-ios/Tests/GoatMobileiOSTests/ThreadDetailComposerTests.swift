@@ -135,7 +135,7 @@ final class ThreadDetailComposerTests: XCTestCase {
 
     @MainActor
     func testOfflineOutboxPreventsDoubleEnqueuePreservesNewerDraftAndResolvesApprovalsWithoutBiometrics() async {
-        let client = PreviewGoatCoreClient()
+        let client = PreviewGoatCoreClient().settlingPendingQuestions()
         client.simulateOfflineForThreadIDs.insert("thr-keychain")
 
         // Unknown decision IDs fail closed; a known thread approval resolves with no biometric prompt, as in RN

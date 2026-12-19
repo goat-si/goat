@@ -448,6 +448,8 @@ pub(super) async fn host_status(
                         codex_hooks: host.codex_hooks_served(),
                         board_ws: host.board().is_some(),
                         board_ws_v2: host.board().is_some(),
+                        // W2-B09: owner phones create, edit, delete and rotate routines (phone_policy.rs OwnerScopes).
+                        mobile_routine_crud: true,
                         board_resolve: host.board().is_some(),
                         // docs/design/pen-lan-off.md: connections on this network, where the host drives Pen's switch.
                         lan_connections: lan_connections.clone(),
@@ -504,6 +506,7 @@ pub(super) async fn host_status(
                         account_join_approvals: account_join_approvals.clone(),
                         // lane goat2_p7_host_events S1: update_bot.tools is kept.
                         bot_tools: host.serves_bot_tools(),
+                        bot_skills_denylist: host.serves_bot_tools(),
                         // B-13: update_bot.fastRouting / cachePolicy are kept, cards carry cacheKeepWarm.
                         bot_turn_economy: host.serves_bot_turn_economy(),
                         bot_cache_keepwarm: host.serves_bot_cache_keepwarm(),

@@ -330,7 +330,7 @@ final class FileMediaActionsTests: XCTestCase {
         )
         model.start(try XCTUnwrap(model.actions.first { $0.id == .copyFullPath }))
         XCTAssertEqual(model.pendingTaskCount, 1)
-        for _ in 0..<50 where model.pendingTaskCount > 0 { await Task.yield() }
+        await waitUntilPolled("pending actions completed") { model.pendingTaskCount == 0 }
         XCTAssertEqual(model.pendingTaskCount, 0)
         XCTAssertEqual(state.copiedTexts, ["/repo/image.png"])
     }
@@ -354,7 +354,7 @@ final class FileMediaActionsTests: XCTestCase {
                 }
             )
             model.start(try XCTUnwrap(model.actions.first { $0.id == id }))
-            for _ in 0..<500 where gate.pending == nil { await Task.yield() }
+            await waitUntilPolled("second grant check") { gate.pending != nil }
             let pending = try XCTUnwrap(gate.pending, "the second grant check is waiting")
             model.cancelPending()
             pending.resume(returning: true)

@@ -130,6 +130,50 @@ public enum PreviewGoatCoreFixtures {
                 activeThreadID: "thr-ci-nightly",
                 isOwnedAgent: false
             ),
+            // Rows below the pinned faces, one in each state the status line formats from host values.
+            BotRosterItem(
+                id: "bot-builder",
+                name: "Builder",
+                roleSummary: "Keeps the nightly builds green",
+                machineID: "mac-studio",
+                activityState: .working,
+                needsYou: false,
+                unreadCount: 0,
+                activeThreadID: nil,
+                workingStartedAt: Date().addingTimeInterval(-47 * 60)
+            ),
+            BotRosterItem(
+                id: "bot-triage",
+                name: "Triage",
+                roleSummary: "Sorts incoming issues",
+                machineID: "macbookpro2",
+                activityState: .idle,
+                needsYou: false,
+                unreadCount: 0,
+                activeThreadID: nil,
+                ownedAskCount: 2
+            ),
+            BotRosterItem(
+                id: "bot-scribe",
+                name: "Scribe",
+                roleSummary: "Writes release notes",
+                machineID: "mac-studio",
+                activityState: .idle,
+                needsYou: false,
+                unreadCount: 0,
+                activeThreadID: nil,
+                latestAnswerExcerpt: "Release notes for **2.9** are drafted in [the doc](https://example.com/notes)."
+            ),
+            BotRosterItem(
+                id: "bot-watch",
+                name: "Watcher",
+                roleSummary: "Watches the deploy queue",
+                machineID: "cc-linux-01",
+                activityState: .needsAttention,
+                needsYou: true,
+                unreadCount: 0,
+                activeThreadID: nil
+            ),
         ]
     }
 
@@ -363,6 +407,34 @@ public enum PreviewGoatCoreFixtures {
                         ],
                         dismissible: true
                     )
+                ),
+            ],
+            "thr-ci-nightly": [
+                ThreadMessageItem(
+                    id: "msg-ci-1",
+                    role: .user,
+                    authorLabel: "You",
+                    body: "Compare the simulator screenshot against the build report before retrying the nightly lane.",
+                    timestampLabel: "",
+                    isStreaming: false,
+                    createdAt: feedReferenceDate.addingTimeInterval(-3_540),
+                    updatedAt: feedReferenceDate.addingTimeInterval(-3_540),
+                    attachments: [
+                        ThreadMessageAttachment(
+                            id: "att-ci-img-1",
+                            kind: .image,
+                            name: "nightly-sim-failure.png",
+                            mimeType: "image/png",
+                            sizeBytes: 248_320
+                        ),
+                        ThreadMessageAttachment(
+                            id: "att-ci-file-1",
+                            kind: .file,
+                            name: "nightly-build-report.pdf",
+                            mimeType: "application/pdf",
+                            sizeBytes: 1_572_864
+                        ),
+                    ]
                 ),
             ],
         ]

@@ -83,10 +83,7 @@ final class S8cReviewRound2Tests: XCTestCase {
         let route = flow.openDraft(from: NewTaskDraftHandoff(environmentID: "mac-studio", projectID: created.projectID, title: "fresh"))
         guard case .thread(.draft(let draft)) = route else { return XCTFail("no draft") }
         let draftId = NewTaskFlowStore.draftID(for: draft)
-        for _ in 0..<500 {
-            if flow.store.record(draftId).flatMap({ flow.project(for: $0) }) != nil { break }
-            await Task.yield()
-        }
+        await waitUntilPolled("draft project available") { flow.store.record(draftId).flatMap({ flow.project(for: $0) }) != nil }
         XCTAssertEqual(flow.store.record(draftId).flatMap { flow.project(for: $0) }?.workspaceRoot, "/Users/jun/src/fresh")
     }
 

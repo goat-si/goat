@@ -737,6 +737,16 @@ fn disconnected_learner_leaves_only_the_sole_owner_voter_dirty_until_reseal() {
         matches!(response, Response::HubApplied { revision: 2, .. }),
         "{response:?}"
     );
+    // A sole voting Hub owner with 2+ sleeping learners must also be allowed to record an
+    // unprotected dirty revision when all standby learners are offline (#6394).
+    let mut multi_learner = protected();
+    accept(&mut multi_learner, 10, HubCommand::Clean { clean: clean() });
+    let three_members_one_voter = [(1, "A", true), (2, "B", false), (3, "C", false)];
+    let multi_resp = multi_learner.apply_with_members(12, &entry, &three_members_one_voter);
+    assert!(
+        matches!(multi_resp, Response::HubApplied { revision: 2, .. }),
+        "sole voter with multiple learners should allow unprotected write: {multi_resp:?}"
+    );
     assert!(matches!(
         s.apply_with_members(13, &entry, &members),
         Response::HubApplied { revision: 2, .. }

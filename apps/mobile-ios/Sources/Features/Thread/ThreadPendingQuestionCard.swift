@@ -7,12 +7,23 @@ import SwiftUI
 struct ThreadPendingQuestionCard: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.threadFeedStaticRendering) private var staticRendering
+    @Environment(\.pendingSlotScroller) private var slotScroller
     let request: ThreadAskRequestCard
     @Binding var isCollapsed: Bool
     let isResponding: Bool
     @Binding var drafts: [String: ThreadUserInputDraftAnswer]
+    /// The thread's keyboard dismissal requests (a feed tap, a submit, a send): each one takes focus off the answer.
+    var dismissRequests = 0
     let onSubmit: ([String: ThreadUserInputAnswer]) -> Void
     let onDismiss: () -> Void
+    /// The tap targets (tests read them); nil keeps the card's own.
+    var tapTargets: ThreadQuestionCardTapTargets? = nil
+    /// A tap on the card that nothing on it takes.
+    var onCloseKeyboard: () -> Void = {}
+    @FocusState private var focusedQuestionID: String?
+    @State private var ownTapTargets = ThreadQuestionCardTapTargets()
+
+    private var targets: ThreadQuestionCardTapTargets { tapTargets ?? ownTapTargets }
 
     private var questionCountLabel: String {
         request.questions.count == 1 ? "1 question" : "\(request.questions.count) questions"
@@ -69,15 +80,28 @@ struct ThreadPendingQuestionCard: View {
 
             // The questions scroll inside a capped box so Submit stays in reach (RN `PendingUserInputCard.tsx:198-235`).
             ThreadFeedScrollBox(maxHeight: 320) {
-                VStack(alignment: .leading, spacing: 10) {
-                    if !request.canRespond {
-                        Text("The provider process for this request is no longer available. Interrupt or restart the run to continue.")
-                            .font(.subheadline)
-                            .foregroundStyle(palette.foregroundMuted.color)
+                ScrollViewReader { reader in
+                    VStack(alignment: .leading, spacing: 10) {
+                        if !request.canRespond {
+                            Text("The provider process for this request is no longer available. Interrupt or restart the run to continue.")
+                                .font(.subheadline)
+                                .foregroundStyle(palette.foregroundMuted.color)
+                        }
+                        ForEach(request.questions) { question in
+                            questionBlock(question, disabled: disabled)
+                        }
                     }
-                    ForEach(request.questions) { question in
-                        questionBlock(question, disabled: disabled)
+                    // RN keeps the focused answer in view: its questions scroll with Submit pinned under them
+                    // (PendingUserInputCard.tsx:198-235) and UIKit scrolls the focused input into view. Here the card's
+                    // box scrolls to the field and the card slot to Submit, on focus and again once the keyboard is up.
+                    .onChange(of: focusedQuestionID) { _, focused in
+                        revealFocusedAnswer(focused, in: reader)
                     }
+                    #if canImport(UIKit)
+                    .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
+                        revealFocusedAnswer(focusedQuestionID, in: reader)
+                    }
+                    #endif
                 }
             }
 
@@ -93,6 +117,7 @@ struct ThreadPendingQuestionCard: View {
             }
             .buttonStyle(.plain)
             .disabled(answers == nil || disabled)
+            .id(Self.submitID(request.decisionID))
 
             if request.dismissible {
                 Button("Dismiss without answering", action: onDismiss)
@@ -107,6 +132,16 @@ struct ThreadPendingQuestionCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(ThreadRNFeedStyle.cardAlt(for: palette).color))
         .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
+        // RN PendingUserInputCard.tsx:198-202 (keyboardShouldPersistTaps "handled"): a tap on the card that no option,
+        // button or field takes closes the keyboard; the children's own gestures win.
+        .contentShape(Rectangle())
+        .onTapGesture { location in
+            switch targets.resolve(location) {
+            case .focusAnswer(let questionID): focusedQuestionID = questionID
+            case .closeKeyboard: onCloseKeyboard()
+            }
+        }
+        .coordinateSpace(.named(ThreadQuestionCardTapTargets.space))
     }
 
     private func questionBlock(_ question: ThreadUserInputQuestion, disabled: Bool) -> some View {
@@ -128,16 +163,32 @@ struct ThreadPendingQuestionCard: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     } else {
                         TextField("Or type a custom answer", text: customAnswerBinding(question), axis: .vertical)
+                            .focused($focusedQuestionID, equals: question.id)
+                            .id(Self.customAnswerID(question.id))
                     }
                 }
                 .font(.subheadline)
                 .padding(.horizontal, 14)
                 .frame(minHeight: 48)
                 .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(ThreadRNFeedStyle.customAnswerInputBg(for: palette).color))
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(ThreadQuestionCardTapTargets.space)) } action: {
+                    targets.answerFields[question.id] = $0
+                }
+                .onDisappear { targets.answerFields[question.id] = nil }
                 .disabled(disabled)
             }
         }
         .padding(.top, 4)
+        .onChange(of: dismissRequests) { _, _ in focusedQuestionID = nil }
+    }
+
+    static func customAnswerID(_ questionID: String) -> String { "custom-answer-\(questionID)" }
+    static func submitID(_ decisionID: String) -> String { "submit-answers-\(decisionID)" }
+
+    private func revealFocusedAnswer(_ focused: String?, in reader: ScrollViewProxy) {
+        guard let focused else { return }
+        reader.scrollTo(Self.customAnswerID(focused), anchor: .bottom)
+        slotScroller?.scrollTo(Self.submitID(request.decisionID), .bottom)
     }
 
     private func customAnswerBinding(_ question: ThreadUserInputQuestion) -> Binding<String> {

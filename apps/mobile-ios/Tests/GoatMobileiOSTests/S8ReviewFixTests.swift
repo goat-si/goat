@@ -16,9 +16,9 @@ final class S8ReviewFixTests: XCTestCase {
 
         client.pauseNextConfigurationUpdate = true
         let firstWrite = Task { await vm.updateComposerConfiguration(first) }
-        while !client.isConfigurationUpdatePaused { await Task.yield() }
+        guard await waitUntilPolled("first configuration write paused", { client.isConfigurationUpdatePaused }) else { return }
         let secondWrite = Task { await vm.updateComposerConfiguration(second) }
-        for _ in 0..<50 { await Task.yield() }
+        await waitUntilPolled("newest tap shown", { vm.composerConfig.runtimeMode == .autoAcceptEdits })
         XCTAssertEqual(vm.composerConfig.runtimeMode, .autoAcceptEdits, "The newest tap shows at once")
         client.releaseConfigurationUpdate()
         await firstWrite.value
@@ -96,9 +96,9 @@ final class S8ReviewFixTests: XCTestCase {
 
         client.pauseNextConfigurationUpdate = true
         let firstWrite = Task { await vm.updateComposerConfiguration(first) }
-        while !client.isConfigurationUpdatePaused { await Task.yield() }
+        guard await waitUntilPolled("first configuration write paused", { client.isConfigurationUpdatePaused }) else { return }
         let secondWrite = Task { await vm.updateComposerConfiguration(second) }
-        for _ in 0..<50 { await Task.yield() }
+        guard await waitUntilPolled("second write shown before the host rejects it", { vm.composerConfig.runtimeMode == .autoAcceptEdits }) else { return }
         client.forcedError = .rpcFailure(message: "host rejected")
         client.releaseConfigurationUpdate()
         await firstWrite.value

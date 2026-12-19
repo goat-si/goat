@@ -313,9 +313,7 @@ async fn mcp_schedule_describe_crud_idempotency_and_scheduler_status() {
     assert_eq!(mismatch["status"], "error");
     assert_eq!(mismatch["error"]["reason"], "idempotency_mismatch");
 
-    // 6. A signed webhook routine is created (B-01) and its secret never comes back; the
-    // unshipped `freshSession: true` still returns `not_available` BEFORE reserving
-    // clientRequestId (no stubs presented as working).
+    // 6. A signed webhook routine is created (B-01) and its secret never comes back.
     let wh_created = goat_call(
         &env.mcp_url,
         &token,
@@ -347,25 +345,7 @@ async fn mcp_schedule_describe_crud_idempotency_and_scheduler_status() {
         "raw webhook secret must never appear in tool output"
     );
 
-    let fresh_refused = goat_call(
-        &env.mcp_url,
-        &token,
-        "schedule.create",
-        json!({
-            "title": "Fresh session job",
-            "prompt": "Run fresh",
-            "schedule": { "type": "interval", "everyMs": 60_000 },
-            "freshSession": true,
-            "clientRequestId": "idem-unavail-1"
-        }),
-    )
-    .await;
-    assert_eq!(fresh_refused["status"], "error");
-    assert_eq!(fresh_refused["error"]["code"], "unavailable");
-    assert_eq!(fresh_refused["error"]["reason"], "not_available");
-
-    // Reuse the same clientRequestId with a valid fixed_time schedule via legacy alias `schedule_task`
-    // (proving the unavailable refusals above did NOT burn the idempotency key).
+    // A valid fixed_time schedule via the legacy alias `schedule_task`.
     let fixed_created = goat_call(
         &env.mcp_url,
         &token,
@@ -444,21 +424,8 @@ async fn mcp_schedule_describe_crud_idempotency_and_scheduler_status() {
     .await;
     assert_eq!(bad_unbind["status"], "error");
 
-    // schedule.update refuses freshSession: true with not_available, and a signed webhook trigger
-    // without its secret with invalid_params (the task is left unchanged)
-    let upd_fresh = goat_call(
-        &env.mcp_url,
-        &token,
-        "schedule.update",
-        json!({
-            "scheduledTaskId": task_id,
-            "freshSession": true
-        }),
-    )
-    .await;
-    assert_eq!(upd_fresh["status"], "error");
-    assert_eq!(upd_fresh["error"]["reason"], "not_available");
-
+    // schedule.update refuses a signed webhook trigger without its secret with invalid_params
+    // (the task is left unchanged); freshSession ships (B-14, covered below).
     let upd_wh = goat_call(
         &env.mcp_url,
         &token,
@@ -875,6 +842,8 @@ async fn mcp_schedule_update_blocks_runtime_mode_escalation() {
             json!({ "schedule": { "type": "interval", "everyMs": 60_000 } }),
         ),
         (&bound_id, json!({ "bindToCurrentThread": false })),
+        // B-14 review: a fresh session per run changes how the task runs.
+        (&bound_id, json!({ "freshSession": true })),
         (&unbound_id, json!({ "prompt": "HIJACKED_UNBOUND" })),
         (&unbound_id, json!({ "enabled": true })),
     ] {
@@ -2050,6 +2019,441 @@ async fn mcp_schedule_run_returns_coalesced_firing_id_even_when_last_run_is_newe
     assert_eq!(run_a3["value"]["lastRun"]["firingId"], firing_b);
     assert_eq!(run_a3["value"]["runCount"], 2);
     assert_eq!(env.host.store().fold(&tid).unwrap().queued_inputs.len(), 2);
+
+    env.shutdown().await;
+}
+
+/// W2-B09: rotating a webhook routine's token returns the new signing secret once. A repeat of the
+/// same clientRequestId (Case C), also after a restart, answers the scrubbed receipt, mints nothing,
+/// and no file under the data dir ever holds the plaintext.
+#[tokio::test]
+async fn ws_webhook_token_rotation_reveals_the_secret_once_and_replays_scrubbed() {
+    use goat2_host::scheduled_tasks::{
+        CreateTaskRequest, StoredNotificationPolicy, StoredSchedule, StoredWebhookSignature,
+        digest_webhook_secret,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let clock: ScheduleClock = Arc::new(|| 1_764_616_800_000);
+    let env = TestEnv::start(dir.path(), clock.clone(), true).await;
+    let task_id = env
+        .host
+        .scheduled_tasks()
+        .create_task(CreateTaskRequest {
+            project_id: "default".into(),
+            title: "Deploy hook".into(),
+            prompt: "Check the deploy".into(),
+            enabled: true,
+            schedule: StoredSchedule::Webhook {
+                signature: Some(StoredWebhookSignature {
+                    header: "x-hub-signature-256".into(),
+                    prefix: Some("sha256=".into()),
+                    encoding: Some("hex".into()),
+                    required: Some(true),
+                    secret_set: false,
+                    secret_ref: None,
+                    scheme: None,
+                }),
+                max_delivery_age_minutes: None,
+                dedupe: None,
+                filters: None,
+                allow_checks_without_pull_request: None,
+                capture_mode: None,
+            },
+            notification_policy: StoredNotificationPolicy::AllRuns,
+            webhook_secret: Some("first-secret".into()),
+            ..Default::default()
+        })
+        .unwrap()
+        .scheduled_task_id;
+    let rotate = |crid: &str| ClientFrame::RotateScheduledTaskWebhookToken {
+        req_id: format!("req-{crid}"),
+        client_request_id: crid.to_owned(),
+        scheduled_task_id: task_id.clone(),
+    };
+
+    let first = env.host.command(rotate("rot-1")).await.unwrap();
+    let first = first.scheduled_task_webhook_rotation.expect("rotation");
+    let secret = first.webhook_secret_once.clone().expect("live secret");
+    assert!(!first.secret_already_revealed);
+    let digest = env
+        .host
+        .scheduled_tasks()
+        .get_task(&task_id)
+        .unwrap()
+        .unwrap()
+        .webhook_secret_digest;
+    assert_eq!(digest, Some(digest_webhook_secret(&secret)));
+    assert!(
+        goat2_host::scheduled_tasks::pending_rotations::pending(dir.path())
+            .unwrap()
+            .is_empty(),
+        "the journal entry is cleared once the scrubbed receipt is stored"
+    );
+
+    // Case C: the same request again answers without the secret and rotates nothing.
+    let again = env.host.command(rotate("rot-1")).await.unwrap();
+    assert_eq!(again.deduped, Some(true));
+    let again = again.scheduled_task_webhook_rotation.expect("rotation");
+    assert_eq!(again.webhook_secret_once, None);
+    assert!(again.secret_already_revealed);
+    assert_eq!(
+        env.host
+            .scheduled_tasks()
+            .get_task(&task_id)
+            .unwrap()
+            .unwrap()
+            .webhook_secret_digest,
+        digest
+    );
+
+    // After a restart the durable receipt still answers scrubbed.
+    env.shutdown().await;
+    let env = TestEnv::start(dir.path(), clock, true).await;
+    let replay = env.host.command(rotate("rot-1")).await.unwrap();
+    let replay = replay.scheduled_task_webhook_rotation.expect("rotation");
+    assert_eq!(replay.webhook_secret_once, None);
+    assert!(replay.secret_already_revealed);
+
+    // A new request rotates again, with a different secret.
+    let second = env.host.command(rotate("rot-2")).await.unwrap();
+    let second = second
+        .scheduled_task_webhook_rotation
+        .and_then(|r| r.webhook_secret_once)
+        .expect("a new request mints a new secret");
+    assert_ne!(second, secret);
+    env.shutdown().await;
+
+    // No file the host wrote holds either plaintext secret.
+    let mut stack = vec![dir.path().to_path_buf()];
+    while let Some(path) = stack.pop() {
+        if path.is_dir() {
+            for entry in std::fs::read_dir(&path).unwrap().flatten() {
+                stack.push(entry.path());
+            }
+        } else if let Ok(bytes) = std::fs::read(&path) {
+            for needle in [&secret, &second] {
+                assert!(
+                    !bytes.windows(needle.len()).any(|w| w == needle.as_bytes()),
+                    "{} holds a plaintext webhook secret",
+                    path.display()
+                );
+            }
+        }
+    }
+}
+
+/// Review r3 P1-1: request X rotated routine A and stopped before its receipt. X sent for routine B
+/// is refused as a conflict but never recorded, before or after a restart, so X's own retry on A
+/// still completes without a secret (Case B) instead of conflicting.
+#[tokio::test]
+async fn ws_webhook_rotation_conflict_on_another_routine_is_never_recorded() {
+    use goat2_host::scheduled_tasks::{
+        CreateTaskRequest, StoredNotificationPolicy, StoredSchedule, StoredWebhookSignature,
+        pending_rotations,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let clock: ScheduleClock = Arc::new(|| 1_764_616_800_000);
+    let env = TestEnv::start(dir.path(), clock.clone(), true).await;
+    let webhook = |title: &str| CreateTaskRequest {
+        project_id: "default".into(),
+        title: title.into(),
+        prompt: "Check the deploy".into(),
+        enabled: true,
+        schedule: StoredSchedule::Webhook {
+            signature: Some(StoredWebhookSignature {
+                header: "x-sig".into(),
+                prefix: None,
+                encoding: None,
+                required: Some(true),
+                secret_set: false,
+                secret_ref: None,
+                scheme: None,
+            }),
+            max_delivery_age_minutes: None,
+            dedupe: None,
+            filters: None,
+            allow_checks_without_pull_request: None,
+            capture_mode: None,
+        },
+        notification_policy: StoredNotificationPolicy::AllRuns,
+        webhook_secret: Some("first-secret".into()),
+        ..Default::default()
+    };
+    let svc = env.host.scheduled_tasks().clone();
+    let a = svc.create_task(webhook("A")).unwrap().scheduled_task_id;
+    let b = svc.create_task(webhook("B")).unwrap().scheduled_task_id;
+    // X rotates A and the host stops before the receipt: the journal keeps X for A.
+    pending_rotations::rotate_webhook_token(dir.path(), &svc, "rot-x", &a).unwrap();
+    let a_digest = svc.get_task(&a).unwrap().unwrap().webhook_secret_digest;
+    let rotate = |task: &str| ClientFrame::RotateScheduledTaskWebhookToken {
+        req_id: format!("req-{task}"),
+        client_request_id: "rot-x".into(),
+        scheduled_task_id: task.to_owned(),
+    };
+
+    let err = env.host.command(rotate(&b)).await.unwrap_err();
+    assert_eq!(err.reason, "idempotency_conflict", "{err:?}");
+    env.shutdown().await;
+    let env = TestEnv::start(dir.path(), clock, true).await;
+    let err = env.host.command(rotate(&b)).await.unwrap_err();
+    assert_eq!(err.reason, "idempotency_conflict", "{err:?}");
+    // Review r4: a missing, blank or non-webhook target conflicts too, before any lookup or validation.
+    let interval = env
+        .host
+        .scheduled_tasks()
+        .create_task(CreateTaskRequest {
+            schedule: StoredSchedule::Interval { every_ms: 600_000 },
+            ..webhook("Interval")
+        })
+        .unwrap()
+        .scheduled_task_id;
+    for target in [interval.as_str(), "sched_missing", " "] {
+        let err = env.host.command(rotate(target)).await.unwrap_err();
+        assert_eq!(err.reason, "idempotency_conflict", "{target}: {err:?}");
+    }
+
+    let done = env.host.command(rotate(&a)).await.unwrap();
+    let done = done.scheduled_task_webhook_rotation.expect("rotation");
+    assert_eq!(done.webhook_secret_once, None);
+    assert!(done.secret_already_revealed);
+    let svc = env.host.scheduled_tasks().clone();
+    assert_eq!(
+        svc.get_task(&a).unwrap().unwrap().webhook_secret_digest,
+        a_digest
+    );
+    assert!(pending_rotations::pending(dir.path()).unwrap().is_empty());
+    env.shutdown().await;
+}
+
+/// The WS create frame for a fresh-session task (B-14), unbound so its first run makes the thread.
+fn fresh_ws_create(key: &str, prompt: &str) -> ClientFrame {
+    ClientFrame::CreateScheduledTask {
+        req_id: key.into(),
+        client_request_id: key.into(),
+        project_id: Some("proj-fresh".into()),
+        title: Some(format!("Fresh {key}")),
+        prompt: prompt.into(),
+        schedule: goat2_contracts::ScheduledTaskSchedule::Interval {
+            every_ms: 3_600_000,
+        },
+        notification_policy: None,
+        enabled: Some(true),
+        bound_thread_id: None,
+        fresh_session: Some(true),
+        gate_script: None,
+        gate_timeout_ms: None,
+    }
+}
+
+async fn run_scheduled(host: &Host, task_id: &str, key: &str) -> Result<ThreadId, String> {
+    host.command(ClientFrame::RunScheduledTask {
+        req_id: key.into(),
+        client_request_id: key.into(),
+        scheduled_task_id: task_id.to_owned(),
+    })
+    .await
+    .map(|v| ThreadId::new(v.scheduled_task_run.expect("run result").thread_id))
+    .map_err(|e| e.message)
+}
+
+/// Waits until `thread` has had `turns` turns carrying `prompt` and no run is active.
+async fn wait_turns_settled(env: &TestEnv, thread: &ThreadId, prompt: &str, turns: usize) {
+    let start = Instant::now();
+    loop {
+        let seen = (env.fake.calls().into_iter())
+            .filter(|c| {
+                matches!(c, FakeCall::Turn { thread_id, texts, .. }
+                if thread_id == thread && texts.iter().any(|t| t.contains(prompt)))
+            })
+            .count();
+        let idle = env
+            .host
+            .store()
+            .card(thread)
+            .is_some_and(|c| c.active_run_id.is_none());
+        if seen >= turns && idle {
+            return;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(15),
+            "{thread} saw {seen} of {turns} turns (idle: {idle})"
+        );
+        // discipline-allow: test-fixed-sleep bounded poll of a host state (no fake child, no deadline under test)
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// B-14: `freshSession: true` is taken by schedule.create/update (MCP) and the WS create/update
+/// commands, and a fresh-session task keeps one thread whose later runs each start a new provider
+/// session: a `session.cleared` by the system before the run's input, and no resume.
+#[tokio::test]
+async fn fresh_session_task_keeps_one_thread_and_starts_each_run_in_a_new_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock: ScheduleClock = Arc::new(|| 1_764_616_800_000);
+    let env = TestEnv::start(dir.path(), clock, true).await;
+    let tid = start_thread(&env.host, "sched-fresh", Some(RuntimeMode::FullAccess)).await;
+    let token = live_token(&env.host, &env.fake, &tid).await;
+
+    let created = goat_call(
+        &env.mcp_url,
+        &token,
+        "schedule.create",
+        json!({
+            "title": "Fresh MCP",
+            "prompt": "FRESH_MCP",
+            "schedule": { "type": "interval", "everyMs": 3_600_000 },
+            "bindToCurrentThread": false,
+            "freshSession": true,
+            "clientRequestId": "fresh-mcp-create"
+        }),
+    )
+    .await;
+    assert_eq!(created["status"], "ok", "schedule.create: {created}");
+    assert_eq!(created["value"]["freshSession"], true);
+    let mcp_task = created["value"]["scheduledTaskId"].as_str().unwrap();
+    for (fresh, key) in [(false, "fresh-mcp-off"), (true, "fresh-mcp-on")] {
+        let updated = goat_call(
+            &env.mcp_url,
+            &token,
+            "schedule.update",
+            json!({ "scheduledTaskId": mcp_task, "freshSession": fresh, "clientRequestId": key }),
+        )
+        .await;
+        assert_eq!(updated["status"], "ok", "schedule.update: {updated}");
+        assert_eq!(updated["value"]["freshSession"], fresh);
+    }
+
+    let ws = env
+        .host
+        .command(fresh_ws_create("fresh-ws", "FRESH_WS"))
+        .await;
+    let task = ws
+        .expect("WS create takes freshSession")
+        .scheduled_task
+        .unwrap();
+    assert!(task.fresh_session);
+    let task_id = task.scheduled_task_id;
+    let updated = env
+        .host
+        .command(ClientFrame::UpdateScheduledTask {
+            req_id: "fresh-ws-upd".into(),
+            client_request_id: "fresh-ws-upd".into(),
+            scheduled_task_id: task_id.clone(),
+            title: None,
+            prompt: None,
+            schedule: None,
+            notification_policy: None,
+            enabled: None,
+            bound_thread_id: None,
+            fresh_session: Some(true),
+            gate_script: None,
+            gate_timeout_ms: None,
+        })
+        .await
+        .expect("WS update takes freshSession");
+    assert!(updated.scheduled_task.unwrap().fresh_session);
+
+    // The first run makes the task's thread and keeps it.
+    let thread = run_scheduled(&env.host, &task_id, "fresh-run-1")
+        .await
+        .unwrap();
+    wait_turns_settled(&env, &thread, "FRESH_WS", 1).await;
+    let view = env
+        .host
+        .scheduled_tasks()
+        .get_task_view(&task_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(view.bound_thread_id.as_deref(), Some(thread.as_str()));
+
+    // The second run goes to the same thread, in a new session.
+    let again = run_scheduled(&env.host, &task_id, "fresh-run-2")
+        .await
+        .unwrap();
+    assert_eq!(again, thread);
+    wait_turns_settled(&env, &thread, "FRESH_WS", 2).await;
+    let starts: Vec<_> = (env.fake.start_cwds().into_iter())
+        .filter(|(t, ..)| t == &thread)
+        .collect();
+    assert_eq!(
+        starts.len(),
+        2,
+        "each run starts its own session: {starts:?}"
+    );
+    assert_eq!(
+        starts[1].2, None,
+        "a fresh session never resumes the last one"
+    );
+    let events: Vec<&str> = (env.host.store().read_after(&thread, 0).unwrap().iter())
+        .filter_map(|l| match &l.event {
+            goat2_contracts::LogEvent::InputAccepted(_) => Some("input"),
+            goat2_contracts::LogEvent::SessionCleared(c) => {
+                assert_eq!(c.cleared_by, Some(goat2_contracts::Actor::System));
+                Some("cleared")
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(events, ["input", "cleared", "input"]);
+
+    env.shutdown().await;
+}
+
+/// B-14: a fresh-session firing never cuts into a turn that is still running in the task's
+/// thread; it is refused (and retried by the scheduler) and the running turn goes on.
+#[tokio::test]
+async fn fresh_session_run_into_a_busy_thread_is_refused_and_never_interrupts_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock: ScheduleClock = Arc::new(|| 1_764_616_800_000);
+    let env = TestEnv::start(dir.path(), clock, false).await;
+    let ws = env
+        .host
+        .command(fresh_ws_create("fresh-busy", "FRESH_BUSY"))
+        .await;
+    let task_id = ws.unwrap().scheduled_task.unwrap().scheduled_task_id;
+
+    let thread = run_scheduled(&env.host, &task_id, "busy-run-1")
+        .await
+        .unwrap();
+    let start = Instant::now();
+    let run = loop {
+        if let Some(run) = env.host.store().card(&thread).and_then(|c| c.active_run_id) {
+            break run;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "first run never started"
+        );
+        // discipline-allow: test-fixed-sleep bounded poll of a host state (no fake child, no deadline under test)
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+
+    let refused = run_scheduled(&env.host, &task_id, "busy-run-2")
+        .await
+        .unwrap_err();
+    assert!(refused.contains("busy"), "{refused}");
+    let card = env.host.store().card(&thread).unwrap();
+    assert_eq!(card.active_run_id, Some(run), "the running turn goes on");
+    let lines = env.host.store().read_after(&thread, 0).unwrap();
+    assert!(
+        !lines
+            .iter()
+            .any(|l| matches!(l.event, goat2_contracts::LogEvent::SessionCleared(_))),
+        "no session was cleared under a running turn"
+    );
+    let view = env
+        .host
+        .scheduled_tasks()
+        .get_task_view(&task_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        view.last_run
+            .and_then(|r| r.error)
+            .as_deref()
+            .map(|e| e.contains("busy")),
+        Some(true)
+    );
 
     env.shutdown().await;
 }

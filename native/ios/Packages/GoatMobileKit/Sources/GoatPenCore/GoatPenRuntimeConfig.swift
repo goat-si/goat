@@ -4,7 +4,7 @@ import Foundation
 /// `si.goat.goat2.mobile.dev` prefix check (M0-A RFC Section 1.1 `PenChannel` contract).
 ///
 /// Precedence:
-/// 1. Explicit build/environment override (`explicitChannel` or Info.plist `GOAT_PEN_CHANNEL`).
+/// 1. Explicit build/environment override (`explicitChannel` or Info.plist `GOATPenChannel` / legacy `GOAT_PEN_CHANNEL`).
 /// 2. Bundle identifier ending in `.dev` or containing `.dev.` (e.g. `si.goat.goat2.native.dev`,
 ///    `si.goat.goat2.mobile.dev`, `si.goat.goat2.mobile.dev.widgets`).
 /// 3. Defaults to `.release` (so `si.goat.goat2.native` preview uses production relays).
@@ -31,7 +31,8 @@ public enum GoatPenChannelSelection: String, Sendable, Equatable {
   }
 
   public static func resolveFromMainBundle(bundle: Bundle = .main) -> GoatPenChannelSelection {
-    let explicit = bundle.object(forInfoDictionaryKey: "GOAT_PEN_CHANNEL") as? String
+    let explicit = (bundle.object(forInfoDictionaryKey: "GOATPenChannel") as? String)
+      ?? (bundle.object(forInfoDictionaryKey: "GOAT_PEN_CHANNEL") as? String)
     return resolve(bundleIdentifier: bundle.bundleIdentifier, explicitChannel: explicit)
   }
 }
@@ -42,6 +43,7 @@ public enum GoatPenChannelSelection: String, Sendable, Equatable {
 public enum GoatConversationCacheStorage {
   public static let directoryName = "goat-conversation-cache"
   public static let fileName = "conversations.sqlite"
+  public static let shellStoreFileName = "shell-store.sqlite"
   /// Never `.complete`: SQLite maps `-shm`, which SIGBUSes once the device locks under `.complete`.
   #if os(iOS) || os(tvOS) || os(watchOS) || targetEnvironment(macCatalyst)
   public static let protection = FileProtectionType.completeUntilFirstUserAuthentication
@@ -54,7 +56,9 @@ public enum GoatConversationCacheStorage {
   }
 
   public static func databaseFiles(in directory: URL) -> [URL] {
-    ["", "-wal", "-shm"].map { directory.appendingPathComponent(fileName + $0) }
+    [fileName, shellStoreFileName].flatMap { base in
+      ["", "-wal", "-shm"].map { directory.appendingPathComponent(base + $0) }
+    }
   }
 
   /// Creates the cache directory, excludes the directory and every existing database file from

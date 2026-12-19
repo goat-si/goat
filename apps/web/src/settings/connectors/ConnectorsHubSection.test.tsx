@@ -78,6 +78,9 @@ const MOCK_SNAPSHOT: ConnectorsSnapshot = {
       createdAtMs: 1765670400000,
     },
   ],
+  toolTiers: [],
+  botReadOnlyAllows: [],
+  connectorTools: { gmail: [] },
   pendingApprovals: [
     {
       kind: "draft_to_send",
@@ -146,6 +149,86 @@ describe("ConnectorsHubSection & SettingsMode /settings/connectors alias", () =>
       approveBtn?.click();
     });
     expect(decisions).toEqual([{ id: "cap_send_1", hash: "sha256:111", approve: true }]);
+  });
+
+  it("renders an external action and sends only the scopes listed by the host", () => {
+    const decisions: Array<{ id: string; approve: boolean; scope: string | undefined }> = [];
+    const el = mount(
+      <ConnectorApprovalCard
+        preview={{
+          kind: "external_action",
+          approvalId: "cap_external_1",
+          approvalHash: "sha256:abc",
+          requestId: "request-1",
+          connectorId: "slack",
+          accountId: "work",
+          toolName: "post_message",
+          actionClass: "external_send",
+          recipientOrTarget: "#ops-alerts",
+          argumentsPreview: '{"channel":"#ops-alerts","text":"Deploy complete"}',
+          effectivePayloadHash: "sha256:def",
+          policyVersion: 1,
+          botId: "bot-1",
+          allowedScopes: ["once", "standing_grant_exact"],
+          reason: "external_send",
+          expiresAtMs: 1765679000000,
+        }}
+        busy={false}
+        onDecide={(id, _hash, approve, scope) => decisions.push({ id, approve, scope })}
+      />,
+    );
+    expect(el.textContent).toContain("post_message");
+    expect(el.textContent).toContain("slack / work");
+    expect(el.textContent).toContain("This action sends something outside GOAT.");
+    expect(el.textContent).toContain("Always allow for #ops-alerts");
+    expect(el.textContent).not.toContain("Always allow for this bot");
+    const details = el.querySelector("details");
+    expect(details?.textContent).toContain("Deploy complete");
+    const alwaysTarget = Array.from(el.querySelectorAll("button")).find((button) =>
+      button.textContent?.includes("Always allow for #ops-alerts"),
+    );
+    act(() => alwaysTarget?.click());
+    const allowOnce = el.querySelector<HTMLButtonElement>(
+      "[data-connector-approve-btn='cap_external_1']",
+    );
+    act(() => allowOnce?.click());
+    expect(decisions).toEqual([
+      { id: "cap_external_1", approve: true, scope: "standing_grant_exact" },
+      { id: "cap_external_1", approve: true, scope: "once" },
+    ]);
+  });
+
+  it("offers a per-bot standing choice only when the server lists it", () => {
+    const decisions: string[] = [];
+    const el = mount(
+      <ConnectorApprovalCard
+        preview={{
+          kind: "external_action",
+          approvalId: "cap_read_1",
+          approvalHash: "sha256:abc",
+          requestId: "request-2",
+          connectorId: "gmail",
+          accountId: "work",
+          toolName: "list_messages",
+          actionClass: "read_only",
+          argumentsPreview: '{"limit":10}',
+          effectivePayloadHash: "sha256:def",
+          policyVersion: 1,
+          botId: "bot-1",
+          allowedScopes: ["once", "always_for_this_bot_read_only"],
+          reason: "needs_approval",
+          expiresAtMs: 1765679000000,
+        }}
+        busy={false}
+        onDecide={(_id, _hash, _approve, scope) => decisions.push(scope ?? "")}
+      />,
+    );
+    const alwaysBot = Array.from(el.querySelectorAll("button")).find(
+      (button) => button.textContent === "Always allow for this bot",
+    );
+    expect(alwaysBot).toBeDefined();
+    act(() => alwaysBot?.click());
+    expect(decisions).toEqual(["always_for_this_bot_read_only"]);
   });
 
   it("renders the install preview's tool surface as plain text in a borderless tray", () => {

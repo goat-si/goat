@@ -82,6 +82,7 @@ fn workspace_skill_overrides_builtin_in_both_list_and_send_path() {
         search_roots: &search_roots,
         discovered_roots: &[],
         workspace_boundary: Some(&ws),
+        skill_scope: None,
     };
     let rendered = skills.prepare_turn_text("$goat-discipline", &ctx, |_| false);
     assert!(rendered.contains("CUSTOM_WS_DISCIPLINE"), "{rendered}");
@@ -426,6 +427,7 @@ fn active_harness_turn_resolution_prefers_active_harness_workspace_overrides_and
         search_roots: &[],
         discovered_roots: &codex_roots,
         workspace_boundary: Some(&ws),
+        skill_scope: None,
     };
     let codex_aside = skills.prepare_turn_text("Use $aside-jun", &codex_ctx, |_| false);
     assert!(codex_aside.contains("CODEX_ASIDE_JUN"), "{codex_aside}");
@@ -468,6 +470,7 @@ fn active_harness_turn_resolution_prefers_active_harness_workspace_overrides_and
         search_roots: &[],
         discovered_roots: &ag_roots,
         workspace_boundary: Some(&ws),
+        skill_scope: None,
     };
     let ag_aside = skills.prepare_turn_text("Use $aside-jun", &ag_ctx, |_| false);
     assert!(ag_aside.contains("ANTIGRAVITY_ASIDE_JUN"), "{ag_aside}");
@@ -492,6 +495,7 @@ fn active_harness_turn_resolution_prefers_active_harness_workspace_overrides_and
         search_roots: &[],
         discovered_roots: &codex_roots_ws,
         workspace_boundary: Some(&ws),
+        skill_scope: None,
     };
     let ws_codex = skills.prepare_turn_text("Use $aside-jun", &codex_ws_ctx, |_| false);
     assert!(ws_codex.contains("WORKSPACE_ASIDE_JUN"), "{ws_codex}");
@@ -510,6 +514,7 @@ fn active_harness_turn_resolution_prefers_active_harness_workspace_overrides_and
         search_roots: &[],
         discovered_roots: &ag_roots_ws,
         workspace_boundary: Some(&ws),
+        skill_scope: None,
     };
     let ws_ag = skills.prepare_turn_text("Use $aside-jun", &ag_ws_ctx, |_| false);
     assert!(ws_ag.contains("WORKSPACE_ASIDE_JUN"), "{ws_ag}");
@@ -710,6 +715,7 @@ fn discover_skill_roots_for_driver_prioritizes_agents_for_agents_drivers() {
             search_roots: &[],
             discovered_roots: &existing_roots,
             workspace_boundary: Some(&ws),
+            skill_scope: None,
         };
         let resolved = skills.prepare_turn_text("Use $shared-skill", &ctx, |_| false);
         assert!(

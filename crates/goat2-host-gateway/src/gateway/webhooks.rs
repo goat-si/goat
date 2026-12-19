@@ -35,12 +35,14 @@ use super::share_links::ClockFn;
 use super::store::{GatewayStore, PendingWebhook};
 use crate::secrets::approval_values::ApprovalValues;
 
+mod registration;
 mod signing;
 mod verify;
 
 #[cfg(test)]
 mod tests;
 
+pub use registration::RegistrationScheme;
 pub use signing::{
     REDACTED_WEBHOOK_CREDENTIAL, compute_github_signature, compute_slack_signature,
     compute_webhook_signature, is_webhook_credential_name, scrub_webhook_headers,

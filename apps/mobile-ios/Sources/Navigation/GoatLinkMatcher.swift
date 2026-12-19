@@ -133,8 +133,9 @@ enum GoatLinkMatcher {
         case .settingsOpenSourceLicense: return p["entryKey"].map { .settingsOpenSourceLicense(entryKey: $0) }
         case .settingsLegal: return .settingsLegal
         case .connections: return .connections
-        case .connectionsNew: return .connectionsNew
-        case .pair: return .pair
+        case .connectionsNew: return .connectionsNew(.pairingLink(query))
+        case .pair: return .pair(.pairingLink(query))
+        case .settingsEnvironmentNew: return GoatRoute.settingsPageRoute(match.name, .pairingLink(query))
         default:
             return GoatRoute.settingsPageRoute(match.name, GoatRouteParams(query))
         }

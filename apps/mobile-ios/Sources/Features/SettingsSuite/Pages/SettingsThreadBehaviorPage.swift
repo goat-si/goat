@@ -91,12 +91,9 @@ public struct SettingsThreadBehaviorPage: View {
             }
             if model.showsAcrossEnvironments {
                 Section {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Auto-settle defaults differ").font(.body)
-                        Text(model.mismatchSummary).font(.subheadline)
-                        Button("Apply auto-settle defaults") { Task { await model.applyAutoSettleDefaults() } }
+                    SettingsAutoSettleMismatchRow(summary: model.mismatchSummary) {
+                        Task { await model.applyAutoSettleDefaults() }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 } header: {
                     Text("Across environments")
                 }
@@ -130,3 +127,18 @@ public struct SettingsThreadBehaviorPage: View {
     }
 }
 
+/// "Auto-settle defaults differ" with its Apply action (Settings > Threads, across environments).
+struct SettingsAutoSettleMismatchRow: View {
+    let summary: String
+    let apply: () -> Void
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Auto-settle defaults differ").font(.body)
+            Text(summary).font(.subheadline)
+            Button("Apply auto-settle defaults", action: apply)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        // Text shares the row with the button: only the button acts (pass-12, RN runs only the pressed control).
+        .buttonStyle(.settingsRowAction)
+    }
+}

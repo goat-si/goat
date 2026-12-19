@@ -22,6 +22,8 @@ public final class WorkspaceViewModel {
     }
 
     public let client: any GoatCoreClientProtocol
+    /// The board service each thread screen gets, when the client reaches boards (`GoatThreadBoardProviding`).
+    public let threadBoardService: (any ThreadBoardServiceProtocol)?
     public let identity: GoatAppIdentity
     public let protectedDataGate: ProtectedDataGate?
     public let cutoverGate: BootstrapCutoverGate?
@@ -78,12 +80,16 @@ public final class WorkspaceViewModel {
     public var isNewTerminalLauncherPresented: Bool = false
     /// The window width the shell lays out in, for the iPad files inspector rule.
     public var inspectorViewportWidth: CGFloat = 0
+    /// The window's leading plus trailing safe area, which RN takes off the width in the sidebar rule (`lib/layout.ts:315`).
+    public var inspectorHorizontalSafeArea: CGFloat = 0
+    /// The files column's width as drawn, which the person can drag (RN `nativeInspectorWidth`); nil before it shows.
+    public var inspectorColumnWidth: CGFloat?
     /// RN `fileInspectorPreferredVisible` (`AdaptiveWorkspaceLayout.tsx:191`): starts open, closed by Close files.
     public var filesInspectorPreferredVisible: Bool = true
     /// The thread whose header asked for files (RN `inspectorSelection` with mode files).
     public var filesInspectorThread: GoatThreadRef?
-    /// The iPad sidebar's measured width (the system sizes it); RN's `listPaneWidth`.
-    public var padSidebarWidth: CGFloat = 320
+    /// The open New task draft's files (its project's workspace), set by the New task registration.
+    @ObservationIgnored public var draftFilesContext: (@MainActor () -> GoatFilesContext?)?
     /// RN `newTaskDestination` (`AdaptiveWorkspaceLayout.tsx:504-566`) picks a Thread draft or Choose project;
     /// set by the lane that owns the draft. Without it New thread opens Choose project.
     @ObservationIgnored public var newTaskDestination: (@MainActor () -> GoatRoute)?
@@ -91,6 +97,9 @@ public final class WorkspaceViewModel {
     /// project's draft. Set by the New thread lane; the lane that registers Add project passes it to
     /// `AddProjectSourceView(onOpenNewTaskDraft:)`.
     @ObservationIgnored public var openNewTaskDraft: (@MainActor (NewTaskDraftHandoff) -> Void)?
+    /// RN `usePendingNewTasks` drafts (`HomeScreen.tsx:809-812`, `pending-new-tasks-model.ts:125-170`): the unsent New
+    /// thread drafts the Threads tab lists under Unsent. Set by the New thread lane.
+    public var pendingNewTaskDrafts: NewTaskPendingDraftList?
     /// Library's selected segment, kept here so it survives tab switches (RN keeps the tab mounted).
     public var librarySegment: LibrarySegment = .memory
     public private(set) var loadState: WorkspaceLoadState = .idle
@@ -126,6 +135,7 @@ public final class WorkspaceViewModel {
         } else {
             self.client = client
         }
+        self.threadBoardService = (client as? any GoatThreadBoardProviding)?.makeThreadBoardService()
         self.identity = identity
         self.protectedDataGate = protectedDataGate
         self.navigator = navigator ?? GoatNavigator(registry: GoatDestinationRegistry())

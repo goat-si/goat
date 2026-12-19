@@ -224,7 +224,8 @@ extension ThreadFeedActivity {
         case .subagent: return .fanout
         case .fileChange: return .diff
         case .approvalRequest: return .symbol("lock")
-        case .notification, .handoff, .humanHandoff: return .symbol("bubble.left")
+        // RN draws a question with the message icon (`lib/threadActivityIcons.ts:77-80`).
+        case .notification, .handoff, .humanHandoff, .userInputRequest: return .symbol("bubble.left")
         case .systemNotice: return .symbol("exclamationmark.triangle")
         default: break
         }
