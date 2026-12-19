@@ -265,9 +265,8 @@ extension LiveGoatCoreClient {
         let summary = try await fetchThreadSummary(environmentID: envID, rawThreadID: rawThreadID, fallbackPinned: nil, fallbackArchived: nil)
         let cardMeta = frames.threadCardMetadata(environmentID: envID, rawThreadID: rawThreadID)
         let availableModels = frames.catalog.liveModelsByEnvironment()[envID]?.models ?? []
-        let (storedConfig, storedBaseline) = lock.withLock {
-            (composerConfigByScopedThread[scoped], composerConfigBaselineByScopedThread[scoped])
-        }
+        let storedConfig = lock.withLock { composerConfigByScopedThread[scoped] }
+        let storedBaseline = frames.catalog.composerConfigBaseline(forScopedThread: scoped)
         let config: ComposerConfiguration
         if let engine = cardMeta?.engine {
             if let storedConfig, storedBaseline == engine {
@@ -485,12 +484,8 @@ extension LiveGoatCoreClient {
         )
         lock.withLock {
             composerConfigByScopedThread[scoped] = enriched
-            if let priorEngine {
-                composerConfigBaselineByScopedThread[scoped] = priorEngine
-            } else {
-                composerConfigBaselineByScopedThread.removeValue(forKey: scoped)
-            }
         }
+        frames.catalog.setComposerConfigBaseline(priorEngine, forScopedThread: scoped)
         return enriched
     }
 

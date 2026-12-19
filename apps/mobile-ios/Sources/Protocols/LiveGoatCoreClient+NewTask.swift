@@ -205,8 +205,8 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
             lock.withLock {
                 newThreadEnqueuedByMessageID[request.messageId] = ref
                 composerConfigByScopedThread[scoped] = enrichedConfig
-                composerConfigBaselineByScopedThread.removeValue(forKey: scoped)
             }
+            frames.catalog.setComposerConfigBaseline(nil, forScopedThread: scoped)
             notifyWorkspaceChanged()
             return ref
         }
@@ -244,8 +244,8 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
         lock.withLock {
             newThreadEnqueuedByMessageID[request.messageId] = ref
             composerConfigByScopedThread[scoped] = enrichedConfig
-            composerConfigBaselineByScopedThread.removeValue(forKey: scoped)
         }
+        frames.catalog.setComposerConfigBaseline(nil, forScopedThread: scoped)
         notifyWorkspaceChanged()
         return ref
     }
@@ -314,8 +314,8 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
             let enrichedConfig = LiveThreadEngineConfig.enrichLabel(for: request.configuration, availableModels: models)
             lock.withLock {
                 composerConfigByScopedThread[scoped] = enrichedConfig
-                composerConfigBaselineByScopedThread.removeValue(forKey: scoped)
             }
+            frames.catalog.setComposerConfigBaseline(nil, forScopedThread: scoped)
             notifyWorkspaceChanged()
             return GoatThreadRef(environmentId: remoteNodeID, threadId: resolvedID)
         } catch let error as GoatCoreError {

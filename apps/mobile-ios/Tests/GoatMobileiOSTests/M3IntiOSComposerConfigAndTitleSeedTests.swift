@@ -451,4 +451,93 @@ final class M3IntiOSComposerConfigAndTitleSeedTests: XCTestCase {
         let startParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(startRPC.paramsJSON))
         XCTAssertEqual(startParams["titleSeed"] as? String, "Attached image")
     }
+
+    func testThreadPageFeedAndOutboxProjectMessageAttachmentsIncludingImageOnly() async throws {
+        let (client, bridge, socketID) = try await makeConnectedLiveClient()
+        bridge.emitInboundFrame(
+            environmentID: "env-dev",
+            socketID: socketID,
+            rawJSON: """
+            {
+              "type": "card_changed",
+              "card": { "id": "thr-att", "kind": "user", "title": "Attached image", "status": "idle", "updatedAt": "2026-12-19T12:00:00Z" }
+            }
+            """
+        )
+
+        let pageJSON = """
+        {
+          "lines": [
+            {
+              "seq": 1,
+              "type": "item.completed",
+              "createdAt": "2026-12-19T12:00:00Z",
+              "item": {
+                "id": "it-1",
+                "type": "user_message",
+                "messageId": "msg-img-only",
+                "text": "",
+                "attachments": [
+                  {
+                    "type": "image",
+                    "id": "att-1",
+                    "name": "screenshot.png",
+                    "mimeType": "image/png",
+                    "sizeBytes": 2048,
+                    "source": { "_tag": "pasted-text" }
+                  },
+                  { "bad": "malformed-entry-skipped" },
+                  {
+                    "type": "file",
+                    "id": "att-2",
+                    "name": "report.pdf",
+                    "mimeType": "application/pdf",
+                    "sizeBytes": 4096
+                  }
+                ]
+              }
+            }
+          ],
+          "hasMore": false,
+          "nextBeforeSeq": null
+        }
+        """
+        bridge.rpcResponder = { method, _ in
+            if method == "read_page" { return (true, pageJSON, nil) }
+            return (true, "{}", nil)
+        }
+        bridge.outboxEntries = [
+            NativeOutboxEntryRecord(
+                entryID: "outbox-1",
+                clientRequestID: "creq-1",
+                environmentID: "env-dev",
+                scopeID: "thr-att",
+                kind: .threadMessage,
+                payloadJSON: """
+                {"threadId":"thr-att","text":"Queued with file","attachments":[{"type":"image","id":"att-q1","name":"queued.jpg","mimeType":"image/jpeg","sizeBytes":1024}]}
+                """,
+                status: "queued"
+            ),
+        ]
+
+        let detail = try await client.loadThreadDetail(threadID: "env-dev::thr-att")
+        XCTAssertEqual(detail.messages.count, 1, "Image-only user_message must not be dropped")
+        XCTAssertEqual(detail.messages[0].id, "msg-img-only")
+        XCTAssertEqual(detail.messages[0].attachments.map(\.id), ["att-1", "att-2"])
+        XCTAssertEqual(detail.messages[0].attachments[0].kind, .image)
+        XCTAssertEqual(detail.messages[0].attachments[0].source, .pastedText)
+        XCTAssertEqual(detail.messages[0].attachments[1].kind, .file)
+
+        let feedEntries = try XCTUnwrap(detail.feed?.entries)
+        XCTAssertEqual(feedEntries.count, 1)
+        if case .message(let feedMsg) = feedEntries[0] {
+            XCTAssertEqual(feedMsg.item.attachments.map(\.id), ["att-1", "att-2"])
+        } else {
+            XCTFail("Expected feed message entry for image-only user_message")
+        }
+
+        XCTAssertEqual(detail.outboxEntries.count, 1)
+        XCTAssertEqual(detail.outboxEntries[0].attachments.map(\.fileName), ["queued.jpg"])
+        XCTAssertEqual(detail.outboxEntries[0].attachments.first?.mimeType, "image/jpeg")
+    }
 }

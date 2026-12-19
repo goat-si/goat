@@ -33,6 +33,7 @@ final class LiveHostCatalogStore: @unchecked Sendable {
     private var modelsByEnv: [String: NewTaskEnvironmentModels] = [:]
     private var providerInstanceByEnvAndModel: [String: [String: String]] = [:]
     private var fleetPeersByNodeID: [String: LiveFleetPeerRecord] = [:]
+    private var composerConfigBaselineByScopedThread: [String: LiveThreadEngineConfig] = [:]
 
     func clearEnvironment(_ environmentID: String) {
         lock.withLock {
@@ -215,6 +216,20 @@ final class LiveHostCatalogStore: @unchecked Sendable {
 
     func fleetPeer(nodeID: String) -> LiveFleetPeerRecord? {
         lock.withLock { fleetPeersByNodeID[nodeID] }
+    }
+
+    func composerConfigBaseline(forScopedThread scoped: String) -> LiveThreadEngineConfig? {
+        lock.withLock { composerConfigBaselineByScopedThread[scoped] }
+    }
+
+    func setComposerConfigBaseline(_ engine: LiveThreadEngineConfig?, forScopedThread scoped: String) {
+        lock.withLock {
+            if let engine {
+                composerConfigBaselineByScopedThread[scoped] = engine
+            } else {
+                composerConfigBaselineByScopedThread.removeValue(forKey: scoped)
+            }
+        }
     }
 
     private static func nonEmpty(_ raw: Any?) -> String? {
