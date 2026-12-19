@@ -50,6 +50,38 @@ private val COLLAGE_PAIR_HEIGHT = 192.dp
 private val COLLAGE_GRID_ROW_HEIGHT = 96.dp
 private val COLLAGE_GAP = 1.dp
 
+internal enum class CollageTileRenderState {
+    LOADING,
+    RASTER,
+    SVG,
+    FAILED,
+}
+
+internal fun resolveCollageTileState(
+    hasScope: Boolean,
+    decoded: DecodedMedia?,
+    loading: Boolean,
+): CollageTileRenderState = when {
+    !hasScope -> CollageTileRenderState.FAILED
+    decoded is DecodedMedia.Failed && !loading -> CollageTileRenderState.FAILED
+    decoded is DecodedMedia.Raster -> CollageTileRenderState.RASTER
+    decoded is DecodedMedia.Svg -> CollageTileRenderState.SVG
+    else -> CollageTileRenderState.LOADING
+}
+
+internal fun resolveCollageNaturalAspectRatio(decoded: DecodedMedia?): Float {
+    val rawRatio = when (decoded) {
+        is DecodedMedia.Raster ->
+            if (decoded.bitmap.height > 0) decoded.bitmap.width.toFloat() / decoded.bitmap.height.toFloat() else null
+        is DecodedMedia.Svg ->
+            resolveSvgIntrinsicSize(decoded.xml)?.let {
+                if (it.height > 0f) it.width / it.height else null
+            }
+        else -> null
+    }
+    return clampImageAspectRatio(rawRatio)
+}
+
 /**
  * Hairline image collage for message attachments (`features/threads/MessageImageCollage.tsx` and
  * `features/threads/MessageAttachmentImage.tsx`):
@@ -212,6 +244,7 @@ private fun MessageAttachmentImageTile(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
+    val decodeDispatcher = LocalMediaDecodeDispatcher.current
     var retryRevision by remember(attachment.attachmentId) { mutableIntStateOf(0) }
     var loading by remember(attachment.attachmentId, scope?.environmentId) { mutableStateOf(scope != null) }
     val decoded = decodedTiles[attachment.attachmentId]
@@ -225,6 +258,7 @@ private fun MessageAttachmentImageTile(
         val loaded = loadAndDecodeMedia(
             fallbackName = attachment.name,
             fallbackMimeType = attachment.mimeType.ifBlank { "image/png" },
+            dispatcher = decodeDispatcher,
             load = {
                 scope.host.loadThreadAttachment(
                     scope.environmentId,
@@ -238,10 +272,7 @@ private fun MessageAttachmentImageTile(
     }
 
     val ratioModifier = if (naturalAspectRatio) {
-        val ratio = (decoded as? DecodedMedia.Raster)?.let {
-            if (it.bitmap.height > 0) it.bitmap.width.toFloat() / it.bitmap.height.toFloat() else null
-        }
-        Modifier.aspectRatio(clampImageAspectRatio(ratio))
+        Modifier.aspectRatio(resolveCollageNaturalAspectRatio(decoded))
     } else {
         Modifier
     }
@@ -252,8 +283,8 @@ private fun MessageAttachmentImageTile(
             .background(colors.groupedCard),
         contentAlignment = Alignment.Center,
     ) {
-        when {
-            scope == null || (decoded is DecodedMedia.Failed && !loading) -> {
+        when (resolveCollageTileState(hasScope = scope != null, decoded = decoded, loading = loading)) {
+            CollageTileRenderState.FAILED -> {
                 val isRetrying = loading && retryRevision > 0
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -286,9 +317,10 @@ private fun MessageAttachmentImageTile(
                 }
             }
 
-            decoded is DecodedMedia.Raster -> {
+            CollageTileRenderState.RASTER -> {
+                val raster = decoded as DecodedMedia.Raster
                 Image(
-                    bitmap = decoded.imageBitmap,
+                    bitmap = raster.imageBitmap,
                     contentDescription = "Open ${attachment.name}",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
@@ -297,7 +329,24 @@ private fun MessageAttachmentImageTile(
                 )
             }
 
-            else -> {
+            CollageTileRenderState.SVG -> {
+                val svg = decoded as DecodedMedia.Svg
+                Box(modifier = Modifier.fillMaxSize()) {
+                    LockedDownSvgView(
+                        svgXml = svg.xml,
+                        contentDescriptionText = "",
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clickable(role = Role.Image, onClick = onPress)
+                            .semantics { contentDescription = "Open ${attachment.name}" },
+                    )
+                }
+            }
+
+            CollageTileRenderState.LOADING -> {
                 CircularProgressIndicator(
                     color = colors.foregroundMuted,
                     strokeWidth = 2.dp,

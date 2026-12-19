@@ -6,12 +6,14 @@ import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Matrix
 import android.media.ExifInterface
+import android.view.View
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -24,6 +26,14 @@ import java.io.ByteArrayInputStream
 
 /** RN `MAX_SVG_XML_BYTES` (`MarkdownImage.tsx:46`). */
 internal const val MAX_SVG_XML_BYTES: Int = 2 * 1024 * 1024
+
+/**
+ * Dispatcher used by media composables when loading and decoding image bytes. Defaults to
+ * [Dispatchers.IO] in production; unit tests may override it for deterministic execution.
+ */
+internal val LocalMediaDecodeDispatcher = staticCompositionLocalOf<CoroutineDispatcher> {
+    Dispatchers.IO
+}
 
 /**
  * Decodes raster image bytes off the main thread using two-pass `BitmapFactory` bounds checking and
@@ -120,11 +130,16 @@ internal fun LockedDownSvgView(
     modifier: Modifier = Modifier,
 ) {
     val wrappedHtml = buildSvgWrapperHtml(svgXml)
+    val semanticsModifier = if (contentDescriptionText.isNotEmpty()) {
+        modifier.semantics { contentDescription = contentDescriptionText }
+    } else {
+        modifier
+    }
     LockedDownStaticWebView(
         html = wrappedHtml,
         transparent = true,
         zoomControls = false,
-        modifier = modifier.semantics { contentDescription = contentDescriptionText },
+        modifier = semanticsModifier,
     )
 }
 
@@ -173,6 +188,12 @@ private fun LockedDownStaticWebView(
             WebView(context).apply {
                 if (transparent) {
                     setBackgroundColor(Color.TRANSPARENT)
+                }
+                if (!zoomControls) {
+                    isClickable = false
+                    isFocusable = false
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    setOnTouchListener { _, _ -> false }
                 }
                 settings.apply {
                     javaScriptEnabled = false

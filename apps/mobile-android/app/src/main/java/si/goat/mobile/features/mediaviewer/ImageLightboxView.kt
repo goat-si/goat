@@ -38,8 +38,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BrokenImage
 import androidx.compose.material.icons.outlined.Close
@@ -276,6 +279,24 @@ data class ImageLightboxState(
 
     fun toggleChrome(): ImageLightboxState = copy(chromeVisible = !chromeVisible)
 
+    /**
+     * Refreshes the backing [images] list without resetting page, zoom, pan, or chrome when the
+     * entry IDs are unchanged (e.g., sibling images finishing decode in a gallery). When entry IDs
+     * change, resets cleanly to [startIndex].
+     */
+    fun withUpdatedImages(
+        nextImages: List<LightboxImageItem>,
+        startIndex: Int = 0,
+    ): ImageLightboxState {
+        val sameEntryIds = images.size == nextImages.size &&
+            images.indices.all { images[it].id == nextImages[it].id }
+        return if (sameEntryIds) {
+            copy(images = nextImages)
+        } else {
+            initial(nextImages, startIndex)
+        }
+    }
+
     companion object {
         fun initial(
             images: List<LightboxImageItem>,
@@ -286,6 +307,8 @@ data class ImageLightboxState(
         )
     }
 }
+
+internal fun lightboxEntryIds(images: List<LightboxImageItem>): List<String> = images.map { it.id }
 
 /**
  * Returns true when the Share button can execute a real share action (never a silent no-op).
@@ -320,11 +343,14 @@ fun ImageLightboxView(
     modifier: Modifier = Modifier,
     onShare: ((LightboxImageItem) -> Unit)? = null,
     imageContent: (@Composable (LightboxImageItem) -> Unit)? = null,
+    headerActions: (@Composable (LightboxImageItem) -> Unit)? = null,
+    headerCaption: ((LightboxImageItem) -> String?)? = null,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val dismissThresholdPx = remember(density) { with(density) { 120.dp.toPx() } }
     val clampedInitial = LightboxMath.clampPageIndex(initialIndex, images.size)
+    val entryIds = remember(images) { lightboxEntryIds(images) }
 
     // Use a stable MutableState holder so pointerInput loops always read live state within a frame.
     val stateHolder = remember { mutableStateOf(ImageLightboxState.initial(images, clampedInitial)) }
@@ -342,11 +368,27 @@ fun ImageLightboxView(
         pageCount = { safePageCount },
     )
 
-    // Synchronize pager + gesture state whenever the caller updates `images` or `initialIndex`.
-    LaunchedEffect(images, clampedInitial) {
-        stateHolder.value = ImageLightboxState.initial(images, clampedInitial)
-        if (images.isNotEmpty() && pagerState.currentPage != clampedInitial) {
-            pagerState.scrollToPage(clampedInitial)
+    // Keep stateHolder.images fresh when sibling items update (e.g. decode completion) without
+    // resetting page, zoom, pan, or chrome visibility.
+    LaunchedEffect(images) {
+        val current = stateHolder.value
+        val sameEntryIds = current.images.size == images.size &&
+            current.images.indices.all { current.images[it].id == images[it].id }
+        if (sameEntryIds && current.images != images) {
+            stateHolder.value = current.copy(images = images)
+        }
+    }
+
+    // Only reset pager + gesture state when the gallery's entry IDs or initialIndex change.
+    var lastResetKey by remember { mutableStateOf(entryIds to clampedInitial) }
+    LaunchedEffect(entryIds, clampedInitial) {
+        val nextKey = entryIds to clampedInitial
+        if (nextKey != lastResetKey) {
+            lastResetKey = nextKey
+            stateHolder.value = ImageLightboxState.initial(images, clampedInitial)
+            if (images.isNotEmpty() && pagerState.currentPage != clampedInitial) {
+                pagerState.scrollToPage(clampedInitial)
+            }
         }
     }
 
@@ -354,7 +396,7 @@ fun ImageLightboxView(
     val displayedIndex = LightboxMath.clampPageIndex(pagerState.currentPage, images.size)
     val displayedItem = images.getOrNull(displayedIndex)
 
-    LaunchedEffect(displayedIndex, images) {
+    LaunchedEffect(displayedIndex, entryIds) {
         if (images.isNotEmpty() && stateHolder.value.currentIndex != displayedIndex) {
             stateHolder.value = stateHolder.value.selectPage(displayedIndex)
         }
@@ -415,7 +457,7 @@ fun ImageLightboxView(
             }
         }
 
-        // Single-bar top chrome (Close + optional title / multi-image counter + Share when shareable).
+        // Single-bar top chrome (Close + optional title / multi-image counter + Actions or Share).
         AnimatedVisibility(
             visible = state.chromeVisible,
             enter = fadeIn(tween(durationMillis = 120)),
@@ -425,6 +467,7 @@ fun ImageLightboxView(
             val canShare = canShareLightboxItem(displayedItem, hasCustomShareHandler = onShare != null)
             LightboxTopChrome(
                 title = displayedItem?.title,
+                caption = displayedItem?.let { headerCaption?.invoke(it) },
                 currentIndex = displayedIndex,
                 totalCount = images.size,
                 scale = state.scale,
@@ -439,6 +482,11 @@ fun ImageLightboxView(
                     } else if (!shareLightboxItemFallback(context, active)) {
                         shareErrorMessage = "Unable to open share sheet for this image."
                     }
+                },
+                trailingActions = if (headerActions != null && displayedItem != null) {
+                    { headerActions(displayedItem) }
+                } else {
+                    null
                 },
             )
         }
@@ -482,92 +530,6 @@ fun ImageLightboxView(
                     )
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun LightboxTopChrome(
-    title: String?,
-    currentIndex: Int,
-    totalCount: Int,
-    scale: Float,
-    ink: Color,
-    canShare: Boolean,
-    onClose: () -> Unit,
-    onShare: () -> Unit,
-) {
-    val mutedInk = GoatTokens.DarkColors.foregroundMuted
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(GoatTokens.DarkScreen.copy(alpha = 0.88f))
-            .windowInsetsPadding(WindowInsets.statusBars)
-            .heightIn(min = GoatTokens.HeaderRowHeight)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        IconButton(
-            onClick = onClose,
-            modifier = Modifier.size(GoatTokens.MinTouchTarget),
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.Close,
-                contentDescription = "Close image viewer",
-                tint = ink,
-                modifier = Modifier.size(22.dp),
-            )
-        }
-
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(horizontal = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            if (!title.isNullOrBlank()) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.semantics { heading() },
-                )
-            }
-            val sublabel = buildString {
-                if (totalCount > 1) {
-                    append("${currentIndex + 1} / $totalCount")
-                }
-                if (LightboxMath.isZoomed(scale)) {
-                    if (isNotEmpty()) append(" · ")
-                    append("${(scale * 10f).roundToInt() / 10f}x")
-                }
-            }
-            if (sublabel.isNotEmpty()) {
-                Text(
-                    text = sublabel,
-                    style = GoatTokens.TabularNumericStyle,
-                    color = mutedInk,
-                    maxLines = 1,
-                )
-            }
-        }
-
-        if (canShare) {
-            IconButton(
-                onClick = onShare,
-                modifier = Modifier.size(GoatTokens.MinTouchTarget),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Share,
-                    contentDescription = "Share image",
-                    tint = ink,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-        } else {
-            Spacer(modifier = Modifier.width(GoatTokens.MinTouchTarget))
         }
     }
 }

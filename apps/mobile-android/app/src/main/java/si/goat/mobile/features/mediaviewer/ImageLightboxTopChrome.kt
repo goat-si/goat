@@ -1,0 +1,150 @@
+package si.goat.mobile.features.mediaviewer
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
+import si.goat.mobile.ui.theme.GoatTokens
+
+/** The lightbox top bar: Close, title and caption, page counter, and Share or the caller actions. */
+@Composable
+internal fun LightboxTopChrome(
+    title: String?,
+    caption: String?,
+    currentIndex: Int,
+    totalCount: Int,
+    scale: Float,
+    ink: Color,
+    canShare: Boolean,
+    onClose: () -> Unit,
+    onShare: () -> Unit,
+    trailingActions: (@Composable () -> Unit)? = null,
+) {
+    val mutedInk = GoatTokens.DarkColors.foregroundMuted
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(GoatTokens.DarkScreen.copy(alpha = 0.88f))
+            .windowInsetsPadding(WindowInsets.statusBars),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = GoatTokens.HeaderRowHeight)
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(
+                onClick = onClose,
+                modifier = Modifier.size(GoatTokens.MinTouchTarget),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Close,
+                    contentDescription = "Close image viewer",
+                    tint = ink,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                if (!title.isNullOrBlank()) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.semantics { heading() },
+                    )
+                }
+                val sublabel = buildString {
+                    if (totalCount > 1) {
+                        append("${currentIndex + 1} / $totalCount")
+                    }
+                    if (LightboxMath.isZoomed(scale)) {
+                        if (isNotEmpty()) append(" · ")
+                        append("${(scale * 10f).roundToInt() / 10f}x")
+                    }
+                }
+                if (sublabel.isNotEmpty()) {
+                    Text(
+                        text = sublabel,
+                        style = GoatTokens.TabularNumericStyle,
+                        color = mutedInk,
+                        maxLines = 1,
+                    )
+                }
+            }
+
+            if (trailingActions != null) {
+                trailingActions()
+            } else if (canShare) {
+                IconButton(
+                    onClick = onShare,
+                    modifier = Modifier.size(GoatTokens.MinTouchTarget),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Share,
+                        contentDescription = "Share image",
+                        tint = ink,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            } else {
+                Spacer(modifier = Modifier.width(GoatTokens.MinTouchTarget))
+            }
+        }
+
+        if (!caption.isNullOrBlank()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 88.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+            ) {
+                SelectionContainer {
+                    Text(
+                        text = caption,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = mutedInk,
+                    )
+                }
+            }
+        }
+    }
+}

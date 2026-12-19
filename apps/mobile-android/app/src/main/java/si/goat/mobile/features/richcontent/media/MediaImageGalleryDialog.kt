@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -44,7 +43,6 @@ import si.goat.mobile.core.HostMediaPayload
 import si.goat.mobile.features.mediaviewer.ImageLightboxView
 import si.goat.mobile.features.mediaviewer.LightboxImageItem
 import si.goat.mobile.features.mediaviewer.LightboxImageSource
-import si.goat.mobile.features.richcontent.RichContentSharing
 import si.goat.mobile.ui.theme.GoatTokens
 
 internal data class GalleryEntry(
@@ -53,6 +51,7 @@ internal data class GalleryEntry(
     val contentDescription: String?,
     val mimeType: String,
     val fallbackName: String,
+    val reference: MediaReference? = null,
     val load: suspend () -> HostCallResult<HostMediaPayload>,
 )
 
@@ -125,8 +124,14 @@ private val PLACEHOLDER_BITMAP: ImageBitmap by lazy {
 /**
  * Full-screen image gallery dialog built on top of the shared [ImageLightboxView].
  *
- * Uses [LightboxImageSource.BitmapSource] for every decoded raster page, lazily loads sibling images
- * in the message gallery off the main thread, and shares raw bytes through [RichContentSharing].
+ * Parity references:
+ * - RN `components/MediaImagePreview.tsx:21-90`
+ * - RN `components/MediaActionsMenu.tsx:11-53`
+ * - RN `state/mediaActions.ts:168-230`
+ *
+ * Lazily loads sibling images off the main thread without disturbing the active page or zoom,
+ * exposes RN's `MediaActionsMenu` and source caption in the header, and renders raster, SVG,
+ * loading, and retryable error pages consistently.
  */
 @Composable
 internal fun MediaImageGalleryDialog(
@@ -139,14 +144,17 @@ internal fun MediaImageGalleryDialog(
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val decodedMap = remember(entries) {
+    val decodeDispatcher = LocalMediaDecodeDispatcher.current
+    val entryIds = remember(entries) { entries.map { it.id } }
+    val decodedMap = remember(entryIds) {
         mutableStateMapOf<String, DecodedMedia>().apply { putAll(seedDecoded) }
     }
     var retryTick by remember { mutableIntStateOf(0) }
-    var shareError by remember { mutableStateOf<String?>(null) }
+    var busyAction by remember { mutableStateOf<MediaActionId?>(null) }
+    var actionError by remember { mutableStateOf<MediaActionError?>(null) }
 
     // Load any gallery entries that were not already decoded by the thumbnail/inline view.
-    LaunchedEffect(entries, retryTick) {
+    LaunchedEffect(entryIds, retryTick) {
         entries.forEach { entry ->
             val existing = decodedMap[entry.id]
             if (existing == null || existing is DecodedMedia.Failed) {
@@ -154,6 +162,7 @@ internal fun MediaImageGalleryDialog(
                     decodedMap[entry.id] = loadAndDecodeMedia(
                         fallbackName = entry.fallbackName,
                         fallbackMimeType = entry.mimeType,
+                        dispatcher = decodeDispatcher,
                         load = entry.load,
                     )
                 }
@@ -181,7 +190,6 @@ internal fun MediaImageGalleryDialog(
         )
     }
 
-    val allDecodedRaster = entries.all { decodedMap[it.id] is DecodedMedia.Raster }
     val safeStartIndex = clampGalleryIndex(initialIndex, entries.size)
 
     Dialog(
@@ -196,61 +204,90 @@ internal fun MediaImageGalleryDialog(
                 images = lightboxItems,
                 initialIndex = safeStartIndex,
                 onDismiss = onDismiss,
-                onShare = { item ->
-                    val entry = entries.firstOrNull { it.id == item.id } ?: return@ImageLightboxView
-                    scope.launch {
-                        val current = decodedMap[entry.id]
-                        val resolved = if (current is DecodedMedia.Raster || current is DecodedMedia.Svg) {
-                            current
-                        } else {
-                            loadAndDecodeMedia(
-                                fallbackName = entry.fallbackName,
-                                fallbackMimeType = entry.mimeType,
-                                load = entry.load,
-                            ).also {
-                                decodedMap[entry.id] = it
-                            }
-                        }
-                        val ok = when (resolved) {
-                            is DecodedMedia.Raster -> withContext(Dispatchers.IO) {
-                                RichContentSharing.shareBytes(context, resolved.name, resolved.mimeType, resolved.bytes)
-                            }
-                            is DecodedMedia.Svg -> withContext(Dispatchers.IO) {
-                                RichContentSharing.shareBytes(context, resolved.name, resolved.mimeType, resolved.bytes)
-                            }
-                            is DecodedMedia.Failed -> false
-                        }
-                        if (!ok) {
-                            shareError = "Please try again."
-                        }
-                    }
+                headerCaption = { item ->
+                    val entry = entries.firstOrNull { it.id == item.id }
+                    mediaActionsTitle(entry?.reference)
                 },
-                imageContent = if (allDecodedRaster) {
-                    null
-                } else {
-                    { item ->
-                        GalleryPageContent(
-                            decoded = decodedMap[item.id],
-                            contentDescriptionText = item.contentDescription ?: item.title ?: "Image",
-                            onRetry = {
-                                decodedMap.remove(item.id)
-                                retryTick++
+                headerActions = { item ->
+                    val entry = entries.firstOrNull { it.id == item.id }
+                    if (entry != null) {
+                        val decoded = decodedMap[entry.id]
+                        val resolvedMime = when (decoded) {
+                            is DecodedMedia.Raster -> decoded.mimeType
+                            is DecodedMedia.Svg -> decoded.mimeType
+                            else -> entry.mimeType
+                        }
+                        val actions = remember(entry.reference, resolvedMime, busyAction) {
+                            buildMediaActions(
+                                MediaActionAvailability(
+                                    reference = entry.reference,
+                                    mimeType = resolvedMime,
+                                    canOpenInFileViewer = true,
+                                    canShare = true,
+                                    canCopyImage = true,
+                                    isCopyingImage = busyAction == MediaActionId.COPY_IMAGE,
+                                    isSharing = busyAction == MediaActionId.SAVE,
+                                    isOpeningFileViewer = busyAction == MediaActionId.OPEN_FILE,
+                                ),
+                            )
+                        }
+                        MediaActionsMenuButton(
+                            title = mediaActionsTitle(entry.reference),
+                            actions = actions,
+                            iconTint = GoatTokens.DarkPrimaryInk,
+                            onSelect = { actionId ->
+                                val isAsync = actionId == MediaActionId.OPEN_FILE ||
+                                    actionId == MediaActionId.COPY_IMAGE ||
+                                    actionId == MediaActionId.SAVE
+                                if (!isAsync || busyAction == null) {
+                                    scope.launch {
+                                        if (isAsync) busyAction = actionId
+                                        try {
+                                            val error = executeMediaAction(
+                                                actionId = actionId,
+                                                context = context,
+                                                reference = entry.reference,
+                                                resolveMedia = {
+                                                    val current = decodedMap[entry.id]
+                                                    if (current is DecodedMedia.Raster || current is DecodedMedia.Svg) {
+                                                        current
+                                                    } else {
+                                                        loadAndDecodeMedia(
+                                                            fallbackName = entry.fallbackName,
+                                                            fallbackMimeType = entry.mimeType,
+                                                            dispatcher = decodeDispatcher,
+                                                            load = entry.load,
+                                                        ).also { decodedMap[entry.id] = it }
+                                                    }
+                                                },
+                                                io = decodeDispatcher,
+                                            )
+                                            if (error != null) actionError = error
+                                        } finally {
+                                            if (busyAction == actionId) busyAction = null
+                                        }
+                                    }
+                                }
                             },
                         )
                     }
                 },
+                imageContent = { item ->
+                    GalleryPageContent(
+                        decoded = decodedMap[item.id],
+                        contentDescriptionText = item.contentDescription ?: item.title ?: "Image",
+                        onRetry = {
+                            decodedMap.remove(item.id)
+                            retryTick++
+                        },
+                    )
+                },
             )
 
-            shareError?.let { message ->
-                AlertDialog(
-                    onDismissRequest = { shareError = null },
-                    title = { Text("Could not share file") },
-                    text = { Text(message) },
-                    confirmButton = {
-                        TextButton(onClick = { shareError = null }) {
-                            Text("OK")
-                        }
-                    },
+            actionError?.let { error ->
+                MediaActionErrorDialog(
+                    error = error,
+                    onDismiss = { actionError = null },
                 )
             }
         }
