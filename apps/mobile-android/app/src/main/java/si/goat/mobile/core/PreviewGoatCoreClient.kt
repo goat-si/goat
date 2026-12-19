@@ -191,6 +191,9 @@ class PreviewGoatCoreClient private constructor(
     override suspend fun removeHost(hostId: String): CoreActionResult =
         hostStore.removeHost(hostId)
 
+    override suspend fun launchBotQuickPrompt(botId: String, prompt: String): Pair<CoreActionResult, String?> =
+        previewBotQuickPrompt(botId, prompt, _workspace, sequence, threadStore)
+
     override suspend fun createThread(
         title: String?,
         botId: String?,
