@@ -101,3 +101,8 @@ Evidence: headless Robolectric renders on the demo launch, Light and Dark, uploa
   and driven clock for the sheet, after image inspection caught stale or blank renders.
   NOT RUN: emulator/device UI (coordinator forbids an emulator on this machine); live hub service
   (the unbound client has no fleet hub implementation).
+- 2026-12-19: Bots roster rules: added red-first tests for default versus explicit-empty pins,
+  six-pin and six-row limits, persistence and eviction, status precedence, new-bot tap order,
+  and member-error navigation. `:app:testPreviewDebugUnitTest --tests si.goat.mobile.core.BotRosterRulesTest
+  --tests si.goat.mobile.core.BotRosterActionTest` passed after the initial missing-type compile failure.
+  NOT RUN: full suites, assembly, shell rendering and visual evidence; the Bots screen is unfinished.
