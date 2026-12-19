@@ -66,6 +66,7 @@ class PreviewGoatCoreClient(
         _fleetHubId.value = id
         return CoreActionResult.Accepted
     }
+    override val pairingHost: si.goat.mobile.core.pairing.PairingHost = si.goat.mobile.core.pairing.PreviewPairingHost()
     private val sequence = AtomicInteger(100)
     private var loadedExtraPage = false
     private val _preferences = MutableStateFlow(AppPreferences())

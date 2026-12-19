@@ -613,6 +613,11 @@ class Wave8EMediaViewerAndQRTest {
     fun wave8ESourceFilesObeyDesignInvariantsAndTouchTargets() {
         val lightbox = readMainSource("features/mediaviewer/ImageLightboxView.kt")
         val scanner = readMainSource("ui/features/pairing/LiveQRScannerView.kt")
+        val cameraSession = readMainSource("ui/features/pairing/QrCameraSession.kt")
+        val qrModels = readMainSource("ui/features/pairing/PairingQrModels.kt")
+        val scanCard = readMainSource("ui/features/pairing/PairingScanCard.kt")
+        val manualSection = readMainSource("ui/features/pairing/PairingManualSection.kt")
+        val pairingChrome = readMainSource("ui/features/pairing/PairingChrome.kt")
         val picker = readMainSource("ui/features/thread/PhotoAttachmentPickerView.kt")
 
         // DESIGN.md §2.1 & §10.2: matte obsidian, never pure Color.Black canvas, no legacy #181818
@@ -620,15 +625,26 @@ class Wave8EMediaViewerAndQRTest {
         assertFalse("lightbox must not use Color.Black canvas", lightbox.contains("Color.Black"))
         assertTrue("lightbox wires BackHandler", lightbox.contains("BackHandler"))
 
-        // DESIGN.md §8.1: >= 12sp floor — never use 11sp labelSmall in new Wave 8E files
+        // DESIGN.md §8.1: >= 12sp floor — never use 11sp labelSmall in Wave 8E / pairing scanner files
         listOf(
             "ImageLightboxView.kt" to lightbox,
             "LiveQRScannerView.kt" to scanner,
+            "QrCameraSession.kt" to cameraSession,
+            "PairingQrModels.kt" to qrModels,
+            "PairingScanCard.kt" to scanCard,
+            "PairingManualSection.kt" to manualSection,
             "PhotoAttachmentPickerView.kt" to picker,
         ).forEach { (name, source) ->
             assertFalse("$name must not use 11sp labelSmall (DESIGN.md >=12sp floor)", source.contains("labelSmall"))
-            assertTrue("$name must enforce 48dp MinTouchTarget", source.contains("GoatTokens.MinTouchTarget"))
             assertNotEquals("$name must not be empty", "", source.trim())
+        }
+        listOf(
+            "ImageLightboxView.kt" to lightbox,
+            "PairingChrome.kt" to pairingChrome,
+            "PairingManualSection.kt" to manualSection,
+            "PhotoAttachmentPickerView.kt" to picker,
+        ).forEach { (name, source) ->
+            assertTrue("$name must enforce 48dp MinTouchTarget", source.contains("GoatTokens.MinTouchTarget"))
         }
 
         // Photo picker uses native PickVisualMedia, PickMultipleVisualMedia, and real TakePicture (no fabricated camera:// URI)
@@ -640,14 +656,16 @@ class Wave8EMediaViewerAndQRTest {
         assertTrue("must persist pending camera URI across recreation", picker.contains("rememberSaveable"))
         assertTrue(picker.contains("Dispatchers.IO"))
 
-        // QR scanner handles camera permission denied with Settings deep-link, ON_PAUSE release, and main-thread gating
-        assertTrue(scanner.contains("ACTION_APPLICATION_DETAILS_SETTINGS"))
-        assertTrue(scanner.contains("Manifest.permission.CAMERA"))
+        // Embedded QR viewfinder + Camera2 session enforce ON_PAUSE release, permission guard, torch, and main-thread gating
         assertTrue(scanner.contains("Lifecycle.Event.ON_PAUSE"))
-        assertTrue(scanner.contains("ImageReader.newInstance"))
-        assertTrue(scanner.contains("shouldDeliverToMain"))
-        assertTrue(scanner.contains("shouldNotifyUnavailable"))
-        assertTrue("all exit paths must synchronously mark scanner exited", scanner.contains("exitAndInvoke"))
+        assertTrue(scanner.contains("stateHolder.close()"))
+        assertTrue(cameraSession.contains("Manifest.permission.CAMERA"))
+        assertTrue(cameraSession.contains("ImageReader.newInstance"))
+        assertTrue(cameraSession.contains("shouldDeliverToMain"))
+        assertTrue(cameraSession.contains("shouldNotifyUnavailable"))
+        assertTrue(cameraSession.contains("CaptureRequest.FLASH_MODE_TORCH"))
+        assertTrue(scanCard.contains("Open Settings"))
+        assertTrue(scanCard.contains("LiveQRScannerView("))
     }
 
     private fun sampleLightboxImages(count: Int): List<LightboxImageItem> =

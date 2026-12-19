@@ -157,3 +157,11 @@ Evidence: headless Robolectric renders on the demo launch, Light and Dark, uploa
   `:app:testPreviewDebugUnitTest --tests si.goat.mobile.ui.features.bots.BotsTabStateTest` passed.
   NOT RUN: the full integrated Debug/Release suites, Debug assembly, separate contact-sheet task,
   final-head discipline check, and final-head screenshot inspection.
+- 2026-12-19: after the integrated gate, Android trunk advanced through the pairing lane to
+  `77e359b447f569468f4af588540a9e7e85d7c788`. A read-only merge check found conflicts in the
+  preview client and workspace shell. Resolved them by retaining the pairing host and navigator,
+  keeping the Bots roster seam, and using the pairing lane's Add Environment route. The previous
+  integrated gate on `43bd09b6c24d32db6a25cd1572657d80fb06ce66` passed Debug and Release with
+  634 tests each (0 failed, 1 existing opt-in Wave 12G render skipped), Debug assembly, and 9
+  selected headless tests; all 18 rendered Bots images were inspected.
+  NOT RUN: the final merged head's full suites, assembly, discipline check and captures.

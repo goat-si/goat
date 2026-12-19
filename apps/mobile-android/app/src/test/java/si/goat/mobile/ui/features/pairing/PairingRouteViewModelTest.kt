@@ -1,0 +1,378 @@
+package si.goat.mobile.ui.features.pairing
+
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import si.goat.mobile.core.CoreActionResult
+import si.goat.mobile.core.CoreValueResult
+import si.goat.mobile.core.PenChannel
+import si.goat.mobile.core.pairing.ConnectHubIntent
+import si.goat.mobile.core.pairing.HubConnectResult
+import si.goat.mobile.core.pairing.PairingConnectionsSnapshot
+import si.goat.mobile.core.pairing.PairingHost
+import si.goat.mobile.core.pairing.PenIdentityOutcome
+import si.goat.mobile.core.pairing.PenIdentityState
+import si.goat.mobile.core.pairing.PenMachine
+import si.goat.mobile.core.pairing.PenMachinesSnapshot
+import si.goat.mobile.core.pairing.PenPairingOutcome
+import si.goat.mobile.core.pairing.PenPairingRequest
+import si.goat.mobile.core.pairing.PenPairingView
+import si.goat.mobile.core.pairing.SavedEnvironment
+
+private class FakePairingHost(loaded: Boolean = true, environments: List<SavedEnvironment> = emptyList()) : PairingHost {
+    val snapshot = MutableStateFlow(PairingConnectionsSnapshot(loaded = loaded, environments = environments, storedHubId = environments.firstOrNull()?.environmentId))
+    override val connections: StateFlow<PairingConnectionsSnapshot> = snapshot
+
+    val connectCalls = mutableListOf<String>()
+    var connectResult: HubConnectResult = HubConnectResult.Connected("env-new")
+    val remembered = mutableListOf<kotlin.Pair<ConnectHubIntent, String>>()
+    val removed = mutableListOf<String>()
+    var dependentsNotice: String? = null
+    val penRequests = mutableListOf<PenPairingRequest>()
+    var penGate = CompletableDeferred<PenPairingOutcome>()
+    var penViews: List<PenPairingView> = emptyList()
+    val cancels = mutableListOf<Boolean>()
+    var machines = listOf<PenMachine>()
+    var rememberResult: CoreActionResult = CoreActionResult.Accepted
+    var cancelGate: CompletableDeferred<Unit>? = null
+    val discards = mutableListOf<String?>()
+
+    override suspend fun discardPendingPen(nodeId: String?) {
+        // A real host call suspends; a cancelled cleanup stops here.
+        kotlinx.coroutines.yield()
+        discards += nodeId
+    }
+
+    override suspend fun connectHub(pairingUrl: String, routeFor: String?, preferRoute: Boolean): HubConnectResult {
+        connectCalls += pairingUrl
+        return connectResult
+    }
+
+    override suspend fun rememberHub(intent: ConnectHubIntent, environmentId: String): CoreActionResult {
+        remembered += intent to environmentId
+        return rememberResult
+    }
+
+    override suspend fun hubDependentsNotice(environmentId: String, hubLabel: String): String? = dependentsNotice
+
+    override suspend fun removeEnvironment(environmentId: String): CoreActionResult {
+        removed += environmentId
+        return CoreActionResult.Accepted
+    }
+
+    override suspend fun runPenPairing(request: PenPairingRequest, onView: (PenPairingView) -> Unit): PenPairingOutcome {
+        penRequests += request
+        penViews.forEach(onView)
+        return penGate.await()
+    }
+
+    override suspend fun awaitPenIdentity(): PenIdentityOutcome = PenIdentityOutcome.COMPLETED
+
+    override suspend fun cancelPenPairing(discardPending: Boolean) {
+        cancels += discardPending
+        cancelGate?.await()
+        if (!penGate.isCompleted) penGate.complete(PenPairingOutcome.Finished(null))
+    }
+
+    override suspend fun listPenMachines(): CoreValueResult<PenMachinesSnapshot> = CoreValueResult.Success(PenMachinesSnapshot(machines))
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class PairingRouteViewModelTest {
+    private val token = "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8w"
+    private val penLink = "goat2://pair?pen=$token"
+    private val hub = SavedEnvironment("env-old", "Old Mac", "https://old.example", statusText = "Connected")
+
+    private fun TestScope.viewModel(host: PairingHost, params: PairingRouteParams = PairingRouteParams()) =
+        PairingRouteViewModel(host, PenChannel.RELEASE, params, allowDevPrefill = false, scope = backgroundScope, cleanupScope = backgroundScope)
+            .also { it.start(); runCurrent() }
+
+    private fun ReceiveChannel<PairingEffect>.drain(): List<PairingEffect> = buildList {
+        while (true) add(tryReceive().getOrNull() ?: break)
+    }
+
+    @Test
+    fun intentIsFixedWhenTheCatalogLoads() = runTest {
+        val host = FakePairingHost()
+        val vm = viewModel(host)
+        assertEquals(ConnectHubIntent.HUB, vm.state.value.intent)
+        assertEquals("Pair a machine", vm.state.value.copy.title)
+        host.snapshot.value = host.snapshot.value.copy(environments = listOf(hub))
+        runCurrent()
+        assertEquals(ConnectHubIntent.HUB, vm.state.value.intent)
+    }
+
+    @Test
+    fun scannedHubLinkConnectsRemembersTheHubAndLeaves() = runTest {
+        val host = FakePairingHost()
+        val vm = viewModel(host)
+        vm.onCameraPermissionResult(granted = true, canAskAgain = true)
+        vm.onQrScanned("https://hub.example.com/#token=abc")
+        runCurrent()
+        assertEquals(listOf("https://hub.example.com/#token=abc"), host.connectCalls)
+        assertEquals(listOf(ConnectHubIntent.HUB to "env-new"), host.remembered)
+        val effects = vm.effects.drain()
+        assertTrue(PairingEffect.Haptic(success = true) in effects)
+        assertTrue(PairingEffect.Leave in effects)
+    }
+
+    @Test
+    fun changeHubAsksBeforeRemovingTheOldHubAndKeepsItWhenDeclined() = runTest {
+        val host = FakePairingHost(environments = listOf(hub)).apply { dependentsNotice = "2 machines go with it." }
+        val vm = viewModel(host)
+        assertEquals(ConnectHubIntent.CHANGE_HUB, vm.state.value.intent)
+        vm.onHostChange("https://new.example.com")
+        vm.onCodeChange("tok")
+        vm.onHubSubmit()
+        runCurrent()
+        assertEquals(PairingDialog.RemoveOldHub("Old Mac", "2 machines go with it."), vm.state.value.dialog)
+        vm.onConfirmRemoveOldHub(false)
+        runCurrent()
+        assertTrue(host.removed.isEmpty())
+        assertTrue(PairingEffect.Leave in vm.effects.drain())
+    }
+
+    @Test
+    fun changeHubRemovesTheOldHubWithoutAskingWhenNothingDependsOnIt() = runTest {
+        val host = FakePairingHost(environments = listOf(hub))
+        val vm = viewModel(host)
+        vm.onHostChange("https://new.example.com")
+        vm.onCodeChange("tok")
+        vm.onHubSubmit()
+        runCurrent()
+        assertEquals(listOf("env-old"), host.removed)
+    }
+
+    @Test
+    fun failedManualConnectShowsTheErrorAndOpensAdvanced() = runTest {
+        val host = FakePairingHost().apply { connectResult = HubConnectResult.Failed("Host unreachable", diagnosis = null) }
+        val vm = viewModel(host)
+        vm.onHostChange("https://hub.example.com")
+        vm.onCodeChange("tok")
+        vm.onHubSubmit()
+        runCurrent()
+        assertEquals("Host unreachable", vm.state.value.errorMessage)
+        assertTrue(vm.state.value.advancedExpanded)
+        assertFalse(vm.state.value.isSubmitting)
+        assertTrue(PairingEffect.Haptic(success = false) in vm.effects.drain())
+    }
+
+    @Test
+    fun unsupportedClientOpensTheDialog() = runTest {
+        val host = FakePairingHost().apply { connectResult = HubConnectResult.Unsupported("Update GOAT on the hub.") }
+        val vm = viewModel(host)
+        vm.onQrScanned("https://hub.example.com/#token=abc")
+        runCurrent()
+        assertEquals(PairingDialog.ClientNotSupported("Update GOAT on the hub."), vm.state.value.dialog)
+    }
+
+    @Test
+    fun goat2AddressAndSixDigitCodeAreRefusedWithRnCopy() = runTest {
+        val vm = viewModel(FakePairingHost())
+        vm.onHostChange("100.64.1.2:47021")
+        vm.onHubSubmit()
+        runCurrent()
+        assertEquals(GOAT2_ADDRESS_COPY, vm.state.value.errorMessage)
+        vm.onHostChange("482913")
+        vm.onCodeChange("")
+        vm.onHubSubmit()
+        runCurrent()
+        assertEquals(formatRejectedPairingInput(ClassifiedPairingInput.SasCode("482913")), vm.state.value.errorMessage)
+    }
+
+    @Test
+    fun rejectedScanShowsCopyAndLocksTheScannerBriefly() = runTest {
+        val host = FakePairingHost()
+        val vm = viewModel(host)
+        vm.onCameraPermissionResult(granted = true, canAskAgain = true)
+        vm.onQrScanned("WIFI:S:Home;;")
+        runCurrent()
+        assertEquals(formatRejectedPairingInput(ClassifiedPairingInput.Unrecognized(UnrecognizedReason.NOT_GOAT_QR)), vm.state.value.penError)
+        vm.onQrScanned("https://hub.example.com/#token=abc")
+        runCurrent()
+        assertTrue(host.connectCalls.isEmpty())
+        advanceTimeBy(601)
+        vm.onQrScanned("https://hub.example.com/#token=abc")
+        runCurrent()
+        assertEquals(1, host.connectCalls.size)
+    }
+
+    @Test
+    fun penPairingWalksTheViewsAndMakesThePairedMachineTheHub() = runTest {
+        val host = FakePairingHost().apply {
+            penViews = listOf(PenPairingView.Dialling(false), PenPairingView.Requesting, PenPairingView.Code("482913"))
+            machines = listOf(PenMachine(nodeId = "node-1", label = "Mac", environmentId = "env-pen"))
+        }
+        val vm = viewModel(host)
+        vm.onPenLinkChange(penLink)
+        runCurrent()
+        assertEquals(PenPairingView.Code("482913"), vm.state.value.penView)
+        assertEquals("482913", vm.state.value.lastPairingCode)
+        assertTrue(vm.state.value.penPairingActive)
+        host.penGate.complete(PenPairingOutcome.Finished(PenPairingView.Paired("device-1", machineNodeId = "node-1")))
+        runCurrent()
+        assertEquals(PenIdentityState.COMPLETED, vm.state.value.penIdentityState)
+        assertNull(vm.state.value.lastPairingCode)
+        assertEquals(listOf(ConnectHubIntent.HUB to "env-pen"), host.remembered)
+        assertEquals(listOf<PenPairingRequest>(PenPairingRequest.Payload(penLink)), host.penRequests)
+    }
+
+    @Test
+    fun theSameInviteIsNotStartedTwice() = runTest {
+        val host = FakePairingHost()
+        val vm = viewModel(host)
+        vm.onPenLinkChange(penLink)
+        runCurrent()
+        vm.onPenLinkSubmit()
+        runCurrent()
+        assertEquals(1, host.penRequests.size)
+    }
+
+    @Test
+    fun aDevLinkInAReleaseBuildIsRefused() = runTest {
+        val host = FakePairingHost()
+        val vm = viewModel(host)
+        vm.onQrScanned("goat2-dev://pair?pen=$token")
+        runCurrent()
+        assertTrue(host.penRequests.isEmpty())
+        assertEquals(
+            formatPenChannelMismatch(PenChannelMismatch(PenChannel.RELEASE, PenChannel.DEV, "goat2-dev")),
+            vm.state.value.penError,
+        )
+    }
+
+    @Test
+    fun backDuringPairingAsksAndCancelsWithDiscard() = runTest {
+        val host = FakePairingHost().apply { penViews = listOf(PenPairingView.Code("482913")) }
+        val vm = viewModel(host)
+        vm.onPenLinkChange(penLink)
+        runCurrent()
+        assertTrue(vm.requestLeave())
+        assertEquals(PairingDialog.CancelPairing(inCodeOrChecking = true), vm.state.value.dialog)
+        vm.onConfirmCancelPairing()
+        runCurrent()
+        assertEquals(listOf(true), host.cancels)
+        assertTrue(PairingEffect.Leave in vm.effects.drain())
+        assertFalse(viewModel(FakePairingHost()).requestLeave())
+    }
+
+    @Test
+    fun pasteReadsTheClipboardAndExplainsFailures() = runTest {
+        val vm = viewModel(FakePairingHost())
+        vm.onPasteRequested { ClipboardRead.Text("") }
+        runCurrent()
+        assertEquals("Clipboard is empty. Copy a pairing link from GOAT Desktop first.", vm.state.value.penError)
+        vm.onPasteRequested { ClipboardRead.Failed }
+        runCurrent()
+        assertEquals("Could not read the clipboard. Paste the link manually under Advanced.", vm.state.value.penError)
+        assertTrue(vm.state.value.advancedExpanded)
+    }
+
+    @Test
+    fun approvalQrOpensTheSheetOrIsRefusedWithoutOne() = runTest {
+        val vm = viewModel(FakePairingHost())
+        vm.onCameraPermissionResult(granted = true, canAskAgain = true)
+        val opened = mutableListOf<String>()
+        vm.qrApprovalLauncher = QrApprovalLauncher { raw -> opened += raw; QrApprovalLaunch.Opened }
+        vm.onQrScanned("goat2-approve:mesh/v1?c=abc")
+        runCurrent()
+        assertEquals(listOf("goat2-approve:mesh/v1?c=abc"), opened)
+        assertTrue(vm.state.value.scanComplete)
+        assertNull(vm.state.value.penError)
+
+        val bare = viewModel(FakePairingHost())
+        bare.onCameraPermissionResult(granted = true, canAskAgain = true)
+        bare.onQrScanned("goat2-approve:mesh/v1?c=abc")
+        runCurrent()
+        assertEquals(formatRejectedPairingInput(ClassifiedPairingInput.ApproveQrInvalid), bare.state.value.penError)
+    }
+
+    @Test
+    fun deniedCameraWithoutAnotherAskOpensTheSettingsDialog() = runTest {
+        val vm = viewModel(FakePairingHost())
+        vm.onScanPress()
+        assertTrue(PairingEffect.RequestCameraPermission in vm.effects.drain())
+        vm.onCameraPermissionResult(granted = false, canAskAgain = false)
+        assertEquals(PairingDialog.CameraAccessNeeded, vm.state.value.dialog)
+    }
+
+    @Test
+    fun addRouteVerifiesTheMachineFirst() = runTest {
+        val host = object : PairingHost by FakePairingHost() {
+            override suspend fun verifyPenRoute(routeFor: String, payload: String?, resumeNodeId: String?): String? =
+                "This QR code is for a different machine. Scan the code shown on Mac."
+        }
+        val vm = viewModel(host, PairingRouteParams(routeFor = "env-1"))
+        assertEquals(ConnectHubIntent.ADD_ROUTE, vm.state.value.intent)
+        assertTrue(vm.state.value.advancedExpanded)
+        vm.onPenLinkChange(penLink)
+        runCurrent()
+        assertEquals("This QR code is for a different machine. Scan the code shown on Mac.", vm.state.value.penError)
+        assertNull(vm.state.value.penView)
+    }
+
+    @Test
+    fun aHubThatCannotBeSavedKeepsTheOldHubAndStays() = runTest {
+        val host = FakePairingHost(environments = listOf(hub)).apply { rememberResult = CoreActionResult.Unavailable("Storage is locked.") }
+        val vm = viewModel(host)
+        vm.onQrScanned("https://new.example.com/#token=abc")
+        runCurrent()
+        assertEquals("Storage is locked.", vm.state.value.errorMessage)
+        assertTrue(host.removed.isEmpty())
+        assertFalse(PairingEffect.Leave in vm.effects.drain())
+    }
+
+    @Test
+    fun aNewPairingWaitsForTheCancelOfTheOneBefore() = runTest {
+        val host = FakePairingHost().apply {
+            penViews = listOf(PenPairingView.Code("482913"))
+            cancelGate = CompletableDeferred()
+        }
+        val vm = viewModel(host)
+        vm.onPenLinkChange(penLink)
+        runCurrent()
+        vm.onPenCancel()
+        runCurrent()
+        host.penGate = CompletableDeferred()
+        vm.onPenLinkChange("goat2://pair?pen=${token.reversed()}")
+        runCurrent()
+        assertEquals(1, host.penRequests.size)
+        host.cancelGate!!.complete(Unit)
+        runCurrent()
+        assertEquals(2, host.penRequests.size)
+        assertEquals(listOf(true), host.cancels)
+    }
+
+    @Test
+    fun leavingWhileACancelIsPendingStillFinishesTheCancelAndDiscard() = runTest {
+        val host = FakePairingHost().apply {
+            penViews = listOf(PenPairingView.Code("482913"))
+            cancelGate = CompletableDeferred()
+        }
+        val pageScope = kotlinx.coroutines.CoroutineScope(backgroundScope.coroutineContext + kotlinx.coroutines.Job())
+        val vm = PairingRouteViewModel(host, PenChannel.RELEASE, PairingRouteParams(), allowDevPrefill = false, scope = pageScope, cleanupScope = backgroundScope)
+        vm.start()
+        runCurrent()
+        vm.onPenLinkChange(penLink)
+        runCurrent()
+        vm.onPenCancel()
+        runCurrent()
+        vm.onCleared()
+        pageScope.coroutineContext[kotlinx.coroutines.Job]!!.cancel()
+        host.cancelGate!!.complete(Unit)
+        runCurrent()
+        assertEquals(listOf(true), host.cancels)
+        assertEquals(listOf<String?>(null), host.discards)
+    }
+}
