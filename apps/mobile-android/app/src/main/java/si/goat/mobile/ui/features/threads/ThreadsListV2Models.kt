@@ -202,6 +202,9 @@ sealed interface ThreadListV2Entry {
         val machineLabel: String?,
         val hasQueuedMessages: Boolean,
         val showTrailingDivider: Boolean,
+        val isSettled: Boolean = false,
+        val canMoveUp: Boolean = false,
+        val canMoveDown: Boolean = false,
         override val key: String = "v2-thread:${thread.environmentId}:${thread.id}",
     ) : ThreadListV2Entry
 

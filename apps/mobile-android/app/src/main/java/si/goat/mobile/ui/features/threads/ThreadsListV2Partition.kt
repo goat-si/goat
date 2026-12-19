@@ -128,7 +128,11 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
             .thenByDescending { it.second.updatedEpochMs }
             .thenBy { it.second.id },
     ).map { it.second }
-    val orderedPinned = pinned.sortedWith(compareByDescending<ThreadSummary> { it.updatedEpochMs }.thenBy { it.id })
+    val orderedPinned = pinned.sortedWith(
+        compareBy<ThreadSummary> { metaMap[it.id]?.pinOrderKey ?: "\uFFFF" }
+            .thenByDescending { it.updatedEpochMs }
+            .thenBy { it.id },
+    )
     val orderedActive = active.sortedWith(
         compareBy<ThreadSummary> { metaMap[it.id]?.activeOrderKey ?: "\uFFFF" }
             .thenByDescending { it.updatedEpochMs }
@@ -164,6 +168,8 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
         snoozedRow: Boolean,
         pinnedRow: Boolean,
         depth: Int,
+        canMoveUp: Boolean = false,
+        canMoveDown: Boolean = false,
     ) {
         visibleThreads += thread
         entries += buildThreadRowEntry(
@@ -176,6 +182,8 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
             depth = depth,
             input = input,
             searchExcerpt = null,
+            canMoveUp = canMoveUp,
+            canMoveDown = canMoveDown,
         )
         val children = childrenByParentId[thread.id].orEmpty()
         val unsent = metaMap[thread.id]?.launchUnsentCount ?: 0
@@ -233,11 +241,27 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
     scopedDrafts.forEachIndexed { index, draft ->
         entries += ThreadListV2Entry.PendingRow(draft = draft, showPendingDivider = index == 0, showTrailingDivider = false)
     }
-    for (thread in orderedPinned) {
-        appendWithLaunches(thread, ThreadListV2RowVariant.CARD, snoozedRow = false, pinnedRow = true, depth = 0)
+    orderedPinned.forEachIndexed { index, thread ->
+        appendWithLaunches(
+            thread = thread,
+            variant = ThreadListV2RowVariant.CARD,
+            snoozedRow = false,
+            pinnedRow = true,
+            depth = 0,
+            canMoveUp = index > 0,
+            canMoveDown = index < orderedPinned.lastIndex,
+        )
     }
-    for (thread in orderedActive) {
-        appendWithLaunches(thread, ThreadListV2RowVariant.CARD, snoozedRow = false, pinnedRow = false, depth = 0)
+    orderedActive.forEachIndexed { index, thread ->
+        appendWithLaunches(
+            thread = thread,
+            variant = ThreadListV2RowVariant.CARD,
+            snoozedRow = false,
+            pinnedRow = false,
+            depth = 0,
+            canMoveUp = index > 0,
+            canMoveDown = index < orderedActive.lastIndex,
+        )
     }
 
     val shelfDisabled = !input.shelfPreferencesLoaded
@@ -367,6 +391,8 @@ private fun buildThreadRowEntry(
     depth: Int,
     input: ThreadListV2Input,
     searchExcerpt: String?,
+    canMoveUp: Boolean = false,
+    canMoveDown: Boolean = false,
 ): ThreadListV2Entry.ThreadRow {
     val rawStatus = resolveRawStatus(thread, meta)
     val status = liftStatus(rawStatus, lift)
@@ -418,5 +444,8 @@ private fun buildThreadRowEntry(
         machineLabel = if (input.hostCount > 1 && thread.environmentName.isNotBlank()) thread.environmentName else null,
         hasQueuedMessages = meta?.hasQueuedMessages == true,
         showTrailingDivider = false,
+        isSettled = isThreadSettled(meta),
+        canMoveUp = canMoveUp,
+        canMoveDown = canMoveDown,
     )
 }
