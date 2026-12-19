@@ -16,4 +16,4 @@ The locked `:app:testPreviewDebugUnitTest :app:testPreviewReleaseUnitTest :app:a
 
 After the follow-up, the same unit and assembly tasks and the Inbox contact-sheet task completed successfully. All ten images were inspected: the machine label and loading placeholders are visible in both themes. The kind-filter capture initially selected an off-screen chip through test semantics; the test now scrolls the chip into view. Its Gradle task reported BUILD SUCCESSFUL and the JUnit XML reports 1 test, 0 skips and 0 failures; the wrapper then printed a parse error after Gradle completed. All ten regenerated images were inspected under `apps/mobile-android/app/build/outputs/a2-inbox/`.
 
-NOT RUN: final-head discipline check.
+`node scripts/check-discipline.ts origin/goat2_native_android_trunk HEAD` reported 0 findings at `8c1f538768`; rerun after this documentation update. The locked `--stop` command reported no Gradle daemons running. No emulator run was requested or performed.
