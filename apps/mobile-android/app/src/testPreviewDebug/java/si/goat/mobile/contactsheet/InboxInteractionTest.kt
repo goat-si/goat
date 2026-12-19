@@ -3,6 +3,8 @@ package si.goat.mobile.contactsheet
 import android.content.Intent
 import android.view.View
 import android.view.ViewGroup
+import androidx.activity.compose.setContent
+import androidx.compose.material3.Text
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -25,6 +27,14 @@ import si.goat.mobile.core.FleetSelectionStore
 import si.goat.mobile.core.InboxResponseCapability
 import si.goat.mobile.core.InboxApprovalOption
 import si.goat.mobile.core.InboxApprovalFullAccessOverride
+import si.goat.mobile.navigation.GoatDestinationRegistry
+import si.goat.mobile.navigation.GoatNavigationHost
+import si.goat.mobile.navigation.GoatNavigationState
+import si.goat.mobile.navigation.GoatNavigator
+import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.ui.features.inbox.InboxScreen
+import si.goat.mobile.ui.theme.GoatNativeTheme
 
 /** Interaction expectations from RN InboxTabScreen.tsx:1072-1200, 1261-1292, 1395-1543. */
 @RunWith(RobolectricTestRunner::class)
@@ -93,6 +103,29 @@ class InboxInteractionTest {
         assertEquals(false, client.inboxQueue.value.items.any { it.id == "approval" })
         controller.destroy()
         activityController = null
+    }
+
+    @Test fun navigatingAwayFlushesAStagedApproval() {
+        val client = PreviewGoatCoreClient()
+        val registry = GoatDestinationRegistry().apply { register(GoatRouteName.Notes) { Text("Notes") } }
+        val navigator = GoatNavigator(GoatNavigationState(), registry)
+        val intent = Intent(ApplicationProvider.getApplicationContext(), MainActivity::class.java)
+            .putExtra(DemoLaunch.EXTRA_DEMO, true)
+        val controller = Robolectric.buildActivity(MainActivity::class.java, intent).setup()
+        activityController = controller
+        FleetSelectionStore(FleetPreferences(controller.get().getSharedPreferences("goat.fleet.ui", 0))).select(null)
+        controller.get().setContent {
+            GoatNativeTheme(darkTheme = false, dynamicColor = false) {
+                GoatNavigationHost(navigator) { InboxScreen(client, onOpenPairing = {}, onOpenThread = {}) }
+            }
+        }
+        val ui = ComposeWindowDriver()
+        ui.settle()
+        ui.click("Run release checks, Approval")
+        ui.click("Allow once")
+        navigator.navigate(GoatRoute.Notes)
+        ui.settle()
+        assertEquals(false, client.inboxQueue.value.items.any { it.id == "approval" })
     }
 
     @Test fun focusCanRespondWhileAGroupedChoiceIsStaged() {

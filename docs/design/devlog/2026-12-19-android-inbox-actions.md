@@ -66,6 +66,7 @@ stops. The app-stop interaction test is written but has not yet run.
 It also flushes when the navigation stack covers Home, because Android keeps
 Home composed underneath while RN unmounts its unfocused Inbox child
 (`InboxTabScreen.tsx:344-345,397-405,507-524`).
+A headless navigation-blur regression is written but has not yet run.
 The queue session is held by the shell's Inbox view model so question drafts,
 selected request, view mode and kind filter survive tab switches, as in
 `InboxTabScreen.tsx:329-342,399-405`. The shell-session unit test passes; the
