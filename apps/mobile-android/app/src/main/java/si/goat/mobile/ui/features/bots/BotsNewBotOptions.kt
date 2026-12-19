@@ -45,8 +45,8 @@ internal fun BotsAvatarTabs(caps: BotCreationCapabilities, activeTab: String, en
 /** RN MobileBotProfileSheet.tsx:430-550 and MobileNewBotModel.tsx. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun BotsNewBotOptions(service: GoatBotRosterClient, environment: String, busy: Boolean, tab: String, name: String, mainName: String,
-    color: String?, image: String?, model: String?, crop: String, onColor: (String?) -> Unit, onImage: (String?) -> Unit, onModel: (String?) -> Unit, onCrop: (String) -> Unit, onPending: (Boolean) -> Unit) {
+internal fun BotsNewBotOptions(service: GoatBotRosterClient, environment: String, busy: Boolean, tab: String, name: String,
+    color: String?, image: String?, crop: String, onColor: (String?) -> Unit, onImage: (String?) -> Unit, onCrop: (String) -> Unit, onPending: (Boolean) -> Unit) {
     val caps = service.botCreationCapabilities(environment)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -79,7 +79,7 @@ internal fun BotsNewBotOptions(service: GoatBotRosterClient, environment: String
         FlowRow {
             palette.forEach { (label, hex) ->
                 val description = stringResource(label)
-                GoatProfileColorSwatch(description, hex?.let { Color(android.graphics.Color.parseColor(it)) }, color == hex, !busy) { onColor(hex) }
+                GoatProfileColorSwatch(description, hex?.let { Color(android.graphics.Color.parseColor(it)) }, color == hex, !busy && !pending) { onColor(hex) }
             }
         }
     }
@@ -121,7 +121,11 @@ internal fun BotsNewBotOptions(service: GoatBotRosterClient, environment: String
         }
     }
     error?.let { Text(it) }
-    if (caps.models) {
+}
+
+@Composable
+internal fun BotsNewBotModels(service: GoatBotRosterClient, environment: String, mainName: String, model: String?, busy: Boolean, onModel: (String?) -> Unit) {
+    if (service.botCreationCapabilities(environment).models) {
         Text(stringResource(R.string.bot_profile_model))
         TextButton(onClick = { onModel(null) }, enabled = !busy, modifier = Modifier.semantics { selected = model == null }) { Text(stringResource(R.string.bot_profile_inherit_model, mainName)) }
         service.botCreationModels(environment).forEach { item ->

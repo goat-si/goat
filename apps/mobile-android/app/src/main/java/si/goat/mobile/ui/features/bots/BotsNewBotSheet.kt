@@ -39,6 +39,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.graphics.Color
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.components.GoatFaceChoice
 import si.goat.mobile.ui.components.GoatRosterTextInput
@@ -112,8 +113,8 @@ internal fun BotsNewBotSheet(initialName: String, machineName: String, busy: Boo
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                     shapes.forEach { shape ->
                         val label = stringResource(shapeLabel(shape))
-                        GoatFaceChoice(label, avatar == shape, !effectiveBusy, onClick = { avatar = shape; imageUrl = null }) {
-                            BotAvatar(botAvatarArt(shape, colors.foreground, colors.screen), 40.dp, false)
+                        GoatFaceChoice(label, imageUrl == null && avatar == shape, !effectiveBusy, onClick = { avatar = shape; imageUrl = null }) {
+                            BotAvatar(botAvatarArt(shape, color?.let { Color(android.graphics.Color.parseColor(it)) } ?: colors.foreground, colors.screen), 40.dp, false)
                         }
                     }
                 }
@@ -121,8 +122,8 @@ internal fun BotsNewBotSheet(initialName: String, machineName: String, busy: Boo
             }
             if (service != null && environmentId != null) {
                 key(environmentId) {
-                    BotsNewBotOptions(service, environmentId, busy, avatarTab, name, mainName, color, imageUrl, modelId, crop,
-                        onColor = { color = it }, onImage = { imageUrl = it }, onModel = { modelId = it }, onCrop = { crop = it },
+                    BotsNewBotOptions(service, environmentId, busy, avatarTab, name, color, imageUrl, crop,
+                        onColor = { color = it }, onImage = { imageUrl = it }, onCrop = { crop = it },
                         onPending = { profileBusy = it })
                 }
             }
@@ -132,6 +133,9 @@ internal fun BotsNewBotSheet(initialName: String, machineName: String, busy: Boo
                 GoatRosterTextInput(value = purpose, onValueChange = { if (it.length <= 4000) purpose = it }, enabled = !effectiveBusy,
                     modifier = Modifier.heightIn(min = 120.dp), label = stringResource(R.string.bot_roster_purpose),
                     placeholder = stringResource(R.string.bot_roster_purpose_hint), singleLine = false)
+                if (service != null && environmentId != null) {
+                    BotsNewBotModels(service, environmentId, mainName, modelId, effectiveBusy) { modelId = it }
+                }
             }
         }
     }

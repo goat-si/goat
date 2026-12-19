@@ -10,11 +10,52 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import si.goat.mobile.core.*
+import si.goat.mobile.features.goatbotfull.registerGoatBot
+import si.goat.mobile.navigation.GoatDestinationRegistry
+import si.goat.mobile.navigation.GoatNavigationState
+import si.goat.mobile.navigation.GoatNavigator
+import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatRouteName
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
 class BotsTabStateTest {
+    @Test fun rosterTapOpensRegisteredGoatBotDestination() = runTest {
+        val client = PreviewGoatCoreClient()
+        val registry = GoatDestinationRegistry().apply { registerGoatBot(client) }
+        val navigator = GoatNavigator(GoatNavigationState(), registry)
+        val state = BotsTabState(client, InMemoryFleetKeyValueStore(), this, {},
+            { id, environment -> navigator.selectDetail(GoatRoute.GoatBot(id, environment)) }, { true },
+            canOpenBot = { navigator.canOpen(GoatRouteName.GoatBot) })
+        val roster = client.botRoster.value
+        state.openBot(BotRosterEntry("member", "Helper", hasSession = false), roster)
+        assertEquals(GoatRoute.GoatBot("member", roster.environmentId), navigator.topRoute)
+        state.openBot(BotRosterEntry("main", "GOAT", isMain = true), roster)
+        assertEquals(GoatRoute.GoatBot(), navigator.topRoute)
+    }
+
+    @Test fun selectedProfileReachesCreationAndRoster() = runTest {
+        val client = PreviewGoatCoreClient()
+        val state = BotsTabState(client, InMemoryFleetKeyValueStore(), this, {}, { _, _ -> }, { true })
+        val environment = client.botRoster.value.environmentId!!
+        val image = client.generateBotAvatar(environment, "A helper")
+        val model = client.botCreationModels(environment).first()
+        state.updateVisibility(true)
+        state.openNewBot(client.workspace.value, client.botRoster.value)
+        state.createProfile(BotCreationProfile("Styled helper", "Help", "bean", "#B4644A", image, model.id, "rounded"))
+        runCurrent()
+        val bot = client.botRoster.value.entries.single { it.name == "Styled helper" }
+        assertEquals("#B4644A", bot.avatarColor)
+        assertEquals(image, bot.avatarImageUrl)
+        assertEquals("rounded", bot.avatarCrop)
+        assertEquals(model.label, client.observeThread("preview-session-${bot.id}").value?.modelLabel)
+        assertNull(state.sheetError)
+        assertNull(state.newBotOn)
+    }
+
     private class DeferredClient(private val base: PreviewGoatCoreClient = PreviewGoatCoreClient()) : GoatCoreClient by base, GoatBotRosterClient {
         val result = CompletableDeferred<CoreValueResult<BotCreationResult>>()
         override val botRoster: StateFlow<BotRosterSnapshot> = base.botRoster
