@@ -85,13 +85,15 @@ data class ComposerModelOption(
     val provider: String,
     val efforts: List<String>,
     val modes: List<String>,
+    val providerInstanceId: String? = null,
 )
 
 data class ComposerSelection(
-    val modelId: String = "claude-sonnet-4",
-    val modelLabel: String = "Claude Sonnet 4",
-    val effort: String = "High",
-    val mode: String = "Code",
+    val modelId: String = "",
+    val modelLabel: String = "Choose model",
+    val effort: String = "",
+    val mode: String = "",
+    val providerInstanceId: String? = null,
 )
 
 enum class SuggestionTrigger(val prefix: Char) {

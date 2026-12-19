@@ -362,7 +362,7 @@ internal object PreviewFixtures {
             modelLabel = "Claude Sonnet 4",
             isStreaming = true,
             unreadBelowCount = 1,
-            composerSelection = ComposerSelection(),
+            composerSelection = ComposerSelection("claude-sonnet-4", "Claude Sonnet 4", "High", "Code"),
             availableModels = defaultModels,
             suggestions = defaultSuggestions,
             items = listOf(

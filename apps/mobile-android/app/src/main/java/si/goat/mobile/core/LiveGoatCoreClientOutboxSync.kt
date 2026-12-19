@@ -2,6 +2,7 @@ package si.goat.mobile.core
 
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 
@@ -26,11 +27,14 @@ internal class LiveGoatCoreClientOutboxSync(
 
     fun defaultThreadSnapshot(scopedThreadId: String): ThreadDetailSnapshot {
         val summary = workspaceFlow.value.threads.firstOrNull { it.id == scopedThreadId }
+        val selection = frames.threadModels.current(scopedThreadId)
         return ThreadDetailSnapshot(
             threadId = scopedThreadId,
             title = summary?.title ?: "Thread",
             environmentName = summary?.environmentName ?: workspaceFlow.value.activeEnvironmentName ?: "Host",
-            modelLabel = "Auto",
+            modelLabel = selection.modelLabel,
+            composerSelection = selection,
+            availableModels = frames.usageAndCatalog.availableModels(resolveScopedThreadId(scopedThreadId).environmentId),
             isStreaming = false,
             items = emptyList(),
             isOffline = workspaceFlow.value.isOffline,
@@ -81,6 +85,13 @@ internal class LiveGoatCoreClientOutboxSync(
         val res = performCanonicalRpc(scoped.environmentId.ifBlank { null }, LiveGoatCoreClient.METHOD_READ_PAGE, params, null)
         if (res is CoreValueResult.Success) {
             val page = LiveGoatCoreClientProjections.parseThreadPage(res.value)
+            if (frames.threadModels.current(scoped.compositeId).modelId.isEmpty()) {
+                val root = runCatching { JSONObject(res.value) }.getOrNull()
+                val lines = root?.optJSONArray("lines") ?: root?.optJSONObject("page")?.optJSONArray("lines")
+                if (lines != null) for (i in 0 until lines.length()) {
+                    lines.optJSONObject(i)?.let { frames.threadModels.line(scoped.compositeId, it) }
+                }
+            }
             for (item in page.items) {
                 item.approval?.approvalId?.let { frames.recordThreadRequestTarget(it, scoped.environmentId, scoped.threadId) }
                 item.ask?.let { ask ->
@@ -88,7 +99,7 @@ internal class LiveGoatCoreClientOutboxSync(
                     frames.recordAskQuestionId(ask.askId, ask.questionId)
                 }
             }
-            if (page.maxSeq > 0L) latestSeqByThread[scoped.compositeId] = page.maxSeq
+            if (page.maxSeq > 0L) latestSeqByThread.merge(scoped.compositeId, page.maxSeq, ::maxOf)
             val outbox = LiveGoatCoreClientProjections.projectOutboxItems(
                 bridge.listOutboxEntries(scoped.environmentId.ifBlank { null }),
                 scoped.environmentId,
@@ -125,15 +136,34 @@ internal class LiveGoatCoreClientOutboxSync(
         attached: LiveGoatCoreClientRuntime.AttachedSocket,
         targetClientRequestId: String?,
         targetEntryId: String?,
-    ): CoreActionResult {
+    ): CoreActionResult = frames.threadModels.delivery(attached.environmentId).withLock {
         val gen = monotonicOutboxGeneration(attached.environmentId, attached.attachmentEpoch)
         val ready = bridge.takeReadyOutboxEntries(attached.environmentId, gen, clockMs(), 32)
-        var targetOutcome: CoreActionResult = CoreActionResult.Accepted
+        var targetOutcome: CoreActionResult = if (targetEntryId != null && ready.none { it.entryId == targetEntryId }) {
+            CoreActionResult.QueuedOffline(targetEntryId, "Message is waiting in the outbox.")
+        } else CoreActionResult.Accepted
         for (entry in ready) {
             val parsed = runCatching { JSONObject(entry.payloadJson) }.getOrNull() ?: JSONObject()
             val method = parsed.optString("rpcMethod", LiveGoatCoreClient.METHOD_SEND_INPUT)
             val params = parsed.optJSONObject("params") ?: parsed
-            when (val res = performCanonicalRpc(attached.environmentId, method, params, entry.clientRequestId)) {
+            val config = parsed.optJSONObject("changeThread")
+            val sync = if (entry.environmentId != attached.environmentId || parsed.length() == 0 ||
+                (parsed.has("changeThread") && (config == null || !parsed.has("params")))) {
+                CoreValueResult.Failure("Invalid queued message.")
+            } else if (config != null && method == LiveGoatCoreClient.METHOD_SEND_INPUT) {
+                if (config.string("threadId") != entry.threadId || params.string("threadId") != entry.threadId) {
+                    CoreValueResult.Failure("Queued model does not match the thread.")
+                } else {
+                    performCanonicalRpc(attached.environmentId, LiveGoatCoreClient.METHOD_CHANGE_THREAD, config,
+                        "model-${entry.clientRequestId}")
+                }
+            } else null
+            if (sync is CoreValueResult.Success && config != null) {
+                frames.threadModels.apply(HostScopedThreadId.format(entry.environmentId, entry.threadId), config)
+            }
+            val result = if (sync is CoreValueResult.Failure) sync
+                else performCanonicalRpc(attached.environmentId, method, params, entry.clientRequestId)
+            when (val res = result) {
                 is CoreValueResult.Success -> bridge.ackOutboxDelivered(entry.clientRequestId, clockMs())
                 is CoreValueResult.Failure -> {
                     bridge.recordOutboxFailure(
@@ -154,7 +184,7 @@ internal class LiveGoatCoreClientOutboxSync(
             }
         }
         refreshOutboxSnapshots()
-        return targetOutcome
+        targetOutcome
     }
 
     fun refreshOutboxSnapshots() {

@@ -50,7 +50,6 @@ internal class LiveGoatCoreClientUsageAndCatalog(
             val provider = providersArr.optJSONObject(i) ?: continue
             if (provider.has("enabled") && !provider.optBoolean("enabled", true)) continue
             val instanceId = provider.optNonNullString("instanceId").trim()
-                .ifEmpty { provider.optNonNullString("driver").trim() }
             val driver = provider.optNonNullString("driver").trim().ifEmpty { instanceId }
             val providerLabel = provider.optNonNullString("displayName").trim()
                 .ifEmpty { driver.replaceFirstChar { it.uppercaseChar() } }
@@ -64,10 +63,10 @@ internal class LiveGoatCoreClientUsageAndCatalog(
                     val rawModel = rawModels.optJSONObject(m) ?: continue
                     val slug = rawModel.optNonNullString("slug").trim()
                         .ifEmpty { rawModel.optNonNullString("id").trim() }
-                    if (slug.isEmpty()) continue
-                    if (instanceId.isNotEmpty() && !instanceMap.containsKey(slug)) {
-                        instanceMap[slug] = instanceId
-                    }
+                    if (slug.isEmpty() || instanceId.isEmpty()) continue
+                    // Until the picker carries an instance, a duplicate slug cannot identify a provider.
+                    val previous = instanceMap[slug]
+                    instanceMap[slug] = if (previous == null || previous == instanceId) instanceId else ""
                     if (seenModels.add(slug)) {
                         val displayName = rawModel.optNonNullString("name").trim()
                             .ifEmpty { rawModel.optNonNullString("displayName").trim() }
@@ -81,6 +80,7 @@ internal class LiveGoatCoreClientUsageAndCatalog(
                                 id = slug,
                                 label = displayName,
                                 provider = providerLabel,
+                                providerInstanceId = instanceId,
                                 efforts = efforts,
                                 modes = listOf("Code", "Plan", "Auto"),
                             ),
@@ -127,7 +127,7 @@ internal class LiveGoatCoreClientUsageAndCatalog(
 
         synchronized(lock) {
             instanceByEnvAndModel[targetEnv] = instanceMap
-            modelsByEnv[targetEnv] = modelOptions
+            modelsByEnv[targetEnv] = modelOptions.filter { !instanceMap[it.id].isNullOrEmpty() }
             configuredWidgetProvidersByEnv[targetEnv] = configuredProviders
             limitGroupsByEnv[targetEnv] = limitGroups
         }
@@ -146,30 +146,29 @@ internal class LiveGoatCoreClientUsageAndCatalog(
     fun availableModels(environmentId: String): List<ComposerModelOption> =
         synchronized(lock) { modelsByEnv[environmentId].orEmpty() }
 
-    fun providerInstanceId(environmentId: String, modelId: String): String {
-        val trimmed = modelId.trim()
-        synchronized(lock) {
-            val map = instanceByEnvAndModel[environmentId]
-            if (map != null) {
-                map[trimmed]?.let { return it }
-                map.values.firstOrNull()?.let { return it }
-            }
-        }
-        return inferProviderInstanceFromModel(trimmed)
-    }
+    fun providerInstanceId(environmentId: String, modelId: String): String? =
+        synchronized(lock) { instanceByEnvAndModel[environmentId]?.get(modelId.trim())?.takeIf { it.isNotEmpty() } }
 
     fun buildChangeThreadParams(
         environmentId: String,
         rawThreadId: String,
         selection: ComposerSelection,
-    ): JSONObject {
+        current: ComposerSelection,
+    ): JSONObject? {
         val params = JSONObject().apply {
             put("threadId", rawThreadId)
         }
         val modelId = selection.modelId.trim()
-        if (modelId.isNotEmpty() && !modelId.equals("default", ignoreCase = true) && !modelId.equals("auto", ignoreCase = true)) {
+        if (modelId.isNotEmpty()) {
+            // A reported model may precede the catalog. Keep the thread's exact instance
+            // for an effort change, and never bind an unrecognized slug to the first provider.
+            val instance = current.providerInstanceId?.takeIf { current.modelId == modelId }
+                ?: providerInstanceId(environmentId, modelId) ?: return null
+            val explicit = selection.providerInstanceId
+            if (explicit != null && explicit != instance &&
+                !(explicit == current.providerInstanceId && modelId != current.modelId)) return null
             val selectionObj = JSONObject().apply {
-                put("instanceId", providerInstanceId(environmentId, modelId))
+                put("instanceId", instance)
                 put("model", modelId)
                 val effortWire = mapEffortToWire(selection.effort)
                 if (effortWire != null) {
@@ -470,17 +469,6 @@ internal class LiveGoatCoreClientUsageAndCatalog(
             "plan" -> "plan"
             "code", "default" -> "default"
             else -> null
-        }
-
-        internal fun inferProviderInstanceFromModel(modelId: String): String {
-            val lower = modelId.lowercase(Locale.US)
-            return when {
-                lower.startsWith("claude") -> "claudeAgent"
-                lower.startsWith("gpt") || lower.startsWith("o1") || lower.startsWith("o3") || lower.startsWith("o4") || lower.contains("codex") -> "codex"
-                lower.startsWith("gemini") -> "antigravity"
-                lower.startsWith("grok") -> "grok"
-                else -> "default"
-            }
         }
 
         internal fun encodeAttachmentWire(attachment: ComposerAttachment): JSONObject? {

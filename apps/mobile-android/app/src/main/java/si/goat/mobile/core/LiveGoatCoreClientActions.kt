@@ -2,6 +2,7 @@ package si.goat.mobile.core
 
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -21,7 +22,6 @@ internal class LiveGoatCoreClientActions(
     private val uploader: LiveAttachmentUpload? = null,
     private val answerAttachmentError: () -> String = { "Files can't be attached to an answer yet. Answer without the file, then send the file as a normal message in this thread." },
 ) {
-    private val lastSyncedSelectionByThread = ConcurrentHashMap<String, ComposerSelection>()
     suspend fun respondToInboxItem(itemId: String, approve: Boolean): CoreActionResult {
         val meta = runtime.inboxResolutionMeta(itemId)
         val threadTarget = if (meta == null) runtime.threadRequestTarget(itemId) else null
@@ -170,6 +170,15 @@ internal class LiveGoatCoreClientActions(
         if (envId.isEmpty()) {
             return CoreActionResult.Unavailable("Pair a MacBook Pro host before sending messages.")
         }
+        val current = runtime.frames.threadModels.current(scoped.compositeId)
+        // An ordinary send leaves the host's model and options alone. An explicit change
+        // travels with its message so a disconnect cannot turn it into an unconfigured send.
+        val change = if (selection == ComposerSelection() || (selection == current && runtime.isConnected(envId))) {
+            null
+        } else {
+            runtime.frames.usageAndCatalog.buildChangeThreadParams(envId, scoped.threadId, selection, current)
+                ?: return CoreActionResult.Rejected("Choose an available model on this computer.")
+        }
         val encodedAttachments = if (attachments.isNotEmpty()) {
             val socket = runtime.resolveAttachedSocket(envId)
                 ?: return CoreActionResult.Unavailable("Connect this computer before sending attachments.")
@@ -197,28 +206,6 @@ internal class LiveGoatCoreClientActions(
         } else {
             null
         }
-        threadFlows.getOrPut(scoped.compositeId) {
-            MutableStateFlow(runtime.defaultThreadSnapshot(scoped.compositeId))
-        }.update { current ->
-            (current ?: runtime.defaultThreadSnapshot(scoped.compositeId)).copy(
-                composerSelection = selection,
-                modelLabel = selection.modelLabel,
-            )
-        }
-        val prevSynced = lastSyncedSelectionByThread[scoped.compositeId]
-        val needsConfigSync = runtime.isConnected(envId) &&
-            (selection != ComposerSelection() || prevSynced != null) &&
-            prevSynced != selection
-        if (needsConfigSync) {
-            val changeParams = runtime.frames.usageAndCatalog.buildChangeThreadParams(envId, scoped.threadId, selection)
-            val syncRes = runtime.performCanonicalRpc(envId, LiveGoatCoreClient.METHOD_CHANGE_THREAD, changeParams, UUID.randomUUID().toString())
-            if (syncRes is CoreValueResult.Failure && !syncRes.isUnavailable) {
-                return CoreActionResult.Rejected(syncRes.message)
-            }
-            if (syncRes is CoreValueResult.Success) {
-                lastSyncedSelectionByThread[scoped.compositeId] = selection
-            }
-        }
         val entryId = "outbox-${UUID.randomUUID()}"
         val clientRequestId = "crq-${UUID.randomUUID()}"
         val payload = JSONObject().apply {
@@ -227,15 +214,17 @@ internal class LiveGoatCoreClientActions(
             put("mode", LiveGoatCoreClientProjections.mapComposerModeToInputMode(selection.mode))
             if (encodedAttachments != null) put("attachments", encodedAttachments)
         }
-        bridge.enqueueOutboxMessage(
+        val queued = if (change == null) payload else JSONObject().put("params", payload).put("changeThread", change)
+        val saved = bridge.enqueueOutboxMessage(
             entryId = entryId,
             clientRequestId = clientRequestId,
             environmentId = envId,
             threadId = scoped.threadId,
-            payloadJson = payload.toString(),
+            payloadJson = queued.toString(),
             nowMs = clockMs(),
             kind = NativeOutboxKind.THREAD_MESSAGE,
         )
+        if (!saved) return CoreActionResult.Rejected("Could not save the message.")
         runtime.refreshOutboxSnapshots()
         val attached = runtime.resolveAttachedSocket(envId)
             ?: return CoreActionResult.QueuedOffline(entryId, "Queued in offline outbox; will send when host reconnects.")
@@ -245,25 +234,19 @@ internal class LiveGoatCoreClientActions(
     suspend fun updateComposerSelection(threadId: String, selection: ComposerSelection): CoreActionResult {
         val scoped = runtime.resolveScopedThreadId(threadId)
         val envId = scoped.environmentId.ifBlank { runtime.activeEnvironmentId.orEmpty() }
-        threadFlows.getOrPut(scoped.compositeId) {
-            MutableStateFlow(runtime.defaultThreadSnapshot(scoped.compositeId))
-        }.update { current ->
-            (current ?: runtime.defaultThreadSnapshot(scoped.compositeId)).copy(
-                composerSelection = selection,
-                modelLabel = selection.modelLabel,
-            )
+        if (envId.isEmpty() || !runtime.isConnected(envId)) {
+            return CoreActionResult.Unavailable("Connect this computer before changing the model.")
         }
-        if (envId.isNotEmpty() && runtime.isConnected(envId)) {
-            val changeParams = runtime.frames.usageAndCatalog.buildChangeThreadParams(envId, scoped.threadId, selection)
-            val res = runtime.performCanonicalRpc(envId, LiveGoatCoreClient.METHOD_CHANGE_THREAD, changeParams, UUID.randomUUID().toString())
-            if (res is CoreValueResult.Failure && !res.isUnavailable) {
-                return CoreActionResult.Rejected(res.message)
-            }
-            if (res is CoreValueResult.Success) {
-                lastSyncedSelectionByThread[scoped.compositeId] = selection
-            }
+        val params = runtime.frames.usageAndCatalog.buildChangeThreadParams(
+            envId, scoped.threadId, selection, runtime.frames.threadModels.current(scoped.compositeId),
+        )
+        if (params == null || params.length() <= 1) return CoreActionResult.Rejected("Choose an available model on this computer.")
+        val models = runtime.frames.threadModels
+        return models.delivery(envId).withLock {
+            val result = rpcToAction(envId, LiveGoatCoreClient.METHOD_CHANGE_THREAD, params)
+            if (result == CoreActionResult.Accepted) models.apply(scoped.compositeId, params)
+            result
         }
-        return CoreActionResult.Accepted
     }
 
     suspend fun loadUsageSummary(

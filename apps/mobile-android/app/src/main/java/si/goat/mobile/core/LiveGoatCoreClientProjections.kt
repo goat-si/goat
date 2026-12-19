@@ -97,10 +97,20 @@ internal object LiveGoatCoreClientProjections {
         entries
             .filter { it.kind == NativeOutboxKind.THREAD_MESSAGE && it.environmentId == environmentId && it.threadId == rawThreadId }
             .map { entry ->
-                val text = runCatching { JSONObject(entry.payloadJson) }.getOrNull()?.optString("text", "") ?: ""
+                val payload = runCatching { JSONObject(entry.payloadJson) }.getOrNull()
+                val text = (payload?.optJSONObject("params") ?: payload)?.optString("text", "").orEmpty()
+                val config = payload?.optJSONObject("changeThread")
+                val model = config?.optJSONObject("modelSelection")
+                val selection = if (model == null) ComposerSelection() else ComposerSelection(
+                    modelId = model.optString("model"),
+                    modelLabel = model.optString("model"),
+                    providerInstanceId = model.string("instanceId"),
+                    mode = config.string("interactionMode") ?: config.string("runtimeMode").orEmpty(),
+                    effort = model.optJSONArray("options")?.optJSONObject(0)?.string("value").orEmpty(),
+                )
                 OutboxMessageItem(
                     id = entry.entryId, threadId = HostScopedThreadId.format(entry.environmentId, entry.threadId),
-                    text = text, status = entry.status, errorReason = entry.lastError, createdRelativeLabel = "now",
+                    text = text, selection = selection, status = entry.status, errorReason = entry.lastError, createdRelativeLabel = "now",
                 )
             }
 
