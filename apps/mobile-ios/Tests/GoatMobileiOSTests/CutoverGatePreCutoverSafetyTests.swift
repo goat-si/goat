@@ -537,21 +537,27 @@ final class CutoverGatePreCutoverSafetyTests: XCTestCase {
     // MARK: - RN preferences cutover (LegacyPreferencesCutover)
 
     @MainActor
-    func testPreferencesCutoverOpensNeitherTheRNDatabaseNorKeychainItemsBeforeTheGateCompletes() throws {
+    func testPreferencesCutoverOpensNeitherTheRNDatabaseNorKeychainItemsBeforeTheGateCompletes() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("prefs-gate-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        // A WAL-mode database with a -wal and no -shm: opening it would create the -shm.
-        let path = dir.appendingPathComponent("goat-client.db").path
-        FileManager.default.createFile(atPath: path, contents: Data("db".utf8))
-        FileManager.default.createFile(atPath: path + "-wal", contents: Data())
-        let suite = "prefs-gate-\(UUID().uuidString)"
-        defer { UserDefaults().removePersistentDomain(forName: suite) }
-        var secureReads = 0
+        FileManager.default.createFile(atPath: dir.appendingPathComponent("goat-client.db").path, contents: Data("db".utf8))
+        final class Calls: @unchecked Sendable {
+            let lock = NSLock()
+            var database = 0
+            var secure = 0
+            var sentinel = 0
+        }
+        let calls = Calls()
         let cutover = LegacyPreferencesCutover(
-            databasePath: path,
-            readSecureString: { _ in secureReads += 1; return #"{"language":"ko"}"# },
-            sentinel: try XCTUnwrap(UserDefaults(suiteName: suite))
+            databaseDirectory: dir,
+            readDatabaseRow: { _ in calls.lock.withLock { calls.database += 1 }; return nil },
+            readSecureString: { key in
+                calls.lock.withLock { calls.secure += 1 }
+                return key == LegacyPreferencesCutover.legacyKey ? #"{"language":"ko"}"# : nil
+            },
+            isDone: { calls.lock.withLock { calls.sentinel += 1 }; return false },
+            markDone: { calls.lock.withLock { calls.sentinel += 1 } }
         )
         let report = KeychainCutoverReport(
             migratedKeys: [], preservedExistingNativeKeys: [], postponedKeys: ["k"], skippedNotPresentCount: 0, protectedDataReady: false
@@ -559,11 +565,21 @@ final class CutoverGatePreCutoverSafetyTests: XCTestCase {
         let storage = MemoryPreferenceStorage()
         let preferences = SettingsPreferences(storage: storage)
         for state: CutoverMigrationState in [.pending, .running, .incomplete(report), .failed("boom"), .noLegacyData] {
-            XCTAssertEqual(cutover.run(gateState: state, preferences: preferences), .notAllowed, "\(state)")
+            let outcome = await cutover.run(gateState: state, preferences: preferences)
+            XCTAssertEqual(outcome, .notAllowed, "\(state)")
         }
-        XCTAssertEqual(secureReads, 0, "No Keychain item is read before the gate completes")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: path + "-shm"), "goat-client.db is never opened")
+        calls.lock.withLock {
+            XCTAssertEqual(calls.database, 0, "goat-client.db is never read before the gate completes")
+            XCTAssertEqual(calls.secure, 0, "No Keychain item is read before the gate completes")
+            XCTAssertEqual(calls.sentinel, 0)
+        }
         XCTAssertNil(storage.data)
+
+        let done = await cutover.run(gateState: .completed(KeychainCutoverReport(
+            migratedKeys: ["k"], preservedExistingNativeKeys: [], postponedKeys: [], skippedNotPresentCount: 0, protectedDataReady: true
+        )), preferences: preferences)
+        XCTAssertEqual(done, .filled(source: .legacy, copiedKeys: 1, keptNativeKeys: 0), "The same spies are reached once the gate completes")
+        calls.lock.withLock { XCTAssertEqual(calls.database, 1) }
     }
 
     func testPostCutoverHookRunsWithTheCompletedStateAndNeverGatesStartup() async {

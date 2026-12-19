@@ -187,7 +187,8 @@ extension SettingsPreferenceDocument {
         guard let number = value as? NSNumber else { return nil }
         let double = number.doubleValue
         guard double.isFinite else { return nil }
-        return Int(double.rounded())
+        // Int(exactly:) returns nil out of range, where Int(_:) would trap (a migrated RN value such as 1e20).
+        return Int(exactly: double.rounded())
     }
 
     private static func finiteNumber(_ value: Any?) -> Double? {

@@ -276,9 +276,8 @@ public final class GoatAppBootstrap: @unchecked Sendable {
 
     /// The app's hook: copies RN's goat.preferences into the native document (LegacyPreferencesCutover).
     public static let rnPreferencesCutover: PostCutoverHook = { state, reader in
-        _ = await MainActor.run {
-            LegacyPreferencesCutover.production(reader: reader).run(gateState: state, preferences: .app)
-        }
+        let preferences = await MainActor.run { SettingsPreferences.app }
+        await LegacyPreferencesCutover.production(reader: reader).run(gateState: state, preferences: preferences)
     }
 
     /// Memoized cutover-gated core client. Never opens SQLite before Keychain cutover completes;

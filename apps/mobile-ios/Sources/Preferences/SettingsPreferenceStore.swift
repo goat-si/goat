@@ -74,9 +74,11 @@ public final class SettingsPreferences {
         return object
     }
 
-    /// Copies every top-level key of [source] that the document does not have, never touching a key it has, and saves.
-    /// Used once by the RN preferences cutover. Returns nil when the result cannot be saved as JSON.
-    func fillMissingTopLevelKeys(from source: [String: Any]) -> (copied: Int, kept: Int)? {
+    /// Copies every top-level key of the JSON object [payload] that the document does not have, never touching a key
+    /// it has (checked now, so a setting changed since the RN copy was read is kept), and saves. Used by the RN
+    /// preferences cutover. Returns nil when [payload] is not a JSON object or the result cannot be saved.
+    func fillMissingTopLevelKeys(fromJSON payload: String) -> (copied: Int, kept: Int)? {
+        guard let source = try? JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any] else { return nil }
         var object = storedObject
         var copied = 0
         var kept = 0

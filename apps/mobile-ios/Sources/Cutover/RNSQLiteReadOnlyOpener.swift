@@ -7,8 +7,10 @@ import SQLite3
 /// the sidecars when it closes as the last connection, so it is not used here. Instead:
 /// - when a `-wal` file exists, the database opens with `SQLITE_OPEN_READONLY`, which reads frames still in the WAL
 ///   and never checkpoints (SQLite may create a missing `-shm` index next to it);
-/// - when there is no `-wal` file (a cleanly closed database), it opens as `immutable=1`, which reads the main file
-///   and creates or changes no file at all.
+/// - when there is no `-wal` file and no hot `-journal`, it opens as `immutable=1`, which reads the main file and
+///   creates or changes no file at all;
+/// - a non-empty `-journal` without a `-wal` may be an interrupted rollback-journal write (RN publishes the copied
+///   database in DELETE journal mode), which only a writer can roll back, so the open fails and the caller retries.
 enum RNSQLiteReadOnlyOpener {
     struct OpenFailure: Error, Equatable {
         let sqliteCode: Int32
@@ -16,6 +18,10 @@ enum RNSQLiteReadOnlyOpener {
 
     static func open(path: String, fileManager: FileManager = .default) throws -> OpaquePointer {
         let hasWAL = fileManager.fileExists(atPath: path + "-wal")
+        if !hasWAL, let size = (try? fileManager.attributesOfItem(atPath: path + "-journal"))?[.size] as? NSNumber,
+           size.intValue > 0 {
+            throw OpenFailure(sqliteCode: SQLITE_BUSY)
+        }
         let encoded = path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? path
         let uri = hasWAL ? "file:\(encoded)?mode=ro" : "file:\(encoded)?immutable=1"
         var db: OpaquePointer?
