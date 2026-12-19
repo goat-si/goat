@@ -101,17 +101,22 @@ enum GenUiRuntime {
             cursor = match.range.location + match.range.length
         }
         rendered += source.substring(from: cursor)
-        let sanitized = stripControls(rendered)
-        guard sanitized.utf16.count > maxInterpolatedChars else { return sanitized }
-        var bounded = ""
+        return prefix(stripControls(rendered), utf16Units: maxInterpolatedChars)
+    }
+
+    /// RN `text.slice(0, limit)` (runtime.ts:73) as close as a Swift String allows: every whole Unicode scalar that fits. Only a
+    /// surrogate pair across the limit is left out, since a Swift String cannot hold half of one.
+    static func prefix(_ text: String, utf16Units limit: Int) -> String {
+        guard text.utf16.count > limit else { return text }
+        var scalars = String.UnicodeScalarView()
         var units = 0
-        for character in sanitized {
-            let width = character.utf16.count
-            if units + width > maxInterpolatedChars { break }
-            bounded.append(character)
+        for scalar in text.unicodeScalars {
+            let width = scalar.utf16.count
+            if units + width > limit { break }
+            scalars.append(scalar)
             units += width
         }
-        return bounded
+        return String(scalars)
     }
 
     static func isTruthy(_ value: GenUiStateValue?) -> Bool {
@@ -180,7 +185,8 @@ enum GenUiRuntime {
         guard !text.isEmpty else { return .nan }
         var bits: [Bool] = []
         for character in text {
-            guard let digit = character.hexDigitValue, digit < 1 << bitsPerDigit else { return .nan }
+            // ASCII only: `hexDigitValue` also reads full-width digits, which JavaScript's `Number()` refuses.
+            guard character.isASCII, let digit = character.hexDigitValue, digit < 1 << bitsPerDigit else { return .nan }
             for shift in stride(from: bitsPerDigit - 1, through: 0, by: -1) {
                 let bit = (digit >> shift) & 1 == 1
                 if bit || !bits.isEmpty { bits.append(bit) }
@@ -231,26 +237,21 @@ enum GenUiRuntime {
     /// joins that read the previous result grows a small card's state exponentially; every visible use of a value is cut to
     /// this many UTF-16 units anyway (`interpolate`).
     private static func boundedJoin(_ parts: [String], separator: String) -> String {
-        var joined = ""
+        var joined = String.UnicodeScalarView()
         var units = 0
         for (index, part) in parts.enumerated() {
             for piece in index == 0 ? [part] : [separator, part] {
                 let width = piece.utf16.count
-                if units + width <= maxInterpolatedChars {
-                    joined += piece
+                guard units + width > maxInterpolatedChars else {
+                    joined.append(contentsOf: piece.unicodeScalars)
                     units += width
                     continue
                 }
-                for character in piece {
-                    let characterWidth = character.utf16.count
-                    if units + characterWidth > maxInterpolatedChars { return joined }
-                    joined.append(character)
-                    units += characterWidth
-                }
-                return joined
+                joined.append(contentsOf: prefix(piece, utf16Units: maxInterpolatedChars - units).unicodeScalars)
+                return String(joined)
             }
         }
-        return joined
+        return String(joined)
     }
 
     /// RN `createGenUiCardState`: the initial state plus value-binding defaults.

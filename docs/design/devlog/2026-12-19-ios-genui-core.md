@@ -32,11 +32,11 @@ parser lives. Every non-GenUI fence (live-html, chart-json, code) is skipped who
   hangs or exhausts memory on the main thread. Every visible use of a value is cut to 8,192 units by interpolation anyway, so a
   card only sees the difference when it compares or submits a joined value longer than that.
 
-## Tests (29)
+## Tests (31)
 - `GenUiValidatorTests` (14): every validator case in `genui.test.ts` (6) and every case in `tests.rs` (5, without the serde round
   trip), plus the boolean trap, the full path refusal list, and the node and depth limits.
-- `GenUiRuntimeTests` (8): `genui.test.ts` "evaluates all 5 bindings and resolves all 8 typed intents deterministically", the reducer,
-  interpolation and the computed operations, plus the four review cases below.
+- `GenUiRuntimeTests` (9): `genui.test.ts` "evaluates all 5 bindings and resolves all 8 typed intents deterministically", the reducer,
+  interpolation and the computed operations, plus the five review cases below.
 - `GenUiFenceTests` (8): every GenUI case in `liveVisualBlocks.test.ts` (6), title meta and tilde fences, and CRLF fences.
 
 Red first: the test-only commit `fd146b5c5b6` failed to build on the missing `GenUiValidator`. The full case set was written after the
@@ -56,5 +56,15 @@ Red tests in `e0a0e30edbd`, run against `86ce8697c39` sources; fixes in `5fb484c
 
 The radix test also exposed a bug the review did not list: `UInt64(...).map(Double.init)` resolved to `Double(bitPattern:)`, so
 `"0xFF"` read as `1.26e-321` where RN reads 255. The new reader replaces that code.
+
+## Review round 2 (head `9d6733ee793`, PASS: no P0 or P1, 2 P2 fixed in this head)
+
+All round-1 findings closed; the reviewer's differential probe against Node (20,000 arbitrary doubles for `numberText`, 420 radix
+cases) found only the full-width case below.
+
+| Finding | Red result before the fix | Fix |
+|---|---|---|
+| P2 `hexDigitValue` reads full-width digits; JavaScript `Number("0x\u{FF26}")` is NaN | 3 failures in `testRadixNumbersBeyondUInt64ReadLikeJavaScript` | ASCII digits only |
+| P2 the 8,192-unit cut dropped a whole grapheme (e + combining accent gave 8,191 units; RN's `slice` keeps the e) | 3 failures in `testTheLimitCutsByScalarNotByGrapheme` | one `prefix(_:utf16Units:)` for interpolation and joins, by Unicode scalar; only a surrogate pair across the limit is left out, since a Swift String cannot hold half of one |
 
 NOT RUN: the TS/Rust difference audit beyond the cases above (none found in the ported cases); a property or fuzz pass on the validator.
