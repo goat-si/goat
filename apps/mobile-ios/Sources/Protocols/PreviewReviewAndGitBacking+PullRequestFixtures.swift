@@ -43,7 +43,10 @@ extension PreviewReviewAndGitBacking {
         behindCount: Int,
         aheadOfDefaultCount: Int?,
         pr: ThreadGitPullRequestInfo?,
-        worktreePath: String? = nil
+        worktreePath: String? = nil,
+        projectId: String? = nil,
+        repository: String? = nil,
+        linkedPullRequests: [ThreadGitLinkedPullRequest]? = nil
     ) -> ThreadGitStatusSnapshot {
         ThreadGitStatusSnapshot(
             isRepo: current.isRepo,
@@ -59,11 +62,44 @@ extension PreviewReviewAndGitBacking {
             pr: pr,
             sourceControlProviderKind: current.sourceControlProviderKind,
             worktreePath: worktreePath ?? current.worktreePath,
-            projectId: current.projectId,
-            repository: current.repository,
-            linkedPullRequests: current.linkedPullRequests,
+            projectId: projectId ?? current.projectId,
+            repository: repository ?? current.repository,
+            linkedPullRequests: linkedPullRequests ?? current.linkedPullRequests,
             capabilities: current.capabilities
         )
+    }
+
+    /// Mirrors live `git_run_action` (`crates/goat2-host-forge/src/forge/host/git_ops.rs:95`) linking a
+    /// newly created PR to the thread with live-shape fields only.
+    func linkingCreatedPullRequest(
+        _ pr: ThreadGitPullRequestInfo,
+        additions: Int,
+        deletions: Int,
+        to existing: [ThreadGitLinkedPullRequest]
+    ) -> [ThreadGitLinkedPullRequest] {
+        guard let number = pr.number, let url = pr.url else { return existing }
+        let repo = pr.repository ?? "goat-si/goat"
+        if existing.contains(where: { $0.url == url }) {
+            return existing
+        }
+        let link = ThreadGitLinkedPullRequest(
+            repository: repo,
+            number: number,
+            url: url,
+            title: pr.title,
+            state: pr.state ?? "open",
+            isDraft: false,
+            checksState: nil,
+            additions: additions,
+            deletions: deletions,
+            isWatching: false,
+            hasConflicts: false,
+            source: "branch",
+            stackSize: nil,
+            depth: 0,
+            projectId: pr.projectId
+        )
+        return [link] + existing
     }
 
     static func sampleOpenPRGitStatus() -> ThreadGitStatusSnapshot {
@@ -200,5 +236,181 @@ extension PreviewReviewAndGitBacking {
             linkedPullRequests: [],
             capabilities: ThreadGitCapabilities()
         )
+    }
+
+    static func sampleDirtyGitStatus(
+        refName: String = "feat/ios-review-git",
+        worktreePath: String? = "/Users/dev/goat/worktrees/feat-ios-review-git",
+        projectId: String? = PreviewGoatCoreFixtures.goatProjectID,
+        repository: String? = "goat-si/goat"
+    ) -> ThreadGitStatusSnapshot {
+        ThreadGitStatusSnapshot(
+            isRepo: true,
+            refName: refName,
+            isDefaultRef: false,
+            hasPrimaryRemote: true,
+            hasUpstream: true,
+            hasWorkingTreeChanges: true,
+            workingTreeFiles: [
+                ThreadGitWorkingTreeFile(path: "Sources/Features/Review/ThreadReviewScreen.swift", insertions: 14, deletions: 4),
+                ThreadGitWorkingTreeFile(path: "Tests/GoatMobileiOSTests/ThreadReviewTests.swift", insertions: 18, deletions: 0),
+            ],
+            aheadCount: 1,
+            behindCount: 0,
+            aheadOfDefaultCount: 2,
+            pr: nil,
+            sourceControlProviderKind: .github,
+            worktreePath: worktreePath,
+            projectId: projectId,
+            repository: repository,
+            capabilities: ThreadGitCapabilities()
+        )
+    }
+
+    /// Single shared fallback for unseeded Preview threads (`P14B-06`) so `loadThreadChrome` and `loadThreadGitStatus`
+    /// always read the same branch, file counts, ahead/behind counts, and project identity.
+    static func sampleUnseededGitStatus(
+        projectId: String?,
+        repository: String?
+    ) -> ThreadGitStatusSnapshot {
+        sampleDirtyGitStatus(
+            refName: "goat/thread-chrome",
+            worktreePath: "/Users/dev/goat/worktrees/goat-thread-chrome",
+            projectId: projectId,
+            repository: repository
+        )
+    }
+
+    static func sampleCleanMainNoOriginStatus() -> ThreadGitStatusSnapshot {
+        ThreadGitStatusSnapshot(
+            isRepo: true,
+            refName: "main",
+            isDefaultRef: true,
+            hasPrimaryRemote: false,
+            hasUpstream: false,
+            hasWorkingTreeChanges: false,
+            workingTreeFiles: [],
+            aheadCount: 0,
+            behindCount: 0,
+            aheadOfDefaultCount: 0,
+            pr: nil,
+            sourceControlProviderKind: .github,
+            worktreePath: nil,
+            capabilities: ThreadGitCapabilities()
+        )
+    }
+
+    static func sampleBranches() -> [ThreadGitBranchEntry] {
+        [
+            ThreadGitBranchEntry(
+                name: "feat/ios-review-git",
+                current: true,
+                isDefault: false,
+                isRemote: false,
+                worktreePath: "/Users/dev/goat/worktrees/feat-ios-review-git"
+            ),
+            ThreadGitBranchEntry(
+                name: "main",
+                current: false,
+                isDefault: true,
+                isRemote: false,
+                worktreePath: nil
+            ),
+            ThreadGitBranchEntry(
+                name: "feat/other-worktree",
+                current: false,
+                isDefault: false,
+                isRemote: false,
+                worktreePath: "/Users/dev/goat/worktrees/other"
+            ),
+            ThreadGitBranchEntry(
+                name: "fix/composer-drafts",
+                current: false,
+                isDefault: false,
+                isRemote: false,
+                worktreePath: nil
+            ),
+        ]
+    }
+
+    static func sampleReviewSections() -> [ThreadReviewSectionPayload] {
+        let samplePatch = """
+        diff --git a/Sources/Features/Review/ThreadReviewScreen.swift b/Sources/Features/Review/ThreadReviewScreen.swift
+        index 1111111..2222222 100644
+        --- a/Sources/Features/Review/ThreadReviewScreen.swift
+        +++ b/Sources/Features/Review/ThreadReviewScreen.swift
+        @@ -12,6 +12,9 @@ public struct ThreadReviewScreen: View {
+             let ref: GoatThreadRef
+             @State private var viewModel: ThreadReviewViewModel
+        -    let legacyTitle = "Diff Viewer"
+        +    var headerTitle: String {
+        +        viewModel.selectedSection?.title ?? "Review changes"
+        +    }
+             public var body: some View {
+                 content
+             }
+        diff --git a/Tests/GoatMobileiOSTests/ThreadReviewTests.swift b/Tests/GoatMobileiOSTests/ThreadReviewTests.swift
+        new file mode 100644
+        index 0000000..3333333
+        --- /dev/null
+        +++ b/Tests/GoatMobileiOSTests/ThreadReviewTests.swift
+        @@ -0,0 +1,5 @@
+        +import XCTest
+        +
+        +final class ThreadReviewTests: XCTestCase {
+        +    func testEmptyStateMatchesRN() {}
+        +}
+        """
+
+        let turnPatch = """
+        diff --git a/Sources/Features/Review/ThreadReviewScreen.swift b/Sources/Features/Review/ThreadReviewScreen.swift
+        index 1111111..2222222 100644
+        --- a/Sources/Features/Review/ThreadReviewScreen.swift
+        +++ b/Sources/Features/Review/ThreadReviewScreen.swift
+        @@ -12,4 +12,6 @@ public struct ThreadReviewScreen: View {
+             let ref: GoatThreadRef
+        -    let legacyTitle = "Diff Viewer"
+        +    var headerTitle: String {
+        +        viewModel.selectedSection?.title ?? "Review changes"
+        +    }
+         }
+        """
+
+        return [
+            ThreadReviewSectionPayload(
+                id: "turn:2",
+                kind: .turn,
+                title: "Turn 2",
+                subtitle: "1 file changed",
+                diff: turnPatch,
+                diffHash: "turn-2-hash"
+            ),
+            ThreadReviewSectionPayload(
+                id: "git:branch-range",
+                kind: .branchRange,
+                title: "Changes",
+                subtitle: "main ... feat/ios-review-git",
+                diff: samplePatch,
+                diffHash: "branch-range-hash",
+                files: [
+                    ThreadReviewFileStat(path: "Sources/Features/Review/ThreadReviewScreen.swift", additions: 3, deletions: 1),
+                    ThreadReviewFileStat(path: "Tests/GoatMobileiOSTests/ThreadReviewTests.swift", additions: 5, deletions: 0),
+                ],
+                baseRef: "main",
+                headRef: "feat/ios-review-git"
+            ),
+            ThreadReviewSectionPayload(
+                id: "git:working-tree",
+                kind: .workingTree,
+                title: "Working tree",
+                subtitle: "Staged, unstaged, and untracked files",
+                diff: samplePatch,
+                diffHash: "working-tree-hash",
+                files: [
+                    ThreadReviewFileStat(path: "Sources/Features/Review/ThreadReviewScreen.swift", additions: 3, deletions: 1),
+                    ThreadReviewFileStat(path: "Tests/GoatMobileiOSTests/ThreadReviewTests.swift", additions: 5, deletions: 0),
+                ]
+            ),
+        ]
     }
 }
