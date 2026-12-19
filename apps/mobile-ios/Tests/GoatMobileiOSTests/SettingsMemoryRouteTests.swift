@@ -1,0 +1,45 @@
+import Testing
+@testable import GoatMobileiOSCore
+
+@Suite("Settings Memory route")
+@MainActor
+struct SettingsMemoryRouteTests {
+    let online = SettingsMachineRecord(id: "one", label: "One", status: .online)
+    let offline = SettingsMachineRecord(id: "two", label: "Two", status: .offline)
+
+    @Test func noTargetShowsChooser() {
+        let model = SettingsMemoryRouteViewModel(params: [:], machines: [online, offline], client: PreviewGoatCoreClient())
+        #expect(model.state == .chooser)
+    }
+
+    @Test func crossEnvironmentLinkIsInvalid() {
+        let model = SettingsMemoryRouteViewModel(params: ["environmentId": "one", "projectKey": "p", "projectEnvironmentId": "two"], machines: [online], client: PreviewGoatCoreClient())
+        #expect(model.state == .invalidLink)
+    }
+
+    @Test func offlineTargetShowsConnectionHelp() async {
+        let model = SettingsMemoryRouteViewModel(params: ["environmentId": "two"], machines: [offline], client: PreviewGoatCoreClient())
+        await model.load()
+        #expect(model.state == .offline)
+    }
+
+    @Test func connectedTargetLoadsSnapshotAndOffersThreeTabs() async {
+        let model = SettingsMemoryRouteViewModel(params: ["environmentId": "one"], machines: [online], client: PreviewGoatCoreClient())
+        await model.load()
+        #expect(model.state == .connected)
+        #expect(model.snapshot?.files.first?.path == "USER.md")
+        #expect(SettingsMemoryRouteViewModel.Tab.allCases.map(\.rawValue) == ["Overview", "History", "Configure"])
+    }
+
+    @Test func loadFailureIsVisibleAndRetryable() async {
+        let client = PreviewGoatCoreClient()
+        client.forcedError = .rpcFailure(message: "test failure")
+        let model = SettingsMemoryRouteViewModel(params: ["environmentId": "one"], machines: [online], client: client)
+        await model.load()
+        #expect(model.state == .failure)
+        #expect(model.errorMessage != nil)
+        client.forcedError = nil
+        await model.load()
+        #expect(model.state == .connected)
+    }
+}

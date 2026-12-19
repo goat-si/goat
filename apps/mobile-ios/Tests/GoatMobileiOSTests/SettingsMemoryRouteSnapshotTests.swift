@@ -1,0 +1,59 @@
+import Foundation
+import SwiftUI
+import XCTest
+@testable import GoatMobileiOSCore
+
+#if canImport(UIKit)
+import UIKit
+#endif
+
+@MainActor
+final class SettingsMemoryRouteSnapshotTests: XCTestCase {
+    func testWriteMemoryRouteSnapshots() async throws {
+        #if canImport(UIKit)
+        guard let path = ProcessInfo.processInfo.environment["GOAT_SNAPSHOT_DIR"], !path.isEmpty else {
+            throw XCTSkip("Set GOAT_SNAPSHOT_DIR to write evidence PNGs")
+        }
+        let directory = URL(fileURLWithPath: path, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let online = SettingsMachineRecord(id: "one", label: "One", status: .online)
+        let offline = SettingsMachineRecord(id: "two", label: "Two", status: .offline)
+        let fixtures: [(String, [String: String], [SettingsMachineRecord])] = [
+            ("chooser", [:], [online, offline]),
+            ("invalid", ["memoryId": "bad"], [online]),
+            ("offline", ["environmentId": "two"], [offline]),
+            ("connected", ["environmentId": "one"], [online])
+        ]
+        for (name, params, machines) in fixtures {
+            let model = SettingsMemoryRouteViewModel(params: params, machines: machines, client: PreviewGoatCoreClient())
+            await model.load()
+            for scheme in [ColorScheme.light, .dark] {
+                let palette = GoatColorPalette.resolved(for: scheme)
+                let root = NavigationStack { SettingsMemoryRouteView(model: model, canOpen: { _ in false }, onOpen: { _ in }) }
+                    .environment(\.goatPalette, palette).tint(palette.focus.color)
+                let controller = UIHostingController(rootView: root)
+                controller.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
+                let size = CGSize(width: 402, height: 1000)
+                let window = UIWindow(frame: CGRect(origin: .zero, size: size))
+                window.overrideUserInterfaceStyle = controller.overrideUserInterfaceStyle
+                window.rootViewController = controller
+                window.makeKeyAndVisible()
+                controller.view.frame = window.bounds
+                controller.view.layoutIfNeeded()
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.6))
+                let format = UIGraphicsImageRendererFormat()
+                format.scale = 2
+                format.opaque = true
+                let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+                    controller.view.layer.render(in: UIGraphicsGetCurrentContext()!)
+                }
+                let suffix = scheme == .dark ? "dark" : "light"
+                try XCTUnwrap(image.pngData()).write(to: directory.appendingPathComponent("settings-memory-\(name)-\(suffix).png"))
+                window.isHidden = true
+            }
+        }
+        #else
+        throw XCTSkip("Snapshot rendering needs UIKit")
+        #endif
+    }
+}
