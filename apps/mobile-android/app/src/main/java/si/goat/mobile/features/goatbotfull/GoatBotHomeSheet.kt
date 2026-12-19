@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -217,6 +218,7 @@ internal fun GoatBotHomeSheet(
                         task = peekTask,
                         peek = state.peekData,
                         loading = state.peekLoading,
+                        failed = state.peekFailed,
                         canOpenThread = canOpenThread,
                         onOpenThread = onOpenThread,
                         onBack = viewModel::closeTaskPeek,
@@ -276,6 +278,15 @@ internal fun GoatBotHomeSheet(
                 }
             }
         }
+    }
+    // Composed after the sheet so its window stacks above the sheet's window.
+    state.homeSheetAlert()?.let { message ->
+        AlertDialog(
+            onDismissRequest = viewModel::dismissActionError,
+            text = { Text(message) },
+            confirmButton = { TextButton(onClick = viewModel::dismissActionError) { Text("OK") } },
+            containerColor = colors.card,
+        )
     }
 }
 
