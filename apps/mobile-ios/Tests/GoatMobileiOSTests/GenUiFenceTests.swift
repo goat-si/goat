@@ -85,6 +85,21 @@ final class GenUiFenceTests: XCTestCase {
                        "an empty CRLF body does not crash")
     }
 
+    /// Fence tags fold ASCII case only, so a Turkish dotted or dotless i never makes "genui" (RN uses toLowerCase; the
+    /// contract lowercases ASCII only, validate.rs:125).
+    func testFenceTagsFoldASCIICaseOnly() {
+        func isCard(_ tag: String) -> Bool {
+            if case .genui? = GenUiFence.split("\u{60}\u{60}\u{60}\(tag)\n{}\n\u{60}\u{60}\u{60}").first { return true }
+            return false
+        }
+        XCTAssertTrue(isCard("GENUI"))
+        XCTAssertTrue(isCard("Interactive-Card"))
+        XCTAssertFalse(isCard("GENU\u{0130}"), "Turkish capital dotted I")
+        XCTAssertFalse(isCard("genu\u{0131}"), "Turkish dotless i")
+        XCTAssertFalse(isCard("\u{0130}nteractive-card"))
+    }
+
+
     /// Title meta as RN's `parseLiveVisualFenceMeta` reads it, and a tilde fence.
     func testTitleMetaAndTildeFences() {
         XCTAssertEqual(GenUiFence.title(fromMeta: "title='Two words'"), "Two words")

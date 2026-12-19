@@ -119,6 +119,44 @@ final class GenUiValidatorTests: XCTestCase {
         XCTAssertNotNil(failureCode(#"{"version":1,"cardId":"proto_rel","title":"Load //evil.example/pixel.png","root":{"type":"divider","id":"d1"}}"#))
     }
 
+    // MARK: Where RN's TypeScript and the Rust contract differ
+
+    private func acceptsText(_ text: String) -> Bool { (try? GenUiValidator.safeText("t", text)) != nil }
+
+    /// RN lowercases with toLowerCase (validate.ts:130,137), so a host followed by U+0130 or U+212A slips past its pattern; the
+    /// contract lowercases ASCII only and scans the host (validate.rs:79-110,125). Native follows the contract.
+    func testCaseFoldingCannotHideAProtocolRelativeHost() {
+        for hidden in ["//localhost\u{0130}", "//localhost\u{212A}", "see //LOCALHOST\u{0130}/x", "(//[::1]\u{0130}", "=//a.b\u{212A}"] {
+            XCTAssertFalse(acceptsText(hidden), hidden)
+        }
+        XCTAssertFalse(acceptsText("JAVASCRIPT:alert(1)"))
+        XCTAssertFalse(acceptsText("<SCRIPT src=x>"))
+    }
+
+    /// The contract's host scan refuses hosts RN's pattern lets through (validate.rs:79-110); both accept comments.
+    func testTheContractHostScanRefusesWhatRNsPatternMisses() {
+        for refused in ["//a.b c", "//.x", "//[::1]x", "//a..b", "//localhost:"] { XCTAssertFalse(acceptsText(refused), refused) }
+        for accepted in ["// comment", "//localhostx", "a//b.c", "//", "x //", "const n = 1 // done"] {
+            XCTAssertTrue(acceptsText(accepted), accepted)
+        }
+    }
+
+    /// The contract limits a path to 512 UTF-8 bytes (validate.rs:153); RN counts UTF-16 units. RN's refusal of any URI scheme
+    /// stays (the contract refuses only file:), and case is folded for ASCII only.
+    func testRelativePathTakesTheStricterLimits() {
+        XCTAssertThrowsError(try GenUiValidator.relativePath(String(repeating: "\u{AC00}", count: 200)), "600 UTF-8 bytes")
+        XCTAssertNoThrow(try GenUiValidator.relativePath(String(repeating: "\u{AC00}", count: 170)), "510 UTF-8 bytes")
+        XCTAssertThrowsError(try GenUiValidator.relativePath("MAILTO:x"))
+        XCTAssertThrowsError(try GenUiValidator.relativePath("FILE:x"))
+        XCTAssertNoThrow(try GenUiValidator.relativePath("src/\u{212A}elvin.swift"))
+    }
+
+    func testForbiddenKeysFoldASCIICaseOnly() {
+        XCTAssertFalse(GenUiValidator.isValidIdentifier("__PROTO__"))
+        XCTAssertFalse(GenUiValidator.isValidIdentifier("ValueOf"))
+        XCTAssertTrue(GenUiValidator.isValidIdentifier("value_of"))
+    }
+
     // MARK: tests.rs
 
     /// `validates_and_roundtrips_all_22_nodes_5_bindings_8_intents` (the serde round trip has no Swift counterpart).
