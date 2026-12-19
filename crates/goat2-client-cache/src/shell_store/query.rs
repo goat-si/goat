@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use rusqlite::types::Value;
-use rusqlite::{Connection, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 
 use crate::error::CacheError;
 use crate::model::{
@@ -33,10 +33,36 @@ pub(super) fn decode_card_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Shell
     })
 }
 
+enum ExactTitleMode<'a> {
+    Any,
+    OnlyExact(&'a str),
+    ExcludeExact(&'a str),
+}
+
+fn normalized_exact_query(filter: &CardQueryFilter) -> Option<String> {
+    let raw = filter.search_query.as_deref()?;
+    let sanitized: String = raw.chars().filter(|&c| c != '\0').take(512).collect();
+    let trimmed = sanitized.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_lowercase())
+    }
+}
+
 fn build_query_sql(
     filter: &CardQueryFilter,
     cursor: Option<&CardQueryCursor>,
     limit: u32,
+) -> (String, Vec<Value>, usize) {
+    build_query_sql_with_exact(filter, cursor, limit, ExactTitleMode::Any)
+}
+
+fn build_query_sql_with_exact(
+    filter: &CardQueryFilter,
+    cursor: Option<&CardQueryCursor>,
+    limit: u32,
+    exact_mode: ExactTitleMode<'_>,
 ) -> (String, Vec<Value>, usize) {
     let capped = limit.clamp(1, MAX_SHELL_CARDS_PAGE) as usize;
     let mut sql = String::from(
@@ -81,6 +107,17 @@ fn build_query_sql(
     for short in short_terms {
         clauses.push("INSTR(c.title_folded, ?) > 0".to_owned());
         params.push(Value::Text(short));
+    }
+    match exact_mode {
+        ExactTitleMode::Any => {}
+        ExactTitleMode::OnlyExact(folded) => {
+            clauses.push("c.title_folded = ?".to_owned());
+            params.push(Value::Text(folded.to_owned()));
+        }
+        ExactTitleMode::ExcludeExact(folded) => {
+            clauses.push("c.title_folded != ?".to_owned());
+            params.push(Value::Text(folded.to_owned()));
+        }
     }
 
     if let Some(machine_id) = filter.machine_id.as_deref() {
@@ -150,13 +187,14 @@ fn quote_fts5_term(term: &str) -> String {
     out
 }
 
-pub(crate) fn query_cards(
+fn run_card_query(
     conn: &Connection,
     filter: &CardQueryFilter,
     cursor: Option<&CardQueryCursor>,
     limit: u32,
-) -> Result<ShellCardsPage, CacheError> {
-    let (sql, params, capped) = build_query_sql(filter, cursor, limit);
+    exact_mode: ExactTitleMode<'_>,
+) -> Result<(Vec<ShellCardRecord>, bool), CacheError> {
+    let (sql, params, capped) = build_query_sql_with_exact(filter, cursor, limit, exact_mode);
     let mut stmt = conn.prepare(&sql)?;
     let mut cards: Vec<ShellCardRecord> = stmt
         .query_map(params_from_iter(params.iter()), decode_card_row)?
@@ -165,6 +203,10 @@ pub(crate) fn query_cards(
     if has_more {
         cards.truncate(capped);
     }
+    Ok((cards, has_more))
+}
+
+fn page_from_cards(cards: Vec<ShellCardRecord>, has_more: bool) -> ShellCardsPage {
     let next_cursor = if has_more {
         cards.last().map(|last| CardQueryCursor {
             updated_at_ms: last.updated_at_ms,
@@ -174,11 +216,91 @@ pub(crate) fn query_cards(
     } else {
         None
     };
-    Ok(ShellCardsPage {
+    ShellCardsPage {
         cards,
         next_cursor,
         has_more,
-    })
+    }
+}
+
+fn cursor_is_exact_match(
+    conn: &Connection,
+    cursor: &CardQueryCursor,
+    exact_folded: &str,
+) -> Result<bool, CacheError> {
+    let found: Option<String> = conn
+        .prepare_cached(
+            "SELECT title_folded FROM shell_cards WHERE machine_id = ?1 AND thread_id = ?2",
+        )?
+        .query_row(params![cursor.machine_id, cursor.thread_id], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    Ok(found.as_deref() == Some(exact_folded))
+}
+
+pub(crate) fn query_cards(
+    conn: &Connection,
+    filter: &CardQueryFilter,
+    cursor: Option<&CardQueryCursor>,
+    limit: u32,
+) -> Result<ShellCardsPage, CacheError> {
+    let capped = limit.clamp(1, MAX_SHELL_CARDS_PAGE) as usize;
+    if let Some(exact_folded) = normalized_exact_query(filter) {
+        // Total order independent of `limit`:
+        //   (title_folded == exact_folded DESC, updated_at_ms DESC, thread_id ASC, machine_id ASC)
+        // A single O(log N) PK lookup on `cursor` tells us which tier we are resuming from, so
+        // `limit = 1`, `limit = 256 + 1`, and multi-project merges all stay 100% duplicate-free
+        // and lossless while promoting exact matches ahead of newer substring hits.
+        let in_exact_tier = match cursor {
+            None => true,
+            Some(cur) => cursor_is_exact_match(conn, cur, &exact_folded)?,
+        };
+        if in_exact_tier {
+            let (mut exact, exact_has_more) = run_card_query(
+                conn,
+                filter,
+                cursor,
+                capped as u32,
+                ExactTitleMode::OnlyExact(&exact_folded),
+            )?;
+            if exact_has_more {
+                return Ok(page_from_cards(exact, true));
+            }
+            let remaining = capped - exact.len();
+            if remaining == 0 {
+                let (probe, _) = run_card_query(
+                    conn,
+                    filter,
+                    None,
+                    1,
+                    ExactTitleMode::ExcludeExact(&exact_folded),
+                )?;
+                return Ok(page_from_cards(exact, !probe.is_empty()));
+            }
+            let (non_exact, non_exact_has_more) = run_card_query(
+                conn,
+                filter,
+                None,
+                remaining as u32,
+                ExactTitleMode::ExcludeExact(&exact_folded),
+            )?;
+            exact.extend(non_exact);
+            return Ok(page_from_cards(exact, non_exact_has_more));
+        }
+
+        let (cards, has_more) = run_card_query(
+            conn,
+            filter,
+            cursor,
+            capped as u32,
+            ExactTitleMode::ExcludeExact(&exact_folded),
+        )?;
+        return Ok(page_from_cards(cards, has_more));
+    }
+
+    let (cards, has_more) = run_card_query(conn, filter, cursor, limit, ExactTitleMode::Any)?;
+    Ok(page_from_cards(cards, has_more))
 }
 
 pub(crate) fn explain_query_plan(

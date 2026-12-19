@@ -159,7 +159,22 @@ public enum GoatBotFullFixtures {
                     nextRunAt: at(22 * 60),
                     lastRun: GoatBotRoutineLastRun(at: at(-100), status: "completed"),
                     recentRuns: [
-                        GoatBotRoutineRun(firingID: "f5", status: "completed", origin: .schedule, requestedAt: at(-100), completedAt: at(-99), replyText: "2 reviews waiting."),
+                        GoatBotRoutineRun(
+                            firingID: "f5",
+                            status: "completed",
+                            origin: .schedule,
+                            requestedAt: at(-100),
+                            completedAt: at(-99),
+                            replyText: """
+                            2 reviews waiting.
+                            #6543 Bots tab: CI queued, evidence uploaded.
+                            #6544 Inbox tab: CI queued, evidence uploaded.
+                            CI: the native iOS job is new on goat2.
+                            Calendar: design review at 11:00.
+                            Calendar: 1:1 at 15:30.
+                            Nothing else needs you this morning.
+                            """
+                        ),
                         GoatBotRoutineRun(firingID: "f4", status: "completed", quiet: true, origin: .schedule, requestedAt: at(-1_540), completedAt: at(-1_539)),
                         GoatBotRoutineRun(firingID: "f3", status: "failed", dispatchFailed: true, origin: .schedule, requestedAt: at(-2_980)),
                         GoatBotRoutineRun(firingID: "f2", status: "cancelled", origin: .manual, requestedAt: at(-4_420), completedAt: at(-4_419)),
@@ -190,7 +205,8 @@ public enum GoatBotFullFixtures {
                     title: "Weekly digest",
                     prompt: "Write the weekly digest.",
                     schedule: .daily(weekdays: [5], timeOfDay: "17:00"),
-                    enabled: false
+                    enabled: false,
+                    recentRunsIncomplete: true
                 ),
             ],
             channels: .ready([

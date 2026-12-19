@@ -52,13 +52,21 @@ public final class WorkspaceViewModel {
         get { selectedThreadRef.flatMap { $0.environmentId.isEmpty ? nil : $0.environmentId } }
         set { if newValue == nil { closeSelectedThread() } }
     }
-    public var pendingThreadsFilterScope: ThreadsFilterScope?
     public var pendingBotsComposeNonce: UInt64 = 0
     public var pendingThreadsComposeNonce: UInt64 = 0
     public private(set) var hasPendingBotsComposeRequest: Bool = false
     public private(set) var hasPendingThreadsComposeRequest: Bool = false
     public private(set) var activePairingViewModel: PairingViewModel?
     public var isMachinePickerPresented: Bool = false
+    /// Set by the Library tab: a pick in the Machines sheet opened from Library stays Library's own
+    /// (`LibraryTabScreen.tsx:154-185`) and does not change the shared machine.
+    @ObservationIgnored public var libraryMachinePick: ((String) -> Void)?
+    /// Set by the Library tab: the machine Library shows, checked in the Machines sheet opened from Library
+    /// (LibraryTabScreen.tsx:708 passes effectiveEnvId).
+    @ObservationIgnored public var librarySelectedMachineID: (() -> String?)?
+    /// Pinned, recent and selected machines (goat.fleet.ui.v1). Bots, Inbox and Threads filter on
+    /// fleetUI.selectedEnvironmentId (nil = All machines).
+    public let fleetUI = FleetUIStore()
     /// Top-left account avatar menu (RN `AccountMenuPopover`), opened from every tab header.
     public var isAccountMenuPresented: Bool = false
     /// The popover shows its inline machine list for Media Studio (`AccountMenuPopover.tsx:194-204`).
@@ -67,16 +75,17 @@ public final class WorkspaceViewModel {
     /// `fleetUi.selectedEnvironmentId`, which starts as `null`, `fleetModel.ts:535-541`). The core's active
     /// host is not a user choice.
     public private(set) var fleetSelectedMachineID: String?
-    /// What the Threads dock pill starts: RN swaps it to New terminal while the Terminals filter is on
-    /// (`WorkspaceMuseDock.tsx:149-168`). Set by the Threads tab.
-    public var threadsComposer: ThreadsComposerKind = .thread
-    /// Opens RN's `NewTerminalSheet`; set by the lane that owns the terminal launcher.
-    @ObservationIgnored public var newTerminalAction: (@MainActor () -> Void)?
+    /// The Threads tab's All / Terminals choice (RN `useThreadsTabFilter`, `WorkspaceRootScreen.tsx:275,558`):
+    /// while it is Terminals the Threads dock pill reads New terminal (`WorkspaceMuseDock.tsx:149-168`).
+    @ObservationIgnored public var threadsTabFilter: ThreadsTabFilterStore = .shared
+    /// Opens RN's `NewTerminalSheet` (`WorkspaceRootScreen.tsx:273-274,561`), shared by the dock pill and the
+    /// Terminals roster; set by the lane that owns the terminal launcher. Nil hides both.
+    public var newTerminalAction: (@MainActor () -> Void)?
     /// RN `newTaskDestination` (`AdaptiveWorkspaceLayout.tsx:504-566`) picks a Thread draft or Choose project;
     /// set by the lane that owns the draft. Without it New thread opens Choose project.
     @ObservationIgnored public var newTaskDestination: (@MainActor () -> GoatRoute)?
     /// Library's selected segment, kept here so it survives tab switches (RN keeps the tab mounted).
-    public var librarySegment: LibrarySegment = .files
+    public var librarySegment: LibrarySegment = .memory
     /// Device settings (Appearance, Notification privacy, Storage, Diagnostics) opened from the account menu.
     public let deviceSettings: LibraryViewModel
     public var appearancePreference: AppearancePreference = .system
@@ -294,36 +303,12 @@ public final class WorkspaceViewModel {
     }
 
     public func resolveDecision(id: String, action: InboxDecisionAction) async {
-        guard let item = snapshot?.inboxItems.first(where: { $0.id == id }) else {
+        guard snapshot?.inboxItems.contains(where: { $0.id == id }) == true else {
             connectionBannerMessage = "Cannot resolve unknown decision \(id)."
             return
         }
-        if action == .approve && item.requiresBiometricApproval {
-            let authOutcome = await biometricAuthorizer.authorizeApproval(
-                reason: "Authenticate to approve: \(item.title)"
-            )
-            switch authOutcome {
-            case .authorized:
-                break
-            case .cancelled:
-                connectionBannerMessage = "Approval cancelled."
-                return
-            case .denied(let reason), .unavailable(let reason):
-                connectionBannerMessage = reason
-                return
-            }
-            // Revalidate against live snapshot after biometric prompt before dispatching resolution.
-            do {
-                let liveSnapshot = try await client.loadWorkspaceSnapshot()
-                guard liveSnapshot.inboxItems.first(where: { $0.id == id }) == item else {
-                    connectionBannerMessage = "Decision \(id) changed or was already resolved before approval completed."
-                    return
-                }
-            } catch {
-                connectionBannerMessage = error.localizedDescription
-                return
-            }
-        }
+        // Inbox approvals have no biometric prompt: the shipping RN app asks for Face ID only in the QR approval
+        // sheet, never for runtime approvals (audit U2-26, coordinator ruling 2026-12-19).
         do {
             try await client.resolveDecision(decisionID: id, action: action)
             await refresh()
@@ -419,11 +404,6 @@ public final class WorkspaceViewModel {
         }
     }
 
-    public func openArchivedThreads() {
-        pendingThreadsFilterScope = .archived
-        selectedTab = .threads
-    }
-
     /// Consumes a pending Bots compose request exactly once so remounting the tab never replays it.
     public func consumePendingBotsComposeRequest() -> Bool {
         guard hasPendingBotsComposeRequest else { return false }
@@ -438,16 +418,18 @@ public final class WorkspaceViewModel {
         return true
     }
 
-    public func presentPairing() {
+    /// Opens Add Environment (RN `SettingsEnvironmentNew`, a card) with the route's intent. The page is drawn
+    /// by the registration in `GoatAppDestinations`; without it (unit tests) only the pairing model is created.
+    public func presentPairing(route: AddEnvironmentRoute = AddEnvironmentRoute()) {
         guard !isBlockedByCutover else { return }
         if activePairingViewModel == nil {
-            activePairingViewModel = PairingViewModel(
-                client: client,
-                identity: identity,
-                cutoverGate: cutoverGate,
-                initialCutoverState: cutoverState
-            )
+            activePairingViewModel = PairingViewModel(client: client, identity: identity, route: route)
         }
+        guard navigator.canOpen(.settingsEnvironmentNew),
+              navigator.path.last?.name != .settingsEnvironmentNew,
+              let page = GoatRoute.settingsPageRoute(.settingsEnvironmentNew, GoatRouteParams(route.settingsParams))
+        else { return }
+        navigator.navigate(page)
     }
 
     public func dismissPairing() {

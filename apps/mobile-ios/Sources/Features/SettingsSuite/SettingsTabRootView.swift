@@ -1,10 +1,11 @@
 import Observation
 import SwiftUI
 
-/// The Settings tab's root: the RN Settings list in its own navigation stack. The shell mounts this type for the
-/// Settings workspace tab (RN `selectTab("settings")`, AccountMenuPopover.tsx:206-212) and calls
-/// `settingsClosed()` when the tab closes. Pages this lane builds push here (Legal opens full screen); routes other
-/// lanes own (Decision inbox, Add Environment) leave through `onExternalRoute`.
+/// The Settings tab's root: the RN Settings list. The app registers it for RN's `Settings` route, which the
+/// account menu's Settings row selects in place (RN `selectTab("settings")`, AccountMenuPopover.tsx:206-212), and
+/// hosts it inside the shell's one NavigationStack (`embedsNavigationStack: false`): every page then opens through
+/// `onRoute` on the app navigator, which registers this lane's pages. Tests and previews embed their own stack.
+/// A row shows only when its route can open (`canOpenRoute`, default: the pages passed in), so no row is inert.
 public struct SettingsTabRootView: View {
     @State private var model: SettingsHubViewModel
     @State private var router: SettingsRouter
@@ -17,11 +18,11 @@ public struct SettingsTabRootView: View {
         identity: GoatAppIdentity = .current(),
         capabilities: SettingsHostCapabilities = .notExposed,
         destinations: SettingsPageDestinations? = nil,
-        onOpenFleet: @escaping @MainActor () -> Void = {},
         isOpen: Bool = true,
         embedsNavigationStack: Bool = true,
-        onOpenInShell: (@MainActor (SettingsRouteRequest) -> Void)? = nil,
-        onExternalRoute: @escaping @MainActor (SettingsRouteRequest) -> Void
+        canOpenRoute: (@MainActor (SettingsRouteName) -> Bool)? = nil,
+        onOpenFleet: (@MainActor () -> Void)? = nil,
+        onRoute: @escaping @MainActor (SettingsRouteRequest) -> Void
     ) {
         self.isOpen = isOpen
         self.embedsNavigationStack = embedsNavigationStack
@@ -33,15 +34,14 @@ public struct SettingsTabRootView: View {
             machines: { box.model?.machines.map(SettingsMachineRecord.init(hubMachine:)) ?? [] },
             onOpenFleet: onOpenFleet
         ))
-        let router = SettingsRouter(destinations: resolved, onExternalRoute: onExternalRoute)
-        // Hosted in the workspace shell, the hub's rows open pages through the shell's navigator.
-        let open: @MainActor (SettingsRouteRequest) -> Void = onOpenInShell ?? { router.open($0) }
+        let router = SettingsRouter(destinations: resolved, ownsStack: embedsNavigationStack, onRoute: onRoute)
         let model = SettingsHubViewModel(
             loadMachines: SettingsHubViewModel.machinesLoader(client: client),
             preferences: preferences,
             capabilities: capabilities,
             permissionReader: SettingsTabRootView.permissionReader,
-            onOpen: open
+            canOpen: canOpenRoute ?? { resolved.canOpen($0) },
+            onOpen: { router.open($0) }
         )
         box.model = model
         _router = State(initialValue: router)
@@ -51,38 +51,34 @@ public struct SettingsTabRootView: View {
     public var body: some View {
         Group {
             if embedsNavigationStack {
-                standaloneStack
+                NavigationStack(path: $router.path) {
+                    SettingsHubView(model: model)
+                        .navigationDestination(for: SettingsRouteRequest.self) { request in
+                            if let page = router.destinations.page(for: request, onOpen: router.open) {
+                                page
+                            }
+                        }
+                }
+                #if os(iOS)
+                .fullScreenCover(item: $router.fullScreen) { request in
+                    router.destinations.page(for: request, onOpen: router.open)
+                }
+                #else
+                .sheet(item: $router.fullScreen) { request in
+                    router.destinations.page(for: request, onOpen: router.open)
+                }
+                #endif
             } else {
                 // Hosted as the workspace's Settings tab: the shell's NavigationStack (typed [GoatRoute]) already
-                // encloses this view; a second stack nested inside it crashes SwiftUI on the next push
-                // (NavigationColumnState.boundPathChange). Pages push through onOpenInShell instead.
+                // encloses this view, and a second stack nested inside it crashes SwiftUI on the next push
+                // (NavigationColumnState.boundPathChange). Settings pages then open through GoatNavigator.
                 SettingsHubView(model: model)
             }
         }
-        // The workspace keeps the tab mounted while hidden, so closing is a change of isOpen, not a disappear.
+        // The workspace keeps this tab mounted while hidden, so closing is a change of isOpen, not a disappear.
         .onChange(of: isOpen) { _, open in
             if !open { settingsClosed() }
         }
-    }
-
-    private var standaloneStack: some View {
-        NavigationStack(path: $router.path) {
-            SettingsHubView(model: model)
-                .navigationDestination(for: SettingsRouteRequest.self) { request in
-                    if let page = router.destinations.page(for: request, onOpen: router.open) {
-                        page
-                    }
-                }
-        }
-        #if os(iOS)
-        .fullScreenCover(item: $router.fullScreen) { request in
-            router.destinations.page(for: request, onOpen: router.open)
-        }
-        #else
-        .sheet(item: $router.fullScreen) { request in
-            router.destinations.page(for: request, onOpen: router.open)
-        }
-        #endif
     }
 
     /// The shell calls this when the Settings tab closes (scope and checklist review reset, RN behaviour).
@@ -124,24 +120,29 @@ extension SettingsRouteRequest: Identifiable {
     }
 }
 
-/// Owns the Settings stack path and decides where each request goes.
+/// Decides where each request goes. With its own stack it pushes this lane's pages (Legal full screen); hosted in
+/// the shell it hands every request to `onRoute`, and the app navigator opens it with RN's presentation.
 @Observable
 @MainActor
 public final class SettingsRouter {
     public var path: [SettingsRouteRequest] = []
-    /// A route RN presents as a full-screen modal (Legal).
+    /// A route RN presents as a full-screen modal (Legal), when this view owns its stack.
     public var fullScreen: SettingsRouteRequest?
     @ObservationIgnored let destinations: SettingsPageDestinations
-    @ObservationIgnored private let onExternalRoute: @MainActor (SettingsRouteRequest) -> Void
+    @ObservationIgnored private let ownsStack: Bool
+    @ObservationIgnored private let onRoute: @MainActor (SettingsRouteRequest) -> Void
 
-    public init(destinations: SettingsPageDestinations, onExternalRoute: @escaping @MainActor (SettingsRouteRequest) -> Void) {
+    public init(destinations: SettingsPageDestinations, ownsStack: Bool = true, onRoute: @escaping @MainActor (SettingsRouteRequest) -> Void) {
         self.destinations = destinations
-        self.onExternalRoute = onExternalRoute
+        self.ownsStack = ownsStack
+        self.onRoute = onRoute
     }
 
-    /// Pushes a page this lane has built (or presents it full screen when RN does), hands another lane's route to
-    /// the shell, and ignores a route with no page here (hidden on GOAT 2 or not built in this lane).
     public func open(_ request: SettingsRouteRequest) {
+        guard ownsStack else {
+            onRoute(request)
+            return
+        }
         if destinations.canOpen(request.name) {
             if request.name.presentation == .fullScreenModal {
                 fullScreen = request
@@ -149,7 +150,7 @@ public final class SettingsRouter {
                 path.append(request)
             }
         } else if request.name.owner == .external {
-            onExternalRoute(request)
+            onRoute(request)
         }
     }
 }
@@ -167,8 +168,13 @@ public struct SettingsPageDestinations {
         builders[name] != nil
     }
 
+    /// The route names this lane can draw (the app registers each with its navigator).
+    public var routeNames: [SettingsRouteName] {
+        Array(builders.keys)
+    }
+
     @MainActor
-    func page(for request: SettingsRouteRequest, onOpen: @escaping @MainActor (SettingsRouteRequest) -> Void) -> AnyView? {
+    public func page(for request: SettingsRouteRequest, onOpen: @escaping @MainActor (SettingsRouteRequest) -> Void) -> AnyView? {
         builders[request.name]?(request, onOpen)
     }
 }

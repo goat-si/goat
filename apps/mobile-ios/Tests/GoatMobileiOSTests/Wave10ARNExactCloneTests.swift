@@ -84,11 +84,11 @@ final class Wave10ARNExactCloneTests: XCTestCase {
 
     func testThreadsTabUsesFlatBorderlessRowsAndCollapsibleHeaderSearch() throws {
         let tabSource = try readSource("Features/Threads/ThreadsTabView.swift")
-        let compSource = try readSource("Features/Threads/ThreadsComponents.swift")
+        let compSource = try readSource("Features/Threads/ThreadRowView.swift")
 
         XCTAssertTrue(tabSource.contains("WorkspaceCompactBrandTitle"), "Threads header must display RN CompactBrandTitle")
         XCTAssertTrue(tabSource.contains("viewModel.isSearchPresented ? \"xmark\" : \"magnifyingglass\""), "Threads trailing button must toggle magnifyingglass / xmark")
-        XCTAssertTrue(tabSource.contains("WorkspaceSearchField(\"Search threads\""), "Threads search opens inline WorkspaceSearchField only when tapped")
+        XCTAssertTrue(tabSource.contains("ThreadsSearchField(text:"), "Threads search opens the inline search field only when tapped")
         XCTAssertFalse(tabSource.contains("Divider()"), "Threads tab must NOT render a full-width header divider")
 
         XCTAssertFalse(compSource.contains("GoatSearchField("), "Threads filter bar must NOT permanently show a giant search box")
@@ -106,17 +106,6 @@ final class Wave10ARNExactCloneTests: XCTestCase {
         XCTAssertFalse(compSource.contains("\"Quick prompt\""), "Bot rows must NOT render giant grey Quick prompt buttons")
         XCTAssertFalse(compSource.contains("\"Shared\""), "Bot rows must NOT render Shared pill clutter")
         XCTAssertFalse(compSource.contains(".goatCardStyle("), "Bot rows must be flat RN BotRow items, never bordered dashboard cards")
-    }
-
-    func testLibraryTabUsesInsetGroupedListSectionsAndHeaderSearchToggle() throws {
-        let tabSource = try readSource("Features/Library/LibraryTabView.swift")
-
-        XCTAssertTrue(tabSource.contains("viewModel.isSearchPresented ? \"xmark\" : \"magnifyingglass\""), "Library header trailing button must toggle magnifyingglass / xmark")
-        XCTAssertTrue(tabSource.contains("LibrarySegment.allCases"), "Library must render RN 3-way Files | Memory | Artifacts segmented control")
-        XCTAssertTrue(tabSource.contains("viewModel.pathLabel(for: workspace.snapshot)"), "Library must render RN path and machine selector row")
-        XCTAssertTrue(tabSource.contains("RNInsetListSection"), "Library rows must sit inside RN inset-grouped list sections")
-        XCTAssertFalse(tabSource.contains(".goatCardStyle("), "Library rows must NOT be wrapped in separate floating white pill cards")
-        XCTAssertFalse(tabSource.contains("Divider()"), "Library tab must NOT render a full-width header divider")
     }
 
     // MARK: - 3a. Founder fix: J avatar opens RN AccountMenuPopover; Settings lives there, never in Library
@@ -167,7 +156,8 @@ final class Wave10ARNExactCloneTests: XCTestCase {
         )
         XCTAssertEqual(workspace.accountMenuItems.map(\.group), [.primary, .primary, .primary, .primary, .primary, .secondary, .secondary])
         XCTAssertEqual(workspace.accountMenuTitle, "GOAT")
-        XCTAssertEqual(workspace.accountMenuSubtitle, "2 of 3 paired hosts online")
+        // Two online hosts and the degraded relay: RN counts every connected host (use-fleet-machine-counts.ts:122).
+        XCTAssertEqual(workspace.accountMenuSubtitle, "3 of 3 paired hosts online")
         XCTAssertEqual(workspace.accountMenuBadge(for: .pairedHosts), "3")
         XCTAssertNil(workspace.accountMenuBadge(for: .pullRequests), "RN passes no open PR count outside demo")
         XCTAssertNil(workspace.accountMenuBadge(for: .settings))
@@ -260,45 +250,6 @@ final class Wave10ARNExactCloneTests: XCTestCase {
         XCTAssertEqual(workspace.appearancePreference, workspace.deviceSettings.appearance)
     }
 
-    @MainActor
-    func testLibraryRendersOnlyRNFilesMemoryAndArtifactsRows() async throws {
-        XCTAssertEqual(LibrarySegment.allCases.map(\.rawValue), ["Files", "Memory", "Artifacts"])
-
-        // Memory: RN draws MEMORY_TAXONOMY_ROWS only in demo mode. Live RN lists the host's memory, or shows
-        // "Memory is managed on <machine>" when the phone cannot browse it. Native has no memory client yet,
-        // so it shows that card and never a static folder list with nothing behind it.
-        let librarySourceForMemory = try readSource("Features/Library/LibraryTabView.swift")
-        XCTAssertTrue(librarySourceForMemory.contains("Memory is managed on \\(machineLabel)"))
-        XCTAssertTrue(librarySourceForMemory.contains("GoatCardActionButton(\"Browse files\""))
-        for demoOnlyRow in ["People & Orgs", "Work & Projects", "External Sources", "MEMORY_TAXONOMY_ROWS"] {
-            XCTAssertFalse(librarySourceForMemory.contains(demoOnlyRow), "RN demo-only memory row \(demoOnlyRow) must not ship as a live segment")
-            XCTAssertFalse(try readSource("Features/Library/LibraryViewModel.swift").contains(demoOnlyRow))
-        }
-        let libraryVM = LibraryViewModel()
-
-        // Files: live root of the workspace tree (folders first as the host returns them), never settings or tools.
-        let client = PreviewGoatCoreClient()
-        await libraryVM.loadFilesRoot(using: client, threadID: nil)
-        let fileRows = libraryVM.filteredFileRows()
-        XCTAssertEqual(fileRows.map(\.name), ["apps", "crates", "assets", "fixtures", "README.md"])
-        XCTAssertTrue(fileRows.allSatisfy { $0.depth == 0 }, "Files segment lists the workspace root only")
-        XCTAssertEqual(LibraryViewModel.fileRowSymbol(for: fileRows[0]), "folder.fill")
-        XCTAssertEqual(LibraryViewModel.fileRowSymbol(for: fileRows[4]), "doc.text")
-        libraryVM.searchQuery = "read"
-        XCTAssertEqual(libraryVM.filteredFileRows().map(\.name), ["README.md"])
-        libraryVM.searchQuery = ""
-
-        // Artifacts: only the artifacts section, never Pull Requests / Archive / Notes.
-        let artifactRows = libraryVM.artifactSections(from: PreviewGoatCoreFixtures.sampleLibrarySections)
-        XCTAssertEqual(artifactRows.map(\.id), ["artifacts"])
-
-        let librarySource = try readSource("Features/Library/LibraryTabView.swift")
-        XCTAssertTrue(librarySource.contains("FilesBrowserView("), "Tapping a Files row opens the existing files browser")
-        XCTAssertTrue(librarySource.contains("loadFilesRoot(using: workspace.client, threadID: nil)"), "Library lists the workspace root, independent of whichever thread is open")
-        XCTAssertFalse(librarySource.contains("workspace.selectedThreadID"), "Library Files must not follow the open thread")
-        XCTAssertTrue(librarySource.contains("workspace.isMachinePickerPresented = true"), "Machine pill opens MachineSwitcherSheetView")
-    }
-
     func testInboxDisabledSendPillKeepsAccessibleOpaqueContrastInLightAndDark() throws {
         for palette in [GoatColorPalette.light, GoatColorPalette.dark] {
             let disabled = InboxSendPillStyle.colors(isEnabled: false, palette: palette)
@@ -324,7 +275,7 @@ final class Wave10ARNExactCloneTests: XCTestCase {
         XCTAssertTrue(tabSource.contains(".background(palette.primary.color)"), "Inbox header count badge must use bg-primary capsule")
         XCTAssertTrue(tabSource.contains("InboxViewMode.allCases"), "Inbox must render RN Grouped | Focus view mode toggle")
         XCTAssertTrue(tabSource.contains("InboxKindFilter.allCases"), "Inbox must render RN request-kind filter control")
-        XCTAssertTrue(tabSource.contains("Inbox machine filter"), "Inbox must render RN machine filter control")
+        XCTAssertTrue(tabSource.contains("WorkspaceMachinePill("), "Inbox must render the RN machine pill (shared native pill)")
         XCTAssertFalse(tabSource.contains("Divider()"), "Inbox tab must NOT render a full-width header divider")
         XCTAssertTrue(compSource.contains(".rnInboxCardStyle(palette, radius: 20)"), "Inbox decision cards must use 20pt rounded cardAlt surface")
         XCTAssertTrue(compSource.contains(".textFieldStyle(.plain)"), "Inbox custom answer TextField must use plain style")
@@ -339,25 +290,24 @@ final class Wave10ARNExactCloneTests: XCTestCase {
         let workspace = WorkspaceViewModel(client: client, identity: .preview)
         await workspace.refresh()
 
-        let threadsVM = ThreadsViewModel()
+        let threadsVM = ThreadListFixtures.viewModel()
         XCTAssertFalse(threadsVM.isSearchPresented)
-        threadsVM.toggleSearch()
+        threadsVM.openSearch(entryOffset: 320)
         XCTAssertTrue(threadsVM.isSearchPresented)
         threadsVM.searchQuery = "Keychain"
-        threadsVM.toggleSearch()
+        XCTAssertEqual(threadsVM.cancelSearch(), 320, "Cancel returns the pre-search offset")
         XCTAssertFalse(threadsVM.isSearchPresented)
         XCTAssertEqual(threadsVM.searchQuery, "", "Closing search must clear active query")
 
         let allThreads = workspace.snapshot?.threads ?? []
-        let projects = threadsVM.availableProjects(from: allThreads)
-        XCTAssertEqual(projects, ["goat", "pen-node"])
-        threadsVM.selectedProjectName = "pen-node"
-        let penThreads = threadsVM.filteredThreads(from: allThreads)
-        XCTAssertTrue(penThreads.allSatisfy { $0.projectName == "pen-node" })
-        XCTAssertTrue(threadsVM.hasActiveFilters)
-        threadsVM.clearAllFilters()
+        XCTAssertEqual(threadsVM.projectOptions(from: allThreads), ["goat", "pen-node"])
+        threadsVM.selectProject("pen-node")
+        let penRows = threadsVM.layout(threads: allThreads, selectedThreadID: nil).rows
+        XCTAssertTrue(penRows.allSatisfy { $0.thread.projectName == "pen-node" || $0.thread.runState == .running || $0.thread.runState == .needsApproval })
+        XCTAssertTrue(threadsVM.showsResetFilters)
+        threadsVM.resetFilters()
         XCTAssertNil(threadsVM.selectedProjectName)
-        XCTAssertFalse(threadsVM.hasActiveFilters)
+        XCTAssertFalse(threadsVM.showsResetFilters)
 
         // Dock composer (WorkspaceMuseDock.tsx:154-170): Message GOAT opens GoatBot, New thread starts a new task.
         workspace.navigator.registry.register(.goatBot) { _ in Text("GOAT Bot") }
@@ -382,44 +332,22 @@ final class Wave10ARNExactCloneTests: XCTestCase {
     }
 
     @MainActor
-    func testBotsPinnedGridAndFlatUnpinnedSplitAndLibrarySearch() async {
+    func testBotsPinnedGridAndFlatUnpinnedSplit() async {
+        let suite = "wave10.bots." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
         let bots = PreviewGoatCoreFixtures.sampleBots
-        let botsVM = BotsViewModel()
+        let botsVM = BotsViewModel(pinStore: UserDefaultsBotPinStore(defaults: defaults), computerID: "mac-studio")
+        let sections = botsVM.sections(for: bots)
+        XCTAssertEqual(sections.pinned.map(\.id), ["bot-main", "bot-review", "bot-ci-shared"])
+        XCTAssertTrue(sections.unpinned.isEmpty, "Roster order stays put; needs-you does not reorder rows")
+        botsVM.unpin(botID: "bot-review", in: bots)
+        XCTAssertEqual(botsVM.sections(for: bots).pinned.map(\.id), ["bot-main", "bot-ci-shared"])
+        XCTAssertEqual(botsVM.sections(for: bots).unpinned.map(\.id), ["bot-review"])
+        botsVM.unpin(botID: "bot-main", in: bots)
+        XCTAssertEqual(botsVM.sections(for: bots).pinned.first?.id, "bot-main")
 
-        let pinned = botsVM.pinnedBots(from: bots)
-        let unpinned = botsVM.unpinnedBots(from: bots)
-        XCTAssertEqual(pinned.map(\.id), ["bot-main"])
-        XCTAssertEqual(unpinned.map(\.id), ["bot-ci-shared", "bot-review"], "Needs-attention bots must sort first in unpinned flat list")
-
-        botsVM.togglePin(botID: "bot-review", in: bots)
-        XCTAssertEqual(botsVM.pinnedBots(from: bots).map(\.id), ["bot-main", "bot-review"])
-        XCTAssertEqual(botsVM.unpinnedBots(from: bots).map(\.id), ["bot-ci-shared"])
-
-        // Main bot cannot be unpinned
-        botsVM.togglePin(botID: "bot-main", in: bots)
-        XCTAssertEqual(botsVM.pinnedBots(from: bots).first?.id, "bot-main")
-
-        // Library search toggle & filtering + RN segments & path label (dropped GOAT 1 Notes excluded)
-        let libraryVM = LibraryViewModel()
-        let unfilteredLibrary = libraryVM.filteredSections(from: PreviewGoatCoreFixtures.sampleLibrarySections)
-        XCTAssertFalse(unfilteredLibrary.contains(where: { $0.id == "notes" }), "Shipping RN Library dropped legacy GOAT 1 Notes row")
-        XCTAssertFalse(libraryVM.isSearchPresented)
-        libraryVM.toggleSearch()
-        XCTAssertTrue(libraryVM.isSearchPresented)
-        libraryVM.searchQuery = "Pull"
-        let matched = libraryVM.filteredSections(from: PreviewGoatCoreFixtures.sampleLibrarySections)
-        XCTAssertEqual(matched.map(\.id), ["pull-requests"])
-        libraryVM.toggleSearch()
-        XCTAssertFalse(libraryVM.isSearchPresented)
-        XCTAssertEqual(libraryVM.searchQuery, "")
-
-        let snapshot = PreviewGoatCoreFixtures.sampleSnapshot
-        XCTAssertEqual(libraryVM.selectedSegment, .files)
-        XCTAssertEqual(libraryVM.pathLabel(for: snapshot), "~/Developer/goat · mac-studio")
-        libraryVM.selectedSegment = .memory
-        XCTAssertEqual(libraryVM.pathLabel(for: snapshot), "~/.goat2/memory · mac-studio")
-        libraryVM.selectedSegment = .artifacts
-        XCTAssertEqual(libraryVM.pathLabel(for: snapshot), "Artifacts · mac-studio")
     }
 
     @MainActor
@@ -436,30 +364,23 @@ final class Wave10ARNExactCloneTests: XCTestCase {
         XCTAssertEqual(workspace.selectedTab, .threads)
         XCTAssertEqual(workspace.navigator.path, [draft])
 
-        // 2. Message GOAT targets main GOAT bot only — NEVER falls back to Reviewer when GOAT is absent
+        // 2. Message GOAT opens GoatBot with a nil id, never a member such as Reviewer.
         await workspace.selectMachine(id: "macbookpro2")
-        let botsVM = BotsViewModel()
-        XCTAssertEqual(botsVM.resolveMainBot(in: workspace.snapshot)?.id, "bot-main")
-
-        let snapshotWithoutMainBot = WorkspaceSnapshot(
-            accountInitials: "J",
-            activeMachine: workspace.snapshot?.activeMachine,
-            machines: workspace.snapshot?.machines ?? [],
-            bots: PreviewGoatCoreFixtures.sampleBots.filter { $0.id != "bot-main" },
-            threads: workspace.snapshot?.threads ?? [],
-            inboxItems: [],
-            librarySections: []
-        )
-        XCTAssertNil(botsVM.resolveMainBot(in: snapshotWithoutMainBot), "Message GOAT must return nil rather than silently targeting Reviewer")
-
-        // Duplicate bot IDs from aggregated rosters must never trap
+        XCTAssertNil(BotsDockRoute.goatBotID)
         let duplicatedBots = PreviewGoatCoreFixtures.sampleBots + [PreviewGoatCoreFixtures.sampleBots[0]]
-        XCTAssertEqual(botsVM.pinnedBots(from: duplicatedBots).map(\.id), ["bot-main"])
+        let duplicated = BotRosterSections.resolve(
+            entries: BotRosterEntry.entries(from: duplicatedBots),
+            customPinnedIds: nil,
+            showAll: false
+        )
+        XCTAssertEqual(duplicated.pinned.map(\.id), ["bot-main", "bot-review", "bot-ci-shared"])
 
-        // 3. Library machine switch routes against active workspace machine and scopes pathLabel to that machine's project
-        let libraryVM = LibraryViewModel()
-        libraryVM.selectedSegment = .files
-        XCTAssertEqual(libraryVM.pathLabel(for: workspace.snapshot), "~/Developer/pen-node · macbookpro2")
+        // 3. Library follows the shared machine selection (RN LibraryTabScreen.tsx:154-185)
+        let libraryModel = LibraryTabModel(store: InMemoryLibraryMachineStore())
+        XCTAssertEqual(
+            libraryModel.activeMachine(in: workspace.snapshot?.machines ?? [], sharedID: workspace.snapshot?.activeMachine?.id)?.id,
+            "macbookpro2"
+        )
 
         // 4. Inbox RN controls: Grouped/Focus mode, exact canonical machineID filter (no substring conflation!), kind filter
         let inboxVM = InboxViewModel()
@@ -467,11 +388,11 @@ final class Wave10ARNExactCloneTests: XCTestCase {
         let items = snapshot?.inboxItems ?? PreviewGoatCoreFixtures.sampleInboxItems
         XCTAssertEqual(inboxVM.viewMode, .grouped)
         inboxVM.viewMode = .focus
-        let firstFocus = inboxVM.focusedItem(in: items, snapshot: snapshot)
+        let firstFocus = inboxVM.focusedItem(in: items)
         XCTAssertEqual(firstFocus?.position, 1)
         XCTAssertEqual(firstFocus?.total, 5)
-        inboxVM.advanceFocus(in: items, snapshot: snapshot)
-        XCTAssertEqual(inboxVM.focusedItem(in: items, snapshot: snapshot)?.position, 2)
+        inboxVM.advanceFocus(in: items)
+        XCTAssertEqual(inboxVM.focusedItem(in: items)?.position, 2)
 
         // Substring "mac" MUST NOT conflate "mac-studio" and "macbookpro2"
         inboxVM.selectedMachineID = "mac"
@@ -479,10 +400,10 @@ final class Wave10ARNExactCloneTests: XCTestCase {
 
         // Exact machineID "macbookpro2" matches only its own item
         inboxVM.selectedMachineID = "macbookpro2"
-        XCTAssertEqual(inboxVM.filteredItems(from: items, in: snapshot).map(\.id), ["dec-done-4"])
+        XCTAssertEqual(inboxVM.filteredItems(from: items, in: snapshot).map(\.id), ["dec-handoff-4", "dec-secret-5"])
 
         inboxVM.selectedMachineID = nil
-        inboxVM.kindFilter = .question
+        inboxVM.kindFilter = .userInput
         XCTAssertEqual(inboxVM.filteredItems(from: items, in: snapshot).map(\.id), ["dec-ask-2"])
         inboxVM.clearFilters()
         XCTAssertEqual(inboxVM.filteredItems(from: items, in: snapshot).count, 5)
@@ -524,7 +445,6 @@ final class Wave10ARNExactCloneTests: XCTestCase {
             sourceLabel: "GOAT · mac-studio",
             ageLabel: "1m",
             requiresBiometricApproval: true,
-            bucket: .needsYou
         )
         let ambiguousItem = InboxDecisionItem(
             id: "dec-dup-ambig",
@@ -535,7 +455,6 @@ final class Wave10ARNExactCloneTests: XCTestCase {
             sourceLabel: "GOAT",
             ageLabel: "2m",
             requiresBiometricApproval: false,
-            bucket: .needsYou
         )
 
         let orderA = WorkspaceSnapshot(
@@ -597,8 +516,8 @@ final class Wave10ARNExactCloneTests: XCTestCase {
         let machineC = MachineSummary(id: "env-c", name: "Third", transportLabel: "Pen Relay", status: .online, activeThreadCount: 0)
         let threadA = ThreadSummary(id: "thr-ab", title: "A", projectName: "goat", machineName: "Studio", previewText: "", updatedRelativeLabel: "1m", runState: .idle, unreadCount: 0, isPinned: false, machineID: "env-a")
         let threadB = ThreadSummary(id: "thr-ab", title: "B", projectName: "goat", machineName: "Studio", previewText: "", updatedRelativeLabel: "1m", runState: .idle, unreadCount: 0, isPinned: false, machineID: "env-b")
-        let sameNameItem = InboxDecisionItem(id: "dec-same-name", threadID: "thr-ab", kind: .approval, title: "Studio approval", summary: "Verify", sourceLabel: "GOAT · Studio", ageLabel: "1m", requiresBiometricApproval: false, bucket: .needsYou)
-        let disjointSourceItem = InboxDecisionItem(id: "dec-disjoint", threadID: "thr-ab", kind: .approval, title: "Third approval", summary: "Verify", sourceLabel: "GOAT · Third", ageLabel: "1m", requiresBiometricApproval: false, bucket: .needsYou)
+        let sameNameItem = InboxDecisionItem(id: "dec-same-name", threadID: "thr-ab", kind: .approval, title: "Studio approval", summary: "Verify", sourceLabel: "GOAT · Studio", ageLabel: "1m", requiresBiometricApproval: false)
+        let disjointSourceItem = InboxDecisionItem(id: "dec-disjoint", threadID: "thr-ab", kind: .approval, title: "Third approval", summary: "Verify", sourceLabel: "GOAT · Third", ageLabel: "1m", requiresBiometricApproval: false)
 
         let machinesAB = WorkspaceSnapshot(accountInitials: "J", activeMachine: machineA, machines: [machineA, machineB, machineC], bots: [], threads: [threadA, threadB], inboxItems: [sameNameItem, disjointSourceItem], librarySections: [])
         let machinesBA = WorkspaceSnapshot(accountInitials: "J", activeMachine: machineB, machines: [machineB, machineA, machineC], bots: [], threads: [threadA, threadB], inboxItems: [sameNameItem, disjointSourceItem], librarySections: [])
@@ -627,7 +546,7 @@ final class Wave10ARNExactCloneTests: XCTestCase {
         let studioPaired = MachineSummary(id: "paired-mac-studio", name: "mac-studio", transportLabel: "Pen Relay", status: .online, activeThreadCount: 1)
         let tPrimary = ThreadSummary(id: "thr-mixed", title: "P", projectName: "goat", machineName: "mac-studio", previewText: "", updatedRelativeLabel: "1m", runState: .idle, unreadCount: 0, isPinned: false, machineID: "mac-studio")
         let tPaired = ThreadSummary(id: "thr-mixed", title: "Q", projectName: "goat", machineName: "mac-studio", previewText: "", updatedRelativeLabel: "1m", runState: .idle, unreadCount: 0, isPinned: false, machineID: "paired-mac-studio")
-        let mixedItem = InboxDecisionItem(id: "dec-mixed", threadID: "thr-mixed", kind: .approval, title: "Mixed collision", summary: "Verify", sourceLabel: "GOAT · mac-studio", ageLabel: "1m", requiresBiometricApproval: false, bucket: .needsYou)
+        let mixedItem = InboxDecisionItem(id: "dec-mixed", threadID: "thr-mixed", kind: .approval, title: "Mixed collision", summary: "Verify", sourceLabel: "GOAT · mac-studio", ageLabel: "1m", requiresBiometricApproval: false)
 
         for machinesOrder in [[studioPrimary, studioPaired], [studioPaired, studioPrimary]] {
             for threadsOrder in [[tPrimary, tPaired], [tPaired, tPrimary]] {
