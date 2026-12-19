@@ -25,12 +25,12 @@ public enum ThreadRichFenceRoute: Equatable, Sendable {
     }
 
     /// The `title=` a `live-html` fence names after its language, quoted or bare, trimmed; blank is none
-    /// (RN `parseLiveVisualFenceMeta`, `packages/goat2-client/src/liveVisualFence.ts:15-30`).
+    /// (RN `parseLiveVisualFenceMeta`, `packages/goat2-client/src/liveVisualFence.ts:15-30`). A scan: the regex ran out
+    /// of ICU's backtracking stack on a long info string and lost the title.
     public static func fenceTitle(_ info: String?) -> String? {
-        guard let info,
-              let regex = try? NSRegularExpression(pattern: #"(?:^|\s)title=(?:"([^"]*)"|'([^']*)'|(\S+))"#, options: [.caseInsensitive]),
-              let match = regex.firstMatch(in: info, range: NSRange(info.startIndex..., in: info)) else { return nil }
-        let title = (1...3).lazy.compactMap { Range(match.range(at: $0), in: info).map { String(info[$0]) } }.first?
+        guard let info else { return nil }
+        var counter = MarkdownScanCounter()
+        let title = RichLineScanners.fenceTitle(in: info, quotedMayBeEmpty: true, counter: &counter)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return title?.isEmpty == false ? title : nil
     }
