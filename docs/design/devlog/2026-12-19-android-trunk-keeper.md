@@ -142,3 +142,25 @@ NOT RUN: emulator captures (no emulator on the macOS host; the sheet is headless
   and the APK self-update row are not ported (12F built "Updates" and "Check for app updates" in About:
   `SettingsSuitePageBodies.kt:155,160`, listed for removal); Android now follows the iOS trunk's look for chrome
   (A4 owns the shared components), with RN as the behavior truth.
+- Merged later in batch 2 on coordinator MERGE: #6563 (11F, `808a215f037`), #6565 (A10, `f290470e872`), #6570 (A5,
+  `71aad745fe0`, hosted Native Android job green first). Integration PR #6575 (head `77e359b447` at opening).
+- Root cause of the cross-test failures: a Robolectric test that destroys an activity with Compose content while a
+  frame is pending leaves Compose's process-wide UI dispatcher waiting for a frame Robolectric dropped at the
+  per-test looper reset, so every later Compose test in that JVM stops recomposing (12G `Wave12GDecisionHistoryTest`
+  and `Wave12GFinalReviewUiTest` failed 11 tests per flavor; they passed alone). Bisected to `DemoLaunchDebugTest`;
+  `DemoLaunchDebugTest`, `DemoLaunchReleaseTest` and `WorkspaceActivityRobolectricTest` now drain the main looper after
+  `destroy()`. Rule: every Robolectric test that builds an activity with Compose content drains the looper after
+  destroying it.
+- Gradle and Kotlin daemons get 4 GB in `apps/mobile-android/gradle.properties` (kotlinc ran out of memory at 2 GB on
+  the merged trunk); `--max-workers` stays a command-line choice.
+
+### Emulator walk at `77e359b447`
+
+`goat-dev` (Pixel 8, API 35, arm64) on the macOS build host, preview debug APK from that head, demo launch, Light and
+Dark, driven only through GOAT Phone Use. All 14 screens of the headless walk open. Substitutes: a bot card opens an
+empty "New thread" (`ui/workspace/WorkspaceShell.kt:498`; RN opens the GOAT Bot chat,
+`apps/mobile/src/features/workspace/BotsTabScreen.tsx:495-507`); the account button opens "Change machine" directly
+(`WorkspaceShell.kt:285,306`; RN opens `AccountMenuPopover`). Defect: the pairing header draws under the status bar
+(`ui/features/pairing/PairingChrome.kt:93`), which headless renders cannot show. Phone Use notes: `device.screenshot`
+answered HTTP 503; a transient privacy curtain on every sheet open makes `waitStable` refuse and later calls in the
+cell answer `policy_denied`; only the last screenshot of a cell is stored unless each is passed to `screen.emitImage`.
