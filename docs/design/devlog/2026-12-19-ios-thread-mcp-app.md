@@ -235,3 +235,8 @@ The warnings-as-errors build and the same 76 filtered tests passed again on that
 Residual: view disappearance and WebView pool eviction currently dispose immediately; unlike RN's best-effort
 unmount, they do not send `ui/resource-teardown`. This lifecycle difference needs a follow-up before claiming
 full teardown parity. NOT RUN: live WebKit teardown reply and timeout behavior.
+
+Follow-up `27c08c37264` addresses the unmount limitation above: initialized hosts send one best-effort
+`ui/resource-teardown` before disposal on disappearance or pool eviction. The red-first build reported missing
+`teardownWithoutWaiting`; the new host test passes. The final warnings-as-errors build exited 0 and the same
+filtered suites executed 77 tests with 0 failures. NOT RUN: delivery of the best-effort request to a live WKWebView.
