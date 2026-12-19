@@ -1,6 +1,7 @@
 import Foundation
 
 // Transition follows GOAT 1 apps/server/src/serverSettings.ts:468-539 at 916b5ccc.
+// The active/pending requester scenario follows SettingsMemoryRouteScreen.logic.test.ts:8-10,35-46.
 final class PreviewLegacyMemoryOwnerBacking: @unchecked Sendable {
     private let lock = NSLock()
     private let environment = "synthetic-selected-tunnel"
@@ -28,13 +29,10 @@ final class PreviewLegacyMemoryOwnerBacking: @unchecked Sendable {
     func update(environmentID: String, input: GoatCoreLegacyMemoryOwnerPolicyUpdateInput) throws -> GoatCoreLegacyMemoryOwnerPolicyView {
         try lock.withLock {
             guard environmentID == environment else { throw GoatCoreLegacyMemoryError(code: .unavailable) }
+            guard input.valid else { throw GoatCoreLegacyMemoryError(code: .invalidOutput) }
             guard input.expectedVersion == version else { throw GoatCoreLegacyMemoryError(code: .revisionChanged) }
-            guard input.allowedRequesterEnvironmentIds.count <= 128,
-                  Set(input.allowedRequesterEnvironmentIds).count == input.allowedRequesterEnvironmentIds.count,
-                  input.allowedRequesterEnvironmentIds.allSatisfy({ !$0.isEmpty }), UUID(uuidString: input.requestId) != nil else {
-                throw GoatCoreError.rpcFailure(message: "Invalid owner policy update")
-            }
-            let wanted = Set(input.allowedRequesterEnvironmentIds)
+            let desired = input.allowedRequesterEnvironmentIds.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            let wanted = Set(desired)
             var epoch = policy.ownerPolicyEpoch
             for removal in policy.removals where removal.state == "acknowledged" { epoch = max(epoch, removal.ack?.revokedThroughEpoch ?? epoch) }
             var removals = policy.removals.filter { $0.state == "pending" }
@@ -51,7 +49,7 @@ final class PreviewLegacyMemoryOwnerBacking: @unchecked Sendable {
                 }
             }
             var enrolling = false
-            for id in input.allowedRequesterEnvironmentIds where !enrollments.contains(where: { $0.requesterEnvironmentId == id }) {
+            for id in desired where !enrollments.contains(where: { $0.requesterEnvironmentId == id }) {
                 enrolling = true
                 epoch += 1
                 let removal = removals.first { $0.memorySpaceId == space && $0.ownerEnvironmentId == environment && $0.requesterEnvironmentId == id }

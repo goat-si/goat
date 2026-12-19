@@ -22,7 +22,7 @@ public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sen
     let legacyMemoryProjects = PreviewLegacyMemoryProjectBacking()
     let legacyMemoryOwner = PreviewLegacyMemoryOwnerBacking()
     let legacyMemoryAccess = PreviewLegacyMemoryAccessBacking()
-    let legacyMemory: PreviewLegacyMemoryBacking
+    let legacyMemory: PreviewLegacyMemoryCollection
 
     private var _forcedError: GoatCoreError?
     private var _simulateOfflineForThreadIDs: Set<String> = []
@@ -48,7 +48,7 @@ public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sen
         legacyMemoryFixture: PreviewLegacyMemoryFixture = .userAuthored,
         legacyMemoryNow: @escaping @Sendable () -> Date = { Date() }
     ) {
-        self.legacyMemory = PreviewLegacyMemoryBacking(fixture: legacyMemoryFixture, now: legacyMemoryNow)
+        self.legacyMemory = PreviewLegacyMemoryCollection(fixture: legacyMemoryFixture, now: legacyMemoryNow)
         self.snapshot = snapshot
         self.page2Threads = page2Threads
         self.messagesByThreadID = messagesByThreadID

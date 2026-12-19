@@ -23,6 +23,7 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
     private var pendingSync = false
     private var projectionWatermark = 1
     private var scope: GoatCoreLegacyMemoryScope = .user
+    private var assertionKind = "fact"
     private var scopeVersion = 0
     private var revision = "00000000-0000-4000-8000-000000000004"
     private var revisionOperationId = "00000000-0000-4000-8000-000000000005"
@@ -33,11 +34,14 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
     private var historyRecords: [GoatCoreLegacyMemoryHistoryRevision] = []
     private var resolutionRecords: [GoatCoreLegacyMemoryHistoryResolution] = []
     private var revertRecords: [GoatCoreLegacyMemoryRevertResult] = []
+    private let memoryID: String
     private let now: @Sendable () -> Date
     private var changeSubscribers: [UUID: ChangeContinuation] = [:]
 
-    init(fixture: PreviewLegacyMemoryFixture, now: @escaping @Sendable () -> Date) {
+    init(fixture: PreviewLegacyMemoryFixture, now: @escaping @Sendable () -> Date,
+         memoryID: String = "00000000-0000-4000-8000-000000000002") {
         self.now = now
+        self.memoryID = memoryID
         let evidence: GoatCoreLegacyMemoryEvidence
         switch fixture {
         case .userAuthored, .resolutionHistory:
@@ -55,10 +59,24 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
         }
     }
 
+    convenience init(created input: GoatCoreLegacyMemoryUpsertInput, now: @escaping @Sendable () -> Date) {
+        self.init(fixture: .userAuthored, now: now, memoryID: input.memoryId)
+        payload = input.payload
+        scope = input.scope
+        assertionKind = input.assertionKind
+        revision = UUID().uuidString.lowercased()
+        revisionOperationId = input.operationId
+        revisionParents = input.expectedHeads
+        pendingSync = true
+        let receipt = GoatCoreLegacyMemoryMutationReceipt(operationId: input.operationId, memoryId: input.memoryId,
+            outcome: "accepted", revisionId: revision, pendingSync: true)
+        completed[input.operationId] = .upsert(input, receipt)
+    }
+
     // apps/mobile/src/features/settings/MemoryRouteFixtures.ts:37-73; Preview's clock controls the deadline.
     private func seedResolution(payload: GoatCoreLegacyMemoryPayload) {
         let space = "00000000-0000-4000-8000-000000000001"
-        let memory = "00000000-0000-4000-8000-000000000002"
+        let memory = memoryID
         let ids = ["00000000-0000-4000-8000-000000000003", "00000000-0000-4000-8000-000000000007"]
         let provenance = GoatCoreLegacyMemoryProvenance(environmentId: "synthetic-selected-tunnel", unverified: nil,
             originThreadId: nil, upsertRequestDigest: nil, providerInstanceId: nil, provider: nil, requestedModelSelection: nil,
@@ -112,7 +130,7 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
     func readSource(environmentID: String, input: GoatCoreLegacyMemoryReadSourceInput) throws -> GoatCoreLegacyMemorySourcePage {
         try lock.withLock {
             guard environmentID == "synthetic-selected-tunnel", input.memorySpaceId == "00000000-0000-4000-8000-000000000001",
-                  input.memoryId == "00000000-0000-4000-8000-000000000002" else {
+                  input.memoryId == memoryID else {
                 throw GoatCoreLegacyMemoryError(code: .notFound)
             }
             guard !forgotten else { throw GoatCoreLegacyMemoryError(code: .forgotten) }
@@ -134,7 +152,7 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
 
     private func readLocked(environmentID: String, input: GoatCoreLegacyMemoryReadInput) throws -> GoatCoreLegacyMemoryItem {
         guard environmentID == "synthetic-selected-tunnel", input.memorySpaceId == "00000000-0000-4000-8000-000000000001",
-              input.memoryId == "00000000-0000-4000-8000-000000000002" else {
+              input.memoryId == memoryID else {
             throw GoatCoreError.rpcFailure(message: "Unknown Preview memory")
         }
         if forgotten {
@@ -153,7 +171,7 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
             sourceThread: nil, sourceWatermark: nil, importSource: nil)
         let current = GoatCoreLegacyMemoryRevision(memorySpaceId: input.memorySpaceId, memoryId: input.memoryId,
             revisionId: revision, operationId: revisionOperationId, parents: revisionParents, scope: scope,
-            payloadRef: revision, assertionKind: "fact", provenance: provenance, createdAtUtc: "2026-10-15T00:00:00.000Z")
+            payloadRef: revision, assertionKind: assertionKind, provenance: provenance, createdAtUtc: "2026-10-15T00:00:00.000Z")
         return GoatCoreLegacyMemoryItem(scopeVersion: input.includeScopeVersion == true ? scopeVersion : nil,
             memorySpaceId: input.memorySpaceId, memoryId: input.memoryId,
             pendingSync: pendingSync, localAvailability: availability, status: "active", scope: scope,
@@ -166,7 +184,7 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
                 throw GoatCoreError.rpcFailure(message: "Unsupported Preview memory list request")
             }
             let request = GoatCoreLegacyMemoryReadInput(memorySpaceId: input.memorySpaceId,
-                memoryId: "00000000-0000-4000-8000-000000000002", includeMarks: input.includeMarks,
+                memoryId: memoryID, includeMarks: input.includeMarks,
                 includeScopeVersion: input.includeScopeVersion)
             let item = try readLocked(environmentID: environmentID, input: request)
             let matches = input.scope == nil || input.scope == scope
@@ -182,7 +200,7 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
                 throw GoatCoreError.rpcFailure(message: "Unsupported Preview memory search request")
             }
             let request = GoatCoreLegacyMemoryReadInput(memorySpaceId: input.memorySpaceId,
-                memoryId: "00000000-0000-4000-8000-000000000002", includeMarks: input.includeMarks,
+                memoryId: memoryID, includeMarks: input.includeMarks,
                 includeScopeVersion: input.includeScopeVersion)
             let item = try readLocked(environmentID: environmentID, input: request)
             let scopeMatches = input.scope == nil || input.scope == scope
@@ -221,7 +239,7 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
     func forget(environmentID: String, input: GoatCoreLegacyMemoryForgetInput) throws -> GoatCoreLegacyMemoryMutationReceipt {
         try lock.withLock {
             guard environmentID == "synthetic-selected-tunnel", input.memorySpaceId == "00000000-0000-4000-8000-000000000001",
-                  input.memoryId == "00000000-0000-4000-8000-000000000002" else {
+                  input.memoryId == memoryID else {
                 throw GoatCoreError.rpcFailure(message: "Unknown Preview memory")
             }
             if let previous = completed[input.operationId] {
@@ -252,14 +270,14 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
     func upsert(environmentID: String, input: GoatCoreLegacyMemoryUpsertInput) throws -> GoatCoreLegacyMemoryMutationReceipt {
         try lock.withLock {
             guard environmentID == "synthetic-selected-tunnel", input.memorySpaceId == "00000000-0000-4000-8000-000000000001",
-                  input.memoryId == "00000000-0000-4000-8000-000000000002" else { throw GoatCoreLegacyMemoryError(code: .notFound) }
+                  input.memoryId == memoryID else { throw GoatCoreLegacyMemoryError(code: .notFound) }
             if let previous = completed[input.operationId] {
                 guard case .upsert(let prior, let result) = previous, prior == input else { throw GoatCoreLegacyMemoryError(code: .operationIdReused) }
                 return result
             }
             guard !forgotten else { throw GoatCoreLegacyMemoryError(code: .forgotten) }
             guard input.scope == scope,
-                  input.assertionKind == "fact", input.baseBoundary == nil,
+                  input.assertionKind == assertionKind, input.baseBoundary == nil,
                   !input.payload.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   let existing = payload, input.payload.evidence == existing.evidence,
                   input.payload.derivedFromMemoryRevisions == existing.derivedFromMemoryRevisions else {
@@ -295,7 +313,7 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
             case .receiptFor(let value): input = value; receiptOnly = true
             }
             guard environmentID == "synthetic-selected-tunnel", input.memorySpaceId == "00000000-0000-4000-8000-000000000001",
-                  input.memoryId == "00000000-0000-4000-8000-000000000002" else {
+                  input.memoryId == memoryID else {
                 throw GoatCoreError.rpcFailure(message: "Unknown Preview memory")
             }
             if let previous = completed[input.operationId] {
@@ -321,7 +339,7 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
     func revert(environmentID: String, input: GoatCoreLegacyMemoryRevertInput) throws -> GoatCoreLegacyMemoryRevertResult {
         try lock.withLock {
             guard environmentID == "synthetic-selected-tunnel", input.memorySpaceId == "00000000-0000-4000-8000-000000000001",
-                  input.memoryId == "00000000-0000-4000-8000-000000000002",
+                  input.memoryId == memoryID,
                   input.expectedHeads.count == 1,
                   let resolution = resolutionRecords.first(where: { $0.resolution.resolutionId == input.resolutionId })?.resolution,
                   resolution.inputRevisionIds.contains(input.restoredRevisionId) else {

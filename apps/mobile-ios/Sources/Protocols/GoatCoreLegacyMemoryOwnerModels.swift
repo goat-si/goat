@@ -5,6 +5,11 @@ struct GoatCoreLegacyMemoryOwnerPair: Hashable, Sendable {
     let memorySpaceId: String
     let ownerEnvironmentId: String
     let requesterEnvironmentId: String
+    var valid: Bool {
+        GoatCoreMemoryWireValidation.isMemoryID(memorySpaceId) &&
+            GoatCoreMemoryWireValidation.isEnvironmentID(ownerEnvironmentId) &&
+            GoatCoreMemoryWireValidation.isEnvironmentID(requesterEnvironmentId)
+    }
 }
 public struct GoatCoreLegacyMemoryOwnerRevokeAck: Codable, Equatable, Sendable {
     public let memorySpaceId: String
@@ -17,6 +22,24 @@ public struct GoatCoreLegacyMemoryOwnerRevokeAck: Codable, Equatable, Sendable {
         self.removalEpoch = removalEpoch; self.revokedThroughEpoch = revokedThroughEpoch
     }
     var pair: GoatCoreLegacyMemoryOwnerPair { .init(memorySpaceId: memorySpaceId, ownerEnvironmentId: ownerEnvironmentId, requesterEnvironmentId: requesterEnvironmentId) }
+    var valid: Bool { pair.valid && removalEpoch >= 0 && revokedThroughEpoch >= removalEpoch }
+    private enum CodingKeys: String, CodingKey { case memorySpaceId, ownerEnvironmentId, requesterEnvironmentId, removalEpoch, revokedThroughEpoch }
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        memorySpaceId = try c.decode(String.self, forKey: .memorySpaceId)
+        ownerEnvironmentId = try c.decode(String.self, forKey: .ownerEnvironmentId)
+        requesterEnvironmentId = try c.decode(String.self, forKey: .requesterEnvironmentId)
+        removalEpoch = try c.decode(Int.self, forKey: .removalEpoch)
+        revokedThroughEpoch = try c.decode(Int.self, forKey: .revokedThroughEpoch)
+        guard valid else { throw DecodingError.dataCorruptedError(forKey: .revokedThroughEpoch, in: c, debugDescription: "Invalid owner revocation acknowledgement") }
+    }
+    public func encode(to encoder: any Encoder) throws {
+        guard valid else { throw EncodingError.invalidValue(revokedThroughEpoch, .init(codingPath: encoder.codingPath, debugDescription: "Invalid owner revocation acknowledgement")) }
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(memorySpaceId, forKey: .memorySpaceId); try c.encode(ownerEnvironmentId, forKey: .ownerEnvironmentId)
+        try c.encode(requesterEnvironmentId, forKey: .requesterEnvironmentId); try c.encode(removalEpoch, forKey: .removalEpoch)
+        try c.encode(revokedThroughEpoch, forKey: .revokedThroughEpoch)
+    }
 }
 public struct GoatCoreLegacyMemoryOwnerRemoval: Codable, Equatable, Sendable {
     public let memorySpaceId: String
@@ -32,10 +55,10 @@ public struct GoatCoreLegacyMemoryOwnerRemoval: Codable, Equatable, Sendable {
     }
     var pair: GoatCoreLegacyMemoryOwnerPair { .init(memorySpaceId: memorySpaceId, ownerEnvironmentId: ownerEnvironmentId, requesterEnvironmentId: requesterEnvironmentId) }
     var valid: Bool {
-        guard removalEpoch >= 0 else { return false }
+        guard pair.valid, removalEpoch >= 0 else { return false }
         if state == "pending" { return ack == nil }
         guard state == "acknowledged", let ack else { return false }
-        return ack.pair == pair && ack.removalEpoch == removalEpoch && ack.revokedThroughEpoch >= removalEpoch
+        return ack.valid && ack.pair == pair && ack.removalEpoch == removalEpoch
     }
     private enum CodingKeys: String, CodingKey { case memorySpaceId, ownerEnvironmentId, requesterEnvironmentId, removalEpoch, state, ack }
     public init(from decoder: any Decoder) throws {
@@ -69,7 +92,7 @@ public struct GoatCoreLegacyMemoryOwnerEnrollment: Codable, Equatable, Sendable 
     }
     var pair: GoatCoreLegacyMemoryOwnerPair { .init(memorySpaceId: memorySpaceId, ownerEnvironmentId: ownerEnvironmentId, requesterEnvironmentId: requesterEnvironmentId) }
     var valid: Bool {
-        guard ownerPolicyEpoch >= 0 else { return false }
+        guard pair.valid, ownerPolicyEpoch >= 0 else { return false }
         if state == "active" { return removalEpoch == nil }
         guard state == "pending", let removalEpoch else { return false }
         return removalEpoch >= 0 && ownerPolicyEpoch > removalEpoch
@@ -165,5 +188,23 @@ public struct GoatCoreLegacyMemoryOwnerPolicyUpdateInput: Codable, Equatable, Se
     public let allowedRequesterEnvironmentIds: [String]
     public init(requestId: String, expectedVersion: Int, allowedRequesterEnvironmentIds: [String]) {
         self.requestId = requestId; self.expectedVersion = expectedVersion; self.allowedRequesterEnvironmentIds = allowedRequesterEnvironmentIds
+    }
+    var valid: Bool {
+        return GoatCoreMemoryWireValidation.isMemoryID(requestId) && expectedVersion >= 0 &&
+            allowedRequesterEnvironmentIds.count <= 128 && Set(allowedRequesterEnvironmentIds.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }).count == allowedRequesterEnvironmentIds.count &&
+            allowedRequesterEnvironmentIds.allSatisfy { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+    private enum CodingKeys: String, CodingKey { case requestId, expectedVersion, allowedRequesterEnvironmentIds }
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        requestId = try c.decode(String.self, forKey: .requestId); expectedVersion = try c.decode(Int.self, forKey: .expectedVersion)
+        allowedRequesterEnvironmentIds = try c.decode([String].self, forKey: .allowedRequesterEnvironmentIds)
+        guard valid else { throw DecodingError.dataCorruptedError(forKey: .requestId, in: c, debugDescription: "Invalid owner policy update") }
+    }
+    public func encode(to encoder: any Encoder) throws {
+        guard valid else { throw EncodingError.invalidValue(requestId, .init(codingPath: encoder.codingPath, debugDescription: "Invalid owner policy update")) }
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(requestId, forKey: .requestId); try c.encode(expectedVersion, forKey: .expectedVersion)
+        try c.encode(allowedRequesterEnvironmentIds, forKey: .allowedRequesterEnvironmentIds)
     }
 }

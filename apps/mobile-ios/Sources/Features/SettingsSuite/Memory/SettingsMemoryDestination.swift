@@ -13,7 +13,7 @@ public enum SettingsMemoryDestination {
         let threadEnvironment = params["threadEnvironmentId"]
         if let environment, environment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return false }
         for value in [space, memory, resolution].compactMap({ $0 }) {
-            guard UUID(uuidString: value) != nil else { return false }
+            guard GoatCoreMemoryWireValidation.isMemoryID(value) else { return false }
         }
         guard environment != nil || (space == nil && memory == nil && resolution == nil),
               space != nil || memory == nil,
