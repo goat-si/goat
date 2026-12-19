@@ -378,6 +378,63 @@ class M3IntAndroidCutoverDialTest {
         assertTrue(client.workspace.value.connectionState is CoreConnectionState.AuthExpired)
     }
 
+    @Test
+    fun nativeRePairingClearsTheMissingKeyMarkSoAFailedFirstDialRetries() = runTest {
+        val store = MapSecretStore()
+        CutoverPairedMachineStore(store).savePairedMachines(listOf(record("env-studio", "Mac Studio", 'a', KEY_REF_A)))
+        store.entries[SHARED_KEY] = SHARED
+        val bridge = FakeNativeClientBridge()
+        bridge.pairPollResponses.add(
+            PenPairingHttpResponse(200, """{"deviceId":"dev-re","environmentId":"env-studio","label":"Mac Studio"}"""),
+        )
+        val client = LiveGoatCoreClient(
+            penChannel = PenChannel.DEV,
+            bridge = bridge,
+            secretStore = store,
+            ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            clockMs = { 1_766_112_510_000L },
+        )
+        runCurrent()
+        assertTrue(client.workspace.value.connectionState is CoreConnectionState.AuthExpired)
+
+        // The first dial after the native re-pairing fails (host briefly unreachable).
+        bridge.openManagedSocketError = IllegalStateException("dial failed")
+        client.pairingHost.runPenPairing(PenPairingRequest.Payload(buildPenQrV2Link(seed = 11))) {}
+        runCurrent()
+        assertEquals(
+            "The re-paired machine dialed with the shared identity",
+            SHARED,
+            bridge.openedManagedSockets.last { it.first == "env-studio" }.second.localNoiseKeyB64,
+        )
+        assertTrue("A failed first dial schedules an automatic retry", client.hasPendingReconnectTimer("env-studio"))
+    }
+
+    @Test
+    fun corruptMigratedKeyFailsClosedLikeAMissingOneWithoutLeakingIt() = runTest {
+        val store = MapSecretStore()
+        CutoverPairedMachineStore(store).savePairedMachines(listOf(record("env-studio", "Mac Studio", 'a', KEY_REF_A)))
+        store.entries[KEY_REF_A] = "corruptKeyMaterial"
+        store.entries[SHARED_KEY] = SHARED
+        val bridge = FakeNativeClientBridge()
+        bridge.identityFromNoiseKeyError = IllegalArgumentException("bad key corruptKeyMaterial")
+        val client = LiveGoatCoreClient(
+            penChannel = PenChannel.DEV,
+            bridge = bridge,
+            secretStore = store,
+            ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            clockMs = { 1_766_112_510_000L },
+        )
+        runCurrent()
+
+        assertTrue(bridge.openedManagedSockets.isEmpty())
+        val state = client.workspace.value.connectionState
+        assertTrue("A corrupt key shows the machine needs pairing again, got $state", state is CoreConnectionState.AuthExpired)
+        val message = (state as CoreConnectionState.AuthExpired).message
+        assertTrue(message.contains("Mac Studio"))
+        assertFalse("The message never carries key material: $message", message.contains("corruptKeyMaterial"))
+        assertFalse(client.hasPendingReconnectTimer("env-studio"))
+    }
+
     private fun buildPenQrV2Link(seed: Int): String {
         val out = ByteArrayOutputStream()
         out.write(2)
