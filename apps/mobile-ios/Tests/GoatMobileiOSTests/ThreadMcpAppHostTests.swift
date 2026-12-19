@@ -160,12 +160,49 @@ final class ThreadMcpAppHostTests: XCTestCase {
         XCTAssertFalse(harness.sent.contains { $0["id"] is Bool }, "a boolean is not an id")
     }
 
-    func testAMessageOver256KiBIsRefused() {
+    /// Over 256 KiB the host answers before parsing anything, so it cannot know the id: the reply carries `id: null` and a fixed
+    /// message (independent review P1-5 fix-check; RN reads the id first because a JavaScript object crosses unparsed).
+    func testAMessageOver256KiBIsRefusedWithoutParsing() {
         let harness = Harness()
         let host = makeHost(harness)
         initialize(host)
         send(host, ["jsonrpc": "2.0", "id": "big", "method": "tools/call", "params": ["name": "x", "arguments": ["blob": String(repeating: "a", count: 300 * 1024)]]])
-        XCTAssertEqual((response(harness, id: "big")?["error"] as? [String: Any])?["code"] as? Int, -32600)
+        XCTAssertNil(response(harness, id: "big"), "the id is never read from an oversized message")
+        let reply = harness.sent.last
+        XCTAssertTrue(reply?["id"] is NSNull)
+        XCTAssertEqual((reply?["error"] as? [String: Any])?["code"] as? Int, -32600)
+        XCTAssertEqual((reply?["error"] as? [String: Any])?["message"] as? String, "Message too large.")
+    }
+
+    /// A request id of several megabytes is refused natively without being parsed or echoed.
+    func testAHugeRequestIdIsNeverParsedOrEchoed() {
+        var posted: [Data] = []
+        let host = ThreadMcpAppHost(options: ThreadMcpAppHostOptions(
+            hostVersion: "1", sandbox: [:], post: { posted.append($0) }, hostContext: { [:] }, callTool: { _, _ in [:] },
+            readResource: { _ in [:] }, openLink: { _ in }, sendMessage: { _ in }, updateModelContext: { _, _ in },
+            requestDisplayMode: { $0 }, downloadFile: { _ in }, onRequestTeardown: {}, onSizeChanged: { _, _ in }))
+        let hugeID = String(repeating: "x", count: 4 * 1024 * 1024)
+        host.receive(Data(#"{"jsonrpc":"2.0","method":"ping","id":""#.utf8) + Data(hugeID.utf8) + Data(#""}"#.utf8))
+        host.reject(hugeID, .tooLarge)
+        XCTAssertEqual(posted.count, 2)
+        for data in posted {
+            XCTAssertLessThan(data.count, 200, "a fixed reply, never the id")
+            let reply = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            XCTAssertTrue(reply?["id"] is NSNull)
+        }
+    }
+
+    /// A message within the size limit whose string id is longer than 256 characters gets a fixed error with `id: null`.
+    func testALongRequestIdIsRefusedWithoutEcho() {
+        let harness = Harness()
+        let host = makeHost(harness)
+        initialize(host)
+        let longID = String(repeating: "y", count: 1_000)
+        send(host, ["jsonrpc": "2.0", "id": longID, "method": "ping"])
+        XCTAssertNil(response(harness, id: longID))
+        let reply = harness.sent.last
+        XCTAssertTrue(reply?["id"] is NSNull)
+        XCTAssertEqual((reply?["error"] as? [String: Any])?["message"] as? String, "Invalid request id.")
     }
 
     func testTheSeventeenthRequestInFlightIsRefusedAndNothingPostsAfterDispose() async {

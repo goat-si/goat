@@ -19,7 +19,7 @@ final class ThreadMcpAppWebCoordinatorTests: XCTestCase {
         ThreadMcpAppWebCoordinator(asset: asset, secret: "secret", generation: generation,
                                    onMessage: { events.messages.append(($0, $1)) }, onNavigated: { events.navigated += 1 },
                                    onTerminated: {}, onLoaded: { events.loaded += 1 }, onFailed: { events.failed += 1 },
-                                   onRejected: { events.rejected.append(("\($0)", $1)) })
+                                   onRejected: { events.rejected.append(($0.map { String(describing: $0) } ?? "null", $1)) })
     }
 
     /// P0: a long-press link preview would fetch and open a link outside the navigation policy, the CSP and the link
@@ -94,12 +94,13 @@ final class ThreadMcpAppWebCoordinatorTests: XCTestCase {
         let oversized = #"{"jsonrpc":"2.0","method":"x","params":{"p":""#
             + String(repeating: "a", count: ThreadMcpAppHost.maxMessageBytes) + #""}}"#
         document.receive(body: envelope(["json": oversized]), isMainFrame: true)
-        XCTAssertEqual(events.messages.count, 1, "foreign, forged, stale, unsourced, re-encoded and oversized envelopes are dropped")
+        XCTAssertEqual(events.messages.count, 1, "foreign, forged, stale, unsourced, re-encoded and oversized envelopes never reach the host")
         document.receive(body: envelope(["rejected": "too-large", "id": "big"]), isMainFrame: true)
         document.receive(body: envelope(["rejected": "not-json", "id": 9]), isMainFrame: true)
         document.receive(body: envelope(["rejected": "too-large", "id": true]), isMainFrame: true)
-        XCTAssertEqual(events.rejected.map(\.0), ["big", "9"])
-        XCTAssertEqual(events.rejected.map(\.1), [.tooLarge, .notJSON])
+        // The oversized message and a rejection without a usable id are answered with `id: null` (#6703 fix-check P1-5).
+        XCTAssertEqual(events.rejected.map(\.0), ["null", "big", "9", "null"])
+        XCTAssertEqual(events.rejected.map(\.1), [.tooLarge, .tooLarge, .notJSON, .tooLarge])
         document.receive(body: envelope(["loaded": true]), isMainFrame: true)
         document.receive(body: envelope(["navigated": true]), isMainFrame: true)
         XCTAssertEqual(events.loaded, 1)

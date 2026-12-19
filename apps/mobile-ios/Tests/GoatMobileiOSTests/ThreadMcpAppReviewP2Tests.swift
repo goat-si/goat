@@ -90,6 +90,60 @@ final class ThreadMcpAppReviewP2Tests: XCTestCase {
     }
 
     /// P2-2: only the relay's own handler, from this document's web view and its blank outer page.
+    /// P1-5 fix-check: an oversized relay message or an oversized id never reaches the host; the rejection carries no id.
+    func testOversizedRelayMessagesAndIdsAreRejectedWithoutTheirId() {
+        var messages = 0
+        var rejected: [(Any?, ThreadMcpAppHost.Rejection)] = []
+        let document = ThreadMcpAppWebCoordinator(asset: asset, secret: "s", generation: 1,
+                                                  onMessage: { _, _ in messages += 1 }, onNavigated: {}, onTerminated: {},
+                                                  onRejected: { rejected.append(($0, $1)) })
+        let base: [String: Any] = ["secret": "s", "generation": NSNumber(value: 1), "source": NSNumber(value: true)]
+        let hugeID = String(repeating: "x", count: 4 * 1024 * 1024)
+        document.receive(body: base.merging(["json": #"{"jsonrpc":"2.0","method":"ping","id":""# + hugeID + #""}"#]) { $1 }, isMainFrame: true)
+        document.receive(body: base.merging(["rejected": "too-large", "id": hugeID]) { $1 }, isMainFrame: true)
+        document.receive(body: base.merging(["rejected": "not-json", "id": "ok-id"]) { $1 }, isMainFrame: true)
+        XCTAssertEqual(messages, 0)
+        guard rejected.count == 3 else { return XCTFail("expected three rejections, got \(rejected.count)") }
+        XCTAssertNil(rejected[0].0)
+        XCTAssertEqual(rejected[0].1, .tooLarge)
+        XCTAssertNil(rejected[1].0, "an id over 256 characters is dropped, not echoed")
+        XCTAssertEqual(rejected[2].0 as? String, "ok-id")
+    }
+
+    /// Fix-check P2: a load WebKit cancels (a newer load replacing it) is not a failure.
+    func testACancelledLoadIsNotAFailure() {
+        var failed = 0
+        let document = ThreadMcpAppWebCoordinator(asset: asset, secret: "s", generation: 1, onMessage: { _, _ in },
+                                                  onNavigated: {}, onTerminated: {}, onFailed: { failed += 1 })
+        let view = document.createWebView()
+        document.webView(view, didFailProvisionalNavigation: nil, withError: URLError(.cancelled))
+        document.webView(view, didFail: nil, withError: URLError(.cancelled))
+        XCTAssertEqual(failed, 0)
+        document.webView(view, didFail: nil, withError: URLError(.notConnectedToInternet))
+        XCTAssertEqual(failed, 1)
+    }
+
+    /// P2-3: the pool lets a slot go when its view leaves, empties in the background, keeps one under memory pressure and
+    /// gives the on-screen slots back when the app returns (RN `widgetWebViewLru.ts:393-404,459`, `unregisterSlot`).
+    func testThePoolFollowsTheViewsAndTheApp() {
+        let pool = LiveHtmlWebViewPoolCoordinator()
+        pool.acquire(slotID: "a")
+        pool.acquire(slotID: "b")
+        XCTAssertEqual(pool.activeSlotIDs, ["a", "b"])
+        pool.transition(to: .background)
+        XCTAssertTrue(pool.activeSlotIDs.isEmpty)
+        pool.transition(to: .normal)
+        XCTAssertEqual(pool.activeSlotIDs, ["a", "b"], "the slots still on screen come back")
+        pool.transition(to: .memoryWarning)
+        XCTAssertEqual(pool.activeSlotIDs, ["b"], "the most recent one stays")
+        pool.transition(to: .normal)
+        pool.release(slotID: "a")
+        XCTAssertEqual(pool.activeSlotIDs, ["b"])
+        pool.transition(to: .background)
+        pool.transition(to: .normal)
+        XCTAssertEqual(pool.activeSlotIDs, ["b"], "a released slot does not come back")
+    }
+
     /// P2-5: a share sheet the person closes without sharing still answers the download (RN `shareGeneratedAttachment` returns
     /// true once the sheet closes, `attachmentDownload.ts:343-358`); only no sheet at all is "not available", and a share
     /// error is the error.
