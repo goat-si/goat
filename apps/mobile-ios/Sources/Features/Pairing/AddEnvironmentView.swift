@@ -136,7 +136,9 @@ struct AddEnvironmentContent: View {
                     hint(PairingCopy.cameraOnlyOnTap)
                 }
                 hint(PairingCopy.tailscaleNote)
-                hint(PairingCopy.noAccountNote)
+                if viewModel.showsNoAccountNote {
+                    hint(PairingCopy.noAccountNote)
+                }
             }
             PairedMachinesSection(viewModel: viewModel)
             if let diagnosis = viewModel.diagnosis {

@@ -72,8 +72,9 @@ public final class PairingViewModel: Identifiable {
     /// RN `<MobileAccountSignInCard disabled={isSubmitting || penPairingActive} />` (ConnectionsNewRouteScreen.tsx:900).
     public var accountCardDisabled: Bool { isSubmitting || penPairingActive }
     /// RN `NoAccountPairingNotes` drops "Without an account…" when the phone has an account
-    /// (PairingScanCard.tsx:23-38, ConnectionsNewRouteScreen.tsx:104,941).
-    public var showsNoAccountNote: Bool { true }
+    /// (PairingScanCard.tsx:23-38, ConnectionsNewRouteScreen.tsx:104,941). RN reads its saved relay session; native has
+    /// none yet, so the account card's signed-in state stands for it.
+    public var showsNoAccountNote: Bool { !(accountCard?.account.hasAccount ?? false) }
     /// The page's next scroll (`PairingScrollRequest`).
     public private(set) var scrollRequest: PairingScrollRequest?
     public private(set) var hostInput = ""
