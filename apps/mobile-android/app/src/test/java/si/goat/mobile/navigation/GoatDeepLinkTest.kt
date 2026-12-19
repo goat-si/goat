@@ -110,6 +110,19 @@ class GoatDeepLinkTest {
         assertTrue(nav.stack.isEmpty())
     }
 
+    /** Pass-5 N6-103: the usage widget's tap link uses this build's own scheme and opens Usage on its limits tab. */
+    @Test
+    fun theUsageWidgetLinkParsesInThisFlavor() {
+        val url = si.goat.mobile.features.usage.widget.SubscriptionUsageWidgetProvider.defaultWidgetDeepLinkUrl()
+        assertTrue(url, url.startsWith(BuildConfig.APP_SCHEME + "://"))
+        assertEquals(
+            GoatDeepLink.SettingsPage(
+                checkNotNull(GoatRoute.settingsPageRoute(GoatRouteName.SettingsUsage, GoatRouteParams(mapOf("tab" to "limits")))),
+            ),
+            GoatDeepLink.parse(url),
+        )
+    }
+
     /**
      * Until lane 12F2 registers the Settings list (pass-6 N7-501), a link to a registered Settings page opens the
      * page on its own, as the account menu and lane A5's Add Environment do; the usage widget's link needs this
