@@ -30,7 +30,6 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import java.util.UUID
 import kotlinx.coroutines.launch
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.GoatCoreClient
@@ -44,10 +43,12 @@ import si.goat.mobile.core.NoteWorkTargetsSnapshot
 import si.goat.mobile.features.domainkit.DomainButton
 import si.goat.mobile.features.domainkit.DomainButtonTone
 import si.goat.mobile.features.domainkit.DomainHeader
+import si.goat.mobile.navigation.GoatBeforeRemove
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.ui.components.GoatFeedbackBanner
 import si.goat.mobile.ui.theme.GoatTheme
+import java.util.UUID
 
 /**
  * Start work form sheet — RN `apps/mobile/src/features/notes/NoteStartWorkRouteScreen.tsx`
@@ -115,6 +116,8 @@ fun NoteStartWorkDestination(
     }
 
     BackHandler(enabled = pending) { /* RN usePreventRemove(pending) */ }
+    // RN usePreventRemove(pending) also covers the scrim tap and the drag down (NoteStartWorkRouteScreen.tsx:53).
+    GoatBeforeRemove { pending }
 
     LaunchedEffect(completed, pending) {
         if (completed && !pending) navigator.goBack()
