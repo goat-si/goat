@@ -345,6 +345,8 @@ public final class GitOverviewViewModel {
         }
         do {
             status = try await client.linkThreadPullRequest(thread: thread, reference: trimmed)
+            // The header reloads its Git chrome on this revision (P14B-05).
+            feedbackStore.recordStatusChange(for: thread)
             return true
         } catch {
             presentAlert(
@@ -359,6 +361,7 @@ public final class GitOverviewViewModel {
     public func unlinkPullRequest(_ link: ThreadGitLinkedPullRequest) async -> Bool {
         do {
             status = try await client.unlinkThreadPullRequest(thread: thread, url: link.url)
+            feedbackStore.recordStatusChange(for: thread)
             return true
         } catch {
             presentAlert(
@@ -377,6 +380,7 @@ public final class GitOverviewViewModel {
                 url: link.url,
                 watching: !link.isWatching
             )
+            feedbackStore.recordStatusChange(for: thread)
             return true
         } catch {
             presentAlert(
