@@ -12,6 +12,8 @@ The locked `:app:testPreviewDebugUnitTest --tests si.goat.mobile.ui.features.inb
 
 Part 1 deliberately shows read-only expanded summaries and a minimal single-item Focus view. Approval and question operations, live queue binding, and the Decisions route are deferred to the next slice. Legacy Inbox client methods remain for their existing consumers and security tests; the fabricated bucket presentation and cached banners are removed from the screen.
 
-The locked `:app:testPreviewDebugUnitTest :app:testPreviewReleaseUnitTest :app:assemblePreviewDebug` completed successfully. Each unit task reported 705 tests, zero failures and one skip (`Wave12GHeadlessRenderTest.rendersEveryWave12GScreenInLightAndDark`). The Inbox contact-sheet task is separate from the regular debug unit suite.
+The locked `:app:testPreviewDebugUnitTest :app:testPreviewReleaseUnitTest :app:assemblePreviewDebug` completed successfully. Each unit task reported 705 tests, zero failures and one skip (`Wave12GHeadlessRenderTest.rendersEveryWave12GScreenInLightAndDark`). The separate Inbox contact-sheet task produced ten captures; visual inspection found the machine pill label missing in the horizontally scrolling row and the initial loading skeleton missing. A follow-up constrains the shared pill and adds the RN skeleton. The full gate and captures must be repeated after that UI change.
+
+After the follow-up, the same unit and assembly tasks and the Inbox contact-sheet task completed successfully. All ten images were inspected: the machine label and loading placeholders are visible in both themes. The kind-filter capture selected an off-screen chip through test semantics, so the capture test is being changed to scroll the selected chip into view before recording it.
 
 NOT RUN: final-head discipline check and headless capture review.

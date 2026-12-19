@@ -4,10 +4,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
@@ -31,6 +33,7 @@ import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.ui.components.GoatInboxPill
 import si.goat.mobile.ui.components.GoatInboxEmpty
 import si.goat.mobile.ui.components.GoatInboxGroup
+import si.goat.mobile.ui.components.GoatInboxLoadingSkeleton
 import si.goat.mobile.ui.components.GoatInboxNoMatches
 import si.goat.mobile.ui.components.GoatInboxRow
 import si.goat.mobile.ui.components.GoatInboxUnreachable
@@ -91,10 +94,12 @@ fun InboxScreen(
         if (queue.items.isNotEmpty() || machines.isNotEmpty()) {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (machines.isNotEmpty() || pair != null) {
-                    MachinePill(machines.find { it.id == fleetState.selectedMachineId }?.label,
-                        machines.count { it.status == FleetStatus.ONLINE }, machines.size, queue.items.size,
-                        active = fleetState.selectedMachineId != null,
-                        onClick = if (machines.isEmpty()) pair else ({ fleetOpen = true }))
+                    Box(Modifier.width(200.dp), propagateMinConstraints = true) {
+                        MachinePill(machines.find { it.id == fleetState.selectedMachineId }?.label,
+                            machines.count { it.status == FleetStatus.ONLINE }, machines.size, queue.items.size,
+                            active = fleetState.selectedMachineId != null,
+                            onClick = if (machines.isEmpty()) pair else ({ fleetOpen = true }))
+                    }
                 }
                 inboxVisibleKinds(queue.items).forEach { chip ->
                     GoatInboxPill(if (chip == null) stringResource(R.string.inbox_queue_all) else inboxKindLabel(chip, true), kind == chip,
@@ -102,8 +107,11 @@ fun InboxScreen(
                 }
             }
         }
-        if (queue.isLoading) Text(stringResource(if (queue.items.isEmpty()) R.string.inbox_queue_loading else R.string.inbox_queue_checking),
-            style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+        if (queue.isLoading) {
+            Text(stringResource(if (queue.items.isEmpty()) R.string.inbox_queue_loading else R.string.inbox_queue_checking),
+                style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+            if (queue.items.isEmpty()) GoatInboxLoadingSkeleton()
+        }
         if (queue.unreachable.isNotEmpty()) {
             val count = queue.unreachable.map { it.machineId }.distinct().size
             GoatInboxUnreachable(count, unreachableOpen || queue.items.isEmpty() && count == 1,

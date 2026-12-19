@@ -10,8 +10,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -32,6 +34,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
@@ -102,6 +106,34 @@ fun GoatInboxNoMatches() {
             Text(stringResource(R.string.inbox_queue_no_match), style = MaterialTheme.typography.titleMedium, color = colors.foreground)
             Text(stringResource(R.string.inbox_queue_no_match_detail),
                 style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+        }
+    }
+}
+
+/** Loading placeholders in RN features/workspace/InboxTabScreen.tsx:147-169. */
+@Composable
+fun GoatInboxLoadingSkeleton() {
+    val colors = GoatTheme.colors
+    val loading = stringResource(R.string.inbox_queue_loading)
+    Column(Modifier.semantics(mergeDescendants = true) {
+        contentDescription = loading
+        progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate
+    }, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        repeat(3) {
+            Surface(shape = RoundedCornerShape(20.dp), color = colors.card,
+                border = BorderStroke(GoatTokens.BorderWidth, colors.border), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(16.dp).background(colors.groupedCard, CircleShape))
+                        Box(Modifier.width(144.dp).height(12.dp).background(colors.groupedCard, CircleShape))
+                    }
+                    Box(Modifier.width(224.dp).height(16.dp).background(colors.groupedCard, CircleShape))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(Modifier.width(96.dp).height(36.dp).background(colors.groupedCard, CircleShape))
+                        Box(Modifier.width(80.dp).height(36.dp).background(colors.groupedCard, CircleShape))
+                    }
+                }
+            }
         }
     }
 }
