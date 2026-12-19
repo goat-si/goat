@@ -339,8 +339,8 @@ class NewTaskDraftController(
         val connected = connection?.phase == NewTaskConnectionPhase.CONNECTED
         // RN: a connected machine this device may not operate sends nothing.
         if (connected && connection?.canOperate == false) return NewTaskStartOutcome.Ignored
-        // RN resolveSelectableModelSelection: a model the host no longer offers gives way to the default.
-        val selection = state.resolveEffectiveSelection() ?: return NewTaskStartOutcome.Ignored
+        // RN resolveSelectableModelSelection: resolve only against the current project's loaded models.
+        val selection = state.resolveEffectiveSelection(project.ref) ?: return NewTaskStartOutcome.Ignored
         val text = state.text.trim()
         val branch = state.effectiveBranch.takeIf { project.isGitRepo }
         if (state.submitting || state.startResult is NewTaskStartOutcome.Started || (text.isEmpty() && state.attachments.isEmpty())) {

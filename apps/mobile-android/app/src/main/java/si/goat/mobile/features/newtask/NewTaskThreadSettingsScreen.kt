@@ -49,7 +49,8 @@ private fun settingsDraft(flow: NewTaskFlow): NewTaskDraftState? {
     val navigator = LocalGoatNavigator.current
     val drafts by flow.store.all.collectAsStateWithLifecycle()
     val draft = navigator.draftBelowTop()
-    val state = draft?.let { drafts[it.requestId] ?: flow.store.get(it.requestId) }?.takeIf { it.selection != null }
+    val state = draft?.let { drafts[it.requestId] ?: flow.store.get(it.requestId) }
+        ?.takeIf { it.resolveEffectiveSelection(draft.projectRef()) != null }
     LaunchedEffect(state == null) { if (state == null) navigator.goBack() }
     return state
 }
@@ -64,7 +65,7 @@ fun NewTaskThreadSettingsScreen(flow: NewTaskFlow) {
     val navigator = LocalGoatNavigator.current
     val colors = GoatTheme.colors
     val state = settingsDraft(flow) ?: return
-    val selection = state.selection ?: return
+    val selection = state.resolveEffectiveSelection(state.project) ?: return
     val model = state.availableModels.firstOrNull { it.id == selection.modelId }
     val picker = ModelPickerState.open(selection)
     fun apply(next: ModelPickerState) = flow.controller.setSelection(state.requestId, next.draft)
@@ -88,7 +89,7 @@ fun NewTaskModelPickerScreen(flow: NewTaskFlow) {
     val colors = GoatTheme.colors
     val context = LocalContext.current
     val state = settingsDraft(flow) ?: return
-    val selection = state.selection ?: return
+    val selection = state.resolveEffectiveSelection(state.project) ?: return
     var picker by remember(state.requestId) {
         mutableStateOf(ModelPickerState.open(selection, ModelPickerFavoritesStore.load(context)).openModelList())
     }

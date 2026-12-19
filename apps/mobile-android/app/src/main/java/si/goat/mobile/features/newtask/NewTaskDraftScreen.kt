@@ -152,8 +152,10 @@ fun NewTaskDraftScreen(
                 trailing = if (connected) null else ({ NewTaskStatusDot(connected = false) }),
             )
         }
-        val modelsSettled = state.models is NewTaskLoad.Loaded || state.models is NewTaskLoad.Failed
-        if (state.selection == null && modelsSettled) {
+        val modelsForProject = state.modelsFor == project.ref
+        val effectiveSelection = state.resolveEffectiveSelection(project.ref)
+        val modelsSettled = modelsForProject && (state.models is NewTaskLoad.Loaded || state.models is NewTaskLoad.Failed)
+        if (effectiveSelection == null && modelsSettled) {
             NoModelDraft(state.text, newTaskModelUnavailableMessage(connected, environmentLabel), environmentControl) {
                 controller.setText(requestId, it)
             }
@@ -204,8 +206,8 @@ fun NewTaskDraftScreen(
                 isSending = state.submitting,
                 draftText = state.text,
                 attachments = state.attachments,
-                composerSelection = state.selection ?: ComposerSelection(),
-                availableModels = state.availableModels,
+                composerSelection = effectiveSelection ?: ComposerSelection(),
+                availableModels = if (modelsForProject) state.availableModels else emptyList(),
                 // A draft has no thread feed to wait for: it takes typing while its models load (RN keeps the editor
                 // live); Send waits for a model through the send gate.
                 hasSnapshot = true,

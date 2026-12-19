@@ -17,10 +17,13 @@ import si.goat.mobile.core.NewTaskWorkspaceMode
 class NewTaskSendGateTest {
     private val project = NewTaskProject("mac", "goat", "goat", "/src/goat")
     private val mac = NewTaskEnvironment("mac", "Mac", NewTaskConnectionPhase.CONNECTED)
+    private val defaultModel = ComposerModelOption("claude-sonnet-4", "Claude Sonnet 4", "Anthropic", listOf("High"), listOf("Code"))
     private val ready = NewTaskDraftState(
         requestId = "r1",
         text = "hello",
         selection = ComposerSelection(),
+        models = NewTaskLoad.Loaded(listOf(defaultModel)),
+        modelsFor = project.ref,
         branches = NewTaskLoad.Loaded(listOf(NewTaskBranch("main", current = true, isDefault = true))),
     )
 
@@ -48,8 +51,9 @@ class NewTaskSendGateTest {
     fun aFleetMachineUsesItsRelayingHostsScopes() {
         val studio = NewTaskEnvironment("studio", "Studio", NewTaskConnectionPhase.CONNECTED, fleet = NewTaskFleetMachine("mac", NewTaskFleetStatus.ONLINE))
         val onStudio = project.copy(environmentId = "studio")
-        assertEquals(NewTaskSendGate(false, null), gate(ready, mac.copy(canOperate = false), studio, on = onStudio))
-        assertEquals(NewTaskSendGate(true, null), gate(ready, mac, studio, on = onStudio))
+        val studioReady = ready.copy(modelsFor = onStudio.ref)
+        assertEquals(NewTaskSendGate(false, null), gate(studioReady, mac.copy(canOperate = false), studio, on = onStudio))
+        assertEquals(NewTaskSendGate(true, null), gate(studioReady, mac, studio, on = onStudio))
     }
 
     @Test
@@ -57,6 +61,10 @@ class NewTaskSendGateTest {
         assertEquals(NewTaskSendGate(false, null), gate(ready.copy(selection = null)))
         assertEquals(NewTaskSendGate(true, null), gate(ready.copy(selection = null, defaultSelection = ComposerSelection())))
         assertEquals(NewTaskSendGate(false, null), gate(ready.copy(unavailableModelIds = setOf(ComposerSelection().modelId))))
+        // N14-101: unresolved models (Idle/Loading/Failed) or models from another project disable Send even with a prior selection.
+        assertEquals(NewTaskSendGate(false, null), gate(ready.copy(models = NewTaskLoad.Idle)))
+        assertEquals(NewTaskSendGate(false, null), gate(ready.copy(models = NewTaskLoad.Loading)))
+        assertEquals(NewTaskSendGate(false, null), gate(ready.copy(models = NewTaskLoad.Failed("offline"))))
     }
 
     @Test
