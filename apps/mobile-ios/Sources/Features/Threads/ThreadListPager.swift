@@ -1,0 +1,160 @@
+import Foundation
+import Observation
+
+/// The host query behind the Threads list (RN `useRustShellThreadListQuery`, `useRustShellQueries.ts:315-470`).
+/// Native has no on-device card index, so the page comes from `GoatCoreClientProtocol.searchThreads`; a client
+/// that cannot answer leaves the list empty with "Load failed · Retry" (fail closed, no fallback list).
+@MainActor
+@Observable
+public final class ThreadListPager {
+    public struct Scope: Hashable, Sendable {
+        public var machineID: String?
+        public var query: String
+
+        public init(machineID: String?, query: String) {
+            self.machineID = machineID
+            self.query = query
+        }
+    }
+
+    public typealias Fetch = @MainActor (ThreadSearchQuery) async throws -> ThreadPageResult
+
+    /// RN `RUST_SHELL_DEFAULT_PAGE_LIMIT`: host rows each Show more adds.
+    public static let pageStep = 50
+    /// RN asks for up to 512 needs-you and 512 running cards on the first browse page (`rustShellQueries.ts:728-741`).
+    public static let activeLimit = 512
+
+    public private(set) var scope: Scope?
+    public private(set) var threads: [ThreadSummary] = []
+    /// Rows the host query itself returned for the scope.
+    public private(set) var hostCount = 0
+    public private(set) var hasMore = false
+    public private(set) var totalCount = 0
+    public private(set) var isPending = false
+    public private(set) var failed = false
+    public private(set) var extra = 0
+
+    @ObservationIgnored private var generation: UInt64 = 0
+
+    public init() {}
+
+    /// Host rows still unread for the scope, for the "Show more ({count})" label: RN counts an unfinished host page
+    /// as one row (`usePagedThreadList.ts:222-226,244-245`).
+    public var unloadedCount: Int {
+        hasMore ? 1 : 0
+    }
+
+    /// RN asks for `max(50, limit + 50)` rows plus the Show more budget (`useThreadListV2.ts:160-168`).
+    public func requestLimit(pageLimit: Int) -> Int {
+        max(Self.pageStep, pageLimit + Self.pageStep) + extra
+    }
+
+    public func growBudget() {
+        extra += Self.pageStep
+    }
+
+    /// A refresh in the same scope keeps the last ready page on screen until the new one arrives; a new scope or
+    /// a failed page shows none (RN `useRustShellThreadListQuery`, `useRustShellQueries.ts:443-450`).
+    public func load(scope: Scope, pageLimit: Int, fetch: Fetch) async {
+        let sameScope = scope == self.scope
+        if !sameScope {
+            self.scope = scope
+            extra = 0
+        }
+        generation &+= 1
+        let current = generation
+        if !sameScope || failed {
+            threads = []
+            hostCount = 0
+            hasMore = false
+            totalCount = 0
+        }
+        isPending = true
+        failed = false
+        let limit = requestLimit(pageLimit: pageLimit)
+        do {
+            let page = try await fetchPage(scope: scope, runStates: nil, limit: limit, fetch: fetch)
+            let active = scope.query.isEmpty ? try await fetchActive(scope: scope, fetch: fetch) : []
+            guard current == generation else { return }
+            // RN drops a cancelled response (`useRustShellQueries.ts:411-413`); the last page stays.
+            guard !Task.isCancelled else {
+                isPending = false
+                return
+            }
+            var seen = Set(page.items.map(\.id))
+            threads = page.items + active.filter { seen.insert($0.id).inserted }
+            hostCount = page.items.count
+            hasMore = page.hasMore
+            totalCount = page.totalCount
+            isPending = false
+        } catch {
+            guard current == generation else { return }
+            guard !Task.isCancelled else {
+                isPending = false
+                return
+            }
+            threads = []
+            hostCount = 0
+            hasMore = false
+            totalCount = 0
+            isPending = false
+            failed = true
+        }
+    }
+
+    /// RN keeps older active work on the first browse page: the needs-you and running indexes, each walked up to 512
+    /// rows, scoped to the machine, never while searching (`rustShellQueries.ts:599-611,710-757`). Native has no
+    /// needs-you index, so the host's `.needsApproval` run state stands in for it (missing host call: card `needsYou`
+    /// filter).
+    private func fetchActive(scope: Scope, fetch: Fetch) async throws -> [ThreadSummary] {
+        var rows: [ThreadSummary] = []
+        for state in [ThreadRunState.needsApproval, .running] {
+            rows += try await fetchPage(scope: Scope(machineID: scope.machineID, query: ""), runStates: [state],
+                                        limit: Self.activeLimit, fetch: fetch).items
+        }
+        return rows
+    }
+
+    /// Follows the host cursor until `limit` rows (RN `queryPagedCardsFromRust` walks 256-row native pages).
+    private func fetchPage(
+        scope: Scope, runStates: Set<ThreadRunState>?, limit: Int, fetch: Fetch
+    ) async throws -> ThreadPageResult {
+        var items: [ThreadSummary] = []
+        var seen = Set<String>()
+        var cursor: String?
+        var hasMore = false
+        var total = 0
+        repeat {
+            let page = try await fetch(ThreadSearchQuery(
+                query: scope.query, machineID: scope.machineID, runState: nil, runStates: runStates,
+                ownedAgentsOnly: false, includeArchived: false, cursor: cursor, limit: limit - items.count))
+            let before = items.count
+            for item in page.items where items.count < limit && seen.insert(item.id).inserted {
+                items.append(item)
+            }
+            // Rows past the limit stay on the host for the next Show more.
+            hasMore = page.hasMore || !page.items.allSatisfy { seen.contains($0.id) }
+            total = max(total, page.totalCount)
+            cursor = page.nextCursor
+            // A page with nothing new (empty or only rows already listed) ends the walk.
+            if items.count == before { break }
+        } while hasMore && cursor != nil && items.count < limit
+        return ThreadPageResult(items: items, nextCursor: cursor, hasMore: hasMore, totalCount: total)
+    }
+}
+
+/// The list footer (RN `ThreadListV2ShowMoreRow`, `thread-list-v2-group-rows.tsx:120-147`).
+public struct ThreadListPaging: Equatable, Sendable {
+    public let hidden: Int
+    public let loading: Bool
+    public let failed: Bool
+    public let canShowLess: Bool
+    public let offersMore: Bool
+
+    public var label: String? {
+        guard offersMore else { return nil }
+        if loading { return "Loading" }
+        if failed { return "Load failed · Retry" }
+        return "Show more (\(hidden))"
+    }
+}

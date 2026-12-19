@@ -311,11 +311,13 @@ final class ThreadGitTests: XCTestCase {
         XCTAssertFalse(pushRow.item.disabled)
         XCTAssertEqual(vm.resolveSelection(for: pushRow), .navigate(.gitConfirm(thread, confirmAction: .push)))
 
-        // Feature branch with open PR -> Push dismisses & runs; View PR opens URL.
+        // Feature branch with open PR -> Push dismisses & runs; View PR is hidden until `.pullRequest` is registered,
+        // and navigates to the in-app `.pullRequest` route once registered (never Safari).
         spy.status = ThreadGitStatusSnapshot(
             isRepo: true, refName: "feat/ship", isDefaultRef: false,
             hasPrimaryRemote: true, hasUpstream: true, aheadCount: 1,
-            pr: ThreadGitPullRequestInfo(number: 9, state: "open", url: "https://github.com/goat-si/goat/pull/9")
+            pr: ThreadGitPullRequestInfo(number: 9, state: "open", url: "https://github.com/goat-si/goat/pull/9"),
+            projectId: "proj-goat"
         )
         await vm.refresh()
         let featPushRow = try XCTUnwrap(vm.menuRows.first(where: { $0.item.id == .push }))
@@ -323,11 +325,40 @@ final class ThreadGitTests: XCTestCase {
             vm.resolveSelection(for: featPushRow),
             .dismissAndRunAction(ThreadGitActionRequest(action: .push))
         )
-        let prRow = try XCTUnwrap(vm.menuRows.first(where: { $0.item.id == .pr }))
+        XCTAssertFalse(vm.visibleMenuRows(canOpenPullRequest: false).contains(where: { $0.item.kind == .openPR }))
+        let prRow = try XCTUnwrap(vm.visibleMenuRows(canOpenPullRequest: true).first(where: { $0.item.id == .pr }))
         XCTAssertEqual(
-            vm.resolveSelection(for: prRow),
-            .openURL(URL(string: "https://github.com/goat-si/goat/pull/9")!)
+            vm.resolveSelection(for: prRow, canOpenPullRequest: true),
+            .replaceAndNavigate(.pullRequest(
+                environmentId: thread.environmentId,
+                projectId: "proj-goat",
+                repository: "goat-si/goat",
+                number: 9,
+                host: "github.com",
+                threadId: thread.threadId,
+                navigationUrl: "https://github.com/goat-si/goat/pull/9"
+            ))
         )
+        XCTAssertEqual(vm.resolveSelection(for: prRow, canOpenPullRequest: false), .none)
+
+        // Unparseable PR URL hides View PR even when `.pullRequest` is registered (P7T2a-02).
+        spy.status = ThreadGitStatusSnapshot(
+            isRepo: true, refName: "feat/ship", isDefaultRef: false,
+            hasPrimaryRemote: true, hasUpstream: true, aheadCount: 1,
+            pr: ThreadGitPullRequestInfo(number: 9, state: "open", url: "https://example.com/not-a-pr"),
+            projectId: "proj-goat"
+        )
+        await vm.refresh()
+        XCTAssertNil(vm.openPullRequestRoute)
+        XCTAssertFalse(vm.visibleMenuRows(canOpenPullRequest: true).contains(where: { $0.item.kind == .openPR }))
+
+        let overviewURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/Features/Git/GitOverviewSheetView.swift")
+        let overviewSource = try String(contentsOf: overviewURL, encoding: .utf8)
+        XCTAssertFalse(overviewSource.contains("openURL"))
     }
 
     // MARK: - GitCommitViewModel (U5-33)

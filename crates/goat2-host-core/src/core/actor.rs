@@ -925,6 +925,9 @@ mod first_report_tests;
 mod authored_input_tests;
 
 #[cfg(test)]
+mod chat_approval_host_tests;
+
+#[cfg(test)]
 mod preparation_fence_tests;
 
 #[cfg(test)]

@@ -1,5 +1,13 @@
 {
   "botConnectorScopesSupported": true,
+  "botReadOnlyAllows": [
+    {
+      "accountId": "default",
+      "botId": "bot_1",
+      "connectorId": "github",
+      "toolName": "list_issues"
+    }
+  ],
   "catalog": [],
   "channels": [
     {
@@ -9,9 +17,30 @@
       "settingsPath": "/settings/channels"
     }
   ],
+  "connectorTools": {
+    "github": [
+      {
+        "actionClass": "write",
+        "toolName": "create_issue"
+      },
+      {
+        "actionClass": "read_only",
+        "toolName": "list_issues"
+      }
+    ]
+  },
   "connectors": [],
+  "defaultWriteTier": "auto_review",
   "isLocal": true,
   "machineId": "local",
   "pendingApprovals": [],
-  "standingGrants": []
+  "standingGrants": [],
+  "toolTiers": [
+    {
+      "connectorId": "github",
+      "tier": "needs_approval",
+      "toolName": "create_issue",
+      "updatedAtMs": 1797600000000
+    }
+  ]
 }

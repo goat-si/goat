@@ -33,10 +33,10 @@ final class ThreadsDestinationsTests: XCTestCase {
     func testScanQRCodeOpensAddEnvironmentOnlyOnceItIsRegistered() throws {
         let workspace = WorkspaceViewModel(client: PreviewGoatCoreClient(), identity: .preview)
         XCTAssertNil(ThreadsTabDestinations.workspaceDefaults(workspace).addConnection)
-        XCTAssertFalse(workspace.isPairingSheetPresented)
+        XCTAssertNil(workspace.activePairingViewModel)
         workspace.navigator.registry.register(.settingsEnvironmentNew) { _ in Text("Add Environment") }
         try XCTUnwrap(ThreadsTabDestinations.workspaceDefaults(workspace).addConnection)()
-        XCTAssertFalse(workspace.isPairingSheetPresented, "never a substitute screen")
+        XCTAssertNil(workspace.activePairingViewModel, "never a substitute screen")
         XCTAssertTrue(workspace.navigator.isSettingsOpen)
     }
 }

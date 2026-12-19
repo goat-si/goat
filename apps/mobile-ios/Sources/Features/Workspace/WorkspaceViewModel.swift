@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 
 /// Thin presentation load state following UX-STATE-01 (explicit loading, loaded, and recoverable error states).
 public enum WorkspaceLoadState: Sendable, Equatable {
@@ -52,10 +53,6 @@ public final class WorkspaceViewModel {
         get { selectedThreadRef.flatMap { $0.environmentId.isEmpty ? nil : $0.environmentId } }
         set { if newValue == nil { closeSelectedThread() } }
     }
-    public var pendingBotsComposeNonce: UInt64 = 0
-    public var pendingThreadsComposeNonce: UInt64 = 0
-    public private(set) var hasPendingBotsComposeRequest: Bool = false
-    public private(set) var hasPendingThreadsComposeRequest: Bool = false
     public private(set) var activePairingViewModel: PairingViewModel?
     public var isMachinePickerPresented: Bool = false
     /// Set by the Library tab: a pick in the Machines sheet opened from Library stays Library's own
@@ -66,42 +63,35 @@ public final class WorkspaceViewModel {
     @ObservationIgnored public var librarySelectedMachineID: (() -> String?)?
     /// Pinned, recent and selected machines (goat.fleet.ui.v1). Bots, Inbox and Threads filter on
     /// fleetUI.selectedEnvironmentId (nil = All machines).
-    public let fleetUI = FleetUIStore()
+    public let fleetUI: FleetUIStore
     /// Top-left account avatar menu (RN `AccountMenuPopover`), opened from every tab header.
     public var isAccountMenuPresented: Bool = false
     /// The popover shows its inline machine list for Media Studio (`AccountMenuPopover.tsx:194-204`).
     public var isPickingMediaMachine: Bool = false
-    /// The machine the user chose in the Machines sheet this session, `nil` for none (RN
-    /// `fleetUi.selectedEnvironmentId`, which starts as `null`, `fleetModel.ts:535-541`). The core's active
-    /// host is not a user choice.
-    public private(set) var fleetSelectedMachineID: String?
     /// The Threads tab's All / Terminals choice (RN `useThreadsTabFilter`, `WorkspaceRootScreen.tsx:275,558`):
     /// while it is Terminals the Threads dock pill reads New terminal (`WorkspaceMuseDock.tsx:149-168`).
     @ObservationIgnored public var threadsTabFilter: ThreadsTabFilterStore = .shared
     /// Opens RN's `NewTerminalSheet` (`WorkspaceRootScreen.tsx:273-274,561`), shared by the dock pill and the
-    /// Terminals roster; set by the lane that owns the terminal launcher. Nil hides both.
+    /// Terminals roster. The shell sets it to present `NewTerminalSheetView`; nil hides both entry points.
     public var newTerminalAction: (@MainActor () -> Void)?
+    /// RN `terminalLauncherOpen` (`WorkspaceRootScreen.tsx:273`): the shell presents `NewTerminalSheetView` while true.
+    public var isNewTerminalLauncherPresented: Bool = false
     /// RN `newTaskDestination` (`AdaptiveWorkspaceLayout.tsx:504-566`) picks a Thread draft or Choose project;
     /// set by the lane that owns the draft. Without it New thread opens Choose project.
     @ObservationIgnored public var newTaskDestination: (@MainActor () -> GoatRoute)?
     /// Library's selected segment, kept here so it survives tab switches (RN keeps the tab mounted).
     public var librarySegment: LibrarySegment = .memory
-    /// Device settings (Appearance, Notification privacy, Storage, Diagnostics) opened from the account menu.
-    public let deviceSettings: LibraryViewModel
-    public var appearancePreference: AppearancePreference = .system
     public private(set) var loadState: WorkspaceLoadState = .idle
     public private(set) var cutoverState: KeychainCutoverMigrationState = .idle
-    public private(set) var connectionBannerMessage: String?
+    /// Receives failures RN shows nowhere (see each call site); the default writes them to the system log. A
+    /// failure with nothing loaded yet shows as `loadState = .failed` instead.
+    @ObservationIgnored public var reportFailure: @MainActor (_ operation: String, _ error: any Error) -> Void =
+        WorkspaceViewModel.logFailure
 
-    public var isPairingSheetPresented: Bool {
-        get { activePairingViewModel != nil }
-        set {
-            if newValue {
-                presentPairing()
-            } else {
-                dismissPairing()
-            }
-        }
+    private static let logger = Logger(subsystem: "app.goat.mobile", category: "workspace")
+
+    static func logFailure(_ operation: String, _ error: any Error) {
+        logger.error("\(operation, privacy: .public) failed: \(error.localizedDescription)")
     }
 
     private var detailViewModels: [ThreadDetailKey: ThreadDetailViewModel] = [:]
@@ -114,7 +104,8 @@ public final class WorkspaceViewModel {
         cutoverGate: BootstrapCutoverGate? = nil,
         migrator: LegacyExpoSecureStoreMigrator? = nil,
         biometricAuthorizer: (any BiometricApprovalAuthorizer)? = nil,
-        navigator: GoatNavigator? = nil
+        navigator: GoatNavigator? = nil,
+        fleetUI: FleetUIStore? = nil
     ) {
         let resolvedGate = cutoverGate ?? migrator.map { BootstrapCutoverGate(migrator: $0) }
         self.cutoverGate = resolvedGate
@@ -126,13 +117,14 @@ public final class WorkspaceViewModel {
         self.identity = identity
         self.protectedDataGate = protectedDataGate
         self.navigator = navigator ?? GoatNavigator(registry: GoatDestinationRegistry())
-        self.deviceSettings = LibraryViewModel()
+        self.fleetUI = fleetUI ?? FleetUIStore()
         #if canImport(LocalAuthentication)
         self.biometricAuthorizer = biometricAuthorizer ?? LocalAuthenticationBiometricAuthorizer()
         #else
         self.biometricAuthorizer = biometricAuthorizer ?? FailClosedBiometricAuthorizer()
         #endif
         registerWorkspaceRoutes()
+        newTerminalAction = { [weak self] in self?.isNewTerminalLauncherPresented = true }
     }
 
     /// True only when a configured startup Keychain cutover gate cannot finish (U1-16).
@@ -158,14 +150,6 @@ public final class WorkspaceViewModel {
         "G"
     }
 
-    /// Loads saved device settings with the shell so a saved appearance applies at launch.
-    public func loadDeviceSettings() async {
-        await deviceSettings.load(using: client, identity: identity)
-        if let saved = deviceSettings.settings?.appearance {
-            applyAppearance(saved)
-        }
-    }
-
     /// Returns a stable `ThreadDetailViewModel` scoped by the thread's owning machine + thread ID
     /// so opening threads across multiple hosts (e.g., All Hosts filter) loads the right host,
     /// while switching or removing machines never reuses stale thread context.
@@ -182,7 +166,8 @@ public final class WorkspaceViewModel {
             threadID: threadID,
             machineID: resolvedMachineID,
             client: client,
-            biometricAuthorizer: biometricAuthorizer
+            biometricAuthorizer: biometricAuthorizer,
+            draftStore: .live
         )
         detailViewModels[key] = created
         return created
@@ -230,7 +215,9 @@ public final class WorkspaceViewModel {
         } catch {
             guard requestGen == workspaceGeneration else { return }
             if snapshot != nil {
-                connectionBannerMessage = error.localizedDescription
+                // RN keeps the loaded lists and shows nothing for a failed refresh (use-environment-pull-refresh.ts:
+                // 125-134 drops the outcome); a lost connection shows through machine state in the status pill.
+                reportFailure("refresh", error)
             } else {
                 loadState = .failed(error.localizedDescription)
             }
@@ -257,64 +244,13 @@ public final class WorkspaceViewModel {
             let next = try await client.selectMachine(id: id)
             guard requestGen == workspaceGeneration else { return }
             applySnapshot(next, previousMachineID: previousMachineID)
-            fleetSelectedMachineID = id
             isMachinePickerPresented = false
-        } catch let error as GoatCoreError {
-            guard requestGen == workspaceGeneration else { return }
-            if snapshot != nil {
-                connectionBannerMessage = error.localizedDescription
-            } else if case .authExpired = error {
-                connectionBannerMessage = error.localizedDescription
-            } else {
-                loadState = .failed(error.localizedDescription)
-            }
         } catch {
             guard requestGen == workspaceGeneration else { return }
             if snapshot != nil {
-                connectionBannerMessage = error.localizedDescription
-            } else {
-                loadState = .failed(error.localizedDescription)
-            }
-        }
-    }
-
-    public func reconnectMachine(id: String) async {
-        do {
-            _ = try await client.reconnectMachine(id: id)
-            await refresh()
-        } catch {
-            connectionBannerMessage = error.localizedDescription
-        }
-    }
-
-    public func removeMachine(id: String) async {
-        workspaceGeneration &+= 1
-        let requestGen = workspaceGeneration
-        let previousMachineID = snapshot?.activeMachine?.id
-        do {
-            let next = try await client.removeMachine(id: id)
-            guard requestGen == workspaceGeneration else { return }
-            detailViewModels = detailViewModels.filter { $0.key.machineID != id }
-            applySnapshot(next, previousMachineID: previousMachineID)
-        } catch {
-            guard requestGen == workspaceGeneration else { return }
-            connectionBannerMessage = error.localizedDescription
-        }
-    }
-
-    public func resolveDecision(id: String, action: InboxDecisionAction) async {
-        guard snapshot?.inboxItems.contains(where: { $0.id == id }) == true else {
-            connectionBannerMessage = "Cannot resolve unknown decision \(id)."
-            return
-        }
-        // Inbox approvals have no biometric prompt: the shipping RN app asks for Face ID only in the QR approval
-        // sheet, never for runtime approvals (audit U2-26, coordinator ruling 2026-12-19).
-        do {
-            try await client.resolveDecision(decisionID: id, action: action)
-            await refresh()
-        } catch {
-            if snapshot != nil {
-                connectionBannerMessage = error.localizedDescription
+                // RN's pick is local state and cannot fail (fleetModel.ts:739-769): the pick stands, the core's
+                // failure is logged.
+                reportFailure("selectMachine", error)
             } else {
                 loadState = .failed(error.localizedDescription)
             }
@@ -404,22 +340,11 @@ public final class WorkspaceViewModel {
         }
     }
 
-    /// Consumes a pending Bots compose request exactly once so remounting the tab never replays it.
-    public func consumePendingBotsComposeRequest() -> Bool {
-        guard hasPendingBotsComposeRequest else { return false }
-        hasPendingBotsComposeRequest = false
-        return true
-    }
-
-    /// Consumes a pending Threads compose request exactly once so remounting the tab never replays it.
-    public func consumePendingThreadsComposeRequest() -> Bool {
-        guard hasPendingThreadsComposeRequest else { return false }
-        hasPendingThreadsComposeRequest = false
-        return true
-    }
-
     /// Opens Add Environment (RN `SettingsEnvironmentNew`, a card) with the route's intent. The page is drawn
     /// by the registration in `GoatAppDestinations`; without it (unit tests) only the pairing model is created.
+    /// From a tab (the Machines sheet's Pair a machine, empty states) RN calls `openSettings`, which opens the page
+    /// under the Settings tab (`BotsTabScreen.tsx:966`, `settings-navigation.ts:120-127`); inside Settings the card is
+    /// pushed on the Settings stack.
     public func presentPairing(route: AddEnvironmentRoute = AddEnvironmentRoute()) {
         guard !isBlockedByCutover else { return }
         if activePairingViewModel == nil {
@@ -429,19 +354,16 @@ public final class WorkspaceViewModel {
               navigator.path.last?.name != .settingsEnvironmentNew,
               let page = GoatRoute.settingsPageRoute(.settingsEnvironmentNew, GoatRouteParams(route.settingsParams))
         else { return }
-        navigator.navigate(page)
+        // From a tab RN calls openSettings (the Settings tab with this page); inside Settings it pushes.
+        if navigator.isSettingsOpen {
+            navigator.navigate(page)
+        } else {
+            navigator.openSettings(page)
+        }
     }
 
     public func dismissPairing() {
         activePairingViewModel = nil
-    }
-
-    public func dismissConnectionBanner() {
-        connectionBannerMessage = nil
-    }
-
-    public func applyAppearance(_ preference: AppearancePreference) {
-        appearancePreference = preference
     }
 
     private func canonicalMachineID(for candidate: String) -> String {
@@ -457,7 +379,6 @@ public final class WorkspaceViewModel {
 
     private func applySnapshot(_ next: WorkspaceSnapshot, previousMachineID: String?) {
         loadState = .loaded(next)
-        connectionBannerMessage = nil
         let validMachineIDs = Set(next.machines.map(\.id))
         let nextMachineID = next.activeMachine?.id
         if previousMachineID != nextMachineID {

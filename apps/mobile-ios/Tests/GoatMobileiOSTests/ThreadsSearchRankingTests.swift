@@ -141,7 +141,6 @@ final class ThreadsSearchRankingTests: XCTestCase {
             projectName: "",
             machineName: "",
             previewText: "authentication",
-            updatedRelativeLabel: "authentication",
             runState: .idle,
             unreadCount: 0,
             isPinned: false
@@ -185,7 +184,6 @@ final class ThreadsSearchRankingTests: XCTestCase {
             projectName: project,
             machineName: machine,
             previewText: "",
-            updatedRelativeLabel: "",
             runState: .idle,
             unreadCount: 0,
             isPinned: false

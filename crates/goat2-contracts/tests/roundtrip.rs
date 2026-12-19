@@ -413,6 +413,11 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "connector_approval_decision_request" => {
             roundtrip::<ConnectorApprovalDecisionRequest>(value)
         }
+        "connector_tool_tier_update_request" => roundtrip::<ConnectorToolTierUpdateRequest>(value),
+        "connector_default_write_tier_request" => {
+            roundtrip::<ConnectorDefaultWriteTierRequest>(value)
+        }
+        "bot_read_only_allow_record" => roundtrip::<BotReadOnlyAllowRecord>(value),
         "approval_origin" => roundtrip::<ApprovalOrigin>(value),
         "board_event" => roundtrip::<BoardEvent>(value),
         "board_membership" => roundtrip::<BoardMembership>(value),
@@ -833,6 +838,9 @@ fn schema(root: &str) -> Value {
         "connector_approval_preview" => s!(ConnectorApprovalPreview),
         "connectors_snapshot" => s!(ConnectorsSnapshot),
         "connector_approval_decision_request" => s!(ConnectorApprovalDecisionRequest),
+        "connector_tool_tier_update_request" => s!(ConnectorToolTierUpdateRequest),
+        "connector_default_write_tier_request" => s!(ConnectorDefaultWriteTierRequest),
+        "bot_read_only_allow_record" => s!(BotReadOnlyAllowRecord),
         "approval_origin" => s!(ApprovalOrigin),
         "board_event" => s!(BoardEvent),
         "board_membership" => s!(BoardMembership),

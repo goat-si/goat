@@ -169,19 +169,84 @@ public enum ThreadRunState: String, Sendable, Equatable, Codable {
     case failed
 }
 
+/// The host's thread status (`FfiThreadStatus`, RN `ThreadListStatus`, `threadListPriority.ts:9-17`). The row
+/// words it; `ready` is the default and shows no word.
+public enum ThreadListStatus: String, Sendable, Equatable, Hashable, Codable, CaseIterable {
+    case approval
+    case input
+    case request
+    case working
+    case waiting
+    case failed
+    case limited
+    case ready
+
+    /// The coarse run state older callers read.
+    public var runState: ThreadRunState {
+        switch self {
+        case .approval, .input, .request: return .needsApproval
+        case .working, .waiting: return .running
+        case .failed, .limited: return .failed
+        case .ready: return .idle
+        }
+    }
+
+    /// A status for callers that only know the coarse run state.
+    public init(runState: ThreadRunState) {
+        switch runState {
+        case .needsApproval: self = .approval
+        case .running: self = .working
+        case .failed: self = .failed
+        case .idle: self = .ready
+        }
+    }
+}
+
 public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
     public let id: String
-    public let title: String
+    public private(set) var title: String
     public let projectName: String
     public let machineID: String
     public let machineName: String
     public let previewText: String
-    public let updatedRelativeLabel: String
-    public let runState: ThreadRunState
+    /// When the thread last changed (`FfiThreadSummary.updated_at_ms`); the row formats it. Nil when unknown.
+    public let updatedAt: Date?
+    /// The host status (`FfiThreadSummary.status`).
+    public let status: ThreadListStatus
+    /// The host project id (`FfiThreadSummary.project_id`).
+    public let projectID: String
+    /// The project record the client joins by environment and project id (`FfiProjectRecord.title` and
+    /// `workspace_root`); nil when the client has none.
+    public let projectTitle: String?
+    public let projectWorkspaceRoot: String?
     public let unreadCount: Int
-    public let isPinned: Bool
-    public let isArchived: Bool
+    public private(set) var isPinned: Bool
+    public private(set) var isArchived: Bool
     public let isOwnedAgent: Bool
+
+    public var runState: ThreadRunState { status.runState }
+
+    /// The same thread under a new title (every other field kept).
+    public func renamed(_ title: String) -> ThreadSummary {
+        var copy = self
+        copy.title = title
+        return copy
+    }
+
+    /// The same thread pinned or unpinned (every other field kept).
+    public func pinned(_ isPinned: Bool) -> ThreadSummary {
+        var copy = self
+        copy.isPinned = isPinned
+        return copy
+    }
+
+    /// The same thread archived or restored; archiving also unpins it.
+    public func archived(_ isArchived: Bool) -> ThreadSummary {
+        var copy = self
+        copy.isArchived = isArchived
+        if isArchived { copy.isPinned = false }
+        return copy
+    }
 
     public init(
         id: String,
@@ -189,13 +254,17 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         projectName: String,
         machineName: String,
         previewText: String,
-        updatedRelativeLabel: String,
         runState: ThreadRunState,
         unreadCount: Int,
         isPinned: Bool,
         isArchived: Bool = false,
         isOwnedAgent: Bool = true,
-        machineID: String = ""
+        machineID: String = "",
+        status: ThreadListStatus? = nil,
+        projectID: String = "",
+        projectTitle: String? = nil,
+        projectWorkspaceRoot: String? = nil,
+        updatedAt: Date? = nil
     ) {
         self.id = id
         self.title = title
@@ -203,8 +272,11 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         self.machineID = machineID.isEmpty ? machineName : machineID
         self.machineName = machineName
         self.previewText = previewText
-        self.updatedRelativeLabel = updatedRelativeLabel
-        self.runState = runState
+        self.updatedAt = updatedAt
+        self.status = status ?? ThreadListStatus(runState: runState)
+        self.projectID = projectID
+        self.projectTitle = projectTitle
+        self.projectWorkspaceRoot = projectWorkspaceRoot
         self.unreadCount = unreadCount
         self.isPinned = isPinned
         self.isArchived = isArchived

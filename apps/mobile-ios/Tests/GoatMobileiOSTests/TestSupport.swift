@@ -13,6 +13,23 @@ final class TestGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendable {
     var pauseNextSend: Bool = false
     var pauseNextQueueOutbox: Bool = false
     var pauseNextRetryOutbox: Bool = false
+    private var composerConfigurationRecords: [ComposerConfiguration] = []
+    private var configurationGate: CheckedContinuation<Void, Never>?
+    /// Holds the next updateComposerConfiguration call until releaseConfigurationUpdate() (out-of-order tests).
+    var pauseNextConfigurationUpdate: Bool = false
+    var isConfigurationUpdatePaused: Bool { lock.withLock { configurationGate != nil } }
+
+    func releaseConfigurationUpdate() {
+        let gate = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+            let current = configurationGate
+            configurationGate = nil
+            return current
+        }
+        gate?.resume()
+    }
+    var recordedComposerConfigurations: [ComposerConfiguration] {
+        lock.withLock { composerConfigurationRecords }
+    }
     var forcedError: GoatCoreError? {
         get { inner.forcedError }
         set { inner.forcedError = newValue }
@@ -87,7 +104,6 @@ final class TestGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendable {
                     projectName: "goat",
                     machineName: "mac-studio",
                     previewText: "SQLite WAL quiesce verified across 50 cycles.",
-                    updatedRelativeLabel: "2m",
                     runState: .running,
                     unreadCount: 1,
                     isPinned: true
@@ -98,7 +114,6 @@ final class TestGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendable {
                     projectName: "goat",
                     machineName: "mac-studio",
                     previewText: "Protected data gate ready for iOS 18.",
-                    updatedRelativeLabel: "18m",
                     runState: .needsApproval,
                     unreadCount: 0,
                     isPinned: false
@@ -158,8 +173,13 @@ final class TestGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendable {
         try await inner.loadWorkspaceSnapshot()
     }
 
+    /// Runs before selectMachine answers, so a test can hold the response in flight.
+    var beforeSelectMachineResponse: (@Sendable () async -> Void)?
+
     func selectMachine(id: String) async throws -> WorkspaceSnapshot {
-        try await inner.selectMachine(id: id)
+        let next = try await inner.selectMachine(id: id)
+        await beforeSelectMachineResponse?()
+        return next
     }
 
     func reconnectMachine(id: String) async throws -> MachineSummary {
@@ -286,11 +306,48 @@ final class TestGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendable {
         try await inner.stopThreadRun(threadID: threadID)
     }
 
+    func dispatchMessage(
+        threadID: String,
+        text: String,
+        attachments: [ComposerAttachmentItem],
+        configuration: ComposerConfiguration?,
+        dispatchMode: ComposerDispatchMode
+    ) async throws -> ComposerDispatchResult {
+        // Route through this double's pause-gated sendMessage so send-race tests keep their gate.
+        let message = try await sendMessage(
+            threadID: threadID,
+            text: text,
+            attachments: attachments,
+            configuration: configuration
+        )
+        let detail = try await inner.loadThreadDetail(threadID: threadID, machineID: nil)
+        return ComposerDispatchResult(message: message, runState: detail.runState)
+    }
+
+    func resumeThread(threadID: String) async throws -> ThreadDetailSnapshot {
+        try await inner.resumeThread(threadID: threadID)
+    }
+
+    func startSideChat(threadID: String, prompt: String) async throws -> ThreadSummary {
+        try await inner.startSideChat(threadID: threadID, prompt: prompt)
+    }
+
     func updateComposerConfiguration(
         threadID: String,
         configuration: ComposerConfiguration
     ) async throws -> ComposerConfiguration {
-        try await inner.updateComposerConfiguration(threadID: threadID, configuration: configuration)
+        let shouldPause = lock.withLock { () -> Bool in
+            let pause = pauseNextConfigurationUpdate
+            pauseNextConfigurationUpdate = false
+            return pause
+        }
+        if shouldPause {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                lock.withLock { configurationGate = continuation }
+            }
+        }
+        lock.withLock { composerConfigurationRecords.append(configuration) }
+        return try await inner.updateComposerConfiguration(threadID: threadID, configuration: configuration)
     }
 
     func queueOutboxMessage(
@@ -430,6 +487,21 @@ final class TestGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendable {
         try await inner.closeTerminalSession(sessionID: sessionID)
     }
 
+    /// Filesystem read grant reported to the Files viewers (`canReadFiles`); tests turn it off.
+    var fileReadAllowed = true
+
+    func fileKind(scope: FilesScope, path: String) async throws -> FileEntryKind {
+        try await inner.fileKind(scope: scope, path: path)
+    }
+
+    func fileAssetURL(scope: FilesScope, path: String) async throws -> URL {
+        try await inner.fileAssetURL(scope: scope, path: path)
+    }
+
+    func canReadFiles(scope: FilesScope) async throws -> Bool {
+        fileReadAllowed
+    }
+
     func loadPullRequests(filter: PrFilter) async throws -> PrSnapshot {
         try await inner.loadPullRequests(filter: filter)
     }
@@ -444,5 +516,17 @@ final class TestGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendable {
 
     func performPullRequestAction(prID: String, action: PrActionKind) async throws -> PrDetailItem {
         try await inner.performPullRequestAction(prID: prID, action: action)
+    }
+}
+
+/// Collects what `WorkspaceViewModel.reportFailure` receives, as "operation: message".
+@MainActor
+final class WorkspaceFailureRecorder {
+    private(set) var entries: [String] = []
+
+    func attach(to workspace: WorkspaceViewModel) {
+        workspace.reportFailure = { [weak self] operation, error in
+            self?.entries.append("\(operation): \(error.localizedDescription)")
+        }
     }
 }

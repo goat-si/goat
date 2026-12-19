@@ -77,3 +77,38 @@ The 9 `GoatCoreClientProtocol` methods added in `apps/mobile-ios/Sources/Protoco
 7. `createThreadGitBranch(thread:branchName:)` — RN: `apps/mobile/src/state/use-selected-thread-git-actions.ts:82,338` (`vcsEnvironment.createRef`).
 8. `checkoutThreadGitBranch(thread:branchName:)` — RN: `apps/mobile/src/state/use-selected-thread-git-actions.ts:81,303` (`vcsEnvironment.switchRef`).
 9. `createThreadGitWorktree(thread:input:)` — RN: `apps/mobile/src/state/use-selected-thread-git-actions.ts:83,373,382` (`vcsEnvironment.createWorktree`).
+
+
+---
+
+## 2026-12-19 Pass 7 Follow-up (`goat2_nt_ios_s10_pass7`, after PR #6596 merged at `6b68dd11ab`)
+
+### Pass 7 Plan & Commit Table (red-first, one commit per row)
+
+| Row | Severity | Commit | Summary |
+|---|---|---|---|
+| `P7T2a-01` | P0 | `6322d8cef2` | Removed fabricated compact iPhone `Changed files` button and `.sheet`; gated auxiliary pane strictly on split-view regular width (`isSplitView && horizontalSizeClass == .regular`). |
+| `P7T2a-02` | P0 | `3ee7529906`, trunk-merge follow-up | Removed all `openURL` / Safari fallbacks from `GitOverviewSheetView` and `ThreadReviewScreen`; merged `origin/goat2_native_ios_trunk` (`49640fb07ab6`, S12 `#6574`) and wired `View PR` (Git overview + Review screen), linked PRs, and `ThreadGitChromeBridge` directly through `PullRequestLinkParser.route(fromURL:environmentId:projectId:threadId:)` gated on `navigator.canOpen(.pullRequest)` (hidden when URL does not parse or route cannot open). Checked `ReviewLegacyDiffViewerBridge.swift` consumers: `Features/Workspace/WorkspacePullRequestSheets.swift:20,24,34` is the sole remaining consumer. |
+| `P7T2a-03` | P1 | `921200b0c9` | Ordered `ThreadReviewScreen` trailing toolbar `[ellipsis, git]` (matching RN golden `ThreadReview--empty-no-review-diffs.png`), gated quick action on `isRepo`/`gitPullSupported`/`canWriteSourceControl`, disabled `"Review changes"` when `!isRepo`, and formatted branch/status via `compactMenuBranchLabel` + compact status. |
+| `P7T2a-04` | P1 | `31ff055f7b` | Added split-view leading `"Back to chat"` button (popping stack or selecting `.thread(.existing)`), plus per-file `Viewed` toggle auto-collapsing on mark viewed, scoped per `(thread, sectionID)` (`ThreadReviewSectionKey`). |
+| `P7T2a-05` | P1 | `0df711d4b8` | Added `ThreadReviewCommentViewModel`, auto-focus (`didMoveToWindow` + `@FocusState`), bottom-left `+` (`Add image`) `PhotosPicker` (iOS + macOS), native iOS `UITextView` image paste (`ReviewCommentPasteTextView` with Korean IME `markedTextRange` guard & HEIC->JPEG transcoding), and inline 60×60 attachment strip. |
+| `P7T2a-06`, `P7T1b-05` | P1 | `e5fdd54255` | Added S10's half via `ThreadGitChromeBridge` (`confirmGitAction`, `runGitAction`, `pullBranch`, `openChangeRequest`, `hasActionableGitMenuEntry`) and inert-menu / `.gitConfirm` guards on `ThreadReviewScreen`; named exact one-line hooks for the Thread Chrome / Workspace lane. |
+| `P7T2a-07` | P1 | `8273c5352d` | Added `Link pull request` row/prompt and `Linked pull requests` section (`GitOverviewLinkedPullRequestsSection`) with in-app `.pullRequest` navigation (never Safari) and always-active `.contextMenu` (`Copy link`, `Watch`/`Stop watching`, `Unlink`/`Dismiss`). |
+| `P7T2a-08` | P1 | `5a985b2b04` | Suppressed looping `Retry` button in `GitSheetLoadErrorCard` when `GoatCoreError.coreBindingNotAttached` is thrown across all 4 Git ViewModels (`load()` and `refresh()`). |
+| `P7T2a-09` | P2 | `506b004b8c` | Replaced inline custom headers on `GitOverview`, `GitCommit`, and `GitBranches` with `GitNativeSheetHeaderModifier` (native glass sheet navigation bar + circular `xmark` close on `GitCommit`); kept `GitConfirm` headerless per RN `Stack.tsx:1052-1060`. |
+| Review R1/R2 polish | P1/P2 | `a5c1321bdd`, `df9c15168f` | Addressed all Round 1 `antigravity / gemini-4-neon` (`xhigh`) review findings (iOS `UITextView` paste, HEIC transcoding, macOS `PhotosPicker`, per-thread viewed/collapsed isolation, `refresh()` unattached retry suppression, `hasThread`/`.gitConfirm` guards, unlocked linked-PR `.contextMenu`, Korean IME `markedTextRange` guard, `didMoveToWindow` focus, multi-image paste). Round 2 approved with 0 P0, 0 P1 blockers. |
+
+### Pass 7 Additional Host Calls (for M3-INT / PR #6485)
+
+4 additional fail-closed `GoatCoreClientProtocol` methods added in Pass 7 (throwing `coreBindingNotAttached` by default, forwarded in `CutoverGatedGoatCoreClient`, backed in `PreviewGoatCoreClient+ReviewAndGit`):
+
+10. `appendReviewCommentDraft(thread:formattedComment:attachments:)` — RN: `apps/mobile/src/features/review/ReviewCommentComposerSheet.tsx:210-215` -> `apps/mobile/src/state/thread-draft-review.ts:17`.
+11. `linkThreadPullRequest(thread:reference:)` — RN: `apps/mobile/src/features/threads/useLinkedPullRequestActions.ts:48,82` (`threadEnvironment.linkPullRequest`).
+12. `unlinkThreadPullRequest(thread:url:)` — RN: `apps/mobile/src/features/threads/useLinkedPullRequestActions.ts:49,83` (`threadEnvironment.unlinkPullRequest`).
+13. `setThreadPullRequestWatch(thread:url:watching:)` — RN: `apps/mobile/src/features/threads/useLinkedPullRequestActions.ts:50` (`threadEnvironment.watchPullRequest`).
+
+### Pass 7 Verification Proofs (merged trunk `49640fb07ab6`)
+
+- `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift build --package-path apps/mobile-ios --build-tests -Xswiftc -warnings-as-errors`: **passed** (exit 0, 0 warnings).
+- `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test --package-path apps/mobile-ios -j 4`: **passed** (0 failures across all XCTest + 182 Swift Testing tests in 26 suites).
+- Generic `arm64` iOS Simulator `xcodebuild` (`ARCHS=arm64 ONLY_ACTIVE_ARCH=YES SWIFT_TREAT_WARNINGS_AS_ERRORS=YES CODE_SIGNING_ALLOWED=NO`), headless Light & Dark snapshot renders on `GOAT Dev iPhone` (18 PNGs), and `node scripts/check-discipline.ts origin/goat2_native_ios_trunk HEAD` (`0 finding(s)`): verified on final PR head.

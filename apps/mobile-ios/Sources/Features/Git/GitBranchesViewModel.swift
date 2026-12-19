@@ -16,6 +16,7 @@ public final class GitBranchesViewModel {
     public private(set) var isFetchingNextPage = false
     public private(set) var isBusy = false
     public private(set) var loadErrorMessage: String?
+    public private(set) var allowsLoadRetry = true
 
     public var newBranchName: String = ""
     private var worktreeBaseBranchOverride: String?
@@ -101,14 +102,17 @@ public final class GitBranchesViewModel {
     public func load() async {
         isLoadingBranches = branches.isEmpty
         loadErrorMessage = nil
+        allowsLoadRetry = true
         do {
             status = try await client.loadThreadGitStatus(thread: thread)
             let page = try await client.loadThreadGitBranches(thread: thread, cursor: nil)
             branches = page.branches
             nextCursor = page.nextCursor
             loadErrorMessage = nil
+            allowsLoadRetry = true
         } catch {
             loadErrorMessage = error.localizedDescription
+            allowsLoadRetry = !ThreadGitPullRequestRouting.isUnattachedClientError(error)
         }
         isLoadingBranches = false
     }

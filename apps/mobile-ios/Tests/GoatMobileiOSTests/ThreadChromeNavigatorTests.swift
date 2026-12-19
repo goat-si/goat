@@ -41,6 +41,19 @@ final class ThreadChromeNavigatorTests: XCTestCase {
         ])
     }
 
+    /// P7T1b-06: with a files inspector (iPad split view) Files opens it instead of pushing (RN ThreadGitControls.tsx:305-313).
+    func testFilesOpensTheInspectorWhenTheShellHasOne() {
+        let nav = navigator(registering: [.threadFiles])
+        var opened = 0
+        let destinations = ThreadChromeDestinations.routed(through: nav, thread: ref, openFilesInspector: { opened += 1 })
+        destinations.perform(.openFiles)
+        XCTAssertEqual(opened, 1)
+        XCTAssertEqual(nav.path, [])
+        let withoutInspector = ThreadChromeDestinations.routed(through: nav, thread: ref)
+        withoutInspector.perform(.openFiles)
+        XCTAssertEqual(nav.path, [.threadFiles(GoatFilesContext(ref))])
+    }
+
     func testReviewAndMoreFollowTheirRoutes() {
         let nav = navigator(registering: [.threadReview, .gitOverview])
         let destinations = ThreadChromeDestinations.routed(through: nav, thread: ref)

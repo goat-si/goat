@@ -295,8 +295,13 @@ final class Wave7IProviderGlyphTests: XCTestCase {
 
             ComposerRailPhraseView(
                 phrase: ComposerRailPhrase(
-                    config: ComposerConfiguration(modelID: "claude-opus-4-6", modelLabel: "Claude Opus 4.6", effort: .high),
-                    extras: ComposerPickerExtras(speed: .fast),
+                    config: ComposerConfiguration(
+                        modelID: "claude-opus-4-6",
+                        modelLabel: "Claude Opus 4.6",
+                        effort: .high,
+                        optionSelections: [ProviderOptionSelection(id: "fastMode", value: .bool(true))]
+                    ),
+                    descriptors: [.boolean(id: "fastMode", label: "Fast Mode", currentValue: false)],
                     supportsEffort: true,
                     providerLabel: "Anthropic"
                 )
