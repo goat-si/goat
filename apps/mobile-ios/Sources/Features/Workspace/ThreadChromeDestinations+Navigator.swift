@@ -56,8 +56,9 @@ extension ThreadChromeDestinations {
             openChangeRequestInProject: openChangeRequestInProject,
             // RN pushes the linked thread on the same machine (`useOpenLinkedThread.ts:21-34`). Checked by name:
             // drawing `.thread` builds the thread screen, which builds these destinations again.
-            openThread: navigator.canOpen(.thread) ? { threadId in
-                navigator.navigate(.thread(.existing(GoatThreadRef(environmentId: ref.environmentId, threadId: threadId))))
+            openThread: navigator.canOpen(.thread) ? { threadId, environmentID in
+                let machine = environmentID.isEmpty ? ref.environmentId : environmentID
+                navigator.navigate(.thread(.existing(GoatThreadRef(environmentId: machine, threadId: threadId))))
             } : nil
         )
         // RN floating control (ThreadDetailScreen.tsx:1632-1665). The live surfaces are checked by name, as their
@@ -65,10 +66,14 @@ extension ThreadChromeDestinations {
         let live = LiveSurfaceActions(thread: ref, navigator: navigator)
         destinations.gitActionsThread = ref
         destinations.floating = ThreadFloatingControlDestinations(
-            openDevicePreview: live.canOpenDevicePreview ? { live.openDevicePreview() } : nil,
-            openBrowserPreview: live.canOpenBrowserPreview ? { live.openBrowserPreview() } : nil,
+            openDevicePreview: live.canOpenDevicePreview ? { environmentID in
+                LiveSurfaceActions(thread: onMachine(ref, environmentID), navigator: navigator).openDevicePreview()
+            } : nil,
+            openBrowserPreview: live.canOpenBrowserPreview ? { environmentID in
+                LiveSurfaceActions(thread: onMachine(ref, environmentID), navigator: navigator).openBrowserPreview()
+            } : nil,
             openAgents: onResolvedMachine(ref, navigator: navigator) { .threadAgents($0) },
-            openQueue: when(.threadQueue(ref)),
+            openQueue: onResolvedMachine(ref, navigator: navigator) { .threadQueue($0) },
             openBackgroundWork: onResolvedMachine(ref, navigator: navigator) { .threadBackgroundWork($0) }
         )
         return destinations
@@ -82,8 +87,12 @@ extension ThreadChromeDestinations {
     ) -> ((String) -> Void)? {
         guard navigator.registry.canDraw(route(ref)) else { return nil }
         return { environmentID in
-            let machine = environmentID.isEmpty ? ref.environmentId : environmentID
-            navigator.navigate(route(GoatThreadRef(environmentId: machine, threadId: ref.threadId)))
+            navigator.navigate(route(onMachine(ref, environmentID)))
         }
+    }
+
+    /// The thread on the machine it resolved to; an empty resolution keeps the route's own machine.
+    private static func onMachine(_ ref: GoatThreadRef, _ environmentID: String) -> GoatThreadRef {
+        GoatThreadRef(environmentId: environmentID.isEmpty ? ref.environmentId : environmentID, threadId: ref.threadId)
     }
 }

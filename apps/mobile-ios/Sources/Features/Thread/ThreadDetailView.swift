@@ -247,11 +247,13 @@ public struct ThreadDetailView: View {
         func open(_ action: (() -> Void)?) -> () -> Void {
             { viewModel.requestKeyboardDismissal(); action?() }
         }
+        let machine = floatingThread.environmentId
+        func onMachine(_ action: ((String) -> Void)?) -> (() -> Void)? { action.map { open in { open(machine) } } }
         return FloatingControlActions(
-            openDevicePreview: open(entries.openDevicePreview),
-            openBrowserPreview: open(entries.openBrowserPreview),
-            openAgents: open(entries.openAgents.map { open in { open(floatingThread.environmentId) } }),
-            openQueue: open(entries.openQueue),
+            openDevicePreview: open(onMachine(entries.openDevicePreview)),
+            openBrowserPreview: open(onMachine(entries.openBrowserPreview)),
+            openAgents: open(onMachine(entries.openAgents)),
+            openQueue: open(onMachine(entries.openQueue)),
             stop: stopBackgroundWork,
             scrollToEnd: {
                 // RN `handleScrollToEnd` plays a selection haptic (ThreadDetailScreen.tsx:1382-1383).
@@ -331,7 +333,8 @@ public struct ThreadDetailView: View {
 
     /// RN opens the side chat a /side or /btw started (`useSideChatCommand.ts`, `useOpenLinkedThread.ts:21-34`).
     private var sideChatOpener: ((ThreadSummary) -> Void)? {
-        destinations.openThread.map { open in { child in open(child.id) } }
+        let machine = floatingThread.environmentId
+        return destinations.openThread.map { open in { child in open(child.id, machine) } }
     }
 
     private var navigationTitle: String {
