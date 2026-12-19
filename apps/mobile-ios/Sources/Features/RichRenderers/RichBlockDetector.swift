@@ -109,20 +109,13 @@ public enum RichBlockDetector {
                 regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed))
             } != nil
 
-        let titlePattern = #"(?:^|\s)title=(?:"([^"]+)"|'([^']+)'|(\S+))"#
+        // (?i)(?:^|\s)title=(?:"([^"]+)"|'([^']+)'|(\S+)) as a scan: the regex ran out of ICU's backtracking stack on a
+        // long info string and lost the title.
         var parsedTitle: String?
-        if let regex = try? NSRegularExpression(pattern: titlePattern, options: [.caseInsensitive]),
-           let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)) {
-            for groupIndex in 1...3 {
-                let nsRange = match.range(at: groupIndex)
-                if nsRange.location != NSNotFound, let range = Range(nsRange, in: trimmed) {
-                    let candidate = String(trimmed[range]).trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !candidate.isEmpty {
-                        parsedTitle = String(candidate.prefix(200))
-                        break
-                    }
-                }
-            }
+        var counter = MarkdownScanCounter()
+        if let candidate = RichLineScanners.fenceTitle(in: trimmed, quotedMayBeEmpty: false, counter: &counter)?
+            .trimmingCharacters(in: .whitespacesAndNewlines), !candidate.isEmpty {
+            parsedTitle = String(candidate.prefix(200))
         }
 
         return RichFenceMetadata(

@@ -590,9 +590,6 @@ public enum MermaidParser {
             participants.append(trimmed)
         }
 
-        let msgPattern = #"^([^:\-\s]+)\s*(-->>|->>|-->|->)\s*([^:\-\s]+)\s*:\s*(.+)$"#
-        let msgRegex = try? NSRegularExpression(pattern: msgPattern)
-
         for line in lines {
             let lower = line.lowercased()
             if lower.hasPrefix("alt ") || lower.hasPrefix("opt ") || lower.hasPrefix("loop ") || lower.hasPrefix("par ") || lower.hasPrefix("rect ") || lower.hasPrefix("critical ") {
@@ -605,16 +602,14 @@ public enum MermaidParser {
                 addParticipant(aliasParts.first ?? rest)
                 continue
             }
-            if let msgRegex,
-               let match = msgRegex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
-               let senderRange = Range(match.range(at: 1), in: line),
-               let opRange = Range(match.range(at: 2), in: line),
-               let receiverRange = Range(match.range(at: 3), in: line),
-               let labelRange = Range(match.range(at: 4), in: line) {
-                let sender = String(line[senderRange]).trimmingCharacters(in: .whitespaces)
-                let op = String(line[opRange])
-                let receiver = String(line[receiverRange]).trimmingCharacters(in: .whitespaces)
-                let label = String(line[labelRange]).trimmingCharacters(in: .whitespaces)
+            // ^([^:\-\s]+)\s*(-->>|->>|-->|->)\s*([^:\-\s]+)\s*:\s*(.+)$ as a scan: the regex ran out of ICU's
+            // backtracking stack on a long line and dropped the message.
+            var counter = MarkdownScanCounter()
+            if let match = RichLineScanners.sequenceMessage(in: line, counter: &counter) {
+                let sender = match.sender.trimmingCharacters(in: .whitespaces)
+                let op = match.arrow
+                let receiver = match.receiver.trimmingCharacters(in: .whitespaces)
+                let label = match.label.trimmingCharacters(in: .whitespaces)
                 addParticipant(sender)
                 addParticipant(receiver)
                 messages.append(
