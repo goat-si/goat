@@ -34,7 +34,7 @@ struct ThreadFeedRetainedItemView: View {
                 )
                 .padding(.bottom, 4)
             }
-        case .mcpApp(let attachmentID, let title):
+        case .mcpApp(let attachmentID, let title, _):
             if let url = attachmentURL?(attachmentID) {
                 LiveHtmlWebView(sourceURL: url, mode: .mcpApp, title: title, slotID: item.id)
                     .padding(.bottom, 4)

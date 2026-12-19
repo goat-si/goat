@@ -172,3 +172,14 @@ with a forged message from the demo page.
   shows the app. Nothing comes from a route or the app. A message binds the conversation and the host before its confirmation and
   checks both after (`McpAppWebView.tsx:542-565`). Fullscreen, with its lineage check, stays in the later PR.
 - **Teardown.** Overlapping teardowns share one request (fixed in `6c0f4076dda`, test `testOverlappingTeardownsShareOneRequest`).
+
+## Contract implementation (partial)
+
+- `apps/mobile-ios/Sources/Protocols/GoatCoreMcpAppClient.swift`: separate client protocol and value types;
+  `GoatCoreThreadFeedModels.swift` adds an optional reference to retained MCP entries.
+- `GoatCoreModels.swift` adds refusal and remote-outdated errors; `PairingDiagnosis.swift` handles them.
+- Red first: `swift build --build-tests -Xswiftc -warnings-as-errors` reported missing `mcpAppRefused`
+  and `GoatMcpAppRequest` in `GoatCoreMcpAppContractTests.swift` before the implementation.
+- After implementation the same build exited 0; `swift test --skip-build --filter GoatCoreMcpAppContractTests`
+  executed 2 tests with 0 failures.
+- NOT RUN: document relay, gates, inline view, preview, headless renders and WebKit runtime checks; not implemented.

@@ -12,6 +12,8 @@ public enum GoatCoreError: Error, Sendable, Equatable, LocalizedError {
     case invalidPairingInput(reason: String)
     /// Backend/RPC failure returned from Rust core.
     case rpcFailure(message: String)
+    case mcpAppRefused(reason: String)
+    case remoteOutdated
 
     public var errorDescription: String? {
         switch self {
@@ -25,6 +27,10 @@ public enum GoatCoreError: Error, Sendable, Equatable, LocalizedError {
             return reason
         case .rpcFailure(let message):
             return message
+        case .mcpAppRefused(let reason):
+            return reason
+        case .remoteOutdated:
+            return "The remote machine needs an update."
         }
     }
 }
