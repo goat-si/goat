@@ -21,10 +21,13 @@ internal class PreviewThreadStore(
 ) {
     private val threadFlows = ConcurrentHashMap<String, MutableStateFlow<ThreadDetailSnapshot?>>()
     private val streamingFlows = ConcurrentHashMap<String, MutableStateFlow<String>>()
+    private val olderItems = ConcurrentHashMap<String, List<ThreadFeedItem>>().apply {
+        put("thread-m3b", listOf(ThreadFeedItem("history-1", ThreadMessageKind.USER, "You", "Begin the Android verification.", "earlier")))
+    }
 
     init {
         PreviewFixtures.initialThreadDetails().forEach { (id, snapshot) ->
-            threadFlows[id] = MutableStateFlow(snapshot)
+            threadFlows[id] = MutableStateFlow(if (id == "thread-m3b") snapshot.copy(feed = previewThreadFeed(snapshot.items)) else snapshot)
             streamingFlows[id] = MutableStateFlow("")
         }
     }
@@ -125,6 +128,7 @@ internal class PreviewThreadStore(
             isStreaming = false,
         )
         flow.update { current ->
+            val now = System.currentTimeMillis()
             val settledItems = current?.items.orEmpty().map { existing ->
                 if (existing.isStreaming) {
                     existing.copy(
@@ -135,11 +139,35 @@ internal class PreviewThreadStore(
                     existing
                 }
             }
+            val updatedFeed = current?.feed?.let { feed ->
+                val settled = feed.entries.map { entry ->
+                    if (entry is ThreadFeedSourceEntry.Message && entry.message.item.isStreaming) {
+                        val item = entry.message.item
+                        entry.copy(message = entry.message.copy(
+                            item = item.copy(isStreaming = false, body = (item.body + pendingDelta).trimEnd()),
+                            updatedAt = now,
+                        ))
+                    } else {
+                        entry
+                    }
+                }
+                val runId = "run-${assistantItem.id}"
+                feed.copy(
+                    entries = settled + listOf(
+                        ThreadFeedSourceEntry.Message(ThreadFeedMessage(userItem, runId, createdAt = now)),
+                        ThreadFeedSourceEntry.Message(ThreadFeedMessage(assistantItem, runId, createdAt = now)),
+                    ),
+                    latestRun = ThreadFeedRun(runId, ThreadFeedRunStatus.COMPLETED, now, now, turnEnded = true),
+                    activeWorkStartedAt = null,
+                    runlessWorkActive = false,
+                )
+            }
             current?.copy(
                 modelLabel = if (updateActiveSelection) selection.modelLabel else current.modelLabel,
                 composerSelection = if (updateActiveSelection) selection else current.composerSelection,
                 isStreaming = false,
                 items = listOf(assistantItem, userItem) + settledItems,
+                feed = updatedFeed,
             )
         }
         markThreadStoppedInWorkspace(threadId)
@@ -151,8 +179,33 @@ internal class PreviewThreadStore(
         val pendingDelta = streamingFlows[threadId]?.value.orEmpty()
         streamingFlows[threadId]?.value = ""
         flow.update { current ->
+            val now = System.currentTimeMillis()
+            val stoppedFeed = current?.feed?.let { feed ->
+                feed.copy(
+                    entries = feed.entries.map { entry ->
+                        if (entry is ThreadFeedSourceEntry.Message && entry.message.item.isStreaming) {
+                            val item = entry.message.item
+                            entry.copy(message = entry.message.copy(
+                                item = item.copy(
+                                    isStreaming = false,
+                                    body = (item.body + pendingDelta).trimEnd() + "\n\n[Run stopped]",
+                                ),
+                                updatedAt = now,
+                            ))
+                        } else {
+                            entry
+                        }
+                    },
+                    latestRun = feed.latestRun?.copy(
+                        status = ThreadFeedRunStatus.INTERRUPTED, completedAt = now, turnEnded = true,
+                    ),
+                    activeWorkStartedAt = null,
+                    runlessWorkActive = false,
+                )
+            }
             current?.copy(
                 isStreaming = false,
+                feed = stoppedFeed,
                 items = current.items.map { item ->
                     if (item.isStreaming) {
                         item.copy(
@@ -175,6 +228,74 @@ internal class PreviewThreadStore(
                 modelLabel = selection.modelLabel,
                 composerSelection = selection,
             )
+        }
+        return CoreActionResult.Accepted
+    }
+
+    /** RN `apps/mobile/src/state/use-selected-thread-requests.ts:335-363`: only open requests may be answered. */
+    fun respondToApproval(threadId: String, requestId: String, decision: ProviderApprovalDecision): CoreActionResult {
+        val flow = threadFlows[threadId] ?: return CoreActionResult.Rejected("Thread not found.")
+        synchronized(flow) {
+            val current = flow.value ?: return CoreActionResult.Rejected("Thread not found.")
+            val request = current.pendingApprovals.find { it.requestId == requestId } ?: return CoreActionResult.Rejected("Approval no longer open.")
+            if (request.responseCapability != RequestResponseCapability.LIVE || !current.canOperateThread || !isConnectedProvider()) return CoreActionResult.Unavailable("This connection cannot respond to approvals.")
+            if (resolveApprovalPresentation(request).options.none { it.decision == decision }) return CoreActionResult.Rejected("Approval option not available.")
+            val approved = decision == ProviderApprovalDecision.ACCEPT || decision == ProviderApprovalDecision.ACCEPT_FOR_SESSION
+            flow.value = current.copy(pendingApprovals = current.pendingApprovals.filterNot { it.requestId == requestId }, items = current.items.map { item ->
+                val approval = item.approval
+                if (approval?.approvalId == requestId) item.copy(approval = approval.copy(decisionState = if (approved) InlineDecisionState.APPROVED else InlineDecisionState.DENIED)) else item
+            })
+        }
+        return CoreActionResult.Accepted
+    }
+
+    fun submitUserInput(threadId: String, requestId: String, answers: Map<String, List<String>>?, dismiss: Boolean): CoreActionResult {
+        val flow = threadFlows[threadId] ?: return CoreActionResult.Rejected("Thread not found.")
+        synchronized(flow) {
+            val current = flow.value ?: return CoreActionResult.Rejected("Thread not found.")
+            val request = current.pendingUserInputs.find { it.requestId == requestId } ?: return CoreActionResult.Rejected("Question no longer open.")
+            if (request.responseCapability != RequestResponseCapability.LIVE || !current.canOperateThread || !isConnectedProvider()) return CoreActionResult.Unavailable("This connection cannot submit answers.")
+            if (dismiss && !request.dismissible) return CoreActionResult.Rejected("Question cannot be dismissed.")
+            if (!dismiss && (answers == null || request.questions.any { it.required && answers[it.id].isNullOrEmpty() })) return CoreActionResult.Rejected("Fill in the pending answers.")
+            if (!dismiss && answers != null) {
+                if (answers.keys.any { key -> request.questions.none { it.id == key } }) return CoreActionResult.Rejected("Unknown question.")
+                if (request.questions.any { question ->
+                    val values = answers[question.id].orEmpty()
+                    values.any { it.isBlank() } || (!question.multiSelect && values.size > 1) ||
+                        (!question.allowCustomAnswer && values.any { value -> question.options.none { (it.value ?: it.label.trim()) == value } })
+                }) return CoreActionResult.Rejected("Invalid answer.")
+            }
+            val answer = answers?.values?.flatten()?.joinToString(", ")
+            flow.value = current.copy(pendingUserInputs = current.pendingUserInputs.filterNot { it.requestId == requestId }, items = current.items.filterNot { dismiss && it.ask?.askId == requestId }.map { item ->
+                val ask = item.ask
+                if (ask?.askId == requestId && answer != null) item.copy(ask = ask.copy(selectedAnswer = answer)) else item
+            })
+        }
+        return CoreActionResult.Accepted
+    }
+
+    fun loadOlderThreadHistory(threadId: String): CoreActionResult {
+        val flow = threadFlows[threadId] ?: return CoreActionResult.Rejected("Thread not found.")
+        synchronized(flow) {
+            val current = flow.value ?: return CoreActionResult.Rejected("Thread not found.")
+            if (!isConnectedProvider()) return CoreActionResult.Unavailable("Reconnect to load older messages.")
+            if (!current.hasMoreHistory) return CoreActionResult.Accepted
+            val older = olderItems.remove(threadId) ?: return CoreActionResult.Rejected("Older history unavailable.")
+            val feed = current.feed?.let { existing ->
+                val firstTime = existing.entries.firstOrNull()?.let { entry ->
+                    when (entry) {
+                        is ThreadFeedSourceEntry.Message -> entry.message.createdAt
+                        is ThreadFeedSourceEntry.Activity -> entry.activity.createdAt
+                    }
+                } ?: 0L
+                val earlier = older.asReversed().mapIndexed { index, item ->
+                    ThreadFeedSourceEntry.Message(
+                        ThreadFeedMessage(item, runId = null, createdAt = firstTime - older.size + index),
+                    )
+                }
+                existing.copy(entries = earlier + existing.entries)
+            }
+            flow.value = current.copy(items = current.items + older, feed = feed, hasMoreHistory = false)
         }
         return CoreActionResult.Accepted
     }
@@ -233,7 +354,9 @@ internal class PreviewThreadStore(
     }
 
     fun hasPendingDecisions(threadId: String): Boolean {
-        val items = threadFlows[threadId]?.value?.items.orEmpty()
+        val snapshot = threadFlows[threadId]?.value
+        if (snapshot?.pendingApprovals?.isNotEmpty() == true || snapshot?.pendingUserInputs?.isNotEmpty() == true) return true
+        val items = snapshot?.items.orEmpty()
         return items.any {
             it.approval?.decisionState == InlineDecisionState.PENDING ||
                 (it.ask != null && it.ask.selectedAnswer == null)

@@ -358,9 +358,25 @@ internal object PreviewFixtures {
             modelLabel = "Claude Sonnet 4",
             isStreaming = true,
             unreadBelowCount = 1,
+            hasMoreHistory = true,
             composerSelection = ComposerSelection(),
             availableModels = defaultModels,
             suggestions = defaultSuggestions,
+            pendingApprovals = listOf(PendingApproval(
+                requestId = "appr-release-1",
+                kind = ProviderRequestKind.COMMAND,
+                detail = "Run unsigned preview release build and 16 KB alignment check.",
+            )),
+            pendingUserInputs = listOf(PendingUserInput(
+                requestId = "ask-privacy-1",
+                dismissible = true,
+                questions = listOf(UserInputQuestion(
+                    id = "privacy",
+                    header = "Notification privacy",
+                    question = "Default lock-screen notification visibility?",
+                    options = listOf(UserInputOption("Safe generic (Recommended)"), UserInputOption("Thread title only")),
+                )),
+            )),
             items = listOf(
                 // Reverse layout: index 0 is newest (bottom of feed).
                 ThreadFeedItem(

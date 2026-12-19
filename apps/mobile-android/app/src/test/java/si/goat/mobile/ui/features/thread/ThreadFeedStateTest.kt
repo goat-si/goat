@@ -58,4 +58,18 @@ class ThreadFeedStateTest {
         assertTrue((rows(reply).last() as ThreadFeedRow.Message).showsAssistantMeta)
         assertFalse((rows(reply.copy(item = reply.item.copy(isStreaming = true))).last() as ThreadFeedRow.Message).showsAssistantMeta)
     }
+
+    @Test fun streamingDeltasDoNotRerunPresenter() {
+        val client = PreviewGoatCoreClient()
+        val threadId = "thread-m3b"
+        val state = ThreadFeedState()
+        val source = client.observeThread(threadId).value!!.feed!!
+        val first = state.rows(source)
+        repeat(20) { index ->
+            client.emitStreamingDelta(threadId, "delta $index")
+            assertEquals(first, state.rows(client.observeThread(threadId).value!!.feed!!))
+        }
+        assertEquals("delta 19", client.observeStreamingDelta(threadId).value)
+        assertEquals(1, state.presentationCount)
+    }
 }

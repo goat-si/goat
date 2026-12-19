@@ -25,4 +25,28 @@ class ThreadWorkLogSummaryTest {
         val thought = ThreadFeedActivity("1", 0, "r", kind = ThreadFeedItemKind.REASONING, lifecycle = ThreadFeedLifecycle.COMPLETED, label = "thought")
         assertEquals("Thought (×2)", summarizeThreadWork(listOf(thought, thought.copy(id = "2"))).summary)
     }
+
+    @Test fun exploredMergesReadSearchAndList() {
+        val items = listOf(
+            item("1", ThreadFeedToolAction.READ, listOf("a")),
+            item("2", ThreadFeedToolAction.READ, listOf("a", "b")),
+            item("3", ThreadFeedToolAction.CODE_SEARCH),
+            item("4", ThreadFeedToolAction.LIST),
+        )
+        assertEquals("Explored 2 files, 1 search, 1 list", summarizeThreadWork(items).summary)
+        assertEquals(ThreadWorkGlyph.SEARCH, threadWorkGlyph(items))
+        assertEquals(ThreadWorkGlyph.FILE, threadWorkGlyph(listOf(items.first())))
+    }
+
+    @Test fun threePhrasesSummarizeRemainingActions() {
+        val items = listOf(
+            item("1", ThreadFeedToolAction.COMMAND), item("2", ThreadFeedToolAction.EDIT),
+            item("3", ThreadFeedToolAction.SEARCH), item("4", ThreadFeedToolAction.OTHER),
+            item("5", ThreadFeedToolAction.UPDATE),
+        )
+        assertEquals(
+            "Ran 1 command, changed 1 file, searched the web 1 time, and performed 2 other actions",
+            summarizeThreadWork(items).summary,
+        )
+    }
 }

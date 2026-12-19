@@ -6,7 +6,7 @@ import si.goat.mobile.core.*
 object ThreadFeedPresenter {
     fun rows(source: ThreadFeedSource, disclosure: ThreadFeedDisclosure): List<ThreadFeedRow> {
         val grouped = groupAdjacentActivities(source.entries)
-        val folds = deriveRunFolds(grouped, source.latestRun, source.runlessWorkActive)
+        val folds = deriveRunFolds(grouped, source.latestRun, source.runlessWorkActive, source.timingKnown)
         val hidden = folds.values.filter { it.runId !in disclosure.folds }.flatMap { it.hiddenEntryIds }.toSet()
         val lastReplies = mutableMapOf<String, String>()
         var runless: String? = null
@@ -19,6 +19,12 @@ object ThreadFeedPresenter {
             }
         }
         val activeRun = source.latestRun?.takeIf { it.isUnsettled }?.runId
+        val failedRuns = grouped.mapNotNull { entry ->
+            (entry as? ThreadFeedGroupedEntry.Group)?.group?.takeIf { group ->
+                group.activities.any { it.isSevereProviderError }
+            }?.runId
+        }.toMutableSet()
+        source.latestRun?.takeIf { it.status == ThreadFeedRunStatus.FAILED }?.let { failedRuns.add(it.runId) }
         val working = source.activeWorkStartedAt != null && source.latestRun?.status != ThreadFeedRunStatus.PREPARING
         val result = mutableListOf<ThreadFeedRow>()
         var workingInserted = false
@@ -50,7 +56,11 @@ object ThreadFeedPresenter {
                 workingInserted = true
             }
             folds[id]?.let { fold ->
-                result.add(ThreadFeedRow.RunFold("run-fold:${fold.runId}", fold, fold.runId in disclosure.folds))
+                val checkpoint = source.entries.asSequence().filterIsInstance<ThreadFeedSourceEntry.Message>()
+                    .mapNotNull { it.message.checkpoint }.lastOrNull { it.runId == fold.runId }
+                result.add(
+                    ThreadFeedRow.RunFold("run-fold:${fold.runId}", fold, fold.runId in disclosure.folds, checkpoint),
+                )
             }
             if (id in hidden) return@forEach
             when (entry) {
@@ -58,9 +68,27 @@ object ThreadFeedPresenter {
                     val message = entry.message
                     val settled = message.item.kind == ThreadMessageKind.ASSISTANT && !message.item.isStreaming &&
                         (activeRun == null || message.runId != activeRun) && message.item.id in lastReplies.values
-                    result.add(ThreadFeedRow.Message("message:${message.item.id}", message, settled))
+                    val checkpointOnFold = message.checkpoint != null && folds.values.any {
+                        it.runId == message.checkpoint.runId
+                    }
+                    val presentedMessage = if (checkpointOnFold) message.copy(checkpoint = null) else message
+                    result.add(ThreadFeedRow.Message("message:${message.item.id}", presentedMessage, settled))
                 }
-                is ThreadFeedGroupedEntry.Group -> appendGroup(result, entry.group, disclosure, activeRun, working)
+                is ThreadFeedGroupedEntry.Group -> {
+                    if (entry.group.runId in failedRuns || entry.group.activities.any { it.isSevereProviderError }) {
+                        entry.group.activities.forEach { activity ->
+                            if (activity.isSevereProviderError) {
+                                result.add(ThreadFeedRow.ErrorRow(
+                                    "error:${activity.id}", activity.detail ?: activity.label, activity.isUsageLimit,
+                                ))
+                            } else {
+                                result.add(ThreadFeedRow.WorkRow("work-row:${activity.id}", activity))
+                            }
+                        }
+                    } else {
+                        appendGroup(result, entry.group, disclosure, activeRun, working)
+                    }
+                }
             }
         }
         if (working && !workingInserted) {
@@ -71,9 +99,48 @@ object ThreadFeedPresenter {
             (row is ThreadFeedRow.WorkGroup && row.live) || (row is ThreadFeedRow.WorkRow && row.live)
         }
         if (working && source.latestRun?.turnEnded != true && !streaming && !liveActivity) {
-            result.add(ThreadFeedRow.Thinking("live-activity-row", "Thinking"))
+            // RN threadActivity.ts:1469-1488 counts only subagents at the active run's tail.
+            var waiting = 0
+            for (entry in grouped.asReversed()) {
+                if (entry is ThreadFeedGroupedEntry.Message && entry.message.runId == activeRun &&
+                    entry.message.item.kind == ThreadMessageKind.ASSISTANT && !entry.message.item.isStreaming
+                ) continue
+                val group = (entry as? ThreadFeedGroupedEntry.Group)?.group ?: break
+                if (activeRun == null || group.runId != activeRun ||
+                    group.activities.any { it.kind != ThreadFeedItemKind.SUBAGENT }
+                ) break
+                waiting += group.activities.count { it.subagent?.status?.isActive == true }
+            }
+            val label = when (waiting) {
+                0 -> "Thinking"
+                1 -> "Waiting on a subagent"
+                else -> "Waiting on $waiting subagents"
+            }
+            result.add(ThreadFeedRow.Thinking("live-activity-row", label))
         }
-        return result
+        // RN PendingMessageWaitReason.tsx:125-136; the native outbox has queued/sending/failed states.
+        source.outbox.forEach { item ->
+            result.add(ThreadFeedRow.PendingMessage(
+                "pending:${item.id}", item, item.errorReason,
+                canRetry = item.errorReason == "Attachment upload failed. Retry to send this message.",
+                canCancel = item.status != OutboxStatus.SENDING,
+            ))
+        }
+        // RN IsolatedFeedEntry.tsx:12-47 joins visible assistant segments for the terminal footer.
+        val segments = result.filterIsInstance<ThreadFeedRow.Message>()
+            .filter { it.message.item.kind == ThreadMessageKind.ASSISTANT && it.message.runId != null }
+            .groupBy { it.message.runId }
+        return result.map { row ->
+            if (row !is ThreadFeedRow.Message || !row.showsAssistantMeta || row.message.runId == null) {
+                return@map row
+            }
+            val responseText = segments[row.message.runId].orEmpty().map { it.message.item.body.trim() }
+                .filter { it.isNotEmpty() }.joinToString("\n\n").ifEmpty { row.message.item.body }
+            // RN thread-feed/assistantReader.ts:6-18 gates Read on the complete visible response.
+            val canRead = row.message.lifecycle == ThreadFeedLifecycle.COMPLETED &&
+                row.message.runId !in failedRuns && responseText.length >= 800
+            row.copy(canRead = canRead, responseText = responseText)
+        }
     }
 
     private fun appendGroup(
@@ -98,20 +165,36 @@ object ThreadFeedPresenter {
         val id = "work-group:${group.id}"
         val live = working && visible.any { it.lifecycle == ThreadFeedLifecycle.IN_PROGRESS && it.runId == activeRun }
         if (visible.size == 1 && visible[0].kind != ThreadFeedItemKind.REASONING) {
-            result.add(ThreadFeedRow.WorkRow("work-toggle:$id", visible[0], id, live))
+            result.add(ThreadFeedRow.WorkRow(
+                "work-toggle:$id", visible[0], id, live, expanded = visible[0].id in disclosure.rows,
+            ))
             return
         }
         val expanded = id in disclosure.groups
         val summary = if (live) {
-            visible.last().liveLabel ?: visible.last().label
+            val last = visible.last()
+            last.liveLabel ?: if (last.kind == ThreadFeedItemKind.REASONING) "Thinking" else last.label
         } else {
             summarizeThreadWork(visible).summary
         }
-        result.add(ThreadFeedRow.WorkGroup("work-toggle:$id", id, visible, summary, expanded, live))
+        val thought = visible.lastOrNull { it.kind == ThreadFeedItemKind.REASONING && it.isStreaming }
+            ?.detail?.lineSequence()?.firstOrNull()?.trim()?.replace(Regex("^[#*\\s]+|[*\\s]+$"), "")
+        val counts = visible.mapNotNull { it.lineCounts }
+        val lineCounts = counts.takeIf { it.isNotEmpty() }?.let {
+            ThreadFeedLineCounts(it.sumOf { count -> count.additions }, it.sumOf { count -> count.deletions })
+        }
+        result.add(ThreadFeedRow.WorkGroup(
+            "work-toggle:$id", id, visible, summary, expanded, live,
+            visible.any { it.outcome == ThreadFeedActivityOutcome.FAILURE }, thought, lineCounts,
+            threadWorkGlyph(visible),
+        ))
         if (expanded) {
             visible.forEach { activity ->
                 result.add(
-                    ThreadFeedRow.WorkRow("work-row:${activity.id}", activity, live = live && activity == visible.last()),
+                    ThreadFeedRow.WorkRow(
+                        "work-row:${activity.id}", activity, live = live && activity == visible.last(),
+                        expanded = activity.id in disclosure.rows,
+                    ),
                 )
             }
         }

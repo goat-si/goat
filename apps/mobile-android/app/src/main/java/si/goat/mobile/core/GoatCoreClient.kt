@@ -79,6 +79,13 @@ interface GoatCoreClient {
         selection: ComposerSelection,
     ): CoreActionResult
 
+    /** RN `apps/mobile/src/state/use-selected-thread-requests.ts:335-525`; history: `features/threads/ThreadFeed.tsx:714-716,773-779`. */
+    suspend fun respondToApproval(threadId: String, requestId: String, decision: ProviderApprovalDecision): CoreActionResult
+    suspend fun submitUserInput(threadId: String, requestId: String, answers: Map<String, List<String>>): CoreActionResult
+    suspend fun dismissUserInput(threadId: String, requestId: String): CoreActionResult
+    suspend fun forkThreadFromMessage(threadId: String, messageId: String): Pair<CoreActionResult, String?>
+    suspend fun loadOlderThreadHistory(threadId: String): CoreActionResult
+
     suspend fun respondToInlineApproval(
         threadId: String,
         approvalId: String,

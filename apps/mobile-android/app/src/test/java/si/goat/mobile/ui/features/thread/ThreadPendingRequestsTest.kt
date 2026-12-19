@@ -26,6 +26,18 @@ class ThreadPendingRequestsTest {
         assertFalse(canRespondToApproval(request.copy(responseCapability = RequestResponseCapability.NOT_RESUMABLE), true, false, false, setOf("r")))
     }
 
+    @Test fun userInputRequiresLivePendingOpenAndOperableRequest() {
+        val request = PendingUserInput("r", emptyList())
+        assertTrue(canRespondToUserInput(request, true, false, false, setOf("r")))
+        assertFalse(canRespondToUserInput(request, true, false, false, emptySet()))
+        assertFalse(canRespondToUserInput(request, false, false, false, setOf("r")))
+        assertFalse(canRespondToUserInput(request, true, true, false, setOf("r")))
+        assertFalse(canRespondToUserInput(request, true, false, true, setOf("r")))
+        assertFalse(canRespondToUserInput(
+            request.copy(responseCapability = RequestResponseCapability.NOT_RESUMABLE), true, false, false, setOf("r"),
+        ))
+    }
+
     @Test fun optionsEditDraftAndAnswersRequireEveryQuestion() {
         val question = UserInputQuestion("q", "Choose", "Choose one", listOf(UserInputOption("A"), UserInputOption("B")))
         val request = PendingUserInput("r", listOf(question))

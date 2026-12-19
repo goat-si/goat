@@ -40,4 +40,17 @@ class ThreadWorkLogGroupingTest {
         val ids = result.flatMap { (it as ThreadFeedGroupedEntry.Group).group.activities.map { item -> item.id } }
         assertEquals(listOf("failed", "idle", "other", "agent"), ids)
     }
+
+    @Test fun subagentsSplitOnProviderTurnAndFromNormalWork() {
+        fun subagent(id: String, turn: String) = ThreadFeedSourceEntry.Activity(
+            ThreadFeedActivity(
+                id, 0, "r", kind = ThreadFeedItemKind.SUBAGENT, lifecycle = ThreadFeedLifecycle.COMPLETED,
+                label = id, subagent = ThreadFeedSubagent(id, id, ThreadFeedSubagentStatus.COMPLETED, "Done", turn),
+            ),
+        )
+        val groups = groupAdjacentActivities(listOf(
+            subagent("a", "turn-1"), subagent("b", "turn-1"), subagent("c", "turn-2"), activity("d"),
+        )).map { (it as ThreadFeedGroupedEntry.Group).group.activities.map(ThreadFeedActivity::id) }
+        assertEquals(listOf(listOf("a", "b"), listOf("c"), listOf("d")), groups)
+    }
 }

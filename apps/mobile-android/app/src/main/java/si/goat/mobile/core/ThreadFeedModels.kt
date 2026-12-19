@@ -14,7 +14,9 @@ enum class ThreadFeedItemKind {
 }
 
 enum class ThreadFeedLifecycle { IN_PROGRESS, COMPLETED, FAILED, DECLINED, STOPPED, IDLE }
-enum class ThreadFeedToolAction { READ, LIST, EDIT, COMMAND, THREAD_CREATE, BROWSER, DEVICE, CODE_SEARCH, SEARCH, OTHER, UPDATE }
+enum class ThreadFeedToolAction {
+    READ, LIST, EDIT, COMMAND, THREAD_CREATE, BROWSER, DEVICE, CODE_SEARCH, SEARCH, OTHER, UPDATE,
+}
 data class ThreadFeedLineCounts(val additions: Int, val deletions: Int)
 enum class ThreadFeedSubagentStatus {
     PENDING, RUNNING, WAITING, COMPLETED, FAILED, IDLE, STOPPED;
@@ -65,8 +67,11 @@ data class ThreadFeedActivity(
     val isSevereProviderError get() = kind == ThreadFeedItemKind.ERROR && lifecycle == ThreadFeedLifecycle.FAILED
     val isProminent get() = isProminentItem || isSevereProviderError
     val outcome: ThreadFeedActivityOutcome? get() = when {
-        kind == ThreadFeedItemKind.ERROR && lifecycle == ThreadFeedLifecycle.FAILED -> if (isUsageLimit) ThreadFeedActivityOutcome.NEUTRAL else ThreadFeedActivityOutcome.FAILURE
-        kind == ThreadFeedItemKind.ERROR -> if (lifecycle == ThreadFeedLifecycle.COMPLETED) ThreadFeedActivityOutcome.SUCCESS else ThreadFeedActivityOutcome.NEUTRAL
+        kind == ThreadFeedItemKind.ERROR && lifecycle == ThreadFeedLifecycle.FAILED ->
+            if (isUsageLimit) ThreadFeedActivityOutcome.NEUTRAL else ThreadFeedActivityOutcome.FAILURE
+        kind == ThreadFeedItemKind.ERROR ->
+            if (lifecycle == ThreadFeedLifecycle.COMPLETED) ThreadFeedActivityOutcome.SUCCESS
+            else ThreadFeedActivityOutcome.NEUTRAL
         indicatesFailure -> ThreadFeedActivityOutcome.FAILURE
         kind == ThreadFeedItemKind.NOTIFICATION || !kind.isToolLike -> null
         lifecycle == ThreadFeedLifecycle.FAILED -> ThreadFeedActivityOutcome.FAILURE
@@ -96,7 +101,9 @@ sealed interface ThreadFeedSourceEntry {
     data class Message(val message: ThreadFeedMessage) : ThreadFeedSourceEntry
     data class Activity(val activity: ThreadFeedActivity) : ThreadFeedSourceEntry
 }
-enum class ThreadFeedRunStatus { QUEUED, PREPARING, STARTING, RUNNING, WAITING, COMPLETED, FAILED, INTERRUPTED, CANCELLED }
+enum class ThreadFeedRunStatus {
+    QUEUED, PREPARING, STARTING, RUNNING, WAITING, COMPLETED, FAILED, INTERRUPTED, CANCELLED,
+}
 
 /** RN `apps/mobile/src/lib/threadActivity.ts:638-649`. */
 data class ThreadFeedRun(
@@ -107,11 +114,16 @@ data class ThreadFeedRun(
     val turnEnded: Boolean = false,
 ) {
     val isUnsettled get() = status != ThreadFeedRunStatus.QUEUED &&
-        (completedAt == null || status in setOf(ThreadFeedRunStatus.PREPARING, ThreadFeedRunStatus.STARTING, ThreadFeedRunStatus.RUNNING, ThreadFeedRunStatus.WAITING))
+        (completedAt == null || status in setOf(
+            ThreadFeedRunStatus.PREPARING, ThreadFeedRunStatus.STARTING,
+            ThreadFeedRunStatus.RUNNING, ThreadFeedRunStatus.WAITING,
+        ))
 }
 data class ThreadFeedSource(
     val entries: List<ThreadFeedSourceEntry>,
     val latestRun: ThreadFeedRun? = null,
     val activeWorkStartedAt: Long? = null,
     val runlessWorkActive: Boolean = false,
+    val outbox: List<OutboxMessageItem> = emptyList(),
+    val timingKnown: Boolean = true,
 )

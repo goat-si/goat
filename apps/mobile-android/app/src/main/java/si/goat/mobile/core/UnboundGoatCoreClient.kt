@@ -145,6 +145,12 @@ class UnboundGoatCoreClient(
         selection: ComposerSelection,
     ): CoreActionResult = CoreActionResult.Unavailable(unboundReason)
 
+    override suspend fun respondToApproval(threadId: String, requestId: String, decision: ProviderApprovalDecision): CoreActionResult = CoreActionResult.Unavailable(unboundReason)
+    override suspend fun submitUserInput(threadId: String, requestId: String, answers: Map<String, List<String>>): CoreActionResult = CoreActionResult.Unavailable(unboundReason)
+    override suspend fun dismissUserInput(threadId: String, requestId: String): CoreActionResult = CoreActionResult.Unavailable(unboundReason)
+    override suspend fun forkThreadFromMessage(threadId: String, messageId: String): Pair<CoreActionResult, String?> = CoreActionResult.Unavailable(unboundReason) to null
+    override suspend fun loadOlderThreadHistory(threadId: String): CoreActionResult = CoreActionResult.Unavailable(unboundReason)
+
     override suspend fun respondToInlineApproval(
         threadId: String,
         approvalId: String,

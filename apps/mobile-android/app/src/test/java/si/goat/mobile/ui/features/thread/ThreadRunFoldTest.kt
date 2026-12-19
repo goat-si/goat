@@ -57,4 +57,18 @@ class ThreadRunFoldTest {
         assertEquals("r:steer:steer", folds.getValue("later").runId)
         assertEquals("Continued for 3.0s", folds.getValue("later").label)
     }
+
+    @Test fun assistantQuestionContextRemainsVisible() {
+        val context = ThreadFeedGroupedEntry.Message(ThreadFeedMessage(
+            ThreadFeedItem("context", ThreadMessageKind.ASSISTANT, "Bot", "Which option?", "now"),
+            "r", createdAt = 2000,
+        ))
+        val question = ThreadFeedActivity(
+            "question", 3000, "r", kind = ThreadFeedItemKind.USER_INPUT_REQUEST,
+            lifecycle = ThreadFeedLifecycle.COMPLETED, label = "Question", questionAnswer = "yes",
+        )
+        val entry = ThreadFeedGroupedEntry.Group(ThreadFeedActivityGroup("question", 3000, "r", listOf(question)))
+        val folds = deriveRunFolds(listOf(work(), context, entry, reply()), null, false)
+        assertFalse(folds.values.any { "context" in it.hiddenEntryIds })
+    }
 }

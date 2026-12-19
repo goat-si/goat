@@ -30,7 +30,7 @@ class PreviewGoatCoreClient(
     )
     override val pairingState: StateFlow<PairingState> = _pairingState.asStateFlow()
 
-    private val _workspace = MutableStateFlow(buildInitialWorkspace())
+    private val _workspace = MutableStateFlow(buildPreviewInitialWorkspace())
     override val workspace: StateFlow<WorkspaceSnapshot> = _workspace.asStateFlow()
 
     private val threadStore = PreviewThreadStore(
@@ -251,7 +251,9 @@ class PreviewGoatCoreClient(
             return CoreActionResult.Rejected("Inbox item already resolved.")
         }
         if (target.kind == InboxItemKind.APPROVAL) {
-            threadStore.respondToInlineApproval(target.threadId, itemId, approve)
+            val pending = observeThread(target.threadId).value?.pendingApprovals?.any { it.requestId == itemId } == true
+            val result = if (pending) threadStore.respondToApproval(target.threadId, itemId, if (approve) ProviderApprovalDecision.ACCEPT else ProviderApprovalDecision.DECLINE) else threadStore.respondToInlineApproval(target.threadId, itemId, approve)
+            if (result !is CoreActionResult.Accepted) return result
         }
         resolveInboxDecision(itemId, target.threadId, if (approve) "Approved" else "Denied")
         return CoreActionResult.Accepted
@@ -266,7 +268,9 @@ class PreviewGoatCoreClient(
             return CoreActionResult.Rejected("Question already answered.")
         }
         if (target.kind == InboxItemKind.QUESTION) {
-            threadStore.answerInlineAsk(target.threadId, itemId, trimmed)
+            val request = observeThread(target.threadId).value?.pendingUserInputs?.find { it.requestId == itemId }
+            val result = if (request != null) threadStore.submitUserInput(target.threadId, itemId, request.questions.associate { it.id to listOf(trimmed) }, false) else threadStore.answerInlineAsk(target.threadId, itemId, trimmed)
+            if (result !is CoreActionResult.Accepted) return result
         }
         resolveInboxDecision(itemId, target.threadId, "Answered: $trimmed")
         return CoreActionResult.Accepted
@@ -348,12 +352,49 @@ class PreviewGoatCoreClient(
         selection: ComposerSelection,
     ): CoreActionResult = threadStore.updateComposerSelection(threadId, selection)
 
+    override suspend fun respondToApproval(threadId: String, requestId: String, decision: ProviderApprovalDecision): CoreActionResult {
+        val result = threadStore.respondToApproval(threadId, requestId, decision)
+        if (result is CoreActionResult.Accepted) resolveInboxDecision(requestId, threadId, if (decision == ProviderApprovalDecision.ACCEPT || decision == ProviderApprovalDecision.ACCEPT_FOR_SESSION) "Approved" else "Denied")
+        return result
+    }
+
+    override suspend fun submitUserInput(threadId: String, requestId: String, answers: Map<String, List<String>>): CoreActionResult {
+        val result = threadStore.submitUserInput(threadId, requestId, answers, false)
+        if (result is CoreActionResult.Accepted) resolveInboxDecision(requestId, threadId, "Answered")
+        return result
+    }
+
+    override suspend fun dismissUserInput(threadId: String, requestId: String): CoreActionResult {
+        val result = threadStore.submitUserInput(threadId, requestId, null, true)
+        if (result is CoreActionResult.Accepted) resolveInboxDecision(requestId, threadId, "Dismissed")
+        return result
+    }
+
+    override suspend fun forkThreadFromMessage(threadId: String, messageId: String): Pair<CoreActionResult, String?> {
+        val source = observeThread(threadId).value ?: return CoreActionResult.Rejected("Thread not found.") to null
+        val index = source.items.indexOfFirst { it.id == messageId }
+        if (index < 0) return CoreActionResult.Rejected("Message not found.") to null
+        val sourceFeed = source.feed
+        val forkFeed = sourceFeed?.let { feed ->
+            val feedIndex = feed.entries.indexOfFirst { entry -> entry is ThreadFeedSourceEntry.Message && entry.message.item.id == messageId }
+            if (feedIndex < 0) return CoreActionResult.Rejected("Message not found in feed.") to null
+            feed.copy(entries = feed.entries.take(feedIndex + 1), latestRun = null, activeWorkStartedAt = null, runlessWorkActive = false)
+        }
+        val (result, id) = createThread(source.title, null)
+        if (result !is CoreActionResult.Accepted || id == null) return result to id
+        threadStore.putThread(id, source.copy(threadId = id, items = source.items.drop(index), feed = forkFeed, pendingApprovals = emptyList(), pendingUserInputs = emptyList(), outbox = emptyList(), isStreaming = false, hasMoreHistory = false))
+        return result to id
+    }
+
+    override suspend fun loadOlderThreadHistory(threadId: String): CoreActionResult = threadStore.loadOlderThreadHistory(threadId)
+
     override suspend fun respondToInlineApproval(
         threadId: String,
         approvalId: String,
         approve: Boolean,
     ): CoreActionResult {
-        val result = threadStore.respondToInlineApproval(threadId, approvalId, approve)
+        val hasPendingRequest = observeThread(threadId).value?.pendingApprovals?.any { it.requestId == approvalId } == true
+        val result = if (hasPendingRequest) threadStore.respondToApproval(threadId, approvalId, if (approve) ProviderApprovalDecision.ACCEPT else ProviderApprovalDecision.DECLINE) else threadStore.respondToInlineApproval(threadId, approvalId, approve)
         if (result is CoreActionResult.Accepted) {
             resolveInboxDecision(approvalId, threadId, if (approve) "Approved" else "Denied")
         }
@@ -365,7 +406,8 @@ class PreviewGoatCoreClient(
         askId: String,
         answer: String,
     ): CoreActionResult {
-        val result = threadStore.answerInlineAsk(threadId, askId, answer)
+        val request = observeThread(threadId).value?.pendingUserInputs?.find { it.requestId == askId }
+        val result = if (request != null) threadStore.submitUserInput(threadId, askId, request.questions.associate { it.id to listOf(answer.trim()) }, false) else threadStore.answerInlineAsk(threadId, askId, answer)
         if (result is CoreActionResult.Accepted) {
             resolveInboxDecision(askId, threadId, "Answered: ${answer.trim()}")
         }
@@ -534,46 +576,5 @@ class PreviewGoatCoreClient(
         }
     }
 
-    private fun buildInitialWorkspace(): WorkspaceSnapshot {
-        val inbox = PreviewFixtures.initialInboxItems
-        val threads = PreviewFixtures.initialThreadsPageOne
-        val activeHost = PreviewFixtures.initialHosts.first()
-        return WorkspaceSnapshot(
-            connectionState = CoreConnectionState.Connected(
-                environmentId = activeHost.id,
-                environmentName = activeHost.name,
-                transportLabel = activeHost.endpointSummary,
-                routeKind = activeHost.routeKind,
-                latencyMs = activeHost.latencyMs,
-            ),
-            activeEnvironmentName = activeHost.name,
-            accountInitial = "G",
-            needsYouCount = inbox.count { it.bucket == InboxBucket.NEEDS_YOU },
-            bots = PreviewFixtures.initialBots,
-            threads = threads,
-            inboxItems = inbox,
-            librarySections = listOf(
-                LibrarySectionSummary(LibrarySectionId.NOTES, "Notes", "Shared project notes and drafts", 4),
-                LibrarySectionSummary(LibrarySectionId.ARTIFACTS, "Artifacts", "Saved reports, diagrams, and previews", 7),
-                LibrarySectionSummary(LibrarySectionId.PULL_REQUESTS, "Pull Requests", "Open reviews and merge checks", 2),
-                LibrarySectionSummary(LibrarySectionId.MEDIA_STUDIO, "Media Studio", "Generated images and captures", 3),
-                LibrarySectionSummary(LibrarySectionId.USAGE, "Usage", "Provider quotas and token ledger", null),
-                LibrarySectionSummary(
-                    LibrarySectionId.ARCHIVE,
-                    "Archive",
-                    "Archived threads across environments",
-                    threads.count { it.isArchived },
-                ),
-            ),
-            hosts = PreviewFixtures.initialHosts,
-            threadPagination = ThreadPageCursor(nextCursor = "page-2", hasMore = true),
-            cacheSummary = ClientCacheSummary(
-                volatileBytes = 14_680_064L,
-                cachedThreadsCount = threads.size,
-                cachedMessagesCount = 86,
-                durableMetadataPreserved = true,
-            ),
-            isOffline = false,
-        )
-    }
+
 }
