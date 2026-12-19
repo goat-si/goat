@@ -21,7 +21,12 @@ import si.goat.mobile.features.settingssuite.SettingsSuiteService
  */
 class PreviewGoatCoreClient(
     override val penChannel: PenChannel = PenChannel.RELEASE,
-) : GoatCoreClient, PullRequestCoreCalls by PreviewPullRequestCalls() {
+) : GoatCoreClient,
+    PullRequestCoreCalls by PreviewPullRequestCalls(),
+    GitHostCalls by PreviewGitHostCalls(),
+    NotesHostCalls by PreviewNotesHostCalls(),
+    MediaHostCalls by PreviewMediaHostCalls(),
+    ComposerAttachHostCalls by PreviewComposerAttachHostCalls() {
 
     override val pairingHost: si.goat.mobile.core.pairing.PairingHost = si.goat.mobile.core.pairing.PreviewPairingHost()
 

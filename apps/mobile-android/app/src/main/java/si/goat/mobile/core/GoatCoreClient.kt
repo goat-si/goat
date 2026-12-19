@@ -15,7 +15,7 @@ import si.goat.mobile.features.settingssuite.UnconfiguredSettingsSuiteService
  * behind this interface so Compose holds presentation state only and `M3-INT` plugs in live
  * UniFFI handles with zero screen rewrites.
  */
-interface GoatCoreClient : PullRequestCoreCalls {
+interface GoatCoreClient : PullRequestCoreCalls, GitHostCalls, NotesHostCalls, MediaHostCalls, ComposerAttachHostCalls {
     val penChannel: PenChannel
 
     /** Host calls of the RN pairing and connection pages; not attached until the live client provides them. */

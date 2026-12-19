@@ -4,6 +4,7 @@ import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.features.devicepreview.DevicePreviewDestination
 import si.goat.mobile.features.devicepreview.DevicePreviewSource
 import si.goat.mobile.features.devicepreview.isGoatEntryOnTop
+import si.goat.mobile.features.domainkit.registerGitNotesMediaDestinations
 import si.goat.mobile.features.goatbotfull.registerGoatBot
 import si.goat.mobile.features.pullrequests.registerPullRequestDestinations
 import si.goat.mobile.features.remotebrowser.RemoteBrowserDestination
@@ -48,6 +49,7 @@ internal fun GoatDestinationRegistry.registerWorkspaceDestinations(
             onNavigateBack = { navigator.goBack() },
             draftStore = draftStore,
             isPreviewDemoActive = isPreviewDemoActive,
+            routeEnvironmentId = checkNotNull(route.threadRef).environmentId,
             onOpenPullRequests = GoatRoute.ThreadPullRequests(checkNotNull(route.threadRef))
                 .takeIf { navigator.canDraw(it) }
                 ?.let { sheet -> { navigator.navigate(sheet) } },
@@ -58,6 +60,7 @@ internal fun GoatDestinationRegistry.registerWorkspaceDestinations(
     registerPullRequestDestinations(coreClient, draftStore)
     registerSettingsSuite(coreClient) // Wave 12F: Settings list and pages (N3-01)
     registerGoatBot(coreClient) // Wave 12F: GoatBot chat (N2-09)
+    registerGitNotesMediaDestinations(coreClient) // Lane A8: Git sheets, Notes, Media studio
     if (remoteBrowserSource != null) {
         register(GoatRouteName.ThreadBrowserPreview) { route ->
             val browserRoute = route as GoatRoute.ThreadBrowserPreview
