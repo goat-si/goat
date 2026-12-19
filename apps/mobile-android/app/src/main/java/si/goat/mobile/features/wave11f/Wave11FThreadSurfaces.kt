@@ -62,6 +62,7 @@ import si.goat.mobile.features.threadboard.ThreadBoardSheet
 import si.goat.mobile.features.threadboard.ThreadBoardViewModel
 import si.goat.mobile.features.voiceinput.LocalGlobalVoiceInputRegistry
 import si.goat.mobile.features.voiceinput.VoiceInputBar
+import si.goat.mobile.features.voiceinput.VoiceTranscriber
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
@@ -87,6 +88,8 @@ class Wave11FThreadSurfaces(
     val services: Wave11FServices,
     val environmentId: String,
     val threadId: String,
+    /** The transcriber dictation may use, gated by [wave11fDictationTranscriber]; null shows no dictation entry. */
+    val dictationTranscriber: VoiceTranscriber? = null,
 ) {
     val threadRef: GoatThreadRef get() = GoatThreadRef(environmentId, threadId)
 
@@ -147,10 +150,12 @@ fun rememberWave11FThreadSurfaces(
     environmentId: String,
     threadId: String,
 ): Wave11FThreadSurfaces = remember(coreClient, environmentId, threadId) {
+    val services = wave11fServicesFor(coreClient)
     Wave11FThreadSurfaces(
-        services = wave11fServicesFor(coreClient),
+        services = services,
         environmentId = environmentId,
         threadId = threadId,
+        dictationTranscriber = wave11fDictationTranscriber(coreClient, services),
     )
 }
 
@@ -500,7 +505,7 @@ fun Wave11FDictationControl(
     onDraftChange: (String) -> Unit,
     onSend: () -> Unit,
 ) {
-    val transcriber = surfaces.services.thread?.voiceTranscriber ?: return
+    val transcriber = surfaces.dictationTranscriber ?: return
     val ownerKey = wave11fDictationOwnerKey(surfaces.environmentId, surfaces.threadId)
     // A form sheet or a page over the thread unfocuses its dictation, so the app-root edge pill shows (RN useIsFocused).
     val focused = wave11fNavigationFocused(LocalGoatNavigator.current.stack, si.goat.mobile.navigation.LocalGoatEntryKey.current)

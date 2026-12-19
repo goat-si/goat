@@ -26,6 +26,7 @@ import si.goat.mobile.MainActivity
 import si.goat.mobile.contactsheet.ComposeWindowDriver
 import si.goat.mobile.core.UnboundGoatCoreClient
 import si.goat.mobile.features.wave11f.Wave11FServices
+import si.goat.mobile.features.wave11f.Wave11FShowcase
 import si.goat.mobile.features.wave11f.wave11fServicesFor
 import si.goat.mobile.features.wave11f.preview.PreviewVoiceTranscriber
 
@@ -60,6 +61,7 @@ class Wave11FMountRobolectricTest {
     @After
     fun closeWindows() {
         removeWindows()
+        Wave11FShowcase.dictation = false
         ShadowChoreographer.reset()
         ShadowTrace.reset()
     }
@@ -68,6 +70,7 @@ class Wave11FMountRobolectricTest {
     @Test
     fun everyWave11FSurfaceIsReachableFromTheDemoThread() {
         assertSame("no host source, no surface", Wave11FServices.None, wave11fServicesFor(UnboundGoatCoreClient()))
+        Wave11FShowcase.dictation = false
         // An open Material DropdownMenu polls its position every frame; with Robolectric's default unpaused
         // Choreographer each frame schedules the next at once, so looper.idle() never returns until the heap runs out
         // and the window recomposer dies (as DemoContactSheetTest notes). Paused, frames advance only in settle().
@@ -91,7 +94,16 @@ class Wave11FMountRobolectricTest {
         // Preview chips above the composer (RN floating-working-control.tsx:237-241, device/browser-preview-button.tsx:15).
         ui.assertShows("View device")
         ui.assertShows("View 2 browser tabs")
-        // Dictation in the composer (RN ComposerDictationControl.tsx:451).
+        // N13-201: RN Android has no transcriber (native/voiceTranscription.ts:3-12) and its interactive preview demo
+        // offers no dictation, so the demo thread shows none.
+        assertTrue("the interactive demo offers no dictation", findDescription { it == "Start dictation" } == null)
+        // The showcase harness switch turns it on (RN showcase capture, VoiceInputProvider.tsx:51-56): dictation in the
+        // composer (RN ComposerDictationControl.tsx:451) once the thread opens again.
+        Wave11FShowcase.dictation = true
+        controller.get().onBackPressedDispatcher.onBackPressed()
+        ui.settle()
+        ui.click("M3-B Android 4-screen interactive MVP")
+        ui.assertShows("Open Files")
         ui.assertShows("Start dictation")
 
         // Thread actions menu (RN ThreadHeader.tsx:55-76,105-120).

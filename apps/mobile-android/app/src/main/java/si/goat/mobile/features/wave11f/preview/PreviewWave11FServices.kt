@@ -11,6 +11,7 @@ import si.goat.mobile.features.voiceinput.VoiceTranscriber
 import si.goat.mobile.features.wave11f.Wave11FBoardBinding
 import si.goat.mobile.features.wave11f.Wave11FBrowserTab
 import si.goat.mobile.features.wave11f.Wave11FServices
+import si.goat.mobile.features.wave11f.Wave11FShowcase
 import si.goat.mobile.features.wave11f.Wave11FThreadServices
 
 internal const val PREVIEW_WAVE11F_THREAD_ID = "thread-m3b"
@@ -37,7 +38,7 @@ fun previewWave11FServices(): Wave11FServices {
         demoAutomationFeed = demoAutomationFeed,
         demoBoardBinding = PreviewThreadBoardBinding(),
         historySearch = PreviewHistorySearchClient(),
-        voiceTranscriber = PreviewVoiceTranscriber(),
+        showcaseTranscriber = PreviewVoiceTranscriber(),
     )
     return Wave11FServices(
         remoteBrowserSource = remoteBrowserSource,
@@ -51,8 +52,15 @@ private class PreviewWave11FThreadServices(
     private val demoAutomationFeed: MutableStateFlow<List<AutomationFeedEntry>>,
     demoBoardBinding: Wave11FBoardBinding,
     override val historySearch: HistorySearchClient,
-    override val voiceTranscriber: VoiceTranscriber,
+    private val showcaseTranscriber: VoiceTranscriber,
 ) : Wave11FThreadServices {
+
+    /**
+     * N13-201: RN's interactive preview demo offers no dictation on Android; only the showcase capture does
+     * (VoiceInputProvider.tsx:51-56). The demo transcriber is served only under [Wave11FShowcase.dictation].
+     */
+    override val voiceTranscriber: VoiceTranscriber?
+        get() = if (Wave11FShowcase.dictation) showcaseTranscriber else null
 
     private val emptyTabs = MutableStateFlow<List<Wave11FBrowserTab>>(emptyList()).asStateFlow()
     private val emptyFeed = MutableStateFlow<List<AutomationFeedEntry>>(emptyList()).asStateFlow()

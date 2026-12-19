@@ -66,6 +66,25 @@ class Wave11FServices(
 
 private val servicesByClient = WeakHashMap<GoatCoreClient, Wave11FServices>()
 
+/**
+ * The render and showcase harness switch (RN's showcase capture, VoiceInputProvider.tsx:51-56,
+ * mobilePreviewDemo.ts:284-335). Only headless evidence and showcase tests set it; the app never does.
+ */
+object Wave11FShowcase {
+    /** Lets the demo client offer dictation so the harness can draw the voice bar and the edge pill. */
+    @Volatile
+    var dictation: Boolean = false
+}
+
+/**
+ * The transcriber the thread's dictation may use, or null to show no dictation entry. RN Android has no transcriber
+ * (native/voiceTranscription.ts:3-12) and counts voice as available only with a local transcriber or in showcase mode
+ * (VoiceAvailabilityObserver.tsx:38), so a live client never offers dictation on Android, whatever its services carry,
+ * and the interactive demo offers it only under the showcase switch.
+ */
+fun wave11fDictationTranscriber(coreClient: GoatCoreClient, services: Wave11FServices): VoiceTranscriber? =
+    if (coreClient is PreviewGoatCoreClient && Wave11FShowcase.dictation) services.thread?.voiceTranscriber else null
+
 /** The services for [coreClient], one instance per client so the shell and every thread screen share state. */
 fun wave11fServicesFor(coreClient: GoatCoreClient): Wave11FServices = synchronized(servicesByClient) {
     servicesByClient.getOrPut(coreClient) {

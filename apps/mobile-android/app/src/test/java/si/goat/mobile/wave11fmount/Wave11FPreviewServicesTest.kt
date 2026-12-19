@@ -68,6 +68,7 @@ class Wave11FPreviewServicesTest {
     @After
     fun tearDown() {
         Dispatchers.resetMain()
+        si.goat.mobile.features.wave11f.Wave11FShowcase.dictation = false
     }
 
     @Test
@@ -445,6 +446,8 @@ class Wave11FPreviewServicesTest {
 
     @Test
     fun demoVoiceTranscriberCompletesFullDictationFlow() = runTest {
+        // N13-201: the demo transcriber is served only to the render and showcase harness.
+        si.goat.mobile.features.wave11f.Wave11FShowcase.dictation = true
         val services = previewWave11FServices()
         val transcriber = requireNotNull(services.thread?.voiceTranscriber)
 
