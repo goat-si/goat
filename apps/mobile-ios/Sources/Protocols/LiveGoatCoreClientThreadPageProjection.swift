@@ -118,8 +118,8 @@ extension LiveGoatCoreClientProjections {
                 id: id, role: role, authorLabel: author, body: text, timestampLabel: "",
                 isStreaming: (entry["streaming"] as? Bool) ?? (entry["isStreaming"] as? Bool) ?? false,
                 createdAt: entryCreatedAt, updatedAt: entryUpdatedAt ?? entryCreatedAt,
-                attachments: attachments,
-                inlineApproval: inlineApproval, askRequest: askRequest
+                inlineApproval: inlineApproval, askRequest: askRequest,
+                attachments: attachments
             ))
         }
 
