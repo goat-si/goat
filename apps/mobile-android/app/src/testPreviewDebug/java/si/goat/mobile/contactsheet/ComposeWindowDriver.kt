@@ -81,6 +81,14 @@ internal class ComposeWindowDriver(private val frameClock: BroadcastFrameClock? 
         settle()
     }
 
+    fun clickContaining(label: String) {
+        val node = nodesByWindow().asReversed().asSequence().flatMap { it.asSequence() }
+            .firstOrNull { isClickable(it) && labelsOf(it).any { text -> text.contains(label) } }
+            ?: throw AssertionError("No clickable node containing '$label'. Clickable now:\n" + describeClickables())
+        check(node.config[SemanticsActions.OnClick].action!!.invoke())
+        settle()
+    }
+
     fun scrollVertically(distance: Float) {
         val node = nodesByWindow().asReversed().asSequence().flatMap { it.asSequence() }
             .firstOrNull { it.config.getOrNull(SemanticsActions.ScrollBy)?.action != null && it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) != null }

@@ -123,9 +123,9 @@ class WorkspaceNavigationRobolectricTest {
 
     private fun afterRecreationBackClosesTheDiffBeforeThePullRequestsPage() {
         val controller = launch()
-        ui.click("Library")
-        ui.click("Pull Requests")
-        ui.click("Android inline review and decisions")
+        ui.click("M3-B Android 4-screen interactive MVP")
+        ui.click("Open PRs")
+        ui.clickContaining("Android inline review and decisions")
         ui.click("Activity")
         ui.assertShows("All activity")
         controller.recreate()
@@ -136,7 +136,7 @@ class WorkspaceNavigationRobolectricTest {
         ui.assertShows("All activity")
         controller.get().onBackPressedDispatcher.onBackPressed()
         ui.settle()
-        ui.assertShows("All PRs")
+        ui.assertShows("Open Files")
         controller.pause().stop().destroy()
         removeWindowsExcept(keep = null)
     }
@@ -213,16 +213,16 @@ class WorkspaceNavigationRobolectricTest {
             dispatcher.onBackPressed()
             ui.settle()
         }
-        ui.click("Library")
-        ui.click("Pull Requests")
-        ui.assertShows("Pull requests")
-        ui.click("Android inline review and decisions")
+        ui.click("M3-B Android 4-screen interactive MVP")
+        ui.click("Open PRs")
+        ui.assertShows("Linked pull requests")
+        ui.clickContaining("Android inline review and decisions")
         ui.assertShows("Overview")
-        // The pull request is a card over the list (Stack.tsx:718-724), so Back lands on the list.
+        // The thread sheet replaces itself with the pull request; Back returns to the thread.
         back()
-        ui.assertShows("All PRs")
+        ui.assertShows("Open Files")
         back()
-        ui.assertShows("Workspace library")
+        ui.assertShows("Load older threads")
         controller.pause().stop().destroy()
         removeWindowsExcept(keep = null)
     }

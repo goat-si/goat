@@ -20,9 +20,9 @@ internal val WALK: List<WalkStep> = listOf(
     { ui, shot, _ -> ui.click("Bots"); ui.assertShows("Android Release Bot"); shot("02-bots") },
     { ui, shot, _ -> ui.click("Inbox"); ui.assertShows("Approve preview release build check"); shot("03-inbox") },
     { ui, shot, _ -> ui.click("Library"); ui.assertShows("Memory"); shot("04-library") },
-    { ui, shot, _ -> ui.click("Threads"); ui.click("M3-B Android 4-screen interactive MVP"); ui.click("Open PRs"); ui.assertShows("fix(relay): tighten reconnect backoff jitter"); shot("05-pull-requests") },
-    { ui, shot, _ -> ui.click("#6436"); ui.assertShows("Inspect Diff (18 files)"); shot("06-pull-request-detail") },
-    { ui, shot, _ -> ui.click("Inspect Diff (18 files)"); ui.assertShows("Changed files"); shot("07-diff-viewer") },
+    { ui, shot, _ -> ui.click("Threads"); ui.click("M3-B Android 4-screen interactive MVP"); ui.click("Open PRs"); ui.assertShows("Linked pull requests"); shot("05-pull-requests") },
+    { ui, shot, _ -> ui.clickContaining("Android inline review and decisions"); ui.assertShows("Overview"); shot("06-pull-request-detail") },
+    { ui, shot, _ -> ui.click("Activity"); ui.assertShows("All activity"); shot("07-pull-request-activity") },
     { ui, shot, back -> back(); back(); ui.click("Archived"); ui.assertShows("Legacy SecureStore AES-GCM key verification"); shot("08-archive") },
     // RN titles the pairing page Change machine when a hub is saved.
     { ui, shot, _ -> ui.click("Account and connections"); ui.assertShows("Change machine"); shot("14-pairing") },
