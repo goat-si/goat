@@ -239,21 +239,22 @@ class QuestionAttachmentsLogicTest {
             vm.addQuestionAttachments("ask-privacy-1", "ask-privacy-1", listOf(att1))
             vm.addQuestionAttachments("ask-privacy-1", "q-second", listOf(att2))
 
-            vm.submitAskAnswer("ask-privacy-1")
+            // A question card submits its own question's attachments only (review: no unkeyed list across questions).
+            vm.submitAskAnswer("ask-privacy-1", questionId = "ask-privacy-1")
             assertEquals(1, calls.size)
             assertEquals("", calls.first().first)
-            assertEquals(listOf("shot-1", "spec-1"), calls.first().second.map { it.id })
+            assertEquals(listOf("shot-1"), calls.first().second.map { it.id })
             // Failed submission preserves question attachment drafts
             assertEquals(1, vm.uiState.value.questionAttachments("ask-privacy-1", "ask-privacy-1").size)
             assertEquals(1, vm.uiState.value.questionAttachments("ask-privacy-1", "q-second").size)
 
-            // Retry once online succeeds and clears all question attachment drafts for that ask
+            // Retry once online succeeds and clears only that question's drafts
             shouldFail = false
             vm.retryAskAnswer("ask-privacy-1")
             assertEquals(2, calls.size)
-            assertEquals(listOf("shot-1", "spec-1"), calls.last().second.map { it.id })
+            assertEquals(listOf("shot-1"), calls.last().second.map { it.id })
             assertTrue(vm.uiState.value.questionAttachments("ask-privacy-1", "ask-privacy-1").isEmpty())
-            assertTrue(vm.uiState.value.questionAttachments("ask-privacy-1", "q-second").isEmpty())
+            assertEquals(1, vm.uiState.value.questionAttachments("ask-privacy-1", "q-second").size)
         }
 
     @OptIn(ExperimentalCoroutinesApi::class)

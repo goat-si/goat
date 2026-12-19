@@ -160,6 +160,8 @@ data class PendingAskRetry(
     val fromDraft: Boolean,
     val draftRevision: Long,
     val attachments: List<ComposerAttachment> = emptyList(),
+    /** The question card that submitted; its attachments alone travel with the answer. */
+    val questionId: String? = null,
 )
 
 internal data class ThreadAskSubmissionReservation(
@@ -169,6 +171,7 @@ internal data class ThreadAskSubmissionReservation(
     val fromDraft: Boolean,
     val draftRevision: Long,
     val attachments: List<ComposerAttachment> = emptyList(),
+    val questionKey: QuestionAttachmentKey = QuestionAttachmentKey(askId = askId, questionId = askId),
 )
 
 data class ActiveTriggerQuery(
@@ -327,15 +330,15 @@ class ThreadDraftStore(
         threadId: String,
         askId: String,
         explicitAnswer: String?,
+        questionId: String = askId,
     ): ThreadAskSubmissionReservation? = synchronized(lock) {
         val flow = getOrCreateLocked(threadId)
         val current = flow.value
         if (askId in current.inFlightActionTokens) return null
         val fromDraft = explicitAnswer == null
         val answer = (explicitAnswer ?: current.draftAskAnswers[askId].orEmpty()).trim()
-        val askAttachments = current.draftQuestionAttachments.entries
-            .filter { (key, _) -> key.askId == askId }
-            .flatMap { (_, list) -> list }
+        val questionKey = QuestionAttachmentKey(askId = askId, questionId = questionId)
+        val askAttachments = current.draftQuestionAttachments[questionKey].orEmpty()
         if (answer.isEmpty() && askAttachments.isEmpty()) return null
         val revision = current.draftAskRevisions[askId] ?: 0L
         val token = nextReservationToken.incrementAndGet()
@@ -348,6 +351,7 @@ class ThreadDraftStore(
                     fromDraft = fromDraft,
                     draftRevision = revision,
                     attachments = askAttachments,
+                    questionId = questionId,
                 )
             ),
         )
@@ -358,6 +362,7 @@ class ThreadDraftStore(
             fromDraft = fromDraft,
             draftRevision = revision,
             attachments = askAttachments,
+            questionKey = questionKey,
         )
     }
 
@@ -379,7 +384,7 @@ class ThreadDraftStore(
         }
         val shouldClearAttachments = accepted && currentRevision == reservation.draftRevision
         val nextQuestionAttachments = if (shouldClearAttachments) {
-            current.draftQuestionAttachments.filterKeys { it.askId != reservation.askId }
+            current.draftQuestionAttachments - reservation.questionKey
         } else {
             current.draftQuestionAttachments
         }

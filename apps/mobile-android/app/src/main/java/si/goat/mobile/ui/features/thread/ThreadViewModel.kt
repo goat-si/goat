@@ -509,13 +509,14 @@ class ThreadViewModel(
      * tracking: only clears the exact submitted draft revision on acceptance, and suppresses Retry
      * on local blank-input validation errors.
      */
-    fun submitAskAnswer(askId: String, explicitAnswer: String? = null) {
+    /** [questionId] is the submitting question card; only its attachments are sent (one card per question). */
+    fun submitAskAnswer(askId: String, explicitAnswer: String? = null, questionId: String = askId) {
         if (!scope.isActive) return
         val currentDraft = store.get(threadId)
         val trimmedCandidate = (explicitAnswer ?: currentDraft.draftAskAnswers[askId].orEmpty()).trim()
-        val askAttachments = currentDraft.draftQuestionAttachments.entries
-            .filter { (key, _) -> key.askId == askId }
-            .flatMap { (_, list) -> list }
+        val askAttachments = currentDraft.draftQuestionAttachments[
+            QuestionAttachmentKey(askId = askId, questionId = questionId),
+        ].orEmpty()
         if (trimmedCandidate.isEmpty() && askAttachments.isEmpty()) {
             val message = "Select or type an answer first."
             store.mutate(threadId) { current ->
@@ -538,7 +539,7 @@ class ThreadViewModel(
             chrome.update { it.copy(feedbackMessage = message) }
             return
         }
-        val reservation = store.tryReserveAskSubmission(threadId, askId, explicitAnswer) ?: return
+        val reservation = store.tryReserveAskSubmission(threadId, askId, explicitAnswer, questionId) ?: return
         chrome.update { it.copy(feedbackMessage = null) }
 
         val job = scope.launch {
@@ -655,10 +656,11 @@ class ThreadViewModel(
 
     fun retryAskAnswer(askId: String) {
         val pending = store.get(threadId).lastAskSubmissions[askId] ?: return
+        val questionId = pending.questionId ?: askId
         if (pending.fromDraft) {
-            submitAskAnswer(askId, explicitAnswer = null)
+            submitAskAnswer(askId, explicitAnswer = null, questionId = questionId)
         } else {
-            submitAskAnswer(askId, explicitAnswer = pending.answer)
+            submitAskAnswer(askId, explicitAnswer = pending.answer, questionId = questionId)
         }
     }
 
