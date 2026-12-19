@@ -520,30 +520,42 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     }
 
     public func setThreadPinned(threadID: String, isPinned: Bool) async throws -> ThreadSummary {
-        let (envID, rawThreadID) = try resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
-        let params = LiveGoatCoreClientProjections.encodeJSON(["threadId": rawThreadID])
+        let target = try resolveThreadListTarget(for: threadID, remoteCapability: \.remoteThreadCommands)
+        var params: [String: Any] = ["threadId": target.rawThreadID]
+        if let machine = target.remoteMachineWire { params["machine"] = machine }
         _ = try await performCanonicalRPC(
-            environmentID: envID,
+            environmentID: target.transportEnvironmentID,
             method: isPinned ? "pin_thread" : "unpin_thread",
-            paramsJSON: params,
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
             clientRequestID: UUID().uuidString
         )
-        return try await fetchThreadSummary(environmentID: envID, rawThreadID: rawThreadID, fallbackPinned: isPinned, fallbackArchived: nil)
+        return try await fetchThreadSummary(
+            environmentID: target.remoteMachineNodeID ?? target.transportEnvironmentID,
+            rawThreadID: target.rawThreadID,
+            fallbackPinned: isPinned,
+            fallbackArchived: nil
+        )
     }
 
     public func setThreadArchived(threadID: String, isArchived: Bool) async throws -> ThreadSummary {
-        let (envID, rawThreadID) = try resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
-        let params = LiveGoatCoreClientProjections.encodeJSON([
-            "threadId": rawThreadID,
+        let target = try resolveThreadListTarget(for: threadID, remoteCapability: \.remoteDeleteArchive)
+        var params: [String: Any] = [
+            "threadId": target.rawThreadID,
             "archived": isArchived,
-        ])
+        ]
+        if let machine = target.remoteMachineWire { params["machine"] = machine }
         _ = try await performCanonicalRPC(
-            environmentID: envID,
+            environmentID: target.transportEnvironmentID,
             method: "archive_thread",
-            paramsJSON: params,
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
             clientRequestID: UUID().uuidString
         )
-        return try await fetchThreadSummary(environmentID: envID, rawThreadID: rawThreadID, fallbackPinned: nil, fallbackArchived: isArchived)
+        return try await fetchThreadSummary(
+            environmentID: target.remoteMachineNodeID ?? target.transportEnvironmentID,
+            rawThreadID: target.rawThreadID,
+            fallbackPinned: nil,
+            fallbackArchived: isArchived
+        )
     }
 
     // MARK: - Library & Settings
