@@ -6,9 +6,6 @@
     <string name="library_rn_045741aa62df51f8" formatted="false">Все</string>
     <string name="library_rn_b0308ee4fec094fa" formatted="false">Все боты</string>
     <string name="library_rn_85337a8f34354a48" formatted="false">Вся память</string>
-    <string name="library_rn_33eef0a69af81792" formatted="false">Артефакт</string>
-    <string name="library_rn_d8b0c1af2cbad0b4" formatted="false">Артефакт удалён</string>
-    <string name="library_rn_817047065121ef0c" formatted="false">Артефакты</string>
     <string name="library_rn_6f4688ccf252a697" formatted="false">Артефакты, открытые при подключении, останутся доступны здесь офлайн.</string>
     <string name="library_rn_e8a964f0f4075d9d" formatted="false">Попросить изменить</string>
     <string name="library_rn_bd6a35d33bac10f7" formatted="false">Попросить забыть</string>
@@ -16,7 +13,6 @@
     <string name="library_rn_ea97530c0bf20ad4" formatted="false">Попросите {botName} запомнить постоянное правило.</string>
     <string name="library_rn_d894f6cb29f7a3ea" formatted="false">Назад</string>
     <string name="library_rn_dfc1404fccbaa3c6" formatted="false">Назад ко всем папкам памяти</string>
-    <string name="library_rn_409a463059e18e71" formatted="false">Назад к артефактам</string>
     <string name="library_rn_62cbf9043d61cf0c" formatted="false">Назад к списку памяти</string>
     <string name="library_rn_085f3d64c434cafd" formatted="false">Боты</string>
     <string name="library_rn_f99900fbf35e23cf" formatted="false">Просмотреть файлы</string>
@@ -40,7 +36,6 @@
     <string name="library_rn_cba3e832ece50257" formatted="false">Файлы</string>
     <string name="library_rn_5aec39a4f29af9f7" formatted="false">Файлы недоступны для этого устройства.</string>
     <string name="library_rn_08a45c3604bb4bbc" formatted="false">Заполнить сообщение</string>
-    <string name="library_rn_b10e0ade06466967" formatted="false">Фильтр артефактов по названию</string>
     <string name="library_rn_e1c705f72a9e64f9" formatted="false">Фильтровать библиотеку</string>
     <string name="library_rn_77e91b75b4c4bb98" formatted="false">Фильтровать файлы памяти</string>
     <string name="library_rn_f0a7952b06406d21" formatted="false">Фильтровать проекты по имени или пути</string>
@@ -105,7 +100,6 @@
     <string name="library_rn_36f32bd159bdc0d1" formatted="false">Сканировать QR-код</string>
     <string name="library_rn_c08e133553116463" formatted="false">Сканировать QR-код подключения</string>
     <string name="library_rn_6808a1aa26da6220" formatted="false">Отсканируйте QR-код компьютера, чтобы просматривать папки и файлы рабочей области с телефона.</string>
-    <string name="library_rn_a06bcf36fb37b91d" formatted="false">Поиск артефактов</string>
     <string name="library_rn_3cc30b3af2b72eb4" formatted="false">Поиск по памяти</string>
     <string name="library_rn_165511761be2855c" formatted="false">Поиск проектов</string>
     <string name="library_rn_15d8ad64ebd578a1" formatted="false">Поделиться</string>

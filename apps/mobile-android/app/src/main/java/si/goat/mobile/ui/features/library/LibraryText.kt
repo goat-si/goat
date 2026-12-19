@@ -14,9 +14,6 @@ internal fun libraryText(english: String): String {
         "All" -> R.string.library_rn_045741aa62df51f8
         "All bots" -> R.string.library_rn_b0308ee4fec094fa
         "All memory" -> R.string.library_rn_85337a8f34354a48
-        "Artifact" -> R.string.library_rn_33eef0a69af81792
-        "Artifact deleted" -> R.string.library_rn_d8b0c1af2cbad0b4
-        "Artifacts" -> R.string.library_rn_817047065121ef0c
         "Artifacts you open while connected stay readable here offline." -> R.string.library_rn_6f4688ccf252a697
         "Ask to change" -> R.string.library_rn_e8a964f0f4075d9d
         "Ask to forget" -> R.string.library_rn_bd6a35d33bac10f7
@@ -24,7 +21,6 @@ internal fun libraryText(english: String): String {
         "Ask {botName} to remember a standing rule." -> R.string.library_rn_ea97530c0bf20ad4
         "Back" -> R.string.library_rn_d894f6cb29f7a3ea
         "Back to all memory folders" -> R.string.library_rn_dfc1404fccbaa3c6
-        "Back to artifacts" -> R.string.library_rn_409a463059e18e71
         "Back to memory list" -> R.string.library_rn_62cbf9043d61cf0c
         "Bots" -> R.string.library_rn_085f3d64c434cafd
         "Browse files" -> R.string.library_rn_f99900fbf35e23cf
@@ -48,7 +44,6 @@ internal fun libraryText(english: String): String {
         "Files" -> R.string.library_rn_cba3e832ece50257
         "Files are not available for this machine." -> R.string.library_rn_5aec39a4f29af9f7
         "Fill message" -> R.string.library_rn_08a45c3604bb4bbc
-        "Filter artifacts by title" -> R.string.library_rn_b10e0ade06466967
         "Filter library" -> R.string.library_rn_e1c705f72a9e64f9
         "Filter memory files" -> R.string.library_rn_77e91b75b4c4bb98
         "Filter projects by name or path" -> R.string.library_rn_f0a7952b06406d21
@@ -113,7 +108,6 @@ internal fun libraryText(english: String): String {
         "Scan QR code" -> R.string.library_rn_36f32bd159bdc0d1
         "Scan pairing QR code" -> R.string.library_rn_c08e133553116463
         "Scan your desktop QR code to inspect workspace folders and files from your phone." -> R.string.library_rn_6808a1aa26da6220
-        "Search artifacts" -> R.string.library_rn_a06bcf36fb37b91d
         "Search memory" -> R.string.library_rn_3cc30b3af2b72eb4
         "Search projects" -> R.string.library_rn_165511761be2855c
         "Share" -> R.string.library_rn_15d8ad64ebd578a1

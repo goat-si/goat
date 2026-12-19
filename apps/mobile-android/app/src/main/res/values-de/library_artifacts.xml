@@ -6,9 +6,6 @@
     <string name="library_rn_045741aa62df51f8" formatted="false">Alle</string>
     <string name="library_rn_b0308ee4fec094fa" formatted="false">Alle Bots</string>
     <string name="library_rn_85337a8f34354a48" formatted="false">Gesamter Speicher</string>
-    <string name="library_rn_33eef0a69af81792" formatted="false">Artefakt</string>
-    <string name="library_rn_d8b0c1af2cbad0b4" formatted="false">Artefakt gelöscht</string>
-    <string name="library_rn_817047065121ef0c" formatted="false">Artefakte</string>
     <string name="library_rn_6f4688ccf252a697" formatted="false">Artefakte, die du verbunden öffnest, bleiben hier offline lesbar.</string>
     <string name="library_rn_e8a964f0f4075d9d" formatted="false">Änderung anfragen</string>
     <string name="library_rn_bd6a35d33bac10f7" formatted="false">Vergessen anfragen</string>
@@ -16,7 +13,6 @@
     <string name="library_rn_ea97530c0bf20ad4" formatted="false">Bitte {botName}, sich eine feste Regel zu merken.</string>
     <string name="library_rn_d894f6cb29f7a3ea" formatted="false">Zurück</string>
     <string name="library_rn_dfc1404fccbaa3c6" formatted="false">Zurück zu allen Speicherordnern</string>
-    <string name="library_rn_409a463059e18e71" formatted="false">Zurück zu den Artefakten</string>
     <string name="library_rn_62cbf9043d61cf0c" formatted="false">Zurück zur Speicherliste</string>
     <string name="library_rn_085f3d64c434cafd" formatted="false">Bots</string>
     <string name="library_rn_f99900fbf35e23cf" formatted="false">Dateien durchsuchen</string>
@@ -40,7 +36,6 @@
     <string name="library_rn_cba3e832ece50257" formatted="false">Dateien</string>
     <string name="library_rn_5aec39a4f29af9f7" formatted="false">Dateien sind für diesen Computer nicht verfügbar.</string>
     <string name="library_rn_08a45c3604bb4bbc" formatted="false">Nachricht ausfüllen</string>
-    <string name="library_rn_b10e0ade06466967" formatted="false">Artefakte nach Titel filtern</string>
     <string name="library_rn_e1c705f72a9e64f9" formatted="false">Bibliothek filtern</string>
     <string name="library_rn_77e91b75b4c4bb98" formatted="false">Speicherdateien filtern</string>
     <string name="library_rn_f0a7952b06406d21" formatted="false">Projekte nach Name oder Pfad filtern</string>
@@ -105,7 +100,6 @@
     <string name="library_rn_36f32bd159bdc0d1" formatted="false">QR-Code scannen</string>
     <string name="library_rn_c08e133553116463" formatted="false">Kopplungs-QR-Code scannen</string>
     <string name="library_rn_6808a1aa26da6220" formatted="false">Scanne den QR-Code deines Desktops, um Arbeitsbereichsordner und Dateien vom Handy aus anzusehen.</string>
-    <string name="library_rn_a06bcf36fb37b91d" formatted="false">Artefakte durchsuchen</string>
     <string name="library_rn_3cc30b3af2b72eb4" formatted="false">Gedächtnis durchsuchen</string>
     <string name="library_rn_165511761be2855c" formatted="false">Projekte durchsuchen</string>
     <string name="library_rn_15d8ad64ebd578a1" formatted="false">Teilen</string>

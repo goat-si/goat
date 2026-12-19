@@ -6,9 +6,6 @@
     <string name="library_rn_045741aa62df51f8" formatted="false">全部</string>
     <string name="library_rn_b0308ee4fec094fa" formatted="false">所有机器人</string>
     <string name="library_rn_85337a8f34354a48" formatted="false">全部记忆</string>
-    <string name="library_rn_33eef0a69af81792" formatted="false">工件</string>
-    <string name="library_rn_d8b0c1af2cbad0b4" formatted="false">工件已删除</string>
-    <string name="library_rn_817047065121ef0c" formatted="false">产物</string>
     <string name="library_rn_6f4688ccf252a697" formatted="false">联网时打开过的产物在离线时仍可在此阅读。</string>
     <string name="library_rn_e8a964f0f4075d9d" formatted="false">请求修改</string>
     <string name="library_rn_bd6a35d33bac10f7" formatted="false">请求遗忘</string>
@@ -16,7 +13,6 @@
     <string name="library_rn_ea97530c0bf20ad4" formatted="false">请让 {botName} 记住一条固定规则。</string>
     <string name="library_rn_d894f6cb29f7a3ea" formatted="false">返回</string>
     <string name="library_rn_dfc1404fccbaa3c6" formatted="false">返回所有记忆文件夹</string>
-    <string name="library_rn_409a463059e18e71" formatted="false">返回产物列表</string>
     <string name="library_rn_62cbf9043d61cf0c" formatted="false">返回记忆列表</string>
     <string name="library_rn_085f3d64c434cafd" formatted="false">机器人</string>
     <string name="library_rn_f99900fbf35e23cf" formatted="false">浏览文件</string>
@@ -40,7 +36,6 @@
     <string name="library_rn_cba3e832ece50257" formatted="false">文件</string>
     <string name="library_rn_5aec39a4f29af9f7" formatted="false">此设备无法使用文件。</string>
     <string name="library_rn_08a45c3604bb4bbc" formatted="false">填入消息</string>
-    <string name="library_rn_b10e0ade06466967" formatted="false">按标题筛选产物</string>
     <string name="library_rn_e1c705f72a9e64f9" formatted="false">筛选资料库</string>
     <string name="library_rn_77e91b75b4c4bb98" formatted="false">筛选记忆文件</string>
     <string name="library_rn_f0a7952b06406d21" formatted="false">按名称或路径筛选项目</string>
@@ -105,7 +100,6 @@
     <string name="library_rn_36f32bd159bdc0d1" formatted="false">扫描二维码</string>
     <string name="library_rn_c08e133553116463" formatted="false">扫描配对二维码</string>
     <string name="library_rn_6808a1aa26da6220" formatted="false">扫描桌面端二维码，即可在手机上查看工作区文件夹和文件。</string>
-    <string name="library_rn_a06bcf36fb37b91d" formatted="false">搜索产物</string>
     <string name="library_rn_3cc30b3af2b72eb4" formatted="false">搜索记忆</string>
     <string name="library_rn_165511761be2855c" formatted="false">搜索项目</string>
     <string name="library_rn_15d8ad64ebd578a1" formatted="false">分享</string>

@@ -6,9 +6,6 @@
     <string name="library_rn_045741aa62df51f8" formatted="false">Todos</string>
     <string name="library_rn_b0308ee4fec094fa" formatted="false">Todos os bots</string>
     <string name="library_rn_85337a8f34354a48" formatted="false">Toda a memória</string>
-    <string name="library_rn_33eef0a69af81792" formatted="false">Artefato</string>
-    <string name="library_rn_d8b0c1af2cbad0b4" formatted="false">Artefato excluído</string>
-    <string name="library_rn_817047065121ef0c" formatted="false">Artefatos</string>
     <string name="library_rn_6f4688ccf252a697" formatted="false">Os artefatos que você abrir conectado continuam legíveis aqui offline.</string>
     <string name="library_rn_e8a964f0f4075d9d" formatted="false">Pedir alteração</string>
     <string name="library_rn_bd6a35d33bac10f7" formatted="false">Pedir para esquecer</string>
@@ -16,7 +13,6 @@
     <string name="library_rn_ea97530c0bf20ad4" formatted="false">Peça a {botName} para lembrar uma regra permanente.</string>
     <string name="library_rn_d894f6cb29f7a3ea" formatted="false">Voltar</string>
     <string name="library_rn_dfc1404fccbaa3c6" formatted="false">Voltar para todas as pastas de memória</string>
-    <string name="library_rn_409a463059e18e71" formatted="false">Voltar aos artefatos</string>
     <string name="library_rn_62cbf9043d61cf0c" formatted="false">Voltar para a lista de memória</string>
     <string name="library_rn_085f3d64c434cafd" formatted="false">Bots</string>
     <string name="library_rn_f99900fbf35e23cf" formatted="false">Navegar pelos arquivos</string>
@@ -40,7 +36,6 @@
     <string name="library_rn_cba3e832ece50257" formatted="false">Arquivos</string>
     <string name="library_rn_5aec39a4f29af9f7" formatted="false">Os arquivos não estão disponíveis para esta máquina.</string>
     <string name="library_rn_08a45c3604bb4bbc" formatted="false">Preencher mensagem</string>
-    <string name="library_rn_b10e0ade06466967" formatted="false">Filtrar artefatos por título</string>
     <string name="library_rn_e1c705f72a9e64f9" formatted="false">Filtrar biblioteca</string>
     <string name="library_rn_77e91b75b4c4bb98" formatted="false">Filtrar arquivos de memória</string>
     <string name="library_rn_f0a7952b06406d21" formatted="false">Filtrar projetos por nome ou caminho</string>
@@ -105,7 +100,6 @@
     <string name="library_rn_36f32bd159bdc0d1" formatted="false">Escanear código QR</string>
     <string name="library_rn_c08e133553116463" formatted="false">Escanear código QR de pareamento</string>
     <string name="library_rn_6808a1aa26da6220" formatted="false">Escaneie o código QR do seu computador para inspecionar pastas e arquivos do espaço de trabalho pelo celular.</string>
-    <string name="library_rn_a06bcf36fb37b91d" formatted="false">Pesquisar artefatos</string>
     <string name="library_rn_3cc30b3af2b72eb4" formatted="false">Buscar na memória</string>
     <string name="library_rn_165511761be2855c" formatted="false">Buscar projetos</string>
     <string name="library_rn_15d8ad64ebd578a1" formatted="false">Compartilhar</string>

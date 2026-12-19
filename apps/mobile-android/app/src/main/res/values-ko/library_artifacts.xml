@@ -6,9 +6,6 @@
     <string name="library_rn_045741aa62df51f8" formatted="false">전체</string>
     <string name="library_rn_b0308ee4fec094fa" formatted="false">모든 봇</string>
     <string name="library_rn_85337a8f34354a48" formatted="false">전체 메모리</string>
-    <string name="library_rn_33eef0a69af81792" formatted="false">아티팩트</string>
-    <string name="library_rn_d8b0c1af2cbad0b4" formatted="false">아티팩트를 삭제했습니다</string>
-    <string name="library_rn_817047065121ef0c" formatted="false">아티팩트</string>
     <string name="library_rn_6f4688ccf252a697" formatted="false">연결된 동안 연 아티팩트는 오프라인에서도 여기서 읽을 수 있어요.</string>
     <string name="library_rn_e8a964f0f4075d9d" formatted="false">수정 요청</string>
     <string name="library_rn_bd6a35d33bac10f7" formatted="false">잊기 요청</string>
@@ -16,7 +13,6 @@
     <string name="library_rn_ea97530c0bf20ad4" formatted="false">{botName}에게 계속 지킬 규칙을 기억해 달라고 말해 보세요.</string>
     <string name="library_rn_d894f6cb29f7a3ea" formatted="false">뒤로</string>
     <string name="library_rn_dfc1404fccbaa3c6" formatted="false">모든 메모리 폴더로 돌아가기</string>
-    <string name="library_rn_409a463059e18e71" formatted="false">아티팩트 목록으로 돌아가기</string>
     <string name="library_rn_62cbf9043d61cf0c" formatted="false">메모리 목록으로 돌아가기</string>
     <string name="library_rn_085f3d64c434cafd" formatted="false">봇</string>
     <string name="library_rn_f99900fbf35e23cf" formatted="false">파일 보기</string>
@@ -40,7 +36,6 @@
     <string name="library_rn_cba3e832ece50257" formatted="false">파일</string>
     <string name="library_rn_5aec39a4f29af9f7" formatted="false">이 기기에서는 파일을 사용할 수 없습니다.</string>
     <string name="library_rn_08a45c3604bb4bbc" formatted="false">메시지 채우기</string>
-    <string name="library_rn_b10e0ade06466967" formatted="false">제목으로 아티팩트 필터링</string>
     <string name="library_rn_e1c705f72a9e64f9" formatted="false">라이브러리 필터</string>
     <string name="library_rn_77e91b75b4c4bb98" formatted="false">메모리 파일 필터</string>
     <string name="library_rn_f0a7952b06406d21" formatted="false">이름이나 경로로 프로젝트 찾기</string>
@@ -105,7 +100,6 @@
     <string name="library_rn_36f32bd159bdc0d1" formatted="false">QR 코드 스캔</string>
     <string name="library_rn_c08e133553116463" formatted="false">연결 QR 코드 스캔</string>
     <string name="library_rn_6808a1aa26da6220" formatted="false">데스크톱의 QR 코드를 스캔하면 휴대폰에서 작업 공간 폴더와 파일을 볼 수 있어요.</string>
-    <string name="library_rn_a06bcf36fb37b91d" formatted="false">아티팩트 검색</string>
     <string name="library_rn_3cc30b3af2b72eb4" formatted="false">메모리 검색</string>
     <string name="library_rn_165511761be2855c" formatted="false">프로젝트 검색</string>
     <string name="library_rn_15d8ad64ebd578a1" formatted="false">공유</string>

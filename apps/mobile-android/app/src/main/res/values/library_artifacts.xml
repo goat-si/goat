@@ -6,9 +6,6 @@
     <string name="library_rn_045741aa62df51f8" formatted="false">All</string>
     <string name="library_rn_b0308ee4fec094fa" formatted="false">All bots</string>
     <string name="library_rn_85337a8f34354a48" formatted="false">All memory</string>
-    <string name="library_rn_33eef0a69af81792" formatted="false">Artifact</string>
-    <string name="library_rn_d8b0c1af2cbad0b4" formatted="false">Artifact deleted</string>
-    <string name="library_rn_817047065121ef0c" formatted="false">Artifacts</string>
     <string name="library_rn_6f4688ccf252a697" formatted="false">Artifacts you open while connected stay readable here offline.</string>
     <string name="library_rn_e8a964f0f4075d9d" formatted="false">Ask to change</string>
     <string name="library_rn_bd6a35d33bac10f7" formatted="false">Ask to forget</string>
@@ -16,7 +13,6 @@
     <string name="library_rn_ea97530c0bf20ad4" formatted="false">Ask {botName} to remember a standing rule.</string>
     <string name="library_rn_d894f6cb29f7a3ea" formatted="false">Back</string>
     <string name="library_rn_dfc1404fccbaa3c6" formatted="false">Back to all memory folders</string>
-    <string name="library_rn_409a463059e18e71" formatted="false">Back to artifacts</string>
     <string name="library_rn_62cbf9043d61cf0c" formatted="false">Back to memory list</string>
     <string name="library_rn_085f3d64c434cafd" formatted="false">Bots</string>
     <string name="library_rn_f99900fbf35e23cf" formatted="false">Browse files</string>
@@ -40,7 +36,6 @@
     <string name="library_rn_cba3e832ece50257" formatted="false">Files</string>
     <string name="library_rn_5aec39a4f29af9f7" formatted="false">Files are not available for this machine.</string>
     <string name="library_rn_08a45c3604bb4bbc" formatted="false">Fill message</string>
-    <string name="library_rn_b10e0ade06466967" formatted="false">Filter artifacts by title</string>
     <string name="library_rn_e1c705f72a9e64f9" formatted="false">Filter library</string>
     <string name="library_rn_77e91b75b4c4bb98" formatted="false">Filter memory files</string>
     <string name="library_rn_f0a7952b06406d21" formatted="false">Filter projects by name or path</string>
@@ -105,7 +100,6 @@
     <string name="library_rn_36f32bd159bdc0d1" formatted="false">Scan QR code</string>
     <string name="library_rn_c08e133553116463" formatted="false">Scan pairing QR code</string>
     <string name="library_rn_6808a1aa26da6220" formatted="false">Scan your desktop QR code to inspect workspace folders and files from your phone.</string>
-    <string name="library_rn_a06bcf36fb37b91d" formatted="false">Search artifacts</string>
     <string name="library_rn_3cc30b3af2b72eb4" formatted="false">Search memory</string>
     <string name="library_rn_165511761be2855c" formatted="false">Search projects</string>
     <string name="library_rn_15d8ad64ebd578a1" formatted="false">Share</string>

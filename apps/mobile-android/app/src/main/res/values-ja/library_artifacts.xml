@@ -6,9 +6,6 @@
     <string name="library_rn_045741aa62df51f8" formatted="false">すべて</string>
     <string name="library_rn_b0308ee4fec094fa" formatted="false">すべてのボット</string>
     <string name="library_rn_85337a8f34354a48" formatted="false">すべてのメモリ</string>
-    <string name="library_rn_33eef0a69af81792" formatted="false">アーティファクト</string>
-    <string name="library_rn_d8b0c1af2cbad0b4" formatted="false">アーティファクトを削除しました</string>
-    <string name="library_rn_817047065121ef0c" formatted="false">アーティファクト</string>
     <string name="library_rn_6f4688ccf252a697" formatted="false">接続中に開いたアーティファクトは、オフラインでもここで読めます。</string>
     <string name="library_rn_e8a964f0f4075d9d" formatted="false">変更を依頼</string>
     <string name="library_rn_bd6a35d33bac10f7" formatted="false">忘却を依頼</string>
@@ -16,7 +13,6 @@
     <string name="library_rn_ea97530c0bf20ad4" formatted="false">{botName}に常時適用するルールを記憶するよう依頼してください。</string>
     <string name="library_rn_d894f6cb29f7a3ea" formatted="false">戻る</string>
     <string name="library_rn_dfc1404fccbaa3c6" formatted="false">すべてのメモリフォルダに戻る</string>
-    <string name="library_rn_409a463059e18e71" formatted="false">アーティファクト一覧に戻る</string>
     <string name="library_rn_62cbf9043d61cf0c" formatted="false">メモリ一覧に戻る</string>
     <string name="library_rn_085f3d64c434cafd" formatted="false">ボット</string>
     <string name="library_rn_f99900fbf35e23cf" formatted="false">ファイルを閲覧</string>
@@ -40,7 +36,6 @@
     <string name="library_rn_cba3e832ece50257" formatted="false">ファイル</string>
     <string name="library_rn_5aec39a4f29af9f7" formatted="false">このマシンではファイルを利用できません。</string>
     <string name="library_rn_08a45c3604bb4bbc" formatted="false">メッセージを入力</string>
-    <string name="library_rn_b10e0ade06466967" formatted="false">タイトルでアーティファクトを絞り込む</string>
     <string name="library_rn_e1c705f72a9e64f9" formatted="false">ライブラリを絞り込む</string>
     <string name="library_rn_77e91b75b4c4bb98" formatted="false">メモリファイルを絞り込む</string>
     <string name="library_rn_f0a7952b06406d21" formatted="false">名前またはパスでプロジェクトを絞り込む</string>
@@ -105,7 +100,6 @@
     <string name="library_rn_36f32bd159bdc0d1" formatted="false">QRコードをスキャン</string>
     <string name="library_rn_c08e133553116463" formatted="false">ペアリングQRコードをスキャン</string>
     <string name="library_rn_6808a1aa26da6220" formatted="false">デスクトップのQRコードをスキャンすると、スマートフォンからワークスペースのフォルダーやファイルを確認できます。</string>
-    <string name="library_rn_a06bcf36fb37b91d" formatted="false">アーティファクトを検索</string>
     <string name="library_rn_3cc30b3af2b72eb4" formatted="false">メモリを検索</string>
     <string name="library_rn_165511761be2855c" formatted="false">プロジェクトを検索</string>
     <string name="library_rn_15d8ad64ebd578a1" formatted="false">共有</string>
