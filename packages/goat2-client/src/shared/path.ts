@@ -1,3 +1,5 @@
+import { isJsWhitespace, trailingRunStart, trimEndChars, type LinearScanMeter } from "./linearText.ts";
+
 export function isWindowsDrivePath(value: string): boolean {
   return /^[a-zA-Z]:([/\\]|$)/.test(value);
 }
@@ -40,8 +42,8 @@ function trimTrailingPathSeparators(value: string): string {
     return value;
   }
   const trimmed = value.startsWith("/")
-    ? value.replace(/\/+$/g, "")
-    : value.replace(/[\\/]+$/g, "");
+    ? trimEndChars(value, "/")
+    : trimEndChars(value, "/\\");
   if (trimmed.length === 0) {
     return value;
   }
@@ -70,7 +72,8 @@ const MSYS_DRIVE_PATH = /^\/(?:cygdrive\/)?([A-Za-z])(?=\/|$)(.*)$/su;
 export function msysDrivePathToWindows(value: string): string | null {
   const match = MSYS_DRIVE_PATH.exec(value.trim());
   if (match === null) return null;
-  const rest = (match[2] ?? "").replace(/[\\/]+/gu, "\\").replace(/\\+$/u, "");
+  // One backward pass replaces the unanchored trailing-backslash regex.
+  const rest = trimEndChars((match[2] ?? "").replace(/[\\/]+/gu, "\\"), "\\");
   return `${(match[1] ?? "").toUpperCase()}:${rest || "\\"}`;
 }
 
@@ -156,7 +159,7 @@ export function stripSlashPrefixedWindowsDrive(path: string): string {
 }
 
 export function fileBasename(path: string): string {
-  const trimmed = path.replace(/[/\\]+$/, "");
+  const trimmed = trimEndChars(path, "/\\");
   if (trimmed.length === 0) return path;
   const separatorIndex = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
   return separatorIndex >= 0 ? trimmed.slice(separatorIndex + 1) : trimmed;
@@ -178,14 +181,15 @@ export function workspaceRelativeFilePath(
   const normalizedPath = caseInsensitive
     ? stripSlashPrefixedWindowsDrive(path.replaceAll("\\", "/"))
     : path;
-  const normalizedRoot = (
+  const normalizedRoot = trimEndChars(
     caseInsensitive
       ? stripSlashPrefixedWindowsDrive(workspaceRoot.replaceAll("\\", "/"))
-      : workspaceRoot
-  ).replace(/\/+$/, "");
+      : workspaceRoot,
+    "/",
+  );
   const pathForCompare = caseInsensitive ? normalizedPath.toLowerCase() : normalizedPath;
   const rootForCompare = caseInsensitive ? normalizedRoot.toLowerCase() : normalizedRoot;
-  if (pathForCompare.replace(/\/+$/, "") === rootForCompare) return ".";
+  if (trimEndChars(pathForCompare, "/") === rootForCompare) return ".";
   if (!pathForCompare.startsWith(`${rootForCompare}/`)) return null;
   const relativePath = normalizedPath.slice(normalizedRoot.length + 1);
   // `/repo/../x` starts with the root but escapes it; the server rejects that as a workspace path.
@@ -207,8 +211,71 @@ export function isHostPath(value: string): boolean {
   return isAbsolutePath(value) || value.startsWith("~/") || value.startsWith("~\\");
 }
 
+export interface QuotedPathAtEndMatch {
+  readonly index: number;
+  readonly match: string;
+  readonly singleQuoted: string | undefined;
+  readonly doubleQuoted: string | undefined;
+}
+
+/** Replaces `(?:'((?:[^']|'\\'')+)'|"([^"]+)")\s*$` with one backward pass. */
+export function quotedPathAtEnd(
+  text: string,
+  meter?: LinearScanMeter,
+): QuotedPathAtEndMatch | null {
+  const end = trailingRunStart(text, isJsWhitespace, meter);
+  if (end < 2) return null;
+  const closingQuote = text.charAt(end - 1);
+  if (closingQuote !== "'" && closingQuote !== '"') return null;
+
+  if (closingQuote === '"') {
+    for (let index = end - 2; index >= 0; index -= 1) {
+      if (meter) meter.steps += 1;
+      if (text.charAt(index) !== '"') continue;
+      if (index === end - 2) return null;
+      return {
+        index,
+        match: text.slice(index),
+        singleQuoted: undefined,
+        doubleQuoted: text.slice(index + 1, end - 1),
+      };
+    }
+    return null;
+  }
+
+  // Inside single quotes, only the four-character shell apostrophe `'\\''` may contain a quote.
+  // Complete apostrophe tokens are skipped backward; any other quote is the only possible opener.
+  let index = end - 2;
+  let hasContent = false;
+  while (index >= 0) {
+    if (meter) meter.steps += 1;
+    if (text.charAt(index) !== "'") {
+      hasContent = true;
+      index -= 1;
+      continue;
+    }
+    if (
+      index >= 3 &&
+      text.charAt(index - 3) === "'" &&
+      text.charAt(index - 2) === "\\" &&
+      text.charAt(index - 1) === "'"
+    ) {
+      hasContent = true;
+      index -= 4;
+      continue;
+    }
+    if (!hasContent) return null;
+    return {
+      index,
+      match: text.slice(index),
+      singleQuoted: text.slice(index + 1, end - 1),
+      doubleQuoted: undefined,
+    };
+  }
+  return null;
+}
+
 // Finder and Explorer copy a path ready for a shell: `'/a b'`, `/a\'s\ b`, or `"C:\a b"`.
-const QUOTED_PATH_AT_END = /(?:'((?:[^']|'\\'')+)'|"([^"]+)")\s*$/;
 const SHELL_ESCAPE = /\\([\s'"\\()[\]{}<>|&;$`!*?#~^=])/g;
 
 // Folder browsers only navigate `~/` home paths, so a pasted `~\` path is not a replacement.
@@ -226,10 +293,10 @@ export function resolvePastedPath(previous: string, next: string): string {
     : previous.startsWith(next);
   if (isTyping) return next;
 
-  const match = QUOTED_PATH_AT_END.exec(next);
+  const match = quotedPathAtEnd(next);
   // Text before the quote that wasn't in the box is a search, not a folder to paste after.
   if (match && previous.startsWith(next.slice(0, match.index).trimEnd())) {
-    const quoted = match[1]?.replaceAll("'\\''", "'") ?? match[2] ?? "";
+    const quoted = match.singleQuoted?.replaceAll("'\\''", "'") ?? match.doubleQuoted ?? "";
     if (isPastedFolderPath(quoted)) return quoted;
   }
 
@@ -244,6 +311,6 @@ export function resolvePastedPath(previous: string, next: string): string {
 export function resolveWorkspaceFilePath(path: string, workspaceRoot: string): string {
   if (isAbsolutePath(path) || path.startsWith("~/") || path.startsWith("~\\")) return path;
   const isWindows = isWindowsAbsolutePath(workspaceRoot);
-  const base = workspaceRoot.replace(isWindows ? /[/\\]+$/ : /\/+$/, "");
+  const base = trimEndChars(workspaceRoot, isWindows ? "/\\" : "/");
   return isWindows ? `${base}\\${path.replaceAll("/", "\\")}` : `${base}/${path}`;
 }
