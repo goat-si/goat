@@ -30,6 +30,20 @@ class FleetSelectionStoreTest {
         assertEquals("shared", second.stateFlow.value.selectedMachineId)
         assertEquals(listOf("pinned"), first.stateFlow.value.pinnedIds)
     }
+    @Test fun flowSurvivesStoreAndStorageCollection() {
+        val values = mutableMapOf<String, String>()
+        class NamedStorage(private val name: String) : FleetKeyValueStore {
+            override fun get(key: String): String? = values[key]
+            override fun put(key: String, value: String) { values[key] = value }
+            override fun equals(other: Any?) = other is NamedStorage && name == other.name
+            override fun hashCode() = name.hashCode()
+        }
+        fun oldFlow() = FleetSelectionStore(NamedStorage("gc-test")).stateFlow
+        val old = oldFlow()
+        repeat(5) { System.gc(); ByteArray(1024 * 1024) }
+        FleetSelectionStore(NamedStorage("gc-test")).select("new-machine")
+        assertEquals("new-machine", old.value.selectedMachineId)
+    }
     @Test fun concurrentWritesPreserveSelectionAndPins() {
         val storage = InMemoryFleetKeyValueStore()
         val first = FleetSelectionStore(storage)

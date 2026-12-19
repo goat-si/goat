@@ -91,6 +91,7 @@ class FleetSelectionStore(private val storage: FleetKeyValueStore) {
 
     companion object {
         const val KEY = "goat.fleet.ui.v1"
-        private val stores = java.util.WeakHashMap<Any, SharedState>()
+        // SharedPreferences is cached by storage name by Android; retain its holder for the process.
+        private val stores = mutableMapOf<Any, SharedState>()
     }
 }
