@@ -16,9 +16,12 @@ internal class PreviewThreadsListStore(
     private val workspaceProvider: () -> WorkspaceSnapshot,
     private val loadMorePageAction: suspend () -> CoreActionResult,
     private val updateThreadsAction: ((List<ThreadSummary>) -> List<ThreadSummary>) -> Unit,
+    private val archiveThreadAction: suspend (String) -> CoreActionResult = { CoreActionResult.Accepted },
+    private val stopThreadRunAction: suspend (String) -> CoreActionResult = { CoreActionResult.Accepted },
+    private val clockEpochMs: () -> Long = System::currentTimeMillis,
     initialMetadata: Map<String, ThreadListItemMetadata> = defaultPreviewMetadata(),
     initialDrafts: List<PendingThreadDraft> = emptyList(),
-) : ThreadsListClient {
+) : ThreadsListClient, ThreadsListActionsClient {
 
     private val _metadata = MutableStateFlow(initialMetadata)
     override val threadsListMetadata: StateFlow<Map<String, ThreadListItemMetadata>> = _metadata.asStateFlow()
@@ -127,6 +130,249 @@ internal class PreviewThreadsListStore(
             )
         }
         return CoreValueResult.Success(byMachine)
+    }
+
+    override suspend fun settleThread(threadId: String): CoreActionResult {
+        val thread = findThread(threadId) ?: return CoreActionResult.Rejected("Thread not found.")
+        if (workspaceProvider().isOffline) return CoreActionResult.Unavailable("Offline: cannot settle thread.")
+        val now = clockEpochMs()
+        updateMeta(thread) {
+            it.copy(
+                isSettled = true,
+                settledEpochMs = now,
+                snoozedUntilEpochMs = null,
+                snoozedUntilLabel = null,
+                wokeAtEpochMs = null,
+                hasUnseenCompletion = false,
+            )
+        }
+        updateThreadsAction { list ->
+            list.map { if (it.id == threadId) it.copy(isPinned = false, unreadCount = 0) else it }
+        }
+        return CoreActionResult.Accepted
+    }
+
+    override suspend fun unsettleThread(threadId: String): CoreActionResult {
+        val thread = findThread(threadId) ?: return CoreActionResult.Rejected("Thread not found.")
+        if (workspaceProvider().isOffline) return CoreActionResult.Unavailable("Offline: cannot un-settle thread.")
+        updateMeta(thread) { it.copy(isSettled = false, settledEpochMs = null) }
+        return CoreActionResult.Accepted
+    }
+
+    override suspend fun snoozeThread(
+        threadId: String,
+        snoozedUntilEpochMs: Long,
+        wakeLabel: String?,
+    ): CoreActionResult {
+        val thread = findThread(threadId) ?: return CoreActionResult.Rejected("Thread not found.")
+        if (workspaceProvider().isOffline) return CoreActionResult.Unavailable("Offline: cannot snooze thread.")
+        if (snoozedUntilEpochMs <= clockEpochMs()) {
+            return CoreActionResult.Rejected("Choose a date and time in the future.")
+        }
+        updateMeta(thread) {
+            it.copy(
+                isSettled = false,
+                settledEpochMs = null,
+                snoozedUntilEpochMs = snoozedUntilEpochMs,
+                snoozedUntilLabel = wakeLabel ?: formatShortSnoozeWake(snoozedUntilEpochMs, clockEpochMs()),
+                wokeAtEpochMs = null,
+                hasUnseenCompletion = false,
+            )
+        }
+        updateThreadsAction { list ->
+            list.map { if (it.id == threadId) it.copy(isPinned = false) else it }
+        }
+        return CoreActionResult.Accepted
+    }
+
+    override suspend fun unsnoozeThread(threadId: String): CoreActionResult {
+        val thread = findThread(threadId) ?: return CoreActionResult.Rejected("Thread not found.")
+        if (workspaceProvider().isOffline) return CoreActionResult.Unavailable("Offline: cannot wake thread.")
+        updateMeta(thread) {
+            it.copy(snoozedUntilEpochMs = null, snoozedUntilLabel = null, wokeAtEpochMs = null)
+        }
+        return CoreActionResult.Accepted
+    }
+
+    override suspend fun stopThread(threadId: String): CoreActionResult {
+        val thread = findThread(threadId) ?: return CoreActionResult.Rejected("Thread not found.")
+        val result = stopThreadRunAction(threadId)
+        if (result == CoreActionResult.Accepted) {
+            updateMeta(thread) { it.copy(status = ThreadListStatus.READY) }
+        }
+        return result
+    }
+
+    override suspend fun markThreadRead(threadId: String, visitedAtEpochMs: Long): CoreActionResult {
+        val thread = findThread(threadId) ?: return CoreActionResult.Rejected("Thread not found.")
+        val result = markThreadsRead(listOf(threadId), visitedAtEpochMs)
+        if (result == CoreActionResult.Accepted) {
+            updateMeta(thread) { it.copy(canMarkUnread = true) }
+        }
+        return result
+    }
+
+    override suspend fun markThreadUnread(threadId: String): CoreActionResult {
+        val thread = findThread(threadId) ?: return CoreActionResult.Rejected("Thread not found.")
+        if (workspaceProvider().isOffline) return CoreActionResult.Unavailable("Offline: cannot mark thread unread.")
+        updateMeta(thread) { it.copy(hasUnseenCompletion = true, canMarkUnread = false) }
+        updateThreadsAction { list ->
+            list.map { if (it.id == threadId) it.copy(unreadCount = maxOf(1, it.unreadCount)) else it }
+        }
+        return CoreActionResult.Accepted
+    }
+
+    override suspend fun renameThread(threadId: String, title: String): CoreActionResult {
+        val trimmed = title.trim()
+        if (trimmed.isEmpty()) return CoreActionResult.Rejected("Thread title cannot be empty.")
+        if (findThread(threadId) == null) return CoreActionResult.Rejected("Thread not found.")
+        if (workspaceProvider().isOffline) return CoreActionResult.Unavailable("Offline: cannot rename thread.")
+        updateThreadsAction { list ->
+            list.map { if (it.id == threadId) it.copy(title = trimmed) else it }
+        }
+        return CoreActionResult.Accepted
+    }
+
+    override suspend fun deleteThread(threadId: String): CoreActionResult {
+        if (findThread(threadId) == null) return CoreActionResult.Rejected("Thread not found.")
+        if (workspaceProvider().isOffline) return CoreActionResult.Unavailable("Offline: cannot delete thread.")
+        updateThreadsAction { list -> list.filterNot { it.id == threadId } }
+        _metadata.update { it - threadId }
+        return CoreActionResult.Accepted
+    }
+
+    override suspend fun archiveThread(threadId: String): CoreActionResult = archiveThreadAction(threadId)
+
+    override suspend fun pinThread(threadId: String, restoreOrderKey: String?): CoreActionResult {
+        val thread = findThread(threadId) ?: return CoreActionResult.Rejected("Thread not found.")
+        if (workspaceProvider().isOffline) return CoreActionResult.Unavailable("Offline: cannot pin thread.")
+        updateMeta(thread) {
+            it.copy(
+                isSettled = false,
+                settledEpochMs = null,
+                snoozedUntilEpochMs = null,
+                snoozedUntilLabel = null,
+                pinOrderKey = restoreOrderKey ?: it.pinOrderKey,
+            )
+        }
+        updateThreadsAction { list ->
+            list.map { if (it.id == threadId) it.copy(isPinned = true) else it }
+        }
+        return CoreActionResult.Accepted
+    }
+
+    override suspend fun unpinThread(threadId: String): CoreActionResult {
+        if (findThread(threadId) == null) return CoreActionResult.Rejected("Thread not found.")
+        if (workspaceProvider().isOffline) return CoreActionResult.Unavailable("Offline: cannot unpin thread.")
+        updateThreadsAction { list ->
+            list.map { if (it.id == threadId) it.copy(isPinned = false) else it }
+        }
+        return CoreActionResult.Accepted
+    }
+
+    override suspend fun moveThread(threadId: String, direction: ThreadMoveDirection): CoreActionResult {
+        val threads = workspaceProvider().threads
+        val target = threads.find { it.id == threadId } ?: return CoreActionResult.Rejected("Thread not found.")
+        val peers = threads.filter { !it.isArchived && it.isPinned == target.isPinned && _metadata.value[it.id]?.isSettled != true }
+        val sortedPeers = if (target.isPinned) {
+            peers.sortedWith(compareBy<ThreadSummary> { _metadata.value[it.id]?.pinOrderKey ?: "\uFFFF" }.thenByDescending { it.updatedEpochMs })
+        } else {
+            peers.sortedWith(compareBy<ThreadSummary> { _metadata.value[it.id]?.activeOrderKey ?: "\uFFFF" }.thenByDescending { it.updatedEpochMs })
+        }
+        val idx = sortedPeers.indexOfFirst { it.id == threadId }
+        val swapIdx = if (direction == ThreadMoveDirection.UP) idx - 1 else idx + 1
+        if (idx < 0 || swapIdx !in sortedPeers.indices) return CoreActionResult.Accepted
+        val reordered = sortedPeers.toMutableList().apply {
+            val moved = removeAt(idx)
+            add(swapIdx, moved)
+        }
+        _metadata.update { current ->
+            current.toMutableMap().apply {
+                reordered.forEachIndexed { orderIdx, peer ->
+                    val key = orderIdx.toString().padStart(6, '0')
+                    val existing = this[peer.id] ?: ThreadListItemMetadata(peer.id, peer.environmentId)
+                    this[peer.id] = if (target.isPinned) existing.copy(pinOrderKey = key) else existing.copy(activeOrderKey = key)
+                }
+            }
+        }
+        return CoreActionResult.Accepted
+    }
+
+    override suspend fun setThreadAutoSettle(threadId: String, enabled: Boolean): CoreActionResult {
+        val thread = findThread(threadId) ?: return CoreActionResult.Rejected("Thread not found.")
+        updateMeta(thread) { it.copy(autoSettleDisabled = !enabled) }
+        return CoreActionResult.Accepted
+    }
+
+    override suspend fun turnThreadIntoProject(threadId: String): CoreActionResult {
+        val thread = findThread(threadId) ?: return CoreActionResult.Rejected("Thread not found.")
+        val projectTitle = thread.title.trim().take(32).ifEmpty { "project" }
+        updateMeta(thread) { it.copy(canTurnIntoProject = false, projectId = "proj-${thread.id}") }
+        updateThreadsAction { list ->
+            list.map { if (it.id == threadId) it.copy(projectName = projectTitle) else it }
+        }
+        return CoreActionResult.Accepted
+    }
+
+    override suspend fun regenerateThreadTitle(threadId: String): CoreActionResult {
+        val thread = findThread(threadId) ?: return CoreActionResult.Rejected("Thread not found.")
+        val updatedTitle = if (thread.title.endsWith(" (updated)")) thread.title else "${thread.title} (updated)"
+        updateThreadsAction { list ->
+            list.map { if (it.id == threadId) it.copy(title = updatedTitle) else it }
+        }
+        return CoreActionResult.Accepted
+    }
+
+    override suspend fun forkThread(threadId: String, newWorktree: Boolean): Pair<CoreActionResult, String?> {
+        val source = findThread(threadId) ?: return CoreActionResult.Rejected("Thread not found.") to null
+        val forkId = "${source.id}-fork-${clockEpochMs()}"
+        val forked = source.copy(
+            id = forkId,
+            title = "${source.title} (fork)",
+            updatedRelativeLabel = "now",
+            updatedEpochMs = clockEpochMs(),
+            isPinned = false,
+            unreadCount = 0,
+        )
+        val sourceMeta = _metadata.value[source.id] ?: ThreadListItemMetadata(source.id, source.environmentId)
+        _metadata.update {
+            it + (forkId to sourceMeta.copy(
+                threadId = forkId,
+                isSettled = false,
+                settledEpochMs = null,
+                snoozedUntilEpochMs = null,
+                snoozedUntilLabel = null,
+                worktreePath = if (newWorktree) "~/.goat2/worktrees/$forkId" else sourceMeta.worktreePath,
+            ))
+        }
+        updateThreadsAction { listOf(forked) + it }
+        return CoreActionResult.Accepted to forkId
+    }
+
+    override suspend fun discardPendingDraft(draftKey: String): CoreActionResult {
+        _pendingDrafts.update { list -> list.filterNot { it.key == draftKey } }
+        return CoreActionResult.Accepted
+    }
+
+    override suspend fun readSoftDeleteReceipts(environmentId: String): Boolean? = true
+
+    private fun findThread(threadId: String): ThreadSummary? =
+        workspaceProvider().threads.find { it.id == threadId }
+
+    private fun updateMeta(thread: ThreadSummary, transform: (ThreadListItemMetadata) -> ThreadListItemMetadata) {
+        _metadata.update { current ->
+            val existing = current[thread.id] ?: ThreadListItemMetadata(thread.id, thread.environmentId)
+            current + (thread.id to transform(existing))
+        }
+    }
+
+    private fun formatShortSnoozeWake(wakeMs: Long, nowMs: Long): String {
+        val minutes = ((wakeMs / 60_000L) - (nowMs / 60_000L)).coerceAtLeast(1L)
+        return when {
+            minutes < 60L -> "${minutes}m"
+            minutes < 24L * 60L -> "${(minutes + 59L) / 60L}h"
+            else -> "${(minutes + 24L * 60L - 1L) / (24L * 60L)}d"
+        }
     }
 
     companion object {

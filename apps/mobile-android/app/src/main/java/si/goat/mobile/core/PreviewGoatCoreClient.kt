@@ -14,7 +14,7 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 class PreviewGoatCoreClient(
     override val penChannel: PenChannel = PenChannel.RELEASE,
-) : GoatCoreClient, FleetHubClient, ThreadsTerminalClient, ThreadsListClient {
+) : GoatCoreClient, FleetHubClient, ThreadsTerminalClient, ThreadsListClient, ThreadsListActionsClient {
 
     private val _fleetHubId = MutableStateFlow(PreviewFixtures.initialHosts.firstOrNull { it.isActive }?.id)
     override val fleetHubId: StateFlow<String?> = _fleetHubId.asStateFlow()
@@ -79,13 +79,35 @@ class PreviewGoatCoreClient(
         workspaceProvider = { _workspace.value },
         loadMorePageAction = { loadMoreThreads() },
         updateThreadsAction = { transform -> _workspace.update { it.copy(threads = transform(it.threads)) } },
+        archiveThreadAction = { id -> setThreadArchived(id, archived = true) },
+        stopThreadRunAction = { id -> stopThreadRun(id) },
     )
     override val threadsListMetadata get() = threadsListStore.threadsListMetadata
     override val pendingThreadDrafts get() = threadsListStore.pendingThreadDrafts
+    override val supportedActionCalls get() = threadsListStore.supportedActionCalls
     override suspend fun loadThreadsIndexPage(request: ThreadsIndexPageRequest) = threadsListStore.loadThreadsIndexPage(request)
     override suspend fun markThreadsRead(threadIds: List<String>, visitedAtEpochMs: Long) = threadsListStore.markThreadsRead(threadIds, visitedAtEpochMs)
     override suspend fun acknowledgeThreadWoke(threadId: String, visitedAtEpochMs: Long) = threadsListStore.acknowledgeThreadWoke(threadId, visitedAtEpochMs)
     override suspend fun loadShellSummaryCounts() = threadsListStore.loadShellSummaryCounts()
+    override suspend fun settleThread(threadId: String) = threadsListStore.settleThread(threadId)
+    override suspend fun unsettleThread(threadId: String) = threadsListStore.unsettleThread(threadId)
+    override suspend fun snoozeThread(threadId: String, snoozedUntilEpochMs: Long, wakeLabel: String?) = threadsListStore.snoozeThread(threadId, snoozedUntilEpochMs, wakeLabel)
+    override suspend fun unsnoozeThread(threadId: String) = threadsListStore.unsnoozeThread(threadId)
+    override suspend fun stopThread(threadId: String) = threadsListStore.stopThread(threadId)
+    override suspend fun markThreadRead(threadId: String, visitedAtEpochMs: Long) = threadsListStore.markThreadRead(threadId, visitedAtEpochMs)
+    override suspend fun markThreadUnread(threadId: String) = threadsListStore.markThreadUnread(threadId)
+    override suspend fun renameThread(threadId: String, title: String) = threadsListStore.renameThread(threadId, title)
+    override suspend fun deleteThread(threadId: String) = threadsListStore.deleteThread(threadId)
+    override suspend fun archiveThread(threadId: String) = threadsListStore.archiveThread(threadId)
+    override suspend fun pinThread(threadId: String, restoreOrderKey: String?) = threadsListStore.pinThread(threadId, restoreOrderKey)
+    override suspend fun unpinThread(threadId: String) = threadsListStore.unpinThread(threadId)
+    override suspend fun moveThread(threadId: String, direction: ThreadMoveDirection) = threadsListStore.moveThread(threadId, direction)
+    override suspend fun setThreadAutoSettle(threadId: String, enabled: Boolean) = threadsListStore.setThreadAutoSettle(threadId, enabled)
+    override suspend fun turnThreadIntoProject(threadId: String) = threadsListStore.turnThreadIntoProject(threadId)
+    override suspend fun regenerateThreadTitle(threadId: String) = threadsListStore.regenerateThreadTitle(threadId)
+    override suspend fun forkThread(threadId: String, newWorktree: Boolean) = threadsListStore.forkThread(threadId, newWorktree)
+    override suspend fun discardPendingDraft(draftKey: String) = threadsListStore.discardPendingDraft(draftKey)
+    override suspend fun readSoftDeleteReceipts(environmentId: String) = threadsListStore.readSoftDeleteReceipts(environmentId)
 
     override fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> =
         threadStore.observeThread(threadId)
