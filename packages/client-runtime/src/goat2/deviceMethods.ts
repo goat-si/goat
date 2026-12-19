@@ -139,6 +139,12 @@ function normalizeDeviceServiceState(raw: unknown): DeviceServiceState {
     ...(Array.isArray(rec.bootedBy) ? { bootedBy: rec.bootedBy } : {}),
     onboardingCompleted: rec.onboardingCompleted === true,
     agentAccessEnabled: rec.agentAccessEnabled === true,
+    ...(typeof rec.blockSensitiveApps === "boolean"
+      ? { blockSensitiveApps: rec.blockSensitiveApps }
+      : {}),
+    ...(typeof rec.phoneSecureScreenCurtain === "boolean"
+      ? { phoneSecureScreenCurtain: rec.phoneSecureScreenCurtain }
+      : {}),
     hubBasePath:
       typeof rec.hubBasePath === "string" && rec.hubBasePath.length > 0
         ? rec.hubBasePath
