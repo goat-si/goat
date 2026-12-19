@@ -46,7 +46,7 @@ fun ThreadsScreen(
     // Lane A9 hook (lane A2 owns this file): saved new-thread drafts (RN pending drafts, pass 6 N7-204).
     val pendingDrafts = si.goat.mobile.features.newtask.rememberNewTaskPendingDrafts(coreClient)
 
-    if (state.allThreads.isEmpty()) {
+    if (state.allThreads.isEmpty() && pendingDrafts.isEmpty()) {
         ThreadsEmptyState(
             connectionState = state.connectionState,
             isLoading = state.isLoading,
@@ -66,15 +66,17 @@ fun ThreadsScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        item(key = "threads-filters", contentType = "filters") {
-            ThreadsFilterHeader(
-                state = state,
-                onSearchChange = activeViewModel::updateSearchQuery,
-                onSelectGrouping = activeViewModel::setGroupingMode,
-                onSelectStatus = activeViewModel::setStatusFilter,
-                onSelectMachine = activeViewModel::selectMachine,
-                onToggleOwnedOnly = activeViewModel::toggleOwnedAgentsOnly,
-            )
+        if (state.allThreads.isNotEmpty()) {
+            item(key = "threads-filters", contentType = "filters") {
+                ThreadsFilterHeader(
+                    state = state,
+                    onSearchChange = activeViewModel::updateSearchQuery,
+                    onSelectGrouping = activeViewModel::setGroupingMode,
+                    onSelectStatus = activeViewModel::setStatusFilter,
+                    onSelectMachine = activeViewModel::selectMachine,
+                    onToggleOwnedOnly = activeViewModel::toggleOwnedAgentsOnly,
+                )
+            }
         }
 
         if (pendingDrafts.isNotEmpty()) {
@@ -119,7 +121,16 @@ fun ThreadsScreen(
             }
         }
 
-        if (state.flatThreads.isEmpty()) {
+        if (state.allThreads.isEmpty()) {
+            item(key = "threads-empty-card", contentType = "empty") {
+                ThreadsEmptyCard(
+                    connectionState = state.connectionState,
+                    isLoading = state.isLoading,
+                    onOpenPairing = onOpenPairing,
+                    onRetry = activeViewModel::refresh,
+                )
+            }
+        } else if (state.flatThreads.isEmpty()) {
             item(key = "threads-filtered-empty", contentType = "empty") {
                 GoatStateCard(
                     icon = Icons.Outlined.Forum,
@@ -204,6 +215,38 @@ private fun ThreadsEmptyState(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.screen)
+            .padding(24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (feedbackMessage != null) {
+                GoatFeedbackBanner(
+                    message = feedbackMessage,
+                    isWarning = true,
+                    onDismiss = onDismissFeedback,
+                )
+            }
+            ThreadsEmptyCard(
+                connectionState = connectionState,
+                isLoading = isLoading,
+                onOpenPairing = onOpenPairing,
+                onRetry = onRetry,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ThreadsEmptyCard(
+    connectionState: CoreConnectionState,
+    isLoading: Boolean,
+    onOpenPairing: () -> Unit,
+    onRetry: () -> Unit,
+) {
     val presentation = resolveThreadsEmptyPresentation(
         connectionState = connectionState,
         isLoading = isLoading,
@@ -220,34 +263,16 @@ private fun ThreadsEmptyState(
             ThreadsActionSlots(pairLabel, onOpenPairing, null, null)
         else -> ThreadsActionSlots(null, null, null, null)
     }
-
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(colors.screen)
-            .padding(24.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (feedbackMessage != null) {
-                GoatFeedbackBanner(
-                    message = feedbackMessage,
-                    isWarning = true,
-                    onDismiss = onDismissFeedback,
-                )
-            }
-            GoatStateCard(
-                icon = if (presentation.isError) Icons.Outlined.ErrorOutline else Icons.Outlined.Forum,
-                headline = presentation.headline,
-                detail = presentation.detail,
-                primaryLabel = primaryLabel,
-                onPrimaryClick = onPrimaryClick,
-                secondaryLabel = secondaryLabel,
-                onSecondaryClick = onSecondaryClick,
-                isLoading = presentation.isLoading,
-            )
-        }
-    }
+    GoatStateCard(
+        icon = if (presentation.isError) Icons.Outlined.ErrorOutline else Icons.Outlined.Forum,
+        headline = presentation.headline,
+        detail = presentation.detail,
+        primaryLabel = primaryLabel,
+        onPrimaryClick = onPrimaryClick,
+        secondaryLabel = secondaryLabel,
+        onSecondaryClick = onSecondaryClick,
+        isLoading = presentation.isLoading,
+    )
 }
 
 private data class ThreadsActionSlots(
