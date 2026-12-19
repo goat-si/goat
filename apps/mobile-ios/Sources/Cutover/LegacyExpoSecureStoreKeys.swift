@@ -86,6 +86,30 @@ public enum LegacyExpoSecureStoreKeys {
         "\(offlineOutboxDekPrefix)\(encodedEnvironmentID)"
     }
 
+    /// Exact port of JS `encodeURIComponent` used by RN `encrypted-offline-store.ts:90-91`
+    /// (`goat.offline-outbox.dek.${encodeURIComponent(environmentId)}`).
+    public static func encodeURIComponent(_ raw: String) -> String {
+        let hex = Array("0123456789ABCDEF".utf8)
+        var out = ""
+        out.reserveCapacity(raw.utf8.count)
+        for byte in raw.utf8 {
+            let isUnescaped = (byte >= 0x41 && byte <= 0x5A) // A-Z
+                || (byte >= 0x61 && byte <= 0x7A) // a-z
+                || (byte >= 0x30 && byte <= 0x39) // 0-9
+                || byte == 0x2D || byte == 0x5F || byte == 0x2E // - _ .
+                || byte == 0x21 || byte == 0x7E || byte == 0x2A // ! ~ *
+                || byte == 0x27 || byte == 0x28 || byte == 0x29 // ' ( )
+            if isUnescaped {
+                out.append(Character(UnicodeScalar(byte)))
+            } else {
+                out.append("%")
+                out.append(Character(UnicodeScalar(hex[Int(byte >> 4)])))
+                out.append(Character(UnicodeScalar(hex[Int(byte & 0x0F)])))
+            }
+        }
+        return out
+    }
+
     /// Exact chunked cloud account metadata part key matching `apps/mobile/src/features/cloud/mobileCloudSession.ts:124`.
     public static func cloudMetaPartKey(slot: Int, index: Int) -> String {
         "\(cloudMetaV1).s\(slot).part\(index)"

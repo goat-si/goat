@@ -22,12 +22,12 @@ public struct GoatRouteView: View {
 }
 
 extension View {
-    /// Registers `GoatRoute` card destinations on the enclosing `NavigationStack`. Each screen is keyed by its route,
-    /// so a route replaced in place (a second file picked over a focused `ThreadFile`) draws a fresh screen instead
-    /// of keeping the first route's state.
+    /// Registers `GoatRoute` card destinations on the enclosing `NavigationStack`. Each screen is keyed by its route
+    /// (`screenIdentity`), so a route replaced in place (a second file picked over a focused `ThreadFile`) draws a
+    /// fresh screen instead of keeping the first route's state.
     public func goatRouteDestinations() -> some View {
         navigationDestination(for: GoatRoute.self) { route in
-            GoatRouteView(route: route).id(route)
+            GoatRouteView(route: route).id(route.screenIdentity)
         }
     }
 
@@ -183,5 +183,15 @@ struct GoatFitToContentsSheet: ViewModifier {
                 if newHeight > 0 { height = newHeight }
             }
             .presentationDetents([.height(height)])
+    }
+}
+
+extension GoatRoute {
+    /// What a pushed screen is keyed by: the route, except a file's line. The same file at another line moves the
+    /// open file screen to that line instead of building a new one (RN keys only the source view by the line,
+    /// `ThreadFilesRouteScreen.tsx:243,585-593`).
+    public var screenIdentity: GoatRoute {
+        if case .threadFile(let context, let path, _) = self { return .threadFile(context, path: path) }
+        return self
     }
 }

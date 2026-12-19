@@ -103,7 +103,11 @@ public struct GoatBotRouteScreen: View {
             },
             openThread: { [weak workspace] threadID in workspace?.openThread(id: threadID) },
             openURL: openURL,
-            openHome: { [weak state] in state?.isHomePresented = true },
+            // RN puts the keyboard away before Home opens, so the sheet never opens over it (GoatBotScreen.tsx:344-351).
+            openHome: { [weak state] in
+                dismissKeyboard()
+                state?.isHomePresented = true
+            },
             openChannels: { [weak workspace] in
                 guard let navigator = workspace?.navigator, navigator.canOpen(.settingsChannels),
                       let route = GoatRoute.settingsPageRoute(.settingsChannels) else { return }
@@ -124,6 +128,14 @@ public struct GoatBotRouteScreen: View {
     static func openExternal(_ url: URL) {
         #if canImport(UIKit)
         UIApplication.shared.open(url)
+        #endif
+    }
+
+    /// Ends editing in the focused field, which takes the software keyboard down.
+    @MainActor
+    static func dismissKeyboard() {
+        #if canImport(UIKit)
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         #endif
     }
 

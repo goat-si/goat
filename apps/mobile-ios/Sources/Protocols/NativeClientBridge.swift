@@ -1,0 +1,534 @@
+import Foundation
+
+/// Lock-free FFI boundary metrics mirrored from Rust `FfiBoundaryMetrics` (`crates/goat2-client-ffi`).
+public struct FfiBoundaryMetricsSnapshot: Sendable, Equatable, Hashable {
+    public let rustInternalEventsTotal: UInt64
+    public let ffiDrainBatchesTotal: UInt64
+    public let ffiDrainItemsTotal: UInt64
+    public let ffiDrainBytesTotal: UInt64
+    public let ffiWakeSignalsTotal: UInt64
+    public let ffiWakeSignalsCoalesced: UInt64
+    public let rpcRequestsSentTotal: UInt64
+    public let rpcResponsesReceivedTotal: UInt64
+    public let quiesceCount: UInt64
+    public let activeOpenConnections: UInt64
+    public let activeSurface: String
+
+    public init(
+        rustInternalEventsTotal: UInt64 = 0,
+        ffiDrainBatchesTotal: UInt64 = 0,
+        ffiDrainItemsTotal: UInt64 = 0,
+        ffiDrainBytesTotal: UInt64 = 0,
+        ffiWakeSignalsTotal: UInt64 = 0,
+        ffiWakeSignalsCoalesced: UInt64 = 0,
+        rpcRequestsSentTotal: UInt64 = 0,
+        rpcResponsesReceivedTotal: UInt64 = 0,
+        quiesceCount: UInt64 = 0,
+        activeOpenConnections: UInt64 = 0,
+        activeSurface: String = "workspace"
+    ) {
+        self.rustInternalEventsTotal = rustInternalEventsTotal
+        self.ffiDrainBatchesTotal = ffiDrainBatchesTotal
+        self.ffiDrainItemsTotal = ffiDrainItemsTotal
+        self.ffiDrainBytesTotal = ffiDrainBytesTotal
+        self.ffiWakeSignalsTotal = ffiWakeSignalsTotal
+        self.ffiWakeSignalsCoalesced = ffiWakeSignalsCoalesced
+        self.rpcRequestsSentTotal = rpcRequestsSentTotal
+        self.rpcResponsesReceivedTotal = rpcResponsesReceivedTotal
+        self.quiesceCount = quiesceCount
+        self.activeOpenConnections = activeOpenConnections
+        self.activeSurface = activeSurface
+    }
+}
+
+public enum NativeClientSurface: Sendable, Equatable, Hashable {
+    case workspace
+    case thread(environmentID: String, threadID: String)
+    case inbox
+    case library
+    case background
+}
+
+public enum NativeClientChange: Sendable, Equatable {
+    case workspaceSnapshotChanged(revision: UInt64)
+    case threadDeltaAvailable(environmentID: String, threadID: String, revision: UInt64)
+    case inboxSummaryUpdated(needsYouCount: UInt32)
+    case outboxChanged(environmentID: String, scopeID: String)
+    case rpcResponseReceived(
+        environmentID: String,
+        requestID: String,
+        ok: Bool,
+        resultJSON: String?,
+        errorCode: String?,
+        errorMessage: String?
+    )
+    case socketStateChanged(environmentID: String, socketID: String, state: String, detail: String?)
+    case hostFrameText(environmentID: String, text: String)
+    case unknown(kind: String)
+}
+
+public struct NativeChangeBatch: Sendable, Equatable {
+    public let changes: [NativeClientChange]
+    public let hasMore: Bool
+    public let approxBytes: UInt64
+
+    public init(changes: [NativeClientChange], hasMore: Bool, approxBytes: UInt64 = 0) {
+        self.changes = changes
+        self.hasMore = hasMore
+        self.approxBytes = approxBytes
+    }
+}
+
+public struct NativeQuiesceReport: Sendable, Equatable {
+    public let totalOpenConnectionsAfter: UInt32
+    public let safeToSuspend: Bool
+
+    public init(totalOpenConnectionsAfter: UInt32, safeToSuspend: Bool) {
+        self.totalOpenConnectionsAfter = totalOpenConnectionsAfter
+        self.safeToSuspend = safeToSuspend
+    }
+}
+
+public struct NativeLifecycleReport: Sendable, Equatable {
+    public let lifecycleGeneration: UInt64
+    public let openConnections: UInt32
+
+    public init(lifecycleGeneration: UInt64, openConnections: UInt32) {
+        self.lifecycleGeneration = lifecycleGeneration
+        self.openConnections = openConnections
+    }
+}
+
+public struct NativeTrimReport: Sendable, Equatable {
+    public let freedBytes: UInt64
+
+    public init(freedBytes: UInt64) {
+        self.freedBytes = freedBytes
+    }
+}
+
+public struct PenOpenSocketRequest: Sendable, Equatable {
+    public let socketID: String
+    public let generation: UInt64
+    public let nodeID: String
+    public let remoteNoisePubB64: String
+    public let localNoiseKeyB64: String
+    public let localSignKeyB64: String
+    public let relays: [String]
+    public let fallbackRelays: [String]
+    public let direct: [String]
+    public let service: String
+    public let wsPath: String
+    public let timeoutMs: UInt32
+
+    public init(
+        socketID: String,
+        generation: UInt64 = 1,
+        nodeID: String,
+        remoteNoisePubB64: String,
+        localNoiseKeyB64: String,
+        localSignKeyB64: String = "",
+        relays: [String],
+        fallbackRelays: [String] = [],
+        direct: [String] = [],
+        service: String = "goat2",
+        wsPath: String = "/ws",
+        timeoutMs: UInt32 = 15_000
+    ) {
+        self.socketID = socketID
+        self.generation = generation
+        self.nodeID = nodeID
+        self.remoteNoisePubB64 = remoteNoisePubB64
+        self.localNoiseKeyB64 = localNoiseKeyB64
+        self.localSignKeyB64 = localSignKeyB64
+        self.relays = relays
+        self.fallbackRelays = fallbackRelays
+        self.direct = direct
+        self.service = service
+        self.wsPath = wsPath
+        self.timeoutMs = timeoutMs
+    }
+}
+
+public struct PenPhoneIdentityRecord: Sendable, Equatable {
+    public let noiseKeyB64: String
+    public let noisePubB64: String
+    public let signPubB64: String
+
+    public init(noiseKeyB64: String, noisePubB64: String, signPubB64: String) {
+        self.noiseKeyB64 = noiseKeyB64
+        self.noisePubB64 = noisePubB64
+        self.signPubB64 = signPubB64
+    }
+}
+
+public struct PenPairingDialRequest: Sendable, Equatable {
+    public let nodeID: String
+    public let remoteNoisePubB64: String
+    public let secretB64: String
+    public let localNoiseKeyB64: String
+    public let relays: [String]
+    public let direct: [String]
+    public let service: String
+    public let timeoutMs: UInt32
+
+    public init(
+        nodeID: String,
+        remoteNoisePubB64: String,
+        secretB64: String,
+        localNoiseKeyB64: String,
+        relays: [String],
+        direct: [String],
+        service: String = "goat2",
+        timeoutMs: UInt32 = 20_000
+    ) {
+        self.nodeID = nodeID
+        self.remoteNoisePubB64 = remoteNoisePubB64
+        self.secretB64 = secretB64
+        self.localNoiseKeyB64 = localNoiseKeyB64
+        self.relays = relays
+        self.direct = direct
+        self.service = service
+        self.timeoutMs = timeoutMs
+    }
+}
+
+public struct PenPairingOpenedRecord: Sendable, Equatable {
+    public let handleID: String
+    public let sasCode: String
+    public let peerAddress: String?
+
+    public init(handleID: String, sasCode: String, peerAddress: String? = nil) {
+        self.handleID = handleID
+        self.sasCode = sasCode
+        self.peerAddress = peerAddress
+    }
+}
+
+public struct PenPairingHttpResponse: Sendable, Equatable {
+    public let status: UInt16
+    public let bodyText: String
+
+    public init(status: UInt16, bodyText: String) {
+        self.status = status
+        self.bodyText = bodyText
+    }
+}
+
+public struct NativeShellCardRecord: Sendable, Equatable {
+    public let environmentID: String
+    public let threadID: String
+    public let title: String
+    public let projectName: String
+    public let previewText: String
+    public let status: String
+    public let running: Bool
+    public let needsYou: Bool
+    public let archived: Bool
+    public let pinned: Bool
+    public let ownedAgent: Bool
+    public let unreadCount: Int
+    public let updatedAtMs: Int64
+
+    public init(
+        environmentID: String,
+        threadID: String,
+        title: String,
+        projectName: String,
+        previewText: String,
+        status: String,
+        running: Bool,
+        needsYou: Bool,
+        archived: Bool,
+        pinned: Bool,
+        ownedAgent: Bool,
+        unreadCount: Int,
+        updatedAtMs: Int64
+    ) {
+        self.environmentID = environmentID
+        self.threadID = threadID
+        self.title = title
+        self.projectName = projectName
+        self.previewText = previewText
+        self.status = status
+        self.running = running
+        self.needsYou = needsYou
+        self.archived = archived
+        self.pinned = pinned
+        self.ownedAgent = ownedAgent
+        self.unreadCount = unreadCount
+        self.updatedAtMs = updatedAtMs
+    }
+}
+
+public struct NativeActivityItemRecord: Sendable, Equatable {
+    public let id: String
+    public let environmentID: String
+    public let threadID: String
+    public let title: String
+    public let summary: String
+    public let bucket: String
+    public let reason: String?
+    public let unread: Bool
+    public let snoozedUntilMs: Int64?
+    public let updatedAtMs: Int64
+
+    public init(
+        id: String,
+        environmentID: String,
+        threadID: String,
+        title: String,
+        summary: String,
+        bucket: String,
+        reason: String?,
+        unread: Bool,
+        snoozedUntilMs: Int64?,
+        updatedAtMs: Int64
+    ) {
+        self.id = id
+        self.environmentID = environmentID
+        self.threadID = threadID
+        self.title = title
+        self.summary = summary
+        self.bucket = bucket
+        self.reason = reason
+        self.unread = unread
+        self.snoozedUntilMs = snoozedUntilMs
+        self.updatedAtMs = updatedAtMs
+    }
+}
+
+public struct NativeShellMachineCountRecord: Sendable, Equatable {
+    public let machineID: String
+    public let totalCards: UInt64
+    public let archivedCards: UInt64
+    public let runningCards: UInt64
+    public let needsYouCards: UInt64
+    public let latestUpdatedAtMs: Int64?
+
+    public init(
+        machineID: String,
+        totalCards: UInt64,
+        archivedCards: UInt64,
+        runningCards: UInt64,
+        needsYouCards: UInt64,
+        latestUpdatedAtMs: Int64? = nil
+    ) {
+        self.machineID = machineID
+        self.totalCards = totalCards
+        self.archivedCards = archivedCards
+        self.runningCards = runningCards
+        self.needsYouCards = needsYouCards
+        self.latestUpdatedAtMs = latestUpdatedAtMs
+    }
+}
+
+public struct NativeShellSummaryRecord: Sendable, Equatable {
+    public let totalCards: UInt64
+    public let archivedCards: UInt64
+    public let totalRunning: UInt64
+    public let totalNeedsYou: UInt64
+    public let machines: [NativeShellMachineCountRecord]
+
+    public init(
+        totalCards: UInt64 = 0,
+        archivedCards: UInt64 = 0,
+        totalRunning: UInt64 = 0,
+        totalNeedsYou: UInt64 = 0,
+        machines: [NativeShellMachineCountRecord] = []
+    ) {
+        self.totalCards = totalCards
+        self.archivedCards = archivedCards
+        self.totalRunning = totalRunning
+        self.totalNeedsYou = totalNeedsYou
+        self.machines = machines
+    }
+}
+
+public enum NativeOutboxKind: String, Sendable, Equatable {
+    case threadMessage
+    case offlineApproval
+}
+
+public struct NativeOutboxEntryRecord: Sendable, Equatable {
+    public let entryID: String
+    public let clientRequestID: String
+    public let environmentID: String
+    public let scopeID: String
+    public let kind: NativeOutboxKind
+    public let payloadJSON: String
+    public let status: String
+    public let lastError: String?
+    public let createdAtMs: UInt64
+
+    public init(
+        entryID: String,
+        clientRequestID: String,
+        environmentID: String,
+        scopeID: String,
+        kind: NativeOutboxKind,
+        payloadJSON: String,
+        status: String,
+        lastError: String? = nil,
+        createdAtMs: UInt64 = 0
+    ) {
+        self.entryID = entryID
+        self.clientRequestID = clientRequestID
+        self.environmentID = environmentID
+        self.scopeID = scopeID
+        self.kind = kind
+        self.payloadJSON = payloadJSON
+        self.status = status
+        self.lastError = lastError
+        self.createdAtMs = createdAtMs
+    }
+}
+
+/// Pure-Swift `Sendable` seam over M1-INT `NativeClientHandle` + `PenPairingService`.
+/// Implemented by `UniFFINativeClientBridge` when `GoatClientCore` is linked, and by fakes in unit tests.
+public protocol NativeClientBridgeProtocol: AnyObject, Sendable {
+    func subscribeWake(_ onWake: @escaping @Sendable () -> Void) throws -> UInt64
+    func unsubscribeWake(token: UInt64)
+    func drainChanges(maxItems: UInt32) -> NativeChangeBatch
+    func setActiveSurface(_ surface: NativeClientSurface)
+    func metricsSnapshot() -> FfiBoundaryMetricsSnapshot
+
+    // Transport & RPC
+    func canonicalMethodName(_ method: String) -> String
+    func openManagedSocket(environmentID: String, request: PenOpenSocketRequest) throws
+    func closeManagedSocket(socketID: String, reason: String)
+    func sendRawText(socketID: String, text: String) throws
+    func sendRpcRequest(
+        socketID: String,
+        environmentID: String,
+        method: String,
+        paramsJSON: String,
+        clientRequestID: String?,
+        timeoutMs: UInt64?
+    ) throws -> String
+    func subscribeTopic(
+        socketID: String,
+        environmentID: String,
+        topic: String,
+        paramsJSON: String?,
+        cursor: String?
+    ) throws
+
+    // Pen Pairing
+    func newPhoneIdentity() throws -> PenPhoneIdentityRecord
+    func phoneIdentity(fromNoiseKeyB64 noiseKeyB64: String) throws -> PenPhoneIdentityRecord
+    func pairOpen(request: PenPairingDialRequest) throws -> PenPairingOpenedRecord
+    func pairHttp(
+        handleID: String,
+        method: String,
+        path: String,
+        bodyText: String?,
+        timeoutMs: UInt32
+    ) throws -> PenPairingHttpResponse
+    func pairClose(handleID: String)
+
+    // Hot Shell, Activity Inbox, Thread Streaming & Send-First Outbox
+    func queryShellCards(environmentID: String?, limit: UInt32) throws -> [NativeShellCardRecord]
+    func listActivityItems(environmentID: String?) throws -> [NativeActivityItemRecord]
+    func activeMarkdownSnapshot(environmentID: String, threadID: String) -> String?
+    func enqueueOutbox(
+        entryID: String,
+        clientRequestID: String,
+        environmentID: String,
+        scopeID: String,
+        kind: NativeOutboxKind,
+        payloadJSON: String,
+        attachmentPaths: [String]
+    ) throws -> NativeOutboxEntryRecord
+    func listOutbox(environmentID: String, scopeID: String) throws -> [NativeOutboxEntryRecord]
+    func ackOutboxDelivered(clientRequestID: String) throws
+    func cancelOutbox(entryID: String) throws -> Bool
+    func retryOutbox(entryID: String) throws -> Bool
+
+    // Dual-SQLite 0xdead10cc Lifecycle
+    func pauseWrites() -> NativeLifecycleReport
+    func quiesceAndClose(generation: UInt64, deadlineMs: UInt32) throws -> NativeQuiesceReport
+    func willEnterForeground() -> NativeLifecycleReport
+    func didBecomeActive() -> NativeLifecycleReport
+    func trimMemory() -> NativeTrimReport
+
+    // Optional real-hub extensions (default implementations keep existing test doubles compiling)
+    func compiledRelays() -> [String]
+    func shellSummary() -> NativeShellSummaryRecord?
+    func setInboundFrameHandler(_ handler: (@Sendable (_ environmentID: String, _ socketID: String, _ rawJSON: String) -> Void)?)
+    func setSocketCloseDetailHandler(_ handler: (@Sendable (_ environmentID: String, _ socketID: String, _ code: UInt16, _ reason: String, _ refusalReason: String?) -> Void)?)
+}
+
+public extension NativeClientBridgeProtocol {
+    func compiledRelays() -> [String] { PairingLinkParser.defaultPenRelays }
+    func shellSummary() -> NativeShellSummaryRecord? { nil }
+    func setInboundFrameHandler(_ handler: (@Sendable (_ environmentID: String, _ socketID: String, _ rawJSON: String) -> Void)?) {}
+    func setSocketCloseDetailHandler(_ handler: (@Sendable (_ environmentID: String, _ socketID: String, _ code: UInt16, _ reason: String, _ refusalReason: String?) -> Void)?) {}
+}
+
+/// Bridges `NativeClientBridgeProtocol` to `SerialSuspensionCoordinator` for dual-SQLite `0xdead10cc` quiesce.
+/// Fails closed: if quiesce throws or reports `!safeToSuspend`, `openConnectionCount` remains `>= 1`.
+public final class NativeClientSuspensionParticipant: SuspensionQuiesceParticipant, @unchecked Sendable {
+    private let bridge: any NativeClientBridgeProtocol
+    private let lock = NSLock()
+    private var lastOpenConnections: Int = 0
+    private var activeSurfaceBeforeBackground: NativeClientSurface = .workspace
+
+    public init(bridge: any NativeClientBridgeProtocol) {
+        self.bridge = bridge
+    }
+
+    public func recordForegroundSurface(_ surface: NativeClientSurface) {
+        guard surface != .background else { return }
+        lock.withLock {
+            activeSurfaceBeforeBackground = surface
+        }
+    }
+
+    public var openConnectionCount: Int {
+        lock.withLock { lastOpenConnections }
+    }
+
+    public func pauseWrites() {
+        let report = bridge.pauseWrites()
+        lock.withLock {
+            lastOpenConnections = Int(report.openConnections)
+        }
+    }
+
+    public func quiesceAndClose(generation: UInt64, deadlineMs: Int) {
+        bridge.setActiveSurface(.background)
+        let clampedMs = UInt32(max(0, deadlineMs))
+        do {
+            let report = try bridge.quiesceAndClose(generation: generation, deadlineMs: clampedMs)
+            lock.withLock {
+                if report.safeToSuspend {
+                    lastOpenConnections = Int(report.totalOpenConnectionsAfter)
+                } else {
+                    lastOpenConnections = max(1, Int(report.totalOpenConnectionsAfter))
+                }
+            }
+        } catch {
+            // Fail closed on quiesce failure so the coordinator never falsely reports quiescent.
+            lock.withLock {
+                lastOpenConnections = max(1, lastOpenConnections)
+            }
+        }
+    }
+
+    public func willEnterForeground() {
+        let report = bridge.willEnterForeground()
+        lock.withLock {
+            lastOpenConnections = Int(report.openConnections)
+        }
+    }
+
+    public func didBecomeActive() {
+        let report = bridge.didBecomeActive()
+        let restoredSurface = lock.withLock { () -> NativeClientSurface in
+            lastOpenConnections = Int(report.openConnections)
+            return activeSurfaceBeforeBackground
+        }
+        bridge.setActiveSurface(restoredSurface)
+    }
+}

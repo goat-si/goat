@@ -99,7 +99,6 @@ public struct GoatBotChatView: View {
             }
             if viewModel.showsChatChrome {
                 GoatBotComposerBar(viewModel: viewModel, staticLayout: false)
-                    .fixedSize(horizontal: false, vertical: true)
                     .layoutPriority(2)
             }
         }

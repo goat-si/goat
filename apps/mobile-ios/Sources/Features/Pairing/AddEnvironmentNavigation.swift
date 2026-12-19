@@ -57,7 +57,8 @@ extension GoatNavigator {
             let open = layer.path.last ?? layer.root
             guard open.name.isPairingForm, let replaced = open.withPairingParams(params) else { return false }
             if layer.path.isEmpty {
-                presentations[last] = GoatPresentedLayer(root: replaced)
+                // Same layer, new params: the sheet stays presented and its form restarts with the link.
+                presentations[last].root = replaced
             } else {
                 presentations[last].path[layer.path.count - 1] = replaced
             }
@@ -73,6 +74,15 @@ extension GoatNavigator {
 @MainActor
 enum PairingLinkDelivery {
     static var count = 0
+}
+
+extension AddEnvironmentView {
+    enum LeaveControl: Equatable { case back, close }
+
+    static func leaveControl(presentation: Presentation, penPairingActive: Bool) -> LeaveControl? {
+        guard penPairingActive else { return nil }
+        return presentation == .card ? .back : .close
+    }
 }
 
 extension GoatRouteName {

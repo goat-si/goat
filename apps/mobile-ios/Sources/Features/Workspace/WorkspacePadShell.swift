@@ -8,13 +8,16 @@ struct WorkspacePadShell: View {
     @Environment(\.goatPalette) private var palette
     let viewModel: WorkspaceViewModel
     let collapsed: Bool
-    @State private var columnVisibility: NavigationSplitViewVisibility = .all
+    @State private var columnVisibility: NavigationSplitViewVisibility = WorkspaceSidebarChoice.visible
+    /// Bumped when the split view must be told the suppressed visibility again.
+    @State private var visibilityReasserts = 0
 
     var body: some View {
         @Bindable var navigator = viewModel.navigator
         // Read here so a change re-renders the split view with the suppressed visibility; the binding's getter runs
         // outside `body`, where Observation does not track it.
         let suppressed = viewModel.inspectorSuppressesSidebar
+        let _ = visibilityReasserts
         if collapsed {
             NavigationStack(path: $navigator.path) {
                 primaryColumn
@@ -67,6 +70,7 @@ struct WorkspacePadShell: View {
         Binding(
             get: { WorkspaceSidebarChoice.shown(preferred: columnVisibility, suppressed: suppressed) },
             set: {
+                if WorkspaceSidebarChoice.needsReassert(written: $0, suppressed: suppressed) { visibilityReasserts += 1 }
                 columnVisibility = WorkspaceSidebarChoice.afterWrite($0, preferred: columnVisibility, suppressed: suppressed)
             }
         )
@@ -76,7 +80,7 @@ struct WorkspacePadShell: View {
     private var detailRoot: some View {
         if let first = viewModel.navigator.path.first {
             GoatRouteView(route: first)
-                .id(first)
+                .id(first.screenIdentity)
         } else {
             WorkspaceEmptyDetail(
                 slot: viewModel.navigator.activeSlot,

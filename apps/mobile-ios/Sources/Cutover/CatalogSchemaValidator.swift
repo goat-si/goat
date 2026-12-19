@@ -11,10 +11,16 @@ public enum CatalogSchemaValidator {
     public struct ValidatedV2Envelope: Sendable, Equatable {
         public let credentialIDs: [String]
         public let remoteDpopEnvironmentIDs: [String]
+        public let environmentIDs: [String]
 
-        public init(credentialIDs: [String], remoteDpopEnvironmentIDs: [String]) {
+        public init(
+            credentialIDs: [String],
+            remoteDpopEnvironmentIDs: [String],
+            environmentIDs: [String] = []
+        ) {
             self.credentialIDs = credentialIDs
             self.remoteDpopEnvironmentIDs = remoteDpopEnvironmentIDs
+            self.environmentIDs = environmentIDs
         }
     }
 
@@ -39,7 +45,16 @@ public enum CatalogSchemaValidator {
         guard isValidLastSeenMap(obj["lastSeenByEnvironmentId"]) else {
             return .failure(.decodingFailed(key: "catalog.meta.v2", description: "Malformed lastSeenByEnvironmentId map"))
         }
-        return .success(ValidatedV2Envelope(credentialIDs: credIDs, remoteDpopEnvironmentIDs: dpopIDs))
+        var envIDs = extractEnvironmentIDs(fromV1CatalogJSON: metadataDocRaw)
+        envIDs.append(contentsOf: dpopIDs)
+        if let lastSeen = obj["lastSeenByEnvironmentId"] as? [String: Any] {
+            envIDs.append(contentsOf: lastSeen.keys)
+        }
+        return .success(ValidatedV2Envelope(
+            credentialIDs: credIDs,
+            remoteDpopEnvironmentIDs: dpopIDs,
+            environmentIDs: uniqueNonBlank(envIDs)
+        ))
     }
 
     public static func validateV1CatalogDocument(json raw: String) -> Result<Void, LegacySecureStoreError> {
@@ -103,6 +118,72 @@ public enum CatalogSchemaValidator {
             }
         }
         return .success(())
+    }
+
+    /// Extracts unique non-blank `environmentId` values from a validated v1 catalog document
+    /// for discovering optional per-environment offline approval outbox DEKs.
+    public static func extractEnvironmentIDs(fromV1CatalogJSON raw: String) -> [String] {
+        guard let data = raw.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return []
+        }
+        var envIDs: [String] = []
+        if let hub = obj["hub"] as? [String: Any], let id = hub["environmentId"] as? String {
+            envIDs.append(id)
+        }
+        for key in ["targets", "profiles", "remoteDpopTokens"] {
+            if let arr = obj[key] as? [[String: Any]] {
+                for item in arr {
+                    if let id = item["environmentId"] as? String {
+                        envIDs.append(id)
+                    }
+                }
+            }
+        }
+        return uniqueNonBlank(envIDs)
+    }
+
+    /// Validates a legacy `goat.connections` v0 JSON blob (array or object) and extracts any environment IDs.
+    public static func extractEnvironmentIDs(fromLegacyConnectionsV0JSON raw: String) -> Result<[String], LegacySecureStoreError> {
+        guard let data = raw.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) else {
+            return .failure(.decodingFailed(key: "connections.v0", description: "Legacy connections v0 is not valid JSON"))
+        }
+        var envIDs: [String] = []
+        if let arr = json as? [Any] {
+            for entry in arr {
+                if let str = entry as? String {
+                    envIDs.append(str)
+                } else if let dict = entry as? [String: Any] {
+                    if let id = (dict["environmentId"] as? String) ?? (dict["id"] as? String) {
+                        envIDs.append(id)
+                    }
+                }
+            }
+            return .success(uniqueNonBlank(envIDs))
+        }
+        if let dict = json as? [String: Any] {
+            if let arr = dict["connections"] as? [[String: Any]] {
+                for item in arr {
+                    if let id = (item["environmentId"] as? String) ?? (item["id"] as? String) {
+                        envIDs.append(id)
+                    }
+                }
+            }
+            return .success(uniqueNonBlank(envIDs))
+        }
+        return .failure(.decodingFailed(key: "connections.v0", description: "Legacy connections v0 must be a JSON array or object"))
+    }
+
+    private static func uniqueNonBlank(_ values: [String]) -> [String] {
+        var seen: Set<String> = []
+        var out: [String] = []
+        for raw in values {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
+            out.append(trimmed)
+        }
+        return out
     }
 
     // MARK: - Element & Nested Contract Validators

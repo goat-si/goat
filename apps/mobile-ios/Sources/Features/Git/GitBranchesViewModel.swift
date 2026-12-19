@@ -133,7 +133,7 @@ public final class GitBranchesViewModel {
         } catch {
             if !feedbackStore.isRunning(for: thread) {
                 feedbackStore.recordFailure(
-                    title: "Could not load more branches",
+                    title: ThreadGitActionFeedbackStore.defaultFailureTitle,
                     description: error.localizedDescription,
                     for: thread
                 )
@@ -162,7 +162,7 @@ public final class GitBranchesViewModel {
             return false
         } catch {
             feedbackStore.recordFailure(
-                title: "Could not create branch",
+                title: ThreadGitActionFeedbackStore.defaultFailureTitle,
                 description: error.localizedDescription,
                 for: thread,
                 actionToken: token
@@ -194,7 +194,7 @@ public final class GitBranchesViewModel {
             return false
         } catch {
             feedbackStore.recordFailure(
-                title: "Could not create worktree",
+                title: ThreadGitActionFeedbackStore.defaultFailureTitle,
                 description: error.localizedDescription,
                 for: thread,
                 actionToken: token
@@ -218,7 +218,7 @@ public final class GitBranchesViewModel {
             return false
         } catch {
             feedbackStore.recordFailure(
-                title: "Could not switch branch",
+                title: ThreadGitActionFeedbackStore.defaultFailureTitle,
                 description: error.localizedDescription,
                 for: thread,
                 actionToken: token

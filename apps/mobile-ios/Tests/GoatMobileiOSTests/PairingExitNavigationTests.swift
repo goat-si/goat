@@ -14,6 +14,8 @@ final class PairingExitNavigationTests: XCTestCase {
         let navigator = GoatNavigator(registry: GoatDestinationRegistry(), effects: .none, onUnregisteredRoute: { route in
             XCTFail("Unregistered route \(route.name.rawValue)")
         })
+        // The test host registers no URL schemes; these links use the production cutover's.
+        navigator.linkSchemes = ["goat2"]
         let workspace = WorkspaceViewModel(client: PreviewGoatCoreClient(), identity: .preview, navigator: navigator)
         GoatAppDestinations.register(into: navigator.registry, workspace: workspace)
         return workspace

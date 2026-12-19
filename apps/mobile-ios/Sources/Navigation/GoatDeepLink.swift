@@ -21,12 +21,28 @@ public enum GoatDeepLink: Equatable, Sendable {
     /// Any other linked route opens on top with its presentation (React Navigation's navigate action).
     case route(GoatRoute)
 
-    /// Every scheme a GOAT build registers (`packages/goat2-client/src/shared/mobileAppIdentity.ts:44-49`).
-    public static let schemes: Set<String> = ["goat2", "goat2-dev", "goat2-preview"]
+    /// The URL schemes a bundle registers (`CFBundleURLTypes`), lowercased.
+    public static func registeredSchemes(infoDictionary: [String: Any]?) -> Set<String> {
+        let types = infoDictionary?["CFBundleURLTypes"] as? [[String: Any]] ?? []
+        return Set(types.flatMap { ($0["CFBundleURLSchemes"] as? [String]) ?? [] }.map { $0.lowercased() })
+    }
 
-    /// Parses a link. Returns `nil` for links RN does not route (`shouldHandleAppLink`) or that match no route.
+    /// The schemes this build registers, read from its own URL types so the two cannot drift: Preview
+    /// `goat2-native`, Dev `goat2-native-dev`, production cutover `goat2` (`GOAT_URL_SCHEME` in `Configs/*.xcconfig`).
+    /// The Preview and Dev schemes differ from RN's `goat2-dev` and `goat2-preview` (`mobileAppIdentity.ts:20-41`) so
+    /// the native app installs beside the RN app without two apps claiming one scheme.
+    public static let appSchemes: Set<String> = registeredSchemes(infoDictionary: Bundle.main.infoDictionary)
+
+    /// Whether a link with `scheme` belongs to this build (case-insensitive). The one check for every app link and
+    /// return URL the build receives, so they read one source (`appSchemes`).
+    public static func acceptsScheme(_ scheme: String, registered: Set<String> = appSchemes) -> Bool {
+        registered.contains(scheme.lowercased())
+    }
+
+    /// Parses a link's route. Returns `nil` for links RN does not route (`shouldHandleAppLink`) or that match no
+    /// route. Which schemes the app takes is `GoatNavigator.open(url:)`'s check.
     public static func parse(_ url: URL) -> GoatDeepLink? {
-        guard let scheme = url.scheme?.lowercased(), schemes.contains(scheme) else { return nil }
+        guard url.scheme != nil else { return nil }
         let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         // Keep empty segments: `threads//thr-1/files` is an incomplete thread link (`appLinking.ts:72-83`).
         let host = components?.host ?? ""
@@ -141,6 +157,7 @@ extension GoatNavigator {
     /// RN `Linking` entry point: parses and opens an app URL. Returns `false` for links RN does not route.
     @discardableResult
     public func open(url: URL) -> Bool {
+        guard let scheme = url.scheme, GoatDeepLink.acceptsScheme(scheme, registered: linkSchemes) else { return false }
         guard let link = GoatDeepLink.parse(url) else { return false }
         return open(link)
     }

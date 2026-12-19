@@ -27,7 +27,7 @@ struct SettingsChannelConnectionRow: View {
             if let code = model.linkCode(platform: platform, connectionID: connection.id) {
                 SettingsChannelLink(code: code.code, expiresAt: code.expiresAt, url: code.deepLinkURL, platform: platform, mode: connection.mode ?? "")
             }
-            Text("\(connection.linkedUsers.count) linked accounts").font(.footnote)
+            Text(SettingsChannelPresentation.linkedAccounts(connection.linkedUsers.count)).font(.footnote)
             ForEach(connection.linkedUsers) { user in
                 HStack {
                     VStack(alignment: .leading) {
@@ -45,6 +45,6 @@ struct SettingsChannelConnectionRow: View {
         }
         // The card is one List row with many actions. A default-styled button makes the whole row its hit
         // area, so one tap would run every action in the card (pass-10 P10T2-06).
-        .buttonStyle(.borderless)
+        .buttonStyle(.settingsRowAction)
     }
 }

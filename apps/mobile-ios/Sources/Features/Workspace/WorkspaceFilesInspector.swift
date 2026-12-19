@@ -41,17 +41,28 @@ public struct WorkspaceFilesInspectorContent: Equatable, Sendable {
 }
 
 /// The iPad sidebar while the inspector may suppress it: RN derives the suppression and never changes the person's
-/// sidebar choice (`lib/layout.ts:308-322`).
+/// sidebar choice (`lib/layout.ts:308-322`). RN shows the sidebar beside the page, never over it (`sidebarDisplayMode`
+/// gives `oneBesideSecondary` off dual-screen devices, `createWorkspaceStackNavigator.ios.tsx:342-354,733-736`).
 enum WorkspaceSidebarChoice {
+    /// The shown sidebar: beside the page. `.all` lets the split view put it over the page in portrait.
+    static let visible: NavigationSplitViewVisibility = .doubleColumn
+
     static func shown(preferred: NavigationSplitViewVisibility, suppressed: Bool) -> NavigationSplitViewVisibility {
         suppressed ? .detailOnly : preferred
     }
 
-    /// The person's choice after the split view writes `written`.
+    /// The person's choice after the split view writes `written`: hidden, or shown beside the page.
     static func afterWrite(
         _ written: NavigationSplitViewVisibility, preferred: NavigationSplitViewVisibility, suppressed: Bool
     ) -> NavigationSplitViewVisibility {
-        suppressed ? preferred : written
+        if suppressed { return preferred }
+        return written == .detailOnly ? .detailOnly : visible
+    }
+
+    /// The split view showed the sidebar while the files column needs the room (it does so when the column opens
+    /// over a sidebar already hidden), so the shell tells it again.
+    static func needsReassert(written: NavigationSplitViewVisibility, suppressed: Bool) -> Bool {
+        suppressed && written != .detailOnly
     }
 }
 
@@ -73,6 +84,10 @@ extension WorkspaceViewModel {
         case .threadFiles(let context):
             return WorkspaceFilesInspectorContent(context: context, selectedPath: nil)
         case .threadFile(let context, let path, _):
+            return WorkspaceFilesInspectorContent(context: context, selectedPath: path)
+        // RN `NewTaskFile` is the same file screen, with the draft project's files (`Stack.tsx:874-878`).
+        case .newTaskFile(let path):
+            guard let context = draftFilesContext?() else { return nil }
             return WorkspaceFilesInspectorContent(context: context, selectedPath: path)
         default:
             return nil
@@ -100,9 +115,9 @@ extension WorkspaceViewModel {
     func toggledPadSidebar(from preferred: NavigationSplitViewVisibility) -> NavigationSplitViewVisibility {
         if inspectorSuppressesSidebar {
             filesInspectorPreferredVisible = false
-            return .all
+            return WorkspaceSidebarChoice.visible
         }
-        return preferred == .detailOnly ? .all : .detailOnly
+        return preferred == .detailOnly ? WorkspaceSidebarChoice.visible : .detailOnly
     }
 
     /// The thread header's Files with a column (RN `handleOpenFilesInspector` and `ThreadHeader.tsx:145-152`):
@@ -125,6 +140,11 @@ extension WorkspaceViewModel {
     /// 713-727`). React Navigation 7 updates the focused `ThreadFile` in place, so files do not stack up.
     public func selectInspectorFile(_ path: String) {
         guard let content = filesInspector else { return }
+        // A draft has no thread: RN pushes the next file as another `NewTaskFile` (`ThreadFilesRouteScreen.tsx:703-712`).
+        if case .newTaskFile = navigator.path.last {
+            navigator.navigate(.newTaskFile(path: path))
+            return
+        }
         let route = GoatRoute.threadFile(content.context, path: path)
         let replacesTop: Bool
         switch navigator.path.last {

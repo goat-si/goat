@@ -195,14 +195,18 @@ public final class ThreadsViewModel {
             .filter { seen.insert($0.key).inserted }
     }
 
-    /// The chosen project's label; a key no listed thread carries reads as its own label unless it is an id.
+    /// RN `findHomeProjectScope` (`HomeScreen.tsx:421-426,506`): the chosen project when a listed project carries its
+    /// key; a stale key (an archived project, another machine's project) reads as all projects in the list.
+    public func scopedProjectKey(in options: [ThreadProjectOption]) -> String? {
+        guard let key = selectedProjectName, options.contains(where: { $0.key == key }) else { return nil }
+        return key
+    }
+
+    /// The chosen project's label, or nil (All projects) for a stale key, as RN's chip reads only a listed project
+    /// (`ThreadListFilters.tsx:320-322,404`); no piece of the key ever prints.
     public func selectedProjectLabel(in options: [ThreadProjectOption]) -> String? {
-        guard let key = selectedProjectName else { return nil }
-        if let option = options.first(where: { $0.key == key }) { return option.label }
-        // A key no listed thread carries is `<machine>:<project id>` (or an older project name); only the project part
-        // can name it, and a UUID never prints (`folderPlacement.ts:58-71`).
-        let project = key.split(separator: ":").last.map(String.init) ?? key
-        return ThreadProjectLabel.folderLabel(nil, project) ?? "Project"
+        guard let key = scopedProjectKey(in: options) else { return nil }
+        return options.first(where: { $0.key == key })?.label
     }
 
     // MARK: Search (RN ThreadsTabHeader.tsx:40-118)
@@ -238,7 +242,7 @@ public final class ThreadsViewModel {
         input.lifecycle = lifecycle
         input.searchQuery = isSearchPresented ? searchQuery : ""
         input.machineID = selectedMachineID
-        input.projectName = showsTerminals ? nil : selectedProjectName
+        input.projectName = showsTerminals ? nil : scopedProjectKey(in: projectOptions(from: threads))
         input.preferences = preferences.shelves
         input.selectedThreadID = selectedThreadID
         input.priorityHolds = priorityHolds

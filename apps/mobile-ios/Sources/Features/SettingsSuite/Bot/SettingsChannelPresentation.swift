@@ -9,6 +9,16 @@ enum SettingsChannelPresentation {
         case .telegram: "Open @trygoat_ai_bot in Telegram to pair a DM or group chat."
         }
     }
+    /// MobileBotChannelsParts.tsx:386-390.
+    static func linkedAccounts(_ count: Int) -> String { count == 1 ? "1 linked account" : "\(count) linked accounts" }
+    /// MobileBotChannelsParts.tsx:361-363 (the accessibility label stays "Copy the link command").
+    static func copyLinkLabel(command: String) -> String { "Copy \"\(command)\"" }
+    /// MobileBotChannelsParts.tsx:369.
+    static let openTelegramLabel = "Open in Telegram"
+    /// MobileBotChannelsByobParts.tsx:436-442.
+    static func customBotSaveLabel(editing: Bool, saving: Bool) -> String {
+        saving ? "Saving..." : editing ? "Update bot token" : "Add custom bot"
+    }
     static func connectLabel(_ platform: SettingsBotChannelPlatform, count: Int) -> String {
         switch platform {
         case .slack: count > 0 ? "Add Slack Workspace" : "Connect Slack Workspace"

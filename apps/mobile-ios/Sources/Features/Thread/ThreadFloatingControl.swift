@@ -8,17 +8,21 @@ public struct ThreadFloatingControlDestinations {
     public var openAgents: (() -> Void)?
     /// `ThreadQueue` belongs to the composer lane; nil until it registers the route.
     public var openQueue: (() -> Void)?
+    /// Background work's sheet: the background status and its composer card open it (RN `openBackgroundWork`).
+    public var openBackgroundWork: (() -> Void)?
 
     public init(
         openDevicePreview: (() -> Void)? = nil,
         openBrowserPreview: (() -> Void)? = nil,
         openAgents: (() -> Void)? = nil,
-        openQueue: (() -> Void)? = nil
+        openQueue: (() -> Void)? = nil,
+        openBackgroundWork: (() -> Void)? = nil
     ) {
         self.openDevicePreview = openDevicePreview
         self.openBrowserPreview = openBrowserPreview
         self.openAgents = openAgents
         self.openQueue = openQueue
+        self.openBackgroundWork = openBackgroundWork
     }
 }
 
@@ -82,12 +86,20 @@ public final class ThreadFloatingControlModel {
     public private(set) var devicePreviewCount = 0
     public private(set) var browserTabCount = 0
     public private(set) var agents: AgentPillSegment?
+    /// The thread's pending background work (RN `pendingBackgroundTasks` on the thread shell).
+    public internal(set) var backgroundWork: ThreadBackgroundWork?
+    /// RN `statusRequests`, kept per thread above the screen so a remounted screen sees a stop still pending.
+    let stopStore: ThreadBackgroundStopStore
+    /// RN `Dialog.alert("Could not stop background work", …)` (`ThreadDetailScreen.tsx:747-756`).
+    public var backgroundStopFailure: String?
 
     /// RN's device state is reactive; the device service has no snapshot stream, so the count is read again at
     /// this interval while the thread is on screen.
     static let devicePollInterval: Duration = .seconds(5)
 
-    public init() {}
+    public init(stopStore: ThreadBackgroundStopStore = .shared) {
+        self.stopStore = stopStore
+    }
 
     func receiveAgents(_ roster: ThreadAgentRoster?) {
         agents = roster.flatMap { resolveAgentPillSegment(deriveAgentTurnRoster(runs: $0.runs, agents: $0.agents)) }
@@ -105,6 +117,7 @@ public final class ThreadFloatingControlModel {
     public func run(environmentID: String, threadID: String, client: any GoatCoreClientProtocol, live: LiveSurfaceClients) async {
         await withTaskGroup(of: Void.self) { group in
             group.addTask { await self.followAgents(environmentID: environmentID, threadID: threadID, client: client) }
+            group.addTask { await self.followBackgroundWork(environmentID: environmentID, threadID: threadID, client: client) }
             if let browser = live.browser {
                 group.addTask { await self.followTabs(threadID: threadID, service: browser) }
             }
@@ -144,13 +157,31 @@ public final class ThreadFloatingControlModel {
 struct ThreadFloatingControlBand: View {
     let state: FloatingControlState
     let actions: FloatingControlActions
+    /// The background status RN puts in the capsule's leading slot, when it fits.
+    var status: FloatingWorkingStatus? = nil
+    var statusMaxWidth: CGFloat = .infinity
+    var onOpenStatus: () -> Void = {}
+    /// The band's width, which decides whether the background status fits (RN `measuredComposerWidth`).
+    var onWidth: (CGFloat) -> Void = { _ in }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         // RN reserves the band whether or not a control shows, so the feed's resting floor never moves.
-        SubagentFloatingCapsuleView(state: state, actions: actions)
+        capsule
             .padding(.bottom, ThreadFloatingControlLogic.bottomGap)
             .frame(maxWidth: .infinity, minHeight: ThreadFloatingControlLogic.coverage, alignment: .bottom)
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.width }, action: onWidth)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.24), value: state)
+    }
+
+    @ViewBuilder
+    private var capsule: some View {
+        if let status {
+            SubagentFloatingCapsuleView(state: state, actions: actions) {
+                ThreadBackgroundStatusLabel(status: status, maxWidth: statusMaxWidth, onOpen: onOpenStatus)
+            }
+        } else {
+            SubagentFloatingCapsuleView(state: state, actions: actions)
+        }
     }
 }

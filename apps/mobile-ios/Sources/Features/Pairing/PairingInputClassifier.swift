@@ -70,6 +70,13 @@ public enum PairingInputClassifier {
         return normalized == "goat2-dev" || normalized == "goat-dev" ? .dev : .release
     }
 
+    /// The scheme a bare Pen payload is rebuilt with: the development app's for the dev channel, else production's
+    /// (RN `penPairingLink.ts:29`, `MOBILE_APP_IDENTITY` in `mobileAppIdentity.ts:21-37`). It names the Pen channel
+    /// the payload is checked against, so it is one of `penSchemes` whatever URL scheme this build registers.
+    public static func canonicalScheme(for channel: PenBuildChannel?) -> String {
+        channel == .dev ? "goat2-dev" : "goat2"
+    }
+
     public static func classify(_ raw: String, currentChannel: PenBuildChannel?) -> ClassifiedPairingInput {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return .empty }

@@ -300,9 +300,12 @@ final class Wave10ARNExactCloneTests: XCTestCase {
 
         let allThreads = workspace.snapshot?.threads ?? []
         XCTAssertEqual(threadsVM.projectOptions(from: allThreads).map(\.label), ["goat", "pen-node"])
-        threadsVM.selectProject("pen-node")
+        // The filter keys a project by its option key (`<machine>:<project id>`), never by its label.
+        let penKey = threadsVM.projectOptions(from: allThreads).first { $0.label == "pen-node" }?.key
+        threadsVM.selectProject(penKey)
         let penRows = threadsVM.layout(threads: allThreads, selectedThreadID: nil).rows
-        XCTAssertTrue(penRows.allSatisfy { $0.thread.projectName == "pen-node" || $0.thread.runState == .running || $0.thread.runState == .needsApproval })
+        XCTAssertFalse(penRows.isEmpty)
+        XCTAssertTrue(penRows.allSatisfy { $0.thread.projectKey == penKey || $0.thread.runState == .running || $0.thread.runState == .needsApproval })
         XCTAssertTrue(threadsVM.showsResetFilters)
         threadsVM.resetFilters()
         XCTAssertNil(threadsVM.selectedProjectName)

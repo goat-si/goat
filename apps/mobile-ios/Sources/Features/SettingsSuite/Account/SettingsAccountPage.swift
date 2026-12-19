@@ -229,7 +229,7 @@ struct SettingsWebSessionRowView: View {
                 .accessibilityLabel(row.revokeAccessibility)
         }
         // Only the Revoke button revokes; a tap on the session text does nothing, as in RN.
-        .buttonStyle(.borderless)
+        .buttonStyle(.settingsRowAction)
     }
 }
 
@@ -251,6 +251,6 @@ struct SettingsMeshDeviceRowView: View {
                 .accessibilityLabel("Revoke \(row.name)")
         }
         // Only the Revoke button starts the revoke confirmation, as in RN.
-        .buttonStyle(.borderless)
+        .buttonStyle(.settingsRowAction)
     }
 }

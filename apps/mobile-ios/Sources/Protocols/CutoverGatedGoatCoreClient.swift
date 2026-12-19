@@ -490,6 +490,15 @@ public final class CutoverGatedGoatCoreClient: GoatCoreClientProtocol, Sendable 
         return try await underlying.runThreadGitAction(thread: thread, input: input)
     }
 
+    public func runThreadGitAction(
+        thread: GoatThreadRef,
+        input: ThreadGitActionRequest,
+        onProgress: (@MainActor @Sendable (ThreadGitActionProgressEvent) -> Void)?
+    ) async throws -> ThreadGitActionOutcome {
+        try await ensureCutoverAllowed(operation: "running git action")
+        return try await underlying.runThreadGitAction(thread: thread, input: input, onProgress: onProgress)
+    }
+
     public func pullThreadGitBranch(thread: GoatThreadRef) async throws -> ThreadGitActionOutcome {
         try await ensureCutoverAllowed(operation: "pulling latest branch")
         return try await underlying.pullThreadGitBranch(thread: thread)

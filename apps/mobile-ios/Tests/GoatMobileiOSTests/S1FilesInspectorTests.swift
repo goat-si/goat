@@ -112,11 +112,37 @@ final class S1FilesInspectorTests: XCTestCase {
     /// The split view writes back the suppressed `.detailOnly`; that must not become the person's choice, or the
     /// sidebar would stay hidden after Close files.
     func testSuppressingTheSidebarKeepsThePersonsChoice() {
-        XCTAssertEqual(WorkspaceSidebarChoice.shown(preferred: .all, suppressed: true), .detailOnly)
-        XCTAssertEqual(WorkspaceSidebarChoice.shown(preferred: .all, suppressed: false), .all)
-        XCTAssertEqual(WorkspaceSidebarChoice.afterWrite(.detailOnly, preferred: .all, suppressed: true), .all)
-        XCTAssertEqual(WorkspaceSidebarChoice.afterWrite(.detailOnly, preferred: .all, suppressed: false), .detailOnly,
+        let visible = WorkspaceSidebarChoice.visible
+        XCTAssertEqual(WorkspaceSidebarChoice.shown(preferred: visible, suppressed: true), .detailOnly)
+        XCTAssertEqual(WorkspaceSidebarChoice.shown(preferred: visible, suppressed: false), visible)
+        XCTAssertEqual(WorkspaceSidebarChoice.afterWrite(.detailOnly, preferred: visible, suppressed: true), visible)
+        XCTAssertEqual(WorkspaceSidebarChoice.afterWrite(.detailOnly, preferred: visible, suppressed: false), .detailOnly,
                        "The sidebar button still hides it when nothing suppresses it")
+    }
+
+    /// RN shows the iPad sidebar beside the page, never over it (`sidebarDisplayMode` gives `oneBesideSecondary`
+    /// unless the device is a portrait dual screen, `createWorkspaceStackNavigator.ios.tsx:342-354,733-736`), so the
+    /// first tap on the page reaches the page. While the files column needs the room, a split view that shows the
+    /// sidebar anyway (it did when the column opened over a hidden sidebar, keeper walk of #6685 at 834 pt) is told again.
+    func testTheSidebarShowsBesideThePageAndStaysAsideWhileTheColumnNeedsTheRoom() {
+        XCTAssertEqual(WorkspaceSidebarChoice.visible, .doubleColumn, "Beside the page, never an overlay")
+        XCTAssertEqual(WorkspaceSidebarChoice.afterWrite(.all, preferred: .detailOnly, suppressed: false), .doubleColumn,
+                       "A sidebar the person shows comes back beside the page")
+        XCTAssertTrue(WorkspaceSidebarChoice.needsReassert(written: .doubleColumn, suppressed: true))
+        XCTAssertTrue(WorkspaceSidebarChoice.needsReassert(written: .all, suppressed: true))
+        XCTAssertFalse(WorkspaceSidebarChoice.needsReassert(written: .detailOnly, suppressed: true))
+        XCTAssertFalse(WorkspaceSidebarChoice.needsReassert(written: .doubleColumn, suppressed: false))
+    }
+
+    /// RN at 834 pt portrait (iPad Pro 11-inch): list column 280 (32% clamped to 280), column 334 (40%), page
+    /// 834 - 280 - 334 = 220 < 320, so the sidebar steps aside (`lib/layout.ts:193-216,305-319,377-411`).
+    func testAt834PointsTheColumnSendsTheSidebarAside() async throws {
+        let workspace = await padWorkspace(width: 834)
+        XCTAssertEqual(WorkspaceInspectorLayout.listPaneWidth(viewportWidth: 834), 280)
+        XCTAssertEqual(workspace.inspectorLayout.idealWidth, 334)
+        try XCTUnwrap(workspace.threadChromeDestinations(for: ref).openFiles)()
+        XCTAssertTrue(workspace.inspectorSuppressesSidebar)
+        XCTAssertEqual(WorkspaceSidebarChoice.shown(preferred: WorkspaceSidebarChoice.visible, suppressed: true), .detailOnly)
     }
 
     /// RN `togglePrimarySidebar` (`AdaptiveWorkspaceLayout.tsx:401-411`): while the inspector suppresses the
@@ -126,16 +152,17 @@ final class S1FilesInspectorTests: XCTestCase {
         try XCTUnwrap(workspace.threadChromeDestinations(for: ref).openFiles)()
         XCTAssertTrue(workspace.inspectorSuppressesSidebar)
 
-        for preferred in [NavigationSplitViewVisibility.all, .detailOnly] {
+        for preferred in [WorkspaceSidebarChoice.visible, .detailOnly] {
             workspace.isFilesInspectorPresented = true
             let next = workspace.toggledPadSidebar(from: preferred)
             XCTAssertFalse(workspace.isFilesInspectorPresented, "The inspector closes")
-            XCTAssertEqual(WorkspaceSidebarChoice.shown(preferred: next, suppressed: workspace.inspectorSuppressesSidebar), .all,
-                           "The sidebar shows")
+            XCTAssertEqual(WorkspaceSidebarChoice.shown(preferred: next, suppressed: workspace.inspectorSuppressesSidebar),
+                           WorkspaceSidebarChoice.visible, "The sidebar shows")
         }
 
-        XCTAssertEqual(workspace.toggledPadSidebar(from: .all), .detailOnly, "Nothing suppresses it: the button hides it")
-        XCTAssertEqual(workspace.toggledPadSidebar(from: .detailOnly), .all)
+        XCTAssertEqual(workspace.toggledPadSidebar(from: WorkspaceSidebarChoice.visible), .detailOnly,
+                       "Nothing suppresses it: the button hides it")
+        XCTAssertEqual(workspace.toggledPadSidebar(from: .detailOnly), WorkspaceSidebarChoice.visible)
     }
 
     /// RN `ProjectFiles` is `ThreadFilesTreeScreen` without a thread, so it draws its own browser and no column
@@ -205,5 +232,26 @@ final class S1FilesInspectorTests: XCTestCase {
 
         let narrow = await padWorkspace(width: 700)
         XCTAssertNil(narrow.fileInspectorControls(for: context), "Without the column the file keeps its usual chrome")
+    }
+
+    /// RN `NewTaskFile` is the file screen, so a draft's file keeps the project's navigator in the column
+    /// (`Stack.tsx:874-878`, `ThreadFilesRouteScreen.tsx:530-532,722-749`), and a file picked there is pushed as
+    /// another `NewTaskFile` (`ThreadFilesRouteScreen.tsx:703-712`).
+    func testADraftsFileKeepsTheProjectNavigatorBesideIt() async throws {
+        let workspace = await padWorkspace()
+        workspace.navigator.registry.register(.newTaskFile) { _ in Text("Draft file") }
+        let draftFiles = GoatFilesContext(environmentId: "mac-studio", projectId: "proj-goat", cwd: "/srv/goat", projectName: "goat")
+        workspace.draftFilesContext = { draftFiles }
+        workspace.navigator.navigate(.newTaskFile(path: "README.md"))
+        XCTAssertEqual(workspace.filesInspector, WorkspaceFilesInspectorContent(context: draftFiles, selectedPath: "README.md"))
+        XCTAssertTrue(workspace.isFilesInspectorPresented)
+
+        let depth = workspace.navigator.path.count
+        workspace.selectInspectorFile("Package.swift")
+        XCTAssertEqual(workspace.navigator.path.last, .newTaskFile(path: "Package.swift"))
+        XCTAssertEqual(workspace.navigator.path.count, depth + 1, "RN pushes the draft's next file")
+
+        workspace.draftFilesContext = { nil }
+        XCTAssertNil(workspace.filesInspector, "No column while the draft has no project files")
     }
 }

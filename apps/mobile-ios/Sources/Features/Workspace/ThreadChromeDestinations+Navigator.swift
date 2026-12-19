@@ -67,7 +67,8 @@ extension ThreadChromeDestinations {
             openDevicePreview: live.canOpenDevicePreview ? { live.openDevicePreview() } : nil,
             openBrowserPreview: live.canOpenBrowserPreview ? { live.openBrowserPreview() } : nil,
             openAgents: when(.threadAgents(ref)),
-            openQueue: when(.threadQueue(ref))
+            openQueue: when(.threadQueue(ref)),
+            openBackgroundWork: when(.threadBackgroundWork(ref))
         )
         return destinations
     }

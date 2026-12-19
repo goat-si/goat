@@ -53,7 +53,7 @@ struct SettingsBotProactiveSection: View {
                     Button("Save") { Task { await model.saveTime(time) } }.disabled(inactive)
                 }
                 // A tap in the field must not run Save (pass-10 P10T2-10).
-                .buttonStyle(.borderless)
+                .buttonStyle(.settingsRowAction)
                 Button("Briefing days · \(settings.morningBriefingWeekdays.count == 7 ? "Every day" : "Weekdays (Mon to Fri)")") {
                     Task { await model.update { $0.morningBriefingWeekdays = $0.morningBriefingWeekdays.count == 7 ? [1, 2, 3, 4, 5] : [0, 1, 2, 3, 4, 5, 6] } }
                 }.disabled(inactive)
@@ -66,13 +66,13 @@ struct SettingsBotProactiveSection: View {
                     TextField("Slack channel IDs", text: $slackIDs).disabled(inactive)
                     Button("Save") { Task { await model.update { $0.sources.slackChannelIDs = parseIDs(slackIDs) } } }.disabled(inactive)
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.settingsRowAction)
                 toggle("Discord passive sweep", description: "Read opted-in Discord channels privately. Never auto-replies.", value: settings.sources.discordEnabled, disabled: inactive) { $0.sources.discordEnabled = $1 }
                 HStack {
                     TextField("Discord channel IDs", text: $discordIDs).disabled(inactive)
                     Button("Save") { Task { await model.update { $0.sources.discordChannelIDs = parseIDs(discordIDs) } } }.disabled(inactive)
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.settingsRowAction)
                 Text("Discord passive bot token (write-only) · \(snapshot.discordTokenConfigured ? "Configured" : "Not configured")")
                 SecureField("Discord passive bot token", text: $token).disabled(disabled)
                 HStack {
@@ -84,7 +84,7 @@ struct SettingsBotProactiveSection: View {
                         .disabled(disabled || !snapshot.discordTokenConfigured)
                 }
                 // Save token and Clear share one row: Clear must not also save (pass-10 P10T2-10).
-                .buttonStyle(.borderless)
+                .buttonStyle(.settingsRowAction)
             }
             let muted = settings.mutedProjects.map { ("threads", $0) } + settings.mutedRepos.map { ("github", $0) }
                 + settings.mutedChannels.map { ($0.hasPrefix("discord:") ? "discord" : "slack", $0) }

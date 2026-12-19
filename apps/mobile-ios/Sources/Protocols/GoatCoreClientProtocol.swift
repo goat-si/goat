@@ -39,6 +39,8 @@ public protocol GoatCoreClientProtocol: Sendable, GoatCoreNewTaskClient, GoatCor
     var canLoadWorkspaceMedia: Bool { get }
     // RN ThreadAgentsSheet.tsx:54-75 and SubagentStopButton.tsx:23-47.
     func subscribeThreadAgents(environmentID: String, threadID: String) -> AsyncThrowingStream<ThreadAgentRoster, any Error>
+    func subscribeThreadBackgroundWork(environmentID: String, threadID: String) -> AsyncThrowingStream<ThreadBackgroundWork, any Error>
+    func interruptThreadTurn(environmentID: String, threadID: String) async throws
     func stopThreadAgent(environmentID: String, target: AgentStopTarget) async throws
     func canStopThreadAgents(environmentID: String) async throws -> Bool
     // Thread Detail & Composer
@@ -166,6 +168,11 @@ public protocol GoatCoreClientProtocol: Sendable, GoatCoreNewTaskClient, GoatCor
     func loadThreadGitStatus(thread: GoatThreadRef) async throws -> ThreadGitStatusSnapshot
     func loadThreadGitBranches(thread: GoatThreadRef, cursor: String?) async throws -> ThreadGitBranchPage
     func runThreadGitAction(thread: GoatThreadRef, input: ThreadGitActionRequest) async throws -> ThreadGitActionOutcome
+    func runThreadGitAction(
+        thread: GoatThreadRef,
+        input: ThreadGitActionRequest,
+        onProgress: (@MainActor @Sendable (ThreadGitActionProgressEvent) -> Void)?
+    ) async throws -> ThreadGitActionOutcome
     func pullThreadGitBranch(thread: GoatThreadRef) async throws -> ThreadGitActionOutcome
     func createThreadGitBranch(thread: GoatThreadRef, branchName: String) async throws -> ThreadGitStatusSnapshot
     func checkoutThreadGitBranch(thread: GoatThreadRef, branchName: String) async throws -> ThreadGitStatusSnapshot
@@ -354,6 +361,14 @@ public extension GoatCoreClientProtocol {
 
     func runThreadGitAction(thread: GoatThreadRef, input: ThreadGitActionRequest) async throws -> ThreadGitActionOutcome {
         throw GoatCoreError.coreBindingNotAttached(operation: "runThreadGitAction(\(input.action.rawValue))")
+    }
+
+    func runThreadGitAction(
+        thread: GoatThreadRef,
+        input: ThreadGitActionRequest,
+        onProgress: (@MainActor @Sendable (ThreadGitActionProgressEvent) -> Void)?
+    ) async throws -> ThreadGitActionOutcome {
+        try await runThreadGitAction(thread: thread, input: input)
     }
 
     func pullThreadGitBranch(thread: GoatThreadRef) async throws -> ThreadGitActionOutcome {

@@ -7,17 +7,17 @@ final class ThreadsPassTenTests: XCTestCase {
     private let uuid = "0b9a3f1e-7c2d-4e8a-9f10-2b3c4d5e6f70"
 
     /// P10T2-01: a persisted or machine-switched project key (`<machine>:<project id>`) with no listed thread never
-    /// prints; the id part is checked like any project title (`folderPlacement.ts:58-71`).
+    /// prints. Pass 12 (P12O2-07) makes it read as all projects, as RN's `findHomeProjectScope` does.
     func testAStaleProjectKeyNeverPrintsAnID() {
         let vm = ThreadListFixtures.viewModel()
         vm.selectProject("mac-studio:\(uuid)")
         let label = vm.selectedProjectLabel(in: [])
-        XCTAssertEqual(label, "Project")
+        XCTAssertNil(label)
         XCTAssertFalse(label?.contains(uuid) ?? false)
         vm.selectProject("mac-studio:pen-node")
-        XCTAssertEqual(vm.selectedProjectLabel(in: []), "pen-node")
+        XCTAssertNil(vm.selectedProjectLabel(in: []))
         vm.selectProject("pen-node")
-        XCTAssertEqual(vm.selectedProjectLabel(in: []), "pen-node", "an older name key still reads as itself")
+        XCTAssertNil(vm.selectedProjectLabel(in: []), "an older name key no listed thread carries reads as all projects")
     }
 
     /// RN `threadMachineLabel` (`threadMachine.ts:32-37`, `HomeScreen.tsx:701-706`): a remote thread shows its remote

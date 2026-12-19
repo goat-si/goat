@@ -7,3 +7,7 @@ IPHONEOS_DEPLOYMENT_TARGET = 18.0
 TARGETED_DEVICE_FAMILY = 1,2
 ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES
 GENERATE_INFOPLIST_FILE = NO
+
+// GhosttyKit's simulator slice (GhosttyKit.xcframework/ios-arm64-simulator) is arm64 only, so simulator builds
+// skip x86_64 (Intel Mac simulators) and 'generic/platform=iOS Simulator' links. Device builds are unaffected.
+EXCLUDED_ARCHS[sdk=iphonesimulator*] = x86_64

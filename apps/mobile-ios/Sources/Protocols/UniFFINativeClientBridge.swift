@@ -1,0 +1,583 @@
+import Foundation
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
+
+/// Strongly-typed Swift 6 UniFFI adapter over M1-INT `NativeClientHandle` and `PenPairingService`.
+/// Compiles cleanly both when `GoatClientCore` is linked (real-hub mode) and in standalone
+/// SwiftPM builds where `isAvailable` honestly returns `false`.
+public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchecked Sendable {
+    public static var isAvailable: Bool {
+        #if canImport(GoatClientCore)
+        return true
+        #else
+        return false
+        #endif
+    }
+
+    #if canImport(GoatClientCore)
+    private final class WakeListenerAdapter: NativeClientWakeListener, @unchecked Sendable {
+        private let onWake: @Sendable () -> Void
+        init(onWake: @escaping @Sendable () -> Void) { self.onWake = onWake }
+        func onNativeChangesAvailable(signal: FfiNativeWakeSignal) throws { onWake() }
+    }
+
+    private final class ManagedPenSocketListener: PenSocketListener, @unchecked Sendable {
+        private let environmentID: String
+        private weak var bridge: UniFFINativeClientBridge?
+        private let lock = NSLock()
+        private var attachmentEpoch: UInt64 = 0
+
+        init(environmentID: String, bridge: UniFFINativeClientBridge) {
+            self.environmentID = environmentID
+            self.bridge = bridge
+        }
+
+        func onOpen(socketId: String, generation: UInt64, path: PenPathKind) throws {
+            guard let bridge else { return }
+            let now = UniFFINativeClientBridge.nowMs()
+            do {
+                let outcome = try bridge.handle.attachSocket(
+                    environmentId: environmentID,
+                    socketId: socketId,
+                    nowMs: now
+                )
+                lock.withLock { attachmentEpoch = outcome.attachmentEpoch }
+                bridge.recordAttachmentEpoch(socketID: socketId, epoch: outcome.attachmentEpoch)
+                GoatCoreLog.info("Pen socket opened env=\(environmentID) socketId=\(socketId) epoch=\(outcome.attachmentEpoch) path=\(path)")
+            } catch {
+                GoatCoreLog.error("Pen socket onOpen attach failed env=\(environmentID) socketId=\(socketId): \(error)")
+            }
+        }
+
+        func onTextFrame(socketId: String, generation: UInt64, text: String) throws {
+            handleFrame(socketId: socketId, text: text)
+        }
+
+        func onBinaryFrame(socketId: String, generation: UInt64, data: Data) throws {
+            guard let text = String(data: data, encoding: .utf8), !text.isEmpty else { return }
+            handleFrame(socketId: socketId, text: text)
+        }
+
+        func onClose(event: PenCloseEvent) throws {
+            guard let bridge else { return }
+            let epoch = lock.withLock { attachmentEpoch }
+            GoatCoreLog.warning(
+                "Pen socket closed env=\(environmentID) socketId=\(event.socketId) code=\(event.code) " +
+                    "clean=\(event.clean) refusalReason=\(event.refusalReason ?? "none") reason=\(event.reason)"
+            )
+            bridge.notifySocketCloseDetail(
+                environmentID: environmentID,
+                socketID: event.socketId,
+                code: event.code,
+                reason: event.reason,
+                refusalReason: event.refusalReason
+            )
+            bridge.clearAttachmentEpoch(socketID: event.socketId)
+            _ = try? bridge.handle.onSocketClosed(
+                environmentId: environmentID,
+                socketId: event.socketId,
+                attachmentEpoch: epoch,
+                closeCode: event.code,
+                reason: event.reason,
+                nowMs: UniFFINativeClientBridge.nowMs()
+            )
+        }
+
+        private func handleFrame(socketId: String, text: String) {
+            guard let bridge, !text.isEmpty else { return }
+            if let pong = LiveGoatCoreClientFrames.buildPongReplyIfPing(text) {
+                try? bridge.sendRawText(socketID: socketId, text: pong)
+            }
+            let epoch = lock.withLock { attachmentEpoch }
+            _ = try? bridge.handle.ingestRawFrame(
+                environmentId: environmentID,
+                socketId: socketId,
+                attachmentEpoch: epoch,
+                rawJson: text,
+                nowMs: UniFFINativeClientBridge.nowMs()
+            )
+            bridge.notifyInboundFrame(environmentID: environmentID, socketID: socketId, rawJSON: text)
+        }
+    }
+
+    private let handle: NativeClientHandle
+    private let pairingService: GoatClientCore.PenPairingService
+    private let lock = NSLock()
+    private var wakeListeners: [UInt64: WakeListenerAdapter] = [:]
+    private var attachmentEpochsBySocket: [String: UInt64] = [:]
+    private var outboxEnvByClientRequestID: [String: String] = [:]
+    private var inboundFrameHandler: (@Sendable (String, String, String) -> Void)?
+    private var socketCloseDetailHandler: (@Sendable (String, String, UInt16, String, String?) -> Void)?
+    private var activeSurfaceLabel: String = "workspace"
+    private var rpcRequestsSent: UInt64 = 0
+    private var rpcResponsesReceived: UInt64 = 0
+    private var quiesceCountTotal: UInt64 = 0
+
+    public init(
+        conversationsDBPath: String,
+        shellStorePath: String? = nil,
+        penChannel: GoatPenChannel = .release
+    ) throws {
+        var config = defaultNativeClientConfig(conversationsDbPath: conversationsDBPath)
+        if let shellStorePath, !shellStorePath.isEmpty {
+            config.shellStorePath = shellStorePath
+        }
+        config.penTransport.channel = penChannel == .dev ? .dev : .release
+        self.handle = try NativeClientHandle(config: config)
+
+        var pairingConfig = defaultPenPairingConfig()
+        pairingConfig.channel = penChannel == .dev ? .dev : .release
+        self.pairingService = GoatClientCore.PenPairingService(config: pairingConfig)
+    }
+
+    private static func nowMs() -> UInt64 {
+        UInt64(max(0, Date().timeIntervalSince1970 * 1000.0))
+    }
+
+    public func subscribeWake(_ onWake: @escaping @Sendable () -> Void) throws -> UInt64 {
+        let adapter = WakeListenerAdapter(onWake: onWake)
+        let token = try handle.subscribeWake(listener: adapter)
+        lock.withLock { wakeListeners[token] = adapter }
+        return token
+    }
+
+    public func unsubscribeWake(token: UInt64) {
+        _ = try? handle.unsubscribeWake(subscriptionId: token)
+        lock.withLock { _ = wakeListeners.removeValue(forKey: token) }
+    }
+
+    public func drainChanges(maxItems: UInt32) -> NativeChangeBatch {
+        let budget = UInt64(max(maxItems, 1)) * 1024
+        guard let batch = try? handle.drainChanges(byteBudget: budget) else {
+            return NativeChangeBatch(changes: [], hasMore: false, approxBytes: 0)
+        }
+        let mapped = Self.mapChangeBatch(batch)
+        lock.withLock {
+            rpcResponsesReceived &+= mapped.rpcResponseCount
+            for update in mapped.socketUpdates {
+                if let epoch = update.epoch {
+                    attachmentEpochsBySocket[update.socketID] = epoch
+                } else {
+                    attachmentEpochsBySocket.removeValue(forKey: update.socketID)
+                }
+            }
+        }
+        return NativeChangeBatch(changes: mapped.changes, hasMore: batch.hasMore, approxBytes: batch.approxBytes)
+    }
+
+    public func setActiveSurface(_ surface: NativeClientSurface) {
+        let ffiSurface: FfiClientSurface
+        let label: String
+        switch surface {
+        case .workspace, .inbox, .library:
+            ffiSurface = .workspace
+            label = surface == .inbox ? "inbox" : (surface == .library ? "library" : "workspace")
+        case .thread(let envID, let threadID):
+            ffiSurface = .thread(environmentId: envID, threadId: threadID)
+            label = "thread:\(envID)::\(threadID)"
+        case .background:
+            ffiSurface = .background
+            label = "background"
+        }
+        lock.withLock { activeSurfaceLabel = label }
+        try? handle.setActiveSurface(surface: ffiSurface, nowMs: Self.nowMs())
+    }
+
+    public func metricsSnapshot() -> FfiBoundaryMetricsSnapshot {
+        let m = handle.ffiMetrics()
+        let openConns = UInt64(handle.conversationCache().openConnectionCount())
+            + UInt64(handle.shellCache().openConnectionCount())
+        let state = lock.withLock { (rpcRequestsSent, rpcResponsesReceived, quiesceCountTotal, activeSurfaceLabel) }
+        return FfiBoundaryMetricsSnapshot(
+            rustInternalEventsTotal: m.rustInternalEventsTotal,
+            ffiDrainBatchesTotal: m.ffiCallsTotal,
+            ffiDrainItemsTotal: m.coalescedBatchesTotal,
+            ffiDrainBytesTotal: m.ffiBytesOutTotal,
+            ffiWakeSignalsTotal: m.wakeSignalsTotal,
+            ffiWakeSignalsCoalesced: m.offscreenSuppressedEventsTotal,
+            rpcRequestsSentTotal: state.0,
+            rpcResponsesReceivedTotal: state.1,
+            quiesceCount: state.2,
+            activeOpenConnections: openConns,
+            activeSurface: state.3
+        )
+    }
+
+    public func canonicalMethodName(_ method: String) -> String {
+        canonicalHostWsMethod(method: method)
+    }
+
+    public func compiledRelays() -> [String] {
+        let relays = pairingService.compiledRelays()
+        return relays.isEmpty ? PairingLinkParser.defaultPenRelays : relays
+    }
+
+    public func setInboundFrameHandler(
+        _ handler: (@Sendable (_ environmentID: String, _ socketID: String, _ rawJSON: String) -> Void)?
+    ) {
+        lock.withLock { inboundFrameHandler = handler }
+    }
+
+    public func setSocketCloseDetailHandler(
+        _ handler: (@Sendable (_ environmentID: String, _ socketID: String, _ code: UInt16, _ reason: String, _ refusalReason: String?) -> Void)?
+    ) {
+        lock.withLock { socketCloseDetailHandler = handler }
+    }
+
+    private func recordAttachmentEpoch(socketID: String, epoch: UInt64) {
+        lock.withLock { attachmentEpochsBySocket[socketID] = epoch }
+    }
+
+    private func clearAttachmentEpoch(socketID: String) {
+        lock.withLock { _ = attachmentEpochsBySocket.removeValue(forKey: socketID) }
+    }
+
+    private func notifyInboundFrame(environmentID: String, socketID: String, rawJSON: String) {
+        let handler = lock.withLock { inboundFrameHandler }
+        handler?(environmentID, socketID, rawJSON)
+    }
+
+    private func notifySocketCloseDetail(
+        environmentID: String,
+        socketID: String,
+        code: UInt16,
+        reason: String,
+        refusalReason: String?
+    ) {
+        let handler = lock.withLock { socketCloseDetailHandler }
+        handler?(environmentID, socketID, code, reason, refusalReason)
+    }
+
+    public func openManagedSocket(environmentID: String, request: PenOpenSocketRequest) throws {
+        let options = PenOpenOptions(
+            socketId: request.socketID,
+            generation: request.generation,
+            nodeId: request.nodeID,
+            remoteNoisePubB64: request.remoteNoisePubB64,
+            localNoiseKeyB64: request.localNoiseKeyB64,
+            localSignKeyB64: request.localSignKeyB64,
+            relays: request.relays,
+            fallbackRelays: request.fallbackRelays,
+            direct: request.direct,
+            service: request.service,
+            wsPath: request.wsPath,
+            timeoutMs: UInt64(request.timeoutMs)
+        )
+        let listener = ManagedPenSocketListener(environmentID: environmentID, bridge: self)
+        GoatCoreLog.info("Opening Pen socket via PenTransportManager env=\(environmentID) socketId=\(request.socketID) nodeId=\(request.nodeID)")
+        try handle.penTransport().openSocket(options: options, listener: listener)
+    }
+
+    public func closeManagedSocket(socketID: String, reason: String) {
+        _ = try? handle.penTransport().closeSocket(socketId: socketID, code: 1000, reason: reason)
+        lock.withLock { _ = attachmentEpochsBySocket.removeValue(forKey: socketID) }
+    }
+
+    public func sendRawText(socketID: String, text: String) throws {
+        try handle.penTransport().sendText(socketId: socketID, text: text)
+    }
+
+    public func sendRpcRequest(
+        socketID: String,
+        environmentID: String,
+        method: String,
+        paramsJSON: String,
+        clientRequestID: String?,
+        timeoutMs: UInt64?
+    ) throws -> String {
+        let epoch = lock.withLock { attachmentEpochsBySocket[socketID] ?? 1 }
+        let spec = FfiRpcRequestSpec(
+            environmentId: environmentID,
+            method: canonicalHostWsMethod(method: method),
+            paramsJson: paramsJSON,
+            timeoutMs: timeoutMs
+        )
+        let outbound = try handle.sendRpcRequest(
+            spec: spec,
+            socketId: socketID,
+            attachmentEpoch: epoch,
+            clientRequestId: clientRequestID,
+            sendViaPen: true,
+            nowMs: Self.nowMs()
+        )
+        lock.withLock { rpcRequestsSent &+= 1 }
+        return outbound.requestId ?? UUID().uuidString
+    }
+
+    public func subscribeTopic(
+        socketID: String,
+        environmentID: String,
+        topic: String,
+        paramsJSON: String?,
+        cursor: String?
+    ) throws {
+        let epoch = lock.withLock { attachmentEpochsBySocket[socketID] ?? 1 }
+        let scopeSuffix = paramsJSON ?? topic
+        let outbound = try handle.rpc().subscribe(
+            scopeId: "\(environmentID):\(topic):\(scopeSuffix)",
+            socketId: socketID,
+            attachmentEpoch: epoch,
+            topic: FfiStreamTopic(environmentId: environmentID, topic: topic, cursor: cursor),
+            paramsJson: paramsJSON
+        )
+        try handle.penTransport().sendText(socketId: socketID, text: outbound.payloadJson)
+    }
+
+    public func newPhoneIdentity() throws -> PenPhoneIdentityRecord {
+        let identity = try penPairingNewIdentity()
+        guard let noiseKeyB64 = identity.noiseKeyB64, !noiseKeyB64.isEmpty else {
+            throw GoatCoreError.rpcFailure(message: "Generated phone identity missing private Noise key.")
+        }
+        return PenPhoneIdentityRecord(noiseKeyB64: noiseKeyB64, noisePubB64: identity.noisePubB64, signPubB64: identity.signPubB64)
+    }
+
+    public func phoneIdentity(fromNoiseKeyB64 noiseKeyB64: String) throws -> PenPhoneIdentityRecord {
+        let identity = try penPairingIdentityFromNoiseKey(noiseKeyB64: noiseKeyB64)
+        return PenPhoneIdentityRecord(
+            noiseKeyB64: identity.noiseKeyB64 ?? noiseKeyB64,
+            noisePubB64: identity.noisePubB64,
+            signPubB64: identity.signPubB64
+        )
+    }
+
+    public func pairOpen(request: PenPairingDialRequest) throws -> PenPairingOpenedRecord {
+        let dial = PenServiceDial(
+            nodeId: request.nodeID,
+            remoteNoisePubB64: request.remoteNoisePubB64,
+            localNoiseKeyB64: request.localNoiseKeyB64,
+            relays: request.relays,
+            direct: request.direct,
+            service: request.service,
+            timeoutMs: UInt64(request.timeoutMs)
+        )
+        let opened = try pairingService.pairOpen(dial: dial, inviteSecretB64: request.secretB64)
+        return PenPairingOpenedRecord(handleID: opened.pairingId, sasCode: opened.code, peerAddress: nil)
+    }
+
+    public func pairHttp(handleID: String, method: String, path: String, bodyText: String?, timeoutMs: UInt32) throws -> PenPairingHttpResponse {
+        let resp = try pairingService.pairRequest(
+            pairingId: handleID, method: method, path: path, body: bodyText ?? "", timeoutMs: UInt64(timeoutMs)
+        )
+        return PenPairingHttpResponse(status: resp.status, bodyText: resp.body)
+    }
+
+    public func pairClose(handleID: String) {
+        pairingService.pairClose(pairingId: handleID)
+    }
+
+    public func shellSummary() -> NativeShellSummaryRecord? {
+        let cache = handle.conversationCache()
+        guard let summary = try? cache.shellSummary(generation: cache.generation(), kind: .required) else {
+            return nil
+        }
+        return NativeShellSummaryRecord(
+            totalCards: summary.totalCards,
+            archivedCards: summary.archivedCards,
+            totalRunning: summary.totalRunning,
+            totalNeedsYou: summary.totalNeedsYou,
+            machines: summary.machines.map { m in
+                NativeShellMachineCountRecord(
+                    machineID: m.machineId,
+                    totalCards: m.totalCards,
+                    archivedCards: m.archivedCards,
+                    runningCards: m.runningCards,
+                    needsYouCards: m.needsYouCards,
+                    latestUpdatedAtMs: m.latestUpdatedAtMs
+                )
+            }
+        )
+    }
+
+    public func queryShellCards(environmentID: String?, limit: UInt32) throws -> [NativeShellCardRecord] {
+        let shell = handle.shellCache()
+        let query = FfiShellCardPageQuery(
+            environmentId: environmentID, kind: nil, status: nil, ownedOnly: false, cursor: nil, limit: limit
+        )
+        let page = try shell.cardsQueryPage(generation: shell.generation(), class: .required, query: query)
+        return page.items.map(Self.mapShellCard)
+    }
+
+    public func listActivityItems(environmentID: String?) throws -> [NativeActivityItemRecord] {
+        let filter = FfiActivityFilter(
+            tab: .all, ownedAgentsOnly: false, includeSnoozed: true, includeSettled: false,
+            includeArchived: false, environmentId: environmentID
+        )
+        return try handle.threadSession().listActivityItems(filter: filter, nowMs: Self.nowMs()).map(Self.mapActivityItem)
+    }
+
+    public func activeMarkdownSnapshot(environmentID: String, threadID: String) -> String? {
+        guard let snap = try? handle.activeMarkdownSnapshot() else { return nil }
+        return Self.extractMarkdownText(from: snap)
+    }
+
+    public func enqueueOutbox(
+        entryID: String, clientRequestID: String, environmentID: String, scopeID: String,
+        kind: NativeOutboxKind, payloadJSON: String, attachmentPaths: [String]
+    ) throws -> NativeOutboxEntryRecord {
+        let ffiKind: FfiOutboxEntryKind = kind == .offlineApproval ? .offlineApproval : .threadMessage
+        let request = FfiOutboxEnqueueRequest(
+            entryId: entryID, clientRequestId: clientRequestID, environmentId: environmentID,
+            scopeId: scopeID, kind: ffiKind, payloadJson: payloadJSON, attachmentPaths: attachmentPaths, tombstoneEpoch: nil
+        )
+        switch try handle.composerOutbox().enqueueOutboxEntry(request: request, nowMs: Self.nowMs()) {
+        case .enqueued(let entry):
+            lock.withLock { outboxEnvByClientRequestID[entry.clientRequestId] = environmentID }
+            return Self.mapOutboxEntry(entry)
+        case .duplicateIgnored(let existingID, let reqID, let status):
+            lock.withLock { outboxEnvByClientRequestID[reqID] = environmentID }
+            return NativeOutboxEntryRecord(
+                entryID: existingID, clientRequestID: reqID, environmentID: environmentID, scopeID: scopeID,
+                kind: kind, payloadJSON: payloadJSON, status: Self.outboxStatusLabel(status)
+            )
+        }
+    }
+
+    public func listOutbox(environmentID: String, scopeID: String) throws -> [NativeOutboxEntryRecord] {
+        try handle.composerOutbox().listOutboxEntries(environmentId: environmentID, scopeId: scopeID).map(Self.mapOutboxEntry)
+    }
+
+    public func ackOutboxDelivered(clientRequestID: String) throws {
+        let now = Self.nowMs()
+        let trackedEnv = lock.withLock { outboxEnvByClientRequestID.removeValue(forKey: clientRequestID) }
+        if (try? handle.composerOutbox().ackDelivered(clientRequestId: clientRequestID, nowMs: now)) != nil {
+            return
+        }
+        guard let envID = trackedEnv else {
+            _ = try handle.composerOutbox().ackDelivered(clientRequestId: clientRequestID, nowMs: now)
+            return
+        }
+        let queued = (try? handle.composerOutbox().listOutboxEntries(environmentId: envID, scopeId: nil)) ?? []
+        if queued.first?.clientRequestId == clientRequestID {
+            _ = try? handle.composerOutbox().takeReadyForDispatch(
+                environmentId: envID,
+                socketGeneration: 1,
+                nowMs: now,
+                maxEntries: 1
+            )
+            _ = try handle.composerOutbox().ackDelivered(clientRequestId: clientRequestID, nowMs: now)
+        } else if let match = queued.first(where: { $0.clientRequestId == clientRequestID }) {
+            // Avoid flipping unrelated queued entries ahead of this request to `in_flight` (L9-09).
+            _ = try handle.composerOutbox().cancelOutboxEntry(entryId: match.entryId, nowMs: now)
+        }
+    }
+
+    public func cancelOutbox(entryID: String) throws -> Bool {
+        _ = try handle.composerOutbox().cancelOutboxEntry(entryId: entryID, nowMs: Self.nowMs())
+        return true
+    }
+
+    public func retryOutbox(entryID: String) throws -> Bool {
+        _ = try handle.composerOutbox().retryFailedOutboxEntry(entryId: entryID, nowMs: Self.nowMs())
+        return true
+    }
+
+    public func pauseWrites() -> NativeLifecycleReport {
+        let report = try? handle.willResignActive(nowMs: Self.nowMs())
+        let open = handle.conversationCache().openConnectionCount() + handle.shellCache().openConnectionCount()
+        return NativeLifecycleReport(lifecycleGeneration: report?.lifecycleGeneration ?? 0, openConnections: open)
+    }
+
+    public func quiesceAndClose(generation: UInt64, deadlineMs: UInt32) throws -> NativeQuiesceReport {
+        let report = try handle.quiesceAndClose(deadlineMs: UInt64(deadlineMs), nowMs: Self.nowMs())
+        lock.withLock { quiesceCountTotal &+= 1 }
+        return NativeQuiesceReport(totalOpenConnectionsAfter: report.totalOpenConnectionsAfter, safeToSuspend: report.safeToSuspend)
+    }
+
+    public func willEnterForeground() -> NativeLifecycleReport {
+        let report = try? handle.resumeWrites(nowMs: Self.nowMs())
+        let open = handle.conversationCache().openConnectionCount() + handle.shellCache().openConnectionCount()
+        return NativeLifecycleReport(lifecycleGeneration: report?.lifecycleGeneration ?? 0, openConnections: open)
+    }
+
+    public func didBecomeActive() -> NativeLifecycleReport { willEnterForeground() }
+
+    public func trimMemory() -> NativeTrimReport {
+        NativeTrimReport(freedBytes: (try? handle.trimMemory(keepActiveSurface: true))?.engineScopes ?? 0)
+    }
+    #else
+    public init(conversationsDBPath: String, shellStorePath: String? = nil, penChannel: GoatPenChannel = .release) throws {
+        throw GoatCoreError.coreBindingNotAttached(operation: "UniFFINativeClientBridge.init")
+    }
+    public func subscribeWake(_ onWake: @escaping @Sendable () -> Void) throws -> UInt64 {
+        throw GoatCoreError.coreBindingNotAttached(operation: "subscribeWake")
+    }
+    public func unsubscribeWake(token: UInt64) {}
+    public func drainChanges(maxItems: UInt32) -> NativeChangeBatch { NativeChangeBatch(changes: [], hasMore: false) }
+    public func setActiveSurface(_ surface: NativeClientSurface) {}
+    public func metricsSnapshot() -> FfiBoundaryMetricsSnapshot { FfiBoundaryMetricsSnapshot() }
+    public func canonicalMethodName(_ method: String) -> String { method }
+    public func openManagedSocket(environmentID: String, request: PenOpenSocketRequest) throws {
+        throw GoatCoreError.coreBindingNotAttached(operation: "openManagedSocket")
+    }
+    public func closeManagedSocket(socketID: String, reason: String) {}
+    public func sendRawText(socketID: String, text: String) throws {
+        throw GoatCoreError.coreBindingNotAttached(operation: "sendRawText")
+    }
+    public func sendRpcRequest(
+        socketID: String,
+        environmentID: String,
+        method: String,
+        paramsJSON: String,
+        clientRequestID: String?,
+        timeoutMs: UInt64?
+    ) throws -> String {
+        throw GoatCoreError.coreBindingNotAttached(operation: "sendRpcRequest(\(method))")
+    }
+    public func subscribeTopic(
+        socketID: String,
+        environmentID: String,
+        topic: String,
+        paramsJSON: String?,
+        cursor: String?
+    ) throws {
+        throw GoatCoreError.coreBindingNotAttached(operation: "subscribeTopic(\(topic))")
+    }
+    public func newPhoneIdentity() throws -> PenPhoneIdentityRecord {
+        throw GoatCoreError.coreBindingNotAttached(operation: "newPhoneIdentity")
+    }
+    public func phoneIdentity(fromNoiseKeyB64 noiseKeyB64: String) throws -> PenPhoneIdentityRecord {
+        throw GoatCoreError.coreBindingNotAttached(operation: "phoneIdentity")
+    }
+    public func pairOpen(request: PenPairingDialRequest) throws -> PenPairingOpenedRecord {
+        throw GoatCoreError.coreBindingNotAttached(operation: "pairOpen")
+    }
+    public func pairHttp(handleID: String, method: String, path: String, bodyText: String?, timeoutMs: UInt32) throws -> PenPairingHttpResponse {
+        throw GoatCoreError.coreBindingNotAttached(operation: "pairHttp")
+    }
+    public func pairClose(handleID: String) {}
+    public func shellSummary() -> NativeShellSummaryRecord? { nil }
+    public func queryShellCards(environmentID: String?, limit: UInt32) throws -> [NativeShellCardRecord] {
+        throw GoatCoreError.coreBindingNotAttached(operation: "queryShellCards")
+    }
+    public func listActivityItems(environmentID: String?) throws -> [NativeActivityItemRecord] {
+        throw GoatCoreError.coreBindingNotAttached(operation: "listActivityItems")
+    }
+    public func activeMarkdownSnapshot(environmentID: String, threadID: String) -> String? { nil }
+    public func enqueueOutbox(
+        entryID: String, clientRequestID: String, environmentID: String, scopeID: String,
+        kind: NativeOutboxKind, payloadJSON: String, attachmentPaths: [String]
+    ) throws -> NativeOutboxEntryRecord {
+        throw GoatCoreError.coreBindingNotAttached(operation: "enqueueOutbox")
+    }
+    public func listOutbox(environmentID: String, scopeID: String) throws -> [NativeOutboxEntryRecord] {
+        throw GoatCoreError.coreBindingNotAttached(operation: "listOutbox")
+    }
+    public func ackOutboxDelivered(clientRequestID: String) throws {
+        throw GoatCoreError.coreBindingNotAttached(operation: "ackOutboxDelivered")
+    }
+    public func cancelOutbox(entryID: String) throws -> Bool {
+        throw GoatCoreError.coreBindingNotAttached(operation: "cancelOutbox")
+    }
+    public func retryOutbox(entryID: String) throws -> Bool {
+        throw GoatCoreError.coreBindingNotAttached(operation: "retryOutbox")
+    }
+    public func pauseWrites() -> NativeLifecycleReport { NativeLifecycleReport(lifecycleGeneration: 0, openConnections: 0) }
+    public func quiesceAndClose(generation: UInt64, deadlineMs: UInt32) throws -> NativeQuiesceReport {
+        throw GoatCoreError.coreBindingNotAttached(operation: "quiesceAndClose")
+    }
+    public func willEnterForeground() -> NativeLifecycleReport { NativeLifecycleReport(lifecycleGeneration: 0, openConnections: 0) }
+    public func didBecomeActive() -> NativeLifecycleReport { NativeLifecycleReport(lifecycleGeneration: 0, openConnections: 0) }
+    public func trimMemory() -> NativeTrimReport { NativeTrimReport(freedBytes: 0) }
+    #endif
+}

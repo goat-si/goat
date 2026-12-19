@@ -130,3 +130,22 @@ From the keeper's walk of the Preview demo (trunk 4f0819c573 with #6664) and iOS
 - Inbox tab bar accessibility: not reproduced on GOAT Dev iPhone in any expanded state; handed to the shell lane
   (sightings were on iPhone 17e).
 
+
+## Pass 11 GOAT Bot rows (branch `goat2_nt_ios_s2_pass11`)
+
+From iOS parity pass 11 on `goat2_nt_ios_s2_pass8b` at 64627fe2db:
+- P11O-06: with the keyboard up, the @ menu with 5 or 6 matches overflowed when the composer was taller (several lines,
+  a staged attachment, a banner) or the screen shorter (iPhone SE or mini leave about 350 pt above the keyboard,
+  landscape less). The composer bar and the menu both fixed their own height. Now only the composer capsule keeps its
+  height; the menu is as tall as its rows, at most 220 pt (RN `TRAY_MAX_HEIGHT`), takes what is left and scrolls, as
+  RN caps it to the space left. `GoatBotKeyboardFitTests` measures a five-line composer with six @ matches at 350 and
+  300 pt (red before the fix, 2 failures).
+- P11O-07: the header button that opens GOAT Bot Home ends editing first, so the sheet never opens over the keyboard
+  (RN `GoatBotScreen.tsx:344-351`).
+
+Checks at the merged head (trunk 77003e5681 merged in): `swift build --build-tests -Xswiftc -warnings-as-errors` exit 0;
+`swift test --skip-build -j 4` exit 0, 2024 XCTest, 48 skipped, 0 failures, 347 Swift Testing passed; generic iOS
+Simulator `xcodebuild` with warnings as errors exit 0; `check-discipline` 0 findings.
+
+NOT RUN: the fit test measures with NSHostingController on macOS; the small-iPhone device step with the keyboard up
+goes to the gate relay.

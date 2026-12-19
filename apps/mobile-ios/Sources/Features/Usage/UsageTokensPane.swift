@@ -131,6 +131,8 @@ struct UsageTokensPane: View {
                     Spacer()
                     Button("Manage usage", action: onManageChatGPTUsage)
                 }
+                // Only the button opens ChatGPT; a tap on the label does nothing (ChatGptUsageSummary.tsx:27-44).
+                .buttonStyle(.settingsRowAction)
                 Text("\(viewModel.chatGPTUsageAccounts.joined(separator: ", ")). Open ChatGPT with the account you connected.")
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)

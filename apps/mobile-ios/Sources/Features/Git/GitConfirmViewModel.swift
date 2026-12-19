@@ -106,11 +106,18 @@ public final class GitConfirmViewModel {
 
         let request = ThreadGitActionRequest(action: stackedAction)
         do {
-            let outcome = try await client.runThreadGitAction(thread: thread, input: request)
+            let outcome = try await client.runThreadGitAction(
+                thread: thread,
+                input: request,
+                onProgress: { [feedbackStore, thread] event in
+                    feedbackStore.applyProgressEvent(event, for: thread, actionToken: token)
+                }
+            )
             status = outcome.updatedStatus
             let title = outcome.summary.trimmingCharacters(in: .whitespacesAndNewlines)
             feedbackStore.recordSuccess(
                 title: title.isEmpty ? "Source control updated" : title,
+                description: outcome.description,
                 prUrl: outcome.prURL,
                 for: thread,
                 actionToken: token
@@ -121,7 +128,7 @@ public final class GitConfirmViewModel {
             return nil
         } catch {
             feedbackStore.recordFailure(
-                title: "Git action failed",
+                title: ThreadGitActionFeedbackStore.defaultFailureTitle,
                 description: error.localizedDescription,
                 for: thread,
                 actionToken: token
@@ -145,11 +152,18 @@ public final class GitConfirmViewModel {
         if includesCommit {
             let request = ThreadGitActionRequest(action: stackedAction, featureBranch: true)
             do {
-                let outcome = try await client.runThreadGitAction(thread: thread, input: request)
+                let outcome = try await client.runThreadGitAction(
+                    thread: thread,
+                    input: request,
+                    onProgress: { [feedbackStore, thread] event in
+                        feedbackStore.applyProgressEvent(event, for: thread, actionToken: token)
+                    }
+                )
                 status = outcome.updatedStatus
                 let title = outcome.summary.trimmingCharacters(in: .whitespacesAndNewlines)
                 feedbackStore.recordSuccess(
                     title: title.isEmpty ? "Source control updated" : title,
+                    description: outcome.description,
                     prUrl: outcome.prURL,
                     for: thread,
                     actionToken: token
@@ -160,7 +174,7 @@ public final class GitConfirmViewModel {
                 return nil
             } catch {
                 feedbackStore.recordFailure(
-                    title: "Git action failed",
+                    title: ThreadGitActionFeedbackStore.defaultFailureTitle,
                     description: error.localizedDescription,
                     for: thread,
                     actionToken: token
@@ -177,12 +191,16 @@ public final class GitConfirmViewModel {
             status = try await client.createThreadGitBranch(thread: thread, branchName: newBranchName)
             let outcome = try await client.runThreadGitAction(
                 thread: thread,
-                input: ThreadGitActionRequest(action: stackedAction)
+                input: ThreadGitActionRequest(action: stackedAction),
+                onProgress: { [feedbackStore, thread] event in
+                    feedbackStore.applyProgressEvent(event, for: thread, actionToken: token)
+                }
             )
             status = outcome.updatedStatus
             let title = outcome.summary.trimmingCharacters(in: .whitespacesAndNewlines)
             feedbackStore.recordSuccess(
                 title: title.isEmpty ? "Source control updated" : title,
+                description: outcome.description,
                 prUrl: outcome.prURL,
                 for: thread,
                 actionToken: token
@@ -193,7 +211,7 @@ public final class GitConfirmViewModel {
             return nil
         } catch {
             feedbackStore.recordFailure(
-                title: "Git action failed",
+                title: ThreadGitActionFeedbackStore.defaultFailureTitle,
                 description: error.localizedDescription,
                 for: thread,
                 actionToken: token

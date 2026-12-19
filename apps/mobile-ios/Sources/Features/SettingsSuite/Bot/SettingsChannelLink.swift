@@ -17,13 +17,14 @@ struct SettingsChannelLink: View {
         Text(command).textSelection(.enabled)
         Text("Expires: \(expiresAt)").font(.footnote)
         #if canImport(UIKit)
-        Button("Copy the link command") {
+        Button(SettingsChannelPresentation.copyLinkLabel(command: command)) {
             UIPasteboard.general.string = command
             feedback = "Copied the link command."
         }
+        .accessibilityLabel("Copy the link command")
         #endif
         if let url, safeTelegramURL(url) {
-            Button("Open Telegram") {
+            Button(SettingsChannelPresentation.openTelegramLabel) {
                 openURL(url) { accepted in if !accepted { feedback = "Couldn't open Telegram on this device." } }
             }
         }

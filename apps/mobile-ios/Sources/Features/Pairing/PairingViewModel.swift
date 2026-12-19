@@ -111,9 +111,9 @@ public final class PairingViewModel: Identifiable {
         self.advancedExpanded = route.routeFor != nil
     }
 
-    /// The workspace shell's entry point: shipping services, fail-closed Pen pairing.
+    /// The workspace shell's entry point: shipping services wired onto the workspace client (fail-closed if unbound).
     public convenience init(client: any GoatCoreClientProtocol, identity: GoatAppIdentity, route: AddEnvironmentRoute = AddEnvironmentRoute()) {
-        self.init(client: GoatCorePairingClient(client), identity: identity, route: route, services: .system())
+        self.init(client: GoatCorePairingClient(client), identity: identity, route: route, services: .system(for: client))
     }
 
     // MARK: Derived state

@@ -84,6 +84,8 @@ public final class WorkspaceViewModel {
     public var filesInspectorPreferredVisible: Bool = true
     /// The thread whose header asked for files (RN `inspectorSelection` with mode files).
     public var filesInspectorThread: GoatThreadRef?
+    /// The open New task draft's files (its project's workspace), set by the New task registration.
+    @ObservationIgnored public var draftFilesContext: (@MainActor () -> GoatFilesContext?)?
     /// RN `newTaskDestination` (`AdaptiveWorkspaceLayout.tsx:504-566`) picks a Thread draft or Choose project;
     /// set by the lane that owns the draft. Without it New thread opens Choose project.
     @ObservationIgnored public var newTaskDestination: (@MainActor () -> GoatRoute)?

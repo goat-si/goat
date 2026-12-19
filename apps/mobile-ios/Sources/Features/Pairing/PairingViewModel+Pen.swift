@@ -257,7 +257,7 @@ extension PairingViewModel {
     /// Inspects an OS-camera invite before anything dials (IncomingPenLinkCard.tsx:16-31).
     func inspectIncomingLink() async {
         guard let link = route.penDeepLink else { return }
-        guard case .penLink(let payload, _, nil) = PairingInputClassifier.classify(link, currentChannel: currentChannel) else {
+        guard let payload = incomingPenPayload(link) else {
             incomingLink = .invalid
             return
         }
@@ -271,9 +271,24 @@ extension PairingViewModel {
 
     public func confirmIncomingLink() {
         guard case .ready(let machine) = incomingLink, let link = route.penDeepLink,
-              case .penLink(let payload, _, nil) = PairingInputClassifier.classify(link, currentChannel: currentChannel) else { return }
+              let payload = incomingPenPayload(link) else { return }
         incomingLink = nil
         startPenPairing(.payload(payload), confirmedMachine: machine)
+    }
+
+    /// RN `resolvePenPairingDeepLink` (`penPairingLink.ts:18-34`): the OS camera link carries only the `pen` value.
+    /// A full payload is used as is; a bare one gets the scheme of this build's Pen channel, then the classifier checks
+    /// the payload and the channel. Blank or malformed values are invalid.
+    func incomingPenPayload(_ penParam: String) -> String? {
+        let trimmed = penParam.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let rebuilt = "\(PairingInputClassifier.canonicalScheme(for: currentChannel))://pair?pen=\(trimmed)"
+        // Whole-string checks only (RN `isPenPairingQrPayload`): prose around a link is not an invite.
+        guard let link = [trimmed, rebuilt].first(where: PairingInputClassifier.isPenPairingQrPayload) else { return nil }
+        guard case .penLink(let payload, _, nil) = PairingInputClassifier.classify(link, currentChannel: currentChannel) else {
+            return nil
+        }
+        return payload
     }
 
     public func cancelIncomingLink() {

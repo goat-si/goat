@@ -57,4 +57,24 @@ final class GoatBotKeyboardFitTests: XCTestCase {
         throw XCTSkip("Measures with NSHostingController")
         #endif
     }
+
+    /// P11O-06: a taller composer (several lines) with the @ menu on a short screen (iPhone SE or mini leave about
+    /// 350 pt above the keyboard). The header, chat tabs and composer keep their height; the menu takes what is left and
+    /// scrolls, as RN caps it to the space left.
+    func testTheMentionMenuGivesWayOnAShortScreenWithATallComposer() async throws {
+        #if canImport(AppKit)
+        let viewModel = await GoatBotFullTestHarness.loaded(ScriptedGoatBotService())
+        viewModel.triggerSources = GoatBotTriggerSources(
+            machines: [GoatBotTriggerMachine(id: "m1", label: "mac-studio"), GoatBotTriggerMachine(id: "m2", label: "macbookpro2")],
+            threads: (1...6).map { GoatBotTriggerThread(id: "t\($0)", title: "Thread \($0)", machine: nil) }
+        )
+        viewModel.composerText = "First line\nSecond line\nThird line\nFourth line\n@"
+        XCTAssertEqual(viewModel.composerSuggestions.count, 6)
+        for height: CGFloat in [350, 300] {
+            XCTAssertLessThanOrEqual(fittingHeight(viewModel, in: height), height, "fits in \(Int(height)) pt")
+        }
+        #else
+        throw XCTSkip("Measures with NSHostingController")
+        #endif
+    }
 }

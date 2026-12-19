@@ -25,6 +25,8 @@ struct GoatBotComposerBar: View {
         VStack(spacing: 6) {
             suggestionMenu
             composerCapsule
+                // The box keeps its height; the menu above it gives way (P11O-06).
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 

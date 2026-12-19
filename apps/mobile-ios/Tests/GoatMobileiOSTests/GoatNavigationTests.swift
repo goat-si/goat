@@ -37,6 +37,8 @@ final class GoatNavigationTests: XCTestCase {
             ),
             onUnregisteredRoute: { recorder.unregistered.append($0.name) }
         )
+        // The test host registers no URL schemes; these links use the production cutover's.
+        navigator.linkSchemes = ["goat2"]
         return (navigator, recorder)
     }
 
@@ -255,7 +257,7 @@ final class GoatNavigationTests: XCTestCase {
     func testDeepLinksResolveLikeRNLinking() throws {
         func parse(_ string: String) -> GoatDeepLink? { GoatDeepLink.parse(URL(string: string)!) }
         XCTAssertEqual(parse("goat2://inbox"), .tab(.inbox))
-        XCTAssertEqual(parse("goat2-dev://Library"), .tab(.library))
+        XCTAssertEqual(parse("goat2-native-dev://Library"), .tab(.library))
         XCTAssertEqual(parse("goat2://threads"), .tab(.threads))
         XCTAssertEqual(parse("goat2://threads/mac-studio"), .tab(.threads), "An incomplete thread link lands on Threads")
         XCTAssertEqual(parse("goat2://threads/mac-studio/thr-1"), .detail(.thread(.existing(ref))))

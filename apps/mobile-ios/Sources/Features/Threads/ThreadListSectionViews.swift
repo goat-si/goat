@@ -31,6 +31,24 @@ struct ThreadListSectionLabel: View {
     }
 }
 
+/// RN's Priority menu (`thread-list-v2-priority-header.tsx:75-88`): both actions always listed, each disabled while
+/// it cannot run.
+enum ThreadListPriorityMenu {
+    struct Entry: Equatable {
+        let id: String
+        let title: String
+        let systemImage: String
+        let disabled: Bool
+    }
+
+    static func entries(canMarkAllRead: Bool, canClearRead: Bool) -> [Entry] {
+        [
+            Entry(id: "mark-all-read", title: "Mark all as read", systemImage: "envelope.open", disabled: !canMarkAllRead),
+            Entry(id: "clear-read", title: "Clear read threads", systemImage: "checkmark", disabled: !canClearRead),
+        ]
+    }
+}
+
 /// RN `ThreadListV2PriorityHeader`: "Priority (n)" with Mark all as read and Clear read threads.
 struct ThreadListPriorityHeader: View {
     @Environment(\.goatPalette) private var palette
@@ -45,17 +63,27 @@ struct ThreadListPriorityHeader: View {
             ThreadListSectionLabel(label: "Priority (\(count))")
                 .padding(.trailing, -GoatTokens.Layout.screenHorizontalPadding)
             Menu {
-                if canMarkAllRead {
-                    Button("Mark all as read", systemImage: "envelope.open", action: onMarkAllRead)
+                // RN titles the menu "Priority" (`thread-list-v2-priority-header.tsx:95-99`).
+                Section("Priority") {
+                    ForEach(ThreadListPriorityMenu.entries(canMarkAllRead: canMarkAllRead, canClearRead: canClearRead),
+                            id: \.id) { entry in
+                        Button(entry.title, systemImage: entry.systemImage) {
+                            entry.id == "mark-all-read" ? onMarkAllRead() : onClearRead()
+                        }
+                        .disabled(entry.disabled)
+                    }
                 }
-                Button("Clear read threads", systemImage: "eye.slash", action: onClearRead)
-                    .disabled(!canClearRead)
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(palette.iconMuted.color)
                     .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
+                    .contentShape(Rectangle())
             }
+            // In a List row a default-styled control takes taps on the whole row; RN opens the menu only from the
+            // ellipsis (`thread-list-v2-priority-header.tsx:100-114`).
+            .menuStyle(.button)
+            .buttonStyle(.borderless)
             .accessibilityLabel("Priority actions")
             .padding(.trailing, 8)
         }

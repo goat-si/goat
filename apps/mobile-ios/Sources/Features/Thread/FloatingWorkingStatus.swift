@@ -214,6 +214,12 @@ struct FloatingWorkingStatus: Equatable {
             let rightOrder = order[right.element.kind] ?? 4
             return leftOrder == rightOrder ? left.offset < right.offset : leftOrder < rightOrder
         }.map(\.element)
+        let title = backgroundTitle(items: items, waiting: waiting)
+        return Background(title: title, waiting: waiting, items: items)
+    }
+
+    /// RN threadExecution.ts:823–840: the status title shared by background surfaces.
+    static func backgroundTitle(items: [FloatingWorkingStatusInput.Background.Item], waiting: Bool) -> String {
         let prefix = waiting ? "Waiting" : "Running"
         let title: String
         if items.count == 1, let item = items.first {
@@ -230,7 +236,7 @@ struct FloatingWorkingStatus: Equatable {
             let joined = groups.count > 1 ? groups.dropLast().joined(separator: ", ") + " and " + groups.last! : groups.joined()
             title = "\(waiting ? "Waiting on" : "Running") \(joined)"
         }
-        return Background(title: title, waiting: waiting, items: items)
+        return title
     }
 
     /// RN floating-working-status.ts:129–139; threadExecution.ts:850–889.

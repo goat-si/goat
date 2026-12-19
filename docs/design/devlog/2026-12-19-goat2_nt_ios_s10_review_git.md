@@ -143,3 +143,12 @@ Split part (a) with S6 (Thread Chrome), commits `4fc3cdeb97`, `66ce98c770`, `acd
 - Independent review: fresh `antigravity / gemini-4-neon` (`xhigh`) — Round 1 (`4fc3cdeb97`, 3 P1s fixed in `66ce98c770`) + Round 2 (0 P1s; `!$0.isCurrent` test typo fixed in `acd8f5e727`).
 - Verification (post-merge `be027a74434`): re-verified `swift build --build-tests -Xswiftc -warnings-as-errors`, `swift test -j 4`, generic `arm64` iOS Simulator `xcodebuild` (`SWIFT_TREAT_WARNINGS_AS_ERRORS=YES`), 10 headless Git Light & Dark PNGs on `GOAT Dev iPhone`, and `check-discipline.ts`.
 - `NOT RUN:` Live paired iOS Simulator E2E against a real GOAT host (M3-INT live bindings); local `x86_64` simulator link (`GhosttyKit.xcframework` is `arm64`-only for simulator; hosted `Native iOS build and tests` covers CI).
+
+---
+
+## 2026-12-19 Pass 11 Follow-up (`goat2_nt_ios_s10_pass11`, merged trunk `d2becc1c1a74` incl. `#6676`)
+
+| Row | Severity | Commit(s) | Summary |
+|---|---|---|---|
+| `P11O-02` | P2 | `8b4db8ba85`, R1 polish | Added `ThreadGitActionOutcome.description`, `ThreadGitActionProgressEvent` (`.phaseStarted`, `.hookStarted`, `.hookOutput`, `.hookFinished`), streaming `runThreadGitAction(thread:input:onProgress:)` on `GoatCoreClientProtocol` / `CutoverGatedGoatCoreClient` / `PreviewGoatCoreClient+GitProgress`, and `ThreadGitActionFeedbackStore.applyProgressEvent`. Updated `GitOverviewViewModel.refresh()` to enter `.running("Refreshing source control status")` and show a sheet-local connection-error card (with 44×44 pt dismiss button) on error instead of posting a failure banner. |
+| `P11O-03` | P2 | `1680343be8` | Unified all 16 Git and Review `recordFailure` sites to `ThreadGitActionFeedbackStore.defaultFailureTitle` (`"Git action failed"`) with the error/reason string as `description` (matching RN `use-selected-thread-git-actions.ts:242-245,269-272`). |

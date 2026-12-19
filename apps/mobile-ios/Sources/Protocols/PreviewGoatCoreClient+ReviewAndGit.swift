@@ -274,7 +274,7 @@ extension PreviewGoatCoreClient {
         thread: GoatThreadRef,
         input: ThreadGitActionRequest
     ) async throws -> ThreadGitActionOutcome {
-        try checkForcedError()
+        try await previewGitActionPause()
         return try lock.withLock {
             let current = reviewAndGit.status(for: thread.threadId)
             guard current.capabilities.canWriteSourceControl else {
@@ -349,12 +349,12 @@ extension PreviewGoatCoreClient {
                 capabilities: current.capabilities
             )
             reviewAndGit.statusByThread[thread.threadId] = updated
-            return ThreadGitActionOutcome(summary: "Completed \(input.action.rawValue)", updatedStatus: updated, prURL: pr?.url)
+            return ThreadGitActionOutcome(summary: Self.previewGitToastTitle(input.action, hadPullRequest: current.pr != nil), updatedStatus: updated, prURL: Self.previewGitResultPRURL(input.action, pr: pr))
         }
     }
 
     public func pullThreadGitBranch(thread: GoatThreadRef) async throws -> ThreadGitActionOutcome {
-        try checkForcedError()
+        try await previewGitActionPause()
         return lock.withLock {
             let current = reviewAndGit.status(for: thread.threadId)
             let updated = ThreadGitStatusSnapshot(

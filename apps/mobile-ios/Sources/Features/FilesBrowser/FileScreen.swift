@@ -221,7 +221,11 @@ struct FileScreen: View {
                         }.font(GoatTokens.Typography.mono).id(index + 1)
                     }
                 }.padding()
-            }.onAppear { if let line = viewModel.presentation.line { proxy.scrollTo(line, anchor: .top) } }
+            }
+            .onAppear { if let line = viewModel.presentation.line { proxy.scrollTo(line, anchor: .top) } }
+            .onChange(of: viewModel.presentation.line) { _, line in
+                if let line { proxy.scrollTo(line, anchor: .top) }
+            }
         }
     }
 

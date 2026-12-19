@@ -1,0 +1,420 @@
+import Foundation
+
+/// Production Swift 6 `GoatCoreClientProtocol` implementation wired directly to M1-INT
+/// `NativeClientHandle` + `PenPairingService` via `NativeClientBridgeProtocol`.
+///
+/// Split cleanly across modular extensions (`+ThreadAndInbox`, `+Transport`, `DevSurfaces`)
+/// covering all 5 priority real-hub E2E paths plus M4-A developer surfaces.
+public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendable {
+    static let defaultRpcTimeoutMs: UInt64 = 15_000
+    static let maxDrainBatchesPerPass = 64
+    static let maxEarlyResponses = 128
+
+    let bridge: any NativeClientBridgeProtocol
+    let machineStore: NativePairedMachineStore
+    let identity: GoatAppIdentity
+    let frames = LiveGoatCoreClientFrames()
+    public let suspensionParticipant: NativeClientSuspensionParticipant
+
+    let lock = NSLock()
+    let drainQueue = DispatchQueue(label: "si.goat.native.live-client.drain", qos: .userInitiated)
+    var wakeToken: UInt64?
+    var isDraining = false
+    var drainPending = false
+
+    var pairedMachines: [String: PersistedPairedMachineRecord] = [:]
+    var machineOrder: [String] = []
+    var activeMachineID: String?
+    var socketIDByEnv: [String: String] = [:]
+    var socketGenerationByEnv: [String: UInt64] = [:]
+    var connectionStatusByEnv: [String: MachineConnectionStatus] = [:]
+    var subscribedThreadsByEnv: [String: Set<String>] = [:]
+    var maxSeqByScopedThread: [String: UInt64] = [:]
+    var cachedBotsRawJSONByEnv: [String: String] = [:]
+    var composerConfigByScopedThread: [String: ComposerConfiguration] = [:]
+    var outboxScopeByEntryID: [String: (environmentID: String, threadID: String, clientRequestID: String, payloadJSON: String)] = [:]
+    var pendingSocketIDByEnv: [String: String] = [:]
+
+    var pendingRPCs: [String: (environmentID: String, continuation: CheckedContinuation<String?, any Error>)] = [:]
+    var earlyRPCResponses: [String: Result<String?, any Error>] = [:]
+    var earlyRPCOrder: [String] = []
+
+    var notificationPrivacy: NotificationPrivacyMode = .safeGeneric
+    var appearancePreference: AppearancePreference = .system
+    var lastClearedLabel: String?
+    var reviewedDiffKeys: Set<String> = []
+    var cachedTerminals: [String: TerminalSessionItem] = [:]
+    var cachedPullRequests: [String: PrSummaryItem] = [:]
+    var cachedReviewCommentsList: [PrReviewCommentItem] = []
+
+    public init(
+        bridge: any NativeClientBridgeProtocol,
+        identity: GoatAppIdentity = .current(),
+        machineStore: NativePairedMachineStore? = nil
+    ) {
+        self.bridge = bridge
+        self.identity = identity
+        self.machineStore = machineStore ?? NativePairedMachineStore(accessGroup: identity.keychainAccessGroup)
+        self.suspensionParticipant = NativeClientSuspensionParticipant(bridge: bridge)
+
+        let restored = self.machineStore.loadPairedMachines()
+        for record in restored {
+            pairedMachines[record.environmentID] = record
+            machineOrder.append(record.environmentID)
+            connectionStatusByEnv[record.environmentID] = .offline
+        }
+        activeMachineID = machineOrder.first
+
+        self.wakeToken = try? bridge.subscribeWake { [weak self] in
+            self?.scheduleDrain()
+        }
+        frames.onPhoneHello = { [weak self] envID, socketID in
+            self?.handlePhoneHelloConnected(environmentID: envID, socketID: socketID)
+        }
+        frames.onWorkspaceChanged = { [weak self] in
+            self?.notifyWorkspaceChanged()
+        }
+        frames.onThreadChanged = { [weak self] envID, rawThreadID in
+            self?.notifyThreadChanged(environmentID: envID, rawThreadID: rawThreadID)
+        }
+        bridge.setInboundFrameHandler { [weak self] envID, socketID, rawJSON in
+            guard let self else { return }
+            self.frames.handleInboundFrame(
+                environmentID: envID,
+                socketID: socketID,
+                rawJSON: rawJSON,
+                machineNameLookup: { self.machineDisplayName(for: $0) }
+            )
+        }
+    }
+
+    deinit {
+        bridge.setInboundFrameHandler(nil)
+        if let token = wakeToken {
+            bridge.unsubscribeWake(token: token)
+        }
+    }
+
+    public func ffiMetricsSnapshot() -> FfiBoundaryMetricsSnapshot {
+        bridge.metricsSnapshot()
+    }
+
+    // MARK: - Path 1 & 2: Workspace, Pairing, Machines & Threads
+
+    public func loadWorkspaceSnapshot() async throws -> WorkspaceSnapshot {
+        bridge.setActiveSurface(.workspace)
+        suspensionParticipant.recordForegroundSurface(.workspace)
+
+        let offlineMachines = lock.withLock { () -> [PersistedPairedMachineRecord] in
+            machineOrder.compactMap { envID in
+                guard socketIDByEnv[envID] == nil, pendingSocketIDByEnv[envID] == nil else { return nil }
+                return pairedMachines[envID]
+            }
+        }
+        for machine in offlineMachines {
+            _ = try? connectMachineSocket(machine)
+        }
+
+        let shellCards = (try? bridge.queryShellCards(environmentID: nil, limit: 200)) ?? []
+
+        if let activeID = lock.withLock({ activeMachineID }),
+           lock.withLock({ socketIDByEnv[activeID] != nil }) {
+            let cachedRaw = lock.withLock { cachedBotsRawJSONByEnv[activeID] }
+            let hasCachedBots = cachedRaw.map { !LiveGoatCoreClientProjections.projectBots(json: $0, environmentID: activeID).isEmpty } ?? false
+            if !hasCachedBots {
+                if let raw = try? await performCanonicalRPC(
+                    environmentID: activeID,
+                    method: "list_bots",
+                    paramsJSON: "{}",
+                    clientRequestID: UUID().uuidString,
+                    timeoutMs: 3_000
+                ) {
+                    lock.withLock { cachedBotsRawJSONByEnv[activeID] = raw }
+                }
+            }
+        }
+
+        return buildWorkspaceSnapshot(shellCards: shellCards)
+    }
+
+    public func selectMachine(id: String) async throws -> WorkspaceSnapshot {
+        let machine = try lock.withLock { () -> PersistedPairedMachineRecord in
+            guard let found = pairedMachines[id] else {
+                throw GoatCoreError.rpcFailure(message: "Machine '\(id)' is not paired.")
+            }
+            activeMachineID = id
+            return found
+        }
+        if lock.withLock({ socketIDByEnv[id] == nil && pendingSocketIDByEnv[id] == nil }) {
+            _ = try? connectMachineSocket(machine)
+        }
+        return try await loadWorkspaceSnapshot()
+    }
+
+    public func reconnectMachine(id: String) async throws -> MachineSummary {
+        let machine = try lock.withLock { () -> PersistedPairedMachineRecord in
+            guard let found = pairedMachines[id] else {
+                throw GoatCoreError.rpcFailure(message: "Machine '\(id)' is not paired.")
+            }
+            return found
+        }
+        if let oldSocket = lock.withLock({ socketIDByEnv.removeValue(forKey: id) ?? pendingSocketIDByEnv.removeValue(forKey: id) }) {
+            bridge.closeManagedSocket(socketID: oldSocket, reason: "reconnect")
+            lock.withLock { _ = subscribedThreadsByEnv.removeValue(forKey: id) }
+        }
+        try connectMachineSocket(machine)
+        let liveStatus = lock.withLock { connectionStatusByEnv[id] ?? .connecting }
+        return machine.toMachineSummary(status: liveStatus, activeThreadCount: 0)
+    }
+
+    public func removeMachine(id: String) async throws -> WorkspaceSnapshot {
+        let oldSocket = lock.withLock { () -> String? in
+            pairedMachines.removeValue(forKey: id)
+            machineOrder.removeAll { $0 == id }
+            connectionStatusByEnv.removeValue(forKey: id)
+            subscribedThreadsByEnv.removeValue(forKey: id)
+            cachedBotsRawJSONByEnv.removeValue(forKey: id)
+            if activeMachineID == id { activeMachineID = machineOrder.first }
+            return socketIDByEnv.removeValue(forKey: id) ?? pendingSocketIDByEnv.removeValue(forKey: id)
+        }
+        if let oldSocket {
+            bridge.closeManagedSocket(socketID: oldSocket, reason: "removed")
+        }
+        frames.clearEnvironment(id)
+        failPendingRPCs(for: id, error: GoatCoreError.environmentOffline(environmentID: id))
+        persistMachinesSnapshot()
+        return try await loadWorkspaceSnapshot()
+    }
+
+    public func pairMachine(input: PairingMethodInput) async throws -> MachineSummary {
+        try await pairMachineInternal(input: input, onVerificationCode: nil)
+    }
+
+    public func pairPenLink(
+        _ link: String,
+        onVerificationCode: @escaping @Sendable (String) -> Void
+    ) async throws -> MachineSummary {
+        try await pairMachineInternal(input: .pairingURI(link), onVerificationCode: onVerificationCode)
+    }
+
+    private func pairMachineInternal(
+        input: PairingMethodInput,
+        onVerificationCode: (@Sendable (String) -> Void)?
+    ) async throws -> MachineSummary {
+        let rawInput: String
+        switch input {
+        case .qrPayload(let value), .pairingURI(let value), .manualCode(let value):
+            rawInput = value
+        }
+        let compiledRelays = bridge.compiledRelays()
+        let parsed = try PairingLinkParser.parse(rawInput, compiledRelays: compiledRelays)
+        switch parsed {
+        case .penQR(let qr):
+            let bridgeRef = bridge
+            let storeRef = machineStore
+            let record = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<PersistedPairedMachineRecord, any Error>) in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    do {
+                        let paired = try LiveGoatCoreClientPairing.pairWithPenQR(
+                            qr: qr,
+                            bridge: bridgeRef,
+                            store: storeRef,
+                            onSasCode: onVerificationCode
+                        )
+                        continuation.resume(returning: paired)
+                    } catch {
+                        continuation.resume(throwing: error)
+                    }
+                }
+            }
+            let evictedEnvIDs = lock.withLock { () -> [String] in
+                let stale = pairedMachines.values
+                    .filter { $0.nodeID == record.nodeID && $0.environmentID != record.environmentID }
+                    .map(\.environmentID)
+                for oldEnv in stale {
+                    pairedMachines.removeValue(forKey: oldEnv)
+                    machineOrder.removeAll { $0 == oldEnv }
+                    connectionStatusByEnv.removeValue(forKey: oldEnv)
+                    subscribedThreadsByEnv.removeValue(forKey: oldEnv)
+                    cachedBotsRawJSONByEnv.removeValue(forKey: oldEnv)
+                    if let oldSock = socketIDByEnv.removeValue(forKey: oldEnv) ?? pendingSocketIDByEnv.removeValue(forKey: oldEnv) {
+                        bridge.closeManagedSocket(socketID: oldSock, reason: "replaced")
+                    }
+                }
+                pairedMachines[record.environmentID] = record
+                if !machineOrder.contains(record.environmentID) {
+                    machineOrder.insert(record.environmentID, at: 0)
+                }
+                activeMachineID = record.environmentID
+                connectionStatusByEnv[record.environmentID] = .connecting
+                return stale
+            }
+            for oldEnv in evictedEnvIDs {
+                frames.clearEnvironment(oldEnv)
+            }
+            persistMachinesSnapshot()
+            try connectMachineSocket(record)
+            let liveStatus = lock.withLock { connectionStatusByEnv[record.environmentID] ?? .connecting }
+            return record.toMachineSummary(status: liveStatus, activeThreadCount: 0)
+
+        case .pairingURI(_, _), .manualCode(_):
+            throw GoatCoreError.invalidPairingInput(
+                reason: "Scan or paste a GOAT Pen QR pairing link (`goat2://pair?pen=...`) to pair with a real host."
+            )
+        }
+    }
+
+    public func launchBotPrompt(botID: String, prompt: String, modelID: String?) async throws -> ThreadSummary {
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw GoatCoreError.rpcFailure(message: "Enter a prompt before launching.")
+        }
+        let envID = try resolveEnvironmentID(explicit: nil)
+        let payload: [String: Any] = [
+            "kind": "bot",
+            "botId": botID,
+            "text": trimmed,
+        ]
+        let raw = try await performCanonicalRPC(
+            environmentID: envID,
+            method: "start_thread",
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
+            clientRequestID: UUID().uuidString
+        )
+        let obj = LiveGoatCoreClientProjections.parseJSONObject(raw)
+        let threadID = (obj?["threadId"] as? String) ?? (obj?["id"] as? String) ?? UUID().uuidString
+        return ThreadSummary(
+            id: HostScopedThreadID.format(environmentID: envID, threadID: threadID),
+            title: String(trimmed.prefix(48)),
+            projectName: (obj?["projectName"] as? String) ?? "",
+            machineName: machineDisplayName(for: envID),
+            previewText: "",
+            runState: .running,
+            unreadCount: 0,
+            isPinned: false,
+            isArchived: false,
+            isOwnedAgent: true,
+            machineID: envID,
+            status: .working,
+            projectID: (obj?["projectId"] as? String) ?? "",
+            projectTitle: obj?["projectName"] as? String,
+            updatedAt: Date(),
+            botSession: true
+        )
+    }
+
+    public func searchThreads(query: ThreadSearchQuery) async throws -> ThreadPageResult {
+        let liveThreads = frames.liveThreads(environmentID: query.machineID)
+        var threads: [ThreadSummary]
+        if !liveThreads.isEmpty {
+            threads = liveThreads
+        } else {
+            let cards = (try? bridge.queryShellCards(environmentID: query.machineID, limit: UInt32(max(query.limit, 50)))) ?? []
+            threads = cards.map { card in
+                LiveGoatCoreClientProjections.projectThreadSummary(from: card, machineNameLookup: machineDisplayName(for:))
+            }
+        }
+        if !query.includeArchived { threads = threads.filter { !$0.isArchived } }
+        if query.ownedAgentsOnly { threads = threads.filter(\.isOwnedAgent) }
+        if let states = query.runStates, !states.isEmpty {
+            threads = threads.filter { states.contains($0.runState) }
+        } else if let state = query.runState {
+            threads = threads.filter { $0.runState == state }
+        }
+        let needle = query.query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !needle.isEmpty {
+            threads = threads.filter {
+                $0.title.lowercased().contains(needle)
+                    || $0.previewText.lowercased().contains(needle)
+                    || $0.projectName.lowercased().contains(needle)
+            }
+        }
+        let page = Array(threads.prefix(max(1, query.limit)))
+        return ThreadPageResult(items: page, nextCursor: nil, hasMore: threads.count > page.count, totalCount: threads.count)
+    }
+
+    public func setThreadPinned(threadID: String, isPinned: Bool) async throws -> ThreadSummary {
+        let (envID, rawThreadID) = try resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
+        let params = LiveGoatCoreClientProjections.encodeJSON(["threadId": rawThreadID])
+        _ = try await performCanonicalRPC(
+            environmentID: envID,
+            method: isPinned ? "pin_thread" : "unpin_thread",
+            paramsJSON: params,
+            clientRequestID: UUID().uuidString
+        )
+        return try await fetchThreadSummary(environmentID: envID, rawThreadID: rawThreadID, fallbackPinned: isPinned, fallbackArchived: nil)
+    }
+
+    public func setThreadArchived(threadID: String, isArchived: Bool) async throws -> ThreadSummary {
+        let (envID, rawThreadID) = try resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
+        let params = LiveGoatCoreClientProjections.encodeJSON([
+            "threadId": rawThreadID,
+            "archived": isArchived,
+        ])
+        _ = try await performCanonicalRPC(
+            environmentID: envID,
+            method: "archive_thread",
+            paramsJSON: params,
+            clientRequestID: UUID().uuidString
+        )
+        return try await fetchThreadSummary(environmentID: envID, rawThreadID: rawThreadID, fallbackPinned: nil, fallbackArchived: isArchived)
+    }
+
+    // MARK: - Library & Settings
+
+    public func loadLibrarySettings(identity: GoatAppIdentity) async throws -> LibrarySettingsSnapshot {
+        let metrics = bridge.metricsSnapshot()
+        let (privacy, appearance, cleared, machineCount) = lock.withLock {
+            (notificationPrivacy, appearancePreference, lastClearedLabel, machineOrder.count)
+        }
+        let storage = StorageCacheBreakdown(
+            volatileRenderCacheBytes: Int64(metrics.ffiDrainBytesTotal),
+            volatileMediaThumbnailBytes: 0,
+            volatileOfflineThreadsBytes: 0,
+            durableMetadataCount: machineCount,
+            pairedMachineCredentialsCount: machineCount,
+            lastClearedLabel: cleared
+        )
+        let diagnostics = DiagnosticsSnapshot(
+            appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0",
+            buildNumber: Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1",
+            flavorLabel: identity.displayName,
+            penChannelLabel: identity.penChannel.rawValue,
+            bundleIdentifier: identity.bundleIdentifier,
+            activeRouteSummary: "FFI batches=\(metrics.ffiDrainBatchesTotal) events=\(metrics.rustInternalEventsTotal) rpc=\(metrics.rpcRequestsSentTotal)/\(metrics.rpcResponsesReceivedTotal)",
+            sqliteSuspensionSummary: "open=\(metrics.activeOpenConnections) quiesces=\(metrics.quiesceCount) surface=\(metrics.activeSurface)"
+        )
+        return LibrarySettingsSnapshot(
+            notificationPrivacy: privacy,
+            appearance: appearance,
+            storage: storage,
+            diagnostics: diagnostics
+        )
+    }
+
+    public func updateNotificationPrivacy(_ mode: NotificationPrivacyMode) async throws -> NotificationPrivacyMode {
+        lock.withLock { notificationPrivacy = mode }
+        return mode
+    }
+
+    public func updateAppearancePreference(_ preference: AppearancePreference) async throws -> AppearancePreference {
+        lock.withLock { appearancePreference = preference }
+        return preference
+    }
+
+    public func clearVolatileCache() async throws -> StorageCacheBreakdown {
+        _ = bridge.trimMemory()
+        let count = lock.withLock { () -> Int in
+            lastClearedLabel = "Just now"
+            return machineOrder.count
+        }
+        return StorageCacheBreakdown(
+            volatileRenderCacheBytes: 0,
+            volatileMediaThumbnailBytes: 0,
+            volatileOfflineThreadsBytes: 0,
+            durableMetadataCount: count,
+            pairedMachineCredentialsCount: count,
+            lastClearedLabel: "Just now"
+        )
+    }
+}

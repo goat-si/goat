@@ -104,7 +104,9 @@ public struct ThreadRowActionContext: Sendable {
     var triageOnly: Bool { !life.canOperate && life.operateScopePending }
     var canStopRemote: Bool { life.isRemote && life.canOperate && runtimeActive }
     var canMarkRemoteRead: Bool {
-        life.isRemote && life.canOperate && (thread.unreadCount > 0 || life.isWoke) && calls.contains(.markRead)
+        // RN `isUnread || showsWoke`, both only on a ready row (`thread-list-v2-items.tsx:481-486,601`).
+        life.isRemote && life.canOperate && (ThreadRowVoiceOver.isUnread(row) || ThreadRowVoiceOver.showsWoke(row))
+            && calls.contains(.markRead)
     }
 }
 

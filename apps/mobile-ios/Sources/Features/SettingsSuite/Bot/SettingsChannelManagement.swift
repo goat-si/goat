@@ -64,7 +64,7 @@ struct SettingsChannelCustomBot: View {
                 SecureField("Signing secret (optional)", text: $signingSecret)
             }
             if let validation { Text(validation) }
-            Button("Save custom bot") {
+            Button(SettingsChannelPresentation.customBotSaveLabel(editing: editingID != nil, saving: model.isConfiguring(platform))) {
                 let bot = botToken.trimmingCharacters(in: .whitespacesAndNewlines)
                 let app = appToken.trimmingCharacters(in: .whitespacesAndNewlines)
                 let signing = signingSecret.trimmingCharacters(in: .whitespacesAndNewlines)

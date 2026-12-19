@@ -127,7 +127,8 @@ public struct ThreadsTabView: View {
             showsTerminalsChip: viewModel.showsTerminalsChip(terminalRouteAvailable: terminalRoute),
             terminalsSelected: viewModel.showsTerminalsRoster(terminalRouteAvailable: terminalRoute),
             projects: projectOptions,
-            selectedProject: viewModel.selectedProjectName,
+            // RN marks the chip selected only for a listed project (`ThreadListFilters.tsx:320-322,405`).
+            selectedProject: viewModel.scopedProjectKey(in: projectOptions),
             selectedProjectLabel: viewModel.selectedProjectLabel(in: projectOptions),
             showsReset: viewModel.showsResetFilters,
             onMachines: destinations.openMachines,

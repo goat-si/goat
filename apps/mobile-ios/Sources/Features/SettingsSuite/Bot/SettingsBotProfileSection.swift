@@ -65,7 +65,7 @@ struct SettingsBotProfileSection: View {
                                 Text(main.name)
                             }
                             Spacer()
-                            Text(!snapshot.connected ? "Offline" : !snapshot.writable ? "Permission required" : "Edit")
+                            Text(SettingsBotProfileRow.value(snapshot: snapshot, loadFailed: false))
                         }
                     }.disabled(!snapshot.connected || !snapshot.writable || model.busy)
                     .sheet(isPresented: $editing) {
@@ -162,27 +162,36 @@ struct SettingsBotProfileSection: View {
                                                 let colorChanged = color?.lowercased() != originalColor?.lowercased()
                                                 let nextImage = avatarPath ?? (clearAvatarImage ? nil : original.avatarImageURL)
                                                 let imageChanged = nextImage != original.avatarImageURL
-                                                if nameChanged || colorChanged || purposeChanged || runtimeChanged || confirmChanged || instructionsChanged || avatarChanged || cropChanged || imageChanged {
-                                                    await model.saveProfile(botID: original.id, update: .init(name: nameChanged ? cleanName : nil,
+                                                let changed = nameChanged || colorChanged || purposeChanged || runtimeChanged || confirmChanged || instructionsChanged || avatarChanged || cropChanged || imageChanged
+                                                let update: SettingsBotProfileUpdate? = !changed ? nil : .init(name: nameChanged ? cleanName : nil,
                                                         avatarImageURL: nextImage, colorChanged: colorChanged, color: color,
                                                         purpose: purposeChanged ? cleanPurpose : nil, runtimeMode: runtimeChanged ? runtimeMode : nil,
                                                         finalConfirm: confirmChanged ? finalConfirm : nil, instructions: instructionsChanged ? instructions : nil,
                                                         avatarImageChanged: imageChanged,
-                                                        avatar: avatarChanged ? avatar : nil, avatarCrop: cropChanged ? crop : nil))
-                                                }
-                                                if model.error == nil { editing = false }
+                                                        avatar: avatarChanged ? avatar : nil, avatarCrop: cropChanged ? crop : nil)
+                                                if await model.submitProfile(botID: original.id, update: update) { editing = false }
                                             }
                                         }.disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.busy)
                                     }
                                 }
                         }
                     }
-                } else { Text("Not started yet") }
+                } else { unstartedRow(snapshot: snapshot, loadFailed: false) }
                 if let purpose = snapshot.bots.first(where: { $0.isMain })?.purpose, !purpose.isEmpty { Text(purpose).font(.footnote) }
-            } else if let error = model.error {
-                Text(error)
-                Button("Try again") { Task { await model.refresh() } }
-            } else { ProgressView() }
+            } else {
+                unstartedRow(snapshot: nil, loadFailed: model.error != nil)
+            }
         }
+    }
+
+    /// RN keeps the Profile row with no main bot, while loading and after a failed read: "GOAT Bot", disabled,
+    /// with the reason as its value (SettingsGoatBotRouteScreen.tsx:369-390).
+    private func unstartedRow(snapshot: SettingsBotProfileSnapshot?, loadFailed: Bool) -> some View {
+        HStack {
+            Label("GOAT Bot", systemImage: "person.crop.circle")
+            Spacer()
+            Text(SettingsBotProfileRow.value(snapshot: snapshot, loadFailed: loadFailed))
+        }
+        .disabled(true)
     }
 }
