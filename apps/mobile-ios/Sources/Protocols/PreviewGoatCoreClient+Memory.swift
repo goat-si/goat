@@ -92,12 +92,16 @@ public extension PreviewGoatCoreClient {
 
     func removeMemoryFile(environmentID: String, path: String, baseRevision: String) async throws -> GoatCoreMemoryRemoveResult {
         try checkForcedError()
-        return try memoryFiles.remove(environmentID: environmentID, path: path, baseRevision: baseRevision)
+        let result = try memoryFiles.remove(environmentID: environmentID, path: path, baseRevision: baseRevision)
+        memorySettings.notifyFileChange(environmentID: environmentID)
+        return result
     }
 
     func writeMemoryFile(environmentID: String, path: String, content: String, baseRevision: String) async throws -> GoatCoreMemoryEditResult {
         try checkForcedError()
-        return try memoryFiles.write(environmentID: environmentID, path: path, content: content, baseRevision: baseRevision)
+        let result = try memoryFiles.write(environmentID: environmentID, path: path, content: content, baseRevision: baseRevision)
+        memorySettings.notifyFileChange(environmentID: environmentID)
+        return result
     }
 
     func searchMemory(environmentID: String, query: String) async throws -> GoatCoreMemoryFullSearchResult {
@@ -107,6 +111,8 @@ public extension PreviewGoatCoreClient {
 
     func forgetMemoryFile(environmentID: String, path: String) async throws -> GoatCoreMemoryForgetResult {
         try checkForcedError()
-        return memoryFiles.forget(environmentID: environmentID, path: path)
+        let result = memoryFiles.forget(environmentID: environmentID, path: path)
+        memorySettings.notifyFileChange(environmentID: environmentID, newTombstone: !result.noop)
+        return result
     }
 }
