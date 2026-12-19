@@ -202,4 +202,16 @@ final class ConnectionsSheetTests: XCTestCase {
         XCTAssertEqual(ConnectionsSheetLayout.actionSize, 42)
         XCTAssertGreaterThanOrEqual(ConnectionsSheetLayout.actionSize + 2 * ConnectionsSheetLayout.actionTargetOutset, GoatTokens.Layout.minTouchTarget)
     }
+
+    /// P15B-08, RN `ConnectionStatusDot.tsx`: connected online, connecting attention, offline and error danger; the
+    /// machine symbol falls back to `server.rack` "Server" without a server config (`contracts/src/server.ts:615-622`).
+    func testStatusDotTonesAndMachineSymbolFollowRN() {
+        XCTAssertEqual(ConnectionsSheetRow.dotTone(.online), .online)
+        XCTAssertEqual(ConnectionsSheetRow.dotTone(.degraded), .online)
+        XCTAssertEqual(ConnectionsSheetRow.dotTone(.connecting), .attention)
+        XCTAssertEqual(ConnectionsSheetRow.dotTone(.offline), .danger)
+        XCTAssertEqual(ConnectionsSheetRow.dotTone(.authExpired), .danger)
+        XCTAssertEqual(ConnectionsSheetLayout.machineSymbol, "server.rack")
+        XCTAssertEqual(ConnectionsSheetLayout.machineSymbolLabel, "Server")
+    }
 }

@@ -7,6 +7,10 @@ enum ConnectionsSheetLayout {
     static let addTarget: CGFloat = GoatTokens.Layout.minTouchTarget
     static let actionSize: CGFloat = 42
     static let actionTargetOutset: CGFloat = 1
+    /// RN `EnvironmentMachineSymbol` falls back to `server` without a server config (`contracts/src/server.ts:615-622`);
+    /// the native client has no config, so every row shows the fallback until it does.
+    static let machineSymbol = "server.rack"
+    static let machineSymbolLabel = "Server"
 }
 
 /// RN `Connections` sheet "Environments" (`ConnectionsRouteScreen.tsx:17-84`): + opens Pair a machine over it, the
@@ -114,6 +118,27 @@ struct ConnectionsEmptyCard: View {
 /// One environment (`ConnectionEnvironmentRow.tsx:123-239`): status dot, label, address and status; the chevron turns
 /// when the row is open, and the open row shows Reconnect and Remove.
 struct ConnectionsSheetRow: View {
+    enum DotTone: Equatable { case online, attention, danger, muted }
+
+    /// RN `ConnectionStatusDot.tsx:9-40`: connected online, connecting attention, offline and error danger. Degraded is a
+    /// working connection on a slower route and auth expired is RN's error phase.
+    static func dotTone(_ status: MachineConnectionStatus) -> DotTone {
+        switch status {
+        case .online, .degraded: .online
+        case .connecting: .attention
+        case .offline, .authExpired: .danger
+        }
+    }
+
+    private func color(_ tone: DotTone) -> Color {
+        switch tone {
+        case .online: palette.statusOnline.color
+        case .attention: palette.attention.color
+        case .danger: palette.danger.color
+        case .muted: palette.iconMuted.color
+        }
+    }
+
     @Environment(\.goatPalette) private var palette
     let record: SettingsMachineRecord
     let expanded: Bool
@@ -128,9 +153,13 @@ struct ConnectionsSheetRow: View {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
                             Circle()
-                                .fill((record.isOnline ? palette.statusOnline : palette.iconMuted).color)
+                                .fill(color(Self.dotTone(record.status)))
                                 .frame(width: 8, height: 8)
                                 .accessibilityHidden(true)
+                            Image(systemName: ConnectionsSheetLayout.machineSymbol)
+                                .font(.system(size: 14))
+                                .foregroundStyle(palette.foregroundMuted.color)
+                                .accessibilityLabel(ConnectionsSheetLayout.machineSymbolLabel)
                             Text(record.label)
                                 .font(.body.weight(.semibold))
                                 .foregroundStyle(palette.foreground.color)
