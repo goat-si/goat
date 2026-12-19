@@ -184,11 +184,9 @@ fun GoatWorkspaceApp(
 
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
-    val destinationExtension = LocalWorkspaceDestinationExtension.current
-    val registry = remember(coreClient, draftStore, isPreviewDemoActive, destinationExtension) {
+    val registry = remember(coreClient, draftStore, isPreviewDemoActive) {
         GoatDestinationRegistry().apply {
             registerWorkspaceDestinations(coreClient, draftStore, isPreviewDemoActive) { selectedThreadId }
-            destinationExtension?.invoke(this)
         }
     }
     val navigator = remember(navigation, registry) {
