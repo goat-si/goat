@@ -1016,4 +1016,37 @@ describe("rustShellStore", () => {
     expect(fake.cards.size).toBe(0);
     expect([...fake.kv.keys()].filter((k) => k.startsWith("goat2:shell-env-keys:"))).toEqual([]);
   });
+
+  it("shards upsertLiveCards owned-keys under the 1 MiB KV cap and clears 100% on cold restart", async () => {
+    const fake = createFakeNativeRustShellStore({ enforceRustLimits: true });
+    const sync = createRustShellCardSync(fake.native);
+    const envId = "env-live-sharded";
+    // ~1.3 MiB of thread IDs across live upserts (> 1 MiB single KV value cap).
+    const liveCards = Array.from({ length: 16_000 }, (_, i) => ({
+      ...makeCard(i % 4, i),
+      machineId: `m-live-${i % 4}`,
+      threadId: `thr_live_sharded_${"x".repeat(60)}_${String(i).padStart(6, "0")}`,
+    }));
+    const upRes = await sync.upsertLiveCards!(envId, liveCards, [], false);
+    expect(upRes.status).toBe("saved");
+    expect(fake.cards.size).toBe(16_000);
+    const shardKeys = [...fake.kv.keys()].filter((k) => k.startsWith("goat2:shell-env-keys:"));
+    expect(shardKeys.length).toBeGreaterThan(2);
+
+    // Incremental live delete of a subset removes cards and shrinks/prunes shards without exceeding caps.
+    const toDelete = liveCards.slice(0, 1_500).map((c) => ({
+      machineId: c.machineId,
+      threadId: c.threadId,
+    }));
+    const delRes = await sync.upsertLiveCards!(envId, [], toDelete, false);
+    expect(delRes.status).toBe("saved");
+    expect(fake.cards.size).toBe(14_500);
+
+    // Cold restart + clearMachine wipes every remaining live card and every shard cleanly.
+    const afterRestart = createRustShellCardSync(fake.native);
+    const clearRes = await afterRestart.clearMachine(envId);
+    expect(clearRes.status).toBe("saved");
+    expect(fake.cards.size).toBe(0);
+    expect([...fake.kv.keys()].filter((k) => k.startsWith("goat2:shell-env-keys:"))).toEqual([]);
+  });
 });

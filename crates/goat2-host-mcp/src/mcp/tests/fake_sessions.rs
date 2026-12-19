@@ -333,6 +333,14 @@ impl_fake_host! {
         self.routes.lock().unwrap().push("schedule.delivery_list");
         SurfaceResult::ok(json!({}))
     }
+    async fn schedule_test_filter(
+        &self,
+        _: &api::Caller,
+        _: schedule::ScheduleTestFilterArgs,
+    ) -> SurfaceResult {
+        self.routes.lock().unwrap().push("schedule.test_filter");
+        SurfaceResult::ok(json!({}))
+    }
     async fn scheduler_status(
         &self,
         _: &api::Caller,

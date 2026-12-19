@@ -1,0 +1,44 @@
+import SwiftUI
+
+private struct ThreadFeedAttachmentURLKey: EnvironmentKey {
+    static let defaultValue: (@Sendable (String) -> URL?)? = nil
+}
+
+public extension EnvironmentValues {
+    /// Resolves a host attachment id to the URL that serves it, for HTML renders and MCP apps in the feed
+    /// (RN `ThreadHtmlRender`, `ThreadMcpApp`). Nil until the core client can serve attachments.
+    var threadFeedAttachmentURL: (@Sendable (String) -> URL?)? {
+        get { self[ThreadFeedAttachmentURLKey.self] }
+        set { self[ThreadFeedAttachmentURLKey.self] = newValue }
+    }
+}
+
+/// An HTML render, a sent message or an MCP app in the feed (RN `renderFeedEntry.tsx:115-224`).
+/// A render or an app draws only when its attachment URL resolves; the item still holds its place in the turn.
+struct ThreadFeedRetainedItemView: View {
+    @Environment(\.threadFeedAttachmentURL) private var attachmentURL
+    let item: ThreadFeedRetainedItem
+
+    var body: some View {
+        switch item.content {
+        case .sentMessage(let text):
+            // RN `<View className="mb-1 px-1">` around the assistant markdown.
+            ThreadMarkdownRendererView(markdown: text)
+                .padding(.horizontal, 4)
+                .padding(.bottom, 4)
+        case .htmlRender(let attachmentID, let title, let height):
+            if let url = attachmentURL?(attachmentID) {
+                LiveHtmlWebView(
+                    sourceURL: url, mode: .htmlRender, title: title, slotID: item.id,
+                    minHeight: height.map { CGFloat($0) } ?? LiveHtmlSecurityPolicy.minContentHeight
+                )
+                .padding(.bottom, 4)
+            }
+        case .mcpApp(let attachmentID, let title):
+            if let url = attachmentURL?(attachmentID) {
+                LiveHtmlWebView(sourceURL: url, mode: .mcpApp, title: title, slotID: item.id)
+                    .padding(.bottom, 4)
+            }
+        }
+    }
+}

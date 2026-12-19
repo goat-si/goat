@@ -484,6 +484,22 @@ impl FakeEngine {
         self.shared.lock().expect("fake").unknown_continuations = unknown;
     }
 
+    /// B-13: serve (or not) cache keepwarm pings and expiry compactions.
+    pub fn set_cache_keepwarm(&self, on: bool) {
+        self.shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .cache_keepwarm = on;
+    }
+
+    /// B-13: (keepwarm pings, expiry compactions) answered so far.
+    pub fn cache_requests(&self) -> (usize, usize) {
+        self.shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .cache_requests
+    }
+
     /// Hold every later interrupt: the turn keeps running until [FakeEngine::release_interrupts].
     /// Hold every process start (it counts as starting) until called again with false.
     pub fn hold_starts(&self, hold: bool) {

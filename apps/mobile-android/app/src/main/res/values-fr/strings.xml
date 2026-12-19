@@ -279,18 +279,6 @@
     <string name="media_studio_asset_preview">Aperçu de la ressource</string>
     <string name="media_studio_delete_asset">Supprimer la ressource</string>
 
-    <!-- Live View -->
-    <string name="live_view_title">Vue en direct</string>
-    <string name="live_view_badge_live">En direct</string>
-    <string name="live_view_take_control">Prendre le contrôle</string>
-    <string name="live_view_emergency_stop">Arrêt d\'urgence</string>
-    <string name="live_view_forward">Suivant</string>
-    <string name="live_view_access_on_machine">Accès en direct à %1$s</string>
-    <string name="live_view_controlling_target">Contrôle de %1$s</string>
-    <string name="live_view_not_enabled">Le contrôle en direct n’est pas activé sur cet hôte.</string>
-    <string name="live_view_release">Relâcher</string>
-    <string name="live_view_redacted_input">Saisie masquée</string>
-
     <!-- Settings -->
     <string name="settings_title">Réglages</string>
     <string name="settings_appearance">Apparence</string>

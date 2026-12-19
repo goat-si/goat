@@ -3,224 +3,250 @@ import SwiftUI
 import UIKit
 #endif
 
+/// Pushed terminal screen; RN TerminalHeader.tsx and TerminalOverlayControls.tsx.
 public struct TerminalView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.threadHeaderLayout) private var headerLayout
     @Bindable public var viewModel: TerminalViewModel
+    private let attachOutput: (() -> Void)?
+    @State private var showClose = false
+    @State private var showCompose = false
+    @State private var keyboardVisible = false
+    @State private var focusRequest = 0.0
+    @State private var localGrid: TerminalDimensions?
+    @State private var terminalVisible = false
 
-    public init(viewModel: TerminalViewModel) {
+    @Environment(\.colorScheme) private var colorScheme
+
+    /// RN follows the app's appearance (`ThreadTerminalRouteScreen.tsx` `getMobileTerminalTheme`).
+    private var theme: TerminalThemeSpec { .make(dark: colorScheme == .dark) }
+
+    public init(viewModel: TerminalViewModel, attachOutput: (() -> Void)? = nil) {
         self.viewModel = viewModel
+        self.attachOutput = attachOutput
     }
 
     public var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                contentBody
-            }
-            .background(palette.screen.color.ignoresSafeArea())
+        content
+            .background(theme.backgroundColor.color.ignoresSafeArea())
+            .tint(theme.foregroundColor.color)
             .navigationTitle("Terminal")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
-                        .foregroundStyle(palette.foreground.color)
+                ToolbarItem(placement: .navigation) {
+                    if headerLayout?.usesSplitView == true {
+                        Button("Back to chat", systemImage: "chevron.left") { dismiss() }
+                    }
                 }
-                // PHIL-04: Keep toolbar actions in an invariant disabled silhouette rather than popping in/out.
+                ToolbarItem(placement: .principal) {
+                    VStack(spacing: 0) {
+                        Text("Terminal").font(.headline).foregroundStyle(theme.foregroundColor.color)
+                        if let cwd = viewModel.activeSession?.cwd {
+                            Text(cwd).font(.caption).foregroundStyle(theme.mutedForegroundColor.color).lineLimit(1)
+                        }
+                    }
+                }
                 ToolbarItemGroup(placement: .primaryAction) {
-                    let hasActiveSession = viewModel.activeSession != nil
-                    Button {
-                        Task { await viewModel.clearScrollback() }
-                    } label: {
-                        Image(systemName: "eraser")
-                            .foregroundStyle(hasActiveSession ? palette.icon.color : palette.iconMuted.color.opacity(0.45))
+                    if viewModel.access.canOperate {
+                        Button {
+                            viewModel.browseMode.toggle()
+                            if viewModel.browseMode { keyboardVisible = false }
+                        } label: { Image(systemName: viewModel.browseMode ? "keyboard" : "eye") }
+                        .accessibilityLabel(viewModel.browseMode ? "Resume typing" : "Browse mode")
+                        .tint(palette.foreground.color)
                     }
-                    .disabled(!hasActiveSession)
-                    .accessibilityLabel("Clear scrollback")
-
-                    Button {
-                        viewModel.requestKillActiveSession()
-                    } label: {
-                        Image(systemName: "xmark.octagon")
-                            .foregroundStyle(hasActiveSession ? palette.danger.color : palette.iconMuted.color.opacity(0.45))
-                    }
-                    .disabled(!hasActiveSession)
-                    .accessibilityLabel("Kill terminal session")
+                    // RN header items take native-stack's `colors.primary`, the primary text ink
+                    // (`useMobileNavigationTheme.ts:16`), as the thread header does.
+                    options.tint(palette.foreground.color)
                 }
             }
-            .confirmationDialog(
-                "Kill terminal session?",
-                isPresented: Binding(
-                    get: { viewModel.pendingKillSessionID != nil },
-                    set: { if !$0 { viewModel.cancelKillSession() } }
-                ),
-                titleVisibility: .visible
-            ) {
-                Button("Kill Session", role: .destructive) {
-                    Task { await viewModel.confirmKillSession() }
-                }
-                Button("Cancel", role: .cancel) {
-                    viewModel.cancelKillSession()
-                }
-            } message: {
-                Text("Closes the remote PTY session and discards its active scrollback.")
+            .task(id: ObjectIdentifier(viewModel)) {
+                if case .idle = viewModel.loadState { await viewModel.loadRoute() }
             }
-        }
-        .task(id: ObjectIdentifier(viewModel)) {
-            if case .idle = viewModel.loadState {
-                await viewModel.load()
+            #if canImport(UIKit)
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+                keyboardVisible = true
             }
-        }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+                keyboardVisible = false
+            }
+            #endif
+            .onAppear { terminalVisible = true }
+            .onDisappear { terminalVisible = false }
+            .alert(closeCopy.title, isPresented: $showClose) {
+                Button("Confirm", role: .destructive) { Task { await viewModel.closeTerminal() } }
+                Button("Cancel", role: .cancel) { }
+            } message: { Text(closeCopy.message) }
+            .alert("Couldn't close terminal", isPresented: $viewModel.closeFailed) {
+                Button("OK", role: .cancel) { }
+            } message: { Text("Check the connection and try again.") }
+            .sheet(isPresented: $showCompose) { TerminalComposeView(viewModel: viewModel) }
+            .onChange(of: viewModel.browseMode) { _, browsing in
+                if browsing { keyboardVisible = false }
+            }
+            // RN `useTerminalExitNavigation`: no live terminal left, so the screen goes back to the thread.
+            .onChange(of: viewModel.exitRequested) { _, exit in
+                if exit { dismiss() }
+            }
     }
 
-    @ViewBuilder
-    private var contentBody: some View {
+    private func dismissKeyboard() {
+        #if canImport(UIKit)
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        #endif
+    }
+
+    private var closeCopy: (title: String, message: String) {
+        terminalCloseCopy(labels: [viewModel.activeSession?.metadata.title ?? "Terminal"])
+    }
+
+    /// RN TerminalHeader.tsx:63-149: text size, sessions, browse, open and close.
+    private var options: some View {
+        Menu {
+            Section("Text size") {
+                Button(String(format: "A- %.1f pt", max(6, viewModel.textSize - 0.5))) {
+                    viewModel.adjustTextSize(-0.5)
+                }.disabled(viewModel.textSize <= 6)
+                Button(String(format: "A+ %.1f pt", min(14, viewModel.textSize + 0.5))) {
+                    viewModel.adjustTextSize(0.5)
+                }.disabled(viewModel.textSize >= 14)
+            }
+            ForEach(viewModel.sessions) { session in
+                Button { Task { await viewModel.openSession(session.sessionID) } } label: {
+                    Label {
+                        Text(session.metadata.title)
+                        Text("\(terminalMenuStatus(session.status)) · \(URL(fileURLWithPath: session.cwd).lastPathComponent)")
+                    } icon: {
+                        Image(systemName: session.sessionID == viewModel.activeSession?.sessionID ? "checkmark" : "terminal")
+                    }
+                }.disabled(!viewModel.access.canOperate)
+            }
+            Button {
+                viewModel.browseMode.toggle()
+                if viewModel.browseMode { keyboardVisible = false }
+            } label: {
+                Label { Text(viewModel.browseMode ? "Resume typing" : "Browse mode"); Text("Scroll and inspect without typing") }
+                    icon: { Image(systemName: "eye") }
+            }
+                .disabled(!viewModel.access.canOperate)
+            Button { Task { await viewModel.openSession(nextOpenTerminalId(listed: viewModel.sessions.map(\.sessionID), active: viewModel.activeSession?.sessionID)) } } label: {
+                Label {
+                    Text("Open new terminal")
+                    Text("Start another shell in \(viewModel.activeSession.map { URL(fileURLWithPath: $0.cwd).lastPathComponent } ?? "this workspace")")
+                } icon: { Image(systemName: "plus") }
+            }.disabled(!viewModel.access.canOperate)
+            Button(role: .destructive) { showClose = true } label: {
+                Label { Text("Close terminal"); Text("Stops its shell and clears its history") }
+                    icon: { Image(systemName: "xmark") }
+            }
+                .disabled(!viewModel.access.canOperate || viewModel.activeSession == nil)
+        } label: { Image(systemName: "terminal") }
+        .accessibilityLabel("Terminal options")
+    }
+
+    @ViewBuilder private var content: some View {
         switch viewModel.loadState {
         case .idle, .loading:
-            GoatLoadingSkeletonView(label: "Connecting terminal sessions", rowCount: 3)
+            GoatLoadingSkeletonView(label: "Opening terminal…", rowCount: 3)
         case .failed(let message):
-            GoatErrorStateView(
-                title: "Terminal unavailable",
-                message: message,
-                onRetry: { Task { await viewModel.load() } }
-            )
+            GoatErrorStateView(title: "Terminal unavailable", message: message, onRetry: { Task { await viewModel.loadRoute() } })
         case .loaded:
-            if viewModel.sessions.isEmpty {
-                GoatEmptyStateView(
-                    symbolName: "terminal",
-                    title: "No active terminal sessions",
-                    subtitle: "Start a remote shell session on the active GOAT host.",
-                    actionTitle: "New session",
-                    onAction: { Task { await viewModel.createSession() } }
-                )
+            if let session = viewModel.activeSession {
+                terminal(session)
             } else {
-                TerminalSessionTabsBar(
-                    sessions: viewModel.sessions,
-                    activeSessionID: viewModel.activeSession?.sessionID,
-                    onSelect: { id in Task { await viewModel.selectSession(id) } },
-                    onCreate: { Task { await viewModel.createSession() } }
-                )
+                // RN never shows an empty terminal screen; it leaves (P6G2-01).
+                Color.clear.onAppear { viewModel.requestExit() }
+            }
+        }
+    }
 
-                Divider().overlay(palette.border.color)
-
-                VStack(spacing: 10) {
-                    if viewModel.showsDisconnectedBanner, let session = viewModel.activeSession {
-                        disconnectedBanner(for: session)
-                    }
-                    if let message = viewModel.bannerMessage {
-                        Text(message)
-                            .font(GoatTokens.Typography.caption)
-                            .foregroundStyle(palette.foregroundMuted.color)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    if let session = viewModel.activeSession {
-                        TerminalViewportView(
-                            session: session,
-                            ansiCache: viewModel.ansiCache,
-                            isLineWrappingEnabled: viewModel.isLineWrappingEnabled,
-                            userInputSequence: viewModel.userInputSequence,
-                            onToggleLineWrapping: { viewModel.toggleLineWrapping() },
-                            onCopyAll: {
-                                if let plain = viewModel.copyScrollback() {
-                                    copyToPasteboard(plain)
-                                }
-                            },
-                            onCopyLine: { line in
-                                let plain = viewModel.copyLine(line)
-                                copyToPasteboard(plain)
-                            }
-                        )
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                    TerminalQuickKeysBar(
-                        isDisabled: !(viewModel.activeSession?.status.isInteractive ?? false),
-                        isCtrlActive: viewModel.isCtrlModifierActive,
-                        onToggleCtrl: { viewModel.toggleCtrlModifier() }
-                    ) { key in
-                        Task { await viewModel.sendQuickKey(key) }
-                    }
-                    commandInputBar
+    private func terminal(_ session: TerminalSessionItem) -> some View {
+        VStack(spacing: 0) {
+            if let message = viewModel.bannerMessage {
+                Text(message).font(.caption).foregroundStyle(palette.foregroundMuted.color)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(8)
+            }
+            ZStack(alignment: .topLeading) {
+            #if canImport(UIKit) && canImport(GhosttyKit)
+            if terminalVisible {
+                TerminalGhosttySurface(sessionID: session.sessionID, client: viewModel.client,
+                    fontSize: viewModel.textSize, sharedGrid: session.dimensions,
+                    readOnly: !viewModel.access.canOperate || viewModel.browseMode,
+                    focusRequest: focusRequest,
+                    theme: theme,
+                    onInput: { text in viewModel.enqueueInput { await viewModel.writeTerminal(text) } },
+                    onResize: { localGrid = $0 }, onError: { viewModel.showOutputError($0) },
+                    onCompositionHandler: { viewModel.flushComposition = $0 })
+                    .id(session.sessionID)
+            }
+            #else
+            Text("Terminal rendering is available on iOS.")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            #endif
+                if session.status == .reconnecting || viewModel.isReconnecting || viewModel.queuedReconnectInputCount > 0 {
+                    let count = viewModel.queuedReconnectInputCount
+                    Label(count > 0 ? "Reconnecting… (\(count) queued)" : "Reconnecting…", systemImage: "arrow.clockwise")
+                        .font(.caption).padding(8).terminalGlass(palette: palette).padding(8)
                 }
-                .padding(GoatTokens.Layout.screenHorizontalPadding)
+            }
+            .overlay(alignment: .topTrailing) {
+                if let grid = localGrid, session.dimensions != grid, viewModel.access.canOperate {
+                    Button("Tap to fit (\(grid.cols)×\(grid.rows))") {
+                        Task { await viewModel.fitTerminal(cols: grid.cols, rows: grid.rows) }
+                    }.padding(8).terminalGlass(palette: palette).padding(8)
+                }
+            }
+            if viewModel.browseMode {
+                HStack {
+                    Image(systemName: "eye")
+                    VStack(alignment: .leading) {
+                        Text("Browse mode").font(.subheadline.weight(.semibold))
+                        Text("Scroll and inspect without typing").font(.caption).foregroundStyle(theme.mutedForegroundColor.color)
+                    }
+                    Spacer()
+                    if let attachOutput { Button("Attach output", action: attachOutput) }
+                    Button("Type") { viewModel.browseMode = false; focusRequest += 1 }
+                }.padding().terminalGlass(palette: palette)
+            } else {
+                if keyboardVisible {
+                    TerminalKeyBar(viewModel: viewModel, showCompose: $showCompose, dismissKeyboard: dismissKeyboard)
+                } else if viewModel.access.canOperate && session.status.isInteractive {
+                    // RN iOS row while the keyboard is down (TerminalOverlayControls.tsx:289-318). "Attach visible
+                    // output" needs the thread composer's attachment hand-off, which the native composer lacks.
+                    HStack {
+                        Button { showCompose = true } label: {
+                            Label("Compose", systemImage: "square.and.pencil").font(.system(size: 13))
+                        }
+                        .foregroundStyle(theme.foregroundColor.color)
+                        .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                        Spacer()
+                    }.padding(.horizontal, 12)
+                }
             }
         }
-    }
-
-    private func disconnectedBanner(for session: TerminalSessionItem) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "wifi.slash")
-                .foregroundStyle(palette.warning.color)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Session \(session.status.label.lowercased())")
-                    .font(GoatTokens.Typography.sectionTitle)
-                    .foregroundStyle(palette.foreground.color)
-                Text("Cursor epoch \(session.cursor.epoch) · byte \(session.cursor.byteOffset)")
-                    .font(GoatTokens.Typography.caption)
-                    .foregroundStyle(palette.foregroundMuted.color)
-                    .goatTabularDigits()
-            }
-            Spacer()
-            GoatPrimaryButton(
-                viewModel.isReconnecting ? "Reconnecting…" : "Reconnect",
-                isDisabled: viewModel.isReconnecting
-            ) {
-                Task { await viewModel.reconnectActiveSession() }
+        .overlay(alignment: .bottomTrailing) {
+            // RN's floating glass Show keyboard button (TerminalOverlayControls.tsx:356-372).
+            if viewModel.access.canOperate && !viewModel.browseMode && !showCompose && !keyboardVisible {
+                Button { focusRequest += 1 } label: {
+                    Image(systemName: "keyboard").font(.system(size: 20))
+                        .frame(width: 56, height: 56)
+                }
+                .foregroundStyle(theme.foregroundColor.color)
+                .terminalGlass(palette: palette)
+                .accessibilityLabel("Show keyboard")
+                .padding(.trailing, 16).padding(.bottom, 16)
             }
         }
-        .padding(12)
-        .goatCardStyle(palette)
-    }
-
-    private var commandInputBar: some View {
-        let isInteractive = viewModel.activeSession?.status.isInteractive ?? false
-        let placeholder = viewModel.isCtrlModifierActive
-            ? "Ctrl+key (e.g. d, l, z)…"
-            : "Run shell command or press Return…"
-        return HStack(spacing: 8) {
-            shellCommandTextField(placeholder: placeholder, isInteractive: isInteractive)
-                .padding(.horizontal, 12)
-                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                .background(palette.groupedCard.color)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-                )
-
-            GoatPrimaryButton(
-                "Run",
-                systemImage: "return",
-                isDisabled: !isInteractive
-            ) {
-                Task { await viewModel.submitCommand() }
-            }
-            .accessibilityLabel("Run command or send Enter")
+        .task(id: session.sessionID) {
+            if session.status == .reconnecting { await viewModel.reconnectActiveSession() }
         }
-    }
-
-    private func shellCommandTextField(placeholder: String, isInteractive: Bool) -> some View {
-        let base = TextField(placeholder, text: $viewModel.commandInput)
-            .font(GoatTokens.Typography.mono)
-            .foregroundStyle(palette.foreground.color)
-            .textFieldStyle(.plain)
-            .autocorrectionDisabled(true)
-            .disabled(!isInteractive)
-            .onSubmit {
-                Task { await viewModel.submitCommand() }
-            }
-            .accessibilityLabel("Shell command input")
-
-        #if os(iOS)
-        return base.textInputAutocapitalization(.never)
-        #else
-        return base
-        #endif
-    }
-
-    private func copyToPasteboard(_ text: String) {
-        #if canImport(UIKit)
-        UIPasteboard.general.string = text
-        #endif
+        .onChange(of: session.status) { _, status in
+            if status == .reconnecting { Task { await viewModel.reconnectActiveSession() } }
+            // RN `onExit: exitNavigation.exited` (ThreadTerminalRouteScreen.tsx:276).
+            if status == .exited { Task { await viewModel.activeSessionExited() } }
+        }
     }
 }

@@ -199,6 +199,7 @@ fn ui_start_request(req_id: &str) -> PeerRpcRequest {
                 text: Some("launch user full-access thread".into()),
                 project_id: None,
                 workspace_strategy: None,
+                attachments: None,
             },
         },
     )

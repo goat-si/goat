@@ -22,6 +22,11 @@ public struct DevicePreviewScreenView: View {
     }
 
     public static let barInset: CGFloat = 4
+
+    /// RN Math.max(insets.top, 12), measured from the screen edge.
+    public nonisolated static func barTopInset(safeAreaTop: CGFloat) -> CGFloat {
+        max(safeAreaTop, 12)
+    }
     private var isEmbedded: Bool { onMaximize != nil }
 
     public var body: some View {
@@ -58,7 +63,12 @@ public struct DevicePreviewScreenView: View {
         ZStack(alignment: .top) {
             palette.sheet.color.ignoresSafeArea()
             streamArea
-            controlsLayer
+            // DevicePreviewRouteScreen.tsx:370-371,391: the bar sits max(top safe area, 12) from the screen edge.
+            GeometryReader { proxy in
+                controlsLayer(topInset: Self.barTopInset(safeAreaTop: proxy.safeAreaInsets.top))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            }
+            .ignoresSafeArea(edges: .top)
         }
         #if os(iOS)
         .statusBarHidden(true)
@@ -138,9 +148,15 @@ public struct DevicePreviewScreenView: View {
                 deviceName: viewModel.selectedPreview?.name ?? "Device",
                 stalledMessage: viewModel.stalledMessage,
                 showsActionError: viewModel.actionError,
+                isPhysical: viewModel.selectedPreview?.capabilities.isPhysicalIos == true,
+                streamsLiveTouches: viewModel.streamsLiveTouches,
+                keyFocusRequests: viewModel.keyFocusRequests,
                 onGesture: { start, end, duration, size in
                     viewModel.perform(gestureFrom: start, to: end, durationSeconds: duration, in: size)
                 },
+                onPointer: { phase, location, size in viewModel.pointer(phase, at: location, in: size) },
+                onPointerCancel: { viewModel.cancelPointer() },
+                onKey: { press, isDown in viewModel.key(press, isDown: isDown) },
                 onReconnect: { viewModel.reconnect() },
                 onRetryStalled: { viewModel.retryStalled() }
             )
@@ -170,7 +186,7 @@ public struct DevicePreviewScreenView: View {
     // MARK: Full-screen controls
 
     @ViewBuilder
-    private var controlsLayer: some View {
+    private func controlsLayer(topInset: CGFloat) -> some View {
         if viewModel.controlsVisible {
             ZStack(alignment: .top) {
                 if viewModel.inputConnected {
@@ -200,7 +216,7 @@ public struct DevicePreviewScreenView: View {
                 .padding(Self.barInset)
                 .modifier(DevicePreviewFloatingBarStyle())
                 .padding(.horizontal, 12)
-                .padding(.top, 12)
+                .padding(.top, topInset)
             }
             .transition(.opacity)
         } else {

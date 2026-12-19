@@ -213,6 +213,8 @@ pub async fn task_create(
                 branch: None,
                 start_from_origin: Some(false),
                 submodules: None,
+                repo_url: None,
+                github_repo: None,
             }),
             Some(ThreadStartMcpIsolation::Shared) | None => None,
         };

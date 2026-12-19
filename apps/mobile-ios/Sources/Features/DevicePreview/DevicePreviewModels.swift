@@ -347,6 +347,10 @@ public enum DeviceInputCommand: Sendable, Equatable, Hashable {
     case tap(DeviceNormalizedPoint)
     case swipe(from: DeviceNormalizedPoint, to: DeviceNormalizedPoint, durationMs: Int)
     case button(DeviceHardwareButton)
+    /// Hub only: one pointer phase as it happens (DevicePreviewLiveInput.swift).
+    case touch(DeviceTouchPhase, DeviceNormalizedPoint)
+    /// Hub only: a hardware key going down or up.
+    case key(DeviceKeyPress, isDown: Bool)
 }
 
 // MARK: - Geometry (liveViewCoords.ts containImageRect, PhysicalIosDevicePreview.tsx mapPhysicalIosTap)
@@ -477,18 +481,15 @@ public enum DeviceStreamEvent: Sendable, Equatable {
     case stalled(String?)
 }
 
+/// Failures a client reports. Only a host message is ever shown to the person (RN shows the host error text);
+/// the other cases drive behavior and have no sentence of their own.
 public enum DevicePreviewError: Error, Sendable, Equatable, LocalizedError {
-    case bridgeUnavailable(operation: String)
     case deviceNotFound(key: String)
     case unauthorized
     case transport(String)
 
     public var errorDescription: String? {
-        switch self {
-        case .bridgeUnavailable: "Device preview is not connected to GOAT on this build yet."
-        case .deviceNotFound: "This device is no longer open in the thread."
-        case .unauthorized: "Device access expired. Reconnect to try again."
-        case .transport(let message): message
-        }
+        if case .transport(let message) = self { return message }
+        return nil
     }
 }

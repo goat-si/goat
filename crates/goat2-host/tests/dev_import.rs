@@ -1430,6 +1430,8 @@ async fn restarted_nightly_preserves_dev_fork_snapshot_ref_in_shared_repo() {
                 base_ref: Some(serde_json::from_str("\"HEAD\"").unwrap()),
                 start_from_origin: None,
                 submodules: None,
+                repo_url: None,
+                github_repo: None,
             },
             extras: goat2_host::worktree::prepare::PrepareExtras {
                 skip_setup: false,

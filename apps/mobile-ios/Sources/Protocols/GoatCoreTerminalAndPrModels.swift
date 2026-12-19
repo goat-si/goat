@@ -1,5 +1,17 @@
 import Foundation
 
+/// Terminal permissions and host OS, as used by RN ThreadTerminalRouteScreen.tsx:117 and TerminalOverlayControls.tsx:36-49.
+public struct TerminalAccess: Sendable, Equatable {
+    public let canRead: Bool
+    public let canOperate: Bool
+    public let isMac: Bool
+    public init(canRead: Bool, canOperate: Bool, isMac: Bool) {
+        self.canRead = canRead
+        self.canOperate = canOperate
+        self.isMac = isMac
+    }
+}
+
 // MARK: - Terminal Models (aligned 1:1 with M1-H1 `domains_mvp_ffi::terminal`)
 
 public enum TerminalStatus: String, Sendable, Equatable, Codable {

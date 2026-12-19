@@ -13,6 +13,7 @@ import { IdentityCard, InstructionsCard } from "../settings/bot/editCards.tsx";
 import { ArchivedBanner, LifecycleCard } from "../settings/bot/LifecycleCard.tsx";
 import { ComputersCard, MemoryCard, VisibilityCard } from "../settings/bot/linkCards.tsx";
 import { BackupModelsCard } from "../settings/bot/BackupModelsCard.tsx";
+import { FastRepliesCacheCard } from "../settings/bot/FastRepliesCacheCard.tsx";
 import { ToolsCard } from "../settings/bot/ToolsCard.tsx";
 import { BORDER, BotCard, CardCommandsProvider, InlineError, SUBTLE, fieldStyle, useCardCommand } from "../settings/bot/ui.tsx";
 import { useWelcomeBotModel } from "../bot-home/useWelcomeBotModel.ts";
@@ -52,7 +53,10 @@ function BotModelSection({ bot, editable, online }: { bot: BotProfile; editable:
   const lockedNote = !online ? tr("settings.bot.model.connectToChange", { name: bot.name }) : tr("settings.bot.model.restoreToChange", { name: bot.name });
   return <>
     <BotModelCard name={bot.name} selection={welcome.kind === "needs-choice" || welcome.kind === "loading" || welcome.kind === "error" ? null : welcome.selected ?? selection ?? DEFAULT_SELECTION} onChange={!editable || welcome.kind === "loading" || welcome.kind === "saving" || (welcome.kind === "error" && !welcome.canChoose) ? null : welcome.kind === "needs-choice" || welcome.kind === "preference" || welcome.kind === "error" ? (next) => { void welcome.choose(next); } : (next) => { welcome.release(); change?.(next); }} error={welcome.error ?? error} applying={applying || welcome.kind === "saving"} lockedNote={lockedNote} {...(welcome.canRetry ? { onRetry: welcome.retry } : {})} />
-    {welcome.kind === "needs-choice" || (welcome.kind === "error" && welcome.canChoose) ? null : <BackupModelsCard bot={bot} selection={welcome.selected ?? cardSelection ?? bot.defaultModelSelection} editable={editable && (welcome.kind === "legacy" || welcome.kind === "ready")} />}
+    {welcome.kind === "needs-choice" || (welcome.kind === "error" && welcome.canChoose) ? null : <>
+      <BackupModelsCard bot={bot} selection={welcome.selected ?? cardSelection ?? bot.defaultModelSelection} editable={editable && (welcome.kind === "legacy" || welcome.kind === "ready")} />
+      <FastRepliesCacheCard bot={bot} editable={editable && (welcome.kind === "legacy" || welcome.kind === "ready")} />
+    </>}
   </>;
 }
 

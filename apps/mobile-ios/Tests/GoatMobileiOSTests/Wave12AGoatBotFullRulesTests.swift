@@ -103,8 +103,8 @@ final class Wave12AGoatBotFullRulesTests: XCTestCase {
         XCTAssertEqual(runs.map(\.shape), [.filledCircle, .bar, .filledSquare, .hollowSquare])
         XCTAssertEqual(runs.map(\.word), ["completed", "no update", "dispatch failed", "cancelled"])
         XCTAssertEqual(GoatBotRoutineRun(firingID: "x", status: "running", requestedAt: start).shape, .hollowDiamond)
-        XCTAssertEqual(goatBotRunPanelText(runs[2], isNewest: false, lastRunError: nil, botName: "GOAT Bot"), "This run didn't reach GOAT Bot.")
-        XCTAssertEqual(goatBotRunPanelText(runs[1], isNewest: false, lastRunError: nil, botName: "GOAT Bot"), "No update")
+        XCTAssertEqual(goatBotRunPanelText(runs[2], isNewest: false, lastRun: nil, botName: "GOAT Bot"), "This run didn't reach GOAT Bot.")
+        XCTAssertEqual(goatBotRunPanelText(runs[1], isNewest: false, lastRun: nil, botName: "GOAT Bot"), "No update")
     }
 
     func testRoutineCopyMatchesRN() {

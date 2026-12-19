@@ -191,7 +191,12 @@ impl Actor {
                 }
                 match request {
                     Ok(request) => {
-                        let managed_root = request.project_root.clone();
+                        let managed_root =
+                            goat2_host_ports::mcp::remote_dispatch::managed_or_fallback_root(
+                                &data_dir,
+                                &request.strategy,
+                                &request.project_root,
+                            );
                         if let Some(pid) = project_id.as_ref()
                             && matches!(
                                 request.strategy,

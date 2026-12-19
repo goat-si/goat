@@ -43,6 +43,8 @@ fn model_change(frame: &ClientFrame) -> Option<(&BotId, &ModelSelection)> {
     match frame {
         ClientFrame::UpdateBot {
             default_work_machine_id: None,
+            fast_routing: None,
+            cache_policy: None,
             req_id: _,
             client_request_id: _,
             bot_id,
@@ -541,6 +543,8 @@ pub async fn relay_hub_bot_model(
         model_proof(grant.scope_digest(), &view.0, &bot_id, &model, "reply").ok_or_else(denied)?;
     let frame = ClientFrame::UpdateBot {
         default_work_machine_id: None,
+        fast_routing: None,
+        cache_policy: None,
         req_id: format!("{PHONE_BOT_MODEL_REQUEST_PREFIX}{request}"),
         client_request_id: key,
         bot_id: bot_id.clone(),

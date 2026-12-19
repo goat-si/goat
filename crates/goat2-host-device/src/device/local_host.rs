@@ -48,6 +48,8 @@ struct RunningHub {
     node_path: PathBuf,
     version: String,
     helpers: DeviceHelperPaths,
+    /// The `EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS` the hub got: an emulator GOAT starts itself gets the same (#6553).
+    emulator_extra_args: Option<String>,
 }
 
 #[derive(Default)]
@@ -59,6 +61,8 @@ struct LocalHostRuntime {
 pub struct LocalDeviceHost {
     data_dir: PathBuf,
     start_lock: Arc<Mutex<()>>,
+    /// One Android emulator GOAT starts itself at a time, so two never take the same console port (#6553).
+    direct_boot_lock: Arc<Mutex<()>>,
     runtime: Arc<Mutex<LocalHostRuntime>>,
     http: reqwest::Client,
 }
@@ -69,6 +73,7 @@ impl LocalDeviceHost {
         Self {
             data_dir,
             start_lock: Arc::new(Mutex::new(())),
+            direct_boot_lock: Arc::new(Mutex::new(())),
             runtime: Arc::new(Mutex::new(LocalHostRuntime::default())),
             http,
         }
@@ -76,6 +81,10 @@ impl LocalDeviceHost {
 
     pub fn data_dir(&self) -> &Path {
         &self.data_dir
+    }
+
+    pub(crate) fn direct_boot_lock(&self) -> &Mutex<()> {
+        &self.direct_boot_lock
     }
 
     pub fn http(&self) -> &reqwest::Client {
@@ -160,6 +169,17 @@ impl LocalDeviceHost {
             rt.hub = None;
         }
         None
+    }
+
+    /// The emulator arguments the running hub got, `None` while no hub runs.
+    pub(crate) async fn emulator_extra_args(&self) -> Option<String> {
+        let mut rt = self.runtime.lock().await;
+        let hub = rt.hub.as_mut()?;
+        if is_child_alive(&mut hub.child) {
+            hub.emulator_extra_args.clone()
+        } else {
+            None
+        }
     }
 
     pub async fn ensure_ready<F>(&self, on_phase: F) -> Result<LocalHostReady, DeviceError>
@@ -258,6 +278,7 @@ impl LocalDeviceHost {
         goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
         cmd.args(&args)
             .envs(super::android_env::device_host_env_overrides_os());
+        let mut emulator_extra_args = None;
         if let Some(sdk) = super::android_env::find_android_sdk()
             && let Some(emulator) = sdk.emulator
         {
@@ -300,17 +321,16 @@ impl LocalDeviceHost {
                 None
             };
             let existing = std::env::var("EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS").ok();
-            cmd.env(
-                "EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS",
-                super::android_env::build_emulator_extra_args(
-                    existing.as_deref(),
-                    cfg!(any(target_os = "macos", windows)),
-                    headless,
-                    version,
-                    &cameras,
-                    std::thread::available_parallelism().ok().map(usize::from),
-                ),
+            let extra_args = super::android_env::build_emulator_extra_args(
+                existing.as_deref(),
+                cfg!(any(target_os = "macos", windows)),
+                headless,
+                version,
+                &cameras,
+                std::thread::available_parallelism().ok().map(usize::from),
             );
+            cmd.env("EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS", &extra_args);
+            emulator_extra_args = Some(extra_args);
         }
         #[cfg(target_os = "linux")]
         if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
@@ -380,6 +400,7 @@ impl LocalDeviceHost {
             node_path: node_path.to_path_buf(),
             version: device_hub_version().to_owned(),
             helpers: resolve_helper_paths(hub_tool),
+            emulator_extra_args,
         })
     }
 }

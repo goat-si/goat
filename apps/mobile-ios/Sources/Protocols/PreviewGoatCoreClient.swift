@@ -17,6 +17,8 @@ public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sen
     var appearancePreference: AppearancePreference = .system
     var storageBreakdown: StorageCacheBreakdown
     let devSurfaces = PreviewDevSurfaceBacking()
+    let reviewAndGit = PreviewReviewAndGitBacking()
+    let mediaStudioBacking = PreviewMediaStudioClient()
 
     private var _forcedError: GoatCoreError?
     private var _simulateOfflineForThreadIDs: Set<String> = []
@@ -279,7 +281,7 @@ public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sen
             }
             let remaining = snapshot.inboxItems.filter { $0.id != decisionID }
             snapshot = copySnapshot(inboxItems: remaining)
-            markInlineApprovalResolved(decisionID: decisionID, label: action == .approve ? "Approved" : "Denied")
+            markInlineApprovalResolved(decisionID: decisionID, label: action.resolutionLabel)
         }
     }
 
@@ -299,109 +301,4 @@ public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sen
         }
     }
 
-    public func snoozeInboxItem(itemID: String, durationLabel: String) async throws {
-        try checkForcedError()
-        lock.withLock {
-            let updated = snapshot.inboxItems.map { item -> InboxDecisionItem in
-                guard item.id == itemID else { return item }
-                return InboxDecisionItem(
-                    id: item.id,
-                    threadID: item.threadID,
-                    kind: item.kind,
-                    title: item.title,
-                    summary: item.summary,
-                    sourceLabel: item.sourceLabel,
-                    ageLabel: item.ageLabel,
-                    requiresBiometricApproval: item.requiresBiometricApproval,
-                    bucket: .snoozed,
-                    isUnread: item.isUnread,
-                    snoozeUntilLabel: "Snoozed (\(durationLabel))",
-                    questionPrompt: item.questionPrompt,
-                    quickAnswerOptions: item.quickAnswerOptions
-                )
-            }
-            snapshot = copySnapshot(inboxItems: updated)
-        }
-    }
-
-    public func unsnoozeInboxItem(itemID: String) async throws {
-        try checkForcedError()
-        lock.withLock {
-            let updated = snapshot.inboxItems.map { item -> InboxDecisionItem in
-                guard item.id == itemID else { return item }
-                let restoredBucket: InboxPriorityBucket = switch item.kind {
-                case .approval, .question, .pullRequestReview, .runFailure: .needsYou
-                case .runningUpdate: .running
-                case .completedResult: .unreadDone
-                }
-                return InboxDecisionItem(
-                    id: item.id,
-                    threadID: item.threadID,
-                    kind: item.kind,
-                    title: item.title,
-                    summary: item.summary,
-                    sourceLabel: item.sourceLabel,
-                    ageLabel: item.ageLabel,
-                    requiresBiometricApproval: item.requiresBiometricApproval,
-                    bucket: restoredBucket,
-                    isUnread: true,
-                    snoozeUntilLabel: nil,
-                    questionPrompt: item.questionPrompt,
-                    quickAnswerOptions: item.quickAnswerOptions
-                )
-            }
-            snapshot = copySnapshot(inboxItems: updated)
-        }
-    }
-
-    public func markInboxItemRead(itemID: String) async throws {
-        try checkForcedError()
-        lock.withLock {
-            let updated = snapshot.inboxItems.compactMap { item -> InboxDecisionItem? in
-                guard item.id == itemID else { return item }
-                if item.bucket == .unreadDone { return nil }
-                return InboxDecisionItem(
-                    id: item.id,
-                    threadID: item.threadID,
-                    kind: item.kind,
-                    title: item.title,
-                    summary: item.summary,
-                    sourceLabel: item.sourceLabel,
-                    ageLabel: item.ageLabel,
-                    requiresBiometricApproval: item.requiresBiometricApproval,
-                    bucket: item.bucket,
-                    isUnread: false,
-                    snoozeUntilLabel: item.snoozeUntilLabel,
-                    questionPrompt: item.questionPrompt,
-                    quickAnswerOptions: item.quickAnswerOptions
-                )
-            }
-            snapshot = copySnapshot(inboxItems: updated)
-        }
-    }
-
-    public func markAllInboxRead() async throws {
-        try checkForcedError()
-        lock.withLock {
-            let updated = snapshot.inboxItems.compactMap { item -> InboxDecisionItem? in
-                if item.bucket == .unreadDone { return nil }
-                return InboxDecisionItem(
-                    id: item.id,
-                    threadID: item.threadID,
-                    kind: item.kind,
-                    title: item.title,
-                    summary: item.summary,
-                    sourceLabel: item.sourceLabel,
-                    ageLabel: item.ageLabel,
-                    requiresBiometricApproval: item.requiresBiometricApproval,
-                    bucket: item.bucket,
-                    isUnread: false,
-                    snoozeUntilLabel: item.snoozeUntilLabel,
-                    questionPrompt: item.questionPrompt,
-                    quickAnswerOptions: item.quickAnswerOptions
-                )
-            }
-            snapshot = copySnapshot(inboxItems: updated)
-        }
-    }
 }

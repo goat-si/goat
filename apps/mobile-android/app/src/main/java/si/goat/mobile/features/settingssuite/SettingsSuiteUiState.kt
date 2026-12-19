@@ -1,0 +1,92 @@
+package si.goat.mobile.features.settingssuite
+
+data class SettingsSuiteUiState(
+    /** The app's theme preferences when the page is bound to them (N6-302); they win over the host snapshot. */
+    val appTheme: SettingsAppTheme? = null,
+    val loadState: SettingsSuiteLoadState = SettingsSuiteLoadState.Idle,
+    val query: String = "",
+    val pendingConfirmation: SettingsConfirmation? = null,
+    val deletionForm: SettingsDeletionForm = SettingsDeletionForm(),
+    val revealAccountId: Boolean = false,
+    val showAnsweredDecisions: Boolean = false,
+    val archivedQuery: String = "",
+    val archivedNewestFirst: Boolean = true,
+    val licenseQuery: String = "",
+    val scope: SettingsScope = SettingsScope(),
+    val activeMutations: Int = 0,
+    val actionErrorMessage: String? = null,
+    val statusBannerMessage: String? = null,
+    /** Counts completed account deletions; the delete page leaves when it changes (RN goBack after completion). */
+    val deletionCompletions: Int = 0,
+    val accountBusyAction: SettingsAccountBusyAction? = null,
+    val revokingDeviceId: String? = null,
+    val revokingWebSessionId: String? = null,
+    val revokingAllWebSessions: Boolean = false,
+    val webSessionNotice: String? = null,
+    val deviceRevokeNotice: String? = null,
+    val testNotificationSent: Boolean = false,
+    val selectedVoiceEnvironmentId: String? = null,
+    val voiceLinkPath: String = "",
+    val voiceErrorMessage: String? = null,
+    val voiceBusy: Boolean = false,
+    val memoryUndo: MemoryPendingUndo? = null,
+    val interruptedMemoryUndo: MemoryInterruptedUndoNotice? = null,
+    val channelPlatformFilter: SettingsChannelPlatform? = null,
+    val archivedEnvironmentId: String? = null,
+) {
+    val isMutating: Boolean get() = activeMutations > 0
+
+    val hubSections: List<SettingsHubSectionRows>
+        get() {
+            val snapshot = (loadState as? SettingsSuiteLoadState.Loaded)?.snapshot ?: return emptyList()
+            val visibility = SettingsSurface.resolve(
+                snapshot.environments,
+                scope,
+                snapshot.hasCloudConfig,
+                snapshot.goatConnectEnabled,
+                snapshot.legacyPrimarySelection,
+            )
+            val projectLabel = if (scope.selectedProjectKey == null) {
+                snapshot.hubInputs.selectedProjectLabel
+            } else {
+                SettingsScopeFilter.projectTitle(scope.selectedProjectKey, snapshot.projectGroups)
+            }
+            val inputs = snapshot.hubInputs.copy(
+                languageValue = SettingsLocale.hubValue(snapshot.locale),
+                selectedProjectLabel = projectLabel,
+            )
+            return SettingsSearch.filter(SettingsHub.build(visibility, inputs), query, snapshot.goatConnectEnabled)
+        }
+
+    /** The model of one Settings page, or null before the snapshot loads. */
+    fun page(route: SettingsRoute): SettingsPage? = page(route, environmentId = null)
+
+    /** The model of one Settings page for a specific route host (e.g. per-host Memory). */
+    fun page(route: SettingsRoute, environmentId: String?): SettingsPage? {
+        val snapshot = (loadState as? SettingsSuiteLoadState.Loaded)?.snapshot?.withAppTheme(appTheme) ?: return null
+        val ui = if (route == SettingsRoute.MEMORY && environmentId != null) {
+            pageUi().copy(memoryEnvironmentId = environmentId)
+        } else {
+            pageUi()
+        }
+        return SettingsPages.build(route, snapshot, ui)
+    }
+
+    fun pageUi(): SettingsPageUi = SettingsPageUi(
+        revealAccountId = revealAccountId,
+        showAnsweredDecisions = showAnsweredDecisions,
+        archivedQuery = archivedQuery,
+        archivedNewestFirst = archivedNewestFirst,
+        licenseQuery = licenseQuery,
+        scope = scope,
+        testNotificationSent = testNotificationSent,
+        selectedVoiceEnvironmentId = selectedVoiceEnvironmentId,
+        voiceLinkPath = voiceLinkPath,
+        voiceErrorMessage = voiceErrorMessage,
+        voiceBusy = voiceBusy,
+        memoryUndo = memoryUndo,
+        interruptedMemoryUndo = interruptedMemoryUndo,
+        channelPlatformFilter = channelPlatformFilter,
+        archivedEnvironmentId = archivedEnvironmentId,
+    )
+}

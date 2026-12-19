@@ -1,0 +1,296 @@
+import Foundation
+
+/// What a row's swipe or long-press menu does.
+public enum ThreadRowAction: Hashable, Sendable {
+    case settle
+    case unsettle
+    case archive
+    case unsnooze
+    case snooze(until: Date)
+    case customSnooze
+    case stop
+    case markRead
+    case pin
+    case unpin
+    case arrange
+    case moveUp
+    case moveDown
+    case rename
+    case regenerateTitle
+    case markUnread
+    case turnIntoProject
+    case autoSettle(enabled: Bool)
+    case delete
+    case copyThread
+    case copyThreadID
+    case newThreadOnBranch
+}
+
+/// One long-press menu row; `children` makes it a submenu (Snooze, Auto-settle behavior).
+public struct ThreadRowMenuEntry: Identifiable, Equatable, Sendable {
+    public let action: ThreadRowAction?
+    public let title: String
+    public var subtitle: String?
+    public var systemImage: String?
+    public var destructive = false
+    public var disabled = false
+    public var checked = false
+    public var children: [ThreadRowMenuEntry] = []
+
+    public var id: String { "\(title)|\(action.map { "\($0)" } ?? "menu")" }
+
+    init(_ title: String, _ action: ThreadRowAction?, image: String? = nil, subtitle: String? = nil,
+         destructive: Bool = false, disabled: Bool = false, checked: Bool = false,
+         children: [ThreadRowMenuEntry] = []) {
+        self.title = title
+        self.action = action
+        self.systemImage = image
+        self.subtitle = subtitle
+        self.destructive = destructive
+        self.disabled = disabled
+        self.checked = checked
+        self.children = children
+    }
+}
+
+public struct ThreadRowSwipeAction: Equatable, Sendable {
+    public let action: ThreadRowAction
+    public let label: String
+    public let systemImage: String
+    public let destructive: Bool
+    public let accessibilityLabel: String
+}
+
+/// RN swipes left only: the primary action full-swipes, Snooze opens `Snooze until` (`thread-list-v2-items.tsx:888-966`).
+public struct ThreadRowSwipe: Equatable, Sendable {
+    public let primary: ThreadRowSwipeAction?
+    public let snooze: [ThreadRowMenuEntry]?
+
+    public var isEmpty: Bool { primary == nil && snooze == nil }
+}
+
+public struct ThreadRowActionContext: Sendable {
+    public var row: ThreadListRowModel
+    public var capabilities: ThreadListCapabilities
+    public var calls: Set<ThreadListCall>
+    public var presets: [ThreadListSnoozePreset]
+    public var workingShelfEnabled: Bool
+    /// The Arrange threads sheet and the new-thread draft are destinations; nil hides their rows.
+    public var canOpenArrangement: Bool
+    public var canStartThreadOnBranch: Bool
+
+    public init(row: ThreadListRowModel, capabilities: ThreadListCapabilities, calls: Set<ThreadListCall>,
+                presets: [ThreadListSnoozePreset] = [], workingShelfEnabled: Bool = true,
+                canOpenArrangement: Bool = false, canStartThreadOnBranch: Bool = false) {
+        self.row = row
+        self.capabilities = capabilities
+        self.calls = calls
+        self.presets = presets
+        self.workingShelfEnabled = workingShelfEnabled
+        self.canOpenArrangement = canOpenArrangement
+        self.canStartThreadOnBranch = canStartThreadOnBranch
+    }
+
+    var thread: ThreadSummary { row.thread }
+    var life: ThreadListLifecycle { row.lifecycle }
+    var settlementSupported: Bool { capabilities.contains(.settlement) }
+    /// RN `canUnsettle`: a slim row, or a settled thread Priority lifted to a card.
+    var canUnsettle: Bool { row.variant == .slim || (settlementSupported && life.settled) }
+    var snoozable: Bool {
+        capabilities.contains(.snooze) && life.canSnooze && calls.contains(.snooze)
+    }
+    var runtimeActive: Bool { thread.runState == .running || thread.runState == .needsApproval }
+    /// RN `triageOnly`: operate scope not answered yet.
+    var triageOnly: Bool { !life.canOperate && life.operateScopePending }
+    var canStopRemote: Bool { life.isRemote && life.canOperate && runtimeActive }
+    var canMarkRemoteRead: Bool {
+        life.isRemote && life.canOperate && (thread.unreadCount > 0 || life.isWoke) && calls.contains(.markRead)
+    }
+}
+
+/// Pure port of the row's swipe and menu branches (`threadListV2.ts:126-149`, `thread-list-v2-items.tsx:643-860,1374-1430`).
+/// An entry whose client call is missing is left out, as the lane brief requires.
+public enum ThreadRowActionResolver {
+    /// RN `TRIAGE_MENU_ACTION_IDS` (`thread-list-v2-items.tsx:118`).
+    static func isTriage(_ action: ThreadRowAction?) -> Bool {
+        switch action {
+        case .settle?, .unsettle?, .unsnooze?: return true
+        default: return false
+        }
+    }
+
+    public static func swipe(_ ctx: ThreadRowActionContext) -> ThreadRowSwipe {
+        let swipe = localOrRemoteSwipe(ctx)
+        guard !ctx.life.isRemote, !ctx.life.canOperate else { return swipe }
+        // RN `canSwipe` (`:965-967`): without operate scope only a triage primary keeps the swipe.
+        guard ctx.triageOnly, isTriage(swipe.primary?.action) else { return ThreadRowSwipe(primary: nil, snooze: nil) }
+        return swipe
+    }
+
+    private static func localOrRemoteSwipe(_ ctx: ThreadRowActionContext) -> ThreadRowSwipe {
+        let title = ctx.thread.title
+        if ctx.life.isRemote {
+            if ctx.canStopRemote {
+                return ThreadRowSwipe(primary: ThreadRowSwipeAction(
+                    action: .stop, label: "Stop", systemImage: "stop.fill", destructive: true,
+                    accessibilityLabel: "Stop \(title)"), snooze: nil)
+            }
+            if ctx.canMarkRemoteRead {
+                return ThreadRowSwipe(primary: ThreadRowSwipeAction(
+                    action: .markRead, label: "Read", systemImage: "checkmark", destructive: false,
+                    accessibilityLabel: "Mark \(title) as read"), snooze: nil)
+            }
+            return ThreadRowSwipe(primary: nil, snooze: nil)
+        }
+        if ctx.row.snoozed {
+            let wake = ctx.calls.contains(.unsnooze) ? ThreadRowSwipeAction(
+                action: .unsnooze, label: "Wake", systemImage: "clock", destructive: false,
+                accessibilityLabel: "Wake \(title) now") : nil
+            return ThreadRowSwipe(primary: wake, snooze: nil)
+        }
+        let primary: ThreadRowSwipeAction?
+        if !ctx.settlementSupported {
+            primary = ThreadRowSwipeAction(action: .archive, label: "Archive", systemImage: "archivebox",
+                                           destructive: false, accessibilityLabel: "Archive \(title)")
+        } else if ctx.canUnsettle {
+            primary = ctx.calls.contains(.unsettle) ? ThreadRowSwipeAction(
+                action: .unsettle, label: "Un-settle", systemImage: "arrow.uturn.backward", destructive: false,
+                accessibilityLabel: "Un-settle \(title)") : nil
+        } else {
+            primary = ctx.calls.contains(.settle) ? ThreadRowSwipeAction(
+                action: .settle, label: "Settle", systemImage: "checkmark", destructive: false,
+                accessibilityLabel: "Settle \(title)") : nil
+        }
+        return ThreadRowSwipe(primary: primary, snooze: ctx.snoozable ? snoozeEntries(ctx) : nil)
+    }
+
+    public static func menu(_ ctx: ThreadRowActionContext) -> [ThreadRowMenuEntry] {
+        let entries = fullMenu(ctx)
+        guard !ctx.life.isRemote, !ctx.life.canOperate else { return entries }
+        // RN renders a local row it cannot swipe with no menu at all (`:1434-1449`), and a triage row's menu
+        // keeps only settle, snooze and their undo (`:1476-1479`).
+        guard !swipe(ctx).isEmpty, ctx.triageOnly else { return [] }
+        return entries.filter { isTriage($0.action) || ($0.action == nil && $0.title == "Snooze") }
+    }
+
+    private static func fullMenu(_ ctx: ThreadRowActionContext) -> [ThreadRowMenuEntry] {
+        // RN leads every row's menu with Copy thread, remote rows included (`thread-list-v2-items.tsx:1373-1374`).
+        let copyThread = ThreadRowMenuEntry("Copy thread", .copyThread, image: "doc.on.doc")
+        let copyID = ThreadRowMenuEntry("Copy thread ID", .copyThreadID, image: "doc.on.doc")
+        if ctx.life.isRemote { return [copyThread] + remoteMenu(ctx) + [copyID] }
+        var entries: [ThreadRowMenuEntry] = [copyThread]
+        if ctx.life.branch != nil && ctx.canStartThreadOnBranch {
+            entries.append(ThreadRowMenuEntry("New thread on branch", .newThreadOnBranch, image: "square.and.pencil"))
+        }
+        entries.append(copyID)
+        let archive = ThreadRowMenuEntry("Archive", .archive, image: "archivebox")
+        let delete = ctx.calls.contains(.delete)
+            ? [ThreadRowMenuEntry("Delete", .delete, image: "trash", destructive: true)] : []
+        let titles = titleEntries(ctx)
+        let autoSettle = autoSettleEntries(ctx)
+        if ctx.row.snoozed {
+            let wake = ctx.calls.contains(.unsnooze)
+                ? [ThreadRowMenuEntry("Wake thread", .unsnooze, image: "clock")] : []
+            return entries + wake + titles + autoSettle + [archive] + delete
+        }
+        if !ctx.settlementSupported {
+            return entries + [archive] + arrangement(ctx, includeMoves: true) + titles + delete
+        }
+        if ctx.canUnsettle {
+            let unsettle = ctx.calls.contains(.unsettle)
+                ? [ThreadRowMenuEntry("Un-settle", .unsettle, image: "arrow.uturn.backward")] : []
+            return entries + unsettle + arrangement(ctx, includeMoves: false) + titles + autoSettle + [archive] + delete
+        }
+        let settle = ctx.calls.contains(.settle) ? [ThreadRowMenuEntry("Settle", .settle, image: "checkmark")] : []
+        let snooze = ctx.snoozable
+            ? [ThreadRowMenuEntry("Snooze", nil, image: "clock", children: snoozeEntries(ctx))] : []
+        return entries + settle + snooze + arrangement(ctx, includeMoves: true) + titles + autoSettle + [archive] + delete
+    }
+
+    static func snoozeEntries(_ ctx: ThreadRowActionContext) -> [ThreadRowMenuEntry] {
+        ctx.presets.map { ThreadRowMenuEntry($0.label, .snooze(until: $0.until), subtitle: $0.whenLabel) }
+            + [ThreadRowMenuEntry("Custom…", .customSnooze)]
+    }
+
+    private static func arrangement(_ ctx: ThreadRowActionContext, includeMoves: Bool) -> [ThreadRowMenuEntry] {
+        var entries: [ThreadRowMenuEntry] = []
+        let reorderSupported = ctx.row.pinned
+            ? ctx.capabilities.contains(.pinReorder)
+            : !ctx.workingShelfEnabled && ctx.capabilities.contains(.activeReorder)
+        if reorderSupported && ctx.calls.contains(.move) {
+            if ctx.canOpenArrangement {
+                entries.append(ThreadRowMenuEntry("Arrange threads…", .arrange, image: "line.3.horizontal"))
+            }
+            if includeMoves {
+                entries.append(ThreadRowMenuEntry("Move up", .moveUp, image: "arrow.up", disabled: !ctx.row.canMoveUp))
+                entries.append(ThreadRowMenuEntry("Move down", .moveDown, image: "arrow.down",
+                                                  disabled: !ctx.row.canMoveDown))
+            }
+        }
+        if ctx.capabilities.contains(.pinning) {
+            entries.append(ctx.thread.isPinned
+                ? ThreadRowMenuEntry("Unpin", .unpin, image: "pin.slash")
+                : ThreadRowMenuEntry("Pin", .pin, image: "pin"))
+        }
+        return entries
+    }
+
+    private static func titleEntries(_ ctx: ThreadRowActionContext) -> [ThreadRowMenuEntry] {
+        var entries: [ThreadRowMenuEntry] = []
+        if ctx.calls.contains(.rename) {
+            entries.append(ThreadRowMenuEntry("Rename", .rename, image: "square.and.pencil"))
+        }
+        if ctx.capabilities.contains(.titleRegeneration) && ctx.calls.contains(.regenerateTitle) {
+            entries.append(ThreadRowMenuEntry("Regenerate title", .regenerateTitle, image: "arrow.clockwise"))
+        }
+        if ctx.life.canMarkUnread && ctx.calls.contains(.markUnread) {
+            entries.append(ThreadRowMenuEntry("Mark unread", .markUnread, image: "envelope.badge"))
+        }
+        if ctx.life.canTurnIntoProject && ctx.calls.contains(.turnIntoProject) {
+            entries.append(ThreadRowMenuEntry("Turn into project", .turnIntoProject, image: "folder.badge.plus",
+                                              disabled: ctx.life.turnIntoProjectBlocked))
+        }
+        return entries
+    }
+
+    private static func autoSettleEntries(_ ctx: ThreadRowActionContext) -> [ThreadRowMenuEntry] {
+        guard ctx.capabilities.contains(.autoSettleOptOut) && ctx.calls.contains(.autoSettle) else { return [] }
+        let enabled = !ctx.life.autoSettleDisabled
+        return [ThreadRowMenuEntry("Auto-settle behavior", nil, image: "timer", children: [
+            ThreadRowMenuEntry("Follow settings", .autoSettle(enabled: true), checked: enabled),
+            ThreadRowMenuEntry("Never", .autoSettle(enabled: false), checked: !enabled),
+        ])]
+    }
+
+    private static func remoteMenu(_ ctx: ThreadRowActionContext) -> [ThreadRowMenuEntry] {
+        var entries: [ThreadRowMenuEntry] = []
+        if ctx.canStopRemote {
+            entries.append(ThreadRowMenuEntry("Stop", .stop, image: "stop.fill", destructive: true))
+        }
+        if ctx.canMarkRemoteRead {
+            entries.append(ThreadRowMenuEntry("Mark as read", .markRead, image: "envelope.open"))
+        }
+        guard ctx.life.canOperate && ctx.capabilities.contains(.remoteThreadCommands) else { return entries }
+        entries.append(ctx.thread.isPinned
+            ? ThreadRowMenuEntry("Unpin", .unpin, image: "pin.slash")
+            : ThreadRowMenuEntry("Pin", .pin, image: "pin"))
+        if ctx.canUnsettle {
+            if ctx.calls.contains(.unsettle) {
+                entries.append(ThreadRowMenuEntry("Un-settle", .unsettle, image: "arrow.uturn.backward"))
+            }
+        } else if ctx.calls.contains(.settle) {
+            entries.append(ThreadRowMenuEntry("Settle", .settle, image: "checkmark"))
+        }
+        if ctx.row.snoozed {
+            if ctx.calls.contains(.unsnooze) {
+                entries.append(ThreadRowMenuEntry("Wake thread", .unsnooze, image: "clock"))
+            }
+        } else if ctx.snoozable {
+            entries.append(ThreadRowMenuEntry("Snooze", nil, image: "clock", children: snoozeEntries(ctx)))
+        }
+        if ctx.calls.contains(.rename) {
+            entries.append(ThreadRowMenuEntry("Rename", .rename, image: "square.and.pencil"))
+        }
+        return entries + autoSettleEntries(ctx)
+    }
+}

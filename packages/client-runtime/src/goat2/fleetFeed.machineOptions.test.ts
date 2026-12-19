@@ -220,22 +220,34 @@ describe("new thread on a machine of the paired host's fleet", () => {
     expect(start.text).toContain("PR #42 body");
   });
 
-  it("refuses attachments for a start on another machine before sending anything", async () => {
-    const host = makeHostDouble();
-    const exit = await runExit(
+  it("forwards image and file attachments when starting a new thread on another machine", async () => {
+    const host = makeHostDouble({
+      command: (frame) =>
+        frame.type === "start_thread"
+          ? { type: "command_result", ok: true, value: { threadId: "thr-with-att" } }
+          : { type: "command_result", ok: true },
+    });
+    const result = await run(
       (wire) =>
         launchGoat2Thread(
           wire,
           launchInput({
             initialMessage: {
-              text: "See the screenshot",
+              text: "See the screenshot and log",
               attachments: [
                 {
                   type: "image",
-                  id: ChatAttachmentId.make("att-1"),
+                  id: ChatAttachmentId.make("att-img"),
                   name: "shot.png",
                   mimeType: "image/png",
-                  sizeBytes: 10,
+                  sizeBytes: 128,
+                } as never,
+                {
+                  type: "file",
+                  id: ChatAttachmentId.make("att-file"),
+                  name: "log.txt",
+                  mimeType: "text/plain",
+                  sizeBytes: 64,
                 } as never,
               ],
             },
@@ -243,9 +255,59 @@ describe("new thread on a machine of the paired host's fleet", () => {
         ),
       host,
     );
-    expect(exit._tag).toBe("Failure");
-    expect(JSON.stringify(exit)).toContain("Attachments can't be sent with a new thread on mac-studio yet");
-    expect(sentOf(host, "start_thread")).toEqual([]);
+    expect(result.threadId).toBe("goat2-remote:mac-studio:thr-with-att");
+    expect(sentOf(host, "start_thread")).toEqual([
+      expect.objectContaining({
+        type: "start_thread",
+        text: "See the screenshot and log",
+        machine: { nodeId: "mac-studio", name: "mac-studio" },
+        attachments: [
+          { type: "image", id: "att-img", name: "shot.png", mimeType: "image/png", sizeBytes: 128 },
+          { type: "file", id: "att-file", name: "log.txt", mimeType: "text/plain", sizeBytes: 64 },
+        ],
+      }),
+    ]);
+  });
+
+  it("supports attachments-only first turn when starting a new thread on another machine", async () => {
+    const host = makeHostDouble({
+      command: (frame) =>
+        frame.type === "start_thread"
+          ? { type: "command_result", ok: true, value: { threadId: "thr-att-only" } }
+          : { type: "command_result", ok: true },
+    });
+    const result = await run(
+      (wire) =>
+        launchGoat2Thread(
+          wire,
+          launchInput({
+            initialMessage: {
+              text: "",
+              attachments: [
+                {
+                  type: "image",
+                  id: ChatAttachmentId.make("att-only"),
+                  name: "only.png",
+                  mimeType: "image/png",
+                  sizeBytes: 42,
+                } as never,
+              ],
+            },
+          }),
+        ),
+      host,
+    );
+    expect(result.threadId).toBe("goat2-remote:mac-studio:thr-att-only");
+    expect(sentOf(host, "start_thread")).toEqual([
+      expect.objectContaining({
+        type: "start_thread",
+        text: "",
+        machine: { nodeId: "mac-studio", name: "mac-studio" },
+        attachments: [
+          { type: "image", id: "att-only", name: "only.png", mimeType: "image/png", sizeBytes: 42 },
+        ],
+      }),
+    ]);
   });
 
   it("lists that machine's refs with list_refs and machine", async () => {

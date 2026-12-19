@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { createElement, act, Profiler, Suspense, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ModelPicker as DeferredModelPicker } from "../providers/deferredModelPicker.ts";
 import { BotChat } from "../app/BotChat.tsx";
 import { WorkerPanel } from "./WorkerPanel.tsx";
 import { Face } from "./Face.tsx";
@@ -174,6 +175,7 @@ function mount(client: HostClient, node: ReactNode) {
   return host;
 }
 
+beforeAll(() => DeferredModelPicker.preload()); // The picker panel is its own chunk: loaded first, as the idle preload does.
 describe("BotChat V1ThreadTimeline upgrade & WorkerPanel markdown", () => {
   it("reopens a suspended split pane with a working composer", async () => {
     const client = new HostClient(new TestTransport(), { outbox: memoryStorage(), cache: null, demo: null });
