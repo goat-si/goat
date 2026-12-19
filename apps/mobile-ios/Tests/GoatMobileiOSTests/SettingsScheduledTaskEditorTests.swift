@@ -216,4 +216,200 @@ struct SettingsScheduledTaskEditorTests {
         #expect(!makeCreateModel(mobileRoutineCrud: true, canWrite: false).canSubmit)
         #expect(makeCreateModel(mobileRoutineCrud: true, canWrite: true).canSubmit)
     }
+
+    @Test func narrowedGrantDuringEditingDisablesSave() async {
+        let baseline = GoatScheduledTask(
+            id: "task-narrow",
+            projectID: "p1",
+            title: "Nightly",
+            prompt: "Check logs",
+            enabled: true,
+            schedule: .interval(everyMilliseconds: 300_000),
+            notificationPolicy: "all_runs"
+        )
+        var hostCrud: Bool? = true
+        var hostCanWrite = true
+        var updateCalls = 0
+        let env = SettingsScheduledTaskEditorEnvironment(id: "studio", label: "Mac Studio", projects: projects, timeZone: "UTC")
+        let model = SettingsScheduledTaskEditorModel(
+            session: SettingsScheduledTaskEditorSession(
+                environmentID: "studio",
+                environmentLabel: "Mac Studio",
+                task: baseline,
+                projects: projects,
+                timeZone: "UTC",
+                mobileRoutineCrud: true,
+                canWrite: true,
+                availableEnvironments: [env]
+            ),
+            createTask: { _, _ in fatalError("Unexpected create") },
+            updateTask: { _, _ in
+                updateCalls += 1
+                return baseline
+            },
+            rotateWebhookSecret: { _, _ in fatalError("Unexpected rotate") },
+            loadTasks: { _ in
+                GoatScheduledTasksResult(
+                    tasks: [baseline],
+                    projects: self.projects,
+                    timeZone: "UTC",
+                    canToggle: true,
+                    canRunNow: true,
+                    mobileRoutineCrud: hostCrud,
+                    canWrite: hostCanWrite
+                )
+            },
+            readRoutineCrud: { _ in hostCrud }
+        )
+
+        #expect(model.canSubmit)
+        model.draft.title = "Nightly v2"
+
+        // Narrowed settings:write during editing must disable Save and block submission.
+        hostCanWrite = false
+        await model.refreshAccess()
+        #expect(!model.canManage)
+        #expect(!model.canSubmit)
+
+        var didSave = false
+        await model.save { didSave = true }
+        #expect(!didSave)
+        #expect(updateCalls == 0)
+
+        // Losing mobileRoutineCrud flag also disables Save even if write is restored.
+        hostCanWrite = true
+        hostCrud = false
+        await model.refreshAccess()
+        #expect(!model.canManage)
+        #expect(!model.canSubmit)
+    }
+
+    @Test func disconnectDuringEditingMarksUnavailableAndReconnectReReadsAccess() async {
+        let baseline = GoatScheduledTask(
+            id: "task-disc",
+            projectID: "p1",
+            title: "Hourly",
+            prompt: "Run checks",
+            enabled: true,
+            schedule: .interval(everyMilliseconds: 3_600_000)
+        )
+        var hostCrud: Bool? = true
+        var hostCanWrite = true
+        let env = SettingsScheduledTaskEditorEnvironment(id: "studio", label: "Mac Studio", projects: projects, timeZone: "UTC")
+        let model = SettingsScheduledTaskEditorModel(
+            session: SettingsScheduledTaskEditorSession(
+                environmentID: "studio",
+                environmentLabel: "Mac Studio",
+                task: baseline,
+                projects: projects,
+                timeZone: "UTC",
+                mobileRoutineCrud: true,
+                canWrite: true,
+                availableEnvironments: [env]
+            ),
+            createTask: { _, _ in fatalError("Unexpected create") },
+            updateTask: { _, _ in baseline },
+            rotateWebhookSecret: { _, _ in fatalError("Unexpected rotate") },
+            loadTasks: { _ in
+                GoatScheduledTasksResult(
+                    tasks: [baseline],
+                    projects: self.projects,
+                    timeZone: "UTC",
+                    canToggle: true,
+                    canRunNow: true,
+                    mobileRoutineCrud: hostCrud,
+                    canWrite: hostCanWrite
+                )
+            },
+            readRoutineCrud: { _ in hostCrud }
+        )
+
+        await model.syncConnectionStates([SettingsMachineRecord(id: "studio", label: "Mac Studio", status: .online)])
+        #expect(!model.environmentUnavailable)
+        #expect(model.canSubmit)
+
+        // Disconnect marks unavailable and clears capability immediately.
+        await model.syncConnectionStates([SettingsMachineRecord(id: "studio", label: "Mac Studio", status: .offline)])
+        #expect(model.environmentUnavailable)
+        #expect(!model.canManage)
+        #expect(!model.canSubmit)
+
+        // Reconnect re-reads live capability and grants.
+        hostCrud = true
+        hostCanWrite = false
+        await model.syncConnectionStates([SettingsMachineRecord(id: "studio", label: "Mac Studio", status: .online)])
+        #expect(!model.environmentUnavailable)
+        #expect(model.mobileRoutineCrud == true)
+        #expect(!model.canWrite)
+        #expect(!model.canSubmit)
+    }
+
+    @Test func olderAccessRefreshNeverOverwritesNewerOneOnEditor() async {
+        let baseline = GoatScheduledTask(
+            id: "task-gen",
+            projectID: "p1",
+            title: "Digest",
+            prompt: "Summarize",
+            enabled: true,
+            schedule: .interval(everyMilliseconds: 600_000)
+        )
+        var callCount = 0
+        var firstContinuation: CheckedContinuation<GoatScheduledTasksResult, any Error>?
+        let env = SettingsScheduledTaskEditorEnvironment(id: "studio", label: "Mac Studio", projects: projects, timeZone: "UTC")
+        let model = SettingsScheduledTaskEditorModel(
+            session: SettingsScheduledTaskEditorSession(
+                environmentID: "studio",
+                environmentLabel: "Mac Studio",
+                task: baseline,
+                projects: projects,
+                timeZone: "UTC",
+                mobileRoutineCrud: true,
+                canWrite: true,
+                availableEnvironments: [env]
+            ),
+            createTask: { _, _ in fatalError("Unexpected create") },
+            updateTask: { _, _ in baseline },
+            rotateWebhookSecret: { _, _ in fatalError("Unexpected rotate") },
+            loadTasks: { _ in
+                callCount += 1
+                if callCount == 1 {
+                    return try await withCheckedThrowingContinuation { continuation in
+                        firstContinuation = continuation
+                    }
+                }
+                return GoatScheduledTasksResult(
+                    tasks: [baseline],
+                    projects: self.projects,
+                    timeZone: "UTC",
+                    canToggle: true,
+                    canRunNow: true,
+                    mobileRoutineCrud: true,
+                    canWrite: false
+                )
+            }
+        )
+
+        let firstTask = Task { await model.refreshAccess() }
+        while firstContinuation == nil { await Task.yield() }
+
+        // Newer refresh narrows write grant and finishes first.
+        await model.refreshAccess()
+        #expect(!model.canWrite)
+        #expect(!model.canSubmit)
+
+        // Stale refresh returns writable=true afterward and must be ignored.
+        firstContinuation?.resume(returning: GoatScheduledTasksResult(
+            tasks: [baseline],
+            projects: projects,
+            timeZone: "UTC",
+            canToggle: true,
+            canRunNow: true,
+            mobileRoutineCrud: true,
+            canWrite: true
+        ))
+        await firstTask.value
+
+        #expect(!model.canWrite)
+        #expect(!model.canSubmit)
+    }
 }

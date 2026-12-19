@@ -207,4 +207,157 @@ struct SettingsScheduledTaskCrudListTests {
         #expect(!model.canEditRow(target))
         #expect(model.canDeleteRow(target))
     }
+
+    @Test func disconnectFallsBackToOperationalViewWithoutDeniedFlashAndReconnectReReadsCapability() async {
+        var hostCrud: Bool? = true
+        var hostCanWrite = true
+        let model = SettingsScheduledTasksModel(
+            targets: [target],
+            hasAvailableTargets: true,
+            load: { _ in
+                GoatScheduledTasksResult(
+                    tasks: [sampleTask],
+                    timeZone: "UTC",
+                    canToggle: true,
+                    canRunNow: true,
+                    mobileRoutineCrud: nil,
+                    canWrite: hostCanWrite
+                )
+            },
+            readRoutineCrud: { _ in hostCrud },
+            setEnabled: { _, _, _ in },
+            runNow: { _, _ in }
+        )
+        await model.refresh(target)
+        #expect(model.isCrudMode(target))
+        #expect(model.canCreate)
+        #expect(model.canDeleteRow(target))
+        #expect(model.sectionFooter(target) == nil)
+
+        // Disconnect drops immediately to the operational view without flashing the settings:write denied footer.
+        model.handleDisconnect(environmentID: target.id)
+        #expect(!model.isCrudMode(target))
+        #expect(!model.canCreate)
+        #expect(!model.canEditRow(target))
+        #expect(!model.canDeleteRow(target))
+        #expect(model.sectionFooter(target) == "Create, edit, or delete routines on desktop.")
+
+        // Reconnect re-reads capability; if host no longer advertises mobileRoutineCrud, stay operational.
+        hostCrud = false
+        await model.handleConnectionChange(environmentID: target.id, isConnected: true)
+        #expect(!model.isCrudMode(target))
+        #expect(model.sectionFooter(target) == "Create, edit, or delete routines on desktop.")
+
+        // Reconnect with flag true and narrowed write grant enters read-only CRUD with Edit/Delete disabled.
+        hostCrud = true
+        hostCanWrite = false
+        await model.handleConnectionChange(environmentID: target.id, isConnected: true)
+        #expect(model.isCrudMode(target))
+        #expect(!model.canCreate)
+        #expect(!model.canEditRow(target))
+        #expect(!model.canDeleteRow(target))
+        #expect(model.sectionFooter(target) == "Settings write permission is required on this device.")
+    }
+
+    @Test func narrowedGrantOnRefreshDisablesDeleteAndCancelsPendingDelete() async {
+        var hostCanWrite = true
+        var deleteCalls = 0
+        let model = SettingsScheduledTasksModel(
+            targets: [target],
+            hasAvailableTargets: true,
+            load: { _ in
+                GoatScheduledTasksResult(
+                    tasks: [sampleTask],
+                    timeZone: "UTC",
+                    canToggle: true,
+                    canRunNow: true,
+                    mobileRoutineCrud: true,
+                    canWrite: hostCanWrite
+                )
+            },
+            setEnabled: { _, _, _ in },
+            runNow: { _, _ in },
+            deleteTask: { _, _ in deleteCalls += 1 }
+        )
+        await model.refresh(target)
+        model.requestDelete(target: target, task: sampleTask)
+        #expect(model.pendingDelete != nil)
+
+        hostCanWrite = false
+        await model.refresh(target)
+        #expect(!model.canCreate)
+        #expect(!model.canEditRow(target))
+        #expect(!model.canDeleteRow(target))
+        #expect(model.pendingDelete == nil)
+
+        await model.confirmDelete()
+        #expect(deleteCalls == 0)
+    }
+
+    @Test func olderRefreshNeverOverwritesNewerOneOnList() async {
+        let olderTask = GoatScheduledTask(
+            id: "old",
+            projectID: "project",
+            title: "Stale task",
+            prompt: "Old",
+            enabled: true,
+            schedule: .interval(everyMilliseconds: 60_000)
+        )
+        let newerTask = GoatScheduledTask(
+            id: "new",
+            projectID: "project",
+            title: "Fresh task",
+            prompt: "New",
+            enabled: true,
+            schedule: .interval(everyMilliseconds: 120_000)
+        )
+
+        var callCount = 0
+        var firstContinuation: CheckedContinuation<GoatScheduledTasksResult, any Error>?
+        let model = SettingsScheduledTasksModel(
+            targets: [target],
+            hasAvailableTargets: true,
+            load: { _ in
+                callCount += 1
+                if callCount == 1 {
+                    return try await withCheckedThrowingContinuation { continuation in
+                        firstContinuation = continuation
+                    }
+                }
+                return GoatScheduledTasksResult(
+                    tasks: [newerTask],
+                    timeZone: "UTC",
+                    canToggle: true,
+                    canRunNow: true,
+                    mobileRoutineCrud: false,
+                    canWrite: false
+                )
+            },
+            setEnabled: { _, _, _ in },
+            runNow: { _, _ in }
+        )
+
+        let firstTask = Task { await model.refresh(target) }
+        while firstContinuation == nil { await Task.yield() }
+
+        // Newer refresh finishes first.
+        await model.refresh(target)
+        #expect(model.visibleTasks(target).map(\.id) == ["new"])
+        #expect(!model.isCrudMode(target))
+
+        // Older refresh finishes afterward and must be ignored.
+        firstContinuation?.resume(returning: GoatScheduledTasksResult(
+            tasks: [olderTask],
+            timeZone: "UTC",
+            canToggle: true,
+            canRunNow: true,
+            mobileRoutineCrud: true,
+            canWrite: true
+        ))
+        await firstTask.value
+
+        #expect(model.visibleTasks(target).map(\.id) == ["new"])
+        #expect(!model.isCrudMode(target))
+        #expect(!model.canCreate)
+    }
 }
