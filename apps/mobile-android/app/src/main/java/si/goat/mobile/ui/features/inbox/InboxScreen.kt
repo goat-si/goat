@@ -69,38 +69,45 @@ fun InboxScreen(
     val fleetState by fleet.stateFlow.collectAsStateWithLifecycle()
     val workspace by coreClient.workspace.collectAsStateWithLifecycle()
     val client = coreClient as? InboxQueueClient
-    val actionScope = remember(client) { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
-    val actions = remember(client) { client?.let { InboxQueueViewModel(it, actionScope) } }
+    val sharedActions = remember(viewModel, coreClient) { viewModel?.queueViewModelFor(coreClient) }
+    val actionScope = remember(client, sharedActions) {
+        if (client != null && sharedActions == null) CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) else null
+    }
+    val actions = remember(client, sharedActions, actionScope) {
+        sharedActions ?: client?.let { InboxQueueViewModel(it, requireNotNull(actionScope)) }
+    }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(actions, lifecycle) {
         val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) actions?.flush() }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
-    DisposableEffect(actions) {
-        onDispose { if (actions != null) actions.close() else actionScope.coroutineContext[kotlinx.coroutines.Job]?.cancel() }
+    DisposableEffect(actions, sharedActions) {
+        onDispose { if (sharedActions != null) actions?.flush() else actions?.close() }
     }
     val emptyActions = remember { mutableStateOf(InboxActionState()) }
     val actionState by (actions?.actions?.collectAsStateWithLifecycle() ?: emptyActions)
     val emptyQueue = remember { mutableStateOf(InboxQueueSnapshot()) }
     val queue by (client?.inboxQueue?.collectAsStateWithLifecycle() ?: emptyQueue)
-    var mode by remember { mutableStateOf(InboxDisplayMode.GROUPED) }
-    var kind by remember { mutableStateOf<InboxQueueKind?>(null) }
+    val emptyPresentation = remember { mutableStateOf(InboxPresentationState()) }
+    val presentation by (actions?.presentation?.collectAsStateWithLifecycle() ?: emptyPresentation)
+    val mode = presentation.mode
+    val kind = presentation.kind
+    val skipped = presentation.skipped
+    val focusedId = presentation.focusedId
     var expanded by remember { mutableStateOf<String?>(null) }
     var fleetOpen by remember { mutableStateOf(false) }
     var unreachableOpen by remember { mutableStateOf(false) }
-    var skipped by remember { mutableStateOf<List<String>>(emptyList()) }
-    var focusedId by remember { mutableStateOf<String?>(null) }
     var nextByPending by remember { mutableStateOf<Map<String, String?>>(emptyMap()) }
     LaunchedEffect(queue.items, queue.checkingItem) {
         val liveIds = queue.items.map { it.id }.toSet() + listOfNotNull(queue.checkingItem?.id)
-        skipped = skipped.filter { it in liveIds }
+        actions?.updatePresentation { it.copy(skipped = it.skipped.filter { id -> id in liveIds }) }
     }
     LaunchedEffect(actionState.pending) {
         val completed = nextByPending.keys - actionState.pending.keys
         completed.forEach { id ->
             val next = nextByPending[id]
-            if (next != null && next == expanded && next !in actionState.pending) focusedId = next
+            if (next != null && next == expanded && next !in actionState.pending) actions?.updatePresentation { it.copy(focusedId = next) }
         }
         if (completed.isNotEmpty()) nextByPending = nextByPending - completed
     }
@@ -132,8 +139,8 @@ fun InboxScreen(
             }, value) }.orEmpty()
             Text(countLine, style = MaterialTheme.typography.labelMedium, color = colors.foregroundMuted)
             if (state.showModeSwitch) Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                GoatInboxPill(stringResource(R.string.inbox_queue_grouped), mode == InboxDisplayMode.GROUPED) { mode = InboxDisplayMode.GROUPED }
-                GoatInboxPill(stringResource(R.string.inbox_queue_focus), mode == InboxDisplayMode.FOCUS) { mode = InboxDisplayMode.FOCUS }
+                GoatInboxPill(stringResource(R.string.inbox_queue_grouped), mode == InboxDisplayMode.GROUPED) { actions?.updatePresentation { it.copy(mode = InboxDisplayMode.GROUPED) } }
+                GoatInboxPill(stringResource(R.string.inbox_queue_focus), mode == InboxDisplayMode.FOCUS) { actions?.updatePresentation { it.copy(mode = InboxDisplayMode.FOCUS) } }
             }
         }
         if (queue.items.isNotEmpty() || machines.isNotEmpty()) {
@@ -148,7 +155,7 @@ fun InboxScreen(
                 }
                 inboxVisibleKinds(queue.items).forEach { chip ->
                     GoatInboxPill(if (chip == null) stringResource(R.string.inbox_queue_all) else inboxKindLabel(chip, true), kind == chip,
-                        count = if (chip == null) queue.items.size else queue.items.count { it.kind == chip }) { kind = chip }
+                        count = if (chip == null) queue.items.size else queue.items.count { it.kind == chip }) { actions?.updatePresentation { it.copy(kind = chip) } }
                 }
             }
         }
@@ -195,8 +202,9 @@ fun InboxScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (ordered.size > 1 || position == 0 && ordered.isNotEmpty()) GoatInboxPill(stringResource(R.string.inbox_queue_next), false,
                         enabled = item.id !in actionState.busy && !item.responding) {
-                        skipped = skipped.filterNot { it == item.id } + item.id
-                        focusedId = (queue.items.filterNot { it.id in skipped } + skipped.mapNotNull { id -> queue.items.find { it.id == id } }).firstOrNull()?.id
+                        val nextSkipped = skipped.filterNot { it == item.id } + item.id
+                        val next = (queue.items.filterNot { it.id in nextSkipped } + nextSkipped.mapNotNull { id -> queue.items.find { it.id == id } }).firstOrNull()?.id
+                        actions.updatePresentation { it.copy(skipped = nextSkipped, focusedId = next) }
                     }
                     threadAction(item)?.let { open -> GoatInboxPill(stringResource(R.string.inbox_queue_open_thread), false, onClick = open) }
                 }
@@ -211,7 +219,7 @@ fun InboxScreen(
                         if (pending != null) {
                             GoatInboxUndo(item.title, stringResource(if (pending.decision == "decline") R.string.inbox_queue_declined_undo else R.string.inbox_queue_approved_undo),
                                 stringResource(R.string.inbox_queue_undo_item, item.title)) {
-                                if (actions.undo(item.id)) { expanded = item.id; focusedId = item.id }
+                                if (actions.undo(item.id)) { expanded = item.id; actions.updatePresentation { it.copy(focusedId = item.id) } }
                             }
                             return@forEachIndexed
                         }
@@ -220,14 +228,17 @@ fun InboxScreen(
                             stringResource(R.string.inbox_queue_desktop_handoff) else inboxKindLabel(item.kind, false)
                         GoatInboxRow(item.title, "$kindLabel · ${item.threadTitle}", kindLabel, open) {
                             expanded = state.toggleRow(item.id).expandedId
-                            if (expanded != null) focusedId = item.id
+                            if (expanded != null) actions.updatePresentation { current ->
+                                val unresolved = queue.checkingItem?.id?.takeIf { it != item.id }
+                                current.copy(focusedId = item.id, skipped = if (unresolved == null || unresolved in current.skipped) current.skipped else current.skipped + unresolved)
+                            }
                         }
                         if (open) Column(Modifier.fillMaxWidth().background(colors.groupedCard).padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             InboxRoutingLines(item)
                             InboxRequestBody(item, false, actions, actionState, onApprove = { decision ->
                                 if (actions.approve(item, decision, grouped = true)) {
-                                    focusedId = item.id
+                                    actions.updatePresentation { it.copy(focusedId = item.id) }
                                     val next = items.drop(index + 1).firstOrNull { it.id !in actions.actions.value.pending }?.id
                                     nextByPending = nextByPending + (item.id to next)
                                     expanded = next

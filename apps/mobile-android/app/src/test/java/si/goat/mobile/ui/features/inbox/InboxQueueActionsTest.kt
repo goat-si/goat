@@ -189,6 +189,25 @@ class InboxQueueActionsTest {
         assertTrue(actions.approve(approval, "decline", true))
     }
 
+    @Test fun shellHeldSessionKeepsDraftAndPresentationAcrossTabExit() = runTest {
+        val client = PreviewGoatCoreClient()
+        val owner = InboxViewModel(client, backgroundScope)
+        val actions = requireNotNull(owner.queueViewModelFor(client))
+        val item = client.inboxQueue.value.items.first { it.id == "question" }
+        actions.select(item, item.questions[0], "Preview")
+        actions.select(item, item.questions[1], "Yes")
+        actions.updatePresentation { it.copy(mode = InboxDisplayMode.FOCUS, kind = InboxQueueKind.QUESTION, focusedId = item.id) }
+        actions.flush(); runCurrent()
+        val returned = requireNotNull(owner.queueViewModelFor(client))
+        assertSame(actions, returned)
+        assertEquals(InboxDisplayMode.FOCUS, returned.presentation.value.mode)
+        assertEquals(InboxQueueKind.QUESTION, returned.presentation.value.kind)
+        assertEquals(item.id, returned.presentation.value.focusedId)
+        assertEquals(mapOf("channel" to InboxQuestionAnswer.Single("Preview"),
+            "notes" to InboxQuestionAnswer.Single("Yes")), returned.answers(item))
+        actions.close(); runCurrent()
+    }
+
     @Test fun focusFallbacksFollowRequestKind() {
         assertEquals(listOf("Continue", "Cancel"), inboxFocusApprovalOptions(approval.copy(approvalAppName = "Sign in")).map { it.label })
         assertEquals("Sign-in required" to "Sign in", inboxFocusApprovalHeading(approval.copy(approvalAppName = "Sign in")))

@@ -114,6 +114,27 @@ class InboxInteractionTest {
         assertEquals(false, client.inboxQueue.value.items.any { it.id == "question" })
     }
 
+    @Test fun questionDraftSurvivesSwitchingTabs() {
+        val (ui, client) = start()
+        ui.click("Choose release settings, Question")
+        ui.click("Preview")
+        ui.click("Yes")
+        ui.click("Threads")
+        ui.click("Inbox")
+        ui.click("Choose release settings, Question")
+        ui.click("Submit answers")
+        assertEquals(false, client.inboxQueue.value.items.any { it.id == "question" })
+    }
+
+    @Test fun focusModeSurvivesSwitchingTabs() {
+        val (ui) = start()
+        ui.click("Focus")
+        ui.assertShows("1 of 5")
+        ui.click("Threads")
+        ui.click("Inbox")
+        ui.assertShows("1 of 5")
+    }
+
     @Test fun focusAdvancesThroughQueue() {
         val (ui) = start()
         ui.click("Focus")

@@ -9,6 +9,9 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import si.goat.mobile.core.CoreActionResult
 import si.goat.mobile.core.CoreConnectionState
 import si.goat.mobile.core.GoatCoreClient
@@ -16,12 +19,26 @@ import si.goat.mobile.core.InboxBucket
 import si.goat.mobile.core.InboxItem
 import si.goat.mobile.core.InboxItemKind
 import si.goat.mobile.core.WorkspaceSnapshot
+import si.goat.mobile.core.InboxQueueClient
 
 class InboxViewModel(
     private val coreClient: GoatCoreClient,
     private val scope: CoroutineScope,
     private val biometricAuthorizer: InboxBiometricAuthorizer = FailClosedInboxBiometricAuthorizer(),
 ) {
+    /** RN InboxTabScreen.tsx:329-342, 399-405 keeps the decision session across tab switches. */
+    val queueViewModel: InboxQueueViewModel? by lazy {
+        (coreClient as? InboxQueueClient)?.let { client ->
+            val context = scope.coroutineContext.minusKey(Job)
+            val queueScope = CoroutineScope(SupervisorJob() + if (context == kotlin.coroutines.EmptyCoroutineContext) Dispatchers.Main.immediate else context)
+            InboxQueueViewModel(client, queueScope).also { queue ->
+                scope.coroutineContext[Job]?.invokeOnCompletion { queue.close() }
+            }
+        }
+    }
+
+    fun queueViewModelFor(client: GoatCoreClient): InboxQueueViewModel? =
+        if (coreClient === client) queueViewModel else null
     private data class LocalInboxState(
         val selectedBucketFilter: InboxBucket? = null,
         val inFlightItemIds: Set<String> = emptySet(),

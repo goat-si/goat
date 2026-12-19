@@ -19,6 +19,12 @@ fun interface InboxUndoClock { suspend fun waitForUndo() }
 data class InboxQuestionDraft(val selected: List<String> = emptyList(), val custom: String? = null)
 data class InboxDraftKey(val itemId: String, val kind: InboxQueueKind, val machineId: String, val threadId: String, val requestId: String?)
 data class InboxPendingApproval(val item: InboxQueueItem, val decision: String)
+data class InboxPresentationState(
+    val mode: InboxDisplayMode = InboxDisplayMode.GROUPED,
+    val kind: InboxQueueKind? = null,
+    val focusedId: String? = null,
+    val skipped: List<String> = emptyList(),
+)
 data class InboxActionState(
     val pending: Map<String, InboxPendingApproval> = emptyMap(),
     val busy: Set<String> = emptySet(),
@@ -34,6 +40,8 @@ class InboxQueueViewModel(
 ) {
     private val state = MutableStateFlow(InboxActionState())
     val actions = state.asStateFlow()
+    private val presentationState = MutableStateFlow(InboxPresentationState())
+    val presentation = presentationState.asStateFlow()
     private val timers = mutableMapOf<String, Job>()
     private val sends = mutableSetOf<Job>()
 
@@ -47,6 +55,10 @@ class InboxQueueViewModel(
     }
 
     private fun draftKey(item: InboxQueueItem) = InboxDraftKey(item.id, item.kind, item.machineId, item.threadId, item.requestId)
+
+    fun updatePresentation(transform: (InboxPresentationState) -> InboxPresentationState) {
+        presentationState.update(transform)
+    }
 
     private fun current(item: InboxQueueItem): InboxQueueItem? {
         if (item.machineId.isBlank() || item.threadId.isBlank()) return null
