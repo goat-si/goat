@@ -177,4 +177,3 @@ final class GenUiCardSurfaceTests: XCTestCase {
         XCTAssertEqual(GenUiNodeView.inputText(.bool(true)), "")
     }
 }
-

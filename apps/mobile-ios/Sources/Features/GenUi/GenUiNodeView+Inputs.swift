@@ -416,4 +416,3 @@ struct GenUiRadioGroupView: View {
         .accessibilityLabel(Text(label))
     }
 }
-

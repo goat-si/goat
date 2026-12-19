@@ -4,11 +4,12 @@ Part 1 (#6770, merged at f9fe54c9c8d) added the pure module under `apps/mobile-i
 the cards. Pure SwiftUI: no web view and no web view pool slot, so live-html, Mermaid, html.render, artifacts and MCP apps
 keep the two pool slots.
 
-## What draws where (RN e9e35007f28)
+## What draws where (RN 262794c8b540)
 
 | Surface | Cards | Host actions | RN |
 |---|---|---|---|
 | Assistant reply (settled and streaming) | yes | open_file to ThreadFile | AssistantMarkdownBlocks.tsx:260, useThreadFeedMarkdown.tsx:301-306 |
+| Expanded reasoning | yes | open_file | thread-feed/useThreadFeedMarkdown.tsx:465-474 |
 | Sent-message feed entry | yes | open_file | renderFeedEntry.tsx:132 |
 | Markdown artifact | yes | none (card-local intents only) | ArtifactsBrowser.tsx:726-732 |
 | User bubble, system and tool rows | no (code block) | | UserMessageContent.tsx:167,198 |
@@ -33,14 +34,14 @@ genui fence skips the plan, so ordinary streaming pays nothing.
 
 A contract-valid slider can say min -1e308 and max 1e308, whose span overflows. `GenUiSliderMath` halves both sides
 before subtracting, maps any non-finite result to 0 or nil, and clamps committed values to min...max. Progress is clamped
-to 0...100 and a non-finite ratio draws 0. The grid clamps to 2 columns under a 380-point window (RN genUiGridColumns).
+to 0...100 and NaN draws 0. The grid clamps to 2 columns under a 380-point window (RN genUiGridColumns).
 
 ## Tests
 
 - `GenUiCardSurfaceTests` (14): fences and titles, the two RN budget cases plus depth 8, bytes, the streaming
   last fence, replies versus user bubbles, the streaming preview (last valid kept, settled invalid clears it and never
   returns), the label, intent gating, open_file refusals, command prefill, slider, progress, grid and control state.
-  Written with the code; red is the compile failure. A mutation run removed four guards (the fold cutoff, clearing the
+  These tests were written alongside the implementation. The first compile failure was an import error. A mutation run removed four guards (the fold cutoff, clearing the
   preview, host gating, the halved subtraction): 10 failures across the 4 tests that cover them.
 - `GenUiCardRenderTests` (6): both fixtures validate; Light and Dark of all 22 node types in two cards, the streaming
   skeleton ("Plan - Preparing"), the dismissed bar, and the settled-invalid fallback beside a fence with no host.
@@ -55,5 +56,18 @@ to 0...100 and a non-finite ratio draws 0. The grid clamps to 2 columns under a 
 - RN's bg-danger and border-danger-border have no native token; danger cards use the danger hue at 12 and 45 percent.
 - The unselected radio ring and the empty slider track use RN's border and subtle-strong tokens and are faint in Dark.
 
-NOT RUN: simulator or device (headless renders only), the GOAT Bot hookup (S2).
+## I01 handoff on d77ea64bdb1
 
+The host API published at bbd350667b6 stays compatible with S2. The sibling Android catalog contains
+the same nine keys in all nine locales for the cross-platform catalog check. No Android UI changes.
+
+- bfb66aff9fc failed four assertions in three tests before 46b442652e1. A streaming snapshot and
+  incremental tail now agree on when an action is live. Expanded reasoning uses assistant Markdown,
+  command output stays literal, and the card parse cache compares UTF-8 bytes.
+- df783436c15 failed two assertions before the cache and budget fix. Markdown caching preserves
+  the exact JSON spelling and inline code examples do not consume fold depth. The eighth card in
+  a streaming tail after seven committed cards consumes the last slot before the next chunk.
+- The fold budget runs over the native parser's blocks. It does not add disclosure UI for details tags.
+  The block-level tag scan is not a full HTML parser. Headless tests use static text for platform fields.
+
+NOT RUN: simulator, device, full suite and hosted CI for this handoff. QA is centralized. S2 owns the Bot mount.

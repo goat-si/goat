@@ -227,4 +227,3 @@ struct GenUiTableView: View {
         .frame(minWidth: 112, maxWidth: .infinity, minHeight: 48, alignment: alignment)
     }
 }
-
