@@ -233,17 +233,18 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     }
 
     public func pairMachine(input: PairingMethodInput) async throws -> MachineSummary {
-        try await pairMachineInternal(input: input, onVerificationCode: nil)
+        try await pairMachineInternal(input: input, externalIsCurrent: nil, onVerificationCode: nil)
     }
 
     public func pairPenLink(
         _ link: String,
+        isCurrent: (@Sendable () -> Bool)? = nil,
         onVerificationCode: @escaping @Sendable (String) -> Void
     ) async throws -> MachineSummary {
-        try await pairMachineInternal(input: .pairingURI(link), onVerificationCode: onVerificationCode)
+        try await pairMachineInternal(input: .pairingURI(link), externalIsCurrent: isCurrent, onVerificationCode: onVerificationCode)
     }
 
-    public func cancelActivePenPairing() async {
+    public func cancelActivePenPairing() {
         let handleToClose = lock.withLock { () -> String? in
             activePairingGeneration &+= 1
             let handle = activePairingHandleID
@@ -256,8 +257,11 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         }
     }
 
-    private func beginPairingAttempt() -> UInt64 {
-        let (attemptGen, staleHandle) = lock.withLock { () -> (UInt64, String?) in
+    private func beginPairingAttempt(externalIsCurrent: (@Sendable () -> Bool)?) throws -> UInt64 {
+        let (attemptGen, staleHandle) = try lock.withLock { () -> (UInt64, String?) in
+            guard !Task.isCancelled, externalIsCurrent?() ?? true else {
+                throw CancellationError()
+            }
             activePairingGeneration &+= 1
             let next = activePairingGeneration
             let handle = activePairingHandleID
@@ -286,13 +290,21 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         }
     }
 
-    private func isPairingAttemptCurrent(_ attemptGen: UInt64) -> Bool {
-        lock.withLock { activePairingGeneration == attemptGen }
+    private func isPairingAttemptCurrent(
+        _ attemptGen: UInt64,
+        externalIsCurrent: (@Sendable () -> Bool)? = nil
+    ) -> Bool {
+        guard externalIsCurrent?() ?? true else { return false }
+        return lock.withLock { activePairingGeneration == attemptGen }
     }
 
-    private func registerOpenedPairingHandle(_ handleID: String, generation: UInt64) -> Bool {
+    private func registerOpenedPairingHandle(
+        _ handleID: String,
+        generation: UInt64,
+        externalIsCurrent: (@Sendable () -> Bool)?
+    ) -> Bool {
         lock.withLock {
-            guard activePairingGeneration == generation else {
+            guard activePairingGeneration == generation, externalIsCurrent?() ?? true else {
                 return false
             }
             activePairingHandleID = handleID
@@ -314,9 +326,10 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
 
     private func pairMachineInternal(
         input: PairingMethodInput,
+        externalIsCurrent: (@Sendable () -> Bool)?,
         onVerificationCode: (@Sendable (String) -> Void)?
     ) async throws -> MachineSummary {
-        let attemptGen = beginPairingAttempt()
+        let attemptGen = try beginPairingAttempt(externalIsCurrent: externalIsCurrent)
         let rawInput: String
         switch input {
         case .qrPayload(let value), .pairingURI(let value), .manualCode(let value):
@@ -337,12 +350,16 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
                                 bridge: bridgeRef,
                                 store: storeRef,
                                 onSasCode: { code in
-                                    guard self.isPairingAttemptCurrent(attemptGen) else { return }
+                                    guard self.isPairingAttemptCurrent(attemptGen, externalIsCurrent: externalIsCurrent) else { return }
                                     onVerificationCode?(code)
                                 },
-                                isCurrent: { self.isPairingAttemptCurrent(attemptGen) },
+                                isCurrent: { self.isPairingAttemptCurrent(attemptGen, externalIsCurrent: externalIsCurrent) },
                                 onHandleOpened: { handleID in
-                                    self.registerOpenedPairingHandle(handleID, generation: attemptGen)
+                                    self.registerOpenedPairingHandle(
+                                        handleID,
+                                        generation: attemptGen,
+                                        externalIsCurrent: externalIsCurrent
+                                    )
                                 },
                                 onHandleClosed: { handleID in
                                     self.clearOpenedPairingHandle(handleID, generation: attemptGen)
@@ -350,7 +367,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
                             )
                             continuation.resume(returning: paired)
                         } catch {
-                            if !self.isPairingAttemptCurrent(attemptGen) {
+                            if !self.isPairingAttemptCurrent(attemptGen, externalIsCurrent: externalIsCurrent) {
                                 continuation.resume(throwing: CancellationError())
                             } else {
                                 continuation.resume(throwing: error)
@@ -362,7 +379,9 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
                 self.cancelPairingAttemptIfCurrent(attemptGen)
             }
             let (evictedEnvIDs, evictedSockets) = try lock.withLock { () -> ([String], [String]) in
-                guard activePairingGeneration == attemptGen else {
+                guard activePairingGeneration == attemptGen,
+                      !Task.isCancelled,
+                      externalIsCurrent?() ?? true else {
                     throw CancellationError()
                 }
                 var closedSockets: [String] = []

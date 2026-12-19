@@ -232,10 +232,14 @@ final class M3IntiOSPairingSupersedeSecurityTests: XCTestCase {
             private(set) var cancelCalls = 0
             var shouldThrowOnReconnect = false
 
-            func pairPenLink(_ link: String, onVerificationCode: @escaping @Sendable (String) -> Void) async throws -> MachineSummary {
+            func pairPenLink(
+                _ link: String,
+                isCurrent: (@Sendable () -> Bool)?,
+                onVerificationCode: @escaping @Sendable (String) -> Void
+            ) async throws -> MachineSummary {
                 try await base.pairMachine(input: .pairingURI(link))
             }
-            func cancelActivePenPairing() async {
+            func cancelActivePenPairing() {
                 lock.withLock { cancelCalls += 1 }
             }
             func loadWorkspaceSnapshot() async throws -> WorkspaceSnapshot { try await base.loadWorkspaceSnapshot() }
@@ -428,5 +432,154 @@ final class M3IntiOSPairingSupersedeSecurityTests: XCTestCase {
         let machine2 = try await t2.value
         XCTAssertEqual(machine2.id, "env-2")
         XCTAssertEqual(store.loadPairedMachines().map(\.environmentID), ["env-2"])
+    }
+
+    @MainActor
+    func testAlreadyCancelledOrStaleEntryNeverClosesActiveAttemptOrDials() async throws {
+        let bridge = FakeNativeClientBridge()
+        let store = makeStore()
+        let activePolling = DispatchSemaphore(value: 0)
+        let releaseActive = DispatchSemaphore(value: 0)
+
+        bridge.pairHttpByHandleResponder = { _, method, _, _ in
+            if method == "POST" {
+                return PenPairingHttpResponse(status: 202, bodyText: "{\"pending\":true}")
+            }
+            activePolling.signal()
+            _ = releaseActive.wait(timeout: .now() + 5)
+            return PenPairingHttpResponse(status: 200, bodyText: "{\"environmentId\":\"env-active\",\"label\":\"Active Mac\"}")
+        }
+
+        let client = LiveGoatCoreClient(bridge: bridge, machineStore: store, enableNetworkMonitor: false)
+        let activeTask = Task {
+            try await client.pairPenLink(makePenQrV2Link(seed: 61)) { _ in }
+        }
+        let entered = await withCheckedContinuation { cont in
+            DispatchQueue.global().async { cont.resume(returning: activePolling.wait(timeout: .now() + 5) == .success) }
+        }
+        XCTAssertTrue(entered)
+
+        // 1) Stale `isCurrent` returning false before beginPairingAttempt must NOT close pair-1 or dial.
+        let opensBefore = bridge.pairOpenRequests.count
+        do {
+            _ = try await client.pairPenLink(makePenQrV2Link(seed: 62), isCurrent: { false }) { _ in }
+            XCTFail("Stale attempt must throw CancellationError")
+        } catch is CancellationError {}
+        XCTAssertEqual(bridge.pairOpenRequests.count, opensBefore, "Stale attempt must never call pairOpen")
+        XCTAssertFalse(bridge.closedPairingHandles.contains("pair-1"), "Stale attempt must never close active pair-1")
+
+        // 2) Already-cancelled Swift Task genuinely entering pairPenLink must NOT close pair-1 or dial.
+        let enteredCancelledTask = DispatchSemaphore(value: 0)
+        let releaseCancelledTask = DispatchSemaphore(value: 0)
+        let preCancelledTask = Task { () throws -> MachineSummary in
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                DispatchQueue.global().async {
+                    enteredCancelledTask.signal()
+                    _ = releaseCancelledTask.wait(timeout: .now() + 5)
+                    cont.resume()
+                }
+            }
+            XCTAssertTrue(Task.isCancelled, "Task must already be cancelled before entering pairPenLink")
+            return try await client.pairPenLink(makePenQrV2Link(seed: 63)) { _ in }
+        }
+        let taskReady = await withCheckedContinuation { cont in
+            DispatchQueue.global().async { cont.resume(returning: enteredCancelledTask.wait(timeout: .now() + 5) == .success) }
+        }
+        XCTAssertTrue(taskReady)
+        preCancelledTask.cancel()
+        releaseCancelledTask.signal()
+        do {
+            _ = try await preCancelledTask.value
+            XCTFail("Pre-cancelled task must throw CancellationError")
+        } catch is CancellationError {}
+        XCTAssertEqual(bridge.pairOpenRequests.count, opensBefore, "Pre-cancelled task must never call pairOpen")
+        XCTAssertFalse(bridge.closedPairingHandles.contains("pair-1"), "Pre-cancelled task must never close active pair-1")
+
+        releaseActive.signal()
+        let activeMachine = try await activeTask.value
+        XCTAssertEqual(activeMachine.id, "env-active")
+        XCTAssertEqual(store.loadPairedMachines().map(\.environmentID), ["env-active"])
+    }
+
+    @MainActor
+    func testDelayedBootstrapBeforeBeginPairingAttemptNeverKillsNewerServiceAttempt() async throws {
+        final class NoopTaskRunner: SuspensionBackgroundTaskRunner, @unchecked Sendable {
+            func begin(name: String, expiration: @escaping @Sendable () -> Void) -> Int? { 1 }
+            func end(_ taskID: Int) {}
+        }
+        let bridge = FakeNativeClientBridge()
+        let attempt1HitFactory = DispatchSemaphore(value: 0)
+        let releaseFactory = DispatchSemaphore(value: 0)
+        let attempt2Polling = DispatchSemaphore(value: 0)
+        let releaseAttempt2 = DispatchSemaphore(value: 0)
+
+        bridge.pairHttpByHandleResponder = { _, method, _, _ in
+            if method == "POST" {
+                return PenPairingHttpResponse(status: 202, bodyText: "{\"pending\":true}")
+            }
+            attempt2Polling.signal()
+            _ = releaseAttempt2.wait(timeout: .now() + 5)
+            return PenPairingHttpResponse(
+                status: 200,
+                bodyText: "{\"deviceId\":\"dev-new\",\"environmentId\":\"env-new\",\"label\":\"New Mac\"}"
+            )
+        }
+
+        let cacheDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("goat-pairing-supersede-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: cacheDir) }
+
+        let backend = InMemoryKeychainBackend()
+        let identity = GoatAppIdentity.dev
+        let bootstrap = GoatAppBootstrap(
+            identity: identity,
+            protectedDataGate: ProtectedDataGate(provider: FakeProtectedDataProvider(available: true)),
+            taskRunner: NoopTaskRunner(),
+            keychainBackend: backend,
+            cacheDirectoryOverride: cacheDir,
+            bridgeFactory: { _, _, _ in
+                attempt1HitFactory.signal()
+                _ = releaseFactory.wait(timeout: .now() + 5)
+                return bridge
+            }
+        )
+        let service = GoatCorePenPairingService(client: bootstrap.coreClient, previewSettle: .zero)
+
+        let t1 = Task { @MainActor in
+            try await service.pair(payload: makePenQrV2Link(seed: 71)) { _ in }
+        }
+        let hit = await withCheckedContinuation { cont in
+            DispatchQueue.global().async { cont.resume(returning: attempt1HitFactory.wait(timeout: .now() + 5) == .success) }
+        }
+        XCTAssertTrue(hit)
+
+        var releasedFactory = false
+        let t2 = Task { @MainActor in
+            try await service.pair(payload: makePenQrV2Link(seed: 72)) { view in
+                // Fires synchronously right after attempt 2 supersedes attempt 1.
+                if case .dialling = view, !releasedFactory {
+                    releasedFactory = true
+                    releaseFactory.signal()
+                }
+            }
+        }
+        let polling2 = await withCheckedContinuation { cont in
+            DispatchQueue.global().async { cont.resume(returning: attempt2Polling.wait(timeout: .now() + 5) == .success) }
+        }
+        XCTAssertTrue(polling2)
+
+        let out1 = try await t1.value
+        XCTAssertNil(out1, "Superseded delayed attempt 1 must return nil")
+        XCTAssertEqual(bridge.pairOpenRequests.count, 1, "Superseded delayed attempt 1 must never call pairOpen")
+        XCTAssertFalse(bridge.closedPairingHandles.contains("pair-1"), "Superseded delayed attempt 1 must never close attempt 2's handle")
+
+        releaseAttempt2.signal()
+        let out2 = try await t2.value
+        guard case .paired(let pairedNodeId) = out2 else {
+            return XCTFail("Expected attempt 2 to pair, got \(String(describing: out2))")
+        }
+        XCTAssertEqual(pairedNodeId, "env-new")
+        let store = NativePairedMachineStore(backend: backend, accessGroup: identity.keychainAccessGroup)
+        XCTAssertEqual(store.loadPairedMachines().map(\.environmentID), ["env-new"])
     }
 }
