@@ -25,6 +25,10 @@ public enum PullRequestNumberFormatting {
         "#\(number) \u{00B7} \(position) of \(total)"
     }
 
+    public static func stackPositionSummary(position: Int, total: Int) -> String {
+        "\(position) of \(total)"
+    }
+
     public static func stackLayerStatusLabel(state: PrState, isDraft: Bool) -> String {
         switch state {
         case .merged: return "Merged"
@@ -32,6 +36,31 @@ public enum PullRequestNumberFormatting {
         case .draft: return "Draft"
         case .open: return isDraft ? "Draft" : "Open"
         }
+    }
+
+    /// Combined VoiceOver label for the Stack card header button (RN `PullRequestStackCard.tsx:46-52`).
+    public static func stackHeaderAccessibilityLabel(position: Int, total: Int, isFresh: Bool) -> String {
+        isFresh
+            ? "Stack, \(position) of \(total)"
+            : "Stack, \(position) of \(total), showing saved stack"
+    }
+
+    /// Combined VoiceOver label for each expanded Stack card layer row (RN `PullRequestStackCard.tsx:61-72`),
+    /// preventing SwiftUI from announcing decorative SF Symbol names such as "Triangular Arrow With A Pull Gesture".
+    public static func stackLayerAccessibilityLabel(
+        title: String?,
+        headBranch: String,
+        number: Int,
+        position: Int,
+        total: Int,
+        state: PrState,
+        isDraft: Bool,
+        isCurrent: Bool
+    ) -> String {
+        let primary = stackLayerPrimaryTitle(title: title, headBranch: headBranch)
+        let detail = stackLayerDetail(number: number, position: position, total: total)
+        let trailing = isCurrent ? "Current" : stackLayerStatusLabel(state: state, isDraft: isDraft)
+        return "\(primary), \(detail), \(trailing)"
     }
 
     public static func lineRange(start: Int, end: Int) -> String {

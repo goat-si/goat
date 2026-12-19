@@ -137,7 +137,7 @@ struct PairingScanCard: View {
                 }
                 pasteButton(tone: pastePrimary ? .primary : .secondary)
                 PairingPillButton(title: "Enter link manually", systemImage: "keyboard", isDisabled: viewModel.actionsDisabled) {
-                    viewModel.advancedExpanded = true
+                    viewModel.enterManual()
                 }
             }
         }

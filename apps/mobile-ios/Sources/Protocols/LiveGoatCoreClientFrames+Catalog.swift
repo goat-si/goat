@@ -33,13 +33,16 @@ final class LiveHostCatalogStore: @unchecked Sendable {
     private var modelsByEnv: [String: NewTaskEnvironmentModels] = [:]
     private var providerInstanceByEnvAndModel: [String: [String: String]] = [:]
     private var fleetPeersByNodeID: [String: LiveFleetPeerRecord] = [:]
+    private var composerConfigBaselineByScopedThread: [String: LiveThreadEngineConfig] = [:]
 
     func clearEnvironment(_ environmentID: String) {
+        let scopedPrefix = "\(environmentID)::"
         lock.withLock {
             projectsByEnv.removeValue(forKey: environmentID)
             modelsByEnv.removeValue(forKey: environmentID)
             providerInstanceByEnvAndModel.removeValue(forKey: environmentID)
             fleetPeersByNodeID = fleetPeersByNodeID.filter { $0.value.transportEnvironmentID != environmentID }
+            composerConfigBaselineByScopedThread = composerConfigBaselineByScopedThread.filter { !$0.key.hasPrefix(scopedPrefix) }
         }
     }
 
@@ -120,9 +123,10 @@ final class LiveHostCatalogStore: @unchecked Sendable {
                 guard let slug = Self.nonEmpty(rawModel["slug"]) ?? Self.nonEmpty(rawModel["id"]) else { continue }
                 let displayName = Self.nonEmpty(rawModel["name"]) ?? Self.nonEmpty(rawModel["displayName"]) ?? slug
                 let caps = rawModel["capabilities"] as? [String: Any]
+                let optionDescriptors = LiveThreadEngineConfig.parseOptionDescriptors(from: caps)
                 let supportsReasoning = (caps?["supportsReasoning"] as? Bool)
                     ?? (rawModel["supportsReasoningEffort"] as? Bool)
-                    ?? false
+                    ?? optionDescriptors.contains(where: ComposerProviderOptions.isReasoning)
                 let isDefault = (rawModel["isDefault"] as? Bool) ?? false
 
                 if !instanceID.isEmpty, instanceMap[slug] == nil {
@@ -134,7 +138,7 @@ final class LiveHostCatalogStore: @unchecked Sendable {
                         displayName: displayName,
                         providerLabel: providerLabel,
                         supportsReasoningEffort: supportsReasoning,
-                        optionDescriptors: [],
+                        optionDescriptors: optionDescriptors,
                         supportedRuntimeModes: supportedModes,
                         showsInteractionModeToggle: showsToggle,
                         isDefault: isDefault
@@ -214,6 +218,20 @@ final class LiveHostCatalogStore: @unchecked Sendable {
 
     func fleetPeer(nodeID: String) -> LiveFleetPeerRecord? {
         lock.withLock { fleetPeersByNodeID[nodeID] }
+    }
+
+    func composerConfigBaseline(forScopedThread scoped: String) -> LiveThreadEngineConfig? {
+        lock.withLock { composerConfigBaselineByScopedThread[scoped] }
+    }
+
+    func setComposerConfigBaseline(_ engine: LiveThreadEngineConfig?, forScopedThread scoped: String) {
+        lock.withLock {
+            if let engine {
+                composerConfigBaselineByScopedThread[scoped] = engine
+            } else {
+                composerConfigBaselineByScopedThread.removeValue(forKey: scoped)
+            }
+        }
     }
 
     private static func nonEmpty(_ raw: Any?) -> String? {

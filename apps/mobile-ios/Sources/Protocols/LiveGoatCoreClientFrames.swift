@@ -32,6 +32,7 @@ struct LiveThreadCardMetadata: Sendable {
     let sideChatOfThreadID: String?
     let latestAnswerExcerpt: String?
     let activeRunStartedAt: Date?
+    let engine: LiveThreadEngineConfig?
 }
 
 /// Decodes real `goat2-contracts` `HostFrame` subscription frames (`phone_hello`, `projects`,
@@ -61,6 +62,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     private var pendingInboxParts: [String: PendingInboxParts] = [:]
     private var hostLabelsByEnv: [String: String] = [:]
     let catalog = LiveHostCatalogStore()
+    let botSettings = LiveGoatCoreClientBotSettingsStore()
 
     var onPhoneHello: (@Sendable (_ environmentID: String, _ socketID: String) -> Void)?
     var onWorkspaceChanged: (@Sendable () -> Void)?
@@ -153,6 +155,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         }
         threadList.clearEnvironment(environmentID)
         catalog.clearEnvironment(environmentID)
+        botSettings.clearEnvironment(environmentID)
     }
 
     func handleInboundFrame(
@@ -164,6 +167,9 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         guard let root = LiveGoatCoreClientProjections.parseJSONObject(rawJSON),
               let frameType = root["type"] as? String else {
             return
+        }
+        if botSettings.handleFrame(frameType, root: root, environmentID: environmentID) {
+            onWorkspaceChanged?()
         }
         switch frameType {
         case "phone_hello":
@@ -231,6 +237,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
                 let scoped = HostScopedThreadID.format(environmentID: targetEnv, threadID: threadID)
                 _ = lock.withLock { cardsByEnv[environmentID]?.removeValue(forKey: scoped) }
                 threadList.removeLifecycle(forScopedID: scoped)
+                catalog.setComposerConfigBaseline(nil, forScopedThread: scoped)
                 onWorkspaceChanged?()
             }
 
@@ -328,7 +335,8 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
                     currentBranch: entry.metadata.currentBranch,
                     sideChatOfThreadID: entry.metadata.sideChatOfThreadID,
                     latestAnswerExcerpt: entry.metadata.latestAnswerExcerpt,
-                    activeRunStartedAt: entry.metadata.activeRunStartedAt
+                    activeRunStartedAt: entry.metadata.activeRunStartedAt,
+                    engine: entry.metadata.engine
                 )
                 envCards[key] = CardEntry(summary: updated, updatedMs: entry.updatedMs, metadata: nextMeta)
             }
@@ -544,7 +552,8 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             currentBranch: currentBranch,
             sideChatOfThreadID: sideChatOf,
             latestAnswerExcerpt: latestAnswerExcerpt,
-            activeRunStartedAt: activeRunStartedAt
+            activeRunStartedAt: activeRunStartedAt,
+            engine: LiveThreadEngineConfig.parse(from: obj)
         )
         return (scopedID, CardEntry(summary: summary, updatedMs: parsedUpdatedMs ?? 0, metadata: meta))
     }

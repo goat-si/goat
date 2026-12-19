@@ -102,13 +102,14 @@ extension LiveGoatCoreClientProjections {
 
             let inlineApproval = parseInlineApproval(entry, typeTag: typeTag)
             let askRequest = parseAskRequest(entry, typeTag: typeTag)
-            if text.isEmpty && inlineApproval == nil && askRequest == nil { continue }
+            let attachments = decodeMessageAttachments(entry["attachments"])
+            if text.isEmpty && attachments.isEmpty && inlineApproval == nil && askRequest == nil { continue }
 
-            if let inlineApproval, text.isEmpty {
+            if let inlineApproval, text.isEmpty, attachments.isEmpty {
                 attachInlineApproval(inlineApproval, createdAt: entryCreatedAt, updatedAt: entryUpdatedAt, into: &messages)
                 continue
             }
-            if let askRequest, text.isEmpty {
+            if let askRequest, text.isEmpty, attachments.isEmpty {
                 attachAskRequest(askRequest, createdAt: entryCreatedAt, updatedAt: entryUpdatedAt, into: &messages)
                 continue
             }
@@ -117,7 +118,8 @@ extension LiveGoatCoreClientProjections {
                 id: id, role: role, authorLabel: author, body: text, timestampLabel: "",
                 isStreaming: (entry["streaming"] as? Bool) ?? (entry["isStreaming"] as? Bool) ?? false,
                 createdAt: entryCreatedAt, updatedAt: entryUpdatedAt ?? entryCreatedAt,
-                inlineApproval: inlineApproval, askRequest: askRequest
+                inlineApproval: inlineApproval, askRequest: askRequest,
+                attachments: attachments
             ))
         }
 
@@ -194,20 +196,24 @@ extension LiveGoatCoreClientProjections {
         switch bodyType {
         case "user_message":
             let text = (item["text"] as? String) ?? ""
-            guard !text.isEmpty else { return }
+            let attachments = decodeMessageAttachments(item["attachments"])
+            guard !text.isEmpty || !attachments.isEmpty else { return }
             let userMsgID = (item["messageId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty ?? id
             messages.append(ThreadMessageItem(
                 id: userMsgID, role: .user, authorLabel: "You", body: text, timestampLabel: "",
-                isStreaming: false, createdAt: createdAt, updatedAt: updatedAt ?? createdAt
+                isStreaming: false, createdAt: createdAt, updatedAt: updatedAt ?? createdAt,
+                attachments: attachments
             ))
 
         case "assistant_message":
             let text = (item["text"] as? String) ?? ""
-            guard !text.isEmpty else { return }
+            let attachments = decodeMessageAttachments(item["attachments"])
+            guard !text.isEmpty || !attachments.isEmpty else { return }
             messages.append(ThreadMessageItem(
                 id: id, role: .assistant, authorLabel: "GOAT", body: text, timestampLabel: "",
                 isStreaming: (item["streaming"] as? Bool) ?? false,
-                createdAt: createdAt, updatedAt: updatedAt ?? createdAt
+                createdAt: createdAt, updatedAt: updatedAt ?? createdAt,
+                attachments: attachments
             ))
 
         case "proposed_plan":

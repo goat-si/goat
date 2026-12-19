@@ -51,7 +51,7 @@ final class M3IntiOSE2EFixesTests: XCTestCase {
 
         let bridge = FakeNativeClientBridge()
         let store = NativePairedMachineStore(backend: FailingKeychain())
-        let client = LiveGoatCoreClient(bridge: bridge, identity: .dev, machineStore: store)
+        let client = LiveGoatCoreClient(bridge: bridge, identity: .dev, machineStore: store, enableNetworkMonitor: false)
         bridge.pairHttpResponder = { method, _, _ in
             if method == "POST" { return PenPairingHttpResponse(status: 202, bodyText: "{}") }
             return PenPairingHttpResponse(
@@ -78,7 +78,7 @@ final class M3IntiOSE2EFixesTests: XCTestCase {
     func testLiveHostFramesProjectCardsInboxPingPongAndItemCompleted() async throws {
         let bridge = FakeNativeClientBridge()
         let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
-        let client = LiveGoatCoreClient(bridge: bridge, identity: .dev, machineStore: store)
+        let client = LiveGoatCoreClient(bridge: bridge, identity: .dev, machineStore: store, enableNetworkMonitor: false)
         bridge.rpcResponder = { method, _ in
             if method == "read_page" {
                 let pageJSON = """
@@ -184,7 +184,7 @@ final class M3IntiOSE2EFixesTests: XCTestCase {
     func testResolveAllFiveOutcomesMultiAnswerAndDismissUseCanonicalWireFormat() async throws {
         let bridge = FakeNativeClientBridge()
         let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
-        let client = LiveGoatCoreClient(bridge: bridge, identity: .dev, machineStore: store)
+        let client = LiveGoatCoreClient(bridge: bridge, identity: .dev, machineStore: store, enableNetworkMonitor: false)
         bridge.pairHttpResponder = { _, _, _ in
             PenPairingHttpResponse(
                 status: 200,
@@ -256,7 +256,7 @@ final class M3IntiOSE2EFixesTests: XCTestCase {
 
         let bridge = FakeNativeClientBridge()
         let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
-        let client = LiveGoatCoreClient(bridge: bridge, identity: .dev, machineStore: store)
+        let client = LiveGoatCoreClient(bridge: bridge, identity: .dev, machineStore: store, enableNetworkMonitor: false)
         bridge.pairHttpResponder = { _, _, _ in
             PenPairingHttpResponse(
                 status: 200,

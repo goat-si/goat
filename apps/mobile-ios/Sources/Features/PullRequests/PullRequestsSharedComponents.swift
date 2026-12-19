@@ -133,12 +133,14 @@ public struct PullRequestStatusGlyphView: View {
             Image(systemName: symbolName)
                 .font(.system(size: size, weight: .semibold))
                 .foregroundStyle(tint)
+                .accessibilityHidden(true)
             if showsConflictBadge {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.system(size: max(10, size * 0.58), weight: .bold))
                     .foregroundStyle(palette.warning.color)
                     .background(Circle().fill(palette.card.color))
                     .offset(x: 3, y: 3)
+                    .accessibilityHidden(true)
             }
         }
         .frame(width: size + 4, height: size + 4)
