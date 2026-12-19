@@ -64,6 +64,9 @@ struct ArtifactContentView: View {
                 NativeChartCardView(rawJSON: text, title: title, isFinal: true)
             case .markdown:
                 ThreadMarkdownRendererView(markdown: text)
+                    // RN GoatBotMarkdown with no follow-up, prefill or thread (ArtifactsBrowser.tsx:726-732): cards with
+                    // their own intents only; the host's buttons render disabled.
+                    .environment(\.genUiHost, GenUiHostActions())
             case .source:
                 ArtifactSourceTextView(text: text, kind: kind, title: title)
             }

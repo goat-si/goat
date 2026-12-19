@@ -96,6 +96,7 @@ public struct StreamingMessageTailView: View {
 ///   leading footer below when not streaming.
 public struct ThreadMessageCardView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.goatOpenFeedFile) private var openFeedFile
     public let message: ThreadMessageItem
     public let streamingTail: ThreadStreamingTailStore?
     @Binding public var askDraftText: String
@@ -210,6 +211,14 @@ public struct ThreadMessageCardView: View {
         }
         // RN pages every image of the message in the viewer (MessageImageGalleryScope.tsx:17-40).
         .environment(\.threadMessageImageGroup, message.isStreaming ? [] : ThreadMarkdownImage.all(in: message.body))
+        // GenUI cards in replies only, never in user bubbles (RN UserMessageContent.tsx:167,198). A thread reply wires only
+        // open_file (AssistantMarkdownBlocks.tsx:260), so send, submit and command buttons render disabled here.
+        .environment(\.genUiHost, Self.genUiHost(role: message.role, openFile: openFeedFile))
+    }
+
+    /// The GenUI host for a message body: replies get cards that can open thread files; everything else keeps fences.
+    static func genUiHost(role: ThreadMessageRole, openFile: (@MainActor @Sendable (String, Int?) -> Void)?) -> GenUiHostActions? {
+        role == .assistant ? GenUiHostActions(openFile: openFile) : nil
     }
 
     public nonisolated static func primaryActionColors(

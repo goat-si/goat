@@ -19,6 +19,7 @@ struct ThreadFeedRetainedItemView: View {
     @Environment(\.threadFeedAttachmentURL) private var attachmentURL
     @Environment(\.threadMcpAppContext) private var mcpContext
     @Environment(\.openURL) private var openURL
+    @Environment(\.goatOpenFeedFile) private var openFeedFile
     let item: ThreadFeedRetainedItem
 
     var body: some View {
@@ -28,6 +29,8 @@ struct ThreadFeedRetainedItemView: View {
             ThreadMarkdownRendererView(markdown: text)
                 .padding(.horizontal, 4)
                 .padding(.bottom, 4)
+                // RN draws a sent message with the assistant markdown, GenUI included (renderFeedEntry.tsx:132).
+                .environment(\.genUiHost, GenUiHostActions(openFile: openFeedFile))
         case .htmlRender(let attachmentID, let title, let height):
             if let url = attachmentURL?(attachmentID) {
                 LiveHtmlWebView(
