@@ -76,6 +76,31 @@ supplying sources so the demo shows them.
   `registerWorkspaceDestinations(...)` call with the two sources (190-191) and the `GlobalVoiceInputControl {` opening
   and closing lines (210-211, 325). A1's trunk merge keeps one pill, this one, and these sources.
 
+## Staging failure: AdaptiveFoldBandRobolectricTest (parity pass 12)
+
+- Symptom on trunk `18763bf0ab8` plus this branch: at 700 x 800 dp the demo thread's question card (`msg-4`, its
+  Custom answer field) was not composed, so `AdaptiveFoldBandRobolectricTest` could not focus it.
+- Cause, confirmed by a semantics dump and by experiment: the voice bar row above the composer and the preview-button
+  row took about 120 dp from the feed, the feed's only `weight(1f)` child, so the reversed list composed only the
+  newest message and the approval card. Removing only the demo's transcriber made the test pass.
+- The app was wrong, not the test. RN draws the preview buttons in FloatingWorkingControl with no layout height
+  (`ThreadDetailScreen.tsx:1638-1647`), puts dictation in the composer's toolbar row (`ThreadComposer.tsx:1150-1197`),
+  and offers no dictation on Android outside its showcase capture (N13-201). Only the automation strip is in flow in
+  RN (`ThreadDetailScreen.tsx:1456-1467`), so it stays.
+- Fix: the interactive demo offers no dictation (`Wave11FShowcase.dictation`, set only by the render and showcase
+  harness; `wave11fDictationTranscriber` gives no transcriber to a non-preview client whatever its services carry).
+  The preview buttons float over the feed's bottom edge, with the end left clear for jump-to-latest. Dictation sits in
+  the composer's model row: idle is a plain mic button that adds no height, and an active dictation takes over the
+  row like RN's ComposerDictationToolbar. This adds a `dictation` slot (two hook lines and two marked lines) in A3's
+  `ui/features/thread/ThreadComposerComponents.kt`.
+- Known gap: RN gives its list a bottom inset for the floating control. Native adds none (no layout height, as
+  requested), so the floating buttons can cover the bottom lines of the newest message until A3's FloatingWorkingControl
+  and feed inset land.
+- Tests: `contactsheet/Wave11FFeedSpaceRobolectricTest` (red before the move: with every surface shown at 700 x 800,
+  no focusable Custom answer) and `wave11fmount/Wave11FDictationGateTest` (a live client with every other service
+  bound gets no dictation; the demo gets none without the showcase switch). The acceptance test checks that the demo
+  shows no dictation, then turns the switch on. `AdaptiveFoldBandRobolectricTest` is unchanged and passes.
+
 ## Tests
 
 - Acceptance (red on the trunk at the automation strip, green now):
@@ -91,15 +116,15 @@ supplying sources so the demo shows them.
 
 ## Verification
 
-At `b6d667e798f` (trunk `3c84d376a02` merged cleanly; the devlog commit after it changes no code), with `CI=true` and
-`-Pkotlin.daemon.jvmargs=-Xmx6g`:
+At `463330a68e3` (trunk `18763bf0ab8` merged cleanly; the devlog commit after it changes no code), with `CI=true` and
+`-Pkotlin.daemon.jvmargs=-Xmx6g`, under the Gradle lock:
 
-- `:app:testPreviewDebugUnitTest` 1487, `:app:testDevDebugUnitTest` 1486, `:app:testProductionDebugUnitTest` 1486
-  tests, 0 failures, 0 errors, 6 skipped (trunk skips); `:app:assembleDebug` for dev, preview and production.
-  With the 6 GB Kotlin daemon (the hosted setting) the whole gate runs in one call; at the 4 GB default the Dev compile
-  ran out of heap after the trunk merge.
-- Independent review: Neon xhigh round 1 FAIL (two P1s above), round 2 PASS with no P0/P1. Its two P2s are fixed in
-  `dd4a8a1b287` (pill clearance, replaced by RN's offset in parity pass 11) and `abf40d11596` (demo history search indexed tool and approval rows).
-- Light and Dark screenshots rendered headless (Robolectric, demo client) from the PR head.
+- `:app:contactSheetPreviewDebug` 25 of 25 classes, `:app:testPreviewDebugUnitTest` 1543, `:app:testDevDebugUnitTest`
+  1542, `:app:testProductionDebugUnitTest` 1542 tests, 0 failures, 6 skipped (trunk skips); `:app:assembleDebug` for
+  dev, devCutover, preview and production.
+- Independent review: Neon xhigh round 1 FAIL (two P1s above), round 2 PASS with no P0/P1. Its P2 pill clearance was
+  replaced by RN's offset in parity pass 11; the demo history-search P2 is fixed in `abf40d11596`.
+- Light and Dark screenshots rendered headless (Robolectric, demo client, showcase dictation for the voice shots) from
+  the PR head, plus before and after renders at 700 x 800 dp.
 - NOT RUN: emulator or device run (lidge has no emulator); live (non-demo) host, which has no transport for these
   surfaces yet.
