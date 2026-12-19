@@ -51,6 +51,8 @@ class GenUiDuplicateMapEntryTest {
         assertRejected(""""intents":{"go":{"kind":"set_state","stateKey":"k"},"go":{"kind":"dismiss"}}""")
         assertRejected(""""intents":{"go":{"kind":"copy_text","textTemplate":"a","textTemplate":"b"},"go":{"kind":"dismiss"}}""")
         assertRejected(""""intents":{"go":"dismiss","go":{"kind":"dismiss"}}""")
+        // Review 9 round 3: serde_json reads -0 as the float -0.0, which Option<u32> rejects.
+        assertRejected(""""intents":{"go":{"kind":"open_file","relativePath":"a","line":-0},"go":{"kind":"dismiss"}}""")
     }
 
     @Test
