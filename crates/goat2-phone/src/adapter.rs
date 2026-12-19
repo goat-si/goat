@@ -15,8 +15,8 @@ use crate::cover::CoverRecheck;
 use crate::engine::{CommandEngine, MockPhoneDriver, default_sidecar_capabilities};
 use crate::guards::{
     ControlLockDenied, ControlLockLease, ControlLockState, DenylistPolicyGuard,
-    EmergencyStopReport, PhoneGuardToggles, PixelGuard, PrivacyCurtainGate, ProtectedAppsConfig,
-    UrlOpenPolicy, WaitAuthChallenge, WaitAuthIssue,
+    EmergencyStopReport, PhoneGuardToggles, PrivacyCurtainGate, UrlOpenPolicy, WaitAuthChallenge,
+    WaitAuthIssue,
 };
 use crate::protocol::{
     ActionEffect, BatchActionReceipt, BatchActionRequest, ClipboardCapabilityScope, CommandReceipt,
@@ -32,6 +32,7 @@ use crate::swipe::{
     CachedObservationGuard, apply_cached_observation_to_describe, build_paced_swipe_events,
     parse_cached_observation, segment_intersects_box, swipe_error_code,
 };
+pub use config::Goat2PhoneConfig;
 
 type SnapshotGenMap = BTreeMap<String, Vec<(SnapshotId, u64)>>;
 
@@ -72,35 +73,6 @@ pub(super) struct AdapterTaint {
     /// All outstanding unconfirmed / in-flight contact releases that must complete before recovery
     /// admits new input (never dropped when a newer taint is recorded).
     pub pending_releases: Vec<PendingContactRelease>,
-}
-
-/// Configuration for [`Goat2PhoneAdapter`].
-#[derive(Default)]
-pub struct Goat2PhoneConfig {
-    pub sidecar: SidecarConfig,
-    pub pixel_guard: PixelGuard,
-    pub policy_guard: Option<Arc<dyn PolicyGuard>>,
-    pub secret_provider: Option<Arc<dyn SecretProvider>>,
-    pub privacy_curtain: Option<Arc<PrivacyCurtainGate>>,
-    pub url_policy: UrlOpenPolicy,
-    pub clipboard_scope: ClipboardCapabilityScope,
-    pub protected_apps: Option<ProtectedAppsConfig>,
-}
-
-impl fmt::Debug for Goat2PhoneConfig {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Goat2PhoneConfig")
-            .field("sidecar", &self.sidecar)
-            .field(
-                "policy_guard",
-                &self.policy_guard.as_ref().map(|g| g.profile_name()),
-            )
-            .field(
-                "secret_provider",
-                &self.secret_provider.as_ref().map(|p| p.provider_id()),
-            )
-            .finish()
-    }
 }
 
 /// Alias matching the GOAT 2 Tier-1 runtime naming in PR-11 specs.
@@ -635,6 +607,7 @@ mod actions;
 mod actions_batch;
 mod actions_secret;
 mod actions_surface;
+mod config;
 mod foreground;
 mod gestures;
 mod home_escape;

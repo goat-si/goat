@@ -3371,7 +3371,7 @@ fn build_serve_args_forwards_adb_addr_when_present() {
     let sock = Path::new("/tmp/g2p-test/d.sock");
     let tok = Path::new("/tmp/g2p-test/ws.token");
     let dex = Path::new("/tmp/g2p-test/classes.dex");
-    let guards = goat2_phone::PhoneGuardToggles::new(true, false);
+    let guards = goat2_phone::PhoneGuardToggles::new(true, false).serve_args();
     let without = build_serve_args(sock, tok, Some(dex), None, &guards);
     assert!(!without.iter().any(|a| a == "--adb-addr"));
     let with_addr = build_serve_args(sock, tok, Some(dex), Some("127.0.0.1:5039"), &guards);

@@ -65,8 +65,8 @@ pub use adb_addr::{resolve_adb_server_addr, resolve_adb_server_addr_from};
 pub use cover::CoverRecheck;
 pub use engine::{CommandEngine, MockPhoneDriver, default_sidecar_capabilities};
 pub use guards::{
-    ALLOW_SENSITIVE_APPS_ARG, ControlLockDenied, ControlLockLease, ControlLockState,
-    ControlLockTable, CurtainSnapshot, DEFAULT_ALLOWED_URL_SCHEMES,
+    ALLOW_FLAG_SECURE_ARG, ALLOW_SENSITIVE_APPS_ARG, ControlLockDenied, ControlLockLease,
+    ControlLockState, ControlLockTable, CurtainSnapshot, DEFAULT_ALLOWED_URL_SCHEMES,
     DEFAULT_SENSITIVE_PHONE_BUNDLE_PREFIXES, DEFAULT_SENSITIVE_PHONE_BUNDLES, DenylistPolicyGuard,
     EmergencyStopDeviceError, EmergencyStopReport, HARD_BLOCKED_URL_SCHEMES,
     IMMUTABLE_PROTECTED_PHONE_BUNDLES, InMemorySecretProvider, InMemoryVault,

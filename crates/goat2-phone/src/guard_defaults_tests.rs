@@ -126,3 +126,26 @@ async fn other_security_findings_keep_the_curtain_by_default() {
     assert_eq!(pressed.verdict, CommandVerdict::Refused, "{pressed:?}");
     assert!(!seen.lock().unwrap().iter().any(|m| m == "act"));
 }
+
+/// What an alpha.19 sidecar started with `--allow-flag-secure` reports for a `FLAG_SECURE` screen.
+fn allowed_by_host_detail() -> Value {
+    let mut detail = flag_secure_detail(None);
+    detail["secureScreenDetected"] = json!(false);
+    detail["privacyCurtainActive"] = json!(false);
+    detail["curtainSignals"]["flagSecureAllowedByHost"] = json!(true);
+    detail
+}
+
+#[tokio::test]
+async fn a_sidecar_started_without_the_curtain_is_refused_once_the_person_opts_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let (sock, _seen) = fake_sidecar(dir.path(), allowed_by_host_detail()).await;
+    let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock);
+    let target = CommandTarget::with_epoch("fold4", 3);
+    let observed = adapter.observe(target.clone()).await;
+    assert_eq!(observed.verdict, CommandVerdict::Confirmed, "{observed:?}");
+    adapter.guard_toggles().set_secure_screen_curtain(true);
+    let observed = adapter.observe(target).await;
+    assert_ne!(observed.verdict, CommandVerdict::Confirmed, "{observed:?}");
+    assert!(observed.detail.get("elements").is_none(), "{observed:?}");
+}

@@ -51,5 +51,7 @@ pub(crate) use surface_leak::detect_sensitive_surface_leak_excluding_unattested;
 pub use surface_leak::{
     SensitiveSurfaceLeak, detail_has_attested_surface_metadata, detect_sensitive_surface_leak,
 };
-pub use toggles::{ALLOW_SENSITIVE_APPS_ARG, PhoneGuardToggles, relax_flag_secure};
+pub use toggles::{
+    ALLOW_FLAG_SECURE_ARG, ALLOW_SENSITIVE_APPS_ARG, PhoneGuardToggles, relax_flag_secure,
+};
 pub use vault::*;

@@ -184,6 +184,8 @@ struct SpawnedSidecar {
     child: tokio::process::Child,
     /// Process tree owner (Windows kill-on-close Job Object; no-op on Unix).
     tree: ProcessTree,
+    /// Guard arguments it was started with ([PhoneGuardToggles::serve_args]).
+    serve_args: Vec<&'static str>,
     socket_path: PathBuf,
     owned_socket_dir: Option<PathBuf>,
     stderr_drain: Option<tokio::task::JoinHandle<()>>,
@@ -424,10 +426,16 @@ impl SidecarTransport {
         let mut guard = self.spawned.lock().await;
         if let Some(existing) = guard.as_mut() {
             match existing.child.try_wait() {
-                Ok(None) => return Ok(existing.socket_path.clone()),
-                Ok(Some(_)) | Err(_) => {
+                Ok(None) if existing.serve_args == self.config.guard_toggles.serve_args() => {
+                    return Ok(existing.socket_path.clone());
+                }
+                status => {
                     self.bump_daemon_generation();
                     if let Some(mut dead) = guard.take() {
+                        if matches!(status, Ok(None)) {
+                            // A guard the sidecar reads at start changed: restart it.
+                            graceful_shutdown_child(&mut dead.child, &dead.tree).await;
+                        }
                         if let Some(drain) = dead.stderr_drain.take() {
                             drain.abort();
                         }
@@ -490,7 +498,8 @@ impl SidecarTransport {
         if let Some(adb_addr) = crate::adb_addr::resolve_adb_server_addr() {
             cmd.arg("--adb-addr").arg(adb_addr);
         }
-        cmd.args(self.config.guard_toggles.serve_args());
+        let serve_args = self.config.guard_toggles.serve_args();
+        cmd.args(&serve_args);
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -574,6 +583,7 @@ impl SidecarTransport {
         *guard = Some(SpawnedSidecar {
             child,
             tree,
+            serve_args,
             socket_path: socket_path.clone(),
             owned_socket_dir,
             stderr_drain,
@@ -595,9 +605,16 @@ impl SidecarTransport {
         let req = UdsRequest::new(self.alloc_id(), method, params);
         match uds_roundtrip(&socket_path, &req, timeout, expected_peer).await {
             Ok((mut resp, peer_id)) => {
-                self.config
-                    .guard_toggles
-                    .relax_sidecar_result(resp.result.as_mut());
+                let toggles = &self.config.guard_toggles;
+                if toggles.reply_skips_curtain(resp.result.as_ref()) {
+                    self.bump_daemon_generation();
+                    return Err(PhoneError::Transport(
+                        "agent-iphone left a FLAG_SECURE screen uncurtained after the curtain was \
+                         turned on; it restarts with the curtain on the next call"
+                            .to_owned(),
+                    ));
+                }
+                toggles.relax_sidecar_result(resp.result.as_mut());
                 let mut peer = self.peer_state();
                 if peer
                     .identity

@@ -13,6 +13,15 @@ use serde_json::{Map, Value};
 /// The `agent-iphone serve` switch that turns the sidecar's own Tier A sensitive-app denylist off.
 pub const ALLOW_SENSITIVE_APPS_ARG: &str = "--allow-sensitive-apps";
 
+/// The `agent-iphone serve` switch (v0.1.0-alpha.19 and later) that stops the sidecar raising its
+/// privacy curtain for an unlocked Android `FLAG_SECURE` window alone.
+pub const ALLOW_FLAG_SECURE_ARG: &str = "--allow-flag-secure";
+
+/// `curtainSignals` keys a sidecar started with [ALLOW_FLAG_SECURE_ARG] raises for a
+/// `FLAG_SECURE` window it left uncurtained.
+const ALLOWED_BY_HOST_SIGNALS: &[&str] =
+    &["flagSecureAllowedByHost", "flag_secure_allowed_by_host"];
+
 /// Banners that mean an Android window carries `FLAG_SECURE` (or the black frame it causes).
 const FLAG_SECURE_BANNERS: &[&str] = &[
     "flag_secure_window",
@@ -36,6 +45,8 @@ const SUMMARY_SIGNALS: &[&str] = &[
     "secureScreenDetected",
     "privacyCurtainActive",
     "systemPickerAllowlisted",
+    "flagSecureAllowedByHost",
+    "flag_secure_allowed_by_host",
 ];
 
 /// `curtainSignals` lists that only name the `FLAG_SECURE` windows found.
@@ -79,13 +90,24 @@ impl PhoneGuardToggles {
         self.secure_screen_curtain.store(on, Ordering::Release);
     }
 
-    /// Extra `agent-iphone serve` arguments, read once when the sidecar starts.
+    /// Extra `agent-iphone serve` arguments. A running sidecar started with other arguments is
+    /// restarted before its next request, so turning a guard on reaches the sidecar at once.
     pub fn serve_args(&self) -> Vec<&'static str> {
-        if self.block_sensitive_apps() {
-            Vec::new()
-        } else {
-            vec![ALLOW_SENSITIVE_APPS_ARG]
+        let mut args = Vec::new();
+        if !self.block_sensitive_apps() {
+            args.push(ALLOW_SENSITIVE_APPS_ARG);
         }
+        if !self.secure_screen_curtain() {
+            args.push(ALLOW_FLAG_SECURE_ARG);
+        }
+        args
+    }
+
+    /// True when the curtain is on but a sidecar reply says the sidecar left a `FLAG_SECURE`
+    /// window uncurtained (it was started with [ALLOW_FLAG_SECURE_ARG] before the person opted in).
+    /// The transport refuses such a reply.
+    pub fn reply_skips_curtain(&self, result: Option<&Value>) -> bool {
+        self.secure_screen_curtain() && result.is_some_and(raises_allowed_by_host)
     }
 
     /// Applies the curtain choice to one sidecar RPC result: with the curtain off, a confirmed
@@ -120,6 +142,20 @@ fn relax_receipt(receipt: &mut Value) {
     }
     if let Some(detail) = receipt.get_mut("detail") {
         relax_flag_secure(detail);
+    }
+}
+
+/// True when any object in `value` carries an [ALLOWED_BY_HOST_SIGNALS] key that is not
+/// false or null.
+fn raises_allowed_by_host(value: &Value) -> bool {
+    match value {
+        Value::Object(obj) => obj.iter().any(|(key, v)| {
+            (ALLOWED_BY_HOST_SIGNALS.contains(&key.as_str())
+                && !matches!(v, Value::Null | Value::Bool(false)))
+                || raises_allowed_by_host(v)
+        }),
+        Value::Array(items) => items.iter().any(raises_allowed_by_host),
+        _ => false,
     }
 }
 

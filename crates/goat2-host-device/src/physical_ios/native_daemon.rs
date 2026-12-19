@@ -150,6 +150,8 @@ struct Running {
     child: Child,
     /// The daemon's process tree (Windows job; Unix: the process group it leads).
     tree: goat2_engine_api::spawn_guard::ProcessTree,
+    /// Guard arguments it was started with ([goat2_phone::PhoneGuardToggles::serve_args]).
+    serve_args: Vec<&'static str>,
     endpoint: DaemonWsEndpoint,
     drain: tokio::task::JoinHandle<()>,
     stderr_drain: Option<tokio::task::JoinHandle<()>>,
@@ -345,15 +347,21 @@ impl NativeDaemon {
             return Err(unavailable("shutting down"));
         }
         if let Some(r) = st.running.as_mut() {
-            if matches!(r.child.try_wait(), Ok(None)) {
+            let alive = matches!(r.child.try_wait(), Ok(None));
+            if alive && r.serve_args == self.guard_toggles.serve_args() {
                 return Ok(r.endpoint.clone());
             }
-            if let Some(dead) = st.running.take() {
-                end_tree(&dead.child, &dead.tree);
-                dead.drain.abort();
-                if let Some(sd) = dead.stderr_drain {
-                    sd.abort();
+            match st.running.take() {
+                // A guard the daemon reads at start changed: restart it.
+                Some(old) if alive => Self::kill(old).await,
+                Some(dead) => {
+                    end_tree(&dead.child, &dead.tree);
+                    dead.drain.abort();
+                    if let Some(sd) = dead.stderr_drain {
+                        sd.abort();
+                    }
                 }
+                None => {}
             }
             self.remove_runtime_files();
         }
@@ -556,12 +564,13 @@ impl NativeDaemon {
         }
         goat2_engine_api::process::scrub_host_runtime_env(&mut std_cmd);
         let adb_addr = goat2_phone::resolve_adb_server_addr();
+        let serve_args = self.guard_toggles.serve_args();
         std_cmd.args(build_serve_args(
             &self.socket_path,
             &self.token_path,
             dex.as_deref(),
             adb_addr.as_deref(),
-            &self.guard_toggles,
+            &serve_args,
         ));
         let mut cmd = tokio::process::Command::from(std_cmd);
         cmd.stdin(Stdio::null())
@@ -599,6 +608,7 @@ impl NativeDaemon {
             Ok(((endpoint, drain), group)) => Ok(Running {
                 child,
                 tree,
+                serve_args,
                 endpoint,
                 drain,
                 stderr_drain,

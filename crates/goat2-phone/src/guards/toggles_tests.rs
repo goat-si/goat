@@ -40,7 +40,10 @@ fn toggles_default_off_and_follow_the_person() {
     let toggles = PhoneGuardToggles::default();
     assert!(!toggles.block_sensitive_apps());
     assert!(!toggles.secure_screen_curtain());
-    assert_eq!(toggles.serve_args(), vec![ALLOW_SENSITIVE_APPS_ARG]);
+    assert_eq!(
+        toggles.serve_args(),
+        vec![ALLOW_SENSITIVE_APPS_ARG, ALLOW_FLAG_SECURE_ARG]
+    );
     toggles.set_block_sensitive_apps(true);
     toggles.set_secure_screen_curtain(true);
     assert!(toggles.serve_args().is_empty());

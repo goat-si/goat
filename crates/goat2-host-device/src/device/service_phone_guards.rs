@@ -167,9 +167,18 @@ mod tests {
         assert!(!toggles.block_sensitive_apps() && !toggles.secure_screen_curtain());
         assert_eq!(
             toggles.serve_args(),
-            vec![goat2_phone::ALLOW_SENSITIVE_APPS_ARG]
+            vec![
+                goat2_phone::ALLOW_SENSITIVE_APPS_ARG,
+                goat2_phone::ALLOW_FLAG_SECURE_ARG
+            ]
         );
         svc.set_block_sensitive_apps(true);
-        assert!(toggles.block_sensitive_apps() && toggles.serve_args().is_empty());
+        assert!(toggles.block_sensitive_apps());
+        assert_eq!(
+            toggles.serve_args(),
+            vec![goat2_phone::ALLOW_FLAG_SECURE_ARG]
+        );
+        svc.set_phone_secure_screen_curtain(true);
+        assert!(toggles.secure_screen_curtain() && toggles.serve_args().is_empty());
     }
 }
