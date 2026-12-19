@@ -13,8 +13,10 @@ enum ConnectionsSheetLayout {
     static let machineSymbolLabel = "Server"
     /// RN `ConnectionStatusDot` at size 8 in the row (`ConnectionEnvironmentRow.tsx:136-145`).
     static let dotSize: CGFloat = 8
-    static let haloSize: CGFloat = 8
-    static let dotBox: CGFloat = 8
+    static let haloSize: CGFloat = dotSize + 4
+    static let dotBox: CGFloat = haloSize + 4
+    /// RN's halo color carries the tone at 0.5 alpha for attention (0.48 online and danger), and the halo view draws at 0.3.
+    static let haloOpacity: Double = 0.3
 }
 
 /// RN `Connections` sheet "Environments" (`ConnectionsRouteScreen.tsx:17-84`): + opens Pair a machine over it, the
@@ -154,7 +156,15 @@ struct ConnectionsSheetRow: View {
     }
 
     /// RN `pulse={isRetrying}` (`ConnectionEnvironmentRow.tsx:102-105, 144`).
-    static func showsHalo(_ status: MachineConnectionStatus) -> Bool { false }
+    static func showsHalo(_ status: MachineConnectionStatus) -> Bool { status == .connecting }
+
+    private static func haloAlpha(_ tone: DotTone) -> Double {
+        switch tone {
+        case .attention: 0.5
+        case .online, .danger: 0.48
+        case .muted: 0.42
+        }
+    }
 
     private func color(_ tone: DotTone) -> Color {
         switch tone {
@@ -163,6 +173,23 @@ struct ConnectionsSheetRow: View {
         case .danger: palette.danger.color
         case .muted: palette.iconMuted.color
         }
+    }
+
+    private var statusDot: some View {
+        let tone = Self.dotTone(record.status)
+        return ZStack {
+            if Self.showsHalo(record.status) {
+                Circle()
+                    .fill(color(tone).opacity(Self.haloAlpha(tone)))
+                    .frame(width: ConnectionsSheetLayout.haloSize, height: ConnectionsSheetLayout.haloSize)
+                    .opacity(ConnectionsSheetLayout.haloOpacity)
+            }
+            Circle()
+                .fill(color(tone))
+                .frame(width: ConnectionsSheetLayout.dotSize, height: ConnectionsSheetLayout.dotSize)
+        }
+        .frame(width: ConnectionsSheetLayout.dotBox, height: ConnectionsSheetLayout.dotBox)
+        .accessibilityHidden(true)
     }
 
     @Environment(\.goatPalette) private var palette
@@ -178,10 +205,7 @@ struct ConnectionsSheetRow: View {
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
-                            Circle()
-                                .fill(color(Self.dotTone(record.status)))
-                                .frame(width: 8, height: 8)
-                                .accessibilityHidden(true)
+                            statusDot
                             Image(systemName: ConnectionsSheetLayout.machineSymbol)
                                 .font(.system(size: 14))
                                 .foregroundStyle(palette.foregroundMuted.color)
