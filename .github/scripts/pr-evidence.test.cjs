@@ -329,6 +329,9 @@ test("Android variant test source sets are tests; variant main source sets still
     "apps/mobile-android/app/src/release/java/si/goat/mobile/DemoLaunch.kt",
     "apps/mobile-android/app/src/testing/java/si/goat/mobile/Harness.kt",
     "apps/mobile-android/app/src/main/java/si/goat/mobile/test/Probe.kt",
+    // A package directory named like a test source set inside a shipping source set is still production.
+    "apps/mobile-android/app/src/main/java/si/goat/src/testDebug/Probe.kt",
+    "apps/mobile-android/app/src/debug/kotlin/src/androidTest/Probe.kt",
   ]) {
     assert.equal(e.nativeProductionPathsChanged([path]), true, path);
     assert.equal(e.assess({...nativeInput, paths: [path]}), "missing_native_screenshot", path);

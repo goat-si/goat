@@ -26,7 +26,8 @@ for the current head, on every base branch. Pull requests opened before the rule
   The native rule applies on any base from `NATIVE_EVIDENCE_FROM_PR` up. `assess` throws when the cutoff, the base ref or
   the number is missing.
 - Native production means every file under the two roots except `apps/mobile-ios/Tests/**`, Android test source sets
-  (`src/test*/**`, `src/androidTest*/**`, so `src/testPreviewDebug` too), Markdown and `.gitignore`. The Gradle wrapper counts because it selects the Gradle that builds
+  (a module's `src/test/` or `src/androidTest/`, or the same name plus a capitalised variant
+  such as `src/testPreviewDebug/`), Markdown and `.gitignore`. The Gradle wrapper counts because it selects the Gradle that builds
   the APK. `.gitignore` is exempt because it only changes what git tracks.
 - The rule tests moved to `triage-rules.yml`, which runs them on the pull request's own files.
 
