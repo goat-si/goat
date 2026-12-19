@@ -207,6 +207,23 @@ impl RunProvenanceTracker {
             .unwrap_or_default()
     }
 
+    /// Every source accumulated across all tracked runs of `thread_id`. Empty when the host tracks
+    /// no run for it, which [TurnProvenance::has_untrusted_or_unknown] treats as untrusted.
+    pub fn thread_provenance(&self, thread_id: &str) -> TurnProvenance {
+        let guard = self.runs.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out = TurnProvenance::default();
+        for ((tid, _), entry) in guard.iter() {
+            if tid == thread_id {
+                for source in &entry.sources {
+                    if !out.sources.contains(source) {
+                        out.sources.push(*source);
+                    }
+                }
+            }
+        }
+        out
+    }
+
     pub fn clear_run(&self, thread_id: &str, run_id: &str) {
         let mut guard = self.runs.lock().unwrap_or_else(|e| e.into_inner());
         guard.remove(&(thread_id.to_owned(), run_id.to_owned()));
@@ -295,6 +312,8 @@ pub enum ProvenanceApprovalError {
     ApprovalHashMismatch,
     #[error("approval_persistence_failed: {0}")]
     PersistenceFailed(String),
+    #[error("approval_scope_not_offered: this card does not offer that approval scope")]
+    ScopeNotOffered,
 }
 
 #[derive(Debug, Clone)]
@@ -356,44 +375,38 @@ impl HumanConnectorApprovalStore {
         preview: ConnectorApprovalPreview,
         frozen_install_manifest: Option<ConnectorManifestRecord>,
     ) -> String {
-        let (id, connector_id, approval_hash, expires_at_ms) = match &preview {
-            ConnectorApprovalPreview::InstallPreview {
-                approval_id,
-                connector_id,
-                approval_hash,
-                expires_at_ms,
-                ..
-            } => (
-                approval_id.clone(),
-                connector_id.clone(),
-                approval_hash.clone(),
-                *expires_at_ms,
-            ),
-            ConnectorApprovalPreview::DraftToSend {
-                approval_id,
-                connector_id,
-                approval_hash,
-                expires_at_ms,
-                ..
-            } => (
-                approval_id.clone(),
-                connector_id.clone(),
-                approval_hash.clone(),
-                *expires_at_ms,
-            ),
-        };
+        let (id, entry) = pending_entry(preview, frozen_install_manifest);
         let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-        guard.insert(
-            id.clone(),
-            PendingEntry {
-                preview,
-                connector_id,
-                approval_hash,
-                expires_at_ms,
-                frozen_install_manifest,
-            },
-        );
+        guard.insert(id.clone(), entry);
         id
+    }
+
+    /// Lane W2-B12: one live card per identical held action. Returns the open, unexpired pending
+    /// card `same` accepts (never one whose approval id is in `taken`); else, when
+    /// `receipt_live` reports an unspent receipt for the action, `None` (it was approved
+    /// meanwhile); else registers `preview`. All under the pending lock, which a decision also
+    /// holds while it issues its receipt and removes its card, so a card and the receipt of an
+    /// identical action never both appear, and two concurrent identical holds share a card.
+    pub fn reuse_open_or_register(
+        &self,
+        preview: ConnectorApprovalPreview,
+        taken: &std::collections::HashSet<String>,
+        same: impl Fn(&ConnectorApprovalPreview) -> bool,
+        receipt_live: &dyn Fn() -> bool,
+        now_ms: i64,
+    ) -> Option<ConnectorApprovalPreview> {
+        let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, open)) = guard.iter().find(|(id, e)| {
+            e.expires_at_ms >= now_ms && !taken.contains(id.as_str()) && same(&e.preview)
+        }) {
+            return Some(open.preview.clone());
+        }
+        if receipt_live() {
+            return None;
+        }
+        let (id, entry) = pending_entry(preview.clone(), None);
+        guard.insert(id, entry);
+        Some(preview)
     }
 
     /// Lists non-expired pending approvals for UI / owner-phone display.
@@ -519,4 +532,49 @@ impl HumanConnectorApprovalStore {
         }
         ok
     }
+}
+
+/// The pending-map entry for `preview`, keyed by its approval id.
+fn pending_entry(
+    preview: ConnectorApprovalPreview,
+    frozen_install_manifest: Option<ConnectorManifestRecord>,
+) -> (String, PendingEntry) {
+    let (id, connector_id, approval_hash, expires_at_ms) = match &preview {
+        ConnectorApprovalPreview::InstallPreview {
+            approval_id,
+            connector_id,
+            approval_hash,
+            expires_at_ms,
+            ..
+        }
+        | ConnectorApprovalPreview::DraftToSend {
+            approval_id,
+            connector_id,
+            approval_hash,
+            expires_at_ms,
+            ..
+        }
+        | ConnectorApprovalPreview::ExternalAction {
+            approval_id,
+            connector_id,
+            approval_hash,
+            expires_at_ms,
+            ..
+        } => (
+            approval_id.clone(),
+            connector_id.clone(),
+            approval_hash.clone(),
+            *expires_at_ms,
+        ),
+    };
+    (
+        id,
+        PendingEntry {
+            preview,
+            connector_id,
+            approval_hash,
+            expires_at_ms,
+            frozen_install_manifest,
+        },
+    )
 }

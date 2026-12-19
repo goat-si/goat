@@ -7,8 +7,7 @@ import si.goat.mobile.features.pullrequests.data.PreviewPullRequestFixtures as F
  * In-memory [PullRequestCoreCalls] for Preview builds and tests. Writes change the demo state so a screen shows
  * the result of its own action; nothing leaves the device.
  */
-class PreviewPullRequestCalls(environmentIds: Map<String, String> = emptyMap()) : PullRequestCoreCalls {
-    private val environments = Fx.environments.map { it.copy(id = environmentIds[it.id] ?: it.id) }
+class PreviewPullRequestCalls(private val hosts: PreviewPullRequestHosts = PreviewPullRequestHosts()) : PullRequestCoreCalls {
     private val lock = Any()
     private val entries = Fx.entries.associateBy { key(it.repository, it.number) }.toMutableMap()
     private val bodies = mutableMapOf<String, String>()
@@ -22,17 +21,23 @@ class PreviewPullRequestCalls(environmentIds: Map<String, String> = emptyMap()) 
     private fun key(ref: PullRequestRef) = key(ref.repository, ref.number)
 
     private fun <T> ok(value: T): CoreValueResult<T> = CoreValueResult.Success(value)
-    private fun offline(environmentId: String): CoreValueResult.Failure? =
-        if (environments.none { it.id == environmentId && it.connected }) {
-            CoreValueResult.Failure("This environment is offline.", isUnavailable = true)
-        } else {
-            null
+    private fun environments(): List<PullRequestEnvironment> = Fx.environmentsFor(hosts.current())
+
+    private fun offline(environmentId: String): CoreValueResult.Failure? {
+        val environment = environments().firstOrNull { it.id == environmentId }
+        return when {
+            environment == null -> CoreValueResult.Failure("This environment is not paired.", isUnavailable = true)
+            !environment.connected -> CoreValueResult.Failure("This environment is offline.", isUnavailable = true)
+            else -> null
         }
+    }
 
     private inline fun <T> withEntry(ref: PullRequestRef, block: (PullRequestListEntry) -> CoreValueResult<T>): CoreValueResult<T> =
         synchronized(lock) {
             offline(ref.environmentId)?.let { return it }
-            val entry = entries[key(ref)] ?: return CoreValueResult.Failure("Pull request #${ref.number} was not found.")
+            // The demo pull requests live on the Mac Studio; other machines have none.
+            val entry = entries[key(ref)]?.takeIf { ref.environmentId == Fx.OFFICE }
+                ?: return CoreValueResult.Failure("Pull request #${ref.number} was not found.")
             block(entry)
         }
 
@@ -42,14 +47,14 @@ class PreviewPullRequestCalls(environmentIds: Map<String, String> = emptyMap()) 
     private fun reviewersOf(ref: PullRequestRef): List<PullRequestActor> =
         requestedReviewers[key(ref)] ?: listOf(Fx.actors.first { it.login == "leo" })
 
-    override suspend fun loadPullRequestEnvironments(): CoreValueResult<List<PullRequestEnvironment>> = ok(environments)
+    override suspend fun loadPullRequestEnvironments(): CoreValueResult<List<PullRequestEnvironment>> = ok(environments())
 
     override suspend fun listPullRequests(environmentId: String, input: PullRequestListInput): CoreValueResult<PullRequestListResult> =
         synchronized(lock) {
             offline(environmentId)?.let { return it }
             val query = input.query?.trim()?.lowercase()
             val filters = input.filters ?: PullRequestListFilters()
-            val rows = entries.values.filter { entry ->
+            val rows = if (environmentId != Fx.OFFICE) emptyList() else entries.values.filter { entry ->
                 matchesState(entry, input.state) &&
                     when (input.involvement ?: PullRequestInvolvement.ALL) {
                         PullRequestInvolvement.ALL -> true
@@ -373,11 +378,13 @@ class PreviewPullRequestCalls(environmentIds: Map<String, String> = emptyMap()) 
     override suspend fun loadThreadPullRequests(environmentId: String, threadId: String): CoreValueResult<List<ThreadPullRequestLink>> =
         synchronized(lock) {
             offline(environmentId)?.let { return it }
-            ok(linksOf(threadId))
+            ok(linksOf(environmentId, threadId))
         }
 
-    private fun linksOf(threadId: String): List<ThreadPullRequestLink> =
-        threadLinks.getOrPut(threadId) { PreviewPullRequestActivity.threadLinks(entries.values.toList()) }
+    private fun linksOf(environmentId: String, threadId: String): List<ThreadPullRequestLink> =
+        threadLinks.getOrPut(threadId) {
+            if (environmentId == Fx.OFFICE) PreviewPullRequestActivity.threadLinks(entries.values.toList()) else emptyList()
+        }
 
     override suspend fun linkThreadPullRequest(environmentId: String, threadId: String, input: String): CoreValueResult<Unit> =
         synchronized(lock) {
@@ -385,7 +392,7 @@ class PreviewPullRequestCalls(environmentIds: Map<String, String> = emptyMap()) 
             val number = input.trim().substringAfterLast('/').trimStart('#').toIntOrNull()
             val entry = entries.values.firstOrNull { it.number == number || it.url == input.trim() }
                 ?: return CoreValueResult.Failure("Use a pull request URL, 123, or #123.")
-            val links = linksOf(threadId)
+            val links = linksOf(environmentId, threadId)
             if (links.none { it.url == entry.url }) {
                 threadLinks[threadId] = links + PreviewPullRequestActivity.link(entry, ThreadPullRequestLinkSource.MANUAL)
             }
@@ -395,7 +402,7 @@ class PreviewPullRequestCalls(environmentIds: Map<String, String> = emptyMap()) 
     override suspend fun unlinkThreadPullRequest(environmentId: String, threadId: String, url: String): CoreValueResult<Unit> =
         synchronized(lock) {
             offline(environmentId)?.let { return it }
-            threadLinks[threadId] = linksOf(threadId).filter { it.url != url }
+            threadLinks[threadId] = linksOf(environmentId, threadId).filter { it.url != url }
             ok(Unit)
         }
 
@@ -406,7 +413,7 @@ class PreviewPullRequestCalls(environmentIds: Map<String, String> = emptyMap()) 
         watching: Boolean,
     ): CoreValueResult<Unit> = synchronized(lock) {
         offline(environmentId)?.let { return it }
-        threadLinks[threadId] = linksOf(threadId).map { if (it.url == url) it.copy(watching = watching) else it }
+        threadLinks[threadId] = linksOf(environmentId, threadId).map { if (it.url == url) it.copy(watching = watching) else it }
         ok(Unit)
     }
 }

@@ -17,13 +17,14 @@ mod rules;
 mod spans;
 
 use rules::{CompiledRule, RULES};
-use spans::redact_snapshot;
+use spans::{find_first_rule_match, redact_snapshot};
 
 /// Exact values handed to running children, redacted by every call below while registered.
 pub mod live;
 pub use live::{
-    LiveSecret, LiveSecretGroup, MIN_LIVE_SECRET_BYTES, StreamingRedactor, live_secret_count,
-    max_live_secret_len, redact_live_values, register_live_secret, register_live_secret_variants,
+    LiveSecret, LiveSecretGroup, MIN_LIVE_SECRET_BYTES, StreamingRedactor,
+    find_first_live_secret_offset, live_secret_count, max_live_secret_len, redact_live_values,
+    register_live_secret, register_live_secret_variants,
 };
 /// Child `argv` scrubbing before persisting shell traces, audit records, or spill files.
 pub mod argv;
@@ -243,6 +244,43 @@ pub fn insert_apart(
 /// The marker every redaction writes.
 pub fn replacement() -> &'static str {
     &RULES.replacement
+}
+
+/// Which subset of the base secret-redaction ruleset to evaluate during outbound upload inspection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecretMatchScope {
+    /// All base rules from `rules.json` (`text` rules), matching [redact_text].
+    AllText,
+    /// Only high-confidence secret patterns (PEM keys, JWTs, prefixed provider API keys/tokens),
+    /// skipping text-context heuristics and Luhn digit runs that false-positive on compiled
+    /// binary string tables and numeric constants.
+    HighConfidenceOnly,
+}
+
+/// Metadata for the first matched secret rule (never carries matched secret bytes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SecretMatch {
+    pub rule_id: &'static str,
+    pub start: usize,
+    pub end: usize,
+}
+
+/// Finds the earliest base-ruleset match in `text` under `scope`, returning its rule ID and byte
+/// span without mutating `text` or echoing matched bytes. Does not inspect registered live secrets
+/// (use [find_first_live_secret_offset] for live-secret checks).
+pub fn find_first_secret_match(text: &str, scope: SecretMatchScope) -> Option<SecretMatch> {
+    let high_confidence_only = matches!(scope, SecretMatchScope::HighConfidenceOnly);
+    find_first_rule_match(
+        text.as_bytes(),
+        &RULES.text,
+        RULES.replacement.as_bytes(),
+        high_confidence_only,
+    )
+    .map(|(rule_id, start, end)| SecretMatch {
+        rule_id,
+        start,
+        end,
+    })
 }
 
 #[cfg(test)]

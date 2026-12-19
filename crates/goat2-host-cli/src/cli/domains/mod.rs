@@ -13,4 +13,5 @@ pub mod schedule_cmd;
 pub mod secret_cmd;
 pub mod ssh_cmd;
 pub mod storage_cmd;
+pub mod voters_cmd;
 pub mod wait_cmd;

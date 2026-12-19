@@ -242,6 +242,18 @@ impl SessionCapabilityMask {
             || (self.code_mode_listed && !prev.code_mode_listed)
             || (self.phone_use_enabled && !prev.phone_use_enabled)
     }
+
+    /// Turns off each capability whose built-in skill `scope` (the owning bot's skill limits) does
+    /// not allow, so a live settings change never brings a denied skill into a session (B-14).
+    pub fn keep_to_scope(self, scope: &goat2_engine_api::SkillScope) -> Self {
+        Self {
+            screen_capable: self.screen_capable && scope.allows("screen-code"),
+            browser_capable: self.browser_capable && scope.allows("browser"),
+            computer_use_enabled: self.computer_use_enabled && scope.allows("computer-use"),
+            code_mode_listed: self.code_mode_listed && scope.allows("code-mode"),
+            phone_use_enabled: self.phone_use_enabled && scope.allows("phone-use"),
+        }
+    }
 }
 
 /// Resolves which capability-gated built-in skills are active for a session
@@ -537,7 +549,14 @@ pub fn build_session_skills(
     let builtin_root = data_dir.join(BUILTIN_SKILLS_DIR_NAME);
     let os_profile = HostOsProfile::current();
 
-    let mut out = SessionSkills::default();
+    // B-14: drivers check a skill in this folder by its GOAT name (`goat:<folder>`).
+    let goat_skills_dir = super::GlobalSkills::for_data_dir(data_dir)
+        .dir()
+        .to_path_buf();
+    let mut out = SessionSkills {
+        goat_skills_dir: Some(goat_skills_dir),
+        ..Default::default()
+    };
     let has_screen_code = active.contains(&BuiltInSkillName::ScreenCode);
     let has_browser = active.contains(&BuiltInSkillName::Browser);
     let has_cua = active.contains(&BuiltInSkillName::ComputerUse);
@@ -662,6 +681,21 @@ pub fn materialize_capability_delta(
     current: SessionCapabilityMask,
     listed: impl Fn(&str) -> bool,
 ) -> Option<String> {
+    let all = goat2_engine_api::SkillScope::All;
+    materialize_capability_delta_in_scope(data_dir, prev, current, listed, &all)
+}
+
+/// [materialize_capability_delta] within a session's skill limits (B-14): the masks are kept to
+/// `scope` first, and the shared `screen-code` section that browser and computer use bring along
+/// is left out when `scope` denies it.
+pub fn materialize_capability_delta_in_scope(
+    data_dir: &Path,
+    prev: SessionCapabilityMask,
+    current: SessionCapabilityMask,
+    listed: impl Fn(&str) -> bool,
+    scope: &goat2_engine_api::SkillScope,
+) -> Option<String> {
+    let (prev, current) = (prev.keep_to_scope(scope), current.keep_to_scope(scope));
     let added_cua = current.computer_use_enabled && !prev.computer_use_enabled;
     let added_browser = current.browser_capable && !prev.browser_capable;
     let added_screen = current.screen_capable && !prev.screen_capable;
@@ -729,7 +763,7 @@ pub fn materialize_capability_delta(
         sections.push(section);
     }
 
-    if added_cua || added_browser || added_screen {
+    if (added_cua || added_browser || added_screen) && scope.allows("screen-code") {
         let dir = builtin_root.join("screen-code");
         materialize_skill_references(&dir, os_profile, true, true, true, true);
         let mut section = SCREEN_CODE_SKILL_CORE.to_owned();

@@ -117,14 +117,17 @@ data class AppPreferences(
                 dynamicColorEnabled
             )
 
-    fun withThemeId(rawThemeId: String): AppPreferences {
-        val normalized = normalizeThemeId(rawThemeId)
-        return copy(
-            themeId = normalized,
-            lightThemeId = normalized,
-            darkThemeId = normalized,
-            dynamicColorEnabled = normalized == MATERIAL_YOU_THEME_ID,
-        )
+    @Deprecated(
+        message = "Updates only the active appearance; use withThemeIdForAppearance(darkTheme, rawThemeId) so Light and Dark themes are updated independently.",
+        replaceWith = ReplaceWith("withThemeIdForAppearance(darkTheme, rawThemeId)"),
+    )
+    fun withThemeId(rawThemeId: String, systemDarkTheme: Boolean = false): AppPreferences {
+        val activeDark = when (themeMode) {
+            AppThemeMode.DARK -> true
+            AppThemeMode.LIGHT -> false
+            AppThemeMode.SYSTEM -> systemDarkTheme
+        }
+        return withThemeIdForAppearance(darkTheme = activeDark, rawThemeId = rawThemeId)
     }
 
     fun withThemeIdForAppearance(darkTheme: Boolean, rawThemeId: String): AppPreferences {
@@ -146,7 +149,12 @@ data class AppPreferences(
 
     fun withDynamicColorEnabled(enabled: Boolean): AppPreferences {
         if (enabled) {
-            return withThemeId(MATERIAL_YOU_THEME_ID)
+            return copy(
+                themeId = MATERIAL_YOU_THEME_ID,
+                lightThemeId = MATERIAL_YOU_THEME_ID,
+                darkThemeId = MATERIAL_YOU_THEME_ID,
+                dynamicColorEnabled = true,
+            )
         }
         val nextLight = normalizeThemeId(lightThemeId).let {
             if (it == MATERIAL_YOU_THEME_ID) DEFAULT_THEME_ID else it

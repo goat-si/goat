@@ -394,6 +394,8 @@ pub enum CliCommand {
     MachinesDecommissions {
         node_id: Option<String>,
     },
+    /// `goat2 machines voters status|set|demote|promote` (#6394).
+    MachinesVoters(crate::cli::domains::voters_cmd::VotersCli),
     ComputerUse {
         enabled: bool,
     },

@@ -1,5 +1,6 @@
 package si.goat.mobile.features.pullrequests.sheets
 
+import si.goat.mobile.features.pullrequests.previewClientWithOfflineMachine
 import android.app.Activity
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -28,7 +29,6 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.MainActivity
 import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.PreviewGoatCoreClient
 import si.goat.mobile.features.pullrequests.data.ChangeRequestTerminology
 import si.goat.mobile.features.pullrequests.data.PendingReviewComment
 import si.goat.mobile.features.pullrequests.data.PullRequestActor
@@ -53,7 +53,7 @@ import si.goat.mobile.ui.theme.GoatTheme
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xxhdpi")
 class PullRequestSheetsHeadlessRenderTest {
 
-    private val target = PullRequestTarget("env-office", "proj-goat", "goat-si/goat", 6537)
+    private val target = PullRequestTarget("host-mac-lan", "proj-goat", "goat-si/goat", 6537)
     private val headSha = "a66bf5f200006537"
 
     private fun idle() {
@@ -61,7 +61,7 @@ class PullRequestSheetsHeadlessRenderTest {
     }
 
     private fun screens(): List<Pair<String, () -> (@Composable () -> Unit)>> {
-        val client = PreviewGoatCoreClient()
+        val client = previewClientWithOfflineMachine()
         val detail = kotlinx.coroutines.runBlocking {
             (client.loadPullRequestDetail(target.ref) as CoreValueResult.Success).value
         }

@@ -1,98 +1,33 @@
 //! One durable intent per automatic fleet. Its desired-state generation is the unique
 //! transition ID. A uniform target is the completion record, including after a lost reply.
 //! Only the coordinator can submit this reserved key. Peers supply format claims for themselves.
+use super::auto_view::{
+    Bindings, INTENT_KEY, Intent, Leader, LogId, Messages, View, Voters, refused,
+};
 use super::*;
-use crate::state::{HubCommand, HubDirty, HubTransfer};
+use crate::state::{HubCommand, HubDirty};
 use openraft::storage::RaftStateMachine;
-use openraft::type_config::alias::{CommittedLeaderIdOf, LogIdOf, StoredMembershipOf};
+use openraft::type_config::alias::StoredMembershipOf;
 use openraft::{EntryPayload, Membership, Precondition};
-use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-const INTENT_KEY: &str = "control/auto-membership";
-type Voters = BTreeSet<NodeId>;
-type Bindings = BTreeMap<NodeId, BasicNode>;
-type Messages = BTreeMap<MachineId, String>;
-type Leader = CommittedLeaderIdOf<TypeConfig>;
-type LogId = LogIdOf<TypeConfig>;
-
-fn refused(reason: impl fmt::Display) -> ProposeError {
-    ProposeError::NotConfirmed(reason.to_string())
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Intent {
-    base: LogId,
-    old: Voters,
-    new: Voters,
-    nodes: Bindings,
-    replacement: Option<HubTransfer>,
-}
-
-struct View {
-    leader: Leader,
-    log: LogId,
-    sets: Vec<Voters>,
-    nodes: Bindings,
-    generation: Option<u64>,
-    pending: Option<Intent>,
-    transfer: Option<HubTransfer>,
-}
-
-impl View {
-    fn validate(&self, target: &Voters) -> Result<(), ProposeError> {
-        if !matches!(target.len(), 1 | 3 | 5) {
-            return Err(ProposeError::VoterCount(target.len()));
-        }
-        if target.len() < self.sets[0].len() {
-            return Err(refused("automatic voter shrink is prohibited"));
-        }
-        if !target.iter().all(|id| self.nodes.contains_key(id)) {
-            return Err(refused("voter must already be admitted"));
-        }
-        Ok(())
-    }
-
-    fn joint(&self) -> Result<&Intent, ProposeError> {
-        self.pending
-            .as_ref()
-            .filter(|_| self.sets.len() == 2)
-            .ok_or_else(|| refused("joint entry not applied"))
-    }
-
-    // Never trust fields supplied by a remote caller. Reconstruct the complete expected
-    // message from local applied state. The coordinator authenticates the transport identity.
-    fn messages(&self, lineage: &LineageId, kind: &str) -> Result<Messages, ProposeError> {
-        let intent = self.joint()?;
-        intent
-            .new
-            .difference(&intent.old)
-            .map(|id| {
-                let message = serde_json::to_string(&(
-                    kind,
-                    lineage,
-                    self.leader,
-                    self.generation,
-                    self.log,
-                    intent,
-                    id,
-                ))
-                .map_err(refused)?;
-                Ok((self.nodes[id].addr.clone(), message))
-            })
-            .collect()
-    }
-}
-
 impl ControlNode {
-    /// Begin one promotion or replacement. A returned map contains a challenge per incoming
-    /// voter, keyed by authenticated machine. None means the target is already uniform.
+    /// Begin one automatic promotion or Hub-transfer replacement. Never shrinks voters.
     pub async fn auto_begin_voters(
         &self,
         voters: BTreeSet<NodeId>,
     ) -> Result<Option<BTreeMap<String, String>>, ProposeError> {
-        self.auto_change(Some(voters)).await
+        self.auto_change(Some(voters), false).await
+    }
+
+    /// Begin an explicit operator-requested voter change (demote/shrink, swap, or promote).
+    /// Preserves odd quorum (1, 3, or 5), keeps the active Hub owner voting, refuses workers
+    /// and in-flight Hub transfers, and requires durable joint acks before committing uniform.
+    pub async fn auto_begin_explicit_voters(
+        &self,
+        voters: BTreeSet<NodeId>,
+    ) -> Result<Option<BTreeMap<String, String>>, ProposeError> {
+        self.auto_change(Some(voters), true).await
     }
 
     /// Recover the committed intent even if the leader crashed before appending joint.
@@ -100,15 +35,61 @@ impl ControlNode {
     pub async fn auto_resume_voters(
         &self,
     ) -> Result<Option<BTreeMap<String, String>>, ProposeError> {
-        self.auto_change(None).await
+        self.auto_change(None, false).await
+    }
+
+    /// Returns `(demoted_machines, promoted_machines)` for any pending non-replacement voter
+    /// transition so callers can idempotently reconcile `VOTER_STANDBY_KEY` before committing the
+    /// uniform membership (including during `auto_resume_voters` crash recovery).
+    pub async fn auto_pending_voter_standby_delta(
+        &self,
+    ) -> Result<Option<(BTreeSet<String>, BTreeSet<String>)>, ProposeError> {
+        let view = self.auto_leader_view().await?;
+        let Some(intent) = view.pending.as_ref() else {
+            return Ok(None);
+        };
+        if intent.replacement.is_some() {
+            return Ok(None);
+        }
+        let name = |id: &NodeId| view.nodes.get(id).map(|n| n.addr.clone());
+        let demoted = intent
+            .old
+            .difference(&intent.new)
+            .filter_map(name)
+            .collect();
+        let promoted = intent.new.iter().filter_map(name).collect();
+        Ok(Some((demoted, promoted)))
+    }
+
+    /// Returns true if an automatic or explicit voter membership transition is currently pending
+    /// (including an un-cancelled stale pre-joint explicit intent awaiting durable cancellation).
+    pub async fn auto_has_pending_voters(&self) -> bool {
+        self.auto_view()
+            .await
+            .is_ok_and(|v| v.pending.is_some() || v.stale_explicit_intent)
     }
 
     async fn auto_change(
         &self,
         requested: Option<Voters>,
+        explicit: bool,
     ) -> Result<Option<Messages>, ProposeError> {
         let _gate = self.format_gate.lock().await;
         let mut view = self.auto_leader_view().await?;
+        if view.stale_explicit_intent {
+            let cmd = Command::DesiredSet {
+                key: INTENT_KEY.into(),
+                spec_json: serde_json::to_string(&Intent::cancelled(&view)).map_err(refused)?,
+                expected: view.generation,
+            };
+            let (_, Response::Desired { generation }) = self.propose(cmd).await? else {
+                return Err(refused("stale voter intent cancellation was not committed"));
+            };
+            view = self.auto_leader_view().await?;
+            if view.generation != Some(generation) || view.stale_explicit_intent {
+                return Err(refused("voter intent changed during cancellation"));
+            }
+        }
         if let Some(intent) = &view.pending {
             if requested
                 .as_ref()
@@ -120,14 +101,25 @@ impl ControlNode {
             let Some(new) = requested else {
                 return Ok(None);
             };
-            view.validate(&new)?;
+            view.validate(&new, explicit)?;
             let old = &view.sets[0];
             if *old == new {
                 return Ok(None);
             }
-            self.formats_at_least(old.union(&new).copied(), ENTRY_VERSION)
-                .await?;
-            let replacement = if old.is_subset(&new) {
+            if explicit {
+                if view.transfer.is_some() {
+                    return Err(refused("Hub transfer in progress"));
+                }
+                self.read(|s| view.check_explicit_targets(s, &new)).await?;
+            }
+            if explicit && !old.is_subset(&new) {
+                self.formats_at_least(new.iter().copied(), ENTRY_VERSION)
+                    .await?;
+            } else {
+                self.formats_at_least(old.union(&new).copied(), ENTRY_VERSION)
+                    .await?;
+            }
+            let replacement = if old.is_subset(&new) || explicit {
                 None
             } else {
                 let transfer = view
@@ -138,7 +130,7 @@ impl ControlNode {
                             && new.difference(old).count() == 1
                             && new
                                 .difference(old)
-                                .any(|id| view.nodes[id].addr == t.target)
+                                .any(|id| view.nodes.get(id).is_some_and(|n| n.addr == t.target))
                     })
                     .ok_or_else(|| refused("voter replacement requires a prepared Hub transfer"))?;
                 Some(transfer.clone())
@@ -168,8 +160,13 @@ impl ControlNode {
             .pending
             .as_ref()
             .ok_or_else(|| refused("missing voter intent"))?;
-        self.formats_at_least(intent.old.union(&intent.new).copied(), ENTRY_VERSION)
-            .await?;
+        if intent.replacement.is_none() && !intent.old.is_subset(&intent.new) {
+            self.formats_at_least(intent.new.iter().copied(), ENTRY_VERSION)
+                .await?;
+        } else {
+            self.formats_at_least(intent.old.union(&intent.new).copied(), ENTRY_VERSION)
+                .await?;
+        }
         if view.sets.len() == 1 {
             #[cfg(test)]
             self.gate_paused(GateStep::VotersChecked).await;
@@ -248,8 +245,13 @@ impl ControlNode {
         if receipts != view.messages(&self.lineage, "durable-v1")? {
             return Err(refused("missing or mismatched joint acknowledgments"));
         }
-        self.formats_at_least(intent.old.union(&intent.new).copied(), ENTRY_VERSION)
-            .await?;
+        if intent.replacement.is_none() && !intent.old.is_subset(&intent.new) {
+            self.formats_at_least(intent.new.iter().copied(), ENTRY_VERSION)
+                .await?;
+        } else {
+            self.formats_at_least(intent.old.union(&intent.new).copied(), ENTRY_VERSION)
+                .await?;
+        }
         self.auto_append(&view, vec![intent.new.clone()], view.nodes.clone())
             .await?;
         Ok(())
@@ -265,6 +267,7 @@ impl ControlNode {
         let gate = self.format_gate.lock().await;
         let view = self.auto_leader_view().await?;
         if view.pending.is_some()
+            || view.stale_explicit_intent
             || machine.trim().is_empty()
             || machine.len() > MAX_METADATA_STRING_BYTES
             || self
@@ -344,7 +347,10 @@ impl ControlNode {
             let Some(node) = view.nodes.get(&id) else {
                 return Ok(false);
             };
-            if view.sets.iter().any(|set| set.contains(&id)) || view.pending.is_some() {
+            if view.sets.iter().any(|set| set.contains(&id))
+                || view.pending.is_some()
+                || view.stale_explicit_intent
+            {
                 return Err(refused("voter or pending voter transition"));
             }
             let release = self.learner_release(&view, &node.addr).await?;
@@ -526,6 +532,7 @@ impl ControlNode {
             nodes,
             generation: record.as_ref().map(|d| d.generation),
             pending: None,
+            stale_explicit_intent: false,
             transfer,
         };
         let Some(record) = record else {
@@ -546,7 +553,18 @@ impl ControlNode {
                 return Ok(view);
             }
             [current] if *current == intent.old && cancelled => return Ok(view),
-            [current] if *current == intent.old && log == intent.base => {}
+            [current] if *current == intent.old && log == intent.base => {
+                if intent.replacement.is_none()
+                    && ((!intent.old.is_subset(&intent.new) && view.transfer.is_some())
+                        || self
+                            .read(|s| view.check_explicit_targets(s, &intent.new))
+                            .await
+                            .is_err())
+                {
+                    view.stale_explicit_intent = true;
+                    return Ok(view);
+                }
+            }
             [old, new]
                 if *old == intent.old
                     && *new == intent.new
@@ -557,7 +575,7 @@ impl ControlNode {
         if view.nodes != intent.nodes {
             return Err(refused("voter bindings changed during transition"));
         }
-        view.validate(&intent.new)?;
+        view.validate(&intent.new, true)?;
         view.pending = Some(intent);
         Ok(view)
     }

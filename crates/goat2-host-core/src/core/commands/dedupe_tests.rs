@@ -2755,6 +2755,136 @@ async fn update_settings_persists_and_broadcasts_final_confirm_default_false() {
     assert!(!watch_rx.borrow().final_confirm);
 }
 
+#[tokio::test]
+async fn notification_scope_patch_persists_and_gets() {
+    use crate::push::doorbell::{HostOutputGate, OutputGate};
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = crate::store::LaneAStore::open_unsynced(dir.path()).unwrap();
+    let host = Host::open(
+        crate::core::HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+        Arc::new(store),
+        Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+        crate::stall::StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    let mut notifications = serde_json::to_value(host.inner.settings.get().notifications).unwrap();
+    notifications["agentScope"] = serde_json::json!("owned_agents_only");
+    let patch: Command = serde_json::from_value(serde_json::json!({
+        "type": "update_settings", "reqId": "scope", "clientRequestId": "scope", "notifications": notifications
+    })).unwrap();
+    host.command(patch).await.unwrap();
+    assert_eq!(
+        host.inner.settings.get().notifications.agent_scope(),
+        goat2_contracts::AgentNotificationScope::OwnedAgentsOnly
+    );
+    let disk: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("settings.json")).unwrap()).unwrap();
+    assert_eq!(
+        disk["settings"]["notifications"]["agentScope"],
+        "owned_agents_only"
+    );
+    let reloaded: goat2_contracts::HostSettingsFile = serde_json::from_value(disk).unwrap();
+    assert_eq!(
+        reloaded.settings.notifications.agent_scope(),
+        goat2_contracts::AgentNotificationScope::OwnedAgentsOnly
+    );
+    let gate = HostOutputGate(Arc::downgrade(&host.inner));
+    assert!(
+        !gate
+            .allowed(&goat2_contracts::ThreadId::new("missing"))
+            .await
+    );
+    assert_eq!(
+        gate.badge_hint(crate::push::sign::PushKind::NeedsYou),
+        Some(0)
+    );
+}
+
+/// B-18: under "Only my agents" the doorbell admits the owner's own thread and refuses a thread of an
+/// organization bot, which "All agents" lets through to the usual output checks.
+#[tokio::test]
+async fn owned_agents_only_refuses_a_foreign_bot_thread_at_admission() {
+    use crate::push::doorbell::{HostOutputGate, OutputGate};
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = crate::store::LaneAStore::open_unsynced(dir.path()).unwrap();
+    let host = Host::open(
+        crate::core::HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+        Arc::new(store),
+        Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+        crate::stall::StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    let face = goat2_contracts::BotFace {
+        shape: "circle".into(),
+        color: "blue".into(),
+        goat: false,
+        image_url: None,
+        image_crop: None,
+    };
+    let org = crate::bot::registry::create_bot(
+        &host,
+        "org".into(),
+        "test".into(),
+        face,
+        crate::core::test_hosts::selection(),
+        goat2_contracts::BotRole::Member,
+    )
+    .unwrap()
+    .bot_id;
+    crate::bot::registry::update_bot(&host, &org, |b| {
+        b.trust_origin = goat2_contracts::bot::BotTrustOrigin::Organization;
+    })
+    .unwrap();
+    let thread = |kind, bot_id| {
+        crate::core::commands::create_thread(
+            &host,
+            None,
+            crate::core::commands::NewThread {
+                project_id: None,
+                kind,
+                side_chat_of: None,
+                title: "t".into(),
+                bot_id,
+                parent: None,
+                launched_by: None,
+                bot_work_kind: None,
+                engine: goat2_contracts::EngineConfig {
+                    interaction_mode: None,
+                    provider_instance_id: "codex".into(),
+                    model_selection: crate::core::test_hosts::selection(),
+                    runtime_mode: goat2_contracts::RuntimeMode::FullAccess,
+                    cwd: "/tmp".into(),
+                },
+            },
+        )
+        .unwrap()
+        .id
+    };
+    let mine = thread(goat2_contracts::ThreadKind::User, None);
+    let foreign = thread(goat2_contracts::ThreadKind::Bot, Some(org));
+    let gate = HostOutputGate(Arc::downgrade(&host.inner));
+    let all_agents_foreign = gate.allowed(&foreign).await;
+    host.inner
+        .settings
+        .update(|s| {
+            s.notifications.agent_scope =
+                Some(goat2_contracts::AgentNotificationScope::OwnedAgentsOnly);
+        })
+        .unwrap();
+    assert!(
+        gate.allowed(&mine).await,
+        "the owner's own thread still alerts"
+    );
+    assert!(
+        !gate.allowed(&foreign).await,
+        "an organization bot's thread is refused"
+    );
+    assert!(
+        all_agents_foreign,
+        "All agents leaves the foreign bot to the usual checks"
+    );
+}
+
 /// Part 6A-4: the person's agent browser access switch persists, broadcasts, and reaches the
 /// screen supervisor's live browser policy without a restart.
 #[tokio::test]

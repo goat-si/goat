@@ -335,6 +335,12 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "channel_oauth_complete_input" => roundtrip::<ChannelOAuthCompleteInput>(value),
         "bot_channel_op" => roundtrip::<BotChannelOp>(value),
         "bot_channel_result" => roundtrip::<BotChannelResult>(value),
+        "bot_api_op" => roundtrip::<goat2_contracts::bot_api::BotApiOp>(value),
+        "bot_api_result" => roundtrip::<goat2_contracts::bot_api::BotApiResult>(value),
+        "bot_api_post_request" => roundtrip::<goat2_contracts::bot_api::BotApiPostRequest>(value),
+        "bot_api_message_response" => {
+            roundtrip::<goat2_contracts::bot_api::BotApiMessageResponse>(value)
+        }
         "owner_profile" => roundtrip::<OwnerProfile>(value),
         "account_state" => roundtrip::<AccountState>(value),
         "entitlement_snapshot" => roundtrip::<EntitlementSnapshot>(value),
@@ -413,6 +419,11 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "connector_approval_decision_request" => {
             roundtrip::<ConnectorApprovalDecisionRequest>(value)
         }
+        "connector_tool_tier_update_request" => roundtrip::<ConnectorToolTierUpdateRequest>(value),
+        "connector_default_write_tier_request" => {
+            roundtrip::<ConnectorDefaultWriteTierRequest>(value)
+        }
+        "bot_read_only_allow_record" => roundtrip::<BotReadOnlyAllowRecord>(value),
         "approval_origin" => roundtrip::<ApprovalOrigin>(value),
         "board_event" => roundtrip::<BoardEvent>(value),
         "board_membership" => roundtrip::<BoardMembership>(value),
@@ -757,6 +768,10 @@ fn schema(root: &str) -> Value {
         "channel_oauth_complete_input" => s!(ChannelOAuthCompleteInput),
         "bot_channel_op" => s!(BotChannelOp),
         "bot_channel_result" => s!(BotChannelResult),
+        "bot_api_op" => s!(goat2_contracts::bot_api::BotApiOp),
+        "bot_api_result" => s!(goat2_contracts::bot_api::BotApiResult),
+        "bot_api_post_request" => s!(goat2_contracts::bot_api::BotApiPostRequest),
+        "bot_api_message_response" => s!(goat2_contracts::bot_api::BotApiMessageResponse),
         "owner_profile" => s!(OwnerProfile),
         "account_state" => s!(AccountState),
         "entitlement_snapshot" => s!(EntitlementSnapshot),
@@ -833,6 +848,9 @@ fn schema(root: &str) -> Value {
         "connector_approval_preview" => s!(ConnectorApprovalPreview),
         "connectors_snapshot" => s!(ConnectorsSnapshot),
         "connector_approval_decision_request" => s!(ConnectorApprovalDecisionRequest),
+        "connector_tool_tier_update_request" => s!(ConnectorToolTierUpdateRequest),
+        "connector_default_write_tier_request" => s!(ConnectorDefaultWriteTierRequest),
+        "bot_read_only_allow_record" => s!(BotReadOnlyAllowRecord),
         "approval_origin" => s!(ApprovalOrigin),
         "board_event" => s!(BoardEvent),
         "board_membership" => s!(BoardMembership),

@@ -58,7 +58,7 @@ class MediaImagePickBoundTest {
 
         assertTrue("Expected TooLarge but got $result", result is PickedImageReadResult.TooLarge)
         val tooLarge = result as PickedImageReadResult.TooLarge
-        assertEquals("'panorama.png' exceeds the 10 MB attachment limit.", tooLarge.message)
+        assertEquals("'panorama.png' exceeds the 10 MB attachment limit.", tooLarge.message.resolveEnglish())
         assertTrue(
             "Stream read ${hugeStream.bytesRead} bytes, exceeding cap+1 (${cap + 1})",
             hugeStream.bytesRead <= cap + 1L,
@@ -92,7 +92,7 @@ class MediaImagePickBoundTest {
             displayName = "empty.png",
         )
         assertTrue(emptyResult is PickedImageReadResult.Unreadable)
-        assertEquals("Failed to read 'empty.png'.", (emptyResult as PickedImageReadResult.Unreadable).message)
+        assertEquals("Failed to read 'empty.png'.", (emptyResult as PickedImageReadResult.Unreadable).message.resolveEnglish())
 
         val failingStream = CountingPatternInputStream(totalBytes = 10_000L, failAfterBytes = 1024L)
         val failResult = readBoundedImageStream(
@@ -101,7 +101,7 @@ class MediaImagePickBoundTest {
             displayName = "broken.webp",
         )
         assertTrue(failResult is PickedImageReadResult.Unreadable)
-        assertEquals("Failed to read 'broken.webp'.", (failResult as PickedImageReadResult.Unreadable).message)
+        assertEquals("Failed to read 'broken.webp'.", (failResult as PickedImageReadResult.Unreadable).message.resolveEnglish())
     }
 
     @Test
@@ -117,7 +117,7 @@ class MediaImagePickBoundTest {
         assertTrue(result is PickedImageReadResult.UnsupportedType)
         assertEquals(
             "Unsupported file type for 'spec.pdf'.",
-            (result as PickedImageReadResult.UnsupportedType).message,
+            (result as PickedImageReadResult.UnsupportedType).message.resolveEnglish(),
         )
         assertEquals(0L, stream.bytesRead)
     }

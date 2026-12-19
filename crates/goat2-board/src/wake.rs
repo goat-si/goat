@@ -161,6 +161,20 @@ pub fn child_result_post(
         .ok()
         .and_then(|v| v.as_str().map(str::to_owned))
         .unwrap_or_default();
+    let done = *status == ChildResultStatus::Completed;
+    report_post(board_id, &label, done, summary, key)
+}
+
+/// A launched thread's report (`reportDelivery: "inbox"`, B-14) or routed result on its
+/// launcher's board: `label: summary`, a `done` event when `done`, else `progress`. Like
+/// [child_result_post] it names no recipient, so it wakes nobody; `key` makes a retry idempotent.
+pub fn report_post(
+    board_id: &BoardId,
+    label: &str,
+    done: bool,
+    summary: &str,
+    key: &str,
+) -> BoardPostInput {
     let client_request_id = if key.len() <= BOARD_CLIENT_REQUEST_ID_MAX_BYTES {
         key.to_owned()
     } else {
@@ -170,7 +184,7 @@ pub fn child_result_post(
         channel: None,
         outcome_id: None,
         board_id: board_id.clone(),
-        kind: if *status == ChildResultStatus::Completed {
+        kind: if done {
             BoardEventKind::Done
         } else {
             BoardEventKind::Progress

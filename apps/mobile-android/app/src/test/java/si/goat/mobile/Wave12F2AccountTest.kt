@@ -102,7 +102,7 @@ class Wave12F2AccountTest {
 
         // Pair a machine action is gated on SettingsTarget.PairMachine (rule c).
         val closedActions = SettingsActions(canOpen = { false }, open = {}, back = {})
-        val openActions = SettingsActions(canOpen = { it == SettingsTarget.PairMachine }, open = {}, back = {})
+        val openActions = SettingsActions(canOpen = { it is SettingsTarget.PairMachine }, open = {}, back = {})
         assertTrue(visibleControls(machinesPage.sections.first(), closedActions).isEmpty())
         assertEquals(1, visibleControls(machinesPage.sections.first(), openActions).size)
 
@@ -199,7 +199,7 @@ class Wave12F2AccountTest {
         assertEquals("Pro", maskedInfos.first { it.label == "Early access & relay" }.value)
         assertFalse(maskedInfos.any { it.label == "Plan" })
         assertEquals("Bound to account", maskedInfos.first { it.label == "Mesh binding" }.value)
-        assertEquals("Studio Mac", maskedInfos.first { it.label == "Paired machine" }.value)
+        assertEquals("Mac Studio (Office)", maskedInfos.first { it.label == "Paired machine" }.value)
 
         val revealedPage = SettingsPages.build(SettingsRoute.ACCOUNT, base, SettingsPageUi(revealAccountId = true))
         val revealedId = revealedPage.sections.flatMap { it.controls }.filterIsInstance<SettingsControl.Info>().first { it.label == "Account ID" }.value
@@ -226,7 +226,7 @@ class Wave12F2AccountTest {
         val withDevices = base.copy(
             devices = listOf(
                 SettingsPairedDevice("phone-1", "Pixel 9", "android", isMeshComputer = false, isCurrent = false, connected = true),
-                SettingsPairedDevice("cur", "Studio Mac", "macos", isMeshComputer = true, isCurrent = true),
+                SettingsPairedDevice("cur", "Mac Studio (Office)", "macos", isMeshComputer = true, isCurrent = true),
                 SettingsPairedDevice("node-2", "Linux Box", "linux", isMeshComputer = true, isCurrent = false),
                 SettingsPairedDevice("revoked-1", "Old Phone", "ios", isMeshComputer = false, isCurrent = false, revoked = true),
             ),
@@ -272,7 +272,7 @@ class Wave12F2AccountTest {
         val slowVm = SettingsSuiteViewModel(slowService)
         slowVm.load()
         advanceUntilIdle()
-        val signOut = SettingsConfirmation.SignOut("Avery Chen", "Studio Mac")
+        val signOut = SettingsConfirmation.SignOut("Avery Chen", "Mac Studio (Office)")
         slowVm.request(signOut)
         slowVm.confirm(signOut)
         runCurrent()
@@ -291,7 +291,7 @@ class Wave12F2AccountTest {
         // Change machine primary action gated on PairMachine.
         val changeMachine = allControls.filterIsInstance<SettingsControl.Action>().first { it.id == SettingsControlIds.PAIR_MACHINE }
         assertEquals("Change machine", changeMachine.label)
-        assertEquals("Studio Mac", changeMachine.subtitle)
+        assertEquals("Mac Studio (Office)", changeMachine.subtitle)
         val noPair = SettingsActions(canOpen = { it !is SettingsTarget.PairMachine }, open = {}, back = {})
         assertTrue(visibleControls(page.sections.first(), noPair).isEmpty())
 
@@ -299,14 +299,14 @@ class Wave12F2AccountTest {
         val hubSection = page.sections.first { it.title == "Hub" }
         assertEquals("Always-on primary machine that coordinates your fleet, mobile sync, and bots.", hubSection.footer)
         val hubInfos = hubSection.controls.filterIsInstance<SettingsControl.Info>()
-        assertEquals("Studio Mac", hubInfos.first { it.label == "Hub" }.value)
+        assertEquals("Mac Studio (Office)", hubInfos.first { it.label == "Hub" }.value)
         assertEquals("Fleet 2/2 online", hubInfos.first { it.label == "Fleet" }.value)
 
         // Machine rows resolve to SettingsTarget.EnvironmentDetail(id) and gate on canOpen.
         val studioRow = allControls.filterIsInstance<SettingsControl.Action>().first { it.id == "machines.env.env-studio" }
         val buildRow = allControls.filterIsInstance<SettingsControl.Action>().first { it.id == "machines.env.env-build" }
-        assertEquals("Studio Mac", studioRow.label)
-        assertEquals("Build Box", buildRow.label)
+        assertEquals("Mac Studio (Office)", studioRow.label)
+        assertEquals("cc-03 (Linux Builder)", buildRow.label)
         assertEquals(
             SettingsTarget.EnvironmentDetail("env-studio"),
             resolveExternalTarget(studioRow.effect as SettingsActionEffect.External),
@@ -319,8 +319,8 @@ class Wave12F2AccountTest {
         // No Hub selected fallback when no machine is Hub.
         val noHub = base.copy(
             machines = listOf(
-                SettingsMachine("env-studio", "Studio Mac", isHub = false, online = true),
-                SettingsMachine("env-build", "Build Box", isHub = false, online = false),
+                SettingsMachine("env-studio", "Mac Studio (Office)", isHub = false, online = true),
+                SettingsMachine("env-build", "cc-03 (Linux Builder)", isHub = false, online = false),
             ),
         )
         val noHubPage = SettingsPages.build(SettingsRoute.PAIRED_HOSTS, noHub, SettingsPageUi())
@@ -440,23 +440,23 @@ class Wave12F2AccountTest {
         // Sleep-prone classification matches hubPolicy.ts:40.
         assertTrue(OfflineHubRecoveryEvaluator.isSleepProne("MacBook Air"))
         assertTrue(OfflineHubRecoveryEvaluator.isSleepProne("Office Machine", "laptop"))
-        assertFalse(OfflineHubRecoveryEvaluator.isSleepProne("Studio Mac"))
+        assertFalse(OfflineHubRecoveryEvaluator.isSleepProne("Mac Studio (Office)"))
         assertFalse(OfflineHubRecoveryEvaluator.isSleepProne("lidge-linux"))
 
         // Offline Hub with desktop + laptop standbys prefers non-sleep-prone desktop standby.
         val offlineHub = SettingsMachine("hub-1", "Mac Studio", isHub = true, online = false)
         val laptop = SettingsMachine("lap-1", "MacBook Pro", isHub = false, online = true)
-        val server = SettingsMachine("srv-1", "Build Box", isHub = false, online = true)
+        val server = SettingsMachine("srv-1", "cc-03 (Linux Builder)", isHub = false, online = true)
         val recovery = OfflineHubRecoveryEvaluator.evaluate(listOf(offlineHub, laptop, server))
         assertTrue(recovery is OfflineHubRecovery.HubOfflineStandbyAvailable)
         val available = recovery as OfflineHubRecovery.HubOfflineStandbyAvailable
         assertEquals("srv-1", available.standby.id)
         assertEquals("Hub (Mac Studio) is offline", OfflineHubRecoveryEvaluator.title(available))
-        assertEquals("Switch to Build Box now or promote it as your primary Hub.", OfflineHubRecoveryEvaluator.detail(available))
+        assertEquals("Switch to cc-03 (Linux Builder) now or promote it as your primary Hub.", OfflineHubRecoveryEvaluator.detail(available))
 
         // Confirm copy includes laptop sleep warning only when sleep-prone.
         val desktopConfirm = OfflineHubRecoveryEvaluator.promoteConfirmation(available)!!
-        assertEquals("Set Build Box as Hub?", desktopConfirm.title)
+        assertEquals("Set cc-03 (Linux Builder) as Hub?", desktopConfirm.title)
         assertEquals("Set as Hub", desktopConfirm.confirmLabel)
         assertFalse(desktopConfirm.message.contains("Laptops sleep"))
 
@@ -471,7 +471,7 @@ class Wave12F2AccountTest {
         )
         assertTrue(failedOver is OfflineHubRecovery.FailedOverToStandby)
         assertEquals(StandbyHubRecoveryPhase.CHECKING, (failedOver as OfflineHubRecovery.FailedOverToStandby).recoveryPhase)
-        assertEquals("Connected through standby Hub Build Box", OfflineHubRecoveryEvaluator.title(failedOver))
+        assertEquals("Connected through standby Hub cc-03 (Linux Builder)", OfflineHubRecoveryEvaluator.title(failedOver))
         assertEquals("Checking whether Mac Studio is back. This phone moves back to it automatically.", OfflineHubRecoveryEvaluator.detail(failedOver))
 
         // Confirming PromoteHub updates isHub and clears failover through the service.

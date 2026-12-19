@@ -16,12 +16,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.CallSplit
+import androidx.compose.material.icons.automirrored.rounded.MergeType
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.ArrowCircleDown
 import androidx.compose.material.icons.rounded.ArrowCircleUp
@@ -31,7 +31,6 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Layers
-import androidx.compose.material.icons.automirrored.rounded.MergeType
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -54,15 +53,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import si.goat.mobile.core.GitLinkedPullRequest
+import si.goat.mobile.R
 import si.goat.mobile.features.domainkit.DomainButton
 import si.goat.mobile.features.domainkit.DomainButtonTone
 import si.goat.mobile.features.domainkit.DomainKit
@@ -106,6 +106,8 @@ internal fun GitActionFailureCard(
 ) {
     if (notification == null || !notification.isError) return
     val colors = GoatTheme.colors
+    val dismissLabel = stringResource(R.string.a8_git_dismiss)
+    val description = notification.description?.resolve()
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = colors.dangerSurface,
@@ -119,14 +121,14 @@ internal fun GitActionFailureCard(
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
-                text = notification.title,
+                text = notification.title.resolve(),
                 style = MaterialTheme.typography.titleMedium,
                 color = colors.danger,
             )
-            if (!notification.description.isNullOrBlank()) {
+            if (!description.isNullOrBlank()) {
                 SelectionContainer {
                     Text(
-                        text = notification.description,
+                        text = description,
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.foregroundMuted,
                     )
@@ -136,12 +138,12 @@ internal fun GitActionFailureCard(
                 modifier = Modifier
                     .heightIn(min = DomainKit.ControlMinSize)
                     .clickable(role = Role.Button, onClick = onDismiss)
-                    .semantics { contentDescription = "Dismiss" }
+                    .semantics { contentDescription = dismissLabel }
                     .padding(end = 16.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
                 Text(
-                    text = "Dismiss",
+                    text = dismissLabel,
                     style = MaterialTheme.typography.labelLarge,
                     color = colors.foreground,
                 )
@@ -251,233 +253,25 @@ internal fun GitSheetActionButton(
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun GitLinkedPullRequestsSection(
-    terminology: ChangeRequestTerminology,
-    pullRequests: List<GitLinkedPullRequest>,
-    canEdit: Boolean,
-    canWatch: Boolean,
-    canStartWatch: Boolean,
-    onOpen: (GitLinkedPullRequest) -> Unit,
-    onCopyLink: (GitLinkedPullRequest) -> Unit,
-    onOpenInBrowser: (GitLinkedPullRequest) -> Unit,
-    onToggleWatch: (GitLinkedPullRequest) -> Unit,
-    onUnlink: (GitLinkedPullRequest) -> Unit,
-) {
-    if (pullRequests.isEmpty()) return
-    DomainSection(title = "Linked ${terminology.plural}") {
-        pullRequests.forEachIndexed { index, pr ->
-            if (index > 0) DomainRowDivider()
-            LinkedPullRequestRowItem(
-                pr = pr,
-                terminology = terminology,
-                canEdit = canEdit,
-                canWatch = canWatch,
-                canStartWatch = canStartWatch,
-                onOpen = { onOpen(pr) },
-                onCopyLink = { onCopyLink(pr) },
-                onOpenInBrowser = { onOpenInBrowser(pr) },
-                onToggleWatch = { onToggleWatch(pr) },
-                onUnlink = { onUnlink(pr) },
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun LinkedPullRequestRowItem(
-    pr: GitLinkedPullRequest,
-    terminology: ChangeRequestTerminology,
-    canEdit: Boolean,
-    canWatch: Boolean,
-    canStartWatch: Boolean,
-    onOpen: () -> Unit,
-    onCopyLink: () -> Unit,
-    onOpenInBrowser: () -> Unit,
-    onToggleWatch: () -> Unit,
-    onUnlink: () -> Unit,
-) {
-    val colors = GoatTheme.colors
-    var menuExpanded by remember { mutableStateOf(false) }
-    val isOpen = pr.state == null || pr.state == "open"
-    val showWatchAction = if (pr.isWatching) canWatch else canStartWatch && isOpen
-    val statusColor = when {
-        pr.isDraft -> colors.prDraft
-        pr.state == "merged" -> colors.prMerged
-        pr.state == "closed" -> colors.prClosed
-        pr.state == "open" -> colors.prOpen
-        else -> colors.foregroundMuted
-    }
-    val statusIcon = when (pr.state) {
-        "merged" -> Icons.AutoMirrored.Rounded.MergeType
-        "closed" -> Icons.Rounded.Close
-        else -> Icons.AutoMirrored.Rounded.CallSplit
-    }
-    val spoken = buildString {
-        append("${capitalizeTerm(terminology.singular)} ${pr.number}, ")
-        append(pr.title ?: "waiting for host state")
-        if (!pr.state.isNullOrBlank()) append(", ${pr.state}")
-        if (pr.hasConflict) append(", conflicts")
-        append(", ${pr.repository}")
-        if (pr.stackSize != null) append(", stack of ${pr.stackSize}")
-        if (pr.isWatching && isOpen) append(", watching")
-    }
-    val indentDp = 16.dp + (pr.depth.coerceAtMost(3) * 16).dp
-
-    Box {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .combinedClickable(
-                    role = Role.Button,
-                    onClick = onOpen,
-                    onLongClick = { menuExpanded = true },
-                )
-                .semantics(mergeDescendants = true) { contentDescription = spoken }
-                .padding(start = indentDp, end = 16.dp, top = 12.dp, bottom = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.Top,
-        ) {
-            Icon(
-                imageVector = statusIcon,
-                contentDescription = null,
-                tint = statusColor,
-                modifier = Modifier.padding(top = 2.dp).size(20.dp),
-            )
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        text = pr.repository,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.foregroundMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    Text(
-                        text = "#${pr.number}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.foregroundTertiary,
-                        maxLines = 1,
-                    )
-                    Spacer(Modifier.weight(1f))
-                    if (pr.stackSize != null) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Icon(Icons.Rounded.Layers, null, tint = colors.foregroundMuted, modifier = Modifier.size(12.dp))
-                            Text(pr.stackSize.toString(), style = GoatTokens.TabularNumericStyle, color = colors.foregroundMuted)
-                        }
-                    }
-                    if (pr.isWatching && isOpen) {
-                        Icon(Icons.Rounded.Visibility, null, tint = colors.foregroundMuted, modifier = Modifier.size(14.dp))
-                    }
-                    if (pr.hasConflict) {
-                        Icon(Icons.Rounded.WarningAmber, null, tint = colors.warning, modifier = Modifier.size(14.dp))
-                    }
-                    if (isOpen && pr.checksState != null) {
-                        val (checkIcon, checkTint) = when (pr.checksState) {
-                            "passing" -> Icons.Rounded.CheckCircle to colors.statusOnline
-                            "failing" -> Icons.Rounded.ErrorOutline to colors.danger
-                            else -> Icons.Rounded.Schedule to colors.foregroundMuted
-                        }
-                        Icon(checkIcon, null, tint = checkTint, modifier = Modifier.size(14.dp))
-                    }
-                    if (pr.additions + pr.deletions > 0) {
-                        Text(
-                            text = "+${formatDiffCount(pr.additions)}",
-                            style = GoatTokens.TabularNumericStyle,
-                            color = colors.diffAddForeground,
-                        )
-                        Text(
-                            text = "\u2212${formatDiffCount(pr.deletions)}",
-                            style = GoatTokens.TabularNumericStyle,
-                            color = colors.diffRemoveForeground,
-                        )
-                    }
-                    if (!pr.updatedRelativeLabel.isNullOrBlank()) {
-                        Text(
-                            text = pr.updatedRelativeLabel,
-                            style = GoatTokens.TabularNumericStyle,
-                            color = colors.foregroundTertiary,
-                        )
-                    }
-                }
-                Text(
-                    text = pr.title ?: "Waiting for host state",
-                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                    color = colors.foreground,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-        DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-            DropdownMenuItem(
-                text = { Text("Copy link") },
-                leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
-                onClick = { menuExpanded = false; onCopyLink() },
-            )
-            DropdownMenuItem(
-                text = { Text("Open in browser") },
-                leadingIcon = { Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null) },
-                onClick = { menuExpanded = false; onOpenInBrowser() },
-            )
-            if (showWatchAction) {
-                DropdownMenuItem(
-                    text = { Text(if (pr.isWatching) "Stop watching" else "Watch for changes") },
-                    leadingIcon = {
-                        Icon(
-                            if (pr.isWatching) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                            contentDescription = null,
-                        )
-                    },
-                    onClick = { menuExpanded = false; onToggleWatch() },
-                )
-            }
-            if (canEdit) {
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            text = if (pr.source == "stack") "Dismiss from thread" else "Unlink from thread",
-                            color = colors.danger,
-                        )
-                    },
-                    leadingIcon = { Icon(Icons.Rounded.Close, contentDescription = null, tint = colors.danger) },
-                    onClick = { menuExpanded = false; onUnlink() },
-                )
-            }
-        }
-    }
-}
-
-/** Prompt dialog mirroring RN `useLinkedPullRequestActions.ts:86-109`. */
-@Composable
 internal fun GitLinkPullRequestDialog(
     terminology: ChangeRequestTerminology,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
 ) {
     var input by remember { mutableStateOf("") }
+    val singular = stringResource(terminology.singularRes)
+    val placeholder = stringResource(R.string.a8_git_link_dialog_placeholder, capitalizeTerm(singular))
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Link ${terminology.singular}") },
+        title = { Text(stringResource(R.string.a8_git_link_cr, singular)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Paste a ${terminology.singular} URL, or enter 123 / #123 for this thread's repository.")
+                Text(stringResource(R.string.a8_git_link_dialog_prompt, singular))
                 GitSheetTextField(
                     value = input,
                     onValueChange = { input = it },
-                    placeholder = "${capitalizeTerm(terminology.singular)} URL or #42",
-                    accessibilityLabel = "${capitalizeTerm(terminology.singular)} URL or #42",
+                    placeholder = placeholder,
+                    accessibilityLabel = placeholder,
                 )
             }
         },
@@ -489,11 +283,11 @@ internal fun GitLinkPullRequestDialog(
                 },
                 enabled = input.trim().isNotEmpty(),
             ) {
-                Text("Link")
+                Text(stringResource(R.string.a8_git_link_button))
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.a8_git_cancel)) }
         },
     )
 }
@@ -509,7 +303,7 @@ internal fun GitSimpleAlertDialog(
         title = { Text(title) },
         text = { Text(message) },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("OK") }
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.a8_git_ok)) }
         },
     )
 }

@@ -1,5 +1,6 @@
 package si.goat.mobile.features.pullrequests.sheets
 
+import si.goat.mobile.features.pullrequests.previewClientWithOfflineMachine
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runCurrent
@@ -11,7 +12,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.PreviewGoatCoreClient
 import si.goat.mobile.features.pullrequests.data.PullRequestDetail
 import si.goat.mobile.features.pullrequests.data.PullRequestRef
 import si.goat.mobile.features.pullrequests.data.PullRequestTarget
@@ -19,12 +19,12 @@ import si.goat.mobile.features.pullrequests.data.PullRequestTarget
 @OptIn(ExperimentalCoroutinesApi::class)
 class PullRequestLabelsStateHolderTest {
 
-    private val target6537 = PullRequestTarget("env-office", "proj-goat", "goat-si/goat", 6537)
+    private val target6537 = PullRequestTarget("host-mac-lan", "proj-goat", "goat-si/goat", 6537)
 
     @Test
     fun filtersByNameOrDescriptionInHostOrderAndTogglesLabels() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val client = PreviewGoatCoreClient()
+        val client = previewClientWithOfflineMachine()
         val holder = PullRequestLabelsStateHolder(
             coreClient = client,
             target = target6537,
@@ -53,7 +53,7 @@ class PullRequestLabelsStateHolderTest {
     @Test
     fun rollsBackOptimisticSelectionOnFailure() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val delegate = PreviewGoatCoreClient()
+        val delegate = previewClientWithOfflineMachine()
         val client = object : GoatCoreClient by delegate {
             override suspend fun setPullRequestLabels(
                 ref: PullRequestRef,
@@ -81,7 +81,7 @@ class PullRequestLabelsStateHolderTest {
     @Test
     fun reportsReadOnlyReasonWhenTriageAccessMissing() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val delegate = PreviewGoatCoreClient()
+        val delegate = previewClientWithOfflineMachine()
         val client = object : GoatCoreClient by delegate {
             override suspend fun loadPullRequestDetail(ref: PullRequestRef): CoreValueResult<PullRequestDetail> {
                 val base = (delegate.loadPullRequestDetail(ref) as CoreValueResult.Success).value

@@ -39,6 +39,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -46,6 +47,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.R
 import si.goat.mobile.core.MediaHostCalls
 import si.goat.mobile.core.MediaKind
 import si.goat.mobile.core.MediaLibraryItem
@@ -80,7 +82,11 @@ internal fun ViewerMediaPage(
                 },
             contentAlignment = Alignment.Center,
         ) {
-            Text("Media unavailable", style = MaterialTheme.typography.bodyMedium, color = Color.White)
+            Text(
+                stringResource(R.string.a8_media_unavailable),
+                style = MaterialTheme.typography.bodyMedium,
+                color = Color.White,
+            )
         }
         return
     }
@@ -145,15 +151,23 @@ internal fun ViewerMediaPage(
         val loaded = bitmap
         when {
             loaded == null && !loading -> {
-                Text("Media unavailable", style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                Text(
+                    stringResource(R.string.a8_media_unavailable),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color.White,
+                )
             }
             loading -> {
-                Text("Loading", style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                Text(
+                    stringResource(R.string.a8_media_loading),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color.White,
+                )
             }
             loaded != null -> {
                 Image(
                     bitmap = loaded,
-                    contentDescription = item.prompt.ifBlank { "Media" },
+                    contentDescription = item.prompt.ifBlank { stringResource(R.string.a8_media_title) },
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .fillMaxSize()
@@ -251,12 +265,13 @@ internal fun ViewerConfirmDialog(
     onConfirm: () -> Unit,
 ) {
     val colors = GoatTheme.colors
+    val dismissDialogA11y = stringResource(R.string.a8_media_dismiss_dialog)
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.6f))
             .clickable(role = Role.Button, onClick = onDismiss)
-            .semantics { contentDescription = "Dismiss dialog" },
+            .semantics { contentDescription = dismissDialogA11y },
         contentAlignment = Alignment.Center,
     ) {
         Surface(
@@ -288,7 +303,11 @@ internal fun ViewerConfirmDialog(
                                 .padding(horizontal = 16.dp, vertical = 10.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text("Cancel", style = MaterialTheme.typography.labelLarge, color = colors.foreground)
+                            Text(
+                                stringResource(R.string.a8_media_cancel),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.foreground,
+                            )
                         }
                     }
                     Box(

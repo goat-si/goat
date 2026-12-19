@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::super::actions::run_direct_command;
-use super::super::android_env::find_android_sdk;
+use super::super::android_env::{AndroidTool, discover_android_sdk};
 use super::{
     AvdFolderSnapshot, AvdFolderView, CleanupTool, CleanupToolRunner, MAX_AVD_FOLDER_ENTRIES,
     TOOL_TIMEOUT, ToolOutput,
@@ -235,11 +235,60 @@ fn excerpt(text: &str) -> String {
     text.chars().take(80).collect()
 }
 
-/// Parses an RFC 3339 timestamp (`2026-10-01T08:30:00.123Z`, `...+09:00`); `None` for anything else.
+/// Nanosecond-precision timestamp relative to [`UNIX_EPOCH`], independent of the host OS
+/// [`SystemTime`] tick resolution (100 ns `FILETIME` on Windows vs 1 ns `timespec` on Unix).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct ExactTimestamp(i128);
+
+impl ExactTimestamp {
+    const NANOS_PER_SEC: i128 = 1_000_000_000;
+
+    pub(super) fn from_nanos(nanos: i128) -> Self {
+        Self(nanos)
+    }
+
+    pub(super) fn as_nanos(self) -> i128 {
+        self.0
+    }
+
+    pub(super) fn from_system_time(time: SystemTime) -> Self {
+        match time.duration_since(UNIX_EPOCH) {
+            Ok(d) => {
+                Self(i128::from(d.as_secs()) * Self::NANOS_PER_SEC + i128::from(d.subsec_nanos()))
+            }
+            Err(err) => {
+                let d = err.duration();
+                Self(
+                    -(i128::from(d.as_secs()) * Self::NANOS_PER_SEC + i128::from(d.subsec_nanos())),
+                )
+            }
+        }
+    }
+
+    /// Converts to [`SystemTime`], rounding up to the platform's finest representable tick so the
+    /// result is never earlier than `self` (on Windows `FILETIME` has 100 ns ticks and
+    /// `SystemTime::checked_add` truncates sub-100 ns remainders down).
+    pub(super) fn to_system_time_ceil(self) -> Option<SystemTime> {
+        let secs = self.0.div_euclid(Self::NANOS_PER_SEC);
+        let nanos = self.0.rem_euclid(Self::NANOS_PER_SEC) as u64;
+        #[cfg(windows)]
+        let nanos = nanos.div_ceil(100) * 100;
+        let whole_secs = u64::try_from(secs.unsigned_abs()).ok()?;
+        let whole = if secs >= 0 {
+            UNIX_EPOCH.checked_add(Duration::from_secs(whole_secs))
+        } else {
+            UNIX_EPOCH.checked_sub(Duration::from_secs(whole_secs))
+        }?;
+        whole.checked_add(Duration::from_nanos(nanos))
+    }
+}
+
+/// Parses an RFC 3339 timestamp (`2026-10-01T08:30:00.123Z`, `...+09:00`) to an exact nanosecond
+/// [`ExactTimestamp`]; `None` for anything else.
 /// Fractions of a second are kept to the nanosecond; further digits round up to the next nanosecond.
 /// A leap second (`:60`) counts as the start of the next minute. Both round toward "used more
 /// recently", so a device is never judged older than it is.
-pub(crate) fn parse_rfc3339(text: &str) -> Option<SystemTime> {
+pub(super) fn parse_rfc3339_exact(text: &str) -> Option<ExactTimestamp> {
     let b = text.as_bytes();
     let at = |i: usize, c: u8| b.get(i) == Some(&c);
     let num = |from: usize, to: usize| -> Option<i64> {
@@ -315,12 +364,17 @@ pub(crate) fn parse_rfc3339(text: &str) -> Option<SystemTime> {
     }
     let secs =
         days_from_civil(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second - offset;
-    let whole = if secs >= 0 {
-        UNIX_EPOCH.checked_add(Duration::from_secs(secs.unsigned_abs()))
-    } else {
-        UNIX_EPOCH.checked_sub(Duration::from_secs(secs.unsigned_abs()))
-    }?;
-    whole.checked_add(Duration::from_nanos(nanos))
+    let total_nanos = i128::from(secs)
+        .checked_mul(ExactTimestamp::NANOS_PER_SEC)?
+        .checked_add(i128::from(nanos))?;
+    Some(ExactTimestamp::from_nanos(total_nanos))
+}
+
+/// Parses an RFC 3339 timestamp (`2026-10-01T08:30:00.123Z`, `...+09:00`) as a [`SystemTime`];
+/// `None` for anything else. Rounds up to the platform's representable tick so a device is never
+/// judged older than it is.
+pub(crate) fn parse_rfc3339(text: &str) -> Option<SystemTime> {
+    parse_rfc3339_exact(text).and_then(ExactTimestamp::to_system_time_ceil)
 }
 
 fn days_in_month(year: i64, month: i64) -> i64 {
@@ -402,9 +456,12 @@ impl CleanupToolRunner for SystemCleanupToolRunner {
             CleanupTool::Simctl => ("xcrun".to_owned(), vec!["simctl"]),
             CleanupTool::Adb => ("adb".to_owned(), Vec::new()),
             CleanupTool::AvdManager => {
-                let path = find_android_sdk()
-                    .and_then(|sdk| sdk.avdmanager)
-                    .ok_or_else(|| "the Android SDK AVD tool was not found".to_owned())?;
+                let discovery = discover_android_sdk();
+                let path = discovery
+                    .sdk
+                    .as_ref()
+                    .and_then(|sdk| sdk.avdmanager.clone())
+                    .ok_or_else(|| discovery.missing_tool_message(AndroidTool::AvdManager))?;
                 (path.to_string_lossy().into_owned(), Vec::new())
             }
         };

@@ -177,6 +177,75 @@ impl HostBoardRuntime {
         .await
     }
 
+    /// A launched thread that reports to its launcher's board (`reportDelivery: "inbox"`, B-14):
+    /// enrolled like a remote child (the board is created `board_only` when the owner has none)
+    /// and given the per-thread policy `board_only`, so its routine results are posted there and
+    /// never wake the owner, whatever the board's own policy is.
+    pub async fn enrol_inbox_child(
+        &self,
+        owner: ThreadId,
+        child: ThreadId,
+        parts: (BoardTrustPartition, BoardTrustPartition),
+    ) -> BoardServiceResult<()> {
+        let (o, c) = (owner.clone(), child.clone());
+        if (self
+            .with_store(move |store| store.member_principal(&o, &c))
+            .await?)
+            .is_some()
+        {
+            return Ok(());
+        }
+        self.enrol_remote_child(owner.clone(), child.clone(), parts)
+            .await?;
+        self.with_store(move |store| {
+            let board = BoardId::for_owner(&owner);
+            store.set_wake_policy(&board, BoardEffectiveWakePolicy::BoardOnly, Some(&child))
+        })
+        .await
+    }
+
+    /// Posts a launched thread's report (`status: summary`) on `owner`'s board as `child`'s
+    /// membership, idempotent on `key` (B-14 inbox). True once it is there; false (wake instead)
+    /// when `child` is not an active member of a writable board there, its membership was made in
+    /// another trust partition than `partition` (its current one), or the post failed.
+    pub async fn post_report(
+        &self,
+        (owner, child): (&ThreadId, &ThreadId),
+        partition: BoardTrustPartition,
+        status: crate::api::OriginReportStatus,
+        summary: &str,
+        key: &str,
+    ) -> bool {
+        let board = BoardId::for_owner(owner);
+        let done = status == crate::api::OriginReportStatus::Completed;
+        let input = goat2_board::wake::report_post(&board, status.as_str(), done, summary, key);
+        let (o, c) = (owner.clone(), child.clone());
+        let posted = match self.with_store(move |st| st.member_principal(&o, &c)).await {
+            Ok(Some(member)) if member.partition() == partition => {
+                self.service.post(&member, input).await.map(|_| true)
+            }
+            Ok(_) => Ok(false),
+            Err(e) => Err(e),
+        };
+        posted
+            .inspect_err(|e| tracing::warn!(%owner, %e, "inbox report post failed; waking"))
+            .unwrap_or(false)
+    }
+
+    /// [Self::enrol_inbox_child] then [Self::post_report]: a report from a thread this host
+    /// launched elsewhere. False (wake instead) when either step fails.
+    pub async fn inbox_report(
+        &self,
+        (owner, child): (&ThreadId, &ThreadId),
+        parts: (BoardTrustPartition, BoardTrustPartition),
+        status: crate::api::OriginReportStatus,
+        (summary, key): (&str, &str),
+    ) -> bool {
+        let enrolled = self.enrol_inbox_child(owner.clone(), child.clone(), parts);
+        let post = self.post_report((owner, child), parts.0, status, summary, key);
+        enrolled.await.is_ok() && post.await
+    }
+
     /// Writes every open board's snapshot (clean shutdown). The journal is already durable, so a
     /// host that stops without this only replays the journal on the next open.
     pub fn flush(&self) -> BoardResult<()> {

@@ -6634,6 +6634,97 @@ fn tools_on(o: &mut HostOptions) {
     o.bot_tools_enabled = true;
 }
 
+/// B-14: narrowed skills run on a driver that keeps a session to them (as Codex does). The
+/// session gets the bot's scope (a list, or all but some), and a driver that cannot keep to it
+/// still refuses (the test above).
+#[tokio::test]
+async fn a_bots_skill_limits_run_on_a_driver_that_keeps_to_them_and_reach_its_session() {
+    for (key, skills, scope) in [
+        (
+            "sk-only",
+            serde_json::json!(["alpha"]),
+            goat2_host::engine::SkillScope::Only(["alpha".to_owned()].into()),
+        ),
+        (
+            "sk-except",
+            serde_json::json!({ "except": ["beta"] }),
+            goat2_host::engine::SkillScope::Except(["beta".to_owned()].into()),
+        ),
+    ] {
+        // A fresh host each: a running session keeps the scope it started with.
+        let t = setup_opts(tools_on).await;
+        t.fake.set_enforces_skill_scope(true);
+        let (b, id) = bot(&t);
+        command(
+            &t,
+            serde_json::json!({
+                "type": "update_bot", "reqId": key, "clientRequestId": key, "botId": b.bot_id,
+                "tools": { "mcpServers": "all", "skills": skills },
+            }),
+        )
+        .await
+        .unwrap();
+        say(&t, &id, &format!("{key}-say"), "go").await;
+        eventually("a session with the bot's skill limits", || {
+            (t.fake.start_skills().last()).is_some_and(|s| s.skill_scope == scope)
+        })
+        .await;
+        eventually("running", || running(&t, &id)).await;
+        assert!(
+            !finished(&t, &id)
+                .iter()
+                .any(|f| f.outcome == goat2_contracts::RunOutcome::Failed),
+            "never refused"
+        );
+    }
+}
+
+/// B-14: an idle session of the bot's work started under other skill limits is not used again:
+/// the worker's next run starts a session with the bot's current limits (here a change that
+/// narrows nothing, so nothing was stopped). The bot's own session is replaced by its brief.
+#[tokio::test]
+async fn a_bots_idle_worker_session_is_replaced_when_its_skill_limits_change() {
+    let t = setup_opts(tools_on).await;
+    t.fake.set_enforces_skill_scope(true);
+    let (b, id) = bot(&t);
+    let set_skills = |key: &'static str, skills: serde_json::Value| {
+        let (t, bot) = (&t, b.bot_id.clone());
+        async move {
+            let frame = serde_json::json!({
+                "type": "update_bot", "reqId": key, "clientRequestId": key, "botId": bot,
+                "tools": { "mcpServers": "all", "skills": skills },
+            });
+            command(t, frame).await.unwrap();
+        }
+    };
+    set_skills("idle-only", serde_json::json!(["alpha"])).await;
+    say(&t, &id, "idle-say-1", "go").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let worker = start_worker(&t, &me, "Fix the failing tests in /tmp/repo").await;
+    eventually("worker running", || running(&t, &worker)).await;
+    t.fake.finish_turn(&worker, "done");
+    eventually("worker idle", || !running(&t, &worker)).await;
+    let worker_starts = |t: &T| {
+        (t.fake.start_cwds().iter().zip(t.fake.start_skills()))
+            .filter(|((thread, ..), _)| thread == &worker)
+            .map(|(_, skills)| skills.skill_scope)
+            .collect::<Vec<_>>()
+    };
+    let only = goat2_host::engine::SkillScope::Only(["alpha".to_owned()].into());
+    assert_eq!(worker_starts(&t), vec![only.clone()]);
+
+    set_skills("idle-except", serde_json::json!({ "except": ["beta"] })).await;
+    say(&t, &worker, "idle-say-2", "again").await;
+    eventually("worker running again", || running(&t, &worker)).await;
+    let except = goat2_host::engine::SkillScope::Except(["beta".to_owned()].into());
+    assert_eq!(
+        worker_starts(&t),
+        vec![only, except],
+        "a new session for the new limits"
+    );
+}
+
 #[test]
 fn bot_tools_are_off_unless_the_switch_is_set() {
     let o = HostOptions::new("/tmp/x".into(), 1, "t".into(), "/tmp".into());

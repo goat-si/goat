@@ -256,7 +256,7 @@ pub(crate) async fn proxy_device_hub(
         );
     };
 
-    // Intercept screenshot route to preserve `xcrun simctl io` fallback and PNG extraction.
+    // Intercept screenshot route to preserve `xcrun simctl io` (iOS) / `adb exec-out screencap -p` (Android) fallback and PNG extraction.
     if let Some(ref dev_id) = screenshot_device
         && matches!(
             hub_path.as_str(),

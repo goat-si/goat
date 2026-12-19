@@ -345,6 +345,12 @@ impl Actor {
     }
 
     pub(super) fn on_request(&mut self, id: RpcId, request: ServerRequest) {
+        if self.bot_api_confined {
+            let _ = self
+                .conn
+                .respond(&id, approvals::bot_api_confined_response(&request));
+            return;
+        }
         let turn = request.turn_id().map(str::to_string);
         let owned_turn = self.owned.as_ref().map(|o| o.turn_id.clone());
         // v1 approvalOwnerCodexTurn (CodexAdapterV2.ts:485-498, 3590): a native subagent's request

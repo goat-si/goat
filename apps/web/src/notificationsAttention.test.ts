@@ -50,7 +50,7 @@ const event = (sequence: number, kind: string, threadId: string, occurredAt: str
   botName: "Builder",
 });
 
-function desk() {
+function desk(ownedOnly = false) {
   vi.useFakeTimers();
   const transport = new ScriptTransport();
   const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
@@ -74,6 +74,7 @@ function desk() {
     },
     threadAlerts: () => "needs_you",
     botAlerts: () => "needs_you_and_results",
+    ...(ownedOnly ? { hostNotifications: () => ({ turnCompleteMode: "unfocused" as const, phoneOnlyWhenAway: true, awayAfterSecs: 60, heldEscalationSecs: 30, muteExemptNeedsYou: true, agentScope: "owned_agents_only" as const }) } : {}),
     soundPresets: () => ({ completed: "chime", needsInput: "bell" }),
     openThreadIds: () => [],
     open() {},
@@ -115,6 +116,17 @@ function desk() {
 describe("bot alerts from the host attention stream", () => {
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("blocks attention events whose bot cannot be resolved under owned scope", () => {
+    const d = desk(true);
+    d.connect([card("bot", { kind: "bot", botId: "builder" }), worker("w")]);
+    d.attention([{ ...event(2, "question", "w", at(61)), botId: "missing" }]);
+    expect(d.shown).toHaveLength(0);
+    expect(d.sounds).toHaveLength(0);
+    d.attention([event(3, "question", "w", at(61))]);
+    expect(d.shown).toHaveLength(1);
+    d.stop();
   });
 
   it("alerts each new event once: replayed history stays quiet, repeats and a resumed subscription never double up", () => {

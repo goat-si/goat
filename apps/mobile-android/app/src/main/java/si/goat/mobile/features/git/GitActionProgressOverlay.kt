@@ -29,6 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -37,6 +38,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import si.goat.mobile.R
 import si.goat.mobile.core.GitSourceControlProviderKind
 import si.goat.mobile.features.pullrequests.data.PullRequestCoreCalls
 import si.goat.mobile.navigation.GoatThreadRef
@@ -50,18 +52,18 @@ enum class GitActionProgressPhase { IDLE, RUNNING, SUCCESS, ERROR }
 /** RN `GitActionProgress` (state/use-vcs-action-state.ts:89-94). */
 data class GitActionProgress(
     val phase: GitActionProgressPhase,
-    val label: String?,
-    val description: String?,
+    val label: GitText?,
+    val description: GitText?,
     val prUrl: String? = null,
 )
 
 private val IDLE_PROGRESS = GitActionProgress(GitActionProgressPhase.IDLE, null, null)
 
 /** RN `formatElapsedSeconds` (state/use-vcs-action-state.ts:104-109). */
-private fun formatElapsedSeconds(startedAtMs: Long?, nowMs: Long): String? {
+private fun formatElapsedSeconds(startedAtMs: Long?, nowMs: Long): GitText? {
     if (startedAtMs == null) return null
     val elapsed = ((nowMs - startedAtMs) / 1000L).coerceAtLeast(0L)
-    return if (elapsed < 2L) null else "Running for ${elapsed}s"
+    return if (elapsed < 2L) null else GitText.Res(R.string.a8_git_progress_running_for, elapsed)
 }
 
 /** RN `useGitActionProgress` (state/use-vcs-action-state.ts:112-147): a running action, else the shown result. */
@@ -87,10 +89,10 @@ fun gitActionProgressFor(snapshot: GitActionStateStore.Snapshot, ref: GoatThread
  * RN `GitActionProgressOverlay` open label: "Open " plus the change-request short label of the host the URL belongs to
  * (`sourceControlClients.findByChangeRequestUrl`, falling back to the default client's "PR").
  */
-fun gitActionProgressOpenLabel(prUrl: String?): String? {
+fun gitActionProgressOpenLabel(prUrl: String?): GitText? {
     if (prUrl == null) return null
     val kind = if ("gitlab" in prUrl.lowercase()) GitSourceControlProviderKind.GITLAB else GitSourceControlProviderKind.GITHUB
-    return "Open ${changeRequestTerminologyFor(kind).shortLabel}"
+    return GitText.Res(R.string.a8_git_progress_open_cr, changeRequestTerminologyFor(kind).shortLabel)
 }
 
 /**
@@ -103,7 +105,6 @@ fun GitActionProgressOverlay(ref: GoatThreadRef, prCalls: PullRequestCoreCalls, 
     val snapshot by GitActionStateStore.state.collectAsState()
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val running = snapshot.operationLabels[ref] != null
-    // Only a running action shows elapsed time, so only it ticks every second.
     LaunchedEffect(running) {
         while (running) {
             nowMs = System.currentTimeMillis()
@@ -118,13 +119,11 @@ fun GitActionProgressOverlay(ref: GoatThreadRef, prCalls: PullRequestCoreCalls, 
     GitActionProgressToast(
         progress = progress,
         onDismiss = { GitActionStateStore.dismissNotification(ref) },
-        // RN Toast action -> openPullRequest (GitActionProgressOverlay.tsx): the pull request in the app when it
-        // resolves, else the browser (N8-301).
         onOpenPullRequest = { url ->
             scope.launch {
                 val prRoute = resolveThreadPullRequestRoute(prCalls, ref, url)
                 if (prRoute != null && navigator.canDraw(prRoute)) {
-                    navigator.push(prRoute)
+                    navigator.openPullRequestRoute(prRoute)
                 } else {
                     runCatching { uriHandler.openUri(url) }
                 }
@@ -142,10 +141,10 @@ private fun GitActionProgressToast(
     modifier: Modifier,
 ) {
     val colors = GoatTheme.colors
-    val message = progress.label ?: "Source control"
-    // RN Toast singleLine joins message and description (components/ui/Toast.tsx:51-54).
-    val line = if (progress.description != null) "$message: ${progress.description}" else message
-    val openLabel = gitActionProgressOpenLabel(progress.prUrl)
+    val message = progress.label?.resolve() ?: stringResource(R.string.a8_git_source_control)
+    val description = progress.description?.resolve()
+    val line = if (description != null) "$message: $description" else message
+    val openLabel = gitActionProgressOpenLabel(progress.prUrl)?.resolve()
     Surface(
         shape = RoundedCornerShape(GoatTokens.CardRadius),
         color = colors.card,
@@ -197,7 +196,11 @@ private fun GitActionProgressToast(
             }
             if (progress.phase == GitActionProgressPhase.ERROR) {
                 IconButton(onClick = onDismiss) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Dismiss message", tint = colors.foreground)
+                    Icon(
+                        Icons.Rounded.Close,
+                        contentDescription = stringResource(R.string.a8_git_dismiss_message),
+                        tint = colors.foreground,
+                    )
                 }
             }
         }

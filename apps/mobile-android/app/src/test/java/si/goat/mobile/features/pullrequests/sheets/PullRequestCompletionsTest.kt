@@ -1,5 +1,6 @@
 package si.goat.mobile.features.pullrequests.sheets
 
+import si.goat.mobile.features.pullrequests.previewClientWithOfflineMachine
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -12,7 +13,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.PreviewGoatCoreClient
 import si.goat.mobile.features.pullrequests.data.PullRequestActor
 import si.goat.mobile.features.pullrequests.data.PullRequestFilterOptionKind
 import si.goat.mobile.features.pullrequests.data.PullRequestFilterOptions
@@ -61,7 +61,7 @@ class PullRequestCompletionsTest {
     fun stateHolderDebouncesAuthorQueriesAndHonorsFailureAndTruncation() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val calls = mutableListOf<PullRequestFilterOptionsInput>()
-        val delegate = PreviewGoatCoreClient()
+        val delegate = previewClientWithOfflineMachine()
         val client = object : GoatCoreClient by delegate {
             override suspend fun loadPullRequestFilterOptions(
                 environmentId: String,
@@ -82,7 +82,7 @@ class PullRequestCompletionsTest {
         }
         val holder = PullRequestMentionsStateHolder(
             coreClient = client,
-            environmentId = "env-office",
+            environmentId = "host-mac-lan",
             projectId = "proj-goat",
             repository = "goat-si/goat",
             host = null,

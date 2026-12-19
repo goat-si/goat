@@ -21,6 +21,9 @@ import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.InlineApprovalPayload
 import si.goat.mobile.core.InlineDecisionState
 import si.goat.mobile.core.ThreadDetailSnapshot
+import si.goat.mobile.features.composerattach.ComposerAttachText
+import si.goat.mobile.features.composerattach.QuestionAttachmentKey
+import si.goat.mobile.features.composerattach.otherQuestionsAttachmentCount
 import si.goat.mobile.features.composerattach.providerAttachmentLimitError
 import java.util.concurrent.ConcurrentHashMap
 
@@ -31,6 +34,17 @@ class ThreadViewModel(
     draftStore: ThreadDraftStore? = null,
     private val biometricGate: ThreadApprovalBiometricGate = FailClosedThreadApprovalBiometricGate(),
     private val biometricPolicy: (InlineApprovalPayload) -> Boolean = ::approvalRequiresBiometric,
+    private val resolveComposerText: (ComposerAttachText) -> String = { text ->
+        when (text) {
+            is ComposerAttachText.Raw -> text.text
+            is ComposerAttachText.Res -> error(
+                "ThreadViewModel requires resolveComposerText to format resource ${text.id}",
+            )
+            is ComposerAttachText.Joined -> error(
+                "ThreadViewModel requires resolveComposerText to format joined resource text",
+            )
+        }
+    },
 ) {
     private val store: ThreadDraftStore = draftStore ?: ThreadDraftStore()
     private val bridgeOwner = Any()
@@ -113,10 +127,12 @@ class ThreadViewModel(
             autocompleteSuggestions = suggestions,
             expandedToolCallIds = draft.expandedToolCallIds,
             draftAskAnswers = draft.draftAskAnswers,
+            draftQuestionAttachments = draft.draftQuestionAttachments,
             showModelPickerSheet = chromeState.showModelPickerSheet,
             showAttachPickerSheet = chromeState.showAttachPickerSheet,
             feedbackMessage = chromeState.feedbackMessage,
             hasSnapshot = effectiveSnapshot != null,
+            localWorkspaceAvailable = threadLocalWorkspaceAvailable(effectiveSnapshot),
             inFlightActionIds = draft.inFlightActionIds,
             actionErrors = draft.actionErrors,
             feedLoadState = feedLoadState,
@@ -140,6 +156,7 @@ class ThreadViewModel(
                 attachments = initialDraft.attachments,
                 expandedToolCallIds = initialDraft.expandedToolCallIds,
                 draftAskAnswers = initialDraft.draftAskAnswers,
+                draftQuestionAttachments = initialDraft.draftQuestionAttachments,
                 inFlightActionIds = initialDraft.inFlightActionIds,
                 actionErrors = initialDraft.actionErrors,
                 feedLoadState = initialLoadState,
@@ -305,6 +322,82 @@ class ThreadViewModel(
     }
 
     /**
+     * Appends validated attachments to a question draft (`askId`, `questionId`) enforcing one
+     * `PROVIDER_SEND_TURN_MAX_ATTACHMENTS` (100) ceiling shared across every question of [askId]
+     * and refusing additions when the matching ask has `allowCustomAnswer == false`
+     * (`apps/mobile/src/features/threads/QuestionAttachments.tsx:78-99,133`).
+     * Returns the rejected overflow count.
+     */
+    fun addQuestionAttachments(
+        askId: String,
+        questionId: String = askId,
+        newAttachments: List<ComposerAttachment>,
+    ): Int {
+        if (!uiState.value.hasSnapshot || newAttachments.isEmpty()) return 0
+        val matchingAsk = uiState.value.items.firstOrNull {
+            it.ask?.askId == askId && it.ask.questionId == questionId
+        }?.ask
+        if (matchingAsk != null && !matchingAsk.allowCustomAnswer) return newAttachments.size
+        var rejected = 0
+        val key = QuestionAttachmentKey(askId = askId, questionId = questionId)
+        store.mutate(threadId) { current ->
+            val otherCount = otherQuestionsAttachmentCount(current.draftQuestionAttachments, askId, questionId)
+            val existing = current.draftQuestionAttachments[key].orEmpty()
+            val maxForQuestion = (MAX_COMPOSER_ATTACHMENTS - otherCount).coerceAtLeast(0)
+            val remaining = (maxForQuestion - existing.size).coerceAtLeast(0)
+            val accepted = newAttachments.take(remaining)
+            rejected = (newAttachments.size - accepted.size).coerceAtLeast(0)
+            if (accepted.isEmpty()) return@mutate current
+            val existingIds = current.draftQuestionAttachments.values.flatten().mapTo(HashSet()) { it.id }
+            var seq = current.nextAttachmentSeq
+            val normalized = accepted.map { item ->
+                val uniqueId = if (item.id.isBlank() || item.id in existingIds) {
+                    "qatt-${seq++}"
+                } else {
+                    item.id
+                }
+                existingIds += uniqueId
+                item.copy(id = uniqueId)
+            }
+            val nextRevision = (current.draftAskRevisions[askId] ?: 0L) + 1L
+            current.copy(
+                draftQuestionAttachments = current.draftQuestionAttachments + (key to (existing + normalized)),
+                draftAskRevisions = current.draftAskRevisions + (askId to nextRevision),
+                nextAttachmentSeq = seq,
+                lastAskSubmissions = current.lastAskSubmissions - askId,
+                actionErrors = current.actionErrors - askId,
+            )
+        }
+        return rejected
+    }
+
+    /** Removes one attachment from a question draft (`askId`, `questionId`). */
+    fun removeQuestionAttachment(
+        askId: String,
+        questionId: String = askId,
+        attachmentId: String,
+    ) {
+        val key = QuestionAttachmentKey(askId = askId, questionId = questionId)
+        store.mutate(threadId) { current ->
+            val existing = current.draftQuestionAttachments[key].orEmpty()
+            val updated = existing.filterNot { it.id == attachmentId }
+            if (updated.size == existing.size) return@mutate current
+            val nextMap = if (updated.isEmpty()) {
+                current.draftQuestionAttachments - key
+            } else {
+                current.draftQuestionAttachments + (key to updated)
+            }
+            val nextRevision = (current.draftAskRevisions[askId] ?: 0L) + 1L
+            current.copy(
+                draftQuestionAttachments = nextMap,
+                draftAskRevisions = current.draftAskRevisions + (askId to nextRevision),
+                lastAskSubmissions = current.lastAskSubmissions - askId,
+                actionErrors = current.actionErrors - askId,
+            )
+        }
+    }
+
+    /**
      * Submits an inline approval decision with:
      * - Token-owned [ThreadUiState.inFlightActionIds] double-submit protection.
      * - Strict fail-closed biometric authorization bound to the exact original [InlineApprovalPayload]:
@@ -416,10 +509,15 @@ class ThreadViewModel(
      * tracking: only clears the exact submitted draft revision on acceptance, and suppresses Retry
      * on local blank-input validation errors.
      */
-    fun submitAskAnswer(askId: String, explicitAnswer: String? = null) {
+    /** [questionId] is the submitting question card; only its attachments are sent (one card per question). */
+    fun submitAskAnswer(askId: String, explicitAnswer: String? = null, questionId: String = askId) {
         if (!scope.isActive) return
-        val trimmedCandidate = (explicitAnswer ?: store.get(threadId).draftAskAnswers[askId].orEmpty()).trim()
-        if (trimmedCandidate.isEmpty()) {
+        val currentDraft = store.get(threadId)
+        val trimmedCandidate = (explicitAnswer ?: currentDraft.draftAskAnswers[askId].orEmpty()).trim()
+        val askAttachments = currentDraft.draftQuestionAttachments[
+            QuestionAttachmentKey(askId = askId, questionId = questionId),
+        ].orEmpty()
+        if (trimmedCandidate.isEmpty() && askAttachments.isEmpty()) {
             val message = "Select or type an answer first."
             store.mutate(threadId) { current ->
                 current.copy(
@@ -430,14 +528,32 @@ class ThreadViewModel(
             chrome.update { it.copy(feedbackMessage = message) }
             return
         }
-        val reservation = store.tryReserveAskSubmission(threadId, askId, explicitAnswer) ?: return
+        providerAttachmentLimitError(askAttachments)?.let { limitError ->
+            val message = resolveComposerText(limitError)
+            store.mutate(threadId) { current ->
+                current.copy(
+                    lastAskSubmissions = current.lastAskSubmissions - askId,
+                    actionErrors = current.actionErrors + (askId to message),
+                )
+            }
+            chrome.update { it.copy(feedbackMessage = message) }
+            return
+        }
+        val reservation = store.tryReserveAskSubmission(threadId, askId, explicitAnswer, questionId) ?: return
         chrome.update { it.copy(feedbackMessage = null) }
 
         val job = scope.launch {
             var accepted = false
             var actionError: String? = null
             try {
-                when (val result = coreClient.answerInlineAsk(threadId, askId, reservation.answer)) {
+                when (
+                    val result = coreClient.answerInlineAsk(
+                        threadId = threadId,
+                        askId = askId,
+                        answer = reservation.answer,
+                        attachments = reservation.attachments,
+                    )
+                ) {
                     CoreActionResult.Accepted -> {
                         accepted = true
                         chrome.update { it.copy(feedbackMessage = null) }
@@ -540,10 +656,11 @@ class ThreadViewModel(
 
     fun retryAskAnswer(askId: String) {
         val pending = store.get(threadId).lastAskSubmissions[askId] ?: return
+        val questionId = pending.questionId ?: askId
         if (pending.fromDraft) {
-            submitAskAnswer(askId, explicitAnswer = null)
+            submitAskAnswer(askId, explicitAnswer = null, questionId = questionId)
         } else {
-            submitAskAnswer(askId, explicitAnswer = pending.answer)
+            submitAskAnswer(askId, explicitAnswer = pending.answer, questionId = questionId)
         }
     }
 
@@ -559,7 +676,7 @@ class ThreadViewModel(
         if (!scope.isActive) return
         // The contract rejects the turn otherwise (chatAttachment.ts:208-225); the draft and attachments stay.
         providerAttachmentLimitError(uiState.value.attachments)?.let { limitError ->
-            chrome.update { it.copy(feedbackMessage = limitError) }
+            chrome.update { it.copy(feedbackMessage = resolveComposerText(limitError)) }
             return
         }
         val reservation = store.tryReserveSend(threadId) ?: return

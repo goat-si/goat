@@ -1,0 +1,5 @@
+{
+  "connectorId": "github",
+  "tier": "needs_approval",
+  "toolName": "create_issue"
+}

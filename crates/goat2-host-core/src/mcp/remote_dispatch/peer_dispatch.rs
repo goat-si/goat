@@ -940,6 +940,7 @@ pub async fn handle_peer_rpc_body(
                 source,
                 idempotency_key,
                 AgentFiles { grant, attachments },
+                access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ControlThreads)),
             )
             .await
         }

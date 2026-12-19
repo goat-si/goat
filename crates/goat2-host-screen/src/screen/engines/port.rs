@@ -7,6 +7,9 @@
 //! open in another engine, and its choice then names every engine skipped and the engine the
 //! thread used before.
 
+use super::chrome_authorizer::{
+    ChromeAction, ChromeAuthContext, ChromeExecutionAuthorizer, authorize_chrome_access,
+};
 use super::routing::{self, EngineSelection};
 use crate::screen::browser_policy::BrowserPolicySource;
 use crate::screen::headless_browser::{FallbackTabPort, request_tab};
@@ -68,6 +71,10 @@ pub trait ExternalTabEngine: Send + Sync {
     ) -> Option<crate::chrome_bridge::broker::ChromeBridgeBrokerHandle> {
         None
     }
+    /// The profile that owns a previously opened external tab, when known.
+    fn tab_profile(&self, _tab_id: &str) -> Option<String> {
+        None
+    }
 }
 
 #[derive(Clone)]
@@ -75,6 +82,7 @@ struct TabRoute {
     engine: BrowserEngine,
     choice: EngineChoice,
     seq: u64,
+    chrome_auth: Option<ChromeAuthContext>,
 }
 
 #[derive(Default)]
@@ -117,6 +125,7 @@ impl RouteState {
                 engine,
                 choice,
                 seq,
+                chrome_auth: None,
             },
         );
         if self.tabs.len() > MAX_TRACKED
@@ -147,6 +156,7 @@ pub struct RoutingTabPort {
     state: Mutex<RouteState>,
     policy_source: OnceLock<Arc<dyn BrowserPolicySource>>,
     sent_policy: tokio::sync::Mutex<Option<ScreenBrowserPolicy>>,
+    chrome_authorizer: Mutex<Option<Arc<dyn ChromeExecutionAuthorizer>>>,
 }
 
 impl std::fmt::Debug for RoutingTabPort {
@@ -175,6 +185,53 @@ impl RoutingTabPort {
             state: Mutex::new(RouteState::default()),
             policy_source: OnceLock::new(),
             sent_policy: tokio::sync::Mutex::new(None),
+            chrome_authorizer: Mutex::new(None),
+        }
+    }
+
+    pub fn set_chrome_authorizer(&self, authorizer: Arc<dyn ChromeExecutionAuthorizer>) {
+        if let Ok(mut installed) = self.chrome_authorizer.lock() {
+            *installed = Some(authorizer);
+        }
+    }
+
+    fn chrome_context(
+        &self,
+        thread: &ThreadId,
+        profile: Option<&str>,
+        action: ChromeAction,
+    ) -> Option<ChromeAuthContext> {
+        let authorizer = self.chrome_authorizer.lock().ok()?.clone()?;
+        let ctx = authorizer.context(thread, profile, action)?;
+        (ctx.thread_id == *thread
+            && ctx.action == action
+            && ctx.profile.as_deref() == profile
+            && authorize_chrome_access(&ctx))
+        .then_some(ctx)
+    }
+
+    fn bind_chrome(&self, sent: &TabSend, ctx: Option<ChromeAuthContext>) {
+        if let (
+            Some(mut ctx),
+            TabSend::Answered(ScreenTabOutcome::Ok {
+                tab_ref: Some(tab), ..
+            }),
+        ) = (ctx, sent)
+        {
+            if let Some(engine) = self.external(&BrowserEngine::Chrome) {
+                if let Some(profile) = engine.tab_profile(tab.tab_id.as_str()) {
+                    ctx.profile = Some(profile);
+                } else if engine.chrome_bridge_broker().is_some() {
+                    return;
+                }
+            }
+            let key = (
+                tab.thread_id.as_str().to_owned(),
+                tab.tab_id.as_str().to_owned(),
+            );
+            if let Some(route) = self.lock().tabs.get_mut(&key) {
+                route.chrome_auth = Some(ctx);
+            }
         }
     }
 
@@ -300,6 +357,35 @@ impl RoutingTabPort {
             .map(|(_, choice)| choice.engine.clone());
         let mut attempts = Vec::new();
         for engine in &plan.order {
+            if *engine == BrowserEngine::Chrome && self.external(engine).is_none() {
+                attempts.push(EngineAttempt {
+                    engine: engine.clone(),
+                    ok: false,
+                    reason: Some(routing::NO_ADAPTER_REASON.to_owned()),
+                });
+                continue;
+            }
+            let chrome_auth = if *engine == BrowserEngine::Chrome {
+                match self.chrome_context(thread, None, ChromeAction::OpenTab) {
+                    Some(ctx) => Some(ctx),
+                    None => {
+                        if matches!(
+                            self.selection,
+                            EngineSelection::Explicit(BrowserEngine::Chrome)
+                        ) {
+                            return chrome_refused();
+                        }
+                        attempts.push(EngineAttempt {
+                            engine: engine.clone(),
+                            ok: false,
+                            reason: Some("chrome_access_refused".into()),
+                        });
+                        continue;
+                    }
+                }
+            } else {
+                None
+            };
             if *engine == BrowserEngine::Builtin {
                 let sent = self
                     .builtin
@@ -331,7 +417,9 @@ impl RoutingTabPort {
                 continue;
             }
             // Opened, or possibly opened: the tab stays here and is never opened twice.
-            return self.settle(thread_key, &plan, engine, previous, attempts, sent);
+            let sent = self.settle(thread_key, &plan, engine, previous, attempts, sent);
+            self.bind_chrome(&sent, chrome_auth);
+            return sent;
         }
         TabSend::Unavailable
     }
@@ -351,6 +439,18 @@ impl RoutingTabPort {
         } = request
         else {
             return TabSend::Unavailable;
+        };
+        let chrome_auth = if engine == BrowserEngine::Chrome {
+            match self.chrome_context(
+                thread,
+                profile.as_ref().map(|p| p.as_str()),
+                ChromeAction::OpenTab,
+            ) {
+                Some(ctx) => Some(ctx),
+                None => return chrome_refused(),
+            }
+        } else {
+            None
         };
         let previous = self
             .lock()
@@ -412,11 +512,14 @@ impl RoutingTabPort {
             )
             .await;
         let attempts = vec![attempt(&engine, &sent)];
-        self.settle(thread_key, &plan, &engine, previous, attempts, sent)
+        let sent = self.settle(thread_key, &plan, &engine, previous, attempts, sent);
+        self.bind_chrome(&sent, chrome_auth);
+        sent
     }
 
     async fn claim_external_tab(
         &self,
+        thread: &ThreadId,
         thread_key: &ScreenRelayThreadKey,
         request: ScreenTabRequest,
         deadline: Instant,
@@ -431,6 +534,14 @@ impl RoutingTabPort {
         };
         let engine = engine.clone();
         let profile_str = profile.as_ref().map(|p| p.as_str().to_owned());
+        let chrome_auth = if engine == BrowserEngine::Chrome {
+            match self.chrome_context(thread, profile_str.as_deref(), ChromeAction::ClaimTab) {
+                Some(ctx) => Some(ctx),
+                None => return chrome_refused(),
+            }
+        } else {
+            None
+        };
         let Some(external) = self.external(&engine) else {
             return refused(ScreenTabRefusalReason::ExtensionNotConnected);
         };
@@ -451,7 +562,9 @@ impl RoutingTabPort {
         };
         let sent = external.send(thread_key, request, deadline).await;
         let attempts = vec![attempt(&engine, &sent)];
-        self.settle(thread_key, &plan, &engine, previous, attempts, sent)
+        let sent = self.settle(thread_key, &plan, &engine, previous, attempts, sent);
+        self.bind_chrome(&sent, chrome_auth);
+        sent
     }
 
     fn settle(
@@ -535,6 +648,12 @@ fn refused(reason: ScreenTabRefusalReason) -> TabSend {
         reason,
         receipt: None,
     })
+}
+
+fn chrome_refused() -> TabSend {
+    refused(ScreenTabRefusalReason::Unknown(
+        "chrome_access_refused".into(),
+    ))
 }
 
 fn diagnosis_to_refusal(state: &EngineDiagnosisState) -> ScreenTabRefusalReason {
@@ -621,10 +740,25 @@ impl TabPort for RoutingTabPort {
         }
         if matches!(request, ScreenTabRequest::ClaimExternalTab { .. }) {
             return self
-                .claim_external_tab(&thread_key, request, deadline)
+                .claim_external_tab(thread, &thread_key, request, deadline)
                 .await;
         }
-        if let ScreenTabRequest::ListEngineTabs { ref engine, .. } = request {
+        if let ScreenTabRequest::ListEngineTabs {
+            ref engine,
+            ref profile,
+        } = request
+        {
+            if *engine == BrowserEngine::Chrome
+                && self
+                    .chrome_context(
+                        thread,
+                        profile.as_ref().map(|p| p.as_str()),
+                        ChromeAction::ListTabs,
+                    )
+                    .is_none()
+            {
+                return chrome_refused();
+            }
             if *engine == BrowserEngine::Builtin {
                 return self
                     .builtin
@@ -669,6 +803,23 @@ impl TabPort for RoutingTabPort {
             .as_ref()
             .map_or(BrowserEngine::Builtin, |r| r.engine.clone());
         if engine != BrowserEngine::Builtin {
+            if engine == BrowserEngine::Chrome {
+                let Some(prior) = route.as_ref().and_then(|r| r.chrome_auth.as_ref()) else {
+                    return chrome_refused();
+                };
+                let Some(current) = self.chrome_context(
+                    thread,
+                    prior.profile.as_deref(),
+                    ChromeAction::UseClaimedTab,
+                ) else {
+                    return chrome_refused();
+                };
+                if let Some(key) = own_tab
+                    && let Some(route) = self.lock().tabs.get_mut(key)
+                {
+                    route.chrome_auth = Some(current);
+                }
+            }
             // A tab of an external engine stays there; GOAT browser never takes it over.
             let Some(external) = self.external(&engine) else {
                 return refused(ScreenTabRefusalReason::Disconnected);

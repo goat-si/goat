@@ -173,10 +173,10 @@ impl ControlState {
             }
             HubCommand::Dirty { dirty } => {
                 // An empty set records an unprotected write. Only the sole voting
-                // owner of a two-machine fleet may do this, checked at this log index.
+                // owner may do this when all standby learners are offline, checked at this log index.
                 if dirty.replicas.is_empty() {
                     require(
-                        members.len() == 2
+                        members.len() >= 2
                             && members.iter().filter(|m| m.2).count() == 1
                             && members.iter().any(|&(id, name, voter)| {
                                 voter && name == h.owner && h.reservations.get(name) == Some(&id)
