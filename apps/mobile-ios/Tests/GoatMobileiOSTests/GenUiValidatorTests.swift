@@ -163,6 +163,14 @@ final class GenUiValidatorTests: XCTestCase {
             XCTAssertThrowsError(try GenUiValidator.relativePath(path), path)
         }
         XCTAssertEqual(try? GenUiValidator.relativePath("docs\\e\u{301}.md"), "docs/e\u{301}.md")
+        // The independent review's reproductions at ccf74bf1e8 (round 3).
+        XCTAssertThrowsError(try GenUiValidator.relativePath("/\u{301}tmp/file"))
+        XCTAssertThrowsError(try GenUiValidator.relativePath("a/%2f\u{301}b"))
+        XCTAssertFalse(acceptsText("http://\u{301}example.com"))
+        XCTAssertFalse(acceptsText("x\u{A0}//evil.example/"))
+        XCTAssertFalse(acceptsText("x\u{0B}//evil.example/"))
+        // RN refuses this host only through its Unicode fold (U+212A to k); the contract and native accept it.
+        XCTAssertTrue(acceptsText("//\u{212A}.example/"))
     }
 
     /// The contract limits a path to 512 UTF-8 bytes (validate.rs:153); RN counts UTF-16 units. RN's refusal of any URI scheme

@@ -70,6 +70,8 @@ final class GenUiFenceTests: XCTestCase {
         XCTAssertEqual(lines.last, fence)
         for line in lines.dropFirst().dropLast() { XCTAssertNotEqual(line.trimmingCharacters(in: .whitespaces), fence) }
         XCTAssertEqual(GenUiFence.fencedCodeBlock(language: "ge`nui\n", code: "a"), "```genui\na\n```")
+        XCTAssertTrue(GenUiFence.fencedCodeBlock(language: "genui", code: "````\u{301}").hasPrefix("`````genui"),
+                      "a backtick with a combining mark counts toward the longest run")
         XCTAssertEqual(GenUiFence.fencedCodeBlock(language: "genui\r\nINJECT", code: "ok"), "```genuiINJECT\nok\n```",
                        "a CRLF in the language cannot start a new line (review P2, RN liveVisualBlocks.ts:86)")
     }

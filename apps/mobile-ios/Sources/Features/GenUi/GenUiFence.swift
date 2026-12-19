@@ -79,7 +79,8 @@ enum GenUiFence {
             let fence = currentNS.substring(with: open.range(at: 1))
             guard let fenceChar = fence.first else { cursor = next; continue }
             let info = currentNS.substring(with: open.range(at: 2)).trimmingCharacters(in: .whitespacesAndNewlines)
-            if fenceChar == "`", info.contains("`") { cursor = next; continue }
+            // By scalar: a backtick followed by a combining mark is one Character, but RN still sees the backtick.
+            if fenceChar == "`", info.unicodeScalars.contains("`") { cursor = next; continue }
             let firstSpace = info.firstIndex(where: { $0.isWhitespace })
             let language = GenUiValidator.asciiLowercased(String(firstSpace.map { info[..<$0] } ?? Substring(info)))
             guard language == "genui" || language == "interactive-card" else {
@@ -144,8 +145,9 @@ enum GenUiFence {
     /// RN `fencedCodeBlock`: a fallback fence the card source cannot close early.
     static func fencedCodeBlock(language: String, code: String) -> String {
         var longest = 0, run = 0
-        for character in code {
-            run = character == "`" ? run + 1 : 0
+        // By scalar, as RN counts code units: a backtick with a combining mark still lengthens the run.
+        for scalar in code.unicodeScalars {
+            run = scalar == "`" ? run + 1 : 0
             longest = max(longest, run)
         }
         let fence = String(repeating: "`", count: max(3, longest + 1))
