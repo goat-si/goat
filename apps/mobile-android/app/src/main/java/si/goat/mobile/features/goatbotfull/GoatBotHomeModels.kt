@@ -236,20 +236,15 @@ object GoatBotHomeTargets {
      * RN `MobileNewBotNameRow.tsx:20,51`, `useMobileBotManage.ts:82`, `GoatBotScreen.tsx:1032-1039`:
      * header Edit shows only for an online, non-deleted, editable member bot when its destination can open.
      */
-    fun canEditBot(snapshot: GoatBotFullSnapshot?, canOpenSettingsGoatBot: Boolean): Boolean =
-        snapshot != null &&
-            snapshot.isMember &&
-            !snapshot.memberDeleted &&
-            snapshot.canEditBot &&
-            snapshot.isOnline &&
-            canOpenSettingsGoatBot
+    fun canEditBot(snapshot: GoatBotFullSnapshot?, canOpenSettingsGoatBot: Boolean): Boolean = false
 
-    fun editBotRoute(snapshot: GoatBotFullSnapshot?, canOpenSettingsGoatBot: Boolean): GoatRoute? =
-        if (canEditBot(snapshot, canOpenSettingsGoatBot)) {
-            GoatRoute.settingsPageRoute(GoatRouteName.SettingsGoatBot)
-        } else {
-            null
-        }
+    /**
+     * RN opens the member's own edit sheet (MobileNewBotNameRow.tsx:36,51; GoatBotScreen.tsx:1032). Android has no
+     * member edit screen yet, and the GOAT Bot settings page cannot edit one member, so Edit stays hidden (review
+     * round 1). Kept as a function so the header and Customize ask one place.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    fun editBotRoute(snapshot: GoatBotFullSnapshot?, canOpenSettingsGoatBot: Boolean): GoatRoute? = null
 
     /**
      * RN `MobileBotWork.tsx:531-535`: for members, customize uses Edit bot; for the main bot,
@@ -450,6 +445,8 @@ data class GoatBotFullUiState(
     val homeTab: GoatBotHomeTab = GoatBotHomeTab.HOME,
     val showAllFinishedTasks: Boolean = false,
     val peekTaskId: String? = null,
+    /** The search hit a Peek was opened from, so tasks outside the work list still open (RN MobileBotTaskSearch.tsx:95-103). */
+    val peekSearchHit: GoatBotTaskSearchHit? = null,
     val peekLoading: Boolean = false,
     val peekData: GoatBotTaskPeek? = null,
     val stoppingFollowedThreadKeys: Set<String> = emptySet(),
@@ -506,5 +503,25 @@ internal fun renderGoatBotUiState(
         findSelectedIndex = selectedFind,
         showsStopAction = !hasDraft && hasActiveRun,
         composerMenuActions = if (chatReady) GoatBotComposerMenuResolver.actions(snap) else emptyList(),
+    )
+}
+
+/**
+ * The task the Peek shows: the work-list task with that id, or else the search hit it was opened from (RN opens a
+ * task by id and title whether or not it is in the current work list, MobileBotWork.tsx:267).
+ */
+internal fun GoatBotFullUiState.peekTask(): GoatBotWorkTask? {
+    val id = peekTaskId ?: return null
+    val snapshot = snapshot ?: return null
+    if (!GoatBotHomeWorkLogic.isWorkListEnabled(snapshot)) return null
+    snapshot.workTasks.firstOrNull { it.taskId == id }?.let { return it }
+    val hit = peekSearchHit?.takeIf { it.taskId == id } ?: return null
+    return GoatBotWorkTask(
+        taskId = hit.taskId,
+        title = hit.title,
+        section = GoatBotWorkSection.FINISHED,
+        statusLabel = "",
+        startedLabel = hit.startedLabel,
+        ownThread = hit.ownThread,
     )
 }

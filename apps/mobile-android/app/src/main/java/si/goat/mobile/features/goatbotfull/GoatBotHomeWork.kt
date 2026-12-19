@@ -113,7 +113,7 @@ internal fun GoatBotHomeWorkSection(
                             if (own != null && onOpenThread != null && canOpenThread(own.environmentId, own.threadId)) {
                                 onOpenThread(own.environmentId, own.threadId)
                             } else {
-                                viewModel.openTaskPeek(hit.taskId)
+                                viewModel.openTaskPeek(hit.taskId, fromSearch = hit)
                             }
                         },
                     )

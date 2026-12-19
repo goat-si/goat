@@ -273,6 +273,7 @@ class GoatBotFullViewModel(
             it.copy(
                 homeSheetOpen = false,
                 peekTaskId = null,
+                peekSearchHit = null,
                 peekLoading = false,
                 peekData = null,
                 taskSearch = GoatBotTaskSearchUiState(),
@@ -330,13 +331,13 @@ class GoatBotFullViewModel(
 
     fun retryTaskSearch() = updateTaskSearchQuery(_uiState.value.taskSearch.query)
 
-    fun openTaskPeek(taskId: String) {
+    fun openTaskPeek(taskId: String, fromSearch: GoatBotTaskSearchHit? = null) {
         val snap = _uiState.value.snapshot ?: return
         if (!GoatBotHomeWorkLogic.isWorkListEnabled(snap)) return
         val local = snap.workTasks.firstOrNull { it.taskId == taskId }
         val fallback = local?.let { GoatBotTaskPeek(it.taskId, it.activityPreview, it.threads) }
         val generation = peekGeneration.incrementAndGet()
-        edit { it.copy(peekTaskId = taskId, peekLoading = true, peekData = fallback) }
+        edit { it.copy(peekTaskId = taskId, peekSearchHit = fromSearch, peekLoading = true, peekData = fallback) }
         viewModelScope.launch {
             val loaded = service.loadTaskPeek(taskId)
             if (generation != peekGeneration.get()) return@launch
@@ -351,7 +352,7 @@ class GoatBotFullViewModel(
 
     fun closeTaskPeek() {
         peekGeneration.incrementAndGet()
-        edit { it.copy(peekTaskId = null, peekLoading = false, peekData = null) }
+        edit { it.copy(peekTaskId = null, peekSearchHit = null, peekLoading = false, peekData = null) }
     }
 
     fun openNewChat() {

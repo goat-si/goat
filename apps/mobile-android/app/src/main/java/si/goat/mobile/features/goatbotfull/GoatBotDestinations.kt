@@ -69,13 +69,8 @@ fun GoatDestinationRegistry.registerGoatBot(coreClient: GoatCoreClient) {
  */
 fun openGoatBotHomeTarget(navigator: GoatNavigator, target: GoatBotHomeActionTarget): Boolean = when (target) {
     is GoatBotHomeActionTarget.OpenSettingsGoatBot -> {
-        if (!navigator.canOpen(GoatRouteName.SettingsGoatBot)) {
-            false
-        } else if (navigator.canOpen(GoatRouteName.Settings)) {
-            navigator.openSettings(target.route)
-        } else {
-            navigator.navigate(target.route)
-        }
+        // RN pushes the page over the bot chat so Back returns to it (GoatBotScreen.tsx:702).
+        if (!navigator.canOpen(GoatRouteName.SettingsGoatBot)) false else navigator.push(target.route)
     }
     is GoatBotHomeActionTarget.PairComputer -> {
         if (!navigator.canOpen(GoatRouteName.SettingsEnvironmentNew)) {

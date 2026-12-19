@@ -178,11 +178,7 @@ internal fun GoatBotHomeSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val snapshot = state.snapshot
     val isMember = snapshot?.isMember == true
-    val peekTask = if (state.peekTaskId != null && GoatBotHomeWorkLogic.isWorkListEnabled(snapshot)) {
-        snapshot?.workTasks?.firstOrNull { it.taskId == state.peekTaskId }
-    } else {
-        null
-    }
+    val peekTask = state.peekTask()
 
     ModalBottomSheet(
         onDismissRequest = {

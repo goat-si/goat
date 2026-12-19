@@ -15,6 +15,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import si.goat.mobile.features.goatbotfull.GoatBotTaskSearchHit
+import si.goat.mobile.features.goatbotfull.peekTask
 import si.goat.mobile.core.pairing.ConnectHubIntent
 import si.goat.mobile.features.goatbotfull.GoatBotFollowedThread
 import si.goat.mobile.features.goatbotfull.GoatBotFullFixtures
@@ -118,7 +120,7 @@ class Wave12F3BotHomeTest {
         hiddenSuggestions: Set<GoatBotSuggestionId>? = emptySet(),
     ) = GoatBotFullSnapshot(
         botName = if (isMember) "Scout" else "GOAT Bot",
-        machineName = "Studio Mac",
+        machineName = "Mac Studio (Office)",
         isOnline = isOnline,
         entries = emptyList(),
         routines = routines,
@@ -252,12 +254,11 @@ class Wave12F3BotHomeTest {
         assertFalse(GoatBotHomeTargets.canEditBot(member.copy(memberDeleted = true), canOpenSettingsGoatBot = true))
         assertFalse(GoatBotHomeTargets.canEditBot(member.copy(canEditBot = false), canOpenSettingsGoatBot = true))
         assertFalse(GoatBotHomeTargets.canEditBot(member.copy(isOnline = false), canOpenSettingsGoatBot = true))
-        // Editable, online, non-deleted member with SettingsGoatBot registered shows Edit.
-        assertTrue(GoatBotHomeTargets.canEditBot(member, canOpenSettingsGoatBot = true))
-        assertEquals(
-            GoatRoute.settingsPageRoute(GoatRouteName.SettingsGoatBot),
-            GoatBotHomeTargets.editBotRoute(member, canOpenSettingsGoatBot = true),
-        )
+        // RN opens the member's own edit sheet (MobileNewBotNameRow.tsx:36,51). Android has no member edit screen,
+        // and the GOAT Bot settings page cannot edit one member, so Edit and member Customize stay hidden.
+        assertFalse(GoatBotHomeTargets.canEditBot(member, canOpenSettingsGoatBot = true))
+        assertNull(GoatBotHomeTargets.editBotRoute(member, canOpenSettingsGoatBot = true))
+        assertNull(GoatBotHomeTargets.customizeTarget(member, canOpenSettingsGoatBot = true))
     }
 
     @Test
@@ -350,11 +351,12 @@ class Wave12F3BotHomeTest {
         assertNull(GoatBotHomeTargets.customizeTarget(mainSnap, emptyNav.canOpen(GoatRouteName.SettingsGoatBot)))
         val customize = GoatBotHomeTargets.customizeTarget(mainSnap, fullNav.canOpen(GoatRouteName.SettingsGoatBot))
         assertTrue(customize is GoatBotHomeActionTarget.OpenSettingsGoatBot)
+        // RN pushes the page over the bot chat, so Back returns to the chat (GoatBotScreen.tsx:702).
+        val before = fullNav.stack.map { it.route.name }
         assertTrue(openGoatBotHomeTarget(fullNav, customize!!))
-        assertEquals(
-            listOf(GoatRouteName.Settings, GoatRouteName.SettingsGoatBot),
-            fullNav.stack.map { it.route.name },
-        )
+        assertEquals(before + GoatRouteName.SettingsGoatBot, fullNav.stack.map { it.route.name })
+        assertTrue(fullNav.goBack())
+        assertEquals(before, fullNav.stack.map { it.route.name })
 
         // Pair computer -> SettingsEnvironmentNew with ADD_SERVER intent (RN mobileBotSuggestions.ts:15).
         assertNull(GoatBotHomeTargets.pairComputerTarget(emptyNav.canOpen(GoatRouteName.SettingsEnvironmentNew)))
@@ -440,6 +442,15 @@ class Wave12F3BotHomeTest {
         vm.closeTaskPeek()
         assertNull(vm.uiState.value.peekTaskId)
         assertNull(vm.uiState.value.peekData)
+
+        // A search hit outside the work list still opens its Peek (RN MobileBotTaskSearch.tsx:95-103).
+        val oldHit = GoatBotTaskSearchHit(taskId = "task-from-last-month", title = "Rotate the staging keys", startedLabel = "Nov 3")
+        assertTrue(snap.workTasks.none { it.taskId == oldHit.taskId })
+        vm.openTaskPeek(oldHit.taskId, fromSearch = oldHit)
+        advanceUntilIdle()
+        assertEquals("Rotate the staging keys", vm.uiState.value.peekTask()?.title)
+        vm.closeTaskPeek()
+        assertNull(vm.uiState.value.peekTask())
 
         // Stop following removes the followed thread.
         val firstFollowed = snap.followedThreads.first()
