@@ -450,6 +450,11 @@ private final class InlineMarkdownLRUCache: @unchecked Sendable {
 /// `[label](url)` with balanced URL parens, bare `https?://` links stopping at unmatched closing delimiters
 /// (preserving trailing CJK/Korean suffixes such as `(https://example.org/a)입니다.`),
 /// `goat-thread://` monochrome thread reference chips (`INLINE-THREAD-REF-01`), and `\n` preservation.
+/// Reads made by the feed's markdown scans, so tests can bound their work without a clock.
+struct MarkdownScanCounter {
+    var steps = 0
+}
+
 public enum InlineMarkdownParser {
     private static let allowedSchemes: Set<String> = ["http", "https", "mailto", "goat-thread"]
     private static let cache = InlineMarkdownLRUCache(capacity: 256)
@@ -522,6 +527,12 @@ public enum InlineMarkdownParser {
     }
 
     public static func parse(_ source: String) -> [MarkdownInlineSpan] {
+        var counter = MarkdownScanCounter()
+        return parse(source, counter: &counter)
+    }
+
+    /// `parse`, counting the reads of its main loop and of the link match pass, so tests can bound the work without a clock.
+    static func parse(_ source: String, counter: inout MarkdownScanCounter) -> [MarkdownInlineSpan] {
         guard !source.isEmpty else { return [] }
         if !containsInlineTriggerByte(source) {
             return [.text(source)]
@@ -532,6 +543,9 @@ public enum InlineMarkdownParser {
         var index = 0
         var spans: [MarkdownInlineSpan] = []
         var plainBuffer = ""
+        // Every bracket's and parenthesis' match, found in one pass when the first '[' is reached (iOS parity pass 19
+        // P19G-01: scanning forward from each '[' was quadratic on a long line of them).
+        var linkMatches: LinkMatches?
 
         func flushPlain() {
             guard !plainBuffer.isEmpty else { return }
@@ -553,6 +567,7 @@ public enum InlineMarkdownParser {
         }
 
         while index < count {
+            counter.steps += 1
             let ch = chars[index]
 
             // 1. Backslash escape for markdown punctuation
@@ -586,7 +601,8 @@ public enum InlineMarkdownParser {
 
             // 3. Markdown link [label](url)
             if ch == "[" {
-                if let (label, urlStr, nextIdx) = parseMarkdownLink(in: chars, from: index) {
+                if linkMatches == nil { linkMatches = LinkMatches(chars, counter: &counter) }
+                if let matches = linkMatches, let (label, urlStr, nextIdx) = markdownLink(in: chars, from: index, matches: matches) {
                     if let scheme = extractLowercasedScheme(from: urlStr), allowedSchemes.contains(scheme) {
                         if scheme == "goat-thread" {
                             appendSpan(.threadReference(label: label, urlString: urlStr))
@@ -816,45 +832,67 @@ public enum InlineMarkdownParser {
         return nil
     }
 
-    private static func parseMarkdownLink(in chars: [Character], from start: Int) -> (label: String, url: String, nextIndex: Int)? {
-        guard start < chars.count, chars[start] == "[" else { return nil }
-        var i = start + 1
-        var bracketDepth = 1
-        while i < chars.count, bracketDepth > 0 {
-            if chars[i] == "\\" {
-                i += 2
-                continue
-            }
-            if chars[i] == "\n" { return nil }
-            if chars[i] == "[" { bracketDepth += 1 }
-            else if chars[i] == "]" { bracketDepth -= 1 }
-            if bracketDepth > 0 { i += 1 }
-        }
-        guard bracketDepth == 0, i < chars.count else { return nil }
-        let label = String(chars[(start + 1)..<i])
-        guard !label.isEmpty else { return nil }
-        let openParenIdx = i + 1
-        guard openParenIdx < chars.count, chars[openParenIdx] == "(" else { return nil }
+    /// Where the forward scan from each '[' (link text) and each '(' (link destination) would stop, for a whole line, found
+    /// in one pass. The old per-start scans read to the end of the line from every '[' without a match, so a long line of
+    /// them was quadratic (iOS parity pass 19 P19G-01). The rules are the scans': a backslash skips the next character,
+    /// nesting counts, and a newline (text) or whitespace (destination) ends every scan still open. Every scan that starts
+    /// later is aligned with the one pass after its first character, so a nested opener is simply a deeper level. An opener
+    /// the pass skips as escaped still starts its own scan when the parser reaches it: it waits at the current level and is
+    /// closed by the next close at that level, as its own depth count would be.
+    struct LinkMatches {
+        let textClose: [Int: Int]
+        let destinationClose: [Int: Int]
 
-        var j = openParenIdx + 1
-        var parenDepth = 1
-        while j < chars.count, parenDepth > 0 {
-            let c = chars[j]
-            if c == "\\" {
-                j += 2
-                continue
-            }
-            if c.isWhitespace || c == "\n" {
-                return nil
-            }
-            if c == "(" { parenDepth += 1 }
-            else if c == ")" { parenDepth -= 1 }
-            if parenDepth > 0 { j += 1 }
+        init(_ chars: [Character], counter: inout MarkdownScanCounter) {
+            textClose = Self.closes(chars, open: "[", close: "]", stops: { $0 == "\n" }, counter: &counter)
+            destinationClose = Self.closes(chars, open: "(", close: ")", stops: { $0.isWhitespace || $0 == "\n" }, counter: &counter)
         }
-        guard parenDepth == 0, j < chars.count else { return nil }
-        let rawURL = String(chars[(openParenIdx + 1)..<j]).trimmingCharacters(in: .whitespaces)
+
+        private static func closes(_ chars: [Character], open: Character, close: Character, stops: (Character) -> Bool,
+                                   counter: inout MarkdownScanCounter) -> [Int: Int] {
+            var found: [Int: Int] = [:]
+            var openers: [Int] = []
+            var waiting: [[Int]] = [[]]
+            var index = 0
+            while index < chars.count {
+                counter.steps += 1
+                let character = chars[index]
+                if character == "\\" {
+                    if index + 1 < chars.count, chars[index + 1] == open { waiting[openers.count].append(index + 1) }
+                    index += 2
+                    continue
+                }
+                if stops(character) {
+                    openers.removeAll()
+                    waiting = [[]]
+                } else if character == open {
+                    openers.append(index)
+                    waiting.append([])
+                } else if character == close {
+                    for start in waiting[openers.count] { found[start] = index }
+                    if let start = openers.popLast() {
+                        found[start] = index
+                        waiting.removeLast()
+                    } else {
+                        waiting[0].removeAll()
+                    }
+                }
+                index += 1
+            }
+            return found
+        }
+    }
+
+    /// A `[text](destination)` link at `start`, with the old scan's results; strings are built only once the link is whole.
+    static func markdownLink(in chars: [Character], from start: Int, matches: LinkMatches) -> (label: String, url: String, nextIndex: Int)? {
+        guard start < chars.count, chars[start] == "[", let textEnd = matches.textClose[start], textEnd > start + 1 else { return nil }
+        let openParen = textEnd + 1
+        guard openParen < chars.count, chars[openParen] == "(", let destinationEnd = matches.destinationClose[openParen] else {
+            return nil
+        }
+        let rawURL = String(chars[(openParen + 1)..<destinationEnd]).trimmingCharacters(in: .whitespaces)
         guard !rawURL.isEmpty else { return nil }
-        return (label, rawURL, j + 1)
+        return (String(chars[(start + 1)..<textEnd]), rawURL, destinationEnd + 1)
     }
 
     /// Scans a bare URL in one forward pass tracking bracket balance (`()`, `[]`, `{}`).

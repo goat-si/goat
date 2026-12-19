@@ -2,6 +2,22 @@ import Foundation
 
 /// The outer document owns the only frame and the isolated relay accepts messages from that frame alone.
 enum ThreadMcpAppDocument {
+    static func allowAttribute(_ permissions: GoatMcpAppPermissions?) -> String {
+        guard let permissions else { return "" }
+        var allowed: [String] = []
+        if permissions.camera { allowed.append("camera") }
+        if permissions.microphone { allowed.append("microphone") }
+        if permissions.clipboardWrite { allowed.append("clipboard-write") }
+        return allowed.joined(separator: "; ")
+    }
+    static func frameURL(_ asset: URL, dark: Bool) -> URL {
+        guard let scheme = asset.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return asset }
+        let pieces = asset.absoluteString.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
+        let prefix = String(pieces[0])
+        let separator = prefix.contains("?") ? "&" : "?"
+        let fragment = pieces.count == 2 ? "#\(pieces[1])" : ""
+        return URL(string: "\(prefix)\(separator)goat-color-scheme=\(dark ? "dark" : "light")\(fragment)") ?? asset
+    }
     /// The outer blank document or the exact minted asset, fragments aside; the asset itself must be safe to load
     /// (RN `shouldAllowMcpAppNavigation` and `parseHttpUrl`, `McpAppWebView.tsx:85-98,120-144`).
     static func allowsNavigation(_ url: URL, asset: URL, allowsInlineDocument: Bool = false) -> Bool {
@@ -59,11 +75,12 @@ enum ThreadMcpAppDocument {
         return String(encoded.dropFirst().dropLast()).replacingOccurrences(of: "<", with: "\\u003c")
     }
 
-    static func html() -> String {
+    static func html(permissions: GoatMcpAppPermissions? = nil) -> String {
+        let allow = allowAttribute(permissions)
         return """
         <!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1">
         <style>html,body{margin:0;width:100%;height:100%;overflow:hidden}iframe{border:0;width:100%;height:100%}</style></head>
-        <body><iframe id="app" sandbox="allow-scripts allow-forms"></iframe></body></html>
+        <body><iframe id="app" sandbox="allow-scripts allow-forms" allow="\(allow)"></iframe></body></html>
         """
     }
 

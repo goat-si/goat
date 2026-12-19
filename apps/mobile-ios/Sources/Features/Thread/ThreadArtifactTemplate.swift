@@ -127,14 +127,62 @@ public struct ThreadArtifactTemplate: Equatable, Sendable {
               let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
               let body = Range(match.range(at: 1), in: text) else { return nil }
         var attributes: [String: String] = [:]
-        let pairs = try? NSRegularExpression(pattern: #"([A-Za-z_][\w-]*)=(?:"([^"]*)"|'([^']*)'|([^\s"'}]+))"#)
         let source = String(text[body])
-        for pair in pairs?.matches(in: source, range: NSRange(source.startIndex..., in: source)) ?? [] {
-            guard let key = Range(pair.range(at: 1), in: source) else { continue }
-            let value = (2...4).lazy.compactMap { Range(pair.range(at: $0), in: source).map { String(source[$0]) } }.first ?? ""
-            attributes[String(source[key])] = value
-        }
+        var counter = MarkdownScanCounter()
+        for pair in attributePairs(in: source, counter: &counter) { attributes[pair.key] = pair.value }
         return resolve(attributes)
+    }
+
+    /// The matches of the old pattern `([A-Za-z_][\w-]*)=(?:"([^"]*)"|'([^']*)'|([^\s"'}]+))` (ICU `\w` and `\s`), found in
+    /// one pass. The regex retried from every letter of a long word without '=', which was quadratic. A key is the whole run
+    /// of key characters after its first letter (none of them is '='), so a miss fails every start in that run and the scan
+    /// resumes after it; a quote with no closing quote anywhere after it is remembered.
+    static func attributePairs(in source: String, counter: inout MarkdownScanCounter) -> [(key: String, value: String)] {
+        let scalars = Array(source.unicodeScalars)
+        // ICU's own \w: Swift's Unicode properties disagree with the system ICU on some scalars (review of #6799).
+        func isWord(_ scalar: Unicode.Scalar) -> Bool { IcuWordClass.isWord(scalar) }
+        // ICU's \s is the Unicode White_Space property.
+        func isSpace(_ scalar: Unicode.Scalar) -> Bool { scalar.properties.isWhitespace }
+        func string(_ range: Range<Int>) -> String {
+            var view = String.UnicodeScalarView()
+            view.append(contentsOf: scalars[range])
+            return String(view)
+        }
+        var pairs: [(key: String, value: String)] = []
+        var noDoubleQuoteFrom = Int.max, noSingleQuoteFrom = Int.max
+        func closing(_ quote: Unicode.Scalar, after start: Int, missingFrom: inout Int) -> Int? {
+            guard start < missingFrom else { return nil }
+            var index = start
+            while index < scalars.count, scalars[index] != quote { index += 1; counter.steps += 1 }
+            if index < scalars.count { return index }
+            missingFrom = start
+            return nil
+        }
+        var index = 0
+        while index < scalars.count {
+            counter.steps += 1
+            let first = scalars[index]
+            guard first.isASCII, ("A"..."Z").contains(first) || ("a"..."z").contains(first) || first == "_" else { index += 1; continue }
+            var keyEnd = index + 1
+            while keyEnd < scalars.count, isWord(scalars[keyEnd]) || scalars[keyEnd] == "-" { keyEnd += 1; counter.steps += 1 }
+            guard keyEnd < scalars.count, scalars[keyEnd] == "=" else { index = keyEnd; continue }
+            let valueStart = keyEnd + 1
+            var value: Range<Int>?
+            var end = valueStart
+            if valueStart < scalars.count, scalars[valueStart] == "\"" || scalars[valueStart] == "'" {
+                let quote = scalars[valueStart]
+                let close = quote == "\"" ? closing(quote, after: valueStart + 1, missingFrom: &noDoubleQuoteFrom)
+                                          : closing(quote, after: valueStart + 1, missingFrom: &noSingleQuoteFrom)
+                if let close { value = (valueStart + 1)..<close; end = close + 1 }
+            } else {
+                while end < scalars.count, !isSpace(scalars[end]), !"\"'}".unicodeScalars.contains(scalars[end]) { end += 1; counter.steps += 1 }
+                if end > valueStart { value = valueStart..<end }
+            }
+            guard let value else { index = valueStart; continue }
+            pairs.append((string(index..<keyEnd), string(value)))
+            index = end
+        }
+        return pairs
     }
 }
 

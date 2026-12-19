@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import ImageIO
 import SwiftUI
 import XCTest
 @testable import GoatMobileiOSCore
@@ -521,6 +522,31 @@ final class ThreadMessageAttachmentsTests: XCTestCase {
                 plainImage.height + 100,
                 "User bubble with attachments must render taller than text-only bubble in \(scheme)"
             )
+        }
+    }
+
+    @MainActor
+    func testSystemMessageRendersImageAndFileAttachments() throws {
+        let attachments = [
+            ThreadMessageAttachment(id: "image", kind: .image, name: "image.png", mimeType: "image/png", sizeBytes: 100),
+            ThreadMessageAttachment(id: "file", kind: .file, name: "report.pdf", mimeType: "application/pdf", sizeBytes: 100),
+        ]
+        func message(_ attachments: [ThreadMessageAttachment]) -> ThreadMessageItem {
+            ThreadMessageItem(id: "system", role: .system, authorLabel: "System", body: "Message", timestampLabel: "", isStreaming: false, attachments: attachments)
+        }
+        for (palette, scheme) in [(GoatColorPalette.light, ColorScheme.light), (GoatColorPalette.dark, ColorScheme.dark)] {
+            let empty = try renderBubble(message([]), palette: palette, scheme: scheme)
+            let image = try renderBubble(message(Array(attachments.prefix(1))), palette: palette, scheme: scheme)
+            let both = try renderBubble(message(attachments), palette: palette, scheme: scheme)
+            XCTAssertGreaterThan(image.height, empty.height, "image attachment row must render")
+            XCTAssertGreaterThan(both.height, image.height, "file attachment row must render")
+            if let directory = ProcessInfo.processInfo.environment["THREAD_FEED_EVIDENCE_DIR"] {
+                let suffix = scheme == .dark ? "dark" : "light"
+                let url = URL(fileURLWithPath: directory).appendingPathComponent("system-attachments-\(suffix).png")
+                let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil))
+                CGImageDestinationAddImage(destination, both, nil)
+                XCTAssertTrue(CGImageDestinationFinalize(destination))
+            }
         }
     }
 

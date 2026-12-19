@@ -78,6 +78,8 @@ struct ThreadsFilterRow: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Filter threads by project")
+            // Shell hook (S1, P19Q-02): RN marks the project filter selected while a project filters (`ListFilterMenu.tsx:18`).
+            .accessibilityAddTraits(selectedProject != nil ? .isSelected : [])
         } else {
             Menu {
                 Picker("Filter threads by project", selection: Binding(
@@ -97,6 +99,7 @@ struct ThreadsFilterRow: View {
             .menuIndicator(.hidden)
             .accessibilityLabel("Filter threads by project")
             .accessibilityValue(label)
+            .accessibilityAddTraits(selectedProject != nil ? .isSelected : [])
         }
     }
 }

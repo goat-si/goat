@@ -12,17 +12,22 @@ struct WebViewPoolLifecycle: ViewModifier {
     func body(content: Content) -> some View {
         content
             .onChange(of: scenePhase) { _, phase in
-                switch phase {
-                case .background: pool.transition(to: .background)
-                case .active: pool.transition(to: .normal)
-                default: break
-                }
+                Self.handleScenePhase(phase, pool: pool)
             }
             #if canImport(UIKit)
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
                 pool.transition(to: .memoryWarning)
             }
             #endif
+    }
+
+    @MainActor
+    static func handleScenePhase(_ phase: ScenePhase, pool: LiveHtmlWebViewPoolCoordinator) {
+        switch phase {
+        case .background: pool.transition(to: .background)
+        case .active: pool.beginForegroundRestore()
+        default: break
+        }
     }
 }
 

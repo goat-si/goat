@@ -173,7 +173,12 @@ public struct ThreadMessageCardView: View {
 
     private var flatCanvasBody: some View {
         VStack(alignment: .leading, spacing: 10) {
-            messageBodyContent(isMutedProse: message.role == .system, insideBorderedSurface: false)
+            if message.role == .system {
+                messageBodyContent(isMutedProse: true, insideBorderedSurface: false)
+                    .threadMessageAttachments(message.attachments)
+            } else {
+                messageBodyContent(isMutedProse: false, insideBorderedSurface: false)
+            }
 
             // Pending approvals and questions sit above the composer (ThreadPendingRequestsView), as in RN.
             // Tool calls and the diff preview render as work-log rows before the reply (ThreadFeedPresenter).

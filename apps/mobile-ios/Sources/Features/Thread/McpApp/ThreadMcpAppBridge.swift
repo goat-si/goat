@@ -10,12 +10,12 @@ final class ThreadMcpAppBridge {
     let binding: @MainActor () -> String?
     let send: @MainActor (String) async throws -> Void
     let open: @MainActor (URL) async -> Bool
-    let share: @MainActor (Data, String) async throws -> Bool
+    let share: @MainActor (Data, String, String?) async throws -> Bool
 
     init(client: any GoatCoreMcpAppClient, target: GoatMcpAppTarget, server: String, conversationID: String,
          binding: @escaping @MainActor () -> String?, confirm: @escaping @MainActor (ThreadMcpAppConfirmation) async -> Bool,
          send: @escaping @MainActor (String) async throws -> Void, open: @escaping @MainActor (URL) async -> Bool,
-         share: @escaping @MainActor (Data, String) async throws -> Bool) {
+         share: @escaping @MainActor (Data, String, String?) async throws -> Bool) {
         self.client = client; self.target = target; self.conversationID = conversationID
         self.binding = binding; self.gates = ThreadMcpAppGates(server: server, confirm: confirm)
         self.send = send; self.open = open; self.share = share
@@ -100,7 +100,7 @@ final class ThreadMcpAppBridge {
             }
             try gates.checkDownloadSize(bytes.count, name: file.name)
             try requireBinding(original)
-            guard try await share(bytes, file.name) else { throw ThreadMcpAppHostRefusal(message: "Sharing is not available on this device.") }
+            guard try await share(bytes, file.name, file.mimeType) else { throw ThreadMcpAppHostRefusal(message: "Sharing is not available on this device.") }
         }
     }
 

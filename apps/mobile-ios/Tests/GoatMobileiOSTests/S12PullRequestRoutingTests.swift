@@ -497,7 +497,7 @@ final class S12PullRequestRoutingTests: XCTestCase {
         }
     }
 
-    func testProductionWrappersStayFailClosedUntilLiveClientConforms() {
+    func testProductionWrappersStayFailClosedUntilLiveClientConforms() async {
         let protectedData = ProtectedDataGate(provider: FakeProtectedDataProvider(available: true))
         let reader = LegacyExpoSecureStoreReader(
             accessGroup: GoatAppIdentity.productionCutover.keychainAccessGroup,
@@ -506,8 +506,15 @@ final class S12PullRequestRoutingTests: XCTestCase {
         )
         let gate = BootstrapCutoverGate(migrator: LegacyExpoSecureStoreMigrator(reader: reader, protectedDataGate: protectedData))
         let unbackedCutover = CutoverGatedGoatCoreClient(underlying: UnconfiguredGoatCoreClient(), cutoverGate: gate)
-        XCTAssertFalse(PullRequestRoutingSwitch.showsSection(for: unbackedCutover))
         let previewCutover = CutoverGatedGoatCoreClient(underlying: PreviewGoatCoreClient(), cutoverGate: gate)
+
+        // Before cutover completes, the gated wrapper itself answers false regardless of underlying client (#6766 rule).
+        XCTAssertFalse(PullRequestRoutingSwitch.showsSection(for: unbackedCutover))
+        XCTAssertFalse(PullRequestRoutingSwitch.showsSection(for: previewCutover))
+
+        // After cutover completes, unbacked clients still stay false while a verifying client exposes routing.
+        _ = await gate.awaitMigration(waitForUnlock: false)
+        XCTAssertFalse(PullRequestRoutingSwitch.showsSection(for: unbackedCutover))
         XCTAssertTrue(PullRequestRoutingSwitch.showsSection(for: previewCutover))
     }
 

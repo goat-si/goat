@@ -3,6 +3,16 @@ import XCTest
 @testable import GoatMobileiOSCore
 
 final class ThreadMcpAppDocumentTests: XCTestCase {
+    func testFrameURLAddsAppearanceBeforeFragment() {
+        let asset = URL(string: "https://host.test/asset?token=one#section")!
+        XCTAssertEqual(ThreadMcpAppDocument.frameURL(asset, dark: true).absoluteString,
+                       "https://host.test/asset?token=one&goat-color-scheme=dark#section")
+        let plain = URL(string: "https://host.test/asset")!
+        XCTAssertEqual(ThreadMcpAppDocument.frameURL(plain, dark: false).absoluteString,
+                       "https://host.test/asset?goat-color-scheme=light")
+        let inline = URL(string: "data:text/html;base64,PGgxPg==")!
+        XCTAssertEqual(ThreadMcpAppDocument.frameURL(inline, dark: true), inline)
+    }
     func testNavigationAllowsOnlyOuterBlankAndExactAsset() {
         let asset = URL(string: "https://host.test/asset?token=one")!
         XCTAssertTrue(ThreadMcpAppDocument.allowsNavigation(URL(string: "about:blank")!, asset: asset))

@@ -9,7 +9,7 @@ final class ThreadMcpAppBridgeTests: XCTestCase {
         let client = TestMcpClient()
         let bridge = ThreadMcpAppBridge(client: client, target: .init(threadID: "source", itemID: "item", environmentID: nil),
                                         server: "server", conversationID: "conversation", binding: { "binding" },
-                                        confirm: { _ in true }, send: { _ in }, open: { _ in true }, share: { _, _ in true })
+                                        confirm: { _ in true }, send: { _ in }, open: { _ in true }, share: { _, _, _ in true })
         do { _ = try await bridge.callTool("tool", arguments: [:]); XCTFail("tool must be refused") }
         catch { XCTAssertEqual((error as? ThreadMcpAppHostRefusal)?.message, "This app cannot call that tool.") }
         let calls = await client.calls()
@@ -20,7 +20,7 @@ final class ThreadMcpAppBridgeTests: XCTestCase {
         let client = TestMcpClient(info: "{\"callable\":1,\"readOnly\":1}")
         let bridge = ThreadMcpAppBridge(client: client, target: .init(threadID: "source", itemID: "item", environmentID: nil),
                                         server: "server", conversationID: "conversation", binding: { "binding" },
-                                        confirm: { _ in true }, send: { _ in }, open: { _ in true }, share: { _, _ in true })
+                                        confirm: { _ in true }, send: { _ in }, open: { _ in true }, share: { _, _, _ in true })
         do { _ = try await bridge.callTool("tool", arguments: [:]); XCTFail("numeric permission must be rejected") }
         catch { XCTAssertEqual((error as? ThreadMcpAppHostRefusal)?.message, "Invalid tool information.") }
         let calls = await client.calls()
@@ -32,7 +32,7 @@ final class ThreadMcpAppBridgeTests: XCTestCase {
         let state = BindingState()
         let bridge = ThreadMcpAppBridge(client: client, target: .init(threadID: "source", itemID: "item", environmentID: nil),
             server: "server", conversationID: "conversation", binding: { state.value },
-            confirm: { _ in state.value = "new"; return true }, send: { _ in }, open: { _ in true }, share: { _, _ in true })
+            confirm: { _ in state.value = "new"; return true }, send: { _ in }, open: { _ in true }, share: { _, _, _ in true })
         do { _ = try await bridge.callTool("tool", arguments: [:]); XCTFail("stale document must be refused") } catch { }
         let calls = await client.calls()
         XCTAssertEqual(calls, [.toolInfo(name: "tool")])
@@ -43,7 +43,7 @@ final class ThreadMcpAppBridgeTests: XCTestCase {
         let bridge = ThreadMcpAppBridge(client: TestMcpClient(), target: .init(threadID: "source", itemID: "item", environmentID: nil),
             server: "server", conversationID: "conversation", binding: { state.value },
             confirm: { _ in state.value = "new"; return true }, send: { _ in },
-            open: { _ in state.opened = true; return true }, share: { _, _ in true })
+            open: { _ in state.opened = true; return true }, share: { _, _, _ in true })
         do { try await bridge.openLink("https://example.test"); XCTFail("stale document must be refused") } catch { }
         XCTAssertFalse(state.opened)
     }
@@ -67,7 +67,7 @@ final class ThreadMcpAppBridgeTests: XCTestCase {
         await runtime.requestedTeardown(generation: runtime.generation - 1)
         XCTAssertEqual(runtime.status, .ready, "an older document's request tears nothing down")
         await runtime.requestedTeardown(generation: runtime.generation)
-        XCTAssertEqual(runtime.status, .navigated)
+        XCTAssertEqual(String(describing: runtime.status), "closed")
     }
 
     private func revisionlessRuntime(_ client: TestMcpClient) -> ThreadMcpAppRuntime {

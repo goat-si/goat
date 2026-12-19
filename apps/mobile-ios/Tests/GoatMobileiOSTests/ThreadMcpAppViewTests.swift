@@ -6,7 +6,7 @@ final class ThreadMcpAppViewTests: XCTestCase {
         XCTAssertEqual(ThreadMcpAppViewState.height(20), 80)
         XCTAssertEqual(ThreadMcpAppViewState.height(999), 420)
         XCTAssertEqual(ThreadMcpAppViewState.height(120), 120)
-        XCTAssertEqual(ThreadMcpAppViewState.height(.nan), 320)
+        XCTAssertNil(ThreadMcpAppViewState.height(.nan))
         var state = ThreadMcpAppViewState()
         XCTAssertTrue(state.processTerminated())
         XCTAssertFalse(state.processTerminated())

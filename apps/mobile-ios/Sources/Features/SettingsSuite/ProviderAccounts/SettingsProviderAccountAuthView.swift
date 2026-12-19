@@ -5,6 +5,7 @@ struct SettingsProviderAccountAuthView: View {
     @Environment(\.goatPalette) private var palette
     @State private var model: SettingsProviderAccountViewModel
     @State private var revealed = false
+    @State private var authRetryGeneration = 0
     @State private var showsSignOutDialog = false
     let environment: SettingsProviderEnvironment
     let provider: SettingsProviderAccount
@@ -53,6 +54,7 @@ struct SettingsProviderAccountAuthView: View {
             }
             interaction
             if let error = model.errorMessage ?? model.authError { SettingsProviderErrorLine(text: error) }
+            if model.authError != nil { Button("Try again") { authRetryGeneration += 1 } }
             if model.choosingMethod && !model.active {
                 ForEach(model.state?.methods ?? []) { method in
                     Button(method.name, systemImage: "person.crop.circle") { Task { await model.start(methodID: method.id) } }.disabled(disabled)
@@ -101,7 +103,7 @@ struct SettingsProviderAccountAuthView: View {
         .buttonStyle(.settingsRowAction)
         .onChange(of: environment) { _, updated in model.updatePermission(updated.canManageProviders, canRemove: updated.canRemoveAuthMethod) }
         .onChange(of: provider.email) { _, _ in revealed = false }
-        .task { await model.watch() }
+        .task(id: authRetryGeneration) { await model.watch() }
         .alert("Sign out?", isPresented: $showsSignOutDialog) {
             Button("Sign out", role: .destructive) { Task { await model.confirmSignOut() } }
             Button("Cancel", role: .cancel) { model.cancelSignOut() }
@@ -117,19 +119,19 @@ struct SettingsProviderAccountAuthView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }.frame(maxHeight: 256)
             if model.active {
-                SecureField("Terminal response", text: value("input", limit: 4_095)).providerUncorrectedInput()
+                SecureField("Terminal response", text: value("input", limit: 4_095)).providerUncorrectedInput().disabled(disabled)
                 Button("Send response", systemImage: "arrow.up") { Task { _ = await model.respond(.terminal("\(model.values["input"] ?? "")\r")) } }.disabled(disabled)
             }
         case let .credentials(_, fields):
             ForEach(fields) { field in
-                if field.secret { SecureField(field.label, text: value(field.name)).providerUncorrectedInput() }
-                else { TextField(field.label, text: value(field.name)).providerUncorrectedInput() }
+                if field.secret { SecureField(field.label, text: value(field.name)).providerUncorrectedInput().disabled(disabled) }
+                else { TextField(field.label, text: value(field.name)).providerUncorrectedInput().disabled(disabled) }
             }
             Button("Connect", systemImage: "person.crop.circle") { Task { _ = await model.respond(.credentials(model.values)) } }.disabled(disabled)
         default: EmptyView()
         }
         if signInURL != nil && acceptsCallback {
-            TextField("Final localhost URL", text: value("callback")).providerUncorrectedInput()
+            TextField("Final localhost URL", text: value("callback")).providerUncorrectedInput().disabled(disabled)
             Button("Continue", systemImage: "arrow.right") { Task { await model.complete(callback: model.values["callback"] ?? "") } }
                 .disabled(disabled || (model.values["callback"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }

@@ -111,6 +111,11 @@
   - `P18C-05`: Rendered the current Stack layer as a non-button row (`row.accessibilityElement(children: .ignore).accessibilityLabel(label)`) instead of a `.disabled(layer.isCurrent)` `Button`, so VoiceOver announces it as the current layer rather than a dimmed button.
 - **Tests:** Extended `PullRequestRoutingStoreTests`, added `S12PullRequestRoutingTests`, and extended `S12PullRequestsPass14Tests` for `P18C-04` and `P18C-05`.
 
+## Cutover Pre-Startup Guard on `supportsPullRequestRoutingVerification` (`goat2_nt_ios_s12_cutover_sync_guard`, cut from `a128c5df33`)
+
+- Guarded `CutoverGatedGoatCoreClient.supportsPullRequestRoutingVerification` with `cutoverGate.allowsClientStartupSync ? ... : false` (matching #6766's rule across all sync capability getters).
+- Extended `CutoverGatePreCutoverSafetyTests` (including a `PreviewGoatCoreClient`-backed gated wrapper proving the wrapper itself returns `false` pre-cutover regardless of underlying client) and updated `S12PullRequestRoutingTests.testProductionWrappersStayFailClosedUntilLiveClientConforms` to assert both pre-cutover `false` and post-cutover forwarding.
+
 ## Verification & `NOT RUN:`
 
 - `node scripts/check-discipline.ts origin/goat2_native_ios_trunk HEAD`: 0 findings.

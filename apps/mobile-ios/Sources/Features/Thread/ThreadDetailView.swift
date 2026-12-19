@@ -168,6 +168,7 @@ public struct ThreadDetailView: View {
         #if os(iOS)
         .navigationBarBackButtonHidden(headerLayout.usesSplitView)
         .background { ThreadWindowMetricsReader(metrics: $windowMetrics) }
+        .modifier(ThreadMcpAppAlertHost())
         #endif
         .alert(
             "Could not stop background work",

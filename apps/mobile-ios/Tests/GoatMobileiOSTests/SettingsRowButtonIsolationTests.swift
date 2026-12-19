@@ -312,3 +312,24 @@ extension SettingsRowButtonIsolationTests {
         #endif
     }
 }
+
+extension SettingsRowButtonIsolationTests {
+    // P19K-01: the Channels platform pills share one row; a tap on the row background selects no platform.
+    func testATapOnTheChannelsPlatformPillRowSelectsNoPlatform() throws {
+        #if canImport(UIKit)
+        let log = Log()
+        let (window, collection) = host(log) {
+            Section {
+                SettingsChannelPlatformPills(platforms: SettingsBotChannelPlatform.allCases, selection: nil) {
+                    log.entries.append("select:\($0?.rawValue ?? "all")")
+                }
+            }
+        }
+        defer { window.isHidden = true }
+        let ran = actionsAfterTapping(IndexPath(item: 0, section: 0), in: collection, log: log)
+        XCTAssertTrue(ran.isEmpty, "a tap on the pill row ran \(ran)")
+        #else
+        throw XCTSkip("List row taps need UIKit")
+        #endif
+    }
+}

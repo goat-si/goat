@@ -189,7 +189,7 @@ public struct ThreadFeedScrollView: View {
         .environment(\.threadWorkspaceRoot, detail.workspaceRoot)
         .environment(\.threadMcpAppContext, (viewModel.client as? any GoatCoreMcpAppClient).map { client in
             ThreadMcpAppFeedContext(client: client, viewModel: viewModel,
-                                    environmentID: viewModel.machineID)
+                                    environmentID: threadMcpEnvironmentID(machineID: viewModel.machineID, summaryMachineID: detail.summary.machineID))
         })
         .environment(\.threadMcpAppFeed, detail.feed)
         .environment(\.threadMcpAppFeedGeneration, viewModel.feedUpdateGeneration)

@@ -32,9 +32,9 @@ final class SettingsProviderAccountsPageModel {
     private(set) var selected: [String]
     let requested: String?
     private(set) var environments: [SettingsProviderEnvironment] = []
-    private var loadError: String?
+    private var loadErrors: [String: String] = [:]
     private var streamErrors: [String: String] = [:]
-    var errorMessage: String? { loadError ?? orderedIDs.compactMap { streamErrors[$0] }.first }
+    var errorMessage: String? { orderedIDs.compactMap { loadErrors[$0] ?? streamErrors[$0] }.first }
     private(set) var loading = false
     private var reloadRequested = false
     private var revisions: [String: Int] = [:]
@@ -51,6 +51,8 @@ final class SettingsProviderAccountsPageModel {
     func updateTargets(available: [String], selected: [String]) {
         self.available = available; self.selected = selected
         streamErrors = streamErrors.filter { orderedIDs.contains($0.key) }
+        loadErrors = loadErrors.filter { orderedIDs.contains($0.key) }
+        environments = environments.filter { orderedIDs.contains($0.id) }
     }
     func canManage(environmentID: String) -> Bool {
         environments.first { $0.id == environmentID }?.canManageProviders == true
@@ -62,27 +64,29 @@ final class SettingsProviderAccountsPageModel {
         repeat {
             reloadRequested = false
             let requestedIDs = orderedIDs
-            var loaded: [(id: String, revision: Int, value: SettingsProviderEnvironment)] = []
-            var failure: String?
-            for id in requestedIDs {
-                do {
-                    let revision = revisions[id, default: 0]
-                    let environment = try await source.load(environmentID: id)
-                    guard environment.id == id else { throw GoatCoreError.rpcFailure(message: "Provider response did not match this machine.") }
-                    loaded.append((id: id, revision: revision, value: environment))
-                }
-                catch { failure = SettingsProviderErrorText.message(error, fallback: "Could not load provider accounts.") }
+            let tasks = requestedIDs.map { id in
+                Task { @MainActor in await self.loadEnvironment(id) }
             }
-            if requestedIDs == orderedIDs && !reloadRequested {
-                let previous = environments
-                environments = loaded.map { item in
-                    if revisions[item.id, default: 0] != item.revision,
-                       let newer = previous.first(where: { $0.id == item.id }) { return newer }
-                    return item.value
-                }
-                loadError = failure
-            } else { reloadRequested = true }
+            for task in tasks { await task.value }
+            if requestedIDs != orderedIDs { reloadRequested = true }
         } while reloadRequested
+    }
+    private func loadEnvironment(_ id: String) async {
+        let revision = revisions[id, default: 0]
+        do {
+            let environment = try await source.load(environmentID: id)
+            guard environment.id == id else { throw GoatCoreError.rpcFailure(message: "Provider response did not match this machine.") }
+            guard orderedIDs.contains(id), !Task.isCancelled else { return }
+            loadErrors.removeValue(forKey: id)
+            if revisions[id, default: 0] == revision || !environments.contains(where: { $0.id == id }) {
+                var byID = Dictionary(uniqueKeysWithValues: environments.map { ($0.id, $0) })
+                byID[id] = environment
+                environments = orderedIDs.compactMap { byID[$0] }
+            }
+        } catch {
+            guard orderedIDs.contains(id), !Task.isCancelled, !(error is CancellationError) else { return }
+            loadErrors[id] = SettingsProviderErrorText.message(error, fallback: "Could not load provider accounts.")
+        }
     }
     /// The stream must deliver the current snapshot first, then subsequent changes.
     func watch(environmentID: String) async {

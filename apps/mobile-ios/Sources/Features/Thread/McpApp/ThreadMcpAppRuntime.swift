@@ -3,8 +3,14 @@ import Foundation
 import SwiftUI
 
 @MainActor
+protocol ThreadMcpAppConfirmationPresenter {
+    func present(_ request: ThreadMcpAppConfirmation, completion: @escaping @MainActor (Bool) -> Void) -> Bool
+    func dismiss(id: UUID)
+}
+
+@MainActor
 final class ThreadMcpAppRuntime: ObservableObject {
-    enum Status: Equatable { case loading, ready, navigated, failed(String) }
+    enum Status: Equatable { case loading, ready, closed, navigated, failed(String) }
     @Published var status: Status = .loading
     /// The app's frame has loaded; until then the mounted web view shows the loading state (RN `loaded`, `McpAppWebView.tsx:755`).
     @Published private(set) var loaded = false
@@ -14,6 +20,7 @@ final class ThreadMcpAppRuntime: ObservableObject {
     private var confirmContinuation: CheckedContinuation<Bool, Never>?
     /// The button the person pressed; the app hears it once the sheet has finished going away.
     private var confirmChoice: Bool?
+    private var confirmationID: UUID?
     private var host: ThreadMcpAppHost?
     private(set) var generation = 0
     private var crashState = ThreadMcpAppViewState()
@@ -25,21 +32,24 @@ final class ThreadMcpAppRuntime: ObservableObject {
     private let slotID: String
     private var reference: GoatMcpAppReference
     private let openURL: @MainActor (URL) async -> Bool
-    private let share: @MainActor (Data, String) async throws -> Bool
+    private let share: @MainActor (Data, String, String?) async throws -> Bool
     private let loadTimeout: Duration
     private var context: [String: Any] = [:]
+    var confirmationPresenter: (any ThreadMcpAppConfirmationPresenter)?
 
     init(client: any GoatCoreMcpAppClient, viewModel: ThreadDetailViewModel, environmentID: String?,
          reference: GoatMcpAppReference, slotID: String, openURL: @escaping @MainActor (URL) async -> Bool,
-         share: (@MainActor (Data, String) async throws -> Bool)? = nil, loadTimeout: Duration = .seconds(20)) {
+         share: (@MainActor (Data, String, String?) async throws -> Bool)? = nil, loadTimeout: Duration = .seconds(20),
+         confirmationPresenter: (any ThreadMcpAppConfirmationPresenter)? = nil) {
         self.client = client; self.viewModel = viewModel; self.environmentID = environmentID
         self.reference = reference; self.slotID = slotID; self.openURL = openURL
-        self.share = share ?? { bytes, name in
-            let file = try ThreadMediaShare.generatedFile(data: bytes, name: name)
+        self.share = share ?? { bytes, name, mimeType in
+            let file = try ThreadMediaShare.generatedFile(data: bytes, name: name, mimeType: mimeType)
             return try await ThreadMediaSharePresenter.shareOutcome(file).downloadShared()
         }
         self.loadTimeout = loadTimeout
-        self.height = LiveHtmlWebViewPoolCoordinator.shared.cachedHeight(for: slotID) ?? 320
+        self.confirmationPresenter = confirmationPresenter
+        self.height = LiveHtmlWebViewPoolCoordinator.shared.cachedHeight(for: slotID) ?? 420
     }
 
     func start() async {
@@ -74,15 +84,16 @@ final class ThreadMcpAppRuntime: ObservableObject {
                     self.coordinator?.post(data)
                 },
                 context: { [weak self] in self?.context ?? [:] }, sizeChanged: { [weak self] _, value in
-                    guard let self, self.generation == current, let value else { return }
-                    let height = CGFloat(ThreadMcpAppViewState.height(value))
+                    guard let self, self.generation == current, let value, let value = ThreadMcpAppViewState.height(value) else { return }
+                    let height = CGFloat(value)
                     self.height = height; LiveHtmlWebViewPoolCoordinator.shared.recordHeight(height, for: self.slotID)
                 }, teardown: { [weak self] in Task { await self?.requestedTeardown(generation: current) } })
             let host = ThreadMcpAppHost(options: options)
             self.host = host
             // Every callback belongs to this document; a replaced web view's late callbacks are dropped (RN guards the current
             // host, `McpAppWebView.tsx:533-540`).
-            coordinator = ThreadMcpAppWebCoordinator(asset: asset.url, secret: secret, generation: current,
+            let frameURL = ThreadMcpAppDocument.frameURL(asset.url, dark: context["theme"] as? String == "dark")
+            coordinator = ThreadMcpAppWebCoordinator(asset: frameURL, secret: secret, generation: current, permissions: reference.permissions,
                 allowsInlineDocument: allowsInlineDocument,
                 onMessage: { [weak self] data, _ in
                     guard let self, self.generation == current else { return }
@@ -100,7 +111,7 @@ final class ThreadMcpAppRuntime: ObservableObject {
                             await self.start()
                         }
                     }
-                    else { self.stop(sendTeardown: false); self.status = .failed("The app stopped unexpectedly.") }
+                    else { self.failLoad() }
                 },
                 onLoaded: { [weak self] in
                     guard let self, self.generation == current else { return }
@@ -124,14 +135,14 @@ final class ThreadMcpAppRuntime: ObservableObject {
             }
         } catch {
             guard current == generation else { return }
-            status = .failed(error.localizedDescription)
+            failLoad()
         }
     }
 
     /// RN shows "Unable to load the <server> app" for a WebView or HTTP error (`McpAppWebView.tsx:756-757,765-768`); native adds Reload.
     private func failLoad() {
         stop(sendTeardown: false)
-        status = .failed("Unable to load the \(reference.server) app.")
+        status = .failed("Unable to load the \(reference.server) app")
     }
 
     /// WebKit reports no failure for a subframe that cannot connect, so an app that has not started (`ui/initialize`) by the
@@ -176,11 +187,17 @@ final class ThreadMcpAppRuntime: ObservableObject {
     func updateContext(palette: GoatColorPalette, dark: Bool, width: CGFloat) {
         var next: [String: Any] = [
             "theme": dark ? "dark" : "light", "displayMode": "inline", "availableDisplayModes": ["inline"],
+            "userAgent": "t3-code/\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0")",
             "styles": ["variables": ["--color-background-primary": palette.screen.hexString,
                                      "--color-background-secondary": palette.card.hexString,
                                      "--color-background-tertiary": palette.groupedCard.hexString,
                                      "--color-background-inverse": palette.foreground.hexString,
                                      "--color-background-danger": palette.diffRemoveSurface.hexString,
+                                     "--color-background-info": palette.focus.hexString,
+                                     "--color-background-warning": palette.warning.hexString,
+                                     "--font-sans": "-apple-system, sans-serif",
+                                     "--font-mono": "ui-monospace, monospace",
+                                     "--border-radius-md": "\(Int(GoatTokens.Radius.card))px",
                                      "--color-text-primary": palette.foreground.hexString,
                                      "--color-text-secondary": palette.foregroundMuted.hexString,
                                      "--color-text-tertiary": palette.foregroundMuted.hexString,
@@ -214,7 +231,6 @@ final class ThreadMcpAppRuntime: ObservableObject {
             var value: [String: Any] = [:]
             if permissions.camera { value["camera"] = [:] as [String: Any] }
             if permissions.microphone { value["microphone"] = [:] as [String: Any] }
-            if permissions.geolocation { value["geolocation"] = [:] as [String: Any] }
             if permissions.clipboardWrite { value["clipboardWrite"] = [:] as [String: Any] }
             result["permissions"] = value
         }
@@ -224,7 +240,21 @@ final class ThreadMcpAppRuntime: ObservableObject {
     func ask(_ request: ThreadMcpAppConfirmation) async -> Bool {
         guard confirmContinuation == nil else { return false }
         return await withCheckedContinuation { continuation in
-            confirmContinuation = continuation; confirmChoice = nil; confirmation = request
+            confirmContinuation = continuation; confirmChoice = nil
+            let id = request.id; confirmationID = id
+            if let confirmationPresenter {
+                let presented = confirmationPresenter.present(request) { [weak self] answer in
+                    guard let self, self.confirmationID == id else { return }
+                    self.finishConfirmation(answer)
+                }
+                if !presented { finishConfirmation(false) }
+            } else {
+                #if canImport(UIKit)
+                finishConfirmation(false)
+                #else
+                confirmation = request
+                #endif
+            }
         }
     }
     /// A button in the sheet: records the choice and dismisses the sheet. The app hears the answer from `sheetDismissed()`,
@@ -237,20 +267,29 @@ final class ThreadMcpAppRuntime: ObservableObject {
     /// The sheet's `onDismiss`: it has gone, by a button or a swipe (a swipe declines).
     func sheetDismissed() { finishConfirmation(confirmChoice ?? false) }
     /// The document went away; nothing is on screen to wait for.
-    func decline() { finishConfirmation(false) }
+    func decline() {
+        guard let id = confirmationID else { return }
+        // Invalidate first. Dismissal can synchronously deliver an old button callback.
+        finishConfirmation(false)
+        confirmationPresenter?.dismiss(id: id)
+    }
     private func finishConfirmation(_ accepted: Bool) {
         let continuation = confirmContinuation
-        confirmContinuation = nil; confirmChoice = nil; confirmation = nil
+        confirmContinuation = nil; confirmChoice = nil; confirmation = nil; confirmationID = nil
         continuation?.resume(returning: accepted)
     }
-    func reload() async { crashState = ThreadMcpAppViewState(); await start() }
+    func reload() async {
+        crashState = ThreadMcpAppViewState(); height = 420
+        LiveHtmlWebViewPoolCoordinator.shared.recordHeight(height, for: slotID)
+        await start()
+    }
     /// The app asked to go away; only the document that asked is torn down.
     func requestedTeardown(generation requested: Int) async {
         guard generation == requested, let currentHost = host else { return }
         let current = generation
         await currentHost.teardown()
         guard generation == current else { return }
-        navigateAway()
+        stop(sendTeardown: false); status = .closed
     }
     private func navigateAway() { stop(sendTeardown: false); status = .navigated }
     func stop(sendTeardown: Bool = true) {

@@ -222,3 +222,12 @@ navigator every other lane mounts its screens through. Truth is the React Native
   discarded draft stayed remembered and came back on the next return to Threads. `GoatNavigator.forgetRemembered(where:)`
   drops it; the New task lane's discard handler calls it (one line in `NewTaskDestinations.swift`). Sending a draft opens
   its thread, which replaces the remembered page already. Test: `S1DraftMemoryTests` (red before the change).
+
+## Threads project filter selected state (trunk 57b4a7e21b, branch `goat2_nt_ios_s1_filter_selected`)
+
+- P19Q-02: RN marks the project filter selected while a project filters (`ListFilterMenu.tsx:18`,
+  `ThreadListFilters.tsx:394`). Both native variants (menu up to eight projects, sheet button above) now add
+  `.isSelected` then; the chip's look already followed it. Hook in the Threads lane's `ThreadsFilterRow.swift`.
+- NOT RUN: a check of the trait. A hosted UIKit walk did not expose the control reliably (the menu form showed only its
+  chip text, the sheet form nothing), and Phone Use reports the control's value ("goat") but not its traits. The
+  keeper or the Threads lane can confirm with VoiceOver or Accessibility Inspector.

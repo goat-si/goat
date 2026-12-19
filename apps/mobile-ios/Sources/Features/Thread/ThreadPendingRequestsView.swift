@@ -231,6 +231,11 @@ struct ThreadPendingApprovalCard: View {
 
 /// RN `resolveApprovalPresentation` (`PendingApprovalCard.tsx:48-146`): badge, title, symbol and fallback choices.
 enum ThreadApprovalPresentation {
+    /// Text that names a missing computer-use permission. The screen-recording alternative's two \s* around the optional
+    /// '&' or 'and' are possessive: the old greedy pair tried every split of a long run of spaces (quadratic, regex
+    /// sweep), and giving back spaces never helps because neither '&' nor 'and' nor what follows starts with one.
+    static let permissionPattern = #"accessibility|screen\s*+(?:&|and)?\s*+(?:system\s+audio\s+)?recording|computer[\s-]use\s+permission|helper\s+(?:did\s+not|didn't)\s+(?:answer|respond)|wayland[_\s-]*portal|desktop\s+portal|at[\s_-]*spi|toolkit-accessibility|uac[_\s-]*secure[_\s-]*desktop|secure\s+desktop|session[\s_-]*0|uia[_\s-]*helper|ui\s+automation"#
+
     struct Resolved: Equatable {
         let badge: String
         let title: String
@@ -256,7 +261,7 @@ enum ThreadApprovalPresentation {
             combined.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
         }
         let humanPause = #"paused,\s*you\s+used\s+the\s+screen|stopped\s+sending\s+input\s+to\s+apps\s+when\s+you\s+used\s+the\s+mouse\s+or\s+keyboard"#
-        let permission = #"accessibility|screen\s*(?:&|and)?\s*(?:system\s+audio\s+)?recording|computer[\s-]use\s+permission|helper\s+(?:did\s+not|didn't)\s+(?:answer|respond)|wayland[_\s-]*portal|desktop\s+portal|at[\s_-]*spi|toolkit-accessibility|uac[_\s-]*secure[_\s-]*desktop|secure\s+desktop|session[\s_-]*0|uia[_\s-]*helper|ui\s+automation"#
+        let permission = permissionPattern
         let singleCall = #"this\s+exact\s+single\s+call\s+only|code[\s_-]*cell"#
         if appName == "Sign in" {
             return Resolved(badge: "Sign-in required", title: "Sign in", symbol: "person.crop.circle", fallbackOptions: [

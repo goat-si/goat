@@ -46,7 +46,7 @@ struct ThreadFeedRetainedItemView: View {
                     }
                 })
                 .id("\(context.viewModel.loadTaskKey):\(reference.sourceThreadID):\(reference.itemID):\(reference.attachmentID)")
-                .padding(.bottom, 4)
+                .padding(.bottom, 8)
             }
             #endif
         }

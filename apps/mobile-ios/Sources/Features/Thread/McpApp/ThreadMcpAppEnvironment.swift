@@ -29,3 +29,8 @@ extension EnvironmentValues {
         set { self[ThreadMcpAppFeedGenerationKey.self] = newValue }
     }
 }
+
+func threadMcpEnvironmentID(machineID: String?, summaryMachineID: String) -> String? {
+    let resolved = machineID ?? summaryMachineID
+    return resolved.isEmpty ? nil : resolved
+}

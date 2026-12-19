@@ -15,11 +15,13 @@ private enum ThreadMcpAppRenderFixtures {
     static func writeAll() throws {
         for (name, message, reload) in [
             ("loading", "Loading app…", false),
-            ("navigated", "This app navigated away.", true),
-            ("failed", "The app stopped unexpectedly.", true),
+            ("navigated", "The Preview app left its page and was stopped", true),
+            ("failed", "Unable to load the Preview app", true),
         ] {
             try write(name) { ThreadMcpAppPlaceholder(message: message, reload: reload ? {} : nil) }
         }
+        try write("paused") { ThreadMcpAppPausedCard(server: "Preview", restore: {}) }
+        try write("closed") { ThreadMcpAppClosedCard(server: "Preview", reopen: {}) }
         for (name, title, detail, action) in [
             ("tool", "Allow Preview to run Update status?", "{\n  \"status\" : \"Ready\"\n}", "Allow"),
             ("link", "Open a link from Preview?", "https://example.test/", "Open"),
