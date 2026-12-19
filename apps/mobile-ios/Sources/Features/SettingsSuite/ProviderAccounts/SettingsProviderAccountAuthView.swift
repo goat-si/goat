@@ -5,6 +5,7 @@ struct SettingsProviderAccountAuthView: View {
     @Environment(\.goatPalette) private var palette
     @State private var model: SettingsProviderAccountViewModel
     @State private var revealed = false
+    @State private var authRetryGeneration = 0
     @State private var showsSignOutDialog = false
     let environment: SettingsProviderEnvironment
     let provider: SettingsProviderAccount
@@ -53,6 +54,7 @@ struct SettingsProviderAccountAuthView: View {
             }
             interaction
             if let error = model.errorMessage ?? model.authError { SettingsProviderErrorLine(text: error) }
+            if model.authError != nil { Button("Try again") { authRetryGeneration += 1 } }
             if model.choosingMethod && !model.active {
                 ForEach(model.state?.methods ?? []) { method in
                     Button(method.name, systemImage: "person.crop.circle") { Task { await model.start(methodID: method.id) } }.disabled(disabled)
@@ -101,7 +103,7 @@ struct SettingsProviderAccountAuthView: View {
         .buttonStyle(.settingsRowAction)
         .onChange(of: environment) { _, updated in model.updatePermission(updated.canManageProviders, canRemove: updated.canRemoveAuthMethod) }
         .onChange(of: provider.email) { _, _ in revealed = false }
-        .task { await model.watch() }
+        .task(id: authRetryGeneration) { await model.watch() }
         .alert("Sign out?", isPresented: $showsSignOutDialog) {
             Button("Sign out", role: .destructive) { Task { await model.confirmSignOut() } }
             Button("Cancel", role: .cancel) { model.cancelSignOut() }
