@@ -23,7 +23,7 @@ import si.goat.mobile.features.pullrequests.data.PullRequestState
 class PullRequestListLogicTest {
 
     private fun sampleEntry(
-        envId: String = "env-office",
+        envId: String = "host-mac-lan",
         projectId: String = "proj-goat",
         number: Int = 6537,
         title: String = "Android inline review",
