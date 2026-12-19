@@ -2,6 +2,7 @@ package si.goat.mobile.features.mcpapp
 
 import java.net.URI
 import java.security.MessageDigest
+import kotlin.math.roundToInt
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -18,7 +19,14 @@ const val MCP_APP_ANDROID_BRIDGE_NAME = "__goatMcpAppAndroidBridge"
 /** RN `MAX_DOWNLOAD_BYTES` (`McpAppWebView.tsx:187`): 25 MiB cap for files saved from an MCP app. */
 const val MCP_APP_MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024
 
-/** RN copy (`McpAppFullscreenScreen.tsx:82,83,96,166,179` and `McpAppWebView.tsx:179,697`). */
+/** RN inline & shared height constants (`packages/goat2-client/src/shared/mcpApp.ts:27-29`, `mcpAppSizing.ts:3`, `McpAppWebView.tsx:73`). */
+const val MCP_APP_MIN_HEIGHT_DP = 80
+const val MCP_APP_DEFAULT_HEIGHT_DP = 320
+const val MCP_APP_MAX_HEIGHT_DP = 2000
+const val MCP_APP_INLINE_MAX_HEIGHT_DP = 420
+const val MCP_APP_INLINE_BOTTOM_MARGIN_DP = 8
+
+/** RN copy (`McpAppFullscreenScreen.tsx:82,83,96,166,179` and `McpAppWebView.tsx:179,690,697`). */
 const val MCP_APP_DEFAULT_TITLE = "App"
 const val MCP_APP_UNAVAILABLE_TEXT = "This app cannot be shown."
 const val MCP_APP_EXIT_FULLSCREEN_LABEL = "Exit full screen"
@@ -29,10 +37,27 @@ fun mcpAppUnableToLoadText(server: String): String = "Unable to load the $server
 
 fun mcpAppClosedText(server: String): String = "The $server app was closed"
 
+fun mcpAppOpenFullscreenText(server: String): String = "The $server app is open full screen"
+
 fun mcpAppNavigatedAwayText(server: String): String =
     "The $server app left its page and was stopped"
 
 fun mcpAppWebViewLabel(server: String): String = "$server app"
+
+/** RN `clampMcpAppHeight` (`packages/goat2-client/src/shared/mcpApp.ts:179-182`). */
+fun clampMcpAppHeight(height: Double): Int {
+    if (!height.isFinite()) return MCP_APP_DEFAULT_HEIGHT_DP
+    return height.coerceIn(
+        MCP_APP_MIN_HEIGHT_DP.toDouble(),
+        MCP_APP_MAX_HEIGHT_DP.toDouble(),
+    ).roundToInt()
+}
+
+/** RN `mcpAppInlineHeight` (`features/threads/mcpAppSizing.ts:5-8`). */
+fun mcpAppInlineHeight(height: Double?): Int? {
+    if (height == null || !height.isFinite()) return null
+    return minOf(MCP_APP_INLINE_MAX_HEIGHT_DP, clampMcpAppHeight(height))
+}
 
 /** Confirmation prompt displayed for an MCP app action (`McpAppWebView.tsx:173-185`). */
 data class McpAppConfirmPrompt(

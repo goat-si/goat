@@ -116,7 +116,12 @@ internal object GoatLinkMatcher {
             }
             GoatRouteName.ThreadMcpApp -> {
                 val ref = ref() ?: return null
-                GoatRoute.ThreadMcpApp(ref, p["itemId"] ?: return null)
+                GoatRoute.ThreadMcpApp(
+                    ref = ref,
+                    itemId = p["itemId"] ?: return null,
+                    conversationThreadId = query["conversationThreadId"],
+                    revision = query["revision"],
+                )
             }
             GoatRouteName.ThreadAttachment -> {
                 val ref = ref() ?: return null

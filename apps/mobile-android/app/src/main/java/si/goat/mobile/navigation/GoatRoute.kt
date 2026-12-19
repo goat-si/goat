@@ -69,7 +69,12 @@ sealed class GoatRoute(val name: GoatRouteName) {
         val path: List<String>,
         val line: Int? = null,
     ) : GoatRoute(GoatRouteName.ThreadFile)
-    data class ThreadMcpApp(override val ref: GoatThreadRef, val itemId: String) : GoatRoute(GoatRouteName.ThreadMcpApp), ThreadTool
+    data class ThreadMcpApp(
+        override val ref: GoatThreadRef,
+        val itemId: String,
+        val conversationThreadId: String? = null,
+        val revision: String? = null,
+    ) : GoatRoute(GoatRouteName.ThreadMcpApp), ThreadTool
     data class ThreadAttachment(override val ref: GoatThreadRef, val attachmentId: String) : GoatRoute(GoatRouteName.ThreadAttachment), ThreadTool
     data class ThreadSettingsSheet(override val ref: GoatThreadRef) : GoatRoute(GoatRouteName.ThreadSettingsSheet), ThreadTool
     data class ThreadModelPicker(override val ref: GoatThreadRef) : GoatRoute(GoatRouteName.ThreadModelPicker), ThreadTool

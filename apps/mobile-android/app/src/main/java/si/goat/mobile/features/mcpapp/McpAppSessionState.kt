@@ -157,3 +157,32 @@ class McpAppConfirmController {
         respond(approved = false)
     }
 }
+
+/**
+ * Bounded in-memory LRU cache of measured inline MCP app heights (`widgetWebViewLru.ts:15,82`).
+ * Preserves the last app-reported height when an inline feed row scrolls offscreen and returns.
+ */
+internal object McpAppInlineHeightCache {
+    private const val MAX_ENTRIES = 512
+    private val lock = Any()
+    private val entries = object : LinkedHashMap<String, Int>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Int>?): Boolean =
+            size > MAX_ENTRIES
+    }
+
+    fun slotKey(
+        environmentId: String,
+        threadId: String,
+        itemId: String,
+    ): String = "mcp-app:$environmentId:$threadId:$itemId"
+
+    fun get(key: String): Int? = synchronized(lock) { entries[key] }
+
+    fun put(key: String, heightDp: Int) {
+        synchronized(lock) { entries[key] = heightDp }
+    }
+
+    fun clear() {
+        synchronized(lock) { entries.clear() }
+    }
+}
