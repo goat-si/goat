@@ -33,7 +33,7 @@ class InboxQueueActionsTest {
 
     @Test fun groupedUndoCancelsAndWindowCommitsAt3500ms() = runTest {
         val client = Client(listOf(approval))
-        val actions = InboxQueueActions(client, backgroundScope, InboxUndoClock { delay(3_500) })
+        val actions = InboxQueueViewModel(client, backgroundScope, InboxUndoClock { delay(3_500) })
         assertTrue(actions.approve(approval, "accept", true))
         assertEquals("accept", actions.actions.value.pending["a"]?.decision)
         runCurrent(); advanceTimeBy(3_499); runCurrent()
@@ -50,7 +50,7 @@ class InboxQueueActionsTest {
 
     @Test fun questionDraftsDoNotSendUntilCompleteSubmission() = runTest {
         val client = Client(listOf(question))
-        val actions = InboxQueueActions(client, backgroundScope)
+        val actions = InboxQueueViewModel(client, backgroundScope)
         actions.select(question, question.questions[0], "value-a")
         actions.submit(question); runCurrent()
         assertTrue(client.answers.isEmpty())
@@ -66,7 +66,7 @@ class InboxQueueActionsTest {
             InboxQuestionOption("Second", "two")), multiSelect = true, allowCustomAnswer = false)
         val item = question.copy(questions = listOf(multi, InboxQuestion("optional", "Optional", optional = true)))
         val client = Client(listOf(item))
-        val actions = InboxQueueActions(client, backgroundScope)
+        val actions = InboxQueueViewModel(client, backgroundScope)
         actions.select(item, multi, "two")
         actions.select(item, multi, "one")
         assertEquals(mapOf("multi" to InboxQuestionAnswer.Multiple(listOf("two", "one"))), actions.answers(item))
@@ -77,7 +77,7 @@ class InboxQueueActionsTest {
 
     @Test fun stalePausedAndNonLiveApprovalsCannotBeSent() = runTest {
         val client = Client(listOf(approval))
-        val actions = InboxQueueActions(client, backgroundScope, InboxUndoClock { delay(3_500) })
+        val actions = InboxQueueViewModel(client, backgroundScope, InboxUndoClock { delay(3_500) })
         assertTrue(actions.approve(approval, "accept", true))
         runCurrent()
         client.inboxQueue.value = InboxQueueSnapshot(listOf(approval.copy(requestId = "replacement")))
@@ -93,7 +93,7 @@ class InboxQueueActionsTest {
 
     @Test fun changedApprovalOptionsCannotBeCommitted() = runTest {
         val client = Client(listOf(approval))
-        val actions = InboxQueueActions(client, backgroundScope, InboxUndoClock { delay(3_500) })
+        val actions = InboxQueueViewModel(client, backgroundScope, InboxUndoClock { delay(3_500) })
         assertTrue(actions.approve(approval, "accept", true))
         runCurrent()
         client.inboxQueue.value = InboxQueueSnapshot(listOf(approval.copy(
@@ -104,7 +104,7 @@ class InboxQueueActionsTest {
 
     @Test fun approvalCannotMoveToAnotherMachineDuringUndoWindow() = runTest {
         val client = Client(listOf(approval))
-        val actions = InboxQueueActions(client, backgroundScope, InboxUndoClock { delay(3_500) })
+        val actions = InboxQueueViewModel(client, backgroundScope, InboxUndoClock { delay(3_500) })
         assertTrue(actions.approve(approval, "accept", true))
         runCurrent()
         client.inboxQueue.value = InboxQueueSnapshot(listOf(approval.copy(machineId = "other")))
@@ -114,7 +114,7 @@ class InboxQueueActionsTest {
 
     @Test fun leavingFlushesPendingApproval() = runTest {
         val client = Client(listOf(approval))
-        val actions = InboxQueueActions(client, backgroundScope, InboxUndoClock { delay(3_500) })
+        val actions = InboxQueueViewModel(client, backgroundScope, InboxUndoClock { delay(3_500) })
         assertTrue(actions.approve(approval, "decline", true))
         actions.close(); runCurrent()
         assertEquals(listOf(Triple("a", "r", "decline")), client.approvals)
@@ -129,7 +129,7 @@ class InboxQueueActionsTest {
 
     @Test fun focusApprovalSendsImmediatelyOnlyWithLiveCapability() = runTest {
         val client = Client(listOf(approval.copy(responseCapability = null)))
-        val actions = InboxQueueActions(client, backgroundScope)
+        val actions = InboxQueueViewModel(client, backgroundScope)
         assertFalse(actions.approve(approval, "accept", false))
         client.inboxQueue.value = InboxQueueSnapshot(listOf(approval))
         assertTrue(actions.approve(approval, "accept", false))
@@ -141,7 +141,7 @@ class InboxQueueActionsTest {
     @Test fun focusCannotSendFallbackDecisionTheRequestDoesNotOffer() = runTest {
         val item = approval.copy(approvalAppName = "Sign in")
         val client = Client(listOf(item))
-        val actions = InboxQueueActions(client, backgroundScope)
+        val actions = InboxQueueViewModel(client, backgroundScope)
         assertFalse(actions.approve(item, "cancel", false))
         runCurrent()
         assertTrue(client.approvals.isEmpty())

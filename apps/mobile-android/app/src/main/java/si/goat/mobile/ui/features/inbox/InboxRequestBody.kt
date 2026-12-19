@@ -22,7 +22,7 @@ import si.goat.mobile.ui.theme.GoatTheme
 fun InboxRequestBody(
     item: InboxQueueItem,
     focus: Boolean,
-    actions: InboxQueueActions,
+    actions: InboxQueueViewModel,
     state: InboxActionState,
     onApprove: (String) -> Unit,
     onOpenThread: (() -> Unit)?,

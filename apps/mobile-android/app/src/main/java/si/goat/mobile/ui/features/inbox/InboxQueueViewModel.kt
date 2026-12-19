@@ -25,7 +25,7 @@ data class InboxActionState(
 )
 
 /** Holds request drafts and RN's timed grouped decisions; the client remains authoritative. */
-class InboxQueueActions(
+class InboxQueueViewModel(
     private val client: InboxQueueClient,
     private val scope: CoroutineScope,
     private val clock: InboxUndoClock = InboxUndoClock { delay(3_500) },

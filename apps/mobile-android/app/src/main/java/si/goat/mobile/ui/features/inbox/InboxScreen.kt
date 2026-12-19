@@ -66,7 +66,7 @@ fun InboxScreen(
     val workspace by coreClient.workspace.collectAsStateWithLifecycle()
     val client = coreClient as? InboxQueueClient
     val actionScope = remember(client) { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
-    val actions = remember(client) { client?.let { InboxQueueActions(it, actionScope) } }
+    val actions = remember(client) { client?.let { InboxQueueViewModel(it, actionScope) } }
     DisposableEffect(actions) { onDispose { if (actions != null) actions.close() else actionScope.coroutineContext[ kotlinx.coroutines.Job ]?.cancel() } }
     val emptyActions = remember { mutableStateOf(InboxActionState()) }
     val actionState by (actions?.actions?.collectAsStateWithLifecycle() ?: emptyActions)
