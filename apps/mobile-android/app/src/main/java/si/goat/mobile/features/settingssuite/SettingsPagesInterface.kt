@@ -65,6 +65,14 @@ internal fun notifications(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi =
         add(section(*localControls.toTypedArray(), title = "GOAT Bot"))
         agentAlertScopeSection(snapshot, ui)?.let(::add)
         if (SettingsNotificationsModel.isHostConnected(snapshot)) {
+            // RN HostNotificationSettingsSection.tsx:141,156-243: disabled while the computer cannot be written or a
+            // save runs; the choices carry no label of their own under their section title (N14-203, N14-204).
+            val writable = prefs.canWriteNotifications && !ui.mutating
+            fun SettingsControl.gated(): SettingsControl = when (this) {
+                is SettingsControl.Toggle -> copy(enabled = writable)
+                is SettingsControl.Choice -> copy(enabled = writable)
+                else -> this
+            }
             val quietSubtitle = if (prefs.quietHoursEnabled) {
                 "${prefs.quietStart} – ${prefs.quietEnd}"
             } else {
@@ -76,7 +84,7 @@ internal fun notifications(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi =
                     add(
                         choice(
                             SettingsControlIds.NOTIFICATIONS_QUIET_PRESET,
-                            SettingsNotificationsModel.QUIET_WINDOW_LABEL,
+                            "",
                             SettingsNotificationsModel.QUIET_WINDOW_PRESETS.map { it.label },
                             SettingsNotificationsModel.selectedQuietPresetIndex(prefs.quietStart, prefs.quietEnd),
                         ),
@@ -99,15 +107,15 @@ internal fun notifications(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi =
                     ),
                 )
             }
-            add(section(*deliveryControls.toTypedArray(), title = "Delivery & quiet hours"))
+            add(section(*deliveryControls.map { it.gated() }.toTypedArray(), title = "Delivery & quiet hours"))
             add(
                 section(
                     choice(
                         SettingsControlIds.NOTIFICATIONS_FINISHED,
-                        "Finished turns",
+                        "",
                         SettingsFinishedTurnAlerts.entries.map { it.label },
                         selected(SettingsFinishedTurnAlerts.entries, prefs.finishedTurns),
-                    ),
+                    ).gated(),
                     title = "Finished turns",
                 ),
             )
@@ -115,10 +123,10 @@ internal fun notifications(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi =
                 section(
                     choice(
                         SettingsControlIds.NOTIFICATIONS_GRACE,
-                        "Desktop grace before phone alert",
+                        "",
                         SettingsDesktopGrace.entries.map { it.label },
                         selected(SettingsDesktopGrace.entries, prefs.desktopGrace),
-                    ),
+                    ).gated(),
                     title = "Desktop grace before phone alert",
                 ),
             )

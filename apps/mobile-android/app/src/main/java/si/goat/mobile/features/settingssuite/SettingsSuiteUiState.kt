@@ -124,5 +124,6 @@ data class SettingsSuiteUiState(
         agentScopePending = agentScopePending,
         agentScopeSaving = agentScopeSaving,
         agentScopeError = agentScopeError,
+        mutating = isMutating,
     )
 }

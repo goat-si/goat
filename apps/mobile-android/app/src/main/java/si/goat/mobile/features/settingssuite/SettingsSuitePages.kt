@@ -109,6 +109,8 @@ data class SettingsPageUi(
     val agentScopeSaving: Boolean = false,
     val agentScopeError: SettingsAgentScopeError? = null,
     val notificationsCopy: SettingsNotificationsCopy = SettingsNotificationsCopy.ENGLISH,
+    /** A write to the computer is in flight (SettingsSuiteUiState.isMutating). */
+    val mutating: Boolean = false,
 )
 
 sealed interface SettingsMutation {
