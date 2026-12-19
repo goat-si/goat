@@ -211,3 +211,12 @@ Evidence: headless Robolectric renders on the demo launch, Light and Dark, uploa
   lines; `node scripts/check-discipline.ts origin/goat2_native_android_trunk HEAD` reported 0 findings.
   NOT RUN: emulator/device UI (worker brief forbids an emulator), live host, independent review
   (the lead owns it), and the opt-in Wave 12G render.
+- 2026-12-19: review repair plan: share serialized fleet state across preference-backed consumers;
+  carry create results to the Thread route on a different target machine; preserve failed-roster
+  member alerts through the Compose interaction gate; close a sheet when its origin roster changes
+  and reuse localized sync copy. Each finding gets a red-first regression and a separate commit.
+  NOT RUN: repair tests, full gate, discipline check and refreshed headless captures.
+- 2026-12-19: fleet review regression: a standalone JUnit run against the existing compiled store
+  failed `expected:<one> but was:<null>` for the second consumer; compiling the updated store and
+  rerunning the same test passed (1 test). Stores sharing preferences now share one flow and serialize
+  writes; Bots observes the flow. NOT RUN: Gradle focused test and full integrated gate on this change.

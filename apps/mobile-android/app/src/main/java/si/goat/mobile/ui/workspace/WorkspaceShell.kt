@@ -217,6 +217,7 @@ fun GoatWorkspaceApp(
             appIsActive = { lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) },
             canOpenBot = { botsNavigator.canOpen(si.goat.mobile.navigation.GoatRouteName.GoatBot) },
             canPair = { botsNavigator.canOpen(si.goat.mobile.navigation.GoatRouteName.Settings) && botsNavigator.canOpen(si.goat.mobile.navigation.GoatRouteName.SettingsEnvironmentNew) }) }
+        LaunchedEffect(botsState) { botsState.observeFleet() }
         SideEffect { botsState.updateVisibility(selectedTab == WorkspaceTab.BOTS && navigation.stack.isEmpty()) }
 
 

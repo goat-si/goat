@@ -7,6 +7,41 @@ import org.robolectric.RobolectricTestRunner
 
 @RunWith(RobolectricTestRunner::class)
 class FleetSelectionStoreTest {
+    @Test fun sharedConsumersObserveAndPreserveEachOthersUpdates() {
+        val storage = InMemoryFleetKeyValueStore()
+        val bots = FleetSelectionStore(storage)
+        val library = FleetSelectionStore(storage)
+        bots.select("one")
+        assertEquals("one", library.stateFlow.value.selectedMachineId)
+        library.togglePin("two")
+        bots.select("three")
+        assertEquals(listOf("two"), bots.stateFlow.value.pinnedIds)
+        assertEquals(listOf("three", "one"), library.stateFlow.value.recentIds)
+        assertEquals(2L, library.stateFlow.value.selectionRevision)
+    }
+    @Test fun preferenceWrappersForOneFileShareUpdates() {
+        val prefs = org.robolectric.RuntimeEnvironment.getApplication()
+            .getSharedPreferences("fleet-shared-test", android.content.Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+        val first = FleetSelectionStore(FleetPreferences(prefs))
+        val second = FleetSelectionStore(FleetPreferences(prefs))
+        first.select("shared")
+        second.togglePin("pinned")
+        assertEquals("shared", second.stateFlow.value.selectedMachineId)
+        assertEquals(listOf("pinned"), first.stateFlow.value.pinnedIds)
+    }
+    @Test fun concurrentWritesPreserveSelectionAndPins() {
+        val storage = InMemoryFleetKeyValueStore()
+        val first = FleetSelectionStore(storage)
+        val second = FleetSelectionStore(storage)
+        val start = java.util.concurrent.CountDownLatch(1)
+        val selector = Thread { start.await(); repeat(100) { first.select("machine:$it") } }
+        val pinner = Thread { start.await(); repeat(100) { second.togglePin("pin:$it") } }
+        selector.start(); pinner.start(); start.countDown(); selector.join(); pinner.join()
+        assertEquals("machine:99", second.stateFlow.value.selectedMachineId)
+        assertEquals(100L, first.state.selectionRevision)
+        assertEquals((99 downTo 95).map { "pin:$it" }, first.state.pinnedIds)
+    }
     @Test fun libraryRecentDoesNotChangeSharedSelectionOrRevision() {
         val store = FleetSelectionStore(InMemoryFleetKeyValueStore())
         store.select("shared")

@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collect
 import si.goat.mobile.core.*
 
 internal sealed interface BotsAlert {
@@ -48,6 +49,12 @@ internal class BotsTabState(
     }
 
     init { synchronizeSelection(client.workspace.value) }
+    suspend fun observeFleet() {
+        fleet.stateFlow.collect {
+            fleetState = it
+            synchronizeSelection(client.workspace.value)
+        }
+    }
     fun synchronizeSelection(snapshot: WorkspaceSnapshot) {
         val id = fleetState.selectedMachineId ?: return
         if (snapshot.hosts.any { it.id == id } && rosterClient?.botRoster?.value?.environmentId != id) {

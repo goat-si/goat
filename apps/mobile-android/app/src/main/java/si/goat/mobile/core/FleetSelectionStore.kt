@@ -17,7 +17,7 @@ class InMemoryFleetKeyValueStore : FleetKeyValueStore {
     override fun put(key: String, value: String) { values[key] = value }
 }
 
-class FleetPreferences(private val preferences: SharedPreferences) : FleetKeyValueStore {
+class FleetPreferences(internal val preferences: SharedPreferences) : FleetKeyValueStore {
     override fun get(key: String): String? = preferences.getString(key, null)
     override fun put(key: String, value: String) { preferences.edit().putString(key, value).apply() }
 }
@@ -31,14 +31,20 @@ data class FleetSelectionState(
 
 /** Machine selection and preferences: RN features/fleet/fleetModel.ts:523-812. */
 class FleetSelectionStore(private val storage: FleetKeyValueStore) {
-    private val mutableState = MutableStateFlow(read())
-    val stateFlow = mutableState.asStateFlow()
+    private val shared = synchronized(stores) {
+        val key = (storage as? FleetPreferences)?.preferences ?: storage
+        stores.getOrPut(key) { SharedState(read()) }.also { shared ->
+            synchronized(shared) { shared.state.value = read() }
+        }
+    }
+    private val mutableState get() = shared.state
+    val stateFlow = shared.state.asStateFlow()
     var state: FleetSelectionState
         get() = mutableState.value
         private set(value) { mutableState.value = value }
 
     /** RN features/fleet/fleetModel.ts:739-769. */
-    fun select(id: String?) {
+    fun select(id: String?) = synchronized(shared) {
         val recent = if (id == null) state.recentIds else (listOf(id) + state.recentIds.filterNot { it == id }).take(5)
         state = state.copy(selectedMachineId = id, recentIds = recent,
             selectionRevision = state.selectionRevision + if (id != state.selectedMachineId) 1 else 0)
@@ -46,13 +52,13 @@ class FleetSelectionStore(private val storage: FleetKeyValueStore) {
     }
 
     /** RN features/fleet/fleetModel.ts:792-803. */
-    fun recordRecent(id: String) {
+    fun recordRecent(id: String) = synchronized(shared) {
         state = state.copy(recentIds = (listOf(id) + state.recentIds.filterNot { it == id }).take(5))
         save()
     }
 
     /** RN features/fleet/fleetModel.ts:771-790. */
-    fun togglePin(id: String) {
+    fun togglePin(id: String) = synchronized(shared) {
         val pins = if (id in state.pinnedIds) state.pinnedIds - id else (listOf(id) + state.pinnedIds).take(5)
         state = state.copy(pinnedIds = pins)
         save()
@@ -79,5 +85,12 @@ class FleetSelectionStore(private val storage: FleetKeyValueStore) {
         storage.put(KEY, json.toString())
     }
 
-    companion object { const val KEY = "goat.fleet.ui.v1" }
+    private class SharedState(initial: FleetSelectionState) {
+        val state = MutableStateFlow(initial)
+    }
+
+    companion object {
+        const val KEY = "goat.fleet.ui.v1"
+        private val stores = java.util.WeakHashMap<Any, SharedState>()
+    }
 }
