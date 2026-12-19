@@ -56,7 +56,7 @@ public struct ThreadDetailView: View {
                             availableWidth: Double(floatingWidth), control: floatingState, stopping: backgroundStopping
                         ),
                         onOpenStatus: openBackgroundWork,
-                        onWidth: { floatingWidth = $0 }
+                        onWidth: { floatingWidth = ThreadFloatingControlLogic.availableWidth(measured: $0) }
                     )
                 }
                 .overlay(alignment: .top) {
@@ -71,6 +71,9 @@ public struct ThreadDetailView: View {
                     )
                     .padding(.horizontal, 12)
                     .padding(.top, 8)
+                    // RN mounts the toast before the thread's content (ThreadRouteScreen.tsx:1220-1224), so VoiceOver
+                    // reaches it before the feed.
+                    .accessibilitySortPriority(1)
                 }
         } pending: {
             // RN shows the background card first in the composer cards when the capsule has no room
