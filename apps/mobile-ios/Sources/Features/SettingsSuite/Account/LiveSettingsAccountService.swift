@@ -5,7 +5,7 @@ import Foundation
 final class LiveSettingsAccountService: SettingsAccountServing {
     private let client: any GoatCoreClientProtocol
     private var sessions: [String: String] = [:]
-    private var devices: [String: Set<String>] = [:]
+    private var devices: [String: (socket: String, ids: Set<String>)] = [:]
 
     static func make(_ client: any GoatCoreClientProtocol) -> LiveSettingsAccountService? {
         guard client is CutoverGatedGoatCoreClient || client is LiveGoatCoreClient else { return nil }
@@ -25,8 +25,9 @@ final class LiveSettingsAccountService: SettingsAccountServing {
         return (live, socket)
     }
 
-    private func request(_ id: String, _ path: String, body: [String: Any]? = nil) async throws -> (Int, [String: Any]) {
+    private func request(_ id: String, _ path: String, body: [String: Any]? = nil, expectedSocket: String? = nil) async throws -> (Int, [String: Any]) {
         let (live, socket) = try await authorized(id, refresh: path == "status")
+        guard expectedSocket == nil || expectedSocket == socket else { throw CancellationError() }
         let request = try live.makePenHttpRequest(environmentID: id, method: body == nil ? "GET" : "POST",
             path: "/api/account/" + path, headers: ["Content-Type": "application/json", "Accept": "application/json"],
             bodyText: body.map { LiveGoatCoreClientProjections.encodeJSON($0) })
@@ -47,7 +48,10 @@ final class LiveSettingsAccountService: SettingsAccountServing {
         guard (200..<300).contains(response.status), let object else {
             throw GoatCoreError.rpcFailure(message: "Account request failed (\(response.status)).")
         }
-        if path == "status" { sessions[id] = socket }
+        if path == "status" {
+            if sessions[id] != socket { devices[id] = nil }
+            sessions[id] = socket
+        }
         return (response.status, object)
     }
 
@@ -119,16 +123,19 @@ final class LiveSettingsAccountService: SettingsAccountServing {
         let rows = phones + peers.map {
             SettingsMeshDevice(id: "node:" + $0.nodeID, name: $0.label, kind: .computer, connected: $0.isOnline)
         }
-        devices[machineID] = Set(rows.map(\.id))
+        devices[machineID] = (socket, Set(rows.map(\.id)))
         return rows
     }
 
     func revokeMeshDevice(machineID: String, deviceID: String) async throws {
-        guard devices[machineID]?.contains(deviceID) == true else { throw CancellationError() }
+        let (_, socket) = try await authorized(machineID)
+        guard let listed = devices[machineID], listed.socket == socket, listed.ids.contains(deviceID) else {
+            throw CancellationError()
+        }
         let phone = deviceID.hasPrefix("phone:")
         let (_, result) = try await request(machineID, "devices/revoke",
-            body: [phone ? "phoneId" : "nodeId": String(deviceID.dropFirst(phone ? 6 : 5))])
+            body: [phone ? "phoneId" : "nodeId": String(deviceID.dropFirst(phone ? 6 : 5))], expectedSocket: socket)
         guard result["revoked"] as? Bool == true else { throw GoatCoreError.rpcFailure(message: "Could not revoke device.") }
-        devices[machineID]?.remove(deviceID)
+        devices[machineID]?.ids.remove(deviceID)
     }
 }

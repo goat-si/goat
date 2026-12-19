@@ -216,12 +216,12 @@ final class M3IntiOSBotSettingsSavedComputerTests: XCTestCase {
         XCTAssertEqual(object["other"] as? Int, 1)
     }
 
-    func testOwnerlessRoutineWritesAreRefusedBeforeRPC() async throws {
+    func testOwnerlessRoutineDeletionIsRefusedBeforeRPC() async throws {
         let (client, bridge, _) = try await makeClient(selection: .none, connectZeta: true)
         do {
-            try await client.setScheduledTaskEnabled(environmentID: "env-alpha", taskID: "task", enabled: true)
+            try await client.deleteRoutine(environmentID: "env-alpha", id: "task")
         } catch {}
-        XCTAssertFalse(bridge.recordedRPCs.contains { $0.method == "update_scheduled_task" })
+        XCTAssertFalse(bridge.recordedRPCs.contains { $0.method == "delete_scheduled_task" })
     }
 
     func testLiveBotSelectionUsesSavedMachineAndConfirmedProjectThread() async throws {

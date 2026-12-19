@@ -10,7 +10,7 @@ extension LiveGoatCoreClient {
         case .webhook: schedule = .webhook
         }
         let grant = frames.botSettings.snapshot(for: environmentID)
-        let canOperate = grant.isOwner && grant.scopes?.contains("orchestration:operate") == true
+        let canOperate = grant.scopes?.contains("orchestration:operate") == true
         let last = row["lastRun"] as? [String: Any]
         return GoatBotRoutine(id: task.id, title: task.title, prompt: row["prompt"] as? String ?? "",
             schedule: schedule, enabled: task.enabled, nextRunAt: task.nextRunAt.flatMap(Self.routineDate),

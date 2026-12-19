@@ -44,7 +44,7 @@ extension LiveGoatCoreClient {
         case "list_scheduled_tasks": break
         case "run_scheduled_task" where input.count == 1,
              "update_scheduled_task" where Set(input.keys) == ["scheduledTaskId", "enabled"]:
-            guard grant.isOwner, grant.scopes?.contains("orchestration:operate") == true else {
+            guard grant.scopes?.contains("orchestration:operate") == true else {
                 throw GoatCoreError.rpcFailure(message: "Permission required to operate routines.")
             }
         default:
@@ -74,7 +74,7 @@ extension LiveGoatCoreClient {
     public func loadScheduledTasks(environmentID: String) async throws -> GoatScheduledTasksResult {
         let rows = try await routineRows(environmentID)
         let grant = frames.botSettings.snapshot(for: environmentID)
-        let allowed = grant.isOwner && grant.scopes?.contains("orchestration:operate") == true
+        let allowed = grant.scopes?.contains("orchestration:operate") == true
         return GoatScheduledTasksResult(tasks: try rows.map(Self.decodeScheduledTask),
             timeZone: grant.timeZone, canToggle: allowed, canRunNow: allowed)
     }
