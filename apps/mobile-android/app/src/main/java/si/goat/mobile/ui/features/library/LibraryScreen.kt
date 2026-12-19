@@ -135,7 +135,8 @@ fun LibraryScreen(
             else GoatLibraryChip(label)
         }
         when (current.segment) {
-            LibrarySegment.FILES -> LibraryFiles(filtered, machineProjects.size, host?.name, remoteName != null, current.query, workspace.isLoading, onOpenPairing, onOpenProjectFiles)
+            LibrarySegment.FILES -> LibraryFiles(filtered, machineProjects.size, host?.name, remoteName != null, current.query, workspace.isLoading, onOpenPairing, onOpenProjectFiles,
+                coreClient as? GoatBotLibraryClient, host?.id, host?.isOnline == true, activeId?.let { capabilities[it]?.supportsBotLibrary } == true)
             LibrarySegment.MEMORY -> Box(Modifier.weight(1f)) {
                 val caps = activeId?.let { capabilities[it] }
                 MemoryBrowser(coreClient as? GoatMemoryClient, host?.id, host?.name ?: remoteName, host?.isOnline == true && (library == null || caps?.supportsHostMemory != null), if (library == null) false else caps?.supportsHostMemory, caps?.supportsBotNotes == true, current.query, { search.segment = LibrarySegment.FILES }, onOpenPairing, !current.searchOpen, host?.isOnline == true)
@@ -149,7 +150,7 @@ fun LibraryScreen(
 
 /** RN features/workspace/LibraryTabScreen.tsx:547-627. */
 @Composable
-private fun LibraryFiles(filtered: List<LibraryProject>, count: Int, machine: String?, remote: Boolean, query: String, loading: Boolean, onPair: (() -> Unit)?, onOpen: ((LibraryProject) -> Unit)?) {
+private fun LibraryFiles(filtered: List<LibraryProject>, count: Int, machine: String?, remote: Boolean, query: String, loading: Boolean, onPair: (() -> Unit)?, onOpen: ((LibraryProject) -> Unit)?, botClient: GoatBotLibraryClient?, environmentId: String?, connected: Boolean, supportsBotLibrary: Boolean) {
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (loading) items(3) {
             Row(Modifier.fillMaxWidth().height(54.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -178,6 +179,9 @@ private fun LibraryFiles(filtered: List<LibraryProject>, count: Int, machine: St
                     }
                 }
             }
+        }
+        if (supportsBotLibrary && environmentId != null && botClient != null) item {
+            BotLibrary(botClient, environmentId, connected)
         }
     }
 }

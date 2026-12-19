@@ -27,6 +27,14 @@
         android:theme="@style/Theme.GoatNative"
         tools:targetApi="35">
 
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.bot-library"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/bot_library_paths" />
+        </provider>
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

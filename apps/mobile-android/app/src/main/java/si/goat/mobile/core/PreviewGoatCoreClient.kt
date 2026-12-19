@@ -14,14 +14,14 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 class PreviewGoatCoreClient(
     override val penChannel: PenChannel = PenChannel.RELEASE,
-) : GoatCoreClient, GoatLibraryClient, GoatMemoryClient, FleetHubClient, GoatArtifactsClient by PreviewArtifactsStore() {
+) : GoatCoreClient, GoatLibraryClient, GoatMemoryClient, FleetHubClient, GoatBotLibraryClient by PreviewBotLibraryStore(), GoatArtifactsClient by PreviewArtifactsStore() {
 
     override val libraryProjects: StateFlow<List<LibraryProject>> = MutableStateFlow(listOf(
         LibraryProject("host-mac-lan", "goat2", "goat2", "/work/goat2", 4),
         LibraryProject("host-mac-lan", "notes", "notes", "/work/notes", 1),
         LibraryProject("host-cc03-ts", "backend", "backend", "/work/backend", 3),
     ))
-    override val libraryPhoneCapabilities: StateFlow<Map<String, LibraryPhoneCapabilities>> = MutableStateFlow(mapOf("host-mac-lan" to LibraryPhoneCapabilities(supportsBotNotes = true, supportsHostMemory = true), "host-cc03-ts" to LibraryPhoneCapabilities(supportsHostMemory = true)))
+    override val libraryPhoneCapabilities: StateFlow<Map<String, LibraryPhoneCapabilities>> = MutableStateFlow(mapOf("host-mac-lan" to LibraryPhoneCapabilities(supportsBotLibrary = true, supportsBotNotes = true, supportsHostMemory = true), "host-cc03-ts" to LibraryPhoneCapabilities(supportsHostMemory = true)))
 
     private val memoryFiles = listOf(
         MemoryFile("people/alice.md", 42, title = "Alice", summary = "Project notes"),
