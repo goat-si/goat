@@ -26,7 +26,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -51,6 +50,7 @@ import si.goat.mobile.ui.components.GoatInboxUndo
 import si.goat.mobile.ui.components.GoatInboxActionCard
 import si.goat.mobile.ui.components.GoatInboxError
 import si.goat.mobile.ui.components.GoatInboxExpanded
+import si.goat.mobile.ui.components.GoatInboxFocusHeader
 import si.goat.mobile.ui.components.fleet.FleetSwitcherSheet
 import si.goat.mobile.ui.components.fleet.MachinePill
 import si.goat.mobile.ui.theme.GoatTheme
@@ -193,14 +193,9 @@ fun InboxScreen(
             if (item != null && ((fleetState.selectedMachineId == null || item.machineId == fleetState.selectedMachineId) &&
                     (kind == null || item.kind == kind))) {
                 val position = ordered.indexOfFirst { it.id == item.id } + 1
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("${item.threadTitle} · ${item.machineLabel}", Modifier.weight(1f),
-                        style = MaterialTheme.typography.labelMedium, color = colors.foregroundMuted,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(if (position > 0) stringResource(R.string.inbox_queue_position, position, ordered.size)
-                        else stringResource(R.string.inbox_queue_position_checking),
-                        style = MaterialTheme.typography.labelMedium, color = colors.foregroundMuted)
-                }
+                GoatInboxFocusHeader("${item.threadTitle} · ${item.machineLabel}",
+                    if (position > 0) stringResource(R.string.inbox_queue_position, position, ordered.size)
+                    else stringResource(R.string.inbox_queue_position_checking))
                 InboxRoutingLines(item)
                 GoatInboxActionCard {
                     InboxRequestBody(item, true, actions, actionState,

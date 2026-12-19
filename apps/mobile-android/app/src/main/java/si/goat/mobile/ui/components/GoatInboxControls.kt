@@ -26,11 +26,13 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 import si.goat.mobile.R
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.painterResource
 
 /** Focus card, RN features/workspace/InboxTabScreen.tsx:1115-1200. */
 @Composable
@@ -47,6 +49,19 @@ fun GoatInboxActionCard(content: @Composable ColumnScope.() -> Unit) {
 fun GoatInboxExpanded(content: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.fillMaxWidth().background(GoatTheme.colors.groupedCard).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
+}
+
+/** Focus identity and position, RN InboxTabScreen.tsx:1073-1089. */
+@Composable
+fun GoatInboxFocusHeader(threadAndMachine: String, position: String) {
+    val colors = GoatTheme.colors
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(8.dp).background(colors.attention, CircleShape))
+        Icon(painterResource(R.drawable.ic_goat_bots), contentDescription = null, modifier = Modifier.size(18.dp), tint = colors.foregroundMuted)
+        Text(threadAndMachine, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
+            color = colors.foregroundMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(position, style = MaterialTheme.typography.labelMedium, color = colors.foregroundMuted)
+    }
 }
 
 /** RN approval and submission buttons, InboxTabScreen.tsx:1395-1447, 1525-1543. */

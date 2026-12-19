@@ -100,6 +100,8 @@ The expanded-row surface is a shared Inbox component so the native design
 system can restyle it without editing the feature screen.
 The Focus thread and machine label truncates on one line, as at
 `InboxTabScreen.tsx:1079-1085`.
+Focus uses the shared goat glyph and attention dot (`InboxTabScreen.tsx:1075-1078`);
+the current queue seam does not carry a bot profile for the alternate avatar.
 Each interaction test destroys its own activity so retained windows cannot
 mask a later screen assertion.
 Undo tests use the same accessible `Undo {title}` label as RN
