@@ -3,6 +3,17 @@ import Testing
 
 @Suite("Settings Memory preview")
 struct SettingsMemoryPreviewTests {
+    @Test func settingsFeedReflectsMutations() async throws {
+        let client = PreviewGoatCoreClient()
+        let stream = try await client.subscribeMemorySettings(environmentID: "synthetic-selected-tunnel")
+        var iterator = stream.makeAsyncIterator()
+        let initial = try #require(try await iterator.next())
+        #expect(initial.settings.memoryEnabled)
+        try await client.updateMemorySettings(environmentID: "synthetic-selected-tunnel", patch: .init(memoryEnabled: false))
+        let changed = try #require(try await iterator.next())
+        #expect(!changed.settings.memoryEnabled)
+        #expect(changed.settings.episodicRetention == initial.settings.episodicRetention)
+    }
     @Test func previewReturnsReadableHostFiles() async throws {
         let client: any GoatCoreClientProtocol = PreviewGoatCoreClient()
         let snapshot = try await client.loadHostMemorySnapshot(environmentID: "synthetic-selected-tunnel")
