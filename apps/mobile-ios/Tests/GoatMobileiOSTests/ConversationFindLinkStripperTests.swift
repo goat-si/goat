@@ -46,4 +46,23 @@ final class ConversationFindLinkStripperTests: XCTestCase {
         XCTAssertEqual(ConversationFindLinkStripper.stripLinks("[GOAT](https://goat.si) [x] (y)", reads: &reads), "GOAT [x] (y)")
         XCTAssertEqual(ConversationFindEngine.plainFindText("**[docs](a)** and ![img](b)"), "docs and img")
     }
+
+    /// One long line of each trigger reads each code unit a bounded number of times (counted reads, no clock).
+    func testALongLineOfUnmatchedOpenersIsReadInOnePass() {
+        for length in [20_000] {
+            let triggers = [
+                ("[", String(repeating: "[", count: length)),
+                ("![", String(repeating: "![", count: length / 2)),
+                ("[a](", String(repeating: "[a](", count: length / 4)),
+            ]
+            for (name, line) in triggers {
+                var imageReads = 0
+                _ = ConversationFindLinkStripper.stripImages(line, reads: &imageReads)
+                XCTAssertLessThanOrEqual(imageReads, 4 * line.utf16.count, "images over \(name) x \(length)")
+                var linkReads = 0
+                _ = ConversationFindLinkStripper.stripLinks(line, reads: &linkReads)
+                XCTAssertLessThanOrEqual(linkReads, 4 * line.utf16.count, "links over \(name) x \(length)")
+            }
+        }
+    }
 }
