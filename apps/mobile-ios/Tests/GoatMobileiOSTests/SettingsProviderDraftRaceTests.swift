@@ -34,12 +34,14 @@ struct SettingsProviderDraftRaceTests {
         let model = SettingsProviderAccountViewModel(environmentID: "e", instanceID: "p", auth: source, canManage: { true })
         let watch = Task { await model.watch() }
         let clock = ContinuousClock(); let deadline = clock.now.advanced(by: .seconds(2))
+        // discipline-allow: test-fixed-sleep bounded polling for an async stream snapshot; no child process
         while model.state == nil && clock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
         guard model.state != nil else { watch.cancel(); await watch.value; Issue.record("Auth state did not arrive"); return }
         model.values["input"] = "old"
         let response = Task { await model.respond(.terminal("old")) }
         await source.waitForCommand(); source.advance()
         let nextDeadline = clock.now.advanced(by: .seconds(2))
+        // discipline-allow: test-fixed-sleep bounded polling for an async stream snapshot; no child process
         while model.state?.interaction?.id != "new" && clock.now < nextDeadline { try await Task.sleep(for: .milliseconds(10)) }
         #expect(model.state?.interaction?.id == "new")
         model.values["input"] = "new draft"

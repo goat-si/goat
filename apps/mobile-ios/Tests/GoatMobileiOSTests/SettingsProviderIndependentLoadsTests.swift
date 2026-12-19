@@ -40,6 +40,7 @@ struct SettingsProviderIndependentLoadsTests {
         await source.waitForFirst()
         let clock = ContinuousClock(); let deadline = clock.now.advanced(by: .seconds(2))
         while !model.environments.contains(where: { $0.id == "b" }) && clock.now < deadline {
+            // discipline-allow: test-fixed-sleep bounded polling for independent publication; no child process
             try await Task.sleep(for: .milliseconds(10))
         }
         let secondWasVisible = model.environments.contains(where: { $0.id == "b" })

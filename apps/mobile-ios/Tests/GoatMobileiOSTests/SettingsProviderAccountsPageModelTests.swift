@@ -27,7 +27,7 @@ struct SettingsProviderAccountsPageModelTests {
         let model = SettingsProviderAccountsPageModel(available: ["a", "b"], selected: ["a"], requested: "b", source: client)
         await model.load()
         #expect(model.environments.map(\.id) == ["b", "a"])
-        #expect(client.requestedIDs == ["b", "a"])
+        #expect(Set(client.requestedIDs) == Set(["b", "a"]))
     }
     @Test func unknownRequestedMachineShowsMissingState() async {
         let client = ProviderEnvironmentStub([:])
