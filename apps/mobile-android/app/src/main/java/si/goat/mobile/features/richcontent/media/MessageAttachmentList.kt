@@ -3,7 +3,6 @@ package si.goat.mobile.features.richcontent.media
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -46,8 +45,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -232,7 +231,7 @@ private fun MessageAttachmentFileRow(
     val canNavigateThreadAttachment = scope != null &&
         !scope.threadId.isNullOrBlank() &&
         navigator.canOpen(GoatRouteName.ThreadAttachment)
-    val canPress = !opening && scope != null && (isPdf || canNavigateThreadAttachment)
+    val canOpen = scope != null && (isPdf || canNavigateThreadAttachment)
     val canLongPress = !opening && scope != null
 
     val handlePress: () -> Unit = {
@@ -289,7 +288,7 @@ private fun MessageAttachmentFileRow(
     }
 
     val cardShape = RoundedCornerShape(12.dp)
-    val openA11y = stringResource(R.string.action_open_named, attachment.name)
+    val rowA11y = if (canOpen) stringResource(R.string.action_open_named, attachment.name) else attachment.name
     val fileStateA11y = stringResource(R.string.media_file_state_a11y, fileTypeLabel, sizeLabel)
     Surface(
         shape = cardShape,
@@ -300,14 +299,15 @@ private fun MessageAttachmentFileRow(
             .fillMaxWidth()
             .padding(vertical = 2.dp)
             .clip(cardShape)
-            .combinedClickable(
-                enabled = canPress || canLongPress,
-                role = Role.Button,
-                onClick = { if (canPress) handlePress() },
-                onLongClick = { if (canLongPress) handleLongPress() },
+            .attachmentRowInteraction(
+                canOpen = canOpen,
+                tapEnabled = !opening,
+                canLongPress = canLongPress,
+                onOpen = handlePress,
+                onLongPress = handleLongPress,
             )
             .semantics {
-                contentDescription = openA11y
+                contentDescription = rowA11y
                 stateDescription = fileStateA11y
             },
     ) {
@@ -363,12 +363,14 @@ private fun MessageAttachmentFileRow(
                 )
             }
 
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                contentDescription = null,
-                tint = colors.foregroundMuted,
-                modifier = Modifier.size(18.dp),
-            )
+            if (canOpen) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = colors.foregroundMuted,
+                    modifier = Modifier.size(18.dp).testTag(ATTACHMENT_OPEN_CHEVRON_TAG),
+                )
+            }
         }
     }
 

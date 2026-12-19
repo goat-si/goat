@@ -4,7 +4,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,6 +44,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
@@ -385,7 +385,7 @@ internal fun ThreadInlineFilePreviewCard(
             else -> R.string.media_audio_play_a11y
         },
     )
-    val openA11y = stringResource(R.string.action_open_named, attachment.name)
+    val rowA11y = if (canNavigateThreadAttachment) stringResource(R.string.action_open_named, attachment.name) else attachment.name
     val statusText = when {
         state.hasError -> stringResource(R.string.media_audio_unavailable_retry)
         busy -> stringResource(R.string.common_loading_ellipsis)
@@ -407,14 +407,15 @@ internal fun ThreadInlineFilePreviewCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 72.dp)
-                    .combinedClickable(
-                        enabled = canNavigateThreadAttachment || scope != null,
-                        role = Role.Button,
-                        onClick = { if (canNavigateThreadAttachment) openFullScreen() },
-                        onLongClick = { if (scope != null) shareFile() },
+                    .attachmentRowInteraction(
+                        canOpen = canNavigateThreadAttachment,
+                        tapEnabled = true,
+                        canLongPress = scope != null,
+                        onOpen = openFullScreen,
+                        onLongPress = shareFile,
                     )
                     .padding(12.dp)
-                    .semantics { contentDescription = openA11y },
+                    .semantics { contentDescription = rowA11y },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -454,12 +455,14 @@ internal fun ThreadInlineFilePreviewCard(
                     )
                 }
 
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                    contentDescription = null,
-                    tint = colors.foregroundMuted,
-                    modifier = Modifier.size(18.dp),
-                )
+                if (canNavigateThreadAttachment) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = colors.foregroundMuted,
+                        modifier = Modifier.size(18.dp).testTag(ATTACHMENT_OPEN_CHEVRON_TAG),
+                    )
+                }
             }
 
             Row(
