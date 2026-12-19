@@ -3,12 +3,12 @@ import {
   type MarkdownFormula,
 } from "@goat2/shared/markdownCjkEmphasis";
 import { DOT_LINE_TERMINATORS, parseFenceOpenerLine } from "@goat2/client/fence-opener";
+import { scanNativeMathTokens } from "./nativeMathTokens";
 
 // Feed the installed MD4C fork a display copy. Source, link targets and code remain authored.
 // Pair one candidate at a time so failed openers cannot trigger repeated suffix searches.
 // Match container prefixes before treating indentation as code. Keep autolinks and
 // destinations opaque because MD4C preserves backslashes in those URLs.
-const tokens = /^[ \t]*(?:>[ \t]*|(?:[-+*]|\d{1,9}[.)])[ \t]+)*(`{3,}|~{3,})([^\n]*)|^(?: {4}|\t)[^\n]*|\n[ \t]*\n|<[^\s<>`]+[:@][^\s<>`]*>|(?:https?:\/\/|www\.)[^\s<>`]+|\]\((?:\\.|[^()\\\n]|\([^()\\\n]*\))*\)|`+|\\.|\$+/gim;
 // #6066's rule, one UTF-16 unit on each side: MD4C misses "$x$는", so such a formula takes brackets.
 const adjacent = /[\p{L}\p{N}]/u;
 const WORD_JOINER = "\u2060";
@@ -117,7 +117,7 @@ function scan(source: string) {
     if (open) literal(open.at, open.mark);
     open = undefined;
   }
-  for (const match of source.matchAll(tokens)) {
+  for (const match of scanNativeMathTokens(source)) {
     const mark = match[0];
     const at = match.index;
     const marker = match[1];
