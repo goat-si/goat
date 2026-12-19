@@ -401,4 +401,7 @@
     <string name="adaptive_copy_pr_success">PR link copied</string>
     <string name="adaptive_copy_pr_failure">Failed to copy PR link</string>
     <string name="adaptive_copy_try_again">Try again.</string>
+    <string name="goat_bot_routine_delete_title">¿Eliminar rutina?</string>
+    <string name="goat_bot_routine_delete_failed">No se pudo eliminar esta rutina: %1$s</string>
+    <string name="goat_bot_routine_rotate_from_edit">Rota su secreto de firma desde Editar.</string>
 </resources>
