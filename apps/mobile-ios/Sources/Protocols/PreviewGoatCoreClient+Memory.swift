@@ -21,6 +21,7 @@ enum PreviewMemoryFixture {
 }
 
 public extension PreviewGoatCoreClient {
+    var canLoadMemory: Bool { true }
     /// Simulates a host forget acknowledgement in Preview only; the operation ID fences stale acknowledgements.
     func confirmPreviewLegacyMemoryForget(environmentID: String, memorySpaceID: String, memoryID: String, expectedOperationID: String) throws {
         try checkForcedError()

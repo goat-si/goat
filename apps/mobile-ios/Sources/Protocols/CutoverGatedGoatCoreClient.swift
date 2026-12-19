@@ -118,6 +118,7 @@ public final class CutoverGatedGoatCoreClient: GoatCoreClientProtocol, Sendable 
     }
 
     public var canLoadWorkspaceMedia: Bool { underlying.canLoadWorkspaceMedia }
+    public var canLoadMemory: Bool { underlying.canLoadMemory }
 
     public func loadThreadDetail(threadID: String, machineID: String?) async throws -> ThreadDetailSnapshot {
         try await ensureCutoverAllowed(operation: "loading thread detail")

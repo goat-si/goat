@@ -1,6 +1,7 @@
 import Foundation
 
 public extension GoatCoreClientProtocol {
+    var canLoadMemory: Bool { false }
     func loadLegacyMemoryHubSettings(environmentID: String) async throws -> GoatCoreLegacyMemoryHubSettingsView {
         throw GoatCoreError.coreBindingNotAttached(operation: "loadLegacyMemoryHubSettings")
     }
