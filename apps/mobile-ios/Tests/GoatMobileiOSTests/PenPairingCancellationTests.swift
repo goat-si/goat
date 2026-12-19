@@ -20,6 +20,7 @@ final class PenPairingCancellationTests: XCTestCase {
             isCurrent: (@Sendable () -> Bool)?,
             onVerificationCode: @escaping @Sendable (String) -> Void
         ) async throws -> MachineSummary {
+            guard isCurrent?() ?? true else { throw CancellationError() }
             let first = lock.withLock { calls += 1; return calls == 1 }
             if first {
                 await withCheckedContinuation { continuation in lock.withLock { gate = continuation } }

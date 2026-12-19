@@ -17,12 +17,15 @@ final class PenFieldPairingStatesTests: XCTestCase {
         private var sendCode: (@Sendable (String) -> Void)?
         private var openLink: String?
         private var log: [String] = []
+        private var cancels = 0
 
         func pairPenLink(
             _ link: String,
             isCurrent: (@Sendable () -> Bool)?,
             onVerificationCode: @escaping @Sendable (String) -> Void
         ) async throws -> MachineSummary {
+            // Like LiveGoatCoreClient.beginPairingAttempt: a superseded attempt never opens a handle.
+            guard isCurrent?() ?? true else { throw CancellationError() }
             try await withCheckedThrowingContinuation { continuation in
                 lock.withLock {
                     gate = continuation
@@ -36,6 +39,7 @@ final class PenFieldPairingStatesTests: XCTestCase {
 
         func cancelActivePenPairing() {
             let continuation = lock.withLock { () -> CheckedContinuation<Void, any Error>? in
+                cancels += 1
                 guard let open = openLink else { return nil }
                 log.append("close " + open.suffix(1))
                 openLink = nil
@@ -47,6 +51,8 @@ final class PenFieldPairingStatesTests: XCTestCase {
 
         var holding: Bool { lock.withLock { gate != nil } }
         var wire: [String] { lock.withLock { log } }
+        /// Every `cancelActivePenPairing` call, including ones that found no open handle.
+        var cancelCalls: Int { lock.withLock { cancels } }
 
         func code(_ code: String) {
             lock.withLock { sendCode }?(code)
@@ -151,5 +157,34 @@ final class PenFieldPairingStatesTests: XCTestCase {
         model.enterManual()
         XCTAssertTrue(model.advancedExpanded)
         XCTAssertEqual(model.scrollRequest?.target, .manualInput, "Enter link manually scrolls to the fields (:926-929)")
+    }
+
+    /// Simulator walk of #6755: after Pair with link refused a link, the page scrolled up with no error card. Dismissing
+    /// the keyboard makes the text field write its unchanged text back; RN's onChangeText fires only on a real change
+    /// (handlePenLinkChange, ConnectionsNewRouteScreen.tsx:649-657), so the error stays until the text changes.
+    func testTheSameTextWrittenBackKeepsTheRefusal() async throws {
+        let model = await model()
+        model.penLinkChanged("not a pairing link")
+        await model.submitPenLink()
+        let refusal = try XCTUnwrap(model.penError)
+        model.penLinkChanged("not a pairing link")
+        XCTAssertEqual(model.penError, refusal, "an unchanged value is not an edit")
+        model.penLinkChanged("not a pairing link!")
+        XCTAssertNil(model.penError, "a real edit clears it (:653)")
+    }
+
+    /// The same holds for Address and Code: their change handlers clear the attempt (RN handleHostChange and
+    /// handleCodeChange, ConnectionsNewRouteScreen.tsx:624-647), so a write-back of unchanged text must not.
+    func testTheSameAddressOrCodeWrittenBackKeepsTheRefusal() async throws {
+        let model = await model()
+        model.hostChanged("goat2-approve:not-a-real-request")
+        await model.submitHub()
+        let refusal = try XCTUnwrap(model.pairingConnectionError)
+        model.hostChanged(model.hostInput)
+        XCTAssertEqual(model.pairingConnectionError, refusal, "an unchanged address is not an edit")
+        model.codeChanged(model.codeInput)
+        XCTAssertEqual(model.pairingConnectionError, refusal, "an unchanged code is not an edit")
+        model.codeChanged("123456")
+        XCTAssertNil(model.pairingConnectionError, "a real edit clears it (:644-647)")
     }
 }
