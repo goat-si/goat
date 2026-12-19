@@ -51,7 +51,19 @@ class NewTaskDraftController(
         loadedFor == project.ref && (load is NewTaskLoad.Loaded || (load is NewTaskLoad.Loading && store.isRunning(key)))
 
     fun loadModels(requestId: String, ref: NewTaskProjectRef) {
-        store.update(requestId) { it.copy(models = NewTaskLoad.Loading, modelsFor = ref) }
+        store.update(requestId) {
+            if (it.modelsFor != ref) {
+                it.copy(
+                    models = NewTaskLoad.Loading,
+                    modelsFor = ref,
+                    defaultSelection = null,
+                    unavailableModelIds = emptySet(),
+                    turnedOffModelIds = emptySet(),
+                )
+            } else {
+                it.copy(models = NewTaskLoad.Loading, modelsFor = ref)
+            }
+        }
         store.track(modelsKey(requestId), scope.launch {
             val result = coreClient.loadNewTaskModels(ref.environmentId, ref.projectId)
             store.update(requestId) { state ->
@@ -318,7 +330,7 @@ class NewTaskDraftController(
         val offered = state.selection?.takeIf { selection -> state.models !is NewTaskLoad.Loaded || state.availableModels.any { it.id == selection.modelId } }
         val selection = offered ?: state.defaultSelection ?: return NewTaskStartOutcome.Ignored
         val text = state.text.trim()
-        val branch = state.effectiveBranch
+        val branch = state.effectiveBranch.takeIf { project.isGitRepo }
         if (state.submitting || (text.isEmpty() && state.attachments.isEmpty())) return NewTaskStartOutcome.Ignored
         if (newTaskSetupBlockReason(false, state.workspaceMode, branch, project.isGitRepo) != null) {
             return NewTaskStartOutcome.Ignored

@@ -12,7 +12,7 @@ import si.goat.mobile.core.NewTaskProject
 data class NewTaskSendGate(val allowed: Boolean, val reason: String?)
 
 fun newTaskSendGate(state: NewTaskDraftState, project: NewTaskProject, catalog: NewTaskCatalog): NewTaskSendGate {
-    val reason = newTaskSetupBlockReason(state.submitting, state.workspaceMode, state.effectiveBranch, project.isGitRepo)
+    val reason = newTaskSetupBlockReason(state.submitting, state.workspaceMode, state.effectiveBranch.takeIf { project.isGitRepo }, project.isGitRepo)
     // A fleet machine's draft talks to the paired host that relays it: that host's connection and scopes apply.
     val connection = catalog.connectionOf(catalog.environment(project.environmentId))
     val connected = connection?.phase == NewTaskConnectionPhase.CONNECTED

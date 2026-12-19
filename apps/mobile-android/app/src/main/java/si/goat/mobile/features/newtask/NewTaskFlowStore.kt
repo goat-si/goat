@@ -223,6 +223,15 @@ class NewTaskFlowStore(private val persistence: NewTaskDraftPersistence = NewTas
                 selectedBranch = null,
                 worktreePath = null,
                 pullRequestReference = null,
+                models = NewTaskLoad.Idle,
+                modelsFor = null,
+                defaultSelection = null,
+                unavailableModelIds = emptySet(),
+                turnedOffModelIds = emptySet(),
+                branches = NewTaskLoad.Idle,
+                branchesFor = null,
+                branchSearch = null,
+                branchCheckout = null,
                 fleetOpen = null,
             )
         }
