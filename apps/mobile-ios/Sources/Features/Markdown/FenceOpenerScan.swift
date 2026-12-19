@@ -4,7 +4,7 @@ import Foundation
 /// Callers choose indentation and forbidden info characters to retain their own parsing rules.
 enum FenceOpenerScan {
     enum Indent {
-        case threeSpaces, quoteIndent, spaces, threeWhitespace
+        case threeSpaces, threeWhitespace
     }
 
     struct Opener {
@@ -13,8 +13,26 @@ enum FenceOpenerScan {
         var fence: String { String(repeating: String(marker), count: length) }
         let info: String
 
+        func closes(marker expected: Character, length minimum: Int) -> Bool {
+            marker == expected && length >= minimum && info.utf8.allSatisfy { $0 == 32 || $0 == 9 }
+        }
+
         var hasInvalidBacktickInfo: Bool {
             marker == "`" && info.utf8.contains(0x60)
+        }
+    }
+
+    /// Strip quote prefixes one level at a time. A fence cannot span the end of its quote.
+    static func quotedLine(_ line: String) -> (depth: Int, content: String) {
+        var rest = line[...]
+        var depth = 0
+        while true {
+            let spaces = rest.prefix(3).prefix { $0 == " " }.count
+            let candidate = rest.dropFirst(spaces)
+            guard candidate.first == ">" else { return (depth, depth == 0 ? line : String(rest)) }
+            depth += 1
+            rest = candidate.dropFirst()
+            if rest.first == " " || rest.first == "\t" { rest = rest.dropFirst() }
         }
     }
 
@@ -27,8 +45,6 @@ enum FenceOpenerScan {
             let allowed: Bool
             switch indent {
             case .threeSpaces: allowed = scalar == " " && leading < 3
-            case .quoteIndent: allowed = scalar == " " || scalar == "\t" || scalar == ">"
-            case .spaces: allowed = scalar == " "
             case .threeWhitespace: allowed = leading < 3 && isJSWhitespace(scalar)
             }
             if !allowed { break }

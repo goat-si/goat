@@ -64,24 +64,25 @@ enum ThreadPromptLink {
     }
 
     /// Closed fenced code blocks, as UTF-16 ranges. RN parses markdown; this reads fence lines, which agrees for
-    /// top-level fences (a fence inside a list item or quote is treated as top level).
+    /// top-level and quoted fences. List nesting is not parsed here.
     private static func closedFenceRanges(_ text: String) -> [NSRange] {
         guard text.contains("```") || text.contains("~~~") else { return [] }
         var ranges: [NSRange] = []
         var offset = 0
-        var open: (char: Character, length: Int, start: Int)?
+        var open: (char: Character, length: Int, start: Int, depth: Int)?
         // Swift treats CRLF as one Character. Keep offsets in the original UTF-16 text.
         for raw in text.components(separatedBy: "\n") {
             let line = raw.hasSuffix("\r") ? String(raw.dropLast()) : raw
-            if let fence = FenceOpenerScan.parse(line, indent: .quoteIndent) {
+            let quoted = FenceOpenerScan.quotedLine(line)
+            if let current = open, current.depth > quoted.depth { open = nil }
+            if let fence = FenceOpenerScan.parse(quoted.content, indent: .threeSpaces) {
                 if let current = open {
-                    if fence.marker == current.char, fence.length >= current.length,
-                       fence.info.allSatisfy({ $0 == " " || $0 == "\t" }) {
+                    if current.depth == quoted.depth, fence.closes(marker: current.char, length: current.length) {
                         ranges.append(NSRange(location: current.start, length: offset + line.utf16.count - current.start))
                         open = nil
                     }
-                } else {
-                    open = (fence.marker, fence.length, offset)
+                } else if !fence.hasInvalidBacktickInfo {
+                    open = (fence.marker, fence.length, offset, quoted.depth)
                 }
             }
             offset += raw.utf16.count + 1

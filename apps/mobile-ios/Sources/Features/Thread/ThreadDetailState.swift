@@ -1396,7 +1396,7 @@ public enum MarkdownBlockParser {
 
     internal static func isClosingFence(_ line: String, char: Character, minLength: Int) -> Bool {
         guard let fence = FenceOpenerScan.parse(line, indent: .threeSpaces) else { return false }
-        return fence.marker == char && fence.length >= minLength && fence.info.utf8.allSatisfy { $0 == 32 || $0 == 9 }
+        return fence.closes(marker: char, length: minLength)
     }
 
     private static func parseATXHeading(_ trimmed: String) -> (level: Int, text: String)? {

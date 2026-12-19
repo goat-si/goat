@@ -75,17 +75,21 @@ struct ThreadMarkdownImage: Equatable {
         guard markdown.contains("![") else { return [] }
         var images: [ThreadMarkdownImage] = []
         var seen = Set<String>()
-        var fence: (marker: Character, length: Int)?
+        var fence: (marker: Character, length: Int, depth: Int)?
         var counter = MarkdownScanCounter()
-        for line in markdown.components(separatedBy: "\n") {
-            if let marker = FenceOpenerScan.parse(line, indent: .spaces),
-               marker.info.first != "`", marker.info.first != "~" {
+        for line in markdown.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n") {
+            let quoted = FenceOpenerScan.quotedLine(line)
+            if let open = fence, open.depth > quoted.depth { fence = nil }
+            if let marker = FenceOpenerScan.parse(quoted.content, indent: .threeSpaces) {
                 if let open = fence {
-                    if marker.marker == open.marker, marker.length >= open.length { fence = nil }
-                } else {
-                    fence = (marker.marker, marker.length)
+                    if open.depth == quoted.depth, marker.closes(marker: open.marker, length: open.length) {
+                        fence = nil
+                    }
+                    continue
+                } else if !marker.hasInvalidBacktickInfo {
+                    fence = (marker.marker, marker.length, quoted.depth)
+                    continue
                 }
-                continue
             }
             guard fence == nil, line.contains("![") else { continue }
             for match in imageMatches(in: line, counter: &counter) {
