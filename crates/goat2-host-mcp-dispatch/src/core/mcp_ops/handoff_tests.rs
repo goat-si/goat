@@ -256,10 +256,8 @@ async fn screen_cell_result_reports_exact_dropped_screenshot_count_and_refs() {
     assert!(value.get("screenshotHint").is_none(), "{value}");
 
     // 3. Failed cell took 2 screenshots -> both dropped and explicitly reported.
-    let failed = run(
-        "await screen.list_apps(); await screen.list_apps(); throw new Error('boom')",
-    )
-    .await;
+    let failed =
+        run("await screen.list_apps(); await screen.list_apps(); throw new Error('boom')").await;
     let SurfaceResult::Ok { value, images, .. } = &failed else {
         panic!("{failed:?}")
     };
