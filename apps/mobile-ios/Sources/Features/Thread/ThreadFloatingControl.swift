@@ -94,8 +94,11 @@ public enum ThreadFloatingControlLogic {
     /// RN lifts the control above the card by the card's coverage (`ThreadDetailScreen.tsx:1186-1197`); native keeps
     /// the band at the card's top edge and caps the card so the band stays below the header.
     /// An open find bar at the feed's top edge keeps its own height above the band, so the two never overlap.
+    /// The scroll-to-end circle alone gives the feed no coverage, but it still floats over the feed's bottom edge, so
+    /// the card keeps its room as well (P18B-06).
     static func pendingTopReserve(_ state: FloatingControlState, hasStatus: Bool, findBarHeight: CGFloat = 0) -> CGFloat {
-        (reservesCoverage(state, hasStatus: hasStatus) ? coverage : 0) + max(0, findBarHeight)
+        let bandShows = reservesCoverage(state, hasStatus: hasStatus) || state.showsScrollToEnd
+        return (bandShows ? coverage : 0) + max(0, findBarHeight)
     }
 
     /// RN `composerPopoverLift` (`ThreadDetailScreen.tsx:1180-1184`): an open '@' or '/' menu lifts the control by its
