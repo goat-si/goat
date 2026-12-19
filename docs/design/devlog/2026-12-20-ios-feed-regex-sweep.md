@@ -92,3 +92,21 @@ stage measured linear on its own).
   only while Find is open; waits for the RN fix, as ruled.
 - The GenUI module (#6770, landed) has no regular expressions; its fence scan is linear (P18G-01).
 
+
+## Evidence
+
+Headless renders (`THREAD_FEED_EVIDENCE_DIR`, 9 render suites, 29 tests): 44 PNGs, Light and Dark of 22 feed surfaces
+(rich fences and artifact chip, live-html error banner, live visual expand, Mermaid viewer, artifact template card, link
+long-press menu, web and workspace media links, image retry, pending approval and question cards, folded turn, empty
+thread, and others), rendered from this head and from the trunk versions of the nine changed sources: all 44 are
+byte-identical (`cmp`).
+
+## Checks on this head
+
+- `swift build --build-tests -Xswiftc -warnings-as-errors`: exit 0
+- `swift test -j 4`: 2,542 XCTest, 76 skipped, 0 failures; Swift Testing 712 passed
+- `xcodebuild build -scheme GoatMobileiOSCore -destination 'generic/platform=iOS Simulator' SWIFT_TREAT_WARNINGS_AS_ERRORS=YES`: BUILD SUCCEEDED
+- `node scripts/check-discipline.ts origin/goat2_native_ios_trunk HEAD`: 0 findings
+
+NOT RUN: simulator or device (the change has no visible effect; renders above), live host.
+
