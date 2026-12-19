@@ -61,19 +61,32 @@ struct ThreadMcpAppPlaceholder: View {
 
 struct ThreadMcpAppConfirmationView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.goatPalette) private var palette
+    @Environment(\.threadFeedStaticRendering) private var staticRendering
     let confirmation: ThreadMcpAppConfirmation
     let answer: (Bool) -> Void
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                Text(confirmation.detail).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding()
+        VStack(alignment: .leading, spacing: 16) {
+            Text(confirmation.title).font(.headline).foregroundStyle(palette.foreground.color)
+            if staticRendering {
+                detail.frame(maxHeight: .infinity, alignment: .top)
+            } else {
+                ScrollView { detail }
             }
-            .navigationTitle(confirmation.title)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { answer(false); dismiss() } }
-                ToolbarItem(placement: .confirmationAction) { Button(confirmation.action) { answer(true); dismiss() } }
+            HStack {
+                Button("Cancel") { answer(false); dismiss() }
+                Spacer()
+                Button(confirmation.action) { answer(true); dismiss() }
+                    .buttonStyle(.borderedProminent).tint(palette.primary.color)
             }
         }
+        .padding()
+        .background(palette.sheet.color)
+    }
+
+    private var detail: some View {
+        Text(confirmation.detail).textSelection(.enabled)
+            .foregroundStyle(palette.foreground.color).frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 #endif
