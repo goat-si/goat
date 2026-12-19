@@ -243,22 +243,20 @@ impl Host {
     pub fn send(&self, id: &ThreadId, msg: Msg) -> bool {
         // The scheduler and internal wake producers supply their own oneshot
         // instead of calling ask. Relay only after the same durable receipt.
-        if matches!(msg, Msg::Input(..) | Msg::Wake(..))
-            && self.hub_managed()
+        if matches!(
+            msg,
+            Msg::Input(..) | Msg::Wake(..) | Msg::FreshSessionInput(..)
+        ) && self.hub_managed()
             && self.is_bot_conversation(id)
         {
-            let (input, reply, wake) = match msg {
-                Msg::Input(input, reply) => (input, reply, false),
-                Msg::Wake(input, reply) => (input, reply, true),
+            type Remake = fn(actor::NewInput, actor::Reply<actor::InputAck>) -> Msg;
+            let (input, reply, remake): (_, _, Remake) = match msg {
+                Msg::Input(input, reply) => (input, reply, Msg::Input),
+                Msg::Wake(input, reply) => (input, reply, Msg::Wake),
+                Msg::FreshSessionInput(input, reply) => (input, reply, Msg::FreshSessionInput),
                 _ => unreachable!("checked input or wake"),
             };
-            let Ok(answer) = commands::ask_send(self, id, move |tx| {
-                if wake {
-                    Msg::Wake(input, tx)
-                } else {
-                    Msg::Input(input, tx)
-                }
-            }) else {
+            let Ok(answer) = commands::ask_send(self, id, move |tx| remake(input, tx)) else {
                 return false;
             };
             self.track(&tokio::spawn(async move {

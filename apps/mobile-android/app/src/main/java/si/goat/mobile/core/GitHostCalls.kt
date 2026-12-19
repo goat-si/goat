@@ -392,22 +392,6 @@ class PreviewGitHostCalls : GitHostCalls {
                 canWatchPullRequests = true,
                 canStartWatchPullRequests = true,
             ),
-            linkedPullRequests = listOf(
-                GitLinkedPullRequest(
-                    host = "github.com",
-                    repository = "goat-si/goat",
-                    number = 6547,
-                    url = "https://github.com/goat-si/goat/pull/6547",
-                    title = "feat(android): native shell navigation & detent form sheets",
-                    state = "open",
-                    checksState = "passing",
-                    reviewDecision = "approved",
-                    additions = 842,
-                    deletions = 119,
-                    updatedRelativeLabel = "12m",
-                    isWatching = true,
-                ),
-            ),
             repositoryHost = "github.com",
             repositoryName = "goat-si/goat",
         )
@@ -445,9 +429,9 @@ class PreviewGitHostCalls : GitHostCalls {
             hasWorkingTreeChanges = false,
             workingTreeFiles = emptyList(),
             pr = GitBranchPrInfo(
-                number = 6436,
+                number = 6541,
                 state = "open",
-                url = "https://github.com/goat-si/goat/pull/6436",
+                url = "https://github.com/goat-si/goat/pull/6541",
             ),
             cwd = "/Users/demo/.goat2/worktrees/goat/fix-relay-reconnect-jitter",
             worktreePath = "/Users/demo/.goat2/worktrees/goat/fix-relay-reconnect-jitter",
@@ -464,7 +448,6 @@ class PreviewGitHostCalls : GitHostCalls {
             aheadOfDefaultCount = 2,
             worktreePath = null,
             cwd = "/Users/demo/Developer/goat",
-            linkedPullRequests = emptyList(),
         )
 
         private fun noPullSupportSnapshot() = aheadBehindSnapshot().copy(

@@ -71,6 +71,64 @@ MCP-ATT-TARGET (open by design):
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
 | `goat2_p5-mbfence-att-target` | P5 MB-FENCE/ATT-TARGET audit | test + docs | see push (2026-12-09) |
+| `goat2_w3_b14_unshipped_unlocks` | W3-B14 | cross-thread attachment delivery | `22e22a84b9` (2026-12-18) |
+
+## W3-B14 cross-thread delivery (2026-12-18)
+
+Baseline `a8a8b7db1a`. The earlier MCP-ATT-TARGET gap is closed by copying caller-owned staged
+uploads into an authorized local target through `thread.send`'s existing path-attachment machinery.
+
+### Decisions
+
+- `crates/goat2-host-assets/src/assets/uploads/forward.rs` reads finished uploads from the caller's
+  record, checks `made_by`, metadata and unsent state, and permits a replay only for the same derived
+  request key. Its lock ends before target admission or delivery begins.
+- `crates/goat2-host-mcp-dispatch/src/core/mcp_ops/attachments_requests.rs` derives one stable command
+  key, passes the stored blob paths through `thread.send`, restores the original upload metadata only
+  after path admission, and marks the source records sent after target acceptance. Original names and
+  declared types also receive the existing secret-path and per-type size checks.
+- `crates/goat2-host-mcp-dispatch/src/core/mcp_ops/thread_send.rs` keeps ordinary sends unchanged. Its
+  staged-send variant drops the caller fence immediately before awaiting the target actor. Target
+  authorization, approval refusal, runtime ceilings, keyed replay and input mode all come from
+  `thread.send` itself.
+- Same-thread `thread.send_attachments` retains its original actor path. Upload preparation, pending
+  listing and discard remain caller-only. The args have no `host` field, so remote targets remain
+  invalid rather than gaining a new remote path.
+- `Unshipped::CrossThreadAttachment` is removed. Catalog and TypeScript surface text now describe the
+  `thread.send` authorization boundary and byte copy.
+
+### Verification proofs
+
+- Red first on the unmodified implementation: `RUST_TEST_THREADS=4 cargo test -p goat2-host --test
+  mcp_attachments` -> 4 passed, 3 failed. `a_parent_sends_an_upload_to_its_child_once` and
+  `an_upload_prepared_over_mcp_reaches_the_engine` returned `not_available` where
+  `attachment_not_uploaded` was asserted; `a_cross_thread_send_uses_thread_send_authorization`
+  returned `Unavailable` where the plain `thread.send` refusal was `Conflict`.
+- Red first: `RUST_TEST_THREADS=4 cargo test -p goat2-host-mcp
+  attachment_calls_check_keys_and_targets_before_the_host` -> 1 failed at `thread_writes.rs:410`,
+  `left: String("error")`, `right: "ok"`.
+- Green after implementation: the host attachment suite -> 7 passed. After two later parallel runs
+  hit the existing 10-second fake-engine startup timeout under compile load, each new regression and
+  the same-thread end-to-end test also passed in isolated runs with `RUST_TEST_THREADS=4`.
+- `RUST_TEST_THREADS=4 cargo test -p goat2-host-mcp` -> 325 passed. `goat2-host-ports` -> 394 passed.
+  `goat2-host-mcp-catalog` -> 36 passed. `goat2-host-api` -> 44 passed. `goat2-host-assets` -> 294
+  passed plus 13 and 6 in its other test targets.
+- `RUST_TEST_THREADS=4 cargo test -p goat2-host-mcp-dispatch` -> 624 passed, 2 failed, 1 ignored. The
+  failures are `control::tests::setting_descriptors_match_all_host_settings_fields_with_zero_drift`
+  and `mcp::control_extended::tests::settings_schema_matches_host_settings_and_control_allowlist`,
+  both the existing `modelFavorites` settings drift outside this diff.
+- `cargo clippy -p <each touched crate> --all-targets -- -D warnings` -> pass for `goat2-host-api`,
+  `goat2-host-assets`, `goat2-host-mcp-dispatch`, `goat2-host-mcp`, `goat2-host-ports`,
+  `goat2-host-mcp-catalog` and `goat2-host`.
+- `pnpm --filter @goat2/contracts test` -> 152 files, 1098 tests passed. Its `typecheck` and `node
+  scripts/mcp-catalog-codegen.ts` passed. `pnpm check:ratchets` reports `rust-file-lines-over-1000`
+  at 135/134. No modified production file newly crosses 1000 lines; the two expanded dispatch files
+  remain below it. `unwired-stub-placeholders` improved to 25/27.
+- `cargo fmt --all` and `git diff --check` -> clean. `target/debug/deps` contains zero `.dSYM`
+  bundles.
+- `cargo check --workspace --all-targets --locked` -> pass.
+
+NOT RUN: independent review, remote CI, push/PR, and full workspace `cargo test`.
 
 ## Verification Proofs
 All observed on this branch (base `989a6c43d7`, test commit `6198542823`) on a Linux lane VM, 2026-12-09:
@@ -97,6 +155,6 @@ NOT RUN: macOS/Windows host run; runtime race reproduction of the two residuals;
 (only the touched crate, per the slice).
 
 ## Open Gaps
-- MCP-ATT-TARGET: cross-thread `send_attachments` (v1 parity) needs a one-lock-at-a-time claim handoff
-  between thread records (lane E + P5-M).
+- None for MCP-ATT-TARGET. The dispatch settings drift and ratchet baseline mismatch above are outside
+  this slice and remain visible in their respective gate results.
 

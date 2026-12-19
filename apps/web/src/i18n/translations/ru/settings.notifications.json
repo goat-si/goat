@@ -1,4 +1,8 @@
 {
+  "settings.notifications.agentsAll": "Все агенты",
+  "settings.notifications.agentsDescription": "Только мои агенты: уведомления только от ваших потоков и ботов.",
+  "settings.notifications.agentsOwned": "Только мои агенты",
+  "settings.notifications.agentsTitle": "Агенты",
   "settings.notifications.allowAction": "Разрешить уведомления",
   "settings.notifications.allowDescription": "Баннеры показываются только после того, как вы разрешите уведомления для GOAT.",
   "settings.notifications.allowTitle": "Разрешить уведомления",

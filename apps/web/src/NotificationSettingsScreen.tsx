@@ -541,6 +541,10 @@ function HostDeliverySection({
 }) {
   const t = useWebT();
   const quietHours = value.quietHours ?? DEFAULT_QUIET_HOURS;
+  const agentChoices = [
+    { value: "all_agents", label: t("settings.notifications.agentsAll") },
+    { value: "owned_agents_only", label: t("settings.notifications.agentsOwned") },
+  ];
   const turnCompleteChoices = TURN_COMPLETE_MODES.map((mode) => ({
     value: mode,
     label: t(TURN_COMPLETE_LABEL_KEYS[mode]),
@@ -561,6 +565,22 @@ function HostDeliverySection({
 
   return (
     <SettingsSection id="host-delivery-quiet-hours" title={t("settings.notifications.hostSectionTitle")}>
+      <SettingsRow
+        id="agent-notification-scope"
+        title={t("settings.notifications.agentsTitle")}
+        description={t("settings.notifications.agentsDescription")}
+        control={
+          <Select value={value.agentScope ?? "all_agents"} items={agentChoices} disabled={saving}
+            onValueChange={(next) => {
+              if (next === "all_agents" || next === "owned_agents_only") onChange({ ...value, agentScope: next });
+            }}>
+            <SelectTrigger size="sm" className="w-full sm:w-56" aria-label={t("settings.notifications.agentsTitle")}><SelectValue /></SelectTrigger>
+            <SelectPopup align="end" alignItemWithTrigger={false}>
+              {agentChoices.map(({ value: choiceValue, label }) => <SelectItem key={choiceValue} hideIndicator value={choiceValue}>{label}</SelectItem>)}
+            </SelectPopup>
+          </Select>
+        }
+      />
       <SettingsRow
         id="turn-complete-notifications"
         title={t("settings.notifications.turnCompleteTitle")}

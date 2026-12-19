@@ -1,0 +1,53 @@
+{
+  "$defs": {
+    "BotApiTurnStatus": {
+      "description": "What a turn is doing when the API answers `202`.",
+      "oneOf": [
+        {
+          "enum": [
+            "working"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "needs_approval",
+          "description": "The turn waits on an approval or question only the owner can answer in GOAT.",
+          "type": "string"
+        }
+      ]
+    },
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`200` (`reply` set) and `202` (`status` set) bodies.",
+  "properties": {
+    "reply": {
+      "description": "The final public text of the run that answered the API's last message, redacted.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "status": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BotApiTurnStatus"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "thread": {
+      "$ref": "#/$defs/ThreadId"
+    }
+  },
+  "required": [
+    "thread"
+  ],
+  "title": "BotApiMessageResponse",
+  "type": "object"
+}

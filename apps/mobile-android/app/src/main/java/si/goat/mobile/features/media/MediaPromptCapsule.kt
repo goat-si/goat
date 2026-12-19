@@ -53,6 +53,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
@@ -60,6 +61,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import si.goat.mobile.R
 import si.goat.mobile.core.MediaCapabilitiesResponse
 import si.goat.mobile.core.MediaStudioMode
 import si.goat.mobile.ui.theme.GoatTheme
@@ -86,7 +88,7 @@ fun MediaPromptCapsule(
     val colors = GoatTheme.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var hint by remember { mutableStateOf<String?>(null) }
+    var hint by remember { mutableStateOf<MediaText?>(null) }
     var addMenuExpanded by remember { mutableStateOf(false) }
 
     val configuredModels = remember(capabilities, draft.mode) {
@@ -96,7 +98,7 @@ fun MediaPromptCapsule(
     val canGenerate = (model != null && model.configured && draft.prompt.trim().isNotEmpty())
     val availableRatios = remember(model) { mediaStudioRatios(model, MEDIA_STUDIO_RATIOS) }
     val ratio = draft.aspectRatio?.takeIf { it in availableRatios } ?: availableRatios.firstOrNull()
-    val modeLabel = draft.mode.label
+    val modeLabel = stringResource(draft.mode.labelRes())
 
     val hasRegistryOwner = LocalActivityResultRegistryOwner.current != null
     val photoPickerLauncher = if (hasRegistryOwner) {
@@ -109,7 +111,7 @@ fun MediaPromptCapsule(
                     when (val loaded = readPickedImageFromUri(context, uri)) {
                         is PickedImageReadResult.Success -> {
                             val ok = onAddReferenceBytes(loaded.bytes, loaded.mimeType, uri.toString())
-                            if (!ok) hint = "Could not add image"
+                            if (!ok) hint = MediaText.Res(R.string.a8_media_could_not_add_image)
                         }
                         is PickedImageReadResult.TooLarge -> hint = loaded.message
                         is PickedImageReadResult.UnsupportedType -> hint = loaded.message
@@ -129,10 +131,10 @@ fun MediaPromptCapsule(
             is MediaGenerateOutcome.Rejected -> {
                 hint = when (result.code) {
                     "empty_prompt" -> null
-                    "needs_source" -> "Pick an image"
-                    "no_model" -> "No enabled models"
-                    "too_many_references" -> "Too many reference images"
-                    else -> "Generation failed"
+                    "needs_source" -> MediaText.Res(R.string.a8_media_pick_image)
+                    "no_model" -> MediaText.Res(R.string.a8_media_no_enabled_models)
+                    "too_many_references" -> MediaText.Res(R.string.a8_media_too_many_refs)
+                    else -> MediaText.Res(R.string.a8_media_generation_failed)
                 }
             }
         }
@@ -182,12 +184,13 @@ fun MediaPromptCapsule(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Box {
+                        val addImageA11y = stringResource(R.string.a8_media_add_image)
                         Box(
                             modifier = Modifier
                                 .size(40.dp)
                                 .clip(CircleShape)
                                 .clickable(role = Role.Button) { addMenuExpanded = true }
-                                .semantics { contentDescription = "Add image" },
+                                .semantics { contentDescription = addImageA11y },
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
@@ -203,7 +206,7 @@ fun MediaPromptCapsule(
                             containerColor = colors.card,
                         ) {
                             DropdownMenuItem(
-                                text = { Text("Library", color = colors.foreground) },
+                                text = { Text(stringResource(R.string.a8_media_library), color = colors.foreground) },
                                 leadingIcon = {
                                     Icon(Icons.Outlined.PhotoLibrary, contentDescription = null, tint = colors.foreground)
                                 },
@@ -214,7 +217,7 @@ fun MediaPromptCapsule(
                             )
                             if (photoPickerLauncher != null) {
                                 DropdownMenuItem(
-                                    text = { Text("Photos", color = colors.foreground) },
+                                    text = { Text(stringResource(R.string.a8_media_photos), color = colors.foreground) },
                                     leadingIcon = {
                                         Icon(Icons.Outlined.Photo, contentDescription = null, tint = colors.foreground)
                                     },
@@ -229,6 +232,8 @@ fun MediaPromptCapsule(
                         }
                     }
 
+                    val promptA11y = stringResource(R.string.a8_media_prompt)
+                    val describePlaceholder = stringResource(R.string.a8_media_describe_placeholder)
                     BasicTextField(
                         value = draft.prompt,
                         onValueChange = { next ->
@@ -242,7 +247,7 @@ fun MediaPromptCapsule(
                             .weight(1f)
                             .widthIn(min = 120.dp)
                             .heightIn(min = 40.dp)
-                            .semantics { contentDescription = "Prompt" },
+                            .semantics { contentDescription = promptA11y },
                         decorationBox = { inner ->
                             Box(
                                 modifier = Modifier
@@ -252,7 +257,7 @@ fun MediaPromptCapsule(
                             ) {
                                 if (draft.prompt.isEmpty()) {
                                     Text(
-                                        text = "Describe…",
+                                        text = describePlaceholder,
                                         style = MaterialTheme.typography.bodyLarge,
                                         color = colors.foregroundTertiary,
                                     )
@@ -265,7 +270,7 @@ fun MediaPromptCapsule(
 
                 hint?.let { message ->
                     Text(
-                        text = message,
+                        text = message.resolve(),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
                         modifier = Modifier.padding(horizontal = 8.dp),
@@ -292,14 +297,14 @@ fun MediaPromptCapsule(
                             configuredModels.isEmpty() -> {
                                 if (canConnectKey) {
                                     CapsuleOptionPill(
-                                        label = "Connect key",
+                                        label = stringResource(R.string.a8_media_connect_key),
                                         onClick = onConnectKey,
                                     )
                                 }
                             }
                             model == null || !model.configured -> {
                                 CapsuleOptionPill(
-                                    label = "Choose model",
+                                    label = stringResource(R.string.a8_media_choose_model),
                                     onClick = { onOpenOption(MediaOptionKind.MODEL) },
                                 )
                             }
@@ -328,13 +333,13 @@ fun MediaPromptCapsule(
                                         val activeDur = draft.durationSeconds?.takeIf { it in model.durationsSeconds }
                                             ?: model.durationsSeconds.first()
                                         CapsuleOptionPill(
-                                            label = "${activeDur}s",
+                                            label = stringResource(R.string.a8_media_seconds, activeDur),
                                             onClick = { onOpenOption(MediaOptionKind.DURATION) },
                                         )
                                     }
                                 } else {
                                     CapsuleOptionPill(
-                                        label = "×${draft.count}",
+                                        label = stringResource(R.string.a8_media_count_times, draft.count),
                                         onClick = { onOpenOption(MediaOptionKind.COUNT) },
                                     )
                                 }
@@ -342,6 +347,7 @@ fun MediaPromptCapsule(
                         }
                     }
 
+                    val generateA11y = stringResource(R.string.a8_media_generate)
                     Box(
                         modifier = Modifier
                             .size(40.dp)
@@ -349,7 +355,7 @@ fun MediaPromptCapsule(
                             .background(colors.primary.copy(alpha = if (canGenerate) 1f else 0.45f))
                             .clickable(enabled = canGenerate, role = Role.Button, onClick = ::triggerGenerate)
                             .semantics {
-                                contentDescription = "Generate"
+                                contentDescription = generateA11y
                                 if (!canGenerate) disabled()
                             },
                         contentAlignment = Alignment.Center,
@@ -448,12 +454,13 @@ private fun ReferenceChip(
                 )
             }
         }
+        val removeImageA11y = stringResource(R.string.a8_media_remove_image)
         Box(
             modifier = Modifier
                 .size(24.dp)
                 .clip(CircleShape)
                 .clickable(role = Role.Button, onClick = onRemove)
-                .semantics { contentDescription = "Remove image" },
+                .semantics { contentDescription = removeImageA11y },
             contentAlignment = Alignment.Center,
         ) {
             Icon(

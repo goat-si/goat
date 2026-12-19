@@ -17,10 +17,7 @@
 use super::*;
 use goat2_engine_api::time::now_ms;
 
-/// How long a launch or dispatch keeps the thread that waits on it busy without a result: as long
-/// as a remote machine keeps trying to deliver one ([COMPLETION_WAKE_DEADLINE]). A worker that
-/// vanished (its machine gone, its thread deleted) never holds its launcher's own wake for good.
-const AWAITED_RESULT_MAX: Duration = COMPLETION_WAKE_DEADLINE;
+pub use goat2_host_ports::mcp::completion_rules::*;
 
 /// How often a watcher holding a run end checks the thread again without a new log line: what
 /// keeps the thread busy can end with none (an awaited launch deleted, its 24 h passing, a
@@ -45,119 +42,6 @@ pub(super) fn recheck_after(host: &Host, thread_id: &ThreadId) -> Duration {
     } else {
         COMPLETION_WAKE_DEADLINE
     }
-}
-
-/// How many self-reported runs a watched thread remembers: enough for every run a watcher behind
-/// the log (lag, a restart) may still have to decide.
-const REPORTED_RUNS_KEPT: usize = 64;
-
-/// One watched thread's held run end and self-reported runs, kept with the dispatch state so a
-/// restart neither sends a wake it held nor drops the one still owed.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CompletionGate {
-    /// The newest completed run end whose wake waits for the thread to go idle.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub held: Option<goat2_contracts::RunFinished>,
-    /// Runs that delivered a terminal `origin.report` (completed or failed) themselves, oldest
-    /// first, at most [REPORTED_RUNS_KEPT].
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub reported_runs: Vec<RunId>,
-}
-
-impl CompletionGate {
-    fn is_empty(&self) -> bool {
-        self.held.is_none() && self.reported_runs.is_empty()
-    }
-}
-
-/// A launch or remote dispatch whose result the launching thread waits on (it asked for a
-/// completion wake). Settled by its first completed or failed report or run-end wake. A settled
-/// entry stays (up to twice [AWAITED_RESULT_MAX]) so a watcher behind the waiting thread's log can
-/// still tell that it was pending at an older run end.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AwaitedResult {
-    pub waiting_thread_id: ThreadId,
-    /// The launched thread on this machine; none for a remote dispatch.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub local_thread_id: Option<ThreadId>,
-    pub since_ms: i64,
-    /// The waiting thread's log end when it started waiting.
-    #[serde(default)]
-    pub since_seq: u64,
-    /// The waiting thread's log end once the result reached it (its wake appended).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub settled_seq: Option<u64>,
-}
-
-impl AwaitedResult {
-    fn counts(&self, now_ms: i64) -> bool {
-        let max_ms = i64::try_from(AWAITED_RESULT_MAX.as_millis()).unwrap_or(i64::MAX);
-        now_ms.saturating_sub(self.since_ms) < max_ms
-    }
-
-    /// Pending at log position `seq` of the waiting thread.
-    fn pending_at(&self, seq: u64) -> bool {
-        self.since_seq < seq && self.settled_seq.is_none_or(|settled| settled > seq)
-    }
-}
-
-/// What a watcher does with one run end.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum RunEndDecision {
-    /// Wake the origin now.
-    Deliver,
-    /// The thread still has work in flight: wake once it goes idle.
-    Hold,
-    /// The run already delivered its own terminal report: nothing more to send.
-    Settled,
-}
-
-/// The rule, free of state: a run that delivered its own terminal report is settled whatever its
-/// outcome (one terminal delivery per run); otherwise only a completed run end may wait.
-pub(super) fn decide_run_end(
-    outcome: &RunOutcome,
-    reported_terminal: bool,
-    busy: bool,
-) -> RunEndDecision {
-    if reported_terminal {
-        RunEndDecision::Settled
-    } else if *outcome != RunOutcome::Completed {
-        RunEndDecision::Deliver
-    } else if busy {
-        RunEndDecision::Hold
-    } else {
-        RunEndDecision::Deliver
-    }
-}
-
-pub(super) fn is_terminal_report(status: OriginReportStatus) -> bool {
-    matches!(
-        status,
-        OriginReportStatus::Completed | OriginReportStatus::Failed
-    )
-}
-
-/// Whether a launch asked to be woken by its completed run ends. Without that (Defect C of
-/// #4182) its watcher still wakes it for failed, interrupted and unknown run ends, questions and
-/// failed workspace preparations, and drops only the completed run ends.
-pub(super) fn completion_wakes(notify_on_completion: bool, delivery: ReportDeliveryMode) -> bool {
-    notify_on_completion && delivery == ReportDeliveryMode::Wake
-}
-
-/// Whether the origin takes a report although the launch asked for no report delivery: only
-/// what GOAT observed going wrong (a failed run end or preparation, an open question), never the
-/// agent's own reports or a completed run end.
-pub(super) fn wakes_without_delivery(
-    source: OriginReportSource,
-    status: OriginReportStatus,
-) -> bool {
-    source == OriginReportSource::Runtime
-        && matches!(
-            status,
-            OriginReportStatus::Failed | OriginReportStatus::NeedsInput
-        )
 }
 
 impl RemoteDispatchService {

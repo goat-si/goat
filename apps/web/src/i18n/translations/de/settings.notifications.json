@@ -1,4 +1,8 @@
 {
+  "settings.notifications.agentsAll": "Alle Agenten",
+  "settings.notifications.agentsDescription": "Nur meine Agenten: Benachrichtigungen nur von eigenen Threads und Bots.",
+  "settings.notifications.agentsOwned": "Nur meine Agenten",
+  "settings.notifications.agentsTitle": "Agenten",
   "settings.notifications.allowAction": "Benachrichtigungen erlauben",
   "settings.notifications.allowDescription": "Banner erscheinen erst, nachdem du Benachrichtigungen für GOAT erlaubt hast.",
   "settings.notifications.allowTitle": "Benachrichtigungen erlauben",

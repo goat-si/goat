@@ -90,7 +90,11 @@ vi.mock("../../state/presentation", async () => {
 vi.mock("../../state/preferences", async () => {
   const { Atom, AsyncResult } = await import("effect/reactivity");
   atoms.preferences = Atom.make<unknown>(AsyncResult.success({}));
-  return { mobilePreferencesAtom: atoms.preferences };
+  return {
+    mobilePreferencesAtom: atoms.preferences,
+    lockScreenPreviewOf: (preferences: AsyncResult.AsyncResult<{ goatBotLockScreenPreview?: string }, unknown>) =>
+      AsyncResult.isSuccess(preferences) && preferences.value.goatBotLockScreenPreview === "full" ? "full" : "safe_generic",
+  };
 });
 vi.mock("../../state/threads", async () => {
   const { Atom } = await import("effect/reactivity");
@@ -304,7 +308,7 @@ describe("alerts a GOAT 2 computer decides", () => {
     mocks.appState.currentState = "background";
   });
 
-  it("shows each alert the computer lets through as a push doorbell headed by the thread and its status", async () => {
+  it("by default shows each alert the computer lets through as GOAT and a fixed text, with opaque ids as data", async () => {
     start();
     await settle();
     deliver(ask({ preview: "Merge PR #12 now?" }));
@@ -313,8 +317,8 @@ describe("alerts a GOAT 2 computer decides", () => {
     expect(mocks.scheduleNotificationAsync).toHaveBeenCalledWith({
       identifier: "local-" + ENV + "-evt-1",
       content: {
-        title: "Thread t1 · Needs you",
-        body: "Merge PR #12 now?",
+        title: "GOAT",
+        body: "Needs your attention",
         data: {
           v: 1,
           kind: "needs_you",
@@ -329,8 +333,22 @@ describe("alerts a GOAT 2 computer decides", () => {
     });
   });
 
+  it("with full previews on this device, heads an alert with the thread and its status over the computer's preview", async () => {
+    registry.set(atoms.preferences, AsyncResult.success({ goatBotLockScreenPreview: "full" }));
+    start();
+    await settle();
+    deliver(ask({ preview: "Merge PR #12 now?" }));
+    await settle();
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: expect.objectContaining({ title: "Thread t1 · Needs you", body: "Merge PR #12 now?" }),
+      }),
+    );
+  });
+
   it("posts a bot reply through the Android bot replies channel, under the push's collapse id", async () => {
     mocks.platform.OS = "android";
+    registry.set(atoms.preferences, AsyncResult.success({ goatBotLockScreenPreview: "full" }));
     start();
     await settle();
     deliver(
@@ -350,7 +368,8 @@ describe("alerts a GOAT 2 computer decides", () => {
     );
   });
 
-  it("without the computer's preview, uses the answer this phone already holds, and never an old answer for an ask", async () => {
+  it("with full previews but no preview from the computer, never fills in the answer this phone holds", async () => {
+    registry.set(atoms.preferences, AsyncResult.success({ goatBotLockScreenPreview: "full" }));
     start();
     await settle();
     deliver(ask({ eventId: "evt-done", kind: "turn_completed", requestId: undefined }));
@@ -361,9 +380,88 @@ describe("alerts a GOAT 2 computer decides", () => {
       ([request]) => request.content,
     );
     expect(contents).toEqual([
-      expect.objectContaining({ title: "Thread t1 · Finished", body: "Build fixed in PR #12" }),
+      expect.objectContaining({ title: "Thread t1 · Finished", body: "" }),
       expect.objectContaining({ title: "Thread t1 · Needs you", body: "" }),
     ]);
+  });
+
+  it("words GOAT Bot attention alerts generically and keeps only opaque ids, never the request object", async () => {
+    registry.set(atoms.capabilities, { goatBotAttention: true });
+    registry.set(atoms.attentionAllowed, true);
+    start();
+    await settle();
+    const [input] = mocks.watchGoatBotAttention.mock.calls.at(-1) as unknown as [
+      { present: (event: unknown, mode: unknown, active: () => boolean) => Promise<void> },
+    ];
+    const request = { requestId: "req-7", threadId: "thr_worker", host: "build-mac", kind: "runtime" };
+    await input.present(
+      { eventId: "att-q", botId: "main", taskId: "task-1", kind: "question", generation: 3, request, botName: "Scout" },
+      "all",
+      () => true,
+    );
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledWith({
+      identifier: ENV + ":att-q",
+      content: {
+        title: "GOAT",
+        body: "Needs your attention",
+        data: {
+          kind: "goat-bot-attention",
+          environmentId: ENV,
+          botId: "main",
+          taskId: "task-1",
+          generation: 3,
+          requestId: "req-7",
+          threadId: "thr_worker",
+        },
+      },
+      trigger: null,
+    });
+    expect(JSON.stringify(mocks.scheduleNotificationAsync.mock.calls)).not.toContain("build-mac");
+    // Full previews bring the bot's heading back; the data stays the same opaque ids.
+    registry.set(atoms.preferences, AsyncResult.success({ goatBotLockScreenPreview: "full" }));
+    await input.present(
+      { eventId: "att-f", botId: "main", taskId: "task-1", kind: "finished", generation: 3, requestId: "req-8" },
+      "all",
+      () => true,
+    );
+    expect(mocks.scheduleNotificationAsync).toHaveBeenLastCalledWith({
+      identifier: ENV + ":att-f",
+      content: {
+        title: "title",
+        data: {
+          kind: "goat-bot-attention",
+          environmentId: ENV,
+          botId: "main",
+          taskId: "task-1",
+          generation: 3,
+          requestId: "req-8",
+        },
+      },
+      trigger: null,
+    });
+  });
+
+  it("posts the generic line through the native Android path, which has a title only", async () => {
+    mocks.platform.OS = "android";
+    mocks.postAndroidLocalAlert.mockReturnValueOnce(true);
+    registry.set(atoms.capabilities, { goatBotAttention: true });
+    registry.set(atoms.attentionAllowed, true);
+    start();
+    await settle();
+    const [input] = mocks.watchGoatBotAttention.mock.calls.at(-1) as unknown as [
+      { present: (event: unknown, mode: unknown, active: () => boolean) => Promise<void> },
+    ];
+    await input.present(
+      { eventId: "att-a", botId: "main", taskId: "task-2", kind: "question", generation: 1, botName: "Scout" },
+      "all",
+      () => true,
+    );
+    expect(mocks.postAndroidLocalAlert).toHaveBeenCalledWith(
+      ENV + ":att-a",
+      "GOAT · Needs your attention",
+      expect.not.objectContaining({ request: expect.anything() }),
+    );
+    expect(mocks.scheduleNotificationAsync).not.toHaveBeenCalled();
   });
 
   it("drops nothing over the app while it is in front, for any alert, and shows them once it is left", async () => {

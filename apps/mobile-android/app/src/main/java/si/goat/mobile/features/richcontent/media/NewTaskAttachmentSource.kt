@@ -60,6 +60,12 @@ interface NewTaskAttachmentSource {
 
     /** Removes [attachmentId] from the draft (RN `removeComposerDraftAttachment`). */
     fun removeFromDraft(attachmentId: String)
+
+    /**
+     * Where "Add to chat" in a ZIP entry of a draft attachment puts the entry: the same new-thread draft (RN
+     * `draftKey`, AttachmentFileScreen.tsx:266). Null hides "Add to chat"; the default keeps it hidden.
+     */
+    val draftTarget: AttachmentDraftTarget? get() = null
 }
 
 /**

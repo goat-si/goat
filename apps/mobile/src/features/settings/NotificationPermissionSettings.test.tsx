@@ -19,6 +19,8 @@ const mocks = vi.hoisted(() => ({
   update: vi.fn(),
   call: vi.fn(),
   store: new Map<string, string>(),
+  preferences: {} as Record<string, unknown>,
+  hostState: {} as Record<string, unknown>,
 }));
 
 vi.mock("react-native", () => ({
@@ -51,6 +53,9 @@ vi.mock("../agent-awareness/pushChannelsReady", () => ({ pushChannelsReadyWithin
 vi.mock("../agent-awareness/hostNotificationSettingsReader", () => ({
   callGoat2NotificationsCommand: {},
 }));
+vi.mock("../../state/hostNotificationSettingsReader", () => ({
+  callGoat2NotificationsCommand: {},
+}));
 vi.mock("@goat2/client-runtime/state/runtime", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   createEnvironmentCommand: () => ({}),
@@ -59,10 +64,12 @@ vi.mock("../../connection/runtime", () => ({ connectionAtomRuntime: {} }));
 vi.mock("../../state/preferences", () => ({
   mobilePreferencesAtom: "preferences",
   updateMobilePreferencesAtom: "update-preferences",
+  lockScreenPreviewOf: (preferences: AsyncResult.AsyncResult<{ goatBotLockScreenPreview?: string }, unknown>) =>
+    AsyncResult.isSuccess(preferences) && preferences.value.goatBotLockScreenPreview === "full" ? "full" : "safe_generic",
 }));
 vi.mock("../../state/goatBotHomeEnvironment", () => ({ mobileGoatBotHomeEnvironmentIdAtom: "home" }));
 vi.mock("@effect/atom-react", () => ({
-  useAtomValue: (atom: unknown) => (atom === "preferences" ? AsyncResult.success({}) : null),
+  useAtomValue: (atom: unknown) => (atom === "preferences" ? AsyncResult.success(mocks.preferences) : null),
   useAtomSet: () => mocks.update,
 }));
 vi.mock("../../state/environments", () => ({
@@ -140,6 +147,8 @@ function button(text: string): HTMLButtonElement {
 beforeEach(() => {
   mocks.permission = { granted: false, status: "undetermined", canAskAgain: true };
   mocks.store.clear();
+  mocks.preferences = {};
+  mocks.update.mockClear();
   mocks.getPermissionsAsync.mockReset().mockImplementation(async () => ({ ...mocks.permission }));
   mocks.requestPermissionsAsync.mockReset().mockImplementation(async () => {
     mocks.permission = { granted: true, status: "granted", canAskAgain: true };
@@ -148,13 +157,17 @@ beforeEach(() => {
   mocks.scheduleNotificationAsync.mockClear();
   mocks.alert.mockClear();
   mocks.openSettings.mockClear();
-  mocks.call.mockReset().mockImplementation(async ({ input }: { input: { method: string; payload?: { notifications: unknown } } }) =>
-    AsyncResult.success(
-      input.method.endsWith(".get")
-        ? { ok: true, notifications: HOST_SETTINGS, goatBotAlerts: "needs_you", canWrite: true }
-        : { ok: true, notifications: input.payload?.notifications ?? HOST_SETTINGS, goatBotAlerts: "needs_you" },
-    ),
-  );
+  // The computer: get returns what it holds, update replaces the notification settings and echoes them.
+  mocks.hostState = { ...HOST_SETTINGS };
+  mocks.call
+    .mockReset()
+    .mockImplementation(async ({ input }: { input: { method: string; payload?: { notifications?: Record<string, unknown> } } }) => {
+      if (input.method.endsWith(".get")) {
+        return AsyncResult.success({ ok: true, notifications: mocks.hostState, goatBotAlerts: "needs_you", canWrite: true });
+      }
+      mocks.hostState = { ...(input.payload?.notifications ?? mocks.hostState) };
+      return AsyncResult.success({ ok: true, notifications: mocks.hostState, goatBotAlerts: "needs_you" });
+    });
 });
 
 afterEach(() => {
@@ -208,5 +221,77 @@ describe("Settings › Notifications › delivery from the computer", () => {
     await act(async () => button("Always").click());
     await flush();
     expect(mocks.requestPermissionsAsync).not.toHaveBeenCalled();
+  });
+});
+
+function toggle(text: string): HTMLInputElement {
+  const label = [...container.querySelectorAll("label")].find((element) => element.textContent === text);
+  const input = label?.querySelector("input");
+  if (!input) throw new Error("no switch " + text + " in: " + container.textContent);
+  return input;
+}
+
+describe("Settings › Notifications › delivery keeps the agent scope", () => {
+  it("a later save in this section keeps the scope the computer holds, not the copy it read on open", async () => {
+    await render(<HostNotificationSettingsSection />);
+    // "Alerts from agents" saved Only my agents after this section read its settings.
+    mocks.hostState = { ...mocks.hostState, agentScope: "owned_agents_only" };
+    await act(async () => button("Always").click());
+    await flush();
+    expect(mocks.hostState).toMatchObject({ turnCompleteMode: "always", agentScope: "owned_agents_only" });
+  });
+});
+
+describe("Settings › Notifications › lock screen privacy", () => {
+  it("hides message content on the lock screen by default and lets the person show previews on this device", async () => {
+    await render(<GoatBotLocalNotificationsSettings />);
+    expect(toggle("Hide message content on lock screen").checked).toBe(true);
+    await act(async () => toggle("Hide message content on lock screen").click());
+    expect(mocks.update).toHaveBeenCalledWith({ goatBotLockScreenPreview: "full" });
+  });
+
+  it("shows the switch off once this device chose full previews, and turning it on hides content again", async () => {
+    mocks.preferences = { goatBotLockScreenPreview: "full" };
+    await render(<GoatBotLocalNotificationsSettings />);
+    expect(toggle("Hide message content on lock screen").checked).toBe(false);
+    await act(async () => toggle("Hide message content on lock screen").click());
+    expect(mocks.update).toHaveBeenCalledWith({ goatBotLockScreenPreview: "safe_generic" });
+  });
+});
+
+describe("Settings › Notifications › alerts from agents", () => {
+  it("saves Only my agents on the computer over its latest settings, changing nothing else", async () => {
+    await render(<GoatBotLocalNotificationsSettings />);
+    expect(container.textContent).toContain("Alerts from agents");
+    mocks.call.mockClear();
+    await act(async () => button("Only my agents").click());
+    await flush();
+    const methods = mocks.call.mock.calls.map(([arg]) => (arg as { input: { method: string } }).input.method);
+    expect(methods).toEqual(["goat2.notifications.get", "goat2.notifications.update", "goat2.notifications.get"]);
+    expect(mocks.call).toHaveBeenCalledWith({
+      environmentId: "env",
+      input: {
+        method: "goat2.notifications.update",
+        payload: { notifications: { ...HOST_SETTINGS, agentScope: "owned_agents_only" } },
+      },
+    });
+    expect(mocks.hostState).toEqual({ ...HOST_SETTINGS, agentScope: "owned_agents_only" });
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("says the computer needs an update when it acknowledges the choice but does not keep it", async () => {
+    // An older computer echoes the request but drops the key it does not know.
+    mocks.call.mockImplementation(
+      async ({ input }: { input: { method: string; payload?: { notifications?: unknown } } }) =>
+        AsyncResult.success(
+          input.method.endsWith(".get")
+            ? { ok: true, notifications: HOST_SETTINGS, goatBotAlerts: "needs_you", canWrite: true }
+            : { ok: true, notifications: input.payload?.notifications, goatBotAlerts: "needs_you" },
+        ),
+    );
+    await render(<GoatBotLocalNotificationsSettings />);
+    await act(async () => button("Only my agents").click());
+    await flush();
+    expect(container.textContent).toContain("Update this computer to choose which agents alert you.");
   });
 });

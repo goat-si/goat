@@ -155,6 +155,7 @@ fn short_secret(name: &str, value: &str) -> Option<String> {
 
 mod auth;
 pub mod binary_identity;
+pub mod bot_api_confined;
 pub mod capability_manifest;
 pub mod catalog_cache;
 pub mod codex_hooks;

@@ -2,7 +2,9 @@
 //!
 //! Security and lifecycle guarantees:
 //! - Lazy child spawn (`agent-iphone serve --socket <uid-scoped-uds-path> [--dex-path <dex>]`)
-//!   using `scrub_host_runtime_env`, `NoConsoleWindow`, and `spawn_locked`.
+//!   using `scrub_host_runtime_env`, `NoConsoleWindow`, `ProcessTree::spawn` (Windows
+//!   kill-on-close Job Object), `owned_groups::register_child` (Unix `host.json` cleanup),
+//!   and `spawn_locked`.
 //! - Bounded `8 MiB` per-line framing limit rejecting oversized frames before unbounded allocation.
 //! - Non-symlink check on socket & parent directory plus Unix `peer_cred()` UID verification.
 //! - Graceful teardown on `shutdown()` and `Drop` (bounded terminate + reap, zero zombie children).
@@ -14,8 +16,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
+use goat2_engine_api::owned_groups::{OwnedGroup, register_child};
 use goat2_engine_api::process::scrub_host_runtime_env;
-use goat2_engine_api::spawn_guard::{NoConsoleWindow, spawn_locked};
+use goat2_engine_api::spawn_guard::{NoConsoleWindow, ProcessTree, spawn_locked};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
@@ -38,7 +41,7 @@ pub(crate) mod uds;
 pub mod winpipe;
 pub use ios_handle::PhysicalIosSidecarHandle;
 pub use lifecycle::{GRACEFUL_SHUTDOWN_GRACE, SIDECAR_STDERR_RING_BYTES, StderrRingBuffer};
-use lifecycle::{graceful_shutdown_child, spawn_stderr_drain};
+use lifecycle::{graceful_shutdown_child, kill_child_tree_now, spawn_stderr_drain};
 pub(crate) use secret_fill::scrub_receipt_secret;
 pub use secret_fill::{PrepareFillSecretResult, SidecarCapabilities};
 pub use winpipe::{
@@ -209,9 +212,13 @@ impl SidecarConfig {
 
 struct SpawnedSidecar {
     child: tokio::process::Child,
+    /// Process tree owner (Windows kill-on-close Job Object; no-op on Unix).
+    tree: ProcessTree,
     socket_path: PathBuf,
     owned_socket_dir: Option<PathBuf>,
     stderr_drain: Option<tokio::task::JoinHandle<()>>,
+    /// Records the sidecar's process group in `host.json` while it runs on Unix (A9).
+    _group: Option<OwnedGroup>,
 }
 
 /// Identity of the live sidecar daemon instance bound to cached capabilities.
@@ -288,13 +295,11 @@ impl std::fmt::Debug for SidecarTransport {
 impl Drop for SidecarTransport {
     fn drop(&mut self) {
         self.daemon_generation.fetch_add(1, Ordering::SeqCst);
-        if let Ok(mut guard) = self.spawned.try_lock()
-            && let Some(mut s) = guard.take()
-        {
+        if let Some(mut s) = self.spawned.get_mut().take() {
             if let Some(drain) = s.stderr_drain.take() {
                 drain.abort();
             }
-            let _ = s.child.start_kill();
+            kill_child_tree_now(&mut s.child, &s.tree);
             let _ = s.child.try_wait();
             cleanup_owned_socket(&s.socket_path, s.owned_socket_dir.as_deref());
         }
@@ -418,7 +423,7 @@ impl SidecarTransport {
         let Some(mut s) = spawned else {
             return;
         };
-        graceful_shutdown_child(&mut s.child).await;
+        graceful_shutdown_child(&mut s.child, &s.tree).await;
         if let Some(drain) = s.stderr_drain.take() {
             drain.abort();
         }
@@ -447,7 +452,11 @@ impl SidecarTransport {
                 Ok(None) => return Ok(existing.socket_path.clone()),
                 Ok(Some(_)) | Err(_) => {
                     self.bump_daemon_generation();
-                    if let Some(dead) = guard.take() {
+                    if let Some(mut dead) = guard.take() {
+                        if let Some(drain) = dead.stderr_drain.take() {
+                            drain.abort();
+                        }
+                        dead.tree.close();
                         cleanup_owned_socket(&dead.socket_path, dead.owned_socket_dir.as_deref());
                     }
                 }
@@ -514,16 +523,46 @@ impl SidecarTransport {
         cmd.process_group(0);
 
         self.stderr_ring.clear();
-        let mut child = spawn_locked(|| cmd.spawn()).map_err(|err| {
-            cleanup_owned_socket(&socket_path, owned_socket_dir.as_deref());
-            crate::sidecar_failure::classify_spawn_error(&err, &provisioned.executable)
-                .into_phone_error()
-        })?;
+        let (mut child, tree) = ProcessTree::spawn(&mut cmd, |cmd| spawn_locked(|| cmd.spawn()))
+            .map_err(|err| {
+                cleanup_owned_socket(&socket_path, owned_socket_dir.as_deref());
+                crate::sidecar_failure::classify_spawn_error(&err, &provisioned.executable)
+                    .into_phone_error()
+            })?;
 
         let mut stderr_drain = child
             .stderr
             .take()
             .map(|stderr| spawn_stderr_drain(stderr, self.stderr_ring.clone()));
+
+        // Record the child's process group in `host.json` while it runs on Unix (A9): its stdin is
+        // null and it leads its own group, so if the host is SIGKILLed the desktop app or next host
+        // start needs the group on record. Off Unix `register_child` returns `Ok(None)` and the
+        // Windows kill-on-close Job Object in `tree` terminates the whole process tree directly.
+        let group = match register_child(&child) {
+            Ok(group) => group,
+            Err(err) => {
+                tracing::warn!(
+                    target: "goat2_phone::sidecar",
+                    error = %err,
+                    "agent-iphone sidecar stopped: its process group could not be recorded for cleanup"
+                );
+                graceful_shutdown_child(&mut child, &tree).await;
+                if let Some(mut drain) = stderr_drain
+                    && tokio::time::timeout(Duration::from_millis(100), &mut drain)
+                        .await
+                        .is_err()
+                {
+                    drain.abort();
+                }
+                cleanup_owned_socket(&socket_path, owned_socket_dir.as_deref());
+                return Err(crate::sidecar_failure::SidecarFailure::new(
+                    crate::sidecar_failure::SidecarFailureKind::Launch,
+                    "owned_group_unrecorded",
+                )
+                .into_phone_error());
+            }
+        };
 
         // Wait for the sidecar to emit its readiness line or bind its UDS socket.
         let ready = wait_for_sidecar_ready(
@@ -534,7 +573,8 @@ impl SidecarTransport {
         )
         .await;
         if let Err(err) = ready {
-            graceful_shutdown_child(&mut child).await;
+            graceful_shutdown_child(&mut child, &tree).await;
+            drop(group);
             if let Some(mut drain) = stderr_drain
                 && tokio::time::timeout(Duration::from_millis(100), &mut drain)
                     .await
@@ -557,9 +597,11 @@ impl SidecarTransport {
         self.bump_daemon_generation();
         *guard = Some(SpawnedSidecar {
             child,
+            tree,
             socket_path: socket_path.clone(),
             owned_socket_dir,
             stderr_drain,
+            _group: group,
         });
         Ok(socket_path)
     }

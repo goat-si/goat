@@ -53,6 +53,22 @@ object SettingsArchiveLogic {
 
     fun unarchiveAccessibility(title: String): String = "Unarchive $title"
 
+    /** RN thread-swipe-actions.tsx:104. */
+    fun deleteAccessibility(title: String): String = "Delete $title"
+
+    /** Builds the RN deletion confirmation (useThreadListActions.ts:255-313). */
+    fun deleteConfirmation(
+        thread: SettingsArchivedThread,
+        softDeleteReceipts: Boolean? = null,
+    ): SettingsConfirmation.DeleteArchivedThread = SettingsConfirmation.DeleteArchivedThread(
+        threadId = thread.id,
+        environmentId = thread.environmentId,
+        threadTitle = thread.title,
+        softDeleteReceipts = softDeleteReceipts,
+        isRemoteMachine = thread.isRemoteMachine,
+        machine = thread.machine,
+    )
+
     fun filterAndSort(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi): List<SettingsArchivedThread> {
         val query = SettingsSearch.fold(ui.archivedQuery)
         val envId = ui.archivedEnvironmentId

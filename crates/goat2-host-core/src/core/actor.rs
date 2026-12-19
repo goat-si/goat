@@ -550,9 +550,9 @@ pub enum OwningBotResolution {
 /// lineage):
 /// - For `ThreadKind::Bot` (or any card with `bot_id`), looks up the bot directly.
 /// - For any descendant thread (workers via `card.parent`, launched threads via local
-///   `card.launched_by`, or side chats via `card.side_chat_of`), walks ancestors up to depth 8 with
-///   cycle protection so sub-threads or threads launched by a bot (or by its workers) inherit its
-///   `exclude_shared_memory` boundary and can never bypass isolation.
+///   `card.launched_by`, or side chats via `card.side_chat_of`), walks the whole lineage (each
+///   thread once, which also ends a cycle) so sub-threads or threads launched by a bot (or by its
+///   workers) inherit its `exclude_shared_memory` boundary and can never bypass isolation.
 pub fn resolve_owning_bot_status(host: &Host, card: &ThreadCard) -> OwningBotResolution {
     let lookup_by_bot_id = |bot_id: &goat2_contracts::BotId| {
         host.inner
@@ -581,37 +581,29 @@ pub fn resolve_owning_bot_status(host: &Host, card: &ThreadCard) -> OwningBotRes
     visited.insert(card.id.clone());
 
     let mut queue = std::collections::VecDeque::new();
+    // B-14: no hop limit, the visited set bounds the walk to the threads on this machine.
     let enqueue_ancestors =
         |c: &ThreadCard,
-         depth: usize,
          visited: &mut std::collections::HashSet<ThreadId>,
-         queue: &mut std::collections::VecDeque<(ThreadId, usize)>| {
-            if depth >= 8 {
-                return;
-            }
-            if let Some(parent) = c.parent.as_ref()
-                && visited.insert(parent.thread_id.clone())
+         queue: &mut std::collections::VecDeque<ThreadId>| {
+            let launched = (c.launched_by.as_ref())
+                .filter(|l| l.environment_id.is_none())
+                .map(|l| ThreadId::new(l.thread_id.as_str()));
+            let ancestors = [c.parent.as_ref().map(|p| p.thread_id.clone()), launched];
+            for tid in ancestors
+                .into_iter()
+                .chain([c.side_chat_of.clone()])
+                .flatten()
             {
-                queue.push_back((parent.thread_id.clone(), depth + 1));
-            }
-            if let Some(launched) = c.launched_by.as_ref()
-                && launched.environment_id.is_none()
-            {
-                let tid = ThreadId::new(launched.thread_id.as_str());
                 if visited.insert(tid.clone()) {
-                    queue.push_back((tid, depth + 1));
+                    queue.push_back(tid);
                 }
-            }
-            if let Some(side_of) = c.side_chat_of.as_ref()
-                && visited.insert(side_of.clone())
-            {
-                queue.push_back((side_of.clone(), depth + 1));
             }
         };
 
-    enqueue_ancestors(card, 0, &mut visited, &mut queue);
+    enqueue_ancestors(card, &mut visited, &mut queue);
 
-    while let Some((ancestor_id, depth)) = queue.pop_front() {
+    while let Some(ancestor_id) = queue.pop_front() {
         if let Some(bot) = crate::bot::registry::bot_of_thread(host, &ancestor_id) {
             return OwningBotResolution::Found(Box::new(bot));
         }
@@ -626,7 +618,7 @@ pub fn resolve_owning_bot_status(host: &Host, card: &ThreadCard) -> OwningBotRes
         {
             return OwningBotResolution::Found(Box::new(bot));
         }
-        enqueue_ancestors(&ancestor_card, depth, &mut visited, &mut queue);
+        enqueue_ancestors(&ancestor_card, &mut visited, &mut queue);
     }
     if saw_bot_lineage {
         OwningBotResolution::OrphanedBot
@@ -923,6 +915,9 @@ mod first_report_tests;
 
 #[cfg(test)]
 mod authored_input_tests;
+
+#[cfg(test)]
+mod chat_approval_host_tests;
 
 #[cfg(test)]
 mod preparation_fence_tests;

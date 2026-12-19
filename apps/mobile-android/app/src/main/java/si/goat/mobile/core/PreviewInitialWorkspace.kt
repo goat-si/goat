@@ -68,3 +68,38 @@ internal fun buildPreviewInitialWorkspace(): WorkspaceSnapshot {
         isOffline = false,
     )
 }
+
+/** Builds the initial [ThreadDetailSnapshot] created by [PreviewGoatCoreClient.launchBotQuickPrompt]. */
+internal fun buildBotQuickPromptThreadSnapshot(
+    threadId: String,
+    title: String,
+    bot: BotSummary,
+    prompt: String,
+    replyId: String,
+    promptId: String,
+): ThreadDetailSnapshot = ThreadDetailSnapshot(
+    threadId = threadId,
+    title = title,
+    environmentName = bot.environmentName,
+    modelLabel = bot.defaultModelLabel,
+    isStreaming = true,
+    availableModels = PreviewFixtures.defaultModels,
+    suggestions = PreviewFixtures.defaultSuggestions,
+    items = listOf(
+        ThreadFeedItem(
+            id = replyId,
+            kind = ThreadMessageKind.ASSISTANT,
+            authorLabel = bot.name,
+            body = "Started run for: $prompt",
+            timestampLabel = "now",
+            isStreaming = true,
+        ),
+        ThreadFeedItem(
+            id = promptId,
+            kind = ThreadMessageKind.USER,
+            authorLabel = "You",
+            body = prompt,
+            timestampLabel = "now",
+        ),
+    ),
+)

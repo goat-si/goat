@@ -515,3 +515,44 @@
   border-radius: 1em;
   background: var(--surface-code-well);
 }
+
+.rt-webhook-preset-card {
+  align-items: flex-start;
+  appearance: none;
+  background-color: var(--surface-well);
+  border: var(--hairline-width, 1px) solid var(--border-subtle);
+  border-radius: 8px;
+  box-sizing: border-box;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 10px 12px;
+  text-align: left;
+  transition: background-color 90ms ease-out, border-color 90ms ease-out;
+  width: 100%;
+}
+
+.rt-webhook-preset-card:hover:not(:disabled) {
+  transition-duration: 0ms;
+  background-color: var(--surface-row-hover, var(--goat2-surface-muted));
+  border-color: var(--border-strong, var(--goat2-border-strong));
+}
+
+.rt-webhook-preset-card[aria-checked="true"] {
+  background-color: var(--surface-row-selected, var(--goat2-row-selected));
+  border-color: var(--border-bevel-inner, var(--border-strong));
+  box-shadow: inset 0 1px 0 var(--bevel-highlight);
+}
+
+.rt-webhook-preset-card:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rt-webhook-preset-card {
+    transition: none;
+  }
+}

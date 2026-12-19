@@ -58,6 +58,7 @@ import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.ThreadMessageKind
 import si.goat.mobile.features.composerattach.ComposerAttachmentMenuButton
 import si.goat.mobile.features.composerattach.ComposerAttachmentStrip
+import si.goat.mobile.features.composerattach.resolve
 import si.goat.mobile.features.conversationfind.ConversationFindBar
 import si.goat.mobile.features.conversationfind.ConversationFindEntry
 import si.goat.mobile.features.conversationfind.HistorySearchHit
@@ -105,12 +106,14 @@ fun ThreadDetailScreen(
     DisposableEffect(vmScope) {
         onDispose { vmScope.cancel() }
     }
-    val viewModel = remember(coreClient, threadId, vmScope, draftStore) {
+    val resources = LocalContext.current.resources
+    val viewModel = remember(coreClient, threadId, vmScope, draftStore, resources) {
         ThreadViewModel(
             threadId = threadId,
             coreClient = coreClient,
             scope = vmScope,
             draftStore = draftStore,
+            resolveComposerText = { it.resolve(resources) },
         )
     }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -334,6 +337,11 @@ fun ThreadDetailScreen(
                             onAskDraftChange = viewModel::updateAskDraft,
                             onSubmitAskAnswer = viewModel::submitAskAnswer,
                             onCopyCode = { /* clipboard write handled in component */ },
+                            environmentId = resolvedEnvId,
+                            hostCalls = coreClient,
+                            draftQuestionAttachments = state.draftQuestionAttachments,
+                            onQuestionAttachmentsAdded = viewModel::addQuestionAttachments,
+                            onRemoveQuestionAttachment = viewModel::removeQuestionAttachment,
                         )
                     }
                 }

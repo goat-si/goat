@@ -208,6 +208,14 @@ impl BotRuntime for BotService {
         super::auto_hub::switch_hub(host, request).await
     }
 
+    async fn set_hub_voters(
+        &self,
+        host: &Host,
+        request: crate::control_plane::SetVotersRequest,
+    ) -> Result<crate::control_plane::VoterMutationOutcome, crate::control_plane::HubOpError> {
+        super::auto_hub::set_voters(host, request).await
+    }
+
     fn fleet_hub_enabled(&self, host: &Host) -> bool {
         super::auto_hub::enabled(host)
     }

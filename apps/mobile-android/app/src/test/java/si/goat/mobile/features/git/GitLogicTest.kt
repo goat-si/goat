@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import si.goat.mobile.A8TestStringResolver
 import si.goat.mobile.core.GitBranchPrInfo
 import si.goat.mobile.core.GitBranchRef
 import si.goat.mobile.core.GitChangedFile
@@ -12,18 +13,36 @@ import si.goat.mobile.core.GitSourceControlProviderKind
 import si.goat.mobile.core.GitStackedAction
 import si.goat.mobile.core.GitThreadStatusSnapshot
 
+internal fun GitText.resolveEnglish(): String = when (this) {
+    is GitText.Res -> {
+        if (args.isEmpty()) {
+            A8TestStringResolver.getString(id)
+        } else {
+            val resolvedArgs = Array<Any>(args.size) { i ->
+                when (val arg = args[i]) {
+                    is GitText -> arg.resolveEnglish()
+                    else -> arg
+                }
+            }
+            A8TestStringResolver.getString(id, *resolvedArgs)
+        }
+    }
+    is GitText.Raw -> text
+    is GitText.Joined -> parts.joinToString(separator) { it.resolveEnglish() }
+}
+
 class GitLogicTest {
 
     @Test
     fun statusSummaryMatchesRnVerbatim() {
-        assertEquals("Loading branch status\u2026", gitStatusSummary(null))
+        assertEquals("Loading branch status\u2026", gitStatusSummary(null).resolveEnglish())
         assertEquals(
             "Not a git repository",
-            gitStatusSummary(GitThreadStatusSnapshot(isRepo = false)),
+            gitStatusSummary(GitThreadStatusSnapshot(isRepo = false)).resolveEnglish(),
         )
         assertEquals(
             "Clean",
-            gitStatusSummary(GitThreadStatusSnapshot(isRepo = true, hasWorkingTreeChanges = false)),
+            gitStatusSummary(GitThreadStatusSnapshot(isRepo = true, hasWorkingTreeChanges = false)).resolveEnglish(),
         )
         assertEquals(
             "1 file changed \u00b7 2 ahead \u00b7 1 behind \u00b7 PR #42 open",
@@ -37,7 +56,7 @@ class GitLogicTest {
                     pr = GitBranchPrInfo(number = 42, state = "open"),
                     sourceControlProviderKind = GitSourceControlProviderKind.GITHUB,
                 ),
-            ),
+            ).resolveEnglish(),
         )
         assertEquals(
             "2 files changed \u00b7 MR #7 open",
@@ -52,7 +71,7 @@ class GitLogicTest {
                     pr = GitBranchPrInfo(number = 7, state = "open"),
                     sourceControlProviderKind = GitSourceControlProviderKind.GITLAB,
                 ),
-            ),
+            ).resolveEnglish(),
         )
     }
 
@@ -66,7 +85,7 @@ class GitLogicTest {
             gitPullSupported = true,
         )
         assertTrue(noWrite.disabled)
-        assertEquals("This connection cannot change source control.", noWrite.description)
+        assertEquals("This connection cannot change source control.", noWrite.description.resolveEnglish())
 
         val unsupported = pullLatestRow(
             behindCount = 3,
@@ -77,6 +96,10 @@ class GitLogicTest {
         )
         assertTrue(unsupported.disabled)
         assertEquals(GIT_PULL_UNAVAILABLE_HINT, unsupported.description)
+        assertEquals(
+            "Branch is behind upstream. Pull or rebase in a terminal first.",
+            unsupported.description.resolveEnglish(),
+        )
 
         val singular = pullLatestRow(
             behindCount = 1,
@@ -86,7 +109,7 @@ class GitLogicTest {
             gitPullSupported = true,
         )
         assertFalse(singular.disabled)
-        assertEquals("1 commit behind upstream", singular.description)
+        assertEquals("1 commit behind upstream", singular.description.resolveEnglish())
 
         val pluralBusy = pullLatestRow(
             behindCount = 4,
@@ -96,7 +119,7 @@ class GitLogicTest {
             gitPullSupported = true,
         )
         assertTrue(pluralBusy.disabled)
-        assertEquals("4 commits behind upstream", pluralBusy.description)
+        assertEquals("4 commits behind upstream", pluralBusy.description.resolveEnglish())
     }
 
     @Test
@@ -111,19 +134,19 @@ class GitLogicTest {
             hasPrimaryRemote = true,
         )
         val cleanItems = buildGitMenuItems(clean, isBusy = false, hasOriginRemote = true)
-        assertEquals(listOf("Commit", "Push", "Create PR"), cleanItems.map { it.label })
+        assertEquals(listOf("Commit", "Push", "Create PR"), cleanItems.map { it.label.resolveEnglish() })
         assertTrue(cleanItems.all { it.disabled })
         assertEquals(
             "Worktree is clean. Make changes before committing.",
-            getGitActionDisabledReason(cleanItems[0], clean, isBusy = false, hasOriginRemote = true),
+            getGitActionDisabledReason(cleanItems[0], clean, isBusy = false, hasOriginRemote = true)?.resolveEnglish(),
         )
         assertEquals(
             "No local commits to push.",
-            getGitActionDisabledReason(cleanItems[1], clean, isBusy = false, hasOriginRemote = true),
+            getGitActionDisabledReason(cleanItems[1], clean, isBusy = false, hasOriginRemote = true)?.resolveEnglish(),
         )
         assertEquals(
             "No local commits to include in a PR.",
-            getGitActionDisabledReason(cleanItems[2], clean, isBusy = false, hasOriginRemote = true),
+            getGitActionDisabledReason(cleanItems[2], clean, isBusy = false, hasOriginRemote = true)?.resolveEnglish(),
         )
 
         val aheadWithOpenMr = GitThreadStatusSnapshot(
@@ -138,7 +161,7 @@ class GitLogicTest {
             sourceControlProviderKind = GitSourceControlProviderKind.GITLAB,
         )
         val mrItems = buildGitMenuItems(aheadWithOpenMr, isBusy = false, hasOriginRemote = true)
-        assertEquals(listOf("Commit", "Push", "View MR"), mrItems.map { it.label })
+        assertEquals(listOf("Commit", "Push", "View MR"), mrItems.map { it.label.resolveEnglish() })
         assertTrue(mrItems[0].disabled)
         assertFalse(mrItems[1].disabled)
         assertFalse(mrItems[2].disabled)
@@ -160,22 +183,22 @@ class GitLogicTest {
 
         val prTerm = changeRequestTerminologyFor(GitSourceControlProviderKind.GITHUB)
         val pushCopy = resolveDefaultBranchActionDialogCopy(GitStackedAction.PUSH, "main", false, prTerm)
-        assertEquals("Push to default branch?", pushCopy.title)
-        assertEquals("Push to main", pushCopy.continueLabel)
-        assertTrue(pushCopy.description.contains("push local commits on \"main\""))
+        assertEquals("Push to default branch?", pushCopy.title.resolveEnglish())
+        assertEquals("Push to main", pushCopy.continueLabel.resolveEnglish())
+        assertTrue(pushCopy.description.resolveEnglish().contains("push local commits on \"main\""))
 
         val commitPushCopy = resolveDefaultBranchActionDialogCopy(GitStackedAction.COMMIT_PUSH, "main", true, prTerm)
-        assertEquals("Commit & push to default branch?", commitPushCopy.title)
-        assertEquals("Commit & push to main", commitPushCopy.continueLabel)
-        assertTrue(commitPushCopy.description.contains("commit and push changes on \"main\""))
+        assertEquals("Commit & push to default branch?", commitPushCopy.title.resolveEnglish())
+        assertEquals("Commit & push to main", commitPushCopy.continueLabel.resolveEnglish())
+        assertTrue(commitPushCopy.description.resolveEnglish().contains("commit and push changes on \"main\""))
 
         val createPrCopy = resolveDefaultBranchActionDialogCopy(GitStackedAction.CREATE_PR, "main", false, prTerm)
-        assertEquals("Push & create PR from default branch?", createPrCopy.title)
-        assertEquals("Push & create PR", createPrCopy.continueLabel)
+        assertEquals("Push & create PR from default branch?", createPrCopy.title.resolveEnglish())
+        assertEquals("Push & create PR", createPrCopy.continueLabel.resolveEnglish())
 
         val commitPushPrCopy = resolveDefaultBranchActionDialogCopy(GitStackedAction.COMMIT_PUSH_PR, "main", true, prTerm)
-        assertEquals("Commit, push & create PR from default branch?", commitPushPrCopy.title)
-        assertEquals("Commit, push & create PR", commitPushPrCopy.continueLabel)
+        assertEquals("Commit, push & create PR from default branch?", commitPushPrCopy.title.resolveEnglish())
+        assertEquals("Commit, push & create PR", commitPushPrCopy.continueLabel.resolveEnglish())
     }
 
     @Test

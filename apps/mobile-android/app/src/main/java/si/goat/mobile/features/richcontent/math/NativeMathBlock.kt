@@ -29,6 +29,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import si.goat.mobile.R
@@ -80,21 +81,7 @@ internal fun NativeMathCanvas(
     val baseFontSizePx = with(density) { 18.sp.toPx() }
 
     val layout = remember(ast, baseFontSizePx, density) {
-        val measurer = MathTextMeasurer { text, fontSizePx, style ->
-            val sp = with(density) { fontSizePx.toSp() }
-            val result = textMeasurer.measure(
-                text = text,
-                style = mathTextStyle(sp, style, ink),
-                softWrap = false,
-                maxLines = 1,
-            )
-            MeasuredMathText(
-                width = result.size.width.toFloat(),
-                height = result.size.height.toFloat(),
-                baseline = result.firstBaseline,
-            )
-        }
-        layoutMath(ast, baseFontSizePx, measurer)
+        layoutMath(ast, baseFontSizePx, composeMathTextMeasurer(textMeasurer, density, ink))
     }
 
     val widthDp = with(density) { (layout.width + 8f).toDp() }
@@ -112,34 +99,61 @@ internal fun NativeMathCanvas(
         contentAlignment = Alignment.Center,
     ) {
         Canvas(modifier = Modifier.size(width = widthDp, height = heightDp)) {
-            val padX = 4f
-            val padY = 4f
-            for (op in layout.ops) {
-                when (op) {
-                    is MathDrawOp.Text -> {
-                        val sp = with(density) { op.fontSizePx.toSp() }
-                        drawText(
-                            textMeasurer = textMeasurer,
-                            text = op.text,
-                            topLeft = Offset(op.x + padX, op.y + padY),
-                            style = mathTextStyle(sp, op.style, ink),
-                            softWrap = false,
-                            maxLines = 1,
-                        )
-                    }
-                    is MathDrawOp.Line -> {
-                        drawLine(
-                            color = ink,
-                            start = Offset(op.startX + padX, op.startY + padY),
-                            end = Offset(op.endX + padX, op.endY + padY),
-                            strokeWidth = op.strokeWidth,
-                            cap = StrokeCap.Square,
-                        )
-                    }
-                    is MathDrawOp.Radical -> drawRadical(op, padX, padY, ink)
-                    is MathDrawOp.Delimiter -> drawDelimiter(op, padX, padY, ink)
-                }
+            drawMathLayout(layout, textMeasurer, density, ink, padX = 4f, padY = 4f)
+        }
+    }
+}
+
+/** A [MathTextMeasurer] over Compose's [TextMeasurer] in the math fonts. */
+internal fun composeMathTextMeasurer(textMeasurer: TextMeasurer, density: Density, ink: Color): MathTextMeasurer =
+    MathTextMeasurer { text, fontSizePx, style ->
+        val sp = with(density) { fontSizePx.toSp() }
+        val result = textMeasurer.measure(
+            text = text,
+            style = mathTextStyle(sp, style, ink),
+            softWrap = false,
+            maxLines = 1,
+        )
+        MeasuredMathText(
+            width = result.size.width.toFloat(),
+            height = result.size.height.toFloat(),
+            baseline = result.firstBaseline,
+        )
+    }
+
+/** Draws a laid-out formula, its top left at ([padX], [padY]); block and inline math share it. */
+internal fun DrawScope.drawMathLayout(
+    layout: MathLayoutBox,
+    textMeasurer: TextMeasurer,
+    density: Density,
+    ink: Color,
+    padX: Float,
+    padY: Float,
+) {
+    for (op in layout.ops) {
+        when (op) {
+            is MathDrawOp.Text -> {
+                val sp = with(density) { op.fontSizePx.toSp() }
+                drawText(
+                    textMeasurer = textMeasurer,
+                    text = op.text,
+                    topLeft = Offset(op.x + padX, op.y + padY),
+                    style = mathTextStyle(sp, op.style, ink),
+                    softWrap = false,
+                    maxLines = 1,
+                )
             }
+            is MathDrawOp.Line -> {
+                drawLine(
+                    color = ink,
+                    start = Offset(op.startX + padX, op.startY + padY),
+                    end = Offset(op.endX + padX, op.endY + padY),
+                    strokeWidth = op.strokeWidth,
+                    cap = StrokeCap.Square,
+                )
+            }
+            is MathDrawOp.Radical -> drawRadical(op, padX, padY, ink)
+            is MathDrawOp.Delimiter -> drawDelimiter(op, padX, padY, ink)
         }
     }
 }

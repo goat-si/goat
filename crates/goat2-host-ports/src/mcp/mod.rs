@@ -12,6 +12,7 @@ pub mod artifacts;
 pub mod cell_recover;
 pub mod code_mode;
 pub mod code_run;
+pub mod completion_rules;
 pub mod control_extended;
 pub mod device_dispatch;
 pub mod docs;

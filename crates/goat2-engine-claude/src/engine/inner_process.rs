@@ -315,12 +315,13 @@ impl Inner {
             Some(registry) => Some(RecordGuard::new(registry, &marker)?),
             None => None,
         };
-        let (mut launch, folds, effective_mode) =
-            if let Some(allowed_tools) = &self.strict_mcp_only_tools {
-                crate::launch::build_strict_mcp_launch(&selected, &req, allowed_tools)?
-            } else {
-                build_launch(&selected, &req)?
-            };
+        let (mut launch, folds, effective_mode) = if self.bot_api_confined {
+            crate::launch::build_bot_api_confined_launch(&selected, &req)?
+        } else if let Some(allowed_tools) = &self.strict_mcp_only_tools {
+            crate::launch::build_strict_mcp_launch(&selected, &req, allowed_tools)?
+        } else {
+            build_launch(&selected, &req)?
+        };
         crate::windows_cwd::use_process_cwd(&mut launch, prepared_cwd.as_deref());
         if let Some(record) = &record {
             crate::launch::route_tool_commands(
@@ -478,6 +479,9 @@ impl Inner {
             }
         })?;
         initialized.store(true, Ordering::Release);
+        if self.bot_api_confined {
+            return Ok(());
+        }
         let (servers, requested) = build_mcp_set_servers_payload(
             &self.mcp_url,
             &self.mcp_token,

@@ -104,6 +104,7 @@ interface GoatCoreClient :
         threadId: String,
         askId: String,
         answer: String,
+        attachments: List<ComposerAttachment> = emptyList(),
     ): CoreActionResult
 
     suspend fun retryOutboxItem(threadId: String, outboxId: String): CoreActionResult
@@ -115,6 +116,10 @@ interface GoatCoreClient :
     // Library / Settings & Volatile Cache
     suspend fun updateAppTheme(mode: AppThemeMode): CoreActionResult
 
+    @Deprecated(
+        message = "Routes only to the active appearance; use setThemeIdForAppearance(darkTheme, themeId) so Light and Dark themes are updated independently.",
+        replaceWith = ReplaceWith("setThemeIdForAppearance(darkTheme, themeId)"),
+    )
     suspend fun setThemeId(themeId: String): CoreActionResult =
         CoreActionResult.Unavailable("Theme preferences are not attached to this runtime yet.")
 

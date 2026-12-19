@@ -5,10 +5,12 @@
 pub mod bot_reset_fence;
 /// Pure in-thread conversation rewind & turn branching (`< 1/2 >`) logic.
 pub mod branch;
+pub mod chat_approval;
 /// The host command lock (moved from goat2-host-core, a pure type).
 pub mod command_lock;
 pub mod command_receipts;
 pub mod commands;
+pub mod connector_auto_review;
 /// Pure cross-thread escalation, bot-capability, and owner-interactive remote-launch helpers.
 pub mod cross_thread;
 /// Command dedupe cache and rebuilt-input matching (moved from goat2-host-core, host free).
@@ -33,6 +35,7 @@ pub mod instructions;
 pub mod instructions_framing;
 pub mod mcp_ops;
 pub mod persistence;
+pub mod phone_wait_request;
 /// Bounded PR discovery rechecks and fingerprint scheduling (moved from goat2-host-core, host free).
 pub mod pr_sync_rechecks;
 #[cfg(any(test, feature = "test-support"))]
