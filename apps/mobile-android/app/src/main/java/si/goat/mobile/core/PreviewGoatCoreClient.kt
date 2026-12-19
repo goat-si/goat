@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.util.concurrent.atomic.AtomicInteger
 import si.goat.mobile.features.pullrequests.data.PreviewPullRequestCalls
+import si.goat.mobile.features.pullrequests.data.PreviewPullRequestHosts
 import si.goat.mobile.features.pullrequests.data.PullRequestCoreCalls
 import si.goat.mobile.features.goatbotfull.GoatBotFullFixtures
 import si.goat.mobile.features.goatbotfull.GoatBotFullService
@@ -19,9 +20,12 @@ import si.goat.mobile.features.settingssuite.SettingsSuiteService
  *
  * Default application launch remains [UnboundGoatCoreClient] until `M3-INT` links live UniFFI.
  */
-class PreviewGoatCoreClient(
-    override val penChannel: PenChannel = PenChannel.RELEASE,
-) : GoatCoreClient, PullRequestCoreCalls by PreviewPullRequestCalls() {
+class PreviewGoatCoreClient private constructor(
+    override val penChannel: PenChannel,
+    private val pullRequestHosts: PreviewPullRequestHosts,
+) : GoatCoreClient, PullRequestCoreCalls by PreviewPullRequestCalls(pullRequestHosts) {
+
+    constructor(penChannel: PenChannel = PenChannel.RELEASE) : this(penChannel, PreviewPullRequestHosts())
 
     override val pairingHost: si.goat.mobile.core.pairing.PairingHost = si.goat.mobile.core.pairing.PreviewPairingHost()
 
@@ -54,6 +58,11 @@ class PreviewGoatCoreClient(
 
     private val _workspace = MutableStateFlow(buildInitialWorkspace())
     override val workspace: StateFlow<WorkspaceSnapshot> = _workspace.asStateFlow()
+
+    init {
+        // Pull request calls answer for this workspace's machines, online as the workspace says.
+        pullRequestHosts.attach { _workspace.value.hosts }
+    }
 
     private val threadStore = PreviewThreadStore(
         sequence = sequence,
