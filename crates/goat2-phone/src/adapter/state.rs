@@ -8,22 +8,39 @@ impl Goat2PhoneAdapter {
         self.privacy_curtain.is_global_curtain()
     }
 
-    /// Returns `true` when `device_id` is currently curtained or stopped by an emergency stop.
+    /// Returns `true` when `device_id` is currently curtained, stopped by an emergency stop, or
+    /// paused in either the sidecar or local command engine.
     pub fn is_device_stopped(&self, device_id: &str) -> bool {
         if self.privacy_curtain.is_global_curtain() || self.privacy_curtain.is_active(device_id) {
             return true;
         }
-        self.sidecar_stopped_devices
+        if self.engine.is_device_paused(device_id) {
+            return true;
+        }
+        if self
+            .sidecar_stopped_devices
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
             .any(|id| id.eq_ignore_ascii_case(device_id))
+        {
+            return true;
+        }
+        let key = device_id.trim().to_ascii_lowercase();
+        self.sidecar_paused_devices
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&key)
     }
 
     /// Returns the current [`ControlLockState`] for `device_id`.
     pub async fn lock_state(&self, device_id: &str) -> Option<ControlLockState> {
         if self.use_sidecar_for(device_id).await {
-            return self.sidecar.lock_state(device_id).await.ok();
+            let state = self.sidecar.lock_state(device_id).await.ok()?;
+            if state.paused {
+                self.latch_sidecar_paused(device_id);
+            }
+            return Some(state);
         }
         self.engine.lock_state(device_id).await
     }
@@ -350,15 +367,27 @@ impl Goat2PhoneAdapter {
     /// Scoped emergency stop for a single `device_id` (SIM-13): raises only that device's
     /// privacy curtain and pauses/releases HID on `device_id` without affecting other devices.
     pub async fn emergency_stop_device(&self, device_id: &str) -> EmergencyStopReport {
+        let was_stopped = self.is_device_stopped(device_id);
         self.privacy_curtain.set_device_curtain(device_id, true);
         if !self.use_sidecar_for(device_id).await {
-            return self.engine.emergency_stop_device_report(device_id).await;
+            let report = self.engine.emergency_stop_device_report(device_id).await;
+            if !was_stopped {
+                self.notify_pause_state_changed();
+            }
+            return report;
         }
         self.note_sidecar_device(device_id);
         self.sidecar_stopped_devices
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(device_id.to_owned());
+        self.sidecar_paused_devices
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(device_id.trim().to_ascii_lowercase());
+        if !was_stopped {
+            self.notify_pause_state_changed();
+        }
         if self.sidecar.is_attached_socket() || self.sidecar.has_running_child().await {
             match self.sidecar.emergency_stop_device(device_id).await {
                 Ok(mut report) => {
@@ -384,6 +413,7 @@ impl Goat2PhoneAdapter {
     /// Atomically emergency-stops every registered device: bumps epochs, activates the
     /// global Privacy Curtain, releases HID, and stops active streams concurrently.
     pub async fn emergency_stop_all(&self) -> EmergencyStopReport {
+        let was_global = self.privacy_curtain.is_global_curtain();
         {
             let known: Vec<String> = self
                 .known_sidecar_devices
@@ -396,12 +426,20 @@ impl Goat2PhoneAdapter {
                 .sidecar_stopped_devices
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
+            let mut paused = self
+                .sidecar_paused_devices
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             for id in known {
                 self.privacy_curtain.set_device_curtain(&id, true);
+                paused.insert(id.trim().to_ascii_lowercase());
                 stopped.insert(id);
             }
         }
         self.privacy_curtain.set_global_curtain(true);
+        if !was_global {
+            self.notify_pause_state_changed();
+        }
         let mut report = self.engine.emergency_stop_all_report().await;
         if (self.sidecar.is_attached_socket() || self.sidecar.has_running_child().await)
             && let Ok(sidecar_report) = self.sidecar.emergency_stop_all().await
@@ -505,6 +543,15 @@ impl Goat2PhoneAdapter {
         };
         crate::refusal::normalize_policy_denied_receipt(&mut receipt);
         crate::protocol::redact_secure_element_values(&mut receipt.detail);
+        if receipt
+            .detail
+            .get("control")
+            .and_then(|c| c.get("paused"))
+            .and_then(Value::as_bool)
+            == Some(true)
+        {
+            self.latch_sidecar_paused(&target.device_id);
+        }
         if receipt.verdict == CommandVerdict::Confirmed {
             let fg_bundle = parse_cached_observation(&receipt).foreground_bundle;
             let platform = self.resolve_device_platform(&target.device_id).await;
@@ -687,7 +734,8 @@ impl Goat2PhoneAdapter {
         let device_id = target.device_id.clone();
         // Stamp observation generation BEFORE dispatching the capture so a response that arrives
         // after a concurrent taint or TouchCancel release can never pass as a post-release capture.
-        let (mut receipt, capture_started_gen) = if self.use_sidecar_for(&device_id).await {
+        let use_sidecar = self.use_sidecar_for(&device_id).await;
+        let (mut receipt, capture_started_gen) = if use_sidecar {
             self.note_sidecar_device(&device_id);
             self.observe_sidecar_with_transition_retries(
                 &device_id,
@@ -711,6 +759,16 @@ impl Goat2PhoneAdapter {
             (r, gen_before)
         };
         crate::protocol::redact_secure_element_values(&mut receipt.detail);
+        if use_sidecar
+            && receipt
+                .detail
+                .get("control")
+                .and_then(|c| c.get("paused"))
+                .and_then(Value::as_bool)
+                == Some(true)
+        {
+            self.latch_sidecar_paused(&device_id);
+        }
         if receipt.verdict == CommandVerdict::Confirmed {
             if let Some(leak) = crate::guards::detect_sensitive_surface_leak(
                 &self.sensitive_denylist,

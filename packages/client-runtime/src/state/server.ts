@@ -1487,6 +1487,17 @@ export function createServerEnvironmentAtoms<R, E>(
       scheduler: configScheduler,
       concurrency: configConcurrency,
     }),
+    // A signed routine's new signing secret, shown once (W2-B09); the URL token rotates above.
+    rotateScheduledTaskWebhookSecret: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:scheduled-task:rotate-webhook-secret",
+      tag: WS_METHODS.scheduledTasksRotateWebhookSecret,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    testScheduledTaskAppEvent: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:scheduled-task:test-app-event",
+      tag: WS_METHODS.scheduledTasksTestAppEvent,
+    }),
     testScheduledTaskWebhook: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:scheduled-task:test-webhook",
       tag: WS_METHODS.scheduledTasksTestWebhook,

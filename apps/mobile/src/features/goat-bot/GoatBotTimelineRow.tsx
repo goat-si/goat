@@ -115,6 +115,8 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
   readonly executionText?: string | undefined;
   readonly executionLocale?: "en" | "ko" | undefined;
   readonly onPressMediaPreview?: ((source: FilePreviewSource) => void) | undefined;
+  /** A GenUI command proposal fills the composer without sending or executing it. */
+  readonly onComposerPrefill?: ((command: string) => void) | undefined;
 }) {
   const { canSend, onPressMediaPreview, onSend, environmentId, onSelectThread, streaming } = props;
   const conversationThreadId = props.threadId ?? null;
@@ -156,6 +158,7 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
           streaming={streaming}
           visualScopeId={visualScopeId}
           onVisualFollowUp={canSend ? onVisualFollowUp : undefined}
+          onComposerPrefill={canSend ? props.onComposerPrefill : undefined}
         />
       ) : (
         <Text
@@ -176,6 +179,7 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
       onPressMediaPreview,
       onSelectThread,
       onVisualFollowUp,
+      props.onComposerPrefill,
       rowTone,
       streaming,
       visualScopeId,

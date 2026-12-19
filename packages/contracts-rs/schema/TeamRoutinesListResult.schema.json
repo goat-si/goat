@@ -1,5 +1,161 @@
 {
   "$defs": {
+    "AppEventProvider": {
+      "description": "Where an app event comes from.",
+      "oneOf": [
+        {
+          "enum": [
+            "slack",
+            "discord",
+            "telegram"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "email",
+          "description": "Inbound email through a gateway webhook endpoint (an email relay).",
+          "type": "string"
+        },
+        {
+          "const": "github",
+          "description": "Repository events through a gateway webhook endpoint (instant).",
+          "type": "string"
+        },
+        {
+          "const": "sidecar",
+          "description": "An external bot sidecar slot on this host.",
+          "type": "string"
+        },
+        {
+          "const": "connector",
+          "description": "A connected app connector.",
+          "type": "string"
+        }
+      ]
+    },
+    "AppEventSourceConfig": {
+      "additionalProperties": false,
+      "description": "Provider-specific filters of an app event trigger. Every field is optional; a field that does\nnot apply to the provider is refused when the routine is saved.",
+      "properties": {
+        "allowedSenders": {
+          "description": "Email: senders allowed to trigger (`alice@example.com` or `@example.com`). Empty or\nomitted: the routine's rule file under the data folder is used; no rule rejects every email.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "branches": {
+          "description": "GitHub: only these branches (push and pull request base).",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "channelIds": {
+          "description": "Chat: only these channel or chat ids. Omitted: every channel the connection may read.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "emoji": {
+          "description": "Chat: only reactions with one of these emoji names.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "keywords": {
+          "description": "Chat: only messages containing one of these words (case-insensitive).",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "recipientFilter": {
+          "description": "Email: only mail sent to this address.",
+          "maxLength": 256,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "repositories": {
+          "description": "GitHub: only these `owner/repo` repositories.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "requireVerifiedAuth": {
+          "description": "Email: only mail whose sender authentication the relay attested inside a signed request.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "selfAddress": {
+          "description": "Email: the bot's own address; mail from it never triggers.",
+          "maxLength": 256,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "subjectContains": {
+          "description": "Email: only subjects containing this text (case-insensitive).",
+          "maxLength": 256,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "transport": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AppEventTransport"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "GitHub: `push` (gateway webhook, instant). Omitted: push."
+        }
+      },
+      "type": "object"
+    },
+    "AppEventTransport": {
+      "description": "How events reach this host. Hosts offer `push` (events arrive as they happen); `poll` is\nreserved for polled sources and is refused on save until a host offers one.",
+      "enum": [
+        "push",
+        "poll"
+      ],
+      "type": "string"
+    },
     "ScheduledTaskSchedule": {
       "description": "Trigger configuration for a scheduled task.",
       "oneOf": [
@@ -118,6 +274,76 @@
           },
           "required": [
             "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Runs when an event happens in a connected app (email, chat, repository, sidecar,\nconnector). The event reaches the prompt only inside a nonce-delimited untrusted frame.",
+          "properties": {
+            "accountId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "coalesceWindowSeconds": {
+              "description": "Collect events for this many seconds into one run (at most 20 events). Omitted or 0:\nrun per event.",
+              "format": "uint32",
+              "maximum": 3600,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "config": {
+              "$ref": "#/$defs/AppEventSourceConfig",
+              "default": {}
+            },
+            "connectionId": {
+              "description": "The connection the event comes from: a chat connection, a gateway webhook endpoint\n(email, GitHub push), a sidecar slot or a connector id. See `list_app_event_catalog`.",
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "eventType": {
+              "description": "Event type, such as `message`, `app_mention`, `pull_request` or `*` for every type.",
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "filters": {
+              "description": "JSON-path filters over the event payload (`body.<path>`), all must match.",
+              "items": {
+                "$ref": "#/$defs/ScheduledTaskWebhookFilter"
+              },
+              "maxItems": 16,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "provider": {
+              "$ref": "#/$defs/AppEventProvider"
+            },
+            "sameConversation": {
+              "default": false,
+              "description": "Keep one chat per source conversation instead of one per run.",
+              "type": "boolean"
+            },
+            "type": {
+              "const": "app_event",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "provider",
+            "connectionId",
+            "eventType"
           ],
           "type": "object"
         }

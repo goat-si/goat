@@ -12,14 +12,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 use goat2_contracts::limits::BLOB_THRESHOLD_BYTES;
 use goat2_contracts::{
-    BotId, ChannelConnectionMode, ChannelConnectionStatus, ChannelPlatform, ChatAttachment,
-    InputSource, ReplyAddress, RuntimeMode, ThreadId,
+    AppEventProvider, BotId, ChannelConnectionMode, ChannelConnectionStatus, ChannelPlatform,
+    ChatAttachment, InputSource, ReplyAddress, RuntimeMode, ThreadId,
 };
 use goat2_host_kit::push::{credentials as push_creds, sign::PushSigner, sign::node_id};
 use serde_json::Value;
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
 
+use crate::app_event_sink::{AppEventEnvelope, AppEventSink, AppEventSinkSlot};
 use crate::attachments::{
     AttachmentStageSink, ChannelAttachmentFailure, ChannelAttachmentRef, ChannelDownloadOptions,
     download_channel_attachments_batch, sanitize_attachment_filename,
@@ -279,6 +280,7 @@ struct RuntimeDeps {
     managed_slack_dm_epochs: Arc<Mutex<SlackDmEpochMap>>,
     tg_notice_cooldown: Arc<Mutex<HashMap<(String, String), Instant>>>,
     supervisor_state: Weak<Mutex<SupervisorState>>,
+    app_event_sink: AppEventSinkSlot,
 }
 
 /// Supervises BYOB Discord Gateway loops, BYOB Telegram polling loops, outbox flushers,
@@ -299,6 +301,10 @@ impl UnifiedChannelSupervisor {
         handle_bridge_frame(&self.deps, sink, BridgeInboundFrame::TelegramUpdate(frame)).await
     }
 
+    pub(crate) fn set_app_event_sink(&self, sink: Arc<dyn AppEventSink>) {
+        self.deps.app_event_sink.install(sink);
+    }
+
     #[allow(clippy::too_many_arguments)] // discipline-allow: suppression-reason explicit dependency injection from UnifiedBotChannelsManager
     pub fn new(
         slack: Arc<SlackChannelManager>,
@@ -310,6 +316,7 @@ impl UnifiedChannelSupervisor {
         slack_api_base: String,
         data_dir: PathBuf,
         holder_id: String,
+        app_event_sink: AppEventSinkSlot,
     ) -> Self {
         let (managed_flush_ticks, _) = watch::channel(0u64);
         let state = Arc::new(Mutex::new(SupervisorState::default()));
@@ -338,6 +345,7 @@ impl UnifiedChannelSupervisor {
                 managed_slack_dm_epochs: Arc::new(Mutex::new(BTreeMap::new())),
                 tg_notice_cooldown: Arc::new(Mutex::new(HashMap::new())),
                 supervisor_state: Arc::downgrade(&state),
+                app_event_sink,
             },
             state,
         }
@@ -1214,6 +1222,36 @@ async fn process_discord_inbound(
                     return Err(err);
                 }
             };
+            let app_event = AppEventEnvelope {
+                provider: AppEventProvider::Discord,
+                connection_id: cid.clone(),
+                account_id: acc.goat_account_id.clone(),
+                event_type: if is_direct_message {
+                    "message.direct"
+                } else {
+                    "message"
+                }
+                .into(),
+                channel_id: Some(channel_id.clone()),
+                conversation_key: Some(acc.conversation_key.clone()),
+                sender_id: Some(sender_id.clone()),
+                dedup_key: format!("discord:{cid}:{msg_key}"),
+                text: acc.text.clone(),
+                payload: serde_json::json!({
+                    "guildId": guild_id.clone(),
+                    "channelId": channel_id.clone(),
+                    "threadId": d_tid.clone(),
+                    "messageId": msg_key,
+                    "senderId": sender_id.clone(),
+                    "text": acc.text.clone(),
+                    "isDirect": is_direct_message,
+                }),
+                ingress_signature_verified: true,
+                received_at_ms: i64::try_from(now).unwrap_or(i64::MAX),
+            };
+            if deps.app_event_sink.offer(app_event).is_err() {
+                tracing::warn!(kind = "retryable", "Discord app event admission failed");
+            }
             if tid.as_str() != target_tid {
                 if let Some(ref tok) = token_for_rekey {
                     deps.discord_interactions.rekey_thread_interaction(
@@ -2062,7 +2100,7 @@ async fn process_telegram_inbound(
                 existing_thread_id,
                 suggested_thread_id,
                 input_source: acc.input_source.clone(),
-                sender_id,
+                sender_id: sender_id.clone(),
                 linked: acc.linked,
                 text: crate::channel_tools::with_identity(hub_text, identity.clone()),
                 effective_runtime_mode: acc.effective_runtime_mode.clone(),
@@ -2083,6 +2121,37 @@ async fn process_telegram_inbound(
             };
             if tid.as_str() != mapped.thread_id {
                 return Err("Telegram conversation changed during delivery".into());
+            }
+            if callback_query_id.is_none() {
+                let app_event = AppEventEnvelope {
+                    provider: AppEventProvider::Telegram,
+                    connection_id: cid.clone(),
+                    account_id: acc.goat_account_id.clone(),
+                    event_type: if is_direct_message {
+                        "message.direct"
+                    } else {
+                        "message"
+                    }
+                    .into(),
+                    channel_id: Some(chat_id.clone()),
+                    conversation_key: Some(acc.conversation_key.clone()),
+                    sender_id: Some(sender_id.clone()),
+                    dedup_key: format!("telegram:{cid}:{msg_key}"),
+                    text: acc.text.clone(),
+                    payload: serde_json::json!({
+                        "chatId": chat_id.clone(),
+                        "chatTitle": chat_title,
+                        "messageThreadId": acc.normalized_message_thread_id,
+                        "senderId": sender_id,
+                        "text": acc.text.clone(),
+                        "isDirect": is_direct_message,
+                    }),
+                    ingress_signature_verified: true,
+                    received_at_ms: i64::try_from(now).unwrap_or(i64::MAX),
+                };
+                deps.app_event_sink
+                    .offer(app_event)
+                    .map_err(|err| err.to_string())?;
             }
             deps.telegram
                 .commit_admitted(&acc.dedup_keys, now_ms())

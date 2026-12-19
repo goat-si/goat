@@ -14,6 +14,7 @@ pub(crate) use open_enum::open_enum;
 pub mod account;
 pub mod account_join;
 pub mod allowed_model_providers;
+pub mod app_event;
 pub mod appearance;
 pub mod artifact;
 pub mod attachment_upload;
@@ -152,6 +153,7 @@ pub mod worktrees_directory;
 
 pub use account::*;
 pub use account_join::*;
+pub use app_event::*;
 pub use appearance::*;
 pub use artifact::*;
 pub use attachment_upload::{

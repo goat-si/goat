@@ -241,6 +241,8 @@ function toWireSchedule(schedule: RoutineSchedule): ScheduledTaskSchedule {
     const weekdays = normalizeWeekdays(schedule.weekdays);
     return { type: "fixed_time", timeOfDay: schedule.timeOfDay, ...(weekdays ? { weekdays } : {}) };
   }
+  // The host refuses an app event trigger on a team routine; it is passed through unchanged.
+  if (schedule.type === "app_event") return schedule;
   return {
     type: "webhook",
     ...(schedule.signatureHeader

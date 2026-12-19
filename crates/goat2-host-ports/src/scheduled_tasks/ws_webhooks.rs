@@ -59,6 +59,9 @@ fn check_id(field: &str, value: &str) -> Result<(), ScheduleError> {
 /// Runs one webhook routine frame for the owner (no project restriction, like the other
 /// scheduled task frames).
 pub fn execute(svc: &ScheduledTaskService, frame: Command) -> Result<CommandValue, ScheduleError> {
+    if super::ws_app_events::is_app_event_frame(&frame) {
+        return super::ws_app_events::execute(svc, frame);
+    }
     match frame {
         Command::ListWebhookDeliveries {
             scheduled_task_id,

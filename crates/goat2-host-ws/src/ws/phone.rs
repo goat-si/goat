@@ -860,7 +860,7 @@ impl PhoneSession {
                 if !self.mobile_live_view.admits(frame) {
                     return false;
                 }
-                phone_frame_allowed_for_scopes(frame, &scopes)
+                phone_frame_allowed_for_grant(frame, trust_level, &scopes)
             }
         }
     }
