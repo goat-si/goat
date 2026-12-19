@@ -128,6 +128,22 @@ final class ThreadMcpAppReviewP2Tests: XCTestCase {
     }
 
     /// P2-3: the pool lets a slot go when its view leaves, empties in the background, keeps one under memory pressure and
+    /// A lazy list can show a view's new copy before the old copy disappears; the old copy's release must not free the slot
+    /// the new copy holds (seen once on the simulator as "App paused." on first arrival).
+    func testAnOldViewCopyLeavingKeepsTheNewCopysSlot() {
+        let pool = LiveHtmlWebViewPoolCoordinator()
+        let old = UUID(), new = UUID()
+        pool.acquire(slotID: "mcp", holder: old)
+        pool.acquire(slotID: "mcp", holder: new)
+        pool.release(slotID: "mcp", holder: old)
+        XCTAssertEqual(pool.activeSlotIDs, ["mcp"])
+        pool.release(slotID: "mcp", holder: new)
+        XCTAssertTrue(pool.activeSlotIDs.isEmpty)
+        pool.transition(to: .background)
+        pool.transition(to: .normal)
+        XCTAssertTrue(pool.activeSlotIDs.isEmpty, "a slot with no holder left does not come back")
+    }
+
     /// Final-check P2: a memory warning while the app is in the background mounts nothing; the background cap stays 0 (RN
     /// `widgetWebViewLru.ts:99-103,393-399`). Returning to the foreground gives the on-screen slots back.
     func testAMemoryWarningInTheBackgroundMountsNothing() {
