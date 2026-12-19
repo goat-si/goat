@@ -44,6 +44,7 @@ internal class BotsTabState(
     private var onBotsTab = false
     private var navigationRevision = 0L
     private var selectionRevision = 0L
+    private var synchronizedMachineId: String? = null
     private var sheetRevision = 0L
     private var lastCreate: Pair<List<String>, String>? = null
     fun updateVisibility(visible: Boolean) {
@@ -61,14 +62,19 @@ internal class BotsTabState(
         if (newBotOn != null && newBotOrigin != rosterClient?.botRoster?.value?.environmentId) {
             newBotOn = null; newBotOrigin = null; sheetRevision++; creating = false; sheetError = null
         }
-        val id = fleetState.selectedMachineId ?: return
-        if (snapshot.hosts.any { it.id == id } && rosterClient?.botRoster?.value?.environmentId != id) {
+        val id = fleetState.selectedMachineId
+        val shouldSelect = if (id == null) synchronizedMachineId != null
+            else snapshot.hosts.any { it.id == id } && rosterClient?.botRoster?.value?.environmentId != id
+        if (shouldSelect) {
             when (val result = rosterClient?.selectBotRosterMachine(id)) {
                 is CoreActionResult.Rejected -> refreshError = result.message
                 is CoreActionResult.Unavailable -> refreshError = result.reason
                 is CoreActionResult.QueuedOffline -> refreshError = result.message
-                else -> Unit
+                CoreActionResult.Accepted -> synchronizedMachineId = id
+                null -> Unit
             }
+        } else if (id != null && rosterClient?.botRoster?.value?.environmentId == id) {
+            synchronizedMachineId = id
         }
     }
     fun openFleet(snapshot: WorkspaceSnapshot) {
@@ -81,6 +87,7 @@ internal class BotsTabState(
             is CoreActionResult.QueuedOffline -> { refreshError = result.message; return }
             else -> Unit
         }
+        synchronizedMachineId = id
         fleet.select(id); fleetState = fleet.state; showAll = false; selectionRevision++
     }
     fun toggleMachinePin(id: String) { fleet.togglePin(id); fleetState = fleet.state }

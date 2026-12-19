@@ -3,6 +3,7 @@ package si.goat.mobile.ui.features.bots
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
@@ -77,6 +78,25 @@ class BotsTabStateTest {
         FleetSelectionStore(storage).select(second.id)
         BotsTabState(client, storage, this, {}, { _, _ -> }, { true })
         assertEquals(second.id, client.botRoster.value.environmentId)
+    }
+
+    @Test fun allMachinesSelectedByAnotherConsumerRestoresDefaultRoster() = runTest {
+        val client = DeferredClient()
+        val storage = InMemoryFleetKeyValueStore()
+        val defaultMachine = client.workspace.value.hosts.first().id
+        val otherMachine = client.workspace.value.hosts[1].id
+        val state = BotsTabState(client, storage, this, {}, { _, _ -> }, { true })
+        val observer = backgroundScope.launch { state.observeFleet() }
+        val otherTab = FleetSelectionStore(storage)
+        runCurrent()
+        otherTab.select(otherMachine)
+        runCurrent()
+        assertEquals(otherMachine, client.botRoster.value.environmentId)
+        otherTab.select(null)
+        runCurrent()
+        assertNull(state.fleetState.selectedMachineId)
+        assertEquals(defaultMachine, client.botRoster.value.environmentId)
+        observer.cancel()
     }
 
     @Test fun createOpensOnlyIfTheScreenAndMachineStayedTheSame() = runTest {
