@@ -364,4 +364,21 @@ struct SettingsScheduledTaskCrudListTests {
         #expect(!model.isCrudMode(target))
         #expect(!model.canCreate)
     }
+
+    @Test func crudRowIsolatesEditButtonFromOverflowMenuInListRow() throws {
+        // Verify the extracted CRUD row isolates the row-text Edit button (.buttonStyle(.settingsRowAction))
+        // from the trailing overflow Menu (.menuStyle(.button) + .buttonStyle(.borderless), matching
+        // ThreadListSectionViews.swift:85-86) so SwiftUI List never binds the Menu to the full row.
+        let pageURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/Features/SettingsSuite/ScheduledTasks/SettingsScheduledTasksPage.swift")
+        let source = try String(contentsOf: pageURL, encoding: .utf8)
+        let menuRange = try #require(source.range(of: "Menu {"))
+        let menuSnippet = String(source[menuRange.lowerBound...].prefix(1200))
+        #expect(source.contains("struct SettingsScheduledTaskCrudRow"))
+        #expect(menuSnippet.contains(".menuStyle(.button)"))
+        #expect(menuSnippet.contains(".buttonStyle(.borderless)"))
+    }
 }
