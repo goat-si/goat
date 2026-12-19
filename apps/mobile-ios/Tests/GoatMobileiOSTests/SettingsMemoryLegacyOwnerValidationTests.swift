@@ -36,4 +36,16 @@ struct SettingsMemoryLegacyOwnerValidationTests {
         }
     }
 
+    @Test func invalidRevokeAcknowledgementCannotBeEncoded() {
+        let ack = GoatCoreLegacyMemoryOwnerRevokeAck(memorySpaceId: "00000000-0000-4000-8000-000000000001",
+            ownerEnvironmentId: "owner", requesterEnvironmentId: "requester", removalEpoch: 3, revokedThroughEpoch: 2)
+        #expect(throws: EncodingError.self) { try JSONEncoder().encode(ack) }
+    }
+    @Test func validRevokeAcknowledgementRoundTrips() throws {
+        let ack = GoatCoreLegacyMemoryOwnerRevokeAck(memorySpaceId: "00000000-0000-4000-8000-000000000001",
+            ownerEnvironmentId: "owner", requesterEnvironmentId: "requester", removalEpoch: 3, revokedThroughEpoch: 4)
+        let data = try JSONEncoder().encode(ack)
+        #expect(try JSONDecoder().decode(GoatCoreLegacyMemoryOwnerRevokeAck.self, from: data) == ack)
+    }
+
 }
