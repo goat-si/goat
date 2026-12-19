@@ -10,7 +10,7 @@ private const val MODEL_CHIP = "Model Claude Sonnet 4, Effort High. Change model
  * left the app. Labels are the user-visible ones on the preview fixtures.
  */
 internal val WALK: List<WalkStep> = listOf(
-    { ui, shot, _ -> ui.assertShows("Load older threads"); shot("01-threads") },
+    { ui, shot, _ -> ui.click("Bots"); ui.click("Threads"); ui.assertShows("Load older threads"); shot("01-threads") },
     { ui, shot, _ -> ui.click("M3-B Android 4-screen interactive MVP"); ui.assertShows("Open Files"); shot("09-thread") },
     { ui, shot, _ -> ui.click(MODEL_CHIP); ui.assertShows("Effort"); shot("12-model-picker") },
     { ui, shot, _ -> ui.dismissTopmost(); ui.click("Add attachment"); ui.assertShows("Attach context"); shot("13-attachment-picker") },
