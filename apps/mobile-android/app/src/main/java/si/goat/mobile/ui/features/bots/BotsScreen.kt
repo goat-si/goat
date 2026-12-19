@@ -32,6 +32,8 @@ import kotlinx.coroutines.cancel
 import si.goat.mobile.R
 import si.goat.mobile.core.BotSummary
 import si.goat.mobile.core.CoreConnectionState
+import si.goat.mobile.features.goatbotfull.chatAvailable
+import si.goat.mobile.features.goatbotfull.scopedSessionId
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.ui.components.GoatFeedbackBanner
 import si.goat.mobile.ui.components.GoatFilterPill
@@ -45,7 +47,7 @@ fun BotsScreen(
     coreClient: GoatCoreClient,
     onOpenPairing: () -> Unit,
     onOpenThread: (String) -> Unit,
-    onSelectBot: (BotSummary) -> Unit = { bot -> onOpenThread("bot:${bot.id}") },
+    onSelectBot: ((BotSummary) -> Unit)? = null,
     viewModel: BotsViewModel? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -155,9 +157,15 @@ fun BotsScreen(
                 key = { bot -> "bot:${bot.id}" },
                 contentType = { "bot-card" },
             ) { bot ->
+                val open = onSelectBot?.takeIf { bot.chatAvailable(coreClient) }
+                val session = bot.scopedSessionId
                 BotRosterCard(
                     bot = bot,
-                    onOpenThread = { onSelectBot(bot) },
+                    onOpenThread = when {
+                        open != null -> { { open(bot) } }
+                        session != null -> { { onOpenThread(session) } }
+                        else -> null
+                    },
                     onQuickPrompt = { activeViewModel.openQuickPrompt(bot) },
                 )
             }

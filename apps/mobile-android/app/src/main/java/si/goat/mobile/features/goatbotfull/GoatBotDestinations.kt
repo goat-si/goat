@@ -9,6 +9,8 @@ import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.core.BotSummary
+import si.goat.mobile.core.HostScopedThreadId
 import si.goat.mobile.features.settingssuite.findComponentActivity
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigator
@@ -17,7 +19,18 @@ import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatRouteParams
 import si.goat.mobile.navigation.LocalGoatNavigator
 
-internal fun si.goat.mobile.core.BotSummary.chatRoute() = GoatRoute.GoatBot(id, rosterEnvironmentId)
+// A client without full bot RPCs still exposes the bot's real conversation via BotProfile.sessionThreadId.
+internal val BotSummary.scopedSessionId: String?
+    get() {
+        val host = rosterEnvironmentId?.takeIf { it.isNotBlank() } ?: return null
+        val raw = sessionThreadId?.takeIf { it.isNotBlank() } ?: return null
+        return HostScopedThreadId.parse(raw, host).takeIf { it.environmentId == host }?.compositeId
+    }
+
+internal fun BotSummary.chatAvailable(client: GoatCoreClient): Boolean =
+    client.goatBotFull(id, rosterEnvironmentId) !is UnconfiguredGoatBotFullService
+
+internal fun BotSummary.chatRoute() = GoatRoute.GoatBot(id, rosterEnvironmentId)
 
 /**
  * Registers RN's GoatBot route (Stack.tsx:815; opened from BotsTabScreen.tsx:495-511 and the bot list):

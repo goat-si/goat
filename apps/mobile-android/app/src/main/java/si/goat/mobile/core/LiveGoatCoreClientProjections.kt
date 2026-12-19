@@ -118,6 +118,7 @@ internal object LiveGoatCoreClientProjections {
                 add(
                     BotSummary(
                         id = id, name = name, environmentName = environmentName, status = status,
+                        sessionThreadId = (b.opt("sessionThreadId") as? String)?.takeIf { it.isNotBlank() },
                         statusDetail = b.optString("statusDetail", rawStatus.replaceFirstChar { it.uppercaseChar() }),
                         activeThreadCount = b.optInt("activeThreadCount", 0), isOwnedByMe = b.optBoolean("ownedByMe", true),
                         roleSummary = roleSummary, defaultModelLabel = modelLabel,

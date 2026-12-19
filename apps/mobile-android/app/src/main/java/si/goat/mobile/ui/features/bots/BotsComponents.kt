@@ -137,7 +137,7 @@ internal fun formatBotStatusSubtitle(bot: BotSummary): String {
 @Composable
 internal fun BotRosterCard(
     bot: BotSummary,
-    onOpenThread: () -> Unit,
+    onOpenThread: (() -> Unit)?,
     onQuickPrompt: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -145,7 +145,8 @@ internal fun BotRosterCard(
     val statusPresentation = botStatusPresentation(bot.status, colors)
 
     Surface(
-        onClick = onOpenThread,
+        onClick = { onOpenThread?.invoke() },
+        enabled = onOpenThread != null,
         shape = RoundedCornerShape(GoatTokens.CardRadius),
         color = colors.card,
         border = BorderStroke(GoatTokens.BorderWidth, colors.border),
