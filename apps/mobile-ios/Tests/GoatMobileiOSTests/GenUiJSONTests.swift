@@ -82,6 +82,11 @@ final class GenUiJSONTests: XCTestCase {
         }
         XCTAssertEqual(code(card("") + " x"), "invalid_json", "trailing text")
         XCTAssertNotNil(spec(" \n\t" + card("") + "\r\n "), "JSON whitespace around the card")
+        // serde_json reads -0 as a float negative zero (review round 6 P3).
+        let negativeZero = spec(card(#""initialState":{"z":-0},"#))?.initialState["z"]
+        guard case .number(let zero)? = negativeZero else { return XCTFail("number") }
+        XCTAssertEqual(zero.sign, .minus)
+        XCTAssertNotNil(code(card("", root: #"{"type":"grid","id":"g","columns":-0,"children":[]}"#)), "-0 is not a u8")
     }
 
     /// On documents without duplicate keys the reader builds the same values JSONSerialization does.
