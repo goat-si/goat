@@ -193,3 +193,4 @@ Review round 1 (codex gpt-6.1-terra xhigh) at 4f19d9d10f, FAIL:
 - P17B-07: a saved check-in reads the routines again in place. The list stays on screen while it reads and on a failed read, without the loading line (RN MobileBotCheckInForm.tsx:96-106).
 
 Red: GoatBotRoutineCrudTests ran 17 tests with 3 failures, then 1 after P17B-06, then 0.
+- Relay step 3 at 891f81316f: on iOS 27 a confirmation dialog in the Home sheet is drawn as an anchored popover with no Cancel. RN's Dialog.confirm is a system alert with Cancel first (apps/mobile/src/components/ui/Dialog.tsx:10-19). Delete routine and Run now are now system alerts built from GoatBotConfirmAlert, and each confirm action carries the routine it was shown for. Red: 20 tests, 2 failures (the source check), then 0.
