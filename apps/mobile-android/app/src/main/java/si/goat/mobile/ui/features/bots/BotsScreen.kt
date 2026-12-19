@@ -2,7 +2,9 @@ package si.goat.mobile.ui.features.bots
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -21,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.core.*
 import si.goat.mobile.ui.components.fleet.FleetSwitcherSheet
@@ -29,7 +32,7 @@ import si.goat.mobile.ui.theme.GoatTheme
 /** RN features/workspace/BotsTabScreen.tsx:780-976. */
 @Composable
 internal fun BotsScreen(coreClient: GoatCoreClient, state: BotsTabState, onOpenPairing: (() -> Unit)?,
-    onManageMachines: (() -> Unit)?, modifier: Modifier = Modifier) {
+    onManageMachines: (() -> Unit)?, modifier: Modifier = Modifier, bottomClearance: Dp = 0.dp) {
     val workspace by coreClient.workspace.collectAsStateWithLifecycle()
     val rosterClient = coreClient as? GoatBotRosterClient
     val emptyRoster = remember { mutableStateOf(BotRosterSnapshot()) }
@@ -93,6 +96,8 @@ internal fun BotsScreen(coreClient: GoatCoreClient, state: BotsTabState, onOpenP
         } else {
             BotsPairCard(onOpenPairing, Modifier.padding(horizontal = 16.dp, vertical = 16.dp))
         }
+        // RN BotsTabScreen.tsx:457-466, 784-787: scroll the final item above floating chrome.
+        Spacer(Modifier.height(bottomClearance))
     }
     if (state.fleetSheetOpen) FleetSwitcherSheet(machines = machines, selectedId = state.fleetState.selectedMachineId,
         pinnedIds = state.fleetState.pinnedIds, recentIds = state.fleetState.recentIds, allowAllOption = true,

@@ -46,6 +46,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -458,6 +459,8 @@ private fun CompactBottomBarWorkspace(
                 onOpenPairing = onOpenPairing,
                 onOpenThread = onOpenThread,
                 onSelectLibrarySection = onSelectLibrarySection,
+                // Scaffold places its 56 dp FAB 16 dp above the reserved bottom bar.
+                botsBottomClearance = 72.dp,
             )
         }
     }
@@ -512,6 +515,7 @@ internal fun TabContentHost(
     onOpenPairing: () -> Unit,
     onOpenThread: (String) -> Unit,
     onSelectLibrarySection: (LibrarySectionId?) -> Unit,
+    botsBottomClearance: Dp = 0.dp,
 ) {
     when (selectedTab) {
         WorkspaceTab.BOTS -> {
@@ -523,6 +527,7 @@ internal fun TabContentHost(
             state = botsState,
             onOpenPairing = if (botsState.canPair()) ({ navigator.openSettings(requireNotNull(si.goat.mobile.navigation.GoatRoute.settingsPageRoute(si.goat.mobile.navigation.GoatRouteName.SettingsEnvironmentNew))) }) else null,
             onManageMachines = manage,
+            bottomClearance = botsBottomClearance,
         )
         }
 

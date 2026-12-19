@@ -301,3 +301,22 @@ Evidence: headless Robolectric renders on the demo launch, Light and Dark, uploa
   `node scripts/check-discipline.ts origin/goat2_native_android_trunk HEAD` reported 0 findings;
   changed Kotlin files peak at 586 lines. NOT RUN: the six opt-in render tests per flavor, emulator UI,
   live host and independent review (lead owns it).
+- 2026-12-19: N10-103/104 follow-up: test a shared fleet selection cleared by a second
+  consumer, and compare the final roster row and pin against the shell's floating control.
+  The N10-104 Robolectric baseline failed: row bottom 797 dp and pin bottom 783 dp exceeded
+  the floating control top at 739 dp. The compact shell reserves its bottom bar separately;
+  its 56 dp floating button and 16 dp gap require scroll clearance above that bar.
+  N10-103 red run: expected the default roster machine after another consumer chose All,
+  but the roster still reported the previously selected machine (1 test failed).
+  The first combined gate's contact-sheet task ran 40 tests with 1 failure: a prior test's
+  Threads window remained visible in the new geometry test. Clearing old windows did not
+  resolve the full-suite failure, so the geometry assertion now runs in the existing in-shell
+  render test after expanding and fully scrolling the roster. The gate is rerun with `--no-parallel`.
+  The focused Bots state suite passed 14 tests with no failures or skips. The in-shell render
+  test passed in Light and Dark, including the last-row and pin clearance assertion; all 20
+  generated Bots images were inspected. The discipline check reported 0 findings.
+  The final locked `--no-parallel` gate exited 0: Dev, Preview and Production Debug each
+  reported 1,035 tests, 0 failures, 0 errors and 6 opt-in skips; Dev and Production were
+  up-to-date from the preceding run. Contact sheets ran 39 tests with no failures or skips,
+  and Preview Debug assembly succeeded. All 20 regenerated images were inspected.
+  NOT RUN: the six opt-in render tests per flavor, emulator/device and live-host tests.

@@ -71,7 +71,7 @@ class BotsContactSheetTest {
         return bitmap
     }
 
-    @Test fun renderBotsStatesInBothThemes() {
+    @Test fun lastRosterRowClearsFloatingControlAtBottom() {
         for (theme in listOf(AppThemeMode.LIGHT, AppThemeMode.DARK)) {
             val intent = Intent(ApplicationProvider.getApplicationContext(), MainActivity::class.java)
                 .putExtra(DemoLaunch.EXTRA_DEMO, true)
@@ -104,9 +104,15 @@ class BotsContactSheetTest {
             ui.assertShows("Android Release Bot")
             ui.click("Show more (2)")
             ui.assertShows("Show less")
-            scroll(ui, 1200f)
+            scroll(ui, 100_000f)
             shot("expanded")
-            scroll(ui, -1200f)
+            val bounds = AdaptiveTestSupport(ui)
+            val pin = bounds.boundsDp("Pin Bot 8")
+            val row = bounds.boundsDp("Open Bot 8. Member bot")
+            val floatingControl = bounds.boundsDp("New thread")
+            assertTrue("Last row bottom ${row.bottom}, pin bottom ${pin.bottom}; floating control top ${floatingControl.top}",
+                maxOf(row.bottom, pin.bottom) <= floatingControl.top)
+            scroll(ui, -100_000f)
             client.setPreviewBotRoster(roster.copy(entries = roster.entries.take(1)))
             ui.assertShows("Main assistant")
             shot("only")
