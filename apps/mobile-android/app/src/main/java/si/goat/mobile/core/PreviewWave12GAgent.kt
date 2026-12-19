@@ -17,6 +17,7 @@ import si.goat.mobile.features.agentawareness.TurnRun
  */
 internal class PreviewWave12GAgent(
     private val previewRepository: PreviewAgentAwarenessRepository = PreviewAgentAwarenessRepository(),
+    private val nowMs: () -> Long = System::currentTimeMillis,
 ) : Wave12GAgentCoreCalls {
     override suspend fun loadAgentMentionCandidates(query: MentionQuery): CoreValueResult<List<TriggerCandidate>> =
         CoreValueResult.Success(previewRepository.mentionCandidates(query))
@@ -57,15 +58,18 @@ internal class PreviewWave12GAgent(
             onFailure = { CoreValueResult.Failure(it.message ?: "Could not force stop the agent") },
         )
 
-    override suspend fun loadThreadAgentAwareness(threadId: String): CoreValueResult<ThreadAgentAwarenessSnapshot> =
-        CoreValueResult.Success(
+    override suspend fun loadThreadAgentAwareness(threadId: String): CoreValueResult<ThreadAgentAwarenessSnapshot> {
+        val now = nowMs()
+        val runStartedAtMs = now - PREVIEW_RUN_OFFSET_MS
+        val testsStartedAtMs = runStartedAtMs + PREVIEW_TESTS_START_DELAY_MS
+        return CoreValueResult.Success(
             ThreadAgentAwarenessSnapshot(
                 threadId = threadId,
                 runs = listOf(
                     TurnRun(
                         id = "run-preview-1",
                         ordinal = 1,
-                        startedAtMs = 1_700_000_000_000L,
+                        startedAtMs = runStartedAtMs,
                         active = true,
                     ),
                 ),
@@ -75,8 +79,8 @@ internal class PreviewWave12GAgent(
                         label = "Code reviewer",
                         runId = "run-preview-1",
                         status = SubagentStatus.RUNNING,
-                        startedAtMs = 1_700_000_001_000L,
-                        updatedAtMs = 1_700_000_010_000L,
+                        startedAtMs = now - PREVIEW_REVIEW_STARTED_OFFSET_MS,
+                        updatedAtMs = now - PREVIEW_REVIEW_UPDATED_OFFSET_MS,
                         childThreadId = "thread-child-review",
                     ),
                     SubagentEntry(
@@ -84,8 +88,8 @@ internal class PreviewWave12GAgent(
                         label = "Test runner",
                         runId = "run-preview-1",
                         status = SubagentStatus.COMPLETED,
-                        startedAtMs = 1_700_000_000_500L,
-                        updatedAtMs = 1_700_000_008_000L,
+                        startedAtMs = testsStartedAtMs,
+                        updatedAtMs = testsStartedAtMs + PREVIEW_TESTS_DURATION_MS,
                         childThreadId = "thread-child-tests",
                     ),
                 ),
@@ -108,4 +112,13 @@ internal class PreviewWave12GAgent(
                 queuedCount = 0,
             ),
         )
+    }
+
+    private companion object {
+        private const val PREVIEW_RUN_OFFSET_MS = 42_000L
+        private const val PREVIEW_REVIEW_STARTED_OFFSET_MS = 20_000L
+        private const val PREVIEW_REVIEW_UPDATED_OFFSET_MS = 2_000L
+        private const val PREVIEW_TESTS_START_DELAY_MS = 500L
+        private const val PREVIEW_TESTS_DURATION_MS = 7_500L
+    }
 }
