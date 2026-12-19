@@ -2,6 +2,7 @@ package si.goat.mobile.ui.features.threads
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -10,6 +11,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import si.goat.mobile.core.CoreActionResult
+import si.goat.mobile.core.CoreConnectionState
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.FleetHubClient
 import si.goat.mobile.core.FleetSelectionState
@@ -36,6 +38,9 @@ class ThreadsViewModel(
     private data class LocalThreadsState(
         val isSearchOpen: Boolean = false,
         val searchQuery: String = "",
+        val isSearchPending: Boolean = false,
+        val searchFailed: Boolean = false,
+        val messageMatchedThreadIds: Set<String>? = null,
         val isLoadingMore: Boolean = false,
         val undoArchive: UndoArchiveState? = null,
         val feedbackMessage: String? = null,
@@ -55,6 +60,7 @@ class ThreadsViewModel(
     private val seams = MutableStateFlow(SeamSnapshot())
     private val hubIdFlow: StateFlow<String?> = (coreClient as? FleetHubClient)?.fleetHubId
         ?: MutableStateFlow(null)
+    private var messageSearchJob: Job? = null
 
     private val filtersCombined = combine(
         fleetSelectionStore.stateFlow,
@@ -104,16 +110,98 @@ class ThreadsViewModel(
 
     /** RN features/workspace/ThreadsTabHeader.tsx:62-66. */
     fun cancelSearch() {
-        local.update { it.copy(isSearchOpen = false, searchQuery = "") }
+        messageSearchJob?.cancel()
+        messageSearchJob = null
+        local.update {
+            it.copy(
+                isSearchOpen = false,
+                searchQuery = "",
+                isSearchPending = false,
+                searchFailed = false,
+                messageMatchedThreadIds = null,
+            )
+        }
     }
 
     fun updateSearchQuery(query: String) {
-        local.update { it.copy(searchQuery = query) }
+        messageSearchJob?.cancel()
+        messageSearchJob = null
+        val trimmed = query.trim()
+        val envIds = coreClient.workspace.value.hosts
+            .filter { it.isOnline }
+            .map { it.id }
+        if (trimmed.isEmpty() || envIds.isEmpty()) {
+            local.update {
+                it.copy(
+                    searchQuery = query,
+                    isSearchPending = false,
+                    searchFailed = false,
+                    messageMatchedThreadIds = null,
+                )
+            }
+            return
+        }
+        local.update {
+            it.copy(
+                searchQuery = query,
+                isSearchPending = true,
+                searchFailed = false,
+                messageMatchedThreadIds = null,
+            )
+        }
+        messageSearchJob = scope.launch {
+            try {
+                when (val result = coreClient.searchThreadMessages(envIds, trimmed)) {
+                    is CoreValueResult.Success -> {
+                        val matched = result.value.mapTo(HashSet()) { it.threadId }
+                        local.update { current ->
+                            if (current.searchQuery != query) current
+                            else current.copy(
+                                isSearchPending = false,
+                                searchFailed = false,
+                                messageMatchedThreadIds = matched,
+                            )
+                        }
+                    }
+
+                    is CoreValueResult.Failure -> {
+                        local.update { current ->
+                            if (current.searchQuery != query) current
+                            else current.copy(
+                                isSearchPending = false,
+                                searchFailed = !result.isUnavailable,
+                                messageMatchedThreadIds = null,
+                            )
+                        }
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                local.update { current ->
+                    if (current.searchQuery != query) current
+                    else current.copy(
+                        isSearchPending = false,
+                        searchFailed = true,
+                        messageMatchedThreadIds = null,
+                    )
+                }
+            }
+        }
     }
 
     /** RN features/workspace/ThreadsTabHeader.tsx:110-113 — clears query while search stays open. */
     fun clearSearchQuery() {
-        local.update { it.copy(searchQuery = "") }
+        messageSearchJob?.cancel()
+        messageSearchJob = null
+        local.update {
+            it.copy(
+                searchQuery = "",
+                isSearchPending = false,
+                searchFailed = false,
+                messageMatchedThreadIds = null,
+            )
+        }
     }
 
     /** RN features/home/home-list-options.ts:92-94 — writes to shared FleetSelectionStore. */
@@ -156,7 +244,16 @@ class ThreadsViewModel(
     }
 
     fun resetFilters() {
-        local.update { it.copy(searchQuery = "") }
+        messageSearchJob?.cancel()
+        messageSearchJob = null
+        local.update {
+            it.copy(
+                searchQuery = "",
+                isSearchPending = false,
+                searchFailed = false,
+                messageMatchedThreadIds = null,
+            )
+        }
         fleetSelectionStore.select(null)
         filterStore.selectProject(null)
     }
@@ -300,19 +397,30 @@ class ThreadsViewModel(
             selectedMachineId = selectedMachineId,
             selectedProjectKey = effectiveProjectKey,
             hostLabelsById = hostLabelsById,
+            messageMatchedThreadIds = localState.messageMatchedThreadIds,
         )
-        val runningTerminalsCount = seamState.terminals?.let { allTerminals ->
-            val scoped = allTerminals.filter {
-                terminalMatchesMachine(selectedMachineId, it.environmentId, it.threadId)
-            }
-            countRunningTerminals(scoped.map { it.status })
+        val connectedMachines = connectedMachinesForTerminals(machines, selectedMachineId)
+        val connectedIds = connectedMachines.mapTo(HashSet()) { it.id }
+        val scopedTerminals = seamState.terminals.orEmpty().filter { terminal ->
+            terminal.environmentId in connectedIds &&
+                terminalMatchesMachine(selectedMachineId, terminal.environmentId, terminal.threadId)
         }
+        val runningTerminalsCount = seamState.terminals?.let {
+            countRunningTerminals(scopedTerminals.map { t -> t.status })
+        }
+        val hasLoadedSnapshot = workspace.connectionState is CoreConnectionState.Connected &&
+            !workspace.isLoading &&
+            !workspace.isOffline
         return ThreadsUiState(
             connectionState = workspace.connectionState,
             isOffline = workspace.isOffline,
             isLoading = workspace.isLoading,
+            isLoadingConnections = workspace.connectionState is CoreConnectionState.Unbound && workspace.isLoading,
+            hasLoadedShellSnapshot = hasLoadedSnapshot,
             isSearchOpen = localState.isSearchOpen,
             searchQuery = localState.searchQuery,
+            isSearchPending = localState.isSearchPending,
+            searchFailed = localState.searchFailed,
             fleetMachines = machines,
             selectedMachineId = selectedMachineId,
             fleetPinnedIds = filters.fleet.pinnedIds,
@@ -322,6 +430,8 @@ class ThreadsViewModel(
             selectedProjectKey = filters.projectKey,
             terminalsSelected = filters.tabFilter == ThreadsTabFilter.TERMINALS,
             runningTerminalsCount = runningTerminalsCount,
+            terminalRoster = scopedTerminals,
+            connectedTerminalMachines = connectedMachines,
             allThreads = workspace.threads,
             flatThreads = filtered,
             hasMorePages = workspace.threadPagination.hasMore,
