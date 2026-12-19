@@ -30,6 +30,8 @@ class DecisionsContactSheetTest {
         for (dark in listOf(false, true)) {
             val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
             val client = PreviewGoatCoreClient()
+            val loaded = client.inboxQueue.value
+            client.setPreviewInboxQueue(loaded.copy(isLoading = true))
             val registry = GoatDestinationRegistry().apply {
                 registerWorkspaceDestinations(client, ThreadDraftStore(), true) { null }
             }
@@ -42,6 +44,9 @@ class DecisionsContactSheetTest {
             val ui = ComposeWindowDriver()
             ui.settle()
             check(navigator.navigate(GoatRoute.Decisions))
+            ui.settle()
+            ui.assertShows("Loading decisions…")
+            client.setPreviewInboxQueue(loaded)
             ui.settle()
             ui.assertShows("Pending questions, approvals and decisions from threads.")
             ui.assertShows("Run the release verification command.")

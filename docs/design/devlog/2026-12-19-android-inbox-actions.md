@@ -252,3 +252,8 @@ the post-merge contact-sheet run failed at the assertion after reordering
 (`DecisionsContactSheetTest.kt:64`). The screen now retains the selected ID
 while the request exists and selects the next item on Skip. NOT RUN: that
 regression's green result, final-head gate, and final-head image inspection.
+RN `useDecisionInbox.ts:155-167` holds the first selection until initial
+loading settles. The contact-sheet regression now also opens with a loading
+snapshot and expects `Loading decisions…`; it failed there before the fix
+(`DecisionsContactSheetTest.kt:48`). The route now defers its first selection
+while loading. NOT RUN: the green run of both loading and focus cases.

@@ -83,9 +83,11 @@ internal fun DecisionsRouteScreen(coreClient: GoatCoreClient) {
     val actionState by (session.actions?.actions?.collectAsStateWithLifecycle() ?: emptyActions)
     val ordered = queue.items.filterNot { it.id in session.skipped } +
         session.skipped.mapNotNull { id -> queue.items.find { it.id == id } }
-    val item = queue.checkingItem?.takeUnless { it.id in session.skipped }
-        ?: session.selectedId?.let { id -> ordered.find { it.id == id } }
-        ?: ordered.firstOrNull()
+    val item = if (queue.isLoading && session.selectedId == null && queue.checkingItem == null) null else {
+        queue.checkingItem?.takeUnless { it.id in session.skipped }
+            ?: session.selectedId?.let { id -> ordered.find { it.id == id } }
+            ?: ordered.firstOrNull()
+    }
     LaunchedEffect(item?.id) { session.selectedId = item?.id }
     val colors = GoatTheme.colors
     Column(Modifier.fillMaxSize().background(colors.screen).windowInsetsPadding(WindowInsets.statusBars)) {
