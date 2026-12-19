@@ -128,9 +128,12 @@ internal class LiveGoatCoreClientRuntime(
         return active?.socketId == socketId || pending == socketId
     }
 
-    fun markUserDisconnected(environmentId: String) = synchronized(dialLock(environmentId)) {
+    fun disconnect(environmentId: String): AttachedSocket? = synchronized(dialLock(environmentId)) {
         reconnect.markUserDisconnected(environmentId)
+        managedHosts.add(environmentId)
+        val attached = removeAttachedSocket(environmentId)
         pendingSockets.remove(environmentId)?.let { bridge.closePenSocket(it, 1000, "user_disconnect") }
+        attached
     }
 
     fun clearUserDisconnected(environmentId: String) = reconnect.clearUserDisconnected(environmentId)
@@ -175,8 +178,7 @@ internal class LiveGoatCoreClientRuntime(
         return attachedSockets.values.firstOrNull()
     }
 
-    fun removeAttachedSocket(environmentId: String): AttachedSocket? {
-        pendingSockets.remove(environmentId)
+    private fun removeAttachedSocket(environmentId: String): AttachedSocket? {
         connectedSocketIdsByEnv.remove(environmentId)
         return attachedSockets.remove(environmentId)
     }

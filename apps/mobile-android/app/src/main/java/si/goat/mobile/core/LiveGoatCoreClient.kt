@@ -263,8 +263,7 @@ class LiveGoatCoreClient(
     }
 
     override suspend fun disconnectHost(hostId: String): CoreActionResult {
-        runtime.markUserDisconnected(hostId)
-        val attached = runtime.removeAttachedSocket(hostId)
+        val attached = runtime.disconnect(hostId)
         if (attached != null) {
             bridge.closePenSocket(attached.socketId, 1000, "user_disconnect")
             bridge.onSocketClosed(hostId, attached.socketId, attached.attachmentEpoch, 1000, "user_disconnect", clockMs())

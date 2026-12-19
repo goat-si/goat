@@ -102,4 +102,21 @@ class LiveHostRecoveryTest {
         runCurrent()
         assertFalse(client.workspace.value.hosts.single { it.id == "a" }.isOnline)
     }
+
+    @Test fun lateConnectedAfterDisconnectCannotEnableAutomaticRetry() = runTest {
+        val bridge = FakeNativeClientBridge()
+        val client = LiveGoatCoreClient(PenChannel.DEV, bridge, Store(), UnconfinedTestDispatcher(testScheduler))
+        val id = bridge.openedManagedSockets.first().second.socketId
+        val connected = NativeClientChange(kind = NativeChangeKind.SOCKET_STATE_CHANGED,
+            environmentId = "a", socketId = id, connected = true, revision = 1L)
+        bridge.rpcResponder = { true to "{}" }
+        bridge.emitChange(connected)
+        runCurrent()
+        client.disconnectHost("a")
+        bridge.emitChange(connected.copy(revision = 2L))
+        client.onNetworkAvailable()
+        runCurrent()
+        assertFalse(client.workspace.value.hosts.single { it.id == "a" }.isOnline)
+        assertEquals(1, bridge.openedManagedSockets.count { it.first == "a" })
+    }
 }
