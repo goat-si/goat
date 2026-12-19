@@ -69,11 +69,12 @@ public struct ThreadGitProgressPresentation: Equatable, Sendable {
         store.recordFailure(title: "Unable to open \(terms.shortLabel)", description: nil, for: thread)
     }
 
-    /// RN `openPullRequest ? openPullRequest(url) : tryOpenExternalUrl(url)` (`GitActionProgressOverlay.tsx:43-50`):
-    /// without an in-app opener Open PR still shows and opens the URL outside the app.
+    /// RN `openPullRequest ? openPullRequest(url) : tryOpenExternalUrl(url)` (`GitActionProgressOverlay.tsx:43-50`),
+    /// and RN's openPullRequest itself opens the URL when native routing cannot (`useOpenPullRequest.ts:23-36`): Open PR
+    /// opens the URL outside the app without an in-app opener or when the in-app route refuses it (P15C-11).
     static func opener(inApp: ((String) -> Bool)?, external: @escaping (URL) -> Void) -> (String) -> Bool {
-        if let inApp { return inApp }
         return { url in
+            if inApp?(url) == true { return true }
             guard let target = URL(string: url) else { return false }
             external(target)
             return true
