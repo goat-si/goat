@@ -20,7 +20,11 @@ data class InboxQueueItem(
     val threadId: String = "",
     val detail: String? = null,
     val routing: InboxRouting = InboxRouting(),
-    val approvalOptions: List<InboxApprovalOption> = emptyList(),
+    val approvalOptions: List<InboxApprovalOption> = if (kind == InboxQueueKind.APPROVAL) listOf(
+        InboxApprovalOption("accept", "Allow once"),
+        InboxApprovalOption("acceptForSession", "Allow session"),
+        InboxApprovalOption("decline", "Decline"),
+    ) else emptyList(),
     val questions: List<InboxQuestion> = emptyList(),
     val routedToAgent: Boolean = false,
 )

@@ -10,7 +10,7 @@ internal fun previewInboxQueue(): InboxQueueSnapshot {
         InboxQueueItem("approval", InboxQueueKind.APPROVAL, first, office, "Release checks", "Run release checks",
             detail = "Run the release verification command.",
             approvalOptions = listOf(InboxApprovalOption("accept", "Allow once"),
-                InboxApprovalOption("accept_session", "Allow for this session"),
+                InboxApprovalOption("acceptForSession", "Allow session"),
                 InboxApprovalOption("decline", "Decline"))),
         InboxQueueItem("question", InboxQueueKind.QUESTION, first, office, "Release checks", "Choose release settings",
             questions = listOf(InboxQuestion("channel", "Which channel?", listOf("Preview", "Stable")),
