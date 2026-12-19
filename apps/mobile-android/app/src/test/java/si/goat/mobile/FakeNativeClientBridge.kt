@@ -68,6 +68,7 @@ internal class FakeNativeClientBridge : NativeClientBridge {
     var pairOpenCount: Int = 0
     var newIdentityCount: Int = 0
     var pairOpenError: Throwable? = null
+    var openManagedSocketError: Throwable? = null
     var metrics: FfiBoundaryMetricsSnapshot = FfiBoundaryMetricsSnapshot(
         rustInternalEventsTotal = 42L,
         ffiCallsTotal = 4L,
@@ -125,6 +126,7 @@ internal class FakeNativeClientBridge : NativeClientBridge {
 
     override fun openManagedSocket(environmentId: String, options: PenOpenSocketRequest, nowMs: Long) {
         openedManagedSockets.add(environmentId to options)
+        openManagedSocketError?.let { throw it }
     }
 
     override fun attachSocket(environmentId: String, socketId: String, nowMs: Long): Long = 1L

@@ -74,6 +74,7 @@ internal class LiveGoatCoreClientRuntime(
     val frames = LiveGoatCoreClientFrames(
         workspaceFlow = workspaceFlow,
         threadFlows = threadFlows,
+        streamingDeltaFlows = streamingDeltaFlows,
         latestSeqByThread = latestSeqByThread,
         defaultThreadSnapshot = ::defaultThreadSnapshot,
         isConnected = ::isConnected,
@@ -86,6 +87,7 @@ internal class LiveGoatCoreClientRuntime(
         bridge = bridge,
         workspaceFlow = workspaceFlow,
         threadFlows = threadFlows,
+        streamingDeltaFlows = streamingDeltaFlows,
         latestSeqByThread = latestSeqByThread,
         frames = frames,
         hostLookup = hostLookup,
@@ -350,7 +352,7 @@ internal class LiveGoatCoreClientRuntime(
             attachmentEpoch == 0L || active.attachmentEpoch <= attachmentEpoch
         }
         val matchesPending = alreadyRemovedPending || (pendingId != null && (socketId.isBlank() || pendingId == socketId))
-        if (!matchesActive && !matchesPending && (active != null || pendingId != null)) return
+        if (!matchesActive && !matchesPending) return
         // If a pending dial failed while an older socket is still actively connected, leave the active socket intact.
         if (!matchesActive && active != null) {
             if (pendingId != null && (socketId.isBlank() || pendingId == socketId)) {
@@ -367,6 +369,12 @@ internal class LiveGoatCoreClientRuntime(
         }
         subscribedThreads.removeAll { key ->
             HostScopedThreadId.parse(key, activeEnvironmentId.orEmpty()).environmentId == envId
+        }
+        for ((scopedKey, flow) in threadFlows) {
+            if (HostScopedThreadId.parse(scopedKey, activeEnvironmentId.orEmpty()).environmentId == envId) {
+                streamingDeltaFlows[scopedKey]?.value = ""
+                flow.update { current -> current?.copy(isStreaming = false, isOffline = true) }
+            }
         }
         rpc.failPendingRpcsForEnvironment(envId, "Host connection closed (${closeCode ?: 1006}).")
         frames.fleetState.markHubDisconnected(envId)
@@ -399,6 +407,8 @@ internal class LiveGoatCoreClientRuntime(
     fun onHostConnected(attached: AttachedSocket) {
         subscribeOnHost("ws:cards:${attached.environmentId}", attached.environmentId, LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS, null)
         subscribeOnHost("ws:projects:${attached.environmentId}", attached.environmentId, LiveGoatCoreClient.TOPIC_SUBSCRIBE_PROJECTS, null)
+        subscribeOnHost("ws:providers:${attached.environmentId}", attached.environmentId, LiveGoatCoreClient.TOPIC_SUBSCRIBE_PROVIDERS, null)
+        subscribeOnHost("ws:usage:${attached.environmentId}", attached.environmentId, LiveGoatCoreClient.TOPIC_SUBSCRIBE_USAGE, null)
         subscribeOnHost("ws:inbox:${attached.environmentId}", attached.environmentId, LiveGoatCoreClient.TOPIC_SUBSCRIBE_INBOX, null)
         subscribeOnHost("ws:fleet:${attached.environmentId}", attached.environmentId, LiveGoatCoreClient.TOPIC_SUBSCRIBE_FLEET, null)
         subscribeOnHost("ws:status:${attached.environmentId}", attached.environmentId, LiveGoatCoreClient.TOPIC_SUBSCRIBE_HOST_STATUS, null)
@@ -452,6 +462,8 @@ internal class LiveGoatCoreClientRuntime(
                     }
                     base.copy(isStreaming = false, items = nextItems)
                 }
+            } else {
+                threadFlows[scopedId]?.update { current -> current?.copy(isStreaming = false) }
             }
         } else {
             deltaFlow.update { it + change.text }

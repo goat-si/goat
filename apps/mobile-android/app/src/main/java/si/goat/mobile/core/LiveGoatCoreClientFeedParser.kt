@@ -29,6 +29,8 @@ internal object LiveGoatCoreClientFeedParser {
         val suppressedInputIds = HashSet<String>()
         val runStartMsById = LinkedHashMap<String, Long>()
         val runFinishMsById = LinkedHashMap<String, Long>()
+        val openRunIds = LinkedHashSet<String>()
+        var sawRunLifecycle = false
 
         for (i in 0 until array.length()) {
             val obj = array.optJSONObject(i) ?: continue
@@ -36,15 +38,25 @@ internal object LiveGoatCoreClientFeedParser {
             val tsMs = extractTimestampMs(obj)
             when {
                 tag == "run.started" -> {
+                    sawRunLifecycle = true
                     val rid = obj.optNonNullString("runId").trim()
-                    if (rid.isNotEmpty() && tsMs != null && !runStartMsById.containsKey(rid)) {
-                        runStartMsById[rid] = tsMs
+                    if (rid.isNotEmpty()) {
+                        openRunIds.add(rid)
+                        if (tsMs != null && !runStartMsById.containsKey(rid)) {
+                            runStartMsById[rid] = tsMs
+                        }
                     }
                 }
                 tag == "run.finished" -> {
+                    sawRunLifecycle = true
                     val rid = obj.optNonNullString("runId").trim()
-                    if (rid.isNotEmpty() && tsMs != null) {
-                        runFinishMsById[rid] = tsMs
+                    if (rid.isNotEmpty()) {
+                        openRunIds.remove(rid)
+                        if (tsMs != null) {
+                            runFinishMsById[rid] = tsMs
+                        }
+                    } else {
+                        openRunIds.clear()
                     }
                 }
                 tag == "request.opened" -> {
@@ -101,7 +113,13 @@ internal object LiveGoatCoreClientFeedParser {
             )
         }
         // Reverse chronological page into newest-first order for Compose LazyColumn(reverseLayout = true).
-        return ParsedThreadPage(items = result.asReversed(), maxSeq = maxSeq, runBoundaries = boundaries)
+        return ParsedThreadPage(
+            items = result.asReversed(),
+            maxSeq = maxSeq,
+            runBoundaries = boundaries,
+            sawRunLifecycle = sawRunLifecycle,
+            hasOpenRun = openRunIds.isNotEmpty(),
+        )
     }
 
     fun applyRequestResolution(obj: JSONObject, target: MutableList<ThreadFeedItem>) {
@@ -294,12 +312,26 @@ internal object LiveGoatCoreClientFeedParser {
         return LiveGoatCoreClientItemParser.parseFlatFeedItem(obj, index, timestampLabel, runId, tsMs)
     }
 
-    /** Reduces markdown to plain words on one line, matching RN `goatBotPlainLine.ts:5-14` (`N13-306`). */
+    /**
+     * Reduces markdown and inline HTML to plain words on one line (`N13-306` + P2 thread preview):
+     * strips code fences, HTML tags (including truncated trailing tags), closed and truncated
+     * markdown links (`[label](url...`), heading/quote/list prefixes, emphasis/code marks, and pipes.
+     */
     fun plainLine(markdown: String): String {
         if (markdown.isBlank()) return ""
         return markdown
             .replace(CODE_FENCE_REGEX, " ")
+            .replace(HTML_BLOCK_TAG_REGEX, " ")
+            .replace(HTML_TAG_REGEX, "")
+            .replace(UNCLOSED_HTML_TAG_REGEX, "")
+            .replace("&nbsp;", " ")
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
             .replace(LINK_IMAGE_REGEX, "$1")
+            .replace(UNCLOSED_LINK_IMAGE_REGEX, "$1")
             .replace(BLOCK_PREFIX_REGEX, "")
             .replace(EMPHASIS_CODE_REGEX, "")
             .replace('|', ' ')
@@ -330,7 +362,14 @@ internal object LiveGoatCoreClientFeedParser {
         if (isNull(key)) "" else optString(key, "")
 
     private val CODE_FENCE_REGEX = Regex("```[^\\n]*\\n?")
+    private val HTML_BLOCK_TAG_REGEX = Regex(
+        "</?(?:div|p|br|li|ul|ol|tr|td|th|table|h[1-6]|section|article|header|footer|blockquote|pre|hr)\\b[^>]*>",
+        RegexOption.IGNORE_CASE,
+    )
+    private val HTML_TAG_REGEX = Regex("</?[a-zA-Z!][^>]*>")
+    private val UNCLOSED_HTML_TAG_REGEX = Regex("</?[a-zA-Z!][^>]*$")
     private val LINK_IMAGE_REGEX = Regex("!?\\[([^\\]]*)\\]\\([^)]*\\)")
+    private val UNCLOSED_LINK_IMAGE_REGEX = Regex("!?\\[([^\\]]*)\\]\\([^)]*$")
     private val BLOCK_PREFIX_REGEX = Regex("^[ \\t]{0,3}(?:#{1,6}\\s+|>\\s?|[-*+]\\s+|\\d+[.)]\\s+)", RegexOption.MULTILINE)
     private val EMPHASIS_CODE_REGEX = Regex("\\*\\*|__|~~|[*`]")
     private val WHITESPACE_REGEX = Regex("\\s+")

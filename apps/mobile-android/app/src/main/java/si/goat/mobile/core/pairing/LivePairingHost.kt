@@ -2,14 +2,18 @@ package si.goat.mobile.core.pairing
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import si.goat.mobile.core.CoreActionResult
 import si.goat.mobile.core.CoreConnectionState
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.LiveGoatCoreClientPairing
+import si.goat.mobile.core.PairingLinkParser
 import si.goat.mobile.core.WorkspaceSnapshot
 
 /**
@@ -31,6 +35,9 @@ internal class LivePairingHost(
 
     @Volatile
     private var rememberedHubId: String? = null
+
+    private val _accountSession = MutableStateFlow(AccountSessionSnapshot())
+    override val accountSession: StateFlow<AccountSessionSnapshot> = _accountSession.asStateFlow()
 
     override val connections: StateFlow<PairingConnectionsSnapshot> = workspaceFlow
         .map { snapshot -> buildConnectionsSnapshot(snapshot) }
@@ -99,7 +106,53 @@ internal class LivePairingHost(
         pairingController.cancelActivePenPairing()
     }
 
-    override suspend fun verifyPenRoute(routeFor: String, payload: String?, resumeNodeId: String?): String? = null
+    override suspend fun verifyPenRoute(routeFor: String, payload: String?, resumeNodeId: String?): String? {
+        val target = routeFor.trim()
+        if (target.isEmpty()) return null
+        val expectedNodeId = pairingController.allHosts()
+            .firstOrNull { it.environmentId == target || it.nodeId == target }
+            ?.nodeId
+            ?: target
+        val resolvedNodeId = when {
+            !payload.isNullOrBlank() -> {
+                val parsed = PairingLinkParser.parse(payload)
+                    ?: return "This QR code is not a valid Pen pairing invite."
+                parsed.nodeId
+            }
+            !resumeNodeId.isNullOrBlank() -> resumeNodeId.trim()
+            else -> return null
+        }
+        return if (resolvedNodeId.isNotBlank() && resolvedNodeId != expectedNodeId) {
+            "This QR code belongs to a different machine."
+        } else {
+            null
+        }
+    }
+
+    override suspend fun beginAccountSignIn(): CoreActionResult {
+        _accountSession.update { it.copy(error = ACCOUNT_SIGN_IN_UNAVAILABLE_MESSAGE) }
+        return CoreActionResult.Unavailable(ACCOUNT_SIGN_IN_UNAVAILABLE_MESSAGE)
+    }
+
+    override suspend fun continueAccountSignIn(): CoreActionResult {
+        _accountSession.update { it.copy(error = ACCOUNT_SIGN_IN_UNAVAILABLE_MESSAGE) }
+        return CoreActionResult.Unavailable(ACCOUNT_SIGN_IN_UNAVAILABLE_MESSAGE)
+    }
+
+    override suspend fun cancelAccountSignIn(): CoreActionResult {
+        _accountSession.update { it.copy(browserFlow = AccountBrowserFlow.NONE, error = null) }
+        return CoreActionResult.Accepted
+    }
+
+    override suspend fun connectAccountMachine(nodeId: String): CoreActionResult {
+        _accountSession.update { it.copy(error = ACCOUNT_SIGN_IN_UNAVAILABLE_MESSAGE) }
+        return CoreActionResult.Unavailable(ACCOUNT_SIGN_IN_UNAVAILABLE_MESSAGE)
+    }
+
+    override suspend fun signOutAccount(): CoreActionResult {
+        _accountSession.update { it.copy(error = ACCOUNT_SIGN_IN_UNAVAILABLE_MESSAGE) }
+        return CoreActionResult.Unavailable(ACCOUNT_SIGN_IN_UNAVAILABLE_MESSAGE)
+    }
 
     override suspend fun listPenMachines(): CoreValueResult<PenMachinesSnapshot> {
         val machines = pairingController.allHosts().map { host ->
@@ -174,5 +227,7 @@ internal class LivePairingHost(
     companion object {
         private const val IDENTITY_WAIT_TIMEOUT_MS = 8_000L
         private const val IDENTITY_POLL_INTERVAL_MS = 100L
+        internal const val ACCOUNT_SIGN_IN_UNAVAILABLE_MESSAGE =
+            "GOAT Cloud sign-in is not attached on this build yet. Pair by scanning a QR code or pasting a pairing link."
     }
 }

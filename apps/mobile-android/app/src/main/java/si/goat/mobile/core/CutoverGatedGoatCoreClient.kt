@@ -94,7 +94,7 @@ class CutoverGatedGoatCoreClient(
             bots = emptyList(),
             threads = emptyList(),
             inboxItems = emptyList(),
-            librarySections = UnboundGoatCoreClient.DEFAULT_LIBRARY_SECTIONS,
+            librarySections = emptyList(),
             hosts = emptyList(),
             cacheSummary = ClientCacheSummary(),
             isOffline = false,
@@ -425,4 +425,14 @@ class CutoverGatedGoatCoreClient(
         gatedValue { it.setPullRequestWatched(prId, watched) }
     override suspend fun performPullRequestAction(prId: String, action: PrActionKind) =
         gatedValue { it.performPullRequestAction(prId, action) }
+
+    override suspend fun loadUsageSummary(
+        window: UsageWindowRequest,
+        environmentIds: Set<String>?,
+        refresh: Boolean,
+    ): CoreValueResult<UsageSnapshotData> = gatedValue { it.loadUsageSummary(window, environmentIds, refresh) }
+
+    override suspend fun refreshUsageLimits(
+        environmentIds: Set<String>?,
+    ): CoreValueResult<UsageSnapshotData> = gatedValue { it.refreshUsageLimits(environmentIds) }
 }

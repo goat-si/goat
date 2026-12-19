@@ -31,6 +31,7 @@ internal data class InboxResolutionMeta(
 internal class LiveGoatCoreClientFrames(
     private val workspaceFlow: MutableStateFlow<WorkspaceSnapshot>,
     private val threadFlows: ConcurrentHashMap<String, MutableStateFlow<ThreadDetailSnapshot?>>,
+    private val streamingDeltaFlows: ConcurrentHashMap<String, MutableStateFlow<String>>,
     private val latestSeqByThread: ConcurrentHashMap<String, Long>,
     private val defaultThreadSnapshot: (String) -> ThreadDetailSnapshot,
     private val isConnected: (String) -> Boolean,
@@ -51,6 +52,7 @@ internal class LiveGoatCoreClientFrames(
     private val pendingInboxParts = LinkedHashMap<String, PendingInboxParts>()
 
     val fleetState = LiveGoatCoreClientFleetState(clockMs)
+    val usageAndCatalog = LiveGoatCoreClientUsageAndCatalog(clockMs)
 
     private data class PendingInboxParts(
         val snapshotId: String,
@@ -89,6 +91,7 @@ internal class LiveGoatCoreClientFrames(
         }
         threadRequestTargets.entries.removeAll { it.value.first == environmentId }
         fleetState.clearEnvironment(environmentId)
+        usageAndCatalog.clearEnvironment(environmentId)
         publishCards()
         publishInbox()
         onFleetUpdated()
@@ -99,6 +102,8 @@ internal class LiveGoatCoreClientFrames(
         when (root.optString("type", "")) {
             "phone_hello" -> handlePhoneHello(environmentId, socketId, root)
             "projects" -> handleProjectsFrame(environmentId, root)
+            "providers" -> usageAndCatalog.handleProvidersFrame(environmentId, root)
+            "usage" -> usageAndCatalog.handleUsageFrame(environmentId, root)
             "fleet" -> if (fleetState.handleFleetFrame(environmentId, root)) onFleetUpdated()
             "fleet_summary" -> if (fleetState.handleFleetSummaryFrame(environmentId, root)) onFleetUpdated()
             "fleet_delta" -> if (fleetState.handleFleetDeltaFrame(environmentId, root)) onFleetUpdated()
@@ -219,6 +224,7 @@ internal class LiveGoatCoreClientFrames(
             ?: workspaceFlow.value.activeEnvironmentName
             ?: environmentId
         val nowMs = clockMs()
+        val settledThreadIds = ArrayList<String>()
         synchronized(cardsLock) {
             val envCards = cardsByEnv.getOrPut(environmentId) { LinkedHashMap() }
             val projectNames = projectNamesByEnv[environmentId].orEmpty()
@@ -226,7 +232,14 @@ internal class LiveGoatCoreClientFrames(
                 val parsed = parseThreadCard(environmentId, defaultEnvName, projectNames, card, nowMs) ?: continue
                 envCards[parsed.first.id] = parsed.first
                 parsed.second?.let { cardProjectIdByScopedId[parsed.first.id] = it }
+                if (!parsed.first.isRunning) settledThreadIds.add(parsed.first.id)
             }
+        }
+        for (scopedId in settledThreadIds) {
+            threadFlows[scopedId]?.update { current ->
+                if (current != null && current.isStreaming) current.copy(isStreaming = false) else current
+            }
+            streamingDeltaFlows[scopedId]?.value = ""
         }
         publishCards()
     }
@@ -301,7 +314,7 @@ internal class LiveGoatCoreClientFrames(
         for (obj in completedItems) {
             val status = obj.optString("status", "open").lowercase()
             if (status != "open") continue
-            val (item, meta) = parseDecisionItem(environmentId, envName, obj, nowMs) ?: continue
+            val (item, meta) = LiveGoatCoreClientProjections.parseDecisionItem(environmentId, envName, obj, nowMs) ?: continue
             projected.add(item)
             metas.add(meta)
         }
@@ -363,11 +376,11 @@ internal class LiveGoatCoreClientFrames(
                 }
                 "run.started" -> {
                     val rid = line.optNonNullString("runId").trim()
-                    if (rid.isNotEmpty() && tsMs != null && !runStartMsById.containsKey(rid)) runStartMsById[rid] = tsMs
+                    if (rid.isNotEmpty() && !runStartMsById.containsKey(rid)) runStartMsById[rid] = tsMs ?: clockMs()
                 }
                 "run.finished" -> {
                     val rid = line.optNonNullString("runId").trim()
-                    if (rid.isNotEmpty() && tsMs != null) runFinishMsById[rid] = tsMs
+                    if (rid.isNotEmpty()) runFinishMsById[rid] = tsMs ?: clockMs()
                 }
             }
         }
@@ -410,9 +423,15 @@ internal class LiveGoatCoreClientFrames(
                 starts = runStartMsById,
                 finishes = runFinishMsById,
             )
+            val nextStreaming = when {
+                hasRunBoundaryUpdates -> nextBoundaries.any { it.startedAtEpochMs != null && it.finishedAtEpochMs == null }
+                else -> base.isStreaming
+            }
+            if (hasRunBoundaryUpdates && !nextStreaming) streamingDeltaFlows[scopedId]?.value = ""
             base.copy(
                 items = merged,
                 runBoundaries = nextBoundaries,
+                isStreaming = nextStreaming,
                 isOffline = !isConnected(environmentId),
             )
         }
@@ -490,104 +509,6 @@ internal class LiveGoatCoreClientFrames(
 
     private fun JSONObject.optNonNullString(key: String): String =
         if (isNull(key)) "" else optString(key, "")
-
-    private fun parseDecisionItem(
-        environmentId: String,
-        envName: String,
-        obj: JSONObject,
-        nowMs: Long,
-    ): Pair<InboxItem, InboxResolutionMeta>? {
-        val itemId = obj.optString("id", "").trim()
-        if (itemId.isEmpty()) return null
-        val source = obj.optString("source", "pending_request").lowercase()
-        val rawKind = obj.optString("kind", "").lowercase()
-        if (rawKind == "usage_limit") return null
-        val fromObj = obj.optJSONObject("from")
-        val dockObj = obj.optJSONObject("dock")
-        val pendingObj = obj.optJSONObject("pending")
-        val rawThreadId = pendingObj?.optString("threadId", "").orEmpty().trim()
-            .ifEmpty { dockObj?.optString("threadId", "").orEmpty().trim() }
-            .ifEmpty { fromObj?.optString("threadId", "").orEmpty().trim() }
-        val requestId = pendingObj?.optString("requestId", "").orEmpty().trim()
-            .ifEmpty { dockObj?.optString("requestId", "").orEmpty().trim() }
-            .ifEmpty { itemId }
-
-        val questionsArr = pendingObj?.optJSONArray("questions")
-        val firstQuestion = questionsArr?.optJSONObject(0)
-        val firstQuestionId = firstQuestion?.optString("id", "")?.trim()?.takeIf { it.isNotEmpty() }
-        val hasApproval = pendingObj?.optJSONObject("approval") != null
-
-        val kind = when {
-            rawKind == "approval" || hasApproval -> InboxItemKind.APPROVAL
-            rawKind == "question" || firstQuestion != null -> InboxItemKind.QUESTION
-            source == "decision" || rawKind == "decision" -> InboxItemKind.DECISION
-            else -> InboxItemKind.APPROVAL
-        }
-
-        val options = buildList {
-            val topOptions = obj.optJSONArray("options")
-            if (topOptions != null) {
-                for (i in 0 until topOptions.length()) {
-                    val o = topOptions.optJSONObject(i) ?: continue
-                    val id = o.optString("id", "").trim()
-                    val label = o.optString("label", "").trim().ifEmpty { id }
-                    if (id.isNotEmpty() || label.isNotEmpty()) add(id.ifEmpty { label } to label)
-                }
-            }
-            if (isEmpty()) {
-                val qOpts = firstQuestion?.optJSONArray("options")
-                if (qOpts != null) {
-                    for (i in 0 until qOpts.length()) {
-                        val o = qOpts.optJSONObject(i) ?: continue
-                        val value = o.optString("value", "").trim()
-                        val label = o.optString("label", "").trim().ifEmpty { value }
-                        if (label.isNotEmpty()) add(value.ifEmpty { label } to label)
-                    }
-                }
-            }
-        }
-
-        val title = obj.optString("title", "").trim().ifEmpty {
-            fromObj?.optString("threadTitle", "").orEmpty().trim().ifEmpty { "Attention needed" }
-        }
-        val summary = obj.optString("context", "").trim().ifEmpty {
-            pendingObj?.optJSONObject("approval")?.optString("prompt", "").orEmpty().trim()
-        }.ifEmpty {
-            firstQuestion?.optString("question", "").orEmpty().trim()
-        }.ifEmpty {
-            "Action required on $envName"
-        }
-        val updatedRaw = obj.optString("updatedAt", "").ifBlank { obj.optString("createdAt", "") }
-        val tsMs = LiveGoatCoreClientProjections.parseRfc3339Ms(updatedRaw) ?: nowMs
-        val scopedThreadId = if (rawThreadId.isNotEmpty()) {
-            HostScopedThreadId.format(environmentId, rawThreadId)
-        } else {
-            HostScopedThreadId.format(environmentId, itemId)
-        }
-
-        val inboxItem = InboxItem(
-            id = itemId,
-            threadId = scopedThreadId,
-            title = title,
-            summary = summary,
-            environmentName = envName,
-            kind = kind,
-            createdRelativeLabel = LiveGoatCoreClientProjections.formatRelativeTime(tsMs, nowMs),
-            requiresAction = true,
-            bucket = InboxBucket.NEEDS_YOU,
-            isRead = false,
-        )
-        val meta = InboxResolutionMeta(
-            itemId = itemId,
-            environmentId = environmentId,
-            threadId = rawThreadId,
-            requestId = requestId,
-            source = source,
-            firstQuestionId = firstQuestionId,
-            options = options,
-        )
-        return inboxItem to meta
-    }
 
     private fun collectJsonObjects(arr: JSONArray): List<JSONObject> = buildList(arr.length()) {
         for (i in 0 until arr.length()) arr.optJSONObject(i)?.let(::add)

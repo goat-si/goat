@@ -11,6 +11,8 @@ internal data class ParsedThreadPage(
     val items: List<ThreadFeedItem>,
     val maxSeq: Long,
     val runBoundaries: List<ThreadRunBoundary> = emptyList(),
+    val sawRunLifecycle: Boolean = false,
+    val hasOpenRun: Boolean = false,
 )
 
 /**
@@ -208,6 +210,104 @@ internal object LiveGoatCoreClientProjections {
                 if (value.isNotEmpty()) add(value)
             }
         }
+    }
+
+    fun parseDecisionItem(
+        environmentId: String,
+        envName: String,
+        obj: JSONObject,
+        nowMs: Long,
+    ): Pair<InboxItem, InboxResolutionMeta>? {
+        val itemId = obj.optString("id", "").trim()
+        if (itemId.isEmpty()) return null
+        val source = obj.optString("source", "pending_request").lowercase()
+        val rawKind = obj.optString("kind", "").lowercase()
+        if (rawKind == "usage_limit") return null
+        val fromObj = obj.optJSONObject("from")
+        val dockObj = obj.optJSONObject("dock")
+        val pendingObj = obj.optJSONObject("pending")
+        val rawThreadId = pendingObj?.optString("threadId", "").orEmpty().trim()
+            .ifEmpty { dockObj?.optString("threadId", "").orEmpty().trim() }
+            .ifEmpty { fromObj?.optString("threadId", "").orEmpty().trim() }
+        val requestId = pendingObj?.optString("requestId", "").orEmpty().trim()
+            .ifEmpty { dockObj?.optString("requestId", "").orEmpty().trim() }
+            .ifEmpty { itemId }
+
+        val questionsArr = pendingObj?.optJSONArray("questions")
+        val firstQuestion = questionsArr?.optJSONObject(0)
+        val firstQuestionId = firstQuestion?.optString("id", "")?.trim()?.takeIf { it.isNotEmpty() }
+        val hasApproval = pendingObj?.optJSONObject("approval") != null
+
+        val kind = when {
+            rawKind == "approval" || hasApproval -> InboxItemKind.APPROVAL
+            rawKind == "question" || firstQuestion != null -> InboxItemKind.QUESTION
+            source == "decision" || rawKind == "decision" -> InboxItemKind.DECISION
+            else -> InboxItemKind.APPROVAL
+        }
+
+        val options = buildList {
+            val topOptions = obj.optJSONArray("options")
+            if (topOptions != null) {
+                for (i in 0 until topOptions.length()) {
+                    val o = topOptions.optJSONObject(i) ?: continue
+                    val id = o.optString("id", "").trim()
+                    val label = o.optString("label", "").trim().ifEmpty { id }
+                    if (id.isNotEmpty() || label.isNotEmpty()) add(id.ifEmpty { label } to label)
+                }
+            }
+            if (isEmpty()) {
+                val qOpts = firstQuestion?.optJSONArray("options")
+                if (qOpts != null) {
+                    for (i in 0 until qOpts.length()) {
+                        val o = qOpts.optJSONObject(i) ?: continue
+                        val value = o.optString("value", "").trim()
+                        val label = o.optString("label", "").trim().ifEmpty { value }
+                        if (label.isNotEmpty()) add(value.ifEmpty { label } to label)
+                    }
+                }
+            }
+        }
+
+        val title = obj.optString("title", "").trim().ifEmpty {
+            fromObj?.optString("threadTitle", "").orEmpty().trim().ifEmpty { "Attention needed" }
+        }
+        val summary = obj.optString("context", "").trim().ifEmpty {
+            pendingObj?.optJSONObject("approval")?.optString("prompt", "").orEmpty().trim()
+        }.ifEmpty {
+            firstQuestion?.optString("question", "").orEmpty().trim()
+        }.ifEmpty {
+            "Action required on $envName"
+        }
+        val updatedRaw = obj.optString("updatedAt", "").ifBlank { obj.optString("createdAt", "") }
+        val tsMs = parseRfc3339Ms(updatedRaw) ?: nowMs
+        val scopedThreadId = if (rawThreadId.isNotEmpty()) {
+            HostScopedThreadId.format(environmentId, rawThreadId)
+        } else {
+            HostScopedThreadId.format(environmentId, itemId)
+        }
+
+        val inboxItem = InboxItem(
+            id = itemId,
+            threadId = scopedThreadId,
+            title = title,
+            summary = summary,
+            environmentName = envName,
+            kind = kind,
+            createdRelativeLabel = formatRelativeTime(tsMs, nowMs),
+            requiresAction = true,
+            bucket = InboxBucket.NEEDS_YOU,
+            isRead = false,
+        )
+        val meta = InboxResolutionMeta(
+            itemId = itemId,
+            environmentId = environmentId,
+            threadId = rawThreadId,
+            requestId = requestId,
+            source = source,
+            firstQuestionId = firstQuestionId,
+            options = options,
+        )
+        return inboxItem to meta
     }
 
     fun formatRelativeTime(epochMs: Long, nowMs: Long = System.currentTimeMillis()): String {

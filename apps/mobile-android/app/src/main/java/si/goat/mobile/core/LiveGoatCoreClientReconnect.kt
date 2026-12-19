@@ -76,6 +76,7 @@ internal class LiveGoatCoreClientReconnect(
     fun scheduleBackoffIfEligible(environmentId: String) {
         if (userDisconnectedEnvs.contains(environmentId) || revokedEnvs.contains(environmentId)) return
         if (isConnected(environmentId) || hasPendingSocket(environmentId)) return
+        if (hasPendingTimer(environmentId)) return
         if (hostLookup(environmentId) == null) return
 
         val attempt = reconnectAttempts.compute(environmentId) { _, prev -> (prev ?: 0) + 1 } ?: 1

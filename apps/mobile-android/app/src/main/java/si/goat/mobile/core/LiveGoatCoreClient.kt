@@ -51,7 +51,7 @@ class LiveGoatCoreClient(
             bots = emptyList(),
             threads = emptyList(),
             inboxItems = emptyList(),
-            librarySections = UnboundGoatCoreClient.DEFAULT_LIBRARY_SECTIONS,
+            librarySections = emptyList(),
             hosts = emptyList(),
             cacheSummary = ClientCacheSummary(),
         ),
@@ -86,6 +86,7 @@ class LiveGoatCoreClient(
         bridge = bridge,
         workspaceFlow = _workspace,
         threadFlows = threadFlows,
+        allHostsProvider = { pairingController.allHosts() },
         clockMs = clockMs,
     )
 
@@ -318,49 +319,15 @@ class LiveGoatCoreClient(
         text: String,
         selection: ComposerSelection,
         attachments: List<ComposerAttachment>,
-    ): CoreActionResult {
-        if (text.isBlank() && attachments.isEmpty()) {
-            return CoreActionResult.Rejected("Message text cannot be empty.")
-        }
-        val scoped = runtime.resolveScopedThreadId(threadId)
-        val envId = scoped.environmentId.ifBlank { runtime.activeEnvironmentId.orEmpty() }
-        if (envId.isEmpty()) {
-            return CoreActionResult.Unavailable("Pair a MacBook Pro host before sending messages.")
-        }
-        val entryId = "outbox-${UUID.randomUUID()}"
-        val clientRequestId = "crq-${UUID.randomUUID()}"
-        val payload = JSONObject().apply {
-            put("threadId", scoped.threadId)
-            put("text", text.trim())
-            put("mode", LiveGoatCoreClientProjections.mapComposerModeToInputMode(selection.mode))
-        }
-        bridge.enqueueOutboxMessage(
-            entryId = entryId,
-            clientRequestId = clientRequestId,
-            environmentId = envId,
-            threadId = scoped.threadId,
-            payloadJson = payload.toString(),
-            nowMs = clockMs(),
-            kind = NativeOutboxKind.THREAD_MESSAGE,
-        )
-        runtime.refreshOutboxSnapshots()
-        val attached = runtime.resolveAttachedSocket(envId)
-            ?: return CoreActionResult.QueuedOffline(entryId, "Queued in offline outbox; will send when host reconnects.")
-        return runtime.dispatchReadyOutbox(attached, targetClientRequestId = clientRequestId, targetEntryId = entryId)
-    }
+    ): CoreActionResult = actions.sendMessageWithOptions(threadId, text, selection, attachments)
 
     override suspend fun stopThreadRun(threadId: String): CoreActionResult {
         val scoped = runtime.resolveScopedThreadId(threadId)
         return actions.rpcToAction(scoped.environmentId.ifBlank { null }, METHOD_STOP_THREAD, JSONObject().apply { put("threadId", scoped.threadId) })
     }
 
-    override suspend fun updateComposerSelection(threadId: String, selection: ComposerSelection): CoreActionResult {
-        val scoped = runtime.resolveScopedThreadId(threadId)
-        threadFlows.getOrPut(scoped.compositeId) {
-            MutableStateFlow(runtime.defaultThreadSnapshot(scoped.compositeId))
-        }.update { (it ?: runtime.defaultThreadSnapshot(scoped.compositeId)).copy(composerSelection = selection) }
-        return CoreActionResult.Accepted
-    }
+    override suspend fun updateComposerSelection(threadId: String, selection: ComposerSelection): CoreActionResult =
+        actions.updateComposerSelection(threadId, selection)
 
     override suspend fun respondToInlineApproval(threadId: String, approvalId: String, approve: Boolean): CoreActionResult =
         actions.respondToInlineApproval(threadId, approvalId, approve)
@@ -453,6 +420,21 @@ class LiveGoatCoreClient(
     override suspend fun setPullRequestWatched(prId: String, watched: Boolean) = devSurfaces.setPullRequestWatched(prId, watched)
     override suspend fun performPullRequestAction(prId: String, action: PrActionKind) = devSurfaces.performPullRequestAction(prId, action)
 
+    // ---- Usage & Home-Screen Subscription Widget (`N11-205`) ----
+
+    override suspend fun loadUsageSummary(
+        window: UsageWindowRequest,
+        environmentIds: Set<String>?,
+        refresh: Boolean,
+    ): CoreValueResult<UsageSnapshotData> = actions.loadUsageSummary(window, environmentIds, refresh)
+
+    override suspend fun refreshUsageLimits(environmentIds: Set<String>?): CoreValueResult<UsageSnapshotData> =
+        actions.loadUsageSummary(
+            window = UsageWindowRequest(sinceDay = "1970-01-01", untilDay = "2099-12-31", timeZone = "UTC"),
+            environmentIds = environmentIds,
+            refresh = true,
+        )
+
     // ---- Dual-SQLite 0xdead10cc Lifecycle & Memory Trim ----
 
     override fun willResignActive() { runCatching { bridge.willResignActive(clockMs()) } }
@@ -494,6 +476,8 @@ class LiveGoatCoreClient(
     companion object {
         const val TOPIC_SUBSCRIBE_CARDS: String = "subscribe_cards"
         const val TOPIC_SUBSCRIBE_PROJECTS: String = "subscribe_projects"
+        const val TOPIC_SUBSCRIBE_PROVIDERS: String = "subscribe_providers"
+        const val TOPIC_SUBSCRIBE_USAGE: String = "subscribe_usage"
         const val TOPIC_SUBSCRIBE_INBOX: String = "subscribe_inbox"
         const val TOPIC_SUBSCRIBE_FLEET: String = "subscribe_fleet"
         const val TOPIC_SUBSCRIBE_HOST_STATUS: String = "subscribe_host_status"
@@ -502,6 +486,8 @@ class LiveGoatCoreClient(
         const val METHOD_READ_PAGE: String = "read_page"
         const val METHOD_LIST_BOTS: String = "list_bots"
         const val METHOD_START_THREAD: String = "start_thread"
+        const val METHOD_CHANGE_THREAD: String = "change_thread"
+        const val METHOD_QUERY_USAGE: String = "query_usage"
         const val METHOD_STOP_THREAD: String = "stop_thread"
         const val METHOD_PIN_THREAD: String = "pin_thread"
         const val METHOD_UNPIN_THREAD: String = "unpin_thread"

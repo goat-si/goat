@@ -14,6 +14,7 @@ internal class LiveGoatCoreClientOutboxSync(
     private val bridge: NativeClientBridge,
     private val workspaceFlow: MutableStateFlow<WorkspaceSnapshot>,
     private val threadFlows: ConcurrentHashMap<String, MutableStateFlow<ThreadDetailSnapshot?>>,
+    private val streamingDeltaFlows: ConcurrentHashMap<String, MutableStateFlow<String>>,
     private val latestSeqByThread: ConcurrentHashMap<String, Long>,
     private val frames: LiveGoatCoreClientFrames,
     private val hostLookup: (String) -> PersistedPairedHost?,
@@ -96,13 +97,27 @@ internal class LiveGoatCoreClientOutboxSync(
                 scoped.environmentId,
                 scoped.threadId,
             )
+            val cardRunning = workspaceFlow.value.threads.firstOrNull { it.id == scoped.compositeId }?.isRunning == true
+            val hasActiveMarkdown = runCatching { bridge.activeMarkdownText() }.getOrNull()?.isNotBlank() == true
+            val nextIsStreaming = if (page.sawRunLifecycle && !page.hasOpenRun) {
+                false
+            } else {
+                page.hasOpenRun || cardRunning || hasActiveMarkdown
+            }
+            if (!nextIsStreaming) {
+                streamingDeltaFlows[scoped.compositeId]?.value = ""
+            }
+            val models = frames.usageAndCatalog.availableModels(scoped.environmentId)
             threadFlows.getOrPut(scoped.compositeId) {
                 MutableStateFlow(defaultThreadSnapshot(scoped.compositeId))
             }.update { current ->
-                (current ?: defaultThreadSnapshot(scoped.compositeId)).copy(
+                val base = current ?: defaultThreadSnapshot(scoped.compositeId)
+                base.copy(
                     items = page.items,
                     outbox = outbox,
                     runBoundaries = page.runBoundaries,
+                    isStreaming = nextIsStreaming,
+                    availableModels = models.ifEmpty { base.availableModels },
                     isOffline = !isConnected(scoped.environmentId),
                 )
             }
