@@ -21,7 +21,8 @@ interface GoatCoreClient :
     GitHostCalls,
     NotesHostCalls,
     MediaHostCalls,
-    ComposerAttachHostCalls {
+    ComposerAttachHostCalls,
+    ThreadChromeHostCalls {
     val penChannel: PenChannel
 
     /** Host calls of the RN pairing and connection pages; not attached until the live client provides them. */
@@ -34,12 +35,6 @@ interface GoatCoreClient :
     val preferences: StateFlow<AppPreferences>
 
     fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?>
-
-    /** Header chrome state for a single thread (capabilities, terminal count, scripts, sync). */
-    fun observeThreadChrome(
-        threadId: String,
-        environmentId: String = "",
-    ): StateFlow<ThreadChromeSnapshot?>
 
     /** Live streaming token stream for a single thread, observed inside leaf composables only. */
     fun observeStreamingDelta(threadId: String): StateFlow<String>

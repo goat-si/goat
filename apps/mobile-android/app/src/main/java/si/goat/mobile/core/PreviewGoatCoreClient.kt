@@ -42,7 +42,9 @@ class PreviewGoatCoreClient(
             goatBotServices.getOrPut(botId to rosterEnvironmentId) {
                 val botName = botId?.let { id -> _workspace.value.bots.firstOrNull { it.id == id }?.name }
                     ?: GoatBotFullFixtures.BOT_NAME
-                PreviewGoatBotFullService(initial = GoatBotFullFixtures.snapshot(System.currentTimeMillis()).copy(botName = botName))
+                PreviewGoatBotFullService(
+                    initial = GoatBotFullFixtures.snapshot(System.currentTimeMillis()).copy(botName = botName),
+                )
             }
         }
     private var loadedExtraPage = false
@@ -58,26 +60,17 @@ class PreviewGoatCoreClient(
     )
     override val pairingState: StateFlow<PairingState> = _pairingState.asStateFlow()
 
-    private val _workspace = MutableStateFlow(buildInitialWorkspace())
+    private val _workspace = MutableStateFlow(buildPreviewInitialWorkspace())
     override val workspace: StateFlow<WorkspaceSnapshot> = _workspace.asStateFlow()
+
+    private val threadChromeHost = PreviewThreadChromeHost { _workspace.value }
 
     private val threadStore = PreviewThreadStore(
         sequence = sequence,
         activeEnvironmentProvider = { _workspace.value.activeEnvironmentName.orEmpty() },
-        activeEnvironmentIdProvider = {
-            (_workspace.value.connectionState as? CoreConnectionState.Connected)?.environmentId
-                ?: _workspace.value.hosts.firstOrNull { it.isActive }?.id
-                ?: "host-mac-lan"
-        },
         isOfflineProvider = { _workspace.value.isOffline },
         isConnectedProvider = { _workspace.value.connectionState is CoreConnectionState.Connected },
         findThreadSummary = { id -> _workspace.value.threads.find { it.id == id } },
-        findThreadSummaryForEnv = { id, envId ->
-            _workspace.value.threads.find {
-                it.id == id && (envId.isBlank() || it.environmentId == envId)
-            }
-        },
-        findHostName = { envId -> _workspace.value.hosts.find { it.id == envId }?.name },
         markThreadStoppedInWorkspace = { threadId ->
             _workspace.update { ws ->
                 ws.copy(
@@ -111,13 +104,13 @@ class PreviewGoatCoreClient(
     override fun observeThreadChrome(
         threadId: String,
         environmentId: String,
-    ): StateFlow<ThreadChromeSnapshot?> = threadStore.observeThreadChrome(threadId, environmentId)
+    ): StateFlow<ThreadChromeSnapshot?> = threadChromeHost.observeThreadChrome(threadId, environmentId)
 
     fun updateThreadChrome(
         threadId: String,
         snapshot: ThreadChromeSnapshot?,
         environmentId: String = snapshot?.environmentId.orEmpty(),
-    ) = threadStore.updateThreadChrome(threadId, snapshot, environmentId)
+    ) = threadChromeHost.updateThreadChrome(threadId, snapshot, environmentId)
 
     override fun observeStreamingDelta(threadId: String): StateFlow<String> =
         threadStore.observeStreamingDelta(threadId)
@@ -593,48 +586,5 @@ class PreviewGoatCoreClient(
                 needsYouCount = updated.count { it.bucket == InboxBucket.NEEDS_YOU },
             )
         }
-    }
-
-    private fun buildInitialWorkspace(): WorkspaceSnapshot {
-        val inbox = PreviewFixtures.initialInboxItems
-        val threads = PreviewFixtures.initialThreadsPageOne
-        val activeHost = PreviewFixtures.initialHosts.first()
-        return WorkspaceSnapshot(
-            connectionState = CoreConnectionState.Connected(
-                environmentId = activeHost.id,
-                environmentName = activeHost.name,
-                transportLabel = activeHost.endpointSummary,
-                routeKind = activeHost.routeKind,
-                latencyMs = activeHost.latencyMs,
-            ),
-            activeEnvironmentName = activeHost.name,
-            accountInitial = "G",
-            needsYouCount = inbox.count { it.bucket == InboxBucket.NEEDS_YOU },
-            bots = PreviewFixtures.initialBots,
-            threads = threads,
-            inboxItems = inbox,
-            librarySections = listOf(
-                LibrarySectionSummary(LibrarySectionId.NOTES, "Notes", "Shared project notes and drafts", 4),
-                LibrarySectionSummary(LibrarySectionId.ARTIFACTS, "Artifacts", "Saved reports, diagrams, and previews", 7),
-                LibrarySectionSummary(LibrarySectionId.PULL_REQUESTS, "Pull Requests", "Open reviews and merge checks", 2),
-                LibrarySectionSummary(LibrarySectionId.MEDIA_STUDIO, "Media Studio", "Generated images and captures", 3),
-                LibrarySectionSummary(LibrarySectionId.USAGE, "Usage", "Provider quotas and token ledger", null),
-                LibrarySectionSummary(
-                    LibrarySectionId.ARCHIVE,
-                    "Archive",
-                    "Archived threads across environments",
-                    threads.count { it.isArchived },
-                ),
-            ),
-            hosts = PreviewFixtures.initialHosts,
-            threadPagination = ThreadPageCursor(nextCursor = "page-2", hasMore = true),
-            cacheSummary = ClientCacheSummary(
-                volatileBytes = 14_680_064L,
-                cachedThreadsCount = threads.size,
-                cachedMessagesCount = 86,
-                durableMetadataPreserved = true,
-            ),
-            isOffline = false,
-        )
     }
 }
