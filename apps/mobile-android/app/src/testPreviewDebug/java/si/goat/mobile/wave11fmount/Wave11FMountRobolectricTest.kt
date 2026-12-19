@@ -1,0 +1,96 @@
+package si.goat.mobile.wave11fmount
+
+import android.content.Intent
+import android.view.View
+import androidx.test.core.app.ApplicationProvider
+import org.junit.After
+import org.junit.Assert.assertSame
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import si.goat.mobile.DemoLaunch
+import si.goat.mobile.MainActivity
+import si.goat.mobile.contactsheet.ComposeWindowDriver
+import si.goat.mobile.core.UnboundGoatCoreClient
+import si.goat.mobile.features.wave11f.Wave11FServices
+import si.goat.mobile.features.wave11f.wave11fServicesFor
+
+/**
+ * N5-201: every Wave 11F surface is reachable from a thread in the running app (debug demo launch, Preview client):
+ * the automation strip below the header, the floating browser card, the device and browser preview chips (RN
+ * FloatingWorkingControl), Find in thread and Board in Thread actions, dictation in the composer, and the two
+ * preview routes. A client with no host source shows none of them.
+ */
+@RunWith(RobolectricTestRunner::class)
+// SDK 35 with native graphics: its own Robolectric sandbox in this task (Compose binds its main dispatcher to the
+// first Choreographer per sandbox; the other SDK 35 native-graphics classes run in the forked contact sheet task).
+@Config(sdk = [35], qualifiers = "w411dp-h891dp-xhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class Wave11FMountRobolectricTest {
+    private val ui = ComposeWindowDriver()
+
+    private fun removeWindows() {
+        val globalClass = Class.forName("android.view.WindowManagerGlobal")
+        val global = globalClass.getMethod("getInstance").invoke(null)
+        val remove = globalClass.getMethod("removeView", View::class.java, Boolean::class.javaPrimitiveType)
+        ui.rootViews().forEach { remove.invoke(global, it, true) }
+    }
+
+    @After
+    fun closeWindows() = removeWindows()
+
+    /** One test method: Compose's main dispatcher keeps the first test's Choreographer (A1 devlog). */
+    @Test
+    fun everyWave11FSurfaceIsReachableFromTheDemoThread() {
+        assertSame("no host source, no surface", Wave11FServices.None, wave11fServicesFor(UnboundGoatCoreClient()))
+
+        val controller = Robolectric.buildActivity(
+            MainActivity::class.java,
+            Intent(ApplicationProvider.getApplicationContext(), MainActivity::class.java).putExtra(DemoLaunch.EXTRA_DEMO, true),
+        ).setup()
+        ui.settle()
+        controller.get().window.decorView.findFocus()?.clearFocus()
+        ui.click("M3-B Android 4-screen interactive MVP")
+        ui.assertShows("Open Files")
+
+        // Below the header (RN ThreadDetailScreen.tsx:1456-1467).
+        ui.assertShows("Computer use active")
+        // Floating browser card over the feed (RN ThreadBrowserFloat.tsx:118).
+        ui.assertShows("Open live view")
+        // Preview chips above the composer (RN floating-working-control.tsx:237-241, device/browser-preview-button.tsx:15).
+        ui.assertShows("View device")
+        ui.assertShows("View 2 browser tabs")
+        // Dictation in the composer (RN ComposerDictationControl.tsx:451).
+        ui.assertShows("Start dictation")
+
+        // Thread actions menu (RN ThreadHeader.tsx:55-76,105-120).
+        ui.click("Thread actions")
+        ui.assertShows("Find in thread")
+        ui.click("Find in thread")
+        ui.assertShows("Close find")
+        ui.click("Close find")
+
+        ui.click("Thread actions")
+        ui.click("Board")
+        ui.assertShows("Quick steer")
+        ui.assertShows("Manage live work")
+        ui.dismissTopmost()
+
+        // The two preview routes (RN Stack.tsx:905-924).
+        ui.click("View device")
+        ui.assertShows("Device options")
+        controller.get().onBackPressedDispatcher.onBackPressed()
+        ui.settle()
+        ui.click("View 2 browser tabs")
+        ui.assertShows("Close browser")
+        controller.get().onBackPressedDispatcher.onBackPressed()
+        ui.settle()
+        ui.assertShows("Open Files")
+
+        controller.pause().stop().destroy()
+        removeWindows()
+    }
+}
