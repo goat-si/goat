@@ -1,5 +1,5 @@
 import XCTest
-@testable import GoatMobileiOS
+@testable import GoatMobileiOSCore
 
 final class GenUiValidatorTests: XCTestCase {
     private func card(_ root: String, extra: String = "") -> String {
