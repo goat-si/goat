@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Notes
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Computer
@@ -22,6 +23,7 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Terminal
@@ -71,10 +73,12 @@ internal fun paletteLabels(): PaletteLabels {
         scheduledTasks = stringResource(R.string.palette_scheduled_tasks),
         usage = stringResource(R.string.palette_usage),
         archivedThreads = stringResource(R.string.palette_archived_threads),
+        openMemory = stringResource(R.string.palette_open_memory),
         copyThreadId = stringResource(R.string.palette_copy_thread_id),
         goToFile = stringResource(R.string.palette_go_to_file),
         openTerminal = stringResource(R.string.palette_open_terminal),
         reviewChanges = stringResource(R.string.palette_review_changes),
+        copyReference = stringResource(R.string.palette_copy_reference),
         newThread = stringResource(R.string.action_new_thread),
         untitledThread = stringResource(R.string.palette_untitled_thread),
     )
@@ -231,6 +235,9 @@ private fun PaletteIcon(item: CommandPaletteItem) {
         item.key == "files" -> Icons.Outlined.Description
         item.key == "terminal" -> Icons.Outlined.Terminal
         item.key == "copy-thread-id" -> Icons.Outlined.ContentCopy
+        // RN ACTION_ICONS: memory "book", copyThreadReference "link".
+        item.key == "memory" -> Icons.AutoMirrored.Outlined.MenuBook
+        item.key == "copyThreadReference" -> Icons.Outlined.Link
         else -> Icons.Outlined.MoreHoriz
     }
     Icon(vector, contentDescription = null, modifier = Modifier.size(20.dp), tint = tint)

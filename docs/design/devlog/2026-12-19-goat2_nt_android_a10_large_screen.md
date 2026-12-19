@@ -112,3 +112,82 @@ Robolectric (the rule is covered by `AdaptiveWorkspacePanesTest`).
 - M3-INT: implement `GoatCoreClient.loadPaletteProjects` (RN `useProjects`) and `searchThreadMessages` (RN `useThreadSearch`).
 
 
+## Pass-4 follow-up (branch `goat2_nt_android_a10_pass4_fixes`)
+
+Coordinator request 2026-12-19 after #6565 landed (trunk `24a069cba7`): rows N5-106, N5-108, N5-109, N5-110, N5-111
+of Android parity pass 4 and the P2 left open by round-1 review, one commit per row with red-first tests.
+
+| Row | Commit | Red (observed before the fix) | Fix |
+|---|---|---|---|
+| N5-106 P1 | `7e6ab15ec5` | `AdaptiveAddConnectionRobolectricTest`: no Scan QR code button | Gate on `SettingsEnvironmentNew` and open it with `openAddEnvironment()`; extended FABs use the content slot so TalkBack reads their labels (the text/icon form did not merge its label) |
+| N5-108 P1 | `32f6d18bf7` | `AdaptiveFoldBandRobolectricTest`: compact content past the crease; 244dp instead of 220dp with a 24dp status bar (control without a fold moved by 24dp, so insets reach Compose); composer editing true for the "Custom answer" field | `Modifier.foldBand` (padding plus `consumeWindowInsets`) on compact and split windows over the painted background; composer editing only from `Modifier.adaptiveComposerInput()` |
+| N5-111 P2 | `dd541e728f` | `SplitBackRouterTest`: progress 0.0 for a ConnectionsNew sheet | The router tracks progress for any top entry; the overlay layer passes it to the top sheet or modal |
+| N5-110 P1 | `492782a711` | `CommandPaletteModelTest` did not compile (no memory or copy rows) | "Open memory" after the Settings pages when the host serves memory (new `GoatCoreClient.hostMemoryAvailable`, not attached by default, Preview answers), "Copy PR link or thread" last among thread actions |
+| N5-109 P1 | `dd2e93a4d8` | `AdaptiveBackChordRobolectricTest`: Ctrl+[ left the rail menu open; `ThreadReferenceCopyTest` did not compile | Ctrl+[ through the activity `OnBackPressedDispatcher`; Ctrl+Shift+C copies RN's composer-context chip and shows RN's 3-second toast |
+| review P2 | `7e8870d36e` | `WindowKeyInterceptorsTest` did not compile | One interceptor per window, hosts in installation order, the window's own callback restored when the last host leaves |
+
+Decisions:
+
+- Hidden GOAT Bot threads stay in the palette. The audit asked to exclude them, but RN's `paletteListedThreads`
+  (`packages/client-runtime/src/state/launchFold.ts:434-456`) uses the hidden keys only to keep those threads out of
+  launch grouping, and the RN setting says "Search finds them either way".
+- Live projects and message search on `UnboundGoatCoreClient` are not added: that client has no host transport and
+  returns Unavailable for every call by design; the live client (M3-INT) implements the three palette calls.
+- "Thread copied", "Failed to copy thread", "PR link copied", "Failed to copy PR link" and "Try again." are English
+  in every locale, as RN shows them.
+- Commits that share files (`AdaptiveSplitHost.kt`, `HardwareKeyboardCommandHost.kt`, `AdaptiveWorkspaceRoot.kt`) were
+  staged by hunk; for N5-110 and N5-109 the shared file was committed in an intermediate form so each commit compiles
+  (the N5-109 state was compiled and its tests run before committing).
+
+Proof (observed, all fixes in the tree, `:app:testDebugUnitTest :app:assemblePreviewDebug --rerun-tasks`, exit 0):
+preview 664, dev 664, production 664 (1 skipped each: the trunk's `Wave12GHeadlessRenderTest`), `contactSheetPreviewDebug`
+7, 0 failures; `assemblePreviewDebug` passed. NOT RUN: emulator (off on this host until #6553), a real fold.
+
+### Review round 1 of the follow-up (Codex `gpt-6.1-terra` xhigh, static)
+
+Four P1 findings. Outcome per finding:
+
+| Finding | Outcome | Commit | Red (observed before the fix) |
+|---|---|---|---|
+| `adaptiveComposerInput()` defined but no composer applied it | Fixed: `ThreadComposerBar`'s text field carries it; the test focuses the real composer in an open thread instead of a stand-in field | `3eac1d9eea` | `AdaptiveFoldBandRobolectricTest:74`: `composerEditing` false after focusing the composer |
+| Ctrl+Shift+C wrote plain text without RN's context fragment | Fixed: `ClipData.newHtmlText` with the chip as text and `<pre data-goat-context-fragment="...">` as HTML, in the format `GoatComposerClipboard.write` produces (same encoder and escaping); the test decodes it the way RN's `decodeComposerContextClipboardHtml` does | `ecebd898ea` | `AdaptiveBackChordRobolectricTest:70`: the chip clip had no HTML |
+| A thread with a pull request copied the chip | Fixed: `resolveThreadCopyTarget` takes the thread's current PR link first (new optional `ThreadSummary.pullRequestUrl`), copied as plain text with "PR link copied"; the palette row runs the same callback | `ecebd898ea` | `AdaptiveBackChordRobolectricTest:90`: copied the chip, expected the PR URL |
+| "Open memory" unreachable in a live build | Kept as is, with reasons below | none | n/a |
+
+"Open memory" stays gated. On this trunk nothing registers `Settings` or `SettingsMemory` (only the pairing and
+workspace destinations are registered), and the only `GoatCoreClient` implementations are Preview and
+`UnboundGoatCoreClient`, which has no host transport and never invents host answers. The coordinator's rule for
+N5-110 is that commands whose route is unregistered stay hidden. The row appears as soon as the Settings lane
+registers both routes and the live client answers `hostMemoryAvailable`; `CommandPaletteModelTest` already covers
+the row, its order and its `environmentId`/`threadId` route parameters with both conditions met.
+
+Toast titles follow the copied target: "Thread copied" for the chip (RN `threadChipCopyTarget.successTitle`) and
+"PR link copied" for a link. RN's provider shows "Thread ID copied" with the thread id when it copies a chip, because
+it takes the title from the unconverted target; the native app names what was actually copied.
+
+Hooks outside lane A10's files that this round touches or needs:
+
+- `core/GoatModels.kt`: optional `ThreadSummary.pullRequestUrl` (default null). The live client (M3-INT) fills it with
+  RN `resolveThreadCurrentPullRequestLink` or the linked or branch pull request URL.
+- `ui/features/thread/ThreadComposerComponents.kt`: `.adaptiveComposerInput()` on the composer field (one line).
+- Settings lane: register `Settings` and `SettingsMemory`; live client: `hostMemoryAvailable`.
+
+The two new toast keys are also in the shared iOS catalog (`apps/mobile-ios/Resources/Localizable.xcstrings`), as
+`Wave8FLocalizationCompletenessTest` requires one key set on both platforms (the first gate run failed on that).
+
+Review round 2 (Codex `gpt-6.1-terra` xhigh, static, final round): no P0 or P1. Its P3, that RN plays a light haptic
+after a successful thread or PR copy (`apps/mobile/src/lib/copyThreadReference.ts:19-24`), is fixed in this branch:
+the root plays `GoatHapticCue.LIGHT_TAP` through `LocalGoatHaptics` when one is provided, else the system-backed
+`rememberGoatHaptics()` (no screen provides `LocalGoatHaptics` yet), and `AdaptiveBackChordRobolectricTest` checks the
+cue for both copies. It also notes the native side consumes one pre-resolved PR URL where RN picks among the current,
+linked and branch pull requests; that choice belongs to the live client that fills `pullRequestUrl`.
+
+Rebased on trunk `c711dea5a4` before the PR (the branch was not pushed yet; one conflict in `core/GoatCoreClient.kt`,
+where lane A13's usage calls and `hostMemoryAvailable` were both added). The SHAs above are the rebased ones; the
+haptic fix is `7999d8b403`.
+
+Proof on the rebased head `6715b57d38` (observed, `:app:testDebugUnitTest :app:contactSheetPreviewDebug
+:app:assemblePreviewDebug --rerun-tasks`, exit 0): preview, dev and production 715 tests each, 0 failures, 1 skipped
+each (the trunk's `Wave12GHeadlessRenderTest`); `contactSheetPreviewDebug` 13 classes, 0 failures;
+`assemblePreviewDebug` built. Discipline check: 0 findings. NOT RUN: emulator (off on this host until #6553), a real
+fold, a paste into the RN composer on a device.

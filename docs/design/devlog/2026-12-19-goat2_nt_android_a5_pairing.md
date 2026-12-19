@@ -55,3 +55,24 @@ Observed on the final head (fresh run, `--max-workers=1`):
 
 - NOT RUN: emulator or device capture (no emulator on this host); evidence is headless Robolectric.
 - NOT RUN: live pairing against a GOAT host (the live client, lane M3-INT, does not exist yet).
+
+## Part 2: pass-4 rows (2026-12-19)
+
+Branch `goat2_nt_android_a5_pairing_p4`, cut from `origin/goat2_native_android_trunk` `24a069cba7` (after #6570 merged).
+One commit per row, each with a test that failed before its fix (observed).
+
+| Row | Result |
+|---|---|
+| N5-101 P0 | Without a pairing host the page shows "Pairing is not attached to this build." once, disables every control including "Continue with Google", and does not query the machines list (`PairingConnectionsSnapshot.attached`, `PairingRouteUiState.hostAttached` / `accountActionsDisabled`). |
+| N5-105 P0 (pairing side) | `GoatNavigator.openAddEnvironment(intent)` sends RN's route param `intent` (`"hub"`, `"change-hub"`, `"add-server"`); the shell and Library callers belong to A1 and A2. |
+| N5-107 P1 | Header: "Navigate up", 56dp, bottom border on form sheets only (RN `SettingsScreen`). Sheet scrim or drag during a Pen pairing asks first through `GoatBeforeRemove` (hook in A1's navigation package). Status-bar inset left to A1. Back kept on form sheets because RN keeps it. |
+| Helper scheme (E2E report) | Not changed: the trunk text is RN's literal `goat2://pair?pen=…` in every variant, and no pairing UI shows `goat2-native`. Asked the coordinator for the screen. |
+
+- Review (Codex `gpt-6.1-terra` xhigh, two rounds). Round 1 P1: the sheet's hidden-settle watch shared a coroutine with
+  cancellable animations, so a drag during the opening or the veto spring-back ended it. Round 2 P1: watching
+  settled-anchor changes missed a drag released straight back at hidden. Both fixed in `watchSheetDismissal`
+  (`GoatDetentSheet.kt`): animations run in child coroutines, and the watch reacts to "rests at hidden" (hidden
+  offset, no animation, no finger). `GoatSheetDismissalTest` failed on each old structure (observed). No third round.
+- Observed on the final head: `:app:testDebugUnitTest` preview, dev, production 662 tests each, `contactSheetPreviewDebug`
+  6 classes, 0 failures; `:app:assemblePreviewDebug` passed.
+- NOT RUN: emulator or device capture (no emulator on this host).

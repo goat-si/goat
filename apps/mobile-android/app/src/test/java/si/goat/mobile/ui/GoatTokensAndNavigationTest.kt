@@ -25,20 +25,20 @@ class GoatTokensAndNavigationTest {
 
     @Test
     fun enforcesNeutralInkPrimaryControlsAndNonBlackDarkCanvas() {
-        assertEquals(Color(0xFF0D0D0D), GoatTokens.LightColors.primary)
-        assertEquals(Color(0xFFECECEC), GoatTokens.DarkColors.primary)
+        assertEquals(Color(0xFF15171B), GoatTokens.LightColors.primary)
+        assertEquals(Color(0xFFF1F2F5), GoatTokens.DarkColors.primary)
 
         // Zero pure #000000 dark surfaces
         assertNotEquals(Color.Black, GoatTokens.DarkColors.screen)
         // Recessed Precision surfaces (Wave 7B, RecessedPrecisionTokensTest holds the full set)
         assertEquals(Color(0xFF0B0B0D), GoatTokens.DarkColors.screen)
-        assertEquals(Color(0xFF141418), GoatTokens.DarkColors.card)
-        assertEquals(Color(0xFF1C1C22), GoatTokens.DarkColors.groupedCard)
-        assertEquals(Color(0xFF26262E), GoatTokens.DarkColors.border)
+        assertEquals(Color(0xFF24262C), GoatTokens.DarkColors.card)
+        assertEquals(Color(0xFF2B2E35), GoatTokens.DarkColors.groupedCard)
+        assertEquals(Color(0xFF2D3038), GoatTokens.DarkColors.border)
 
         // Recessed Precision light surfaces & semantic hues
         assertEquals(Color(0xFFF1F2F4), GoatTokens.LightColors.screen)
-        assertEquals(Color(0xFFFFFFFF), GoatTokens.LightColors.card)
+        assertEquals(Color(0xFFFDFDFE), GoatTokens.LightColors.card)
         assertEquals(Color(0xFFC10007), GoatTokens.LightColors.danger)
         assertEquals(Color(0xFFC10007), GoatTokens.LightColors.prClosed)
         assertEquals(Color(0xFF7C3AED), GoatTokens.LightColors.prMerged)
@@ -47,7 +47,7 @@ class GoatTokensAndNavigationTest {
 
         // Semantic hues strictly match specification
         assertEquals(Color(0xFF115EA6), GoatTokens.LightColors.focus)
-        assertEquals(Color(0xFF339CFF), GoatTokens.DarkColors.focus)
+        assertEquals(Color(0xFF3DA2FF), GoatTokens.DarkColors.focus)
         assertEquals(Color(0xFF9A4708), GoatTokens.LightColors.attention)
         assertEquals(Color(0xFFFBBF24), GoatTokens.DarkColors.attention)
         assertEquals(Color(0xFF0F6D43), GoatTokens.LightColors.statusOnline)
@@ -102,7 +102,7 @@ class GoatTokensAndNavigationTest {
         assertEquals(48.dp, GoatTokens.MinTouchTarget)
         assertEquals(52.dp, GoatTokens.HeaderRowHeight)
         assertEquals(16.dp, GoatTokens.CardRadius)
-        assertEquals(28.dp, GoatTokens.SheetRadius)
+        assertEquals(20.dp, GoatTokens.SheetRadius) // iOS ComposerPickerState.swift:418
         assertEquals("tnum", GoatTokens.TabularNumericStyle.fontFeatureSettings)
         assertEquals("tnum", GoatTokens.TypographySet.labelMedium.fontFeatureSettings)
     }

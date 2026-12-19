@@ -375,4 +375,21 @@ class PairingRouteViewModelTest {
         assertEquals(listOf(true), host.cancels)
         assertEquals(listOf<String?>(null), host.discards)
     }
+
+    @Test
+    fun aBuildWithoutAPairingHostShowsNotAttachedAndDisablesEveryControl() = runTest {
+        val vm = viewModel(PairingHost.NotAttached)
+        val state = vm.state.value
+        assertFalse(state.hostAttached)
+        assertFalse(state.pairingReady)
+        assertEquals(PairingHost.NOT_ATTACHED, state.errorMessage)
+        // Shown once at the page level, not again under the paired machines.
+        assertNull(state.penMachinesError)
+        assertTrue(state.accountActionsDisabled)
+        assertTrue(state.connectDisabled)
+        vm.onPasteRequested { ClipboardRead.Text("https://hub.example.com/#token=abc") }
+        runCurrent()
+        assertNull(state.penError)
+        assertFalse(vm.state.value.pastingClipboard)
+    }
 }

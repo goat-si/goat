@@ -18,13 +18,13 @@ import androidx.compose.ui.unit.sp
  *
  * Design invariants:
  * - Neutral chrome, semantic color only: primary CTAs, selected pills, tabs, and switches stay
- *   theme-relative ink (`#0D0D0D` light / `#ECECEC` dark).
- * - Hue is reserved strictly for focus/links (`#115EA6`/`#339CFF`), status (`attention`,
+ *   theme-relative ink (`#15171B` light / `#F1F2F5` dark), as on the native iOS trunk.
+ * - Hue is reserved strictly for focus/links (`#115EA6`/`#3DA2FF`), status (`attention`,
  *   `statusOnline`, `warning`, `danger`), and PR state badges.
  * - Recessed Precision surfaces (DESIGN.md §2.1, §10.2): the screen is the recessed well and cards
- *   rest on it. Dark: `#0B0B0D` obsidian well, `#141418` card, `#1C1C22` subtle surface,
- *   `#26262E` hairline. Light: `#F1F2F4` porcelain well, `#FFFFFF` card, `#E8EAEE` subtle
- *   surface, `#D8DCE3` hairline. Never pure `#000000`.
+ *   rest on it. Dark: `#0B0B0D` obsidian well, `#24262C` card, `#2B2E35` grouped surface,
+ *   `#2D3038` hairline. Light: `#F1F2F4` porcelain well, `#FDFDFE` card, `#EAECF0` grouped
+ *   surface, `#DCDFE5` hairline. Never pure `#000000`. Values mirror iOS GoatTokens.swift.
  * - Flat opaque surfaces: zero gradients on cards and zero one-sided accent stripes.
  * - Every text token keeps WCAG AA (>= 4.5:1) on screen, card and groupedCard, and every control
  *   token keeps >= 3:1 (RecessedPrecisionTokensTest).
@@ -151,25 +151,32 @@ data class GoatColorTokens(
 }
 
 object GoatTokens {
-    // Canonical hex constants (tested in GoatTokensAndNavigationTest)
-    val LightPrimaryInk = Color(0xFF0D0D0D)
-    val DarkPrimaryInk = Color(0xFFECECEC)
+    // Default palette mirrors the native iOS trunk `GoatColorPalette` (apps/mobile-ios/Sources/
+    // DesignSystem/GoatTokens.swift:106-175 @ ac3704be4bfd; owner decision 2026-12-19). The mirrored
+    // values are asserted with their Swift line in IosParityTokensTest.
+    val LightPrimaryInk = Color(0xFF15171B) // GoatTokens.swift:116
+    val DarkPrimaryInk = Color(0xFFF1F2F5) // GoatTokens.swift:153
 
-    // Recessed Precision dark: obsidian well -> card -> subtle surface -> hairline.
-    val DarkScreen = Color(0xFF0B0B0D)
-    val DarkCard = Color(0xFF141418)
-    val DarkGroupedCard = Color(0xFF1C1C22)
-    val DarkBorder = Color(0xFF26262E)
+    // Recessed Precision dark: obsidian well -> card -> grouped surface -> hairline.
+    val DarkScreen = Color(0xFF0B0B0D) // GoatTokens.swift:144
+    val DarkCard = Color(0xFF24262C) // GoatTokens.swift:145
+    val DarkGroupedCard = Color(0xFF2B2E35) // GoatTokens.swift:146
+    val DarkBorder = Color(0xFF2D3038) // GoatTokens.swift:147
+    val DarkRowSelected = Color(0xFF2C3038) // GoatTokens.swift:150
 
-    // Recessed Precision light: porcelain well with pure white cards resting in it.
-    val LightScreen = Color(0xFFF1F2F4)
-    val LightCard = Color(0xFFFFFFFF)
-    val LightGroupedCard = Color(0xFFE8EAEE)
-    val LightBorder = Color(0xFFD8DCE3)
+    // Recessed Precision light: porcelain well with raised near-white cards resting in it.
+    val LightScreen = Color(0xFFF1F2F4) // GoatTokens.swift:107
+    val LightCard = Color(0xFFFDFDFE) // GoatTokens.swift:108
+    val LightGroupedCard = Color(0xFFEAECF0) // GoatTokens.swift:109
+    val LightBorder = Color(0xFFDCDFE5) // GoatTokens.swift:110
+    val LightRowSelected = Color(0xFFE0E4EB) // GoatTokens.swift:113
 
     // DESIGN.md §2.2 --signal-needs (light) keeps >= 4.5:1 on the #E8EAEE subtle surface.
     val LightFocus = Color(0xFF115EA6)
-    val DarkFocus = Color(0xFF339CFF)
+    // iOS dark focus is #339CFF (GoatTokens.swift:157). Android lifts it one step so the diff hunk
+    // header keeps WCAG AA (4.65:1) on its 12% focus wash over the lighter iOS dark card #24262C,
+    // where #339CFF measures 4.42:1 (Wave7DThreadFeedQualityTest).
+    val DarkFocus = Color(0xFF3DA2FF)
 
     // DESIGN.md §2.2 --signal-warning / --signal-success (light) for AA on the porcelain well.
     val LightAttention = Color(0xFF9A4708)
@@ -180,12 +187,12 @@ object GoatTokens {
 
     val LightDanger = Color(0xFFC10007)
     val LightPrMerged = Color(0xFF7C3AED)
-    val LightPrDraft = Color(0xFF555E6B)
-    val DarkPrDraft = Color(0xFFA8A8A8)
+    val LightPrDraft = Color(0xFF5D5D5D) // GoatTokens.swift:131
+    val DarkPrDraft = Color(0xFFA3A3A3) // GoatTokens.swift:165
 
-    // DESIGN.md §2.2 --fg-faint (light); dark tertiary stays neutral grey.
+    // Tertiary ink doubles as iOS `iconMuted` (GoatTokens.swift:119 / :156).
     val LightTertiaryInk = Color(0xFF555E6B)
-    val DarkTertiaryInk = Color(0xFF8A8A93)
+    val DarkTertiaryInk = Color(0xFF9BA3B3)
 
     val LightColors = GoatColorTokens(
         isDark = false,
@@ -195,9 +202,9 @@ object GoatTokens {
         border = LightBorder,
         divider = Color(0xFFE2E5EA),
         navSurface = Color(0xFFF6F6F8),
-        navSelectedIndicator = Color(0xFFE0E4EB),
+        navSelectedIndicator = LightRowSelected,
         foreground = LightPrimaryInk,
-        foregroundMuted = Color(0xFF4B5563),
+        foregroundMuted = Color(0xFF363E49), // GoatTokens.swift:115
         foregroundTertiary = LightTertiaryInk,
         primary = LightPrimaryInk,
         onPrimary = Color(0xFFFFFFFF),
@@ -226,7 +233,7 @@ object GoatTokens {
         prMerged = LightPrMerged,
         prMergedSurface = Color(0x1A7C3AED),
         prDraft = LightPrDraft,
-        prDraftSurface = Color(0x1A555E6B),
+        prDraftSurface = Color(0x1A5D5D5D),
         diffAddForeground = Color(0xFF047857),
         diffAddSurface = Color(0xFFECFDF5),
         diffRemoveForeground = Color(0xFFB91C1C),
@@ -244,20 +251,20 @@ object GoatTokens {
         card = DarkCard,
         groupedCard = DarkGroupedCard,
         border = DarkBorder,
-        divider = Color(0xFF1F1F26),
+        divider = Color(0xFF23262D),
         navSurface = Color(0xFF101013),
-        navSelectedIndicator = Color(0xFF2A2A33),
+        navSelectedIndicator = DarkRowSelected,
         foreground = DarkPrimaryInk,
-        foregroundMuted = Color(0xFFA8A8A8),
+        foregroundMuted = Color(0xFFBCC2CF), // GoatTokens.swift:152
         foregroundTertiary = DarkTertiaryInk,
         primary = DarkPrimaryInk,
-        onPrimary = DarkScreen,
+        onPrimary = LightPrimaryInk, // GoatTokens.swift:154
         secondarySurface = DarkGroupedCard,
         onSecondarySurface = DarkPrimaryInk,
         switchActiveTrack = DarkPrimaryInk,
-        switchActiveThumb = DarkScreen,
+        switchActiveThumb = LightPrimaryInk,
         switchInactiveTrack = DarkGroupedCard,
-        switchInactiveThumb = Color(0xFFA8A8A8),
+        switchInactiveThumb = Color(0xFFBCC2CF),
         focus = DarkFocus,
         link = DarkFocus,
         attention = DarkAttention,
@@ -271,13 +278,14 @@ object GoatTokens {
         dangerSurface = Color(0xFF381D20),
         dangerBorder = Color(0x52F87171),
         prOpen = DarkStatusOnline,
-        prOpenSurface = Color(0x2434D399),
+        // Dark PR washes at 10% keep badge text >= 4.5:1 on the lighter iOS dark card (ChromeContrastTest).
+        prOpenSurface = Color(0x1A34D399),
         prClosed = Color(0xFFF87171),
-        prClosedSurface = Color(0x24F87171),
+        prClosedSurface = Color(0x1AF87171),
         prMerged = Color(0xFFA78BFA),
-        prMergedSurface = Color(0x24A78BFA),
+        prMergedSurface = Color(0x1AA78BFA),
         prDraft = DarkPrDraft,
-        prDraftSurface = Color(0x24A8A8A8),
+        prDraftSurface = Color(0x1AA3A3A3),
         diffAddForeground = Color(0xFF34D399),
         diffAddSurface = Color(0xFF132A22),
         diffRemoveForeground = Color(0xFFF87171),
@@ -324,14 +332,14 @@ object GoatTokens {
     }
 
     // Geometry & Touch Targets
-    val MinTouchTarget: Dp = 48.dp
+    val MinTouchTarget: Dp = GoatLayout.MinTouchTarget
     val HeaderRowHeight: Dp = 52.dp
     val HeaderEdgePadding: Dp = 16.dp
     val HeaderActionGap: Dp = 4.dp
     val CardRadius: Dp = 16.dp
     val ExpandedCardRadius: Dp = 22.dp
     val PairingCardRadius: Dp = 24.dp
-    val SheetRadius: Dp = 28.dp
+    val SheetRadius: Dp = GoatRadius.Sheet
     val BorderWidth: Dp = 1.dp
 
     // Adaptive Layout Breakpoints
