@@ -2,10 +2,15 @@ package si.goat.mobile.contactsheet
 
 import android.content.Context
 import android.content.res.Resources
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
 import android.os.SystemClock
+import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.Composable
@@ -151,11 +156,16 @@ class ThreadsListB2RenderTest {
         ui.assertShows("Auto-settle behavior")
         ui.assertShows("Archive")
         ui.assertShows("Delete")
+        // Re-pump after assertShows triggers PopupLayout.onSizeChanged -> canCalculatePosition = true.
+        host.pump(25)
+        allNodes()
+        host.pump(10)
         writeShellPng("18-b2-long-press-menu", theme)
 
         // 3. Rename dialog: prefilled, rejects empty, then closes cleanly on Cancel.
         host.click("Rename")
         ui.assertShows("Rename thread")
+        host.pump(15)
         writeShellPng("19-b2-rename-dialog", theme)
         setEditableText("Rename thread title", "   ")
         host.pump(10)
@@ -168,6 +178,7 @@ class ThreadsListB2RenderTest {
         host.click("Delete")
         ui.assertShows("Delete thread?")
         ui.assertShows("Recently deleted")
+        host.pump(15)
         writeShellPng("20-b2-delete-confirm", theme)
         host.click("Cancel")
         assertTrue(client.workspace.value.threads.any { it.id == "thread-pen-relay" })
@@ -180,6 +191,7 @@ class ThreadsListB2RenderTest {
         ui.assertShows("Custom snooze")
         ui.assertShows("Date and time")
         ui.assertShows("Duration")
+        host.pump(15)
         writeShellPng("21-b2-custom-snooze", theme)
         host.click("Cancel")
 
@@ -188,6 +200,7 @@ class ThreadsListB2RenderTest {
         host.click("Settle")
         ui.assertShows("Settled thread")
         ui.assertShows("Undo")
+        host.pump(15)
         writeShellPng("22-b2-undo-notice", theme)
         host.click("Undo")
         assertFalse(client.threadsListMetadata.value["thread-pen-relay"]?.isSettled == true)
@@ -196,10 +209,46 @@ class ThreadsListB2RenderTest {
     }
 
     private fun writeShellPng(name: String, theme: AppThemeMode) {
+        allNodes()
         val suffix = theme.name.lowercase()
         val metrics = Resources.getSystem().displayMetrics
-        ui.writePng(ui.render(metrics.widthPixels, metrics.heightPixels), File(outputDir, "$name-$suffix.png"))
+        val bitmap = renderWindowsPositioned(metrics.widthPixels, metrics.heightPixels)
+        ui.writePng(bitmap, File(outputDir, "$name-$suffix.png"))
         ShadowTrace.reset()
+    }
+
+    private fun renderWindowsPositioned(width: Int, height: Int): Bitmap {
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(Color.BLACK)
+        val location = IntArray(2)
+        ui.rootViews().forEachIndexed { index, root ->
+            val params = root.layoutParams as? WindowManager.LayoutParams
+            val isDim = params != null && (params.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0
+            if (isDim) {
+                canvas.drawColor(Color.argb((params!!.dimAmount * 255).toInt(), 0, 0, 0))
+            }
+            root.getLocationOnScreen(location)
+            var tx = location[0].toFloat()
+            var ty = location[1].toFloat()
+            if (index > 0 && tx == 0f && ty == 0f && params != null) {
+                when {
+                    params.x != 0 || params.y != 0 -> {
+                        tx = params.x.toFloat().coerceIn(0f, (width - root.width).coerceAtLeast(0).toFloat())
+                        ty = params.y.toFloat().coerceIn(0f, (height - root.height).coerceAtLeast(0).toFloat())
+                    }
+                    isDim || (params.gravity and Gravity.CENTER) == Gravity.CENTER -> {
+                        tx = ((width - root.width) / 2f).coerceAtLeast(0f)
+                        ty = ((height - root.height) / 2f).coerceAtLeast(0f)
+                    }
+                }
+            }
+            canvas.save()
+            canvas.translate(tx, ty)
+            root.draw(canvas)
+            canvas.restore()
+        }
+        return bitmap
     }
 
     @OptIn(ExperimentalComposeUiApi::class)

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -258,7 +259,7 @@ fun ThreadsScreen(
                     .background(colors.screen),
                 contentPadding = PaddingValues(
                     top = 4.dp,
-                    bottom = if (state.rowActions.undoNotice != null) 88.dp else 16.dp,
+                    bottom = if (state.rowActions.undoNotice != null) 156.dp else 16.dp,
                 ),
             ) {
                 if (state.feedbackMessage != null) {
@@ -420,13 +421,15 @@ fun ThreadsScreen(
         }
         }
 
-        // RN features/home/ThreadUndoNotice.tsx:86-99 — floating bottom undo toast.
+        // RN features/home/ThreadUndoNotice.tsx:73-99 — floating bottom undo toast clearing the FAB.
         state.rowActions.undoNotice?.let { notice ->
             GoatUndoToast(
                 message = notice.message,
                 onAction = activeViewModel::undoLastAction,
                 onDismiss = activeViewModel::dismissUndoNotice,
-                modifier = Modifier.align(Alignment.BottomCenter),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 80.dp),
             )
         }
 
