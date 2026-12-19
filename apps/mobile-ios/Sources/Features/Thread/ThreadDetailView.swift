@@ -39,7 +39,7 @@ public struct ThreadDetailView: View {
     }
 
     public var body: some View {
-        ThreadComposerColumn {
+        ThreadComposerColumn(pendingTopReserve: bandReserve) {
             feedBody
                 // RN handleFeedTouchStart/End and collapseComposer (ThreadDetailScreen.tsx:1368-1371, 1393-1425): a tap
                 // on the feed, not a scroll, blurs the composer editor and nothing else, so Find and a card's field keep
@@ -279,6 +279,15 @@ public struct ThreadDetailView: View {
     }
 
     /// The background status (RN `ThreadDetailScreen.tsx:885-912`), shown only while its sheet can open.
+    /// The band's room above a pending card (P16N-02), from the same state and status the band draws.
+    private var bandReserve: CGFloat {
+        let background = backgroundStatus
+        let capsuleStatus = background.flatMap { $0.kind == .background && $0.placement == .capsule ? $0 : nil }
+        return ThreadFloatingControlLogic.pendingTopReserve(
+            ThreadFloatingControlLogic.withBackgroundStop(floatingState, status: background), hasStatus: capsuleStatus != nil
+        )
+    }
+
     private var backgroundStatus: FloatingWorkingStatus? {
         let pending = !ThreadPendingRequests.approvals(in: viewModel.messages).isEmpty
             || !ThreadPendingRequests.questions(in: viewModel.messages).isEmpty

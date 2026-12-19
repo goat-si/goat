@@ -90,6 +90,13 @@ public enum ThreadFloatingControlLogic {
         hasStatus || state.hasCapsule
     }
 
+    /// Room the pending card leaves above itself for the band (P16N-02): the band's coverage while it reserves one.
+    /// RN lifts the control above the card by the card's coverage (`ThreadDetailScreen.tsx:1186-1197`); native keeps
+    /// the band at the card's top edge and caps the card so the band stays below the header.
+    static func pendingTopReserve(_ state: FloatingControlState, hasStatus: Bool) -> CGFloat {
+        reservesCoverage(state, hasStatus: hasStatus) ? coverage : 0
+    }
+
     /// RN `threadMachineKey` (`fleet/threadMachine.ts:6-21`): a relayed thread's id is `goat2-remote:<node>:<id>`. The native
     /// summary has no `source.remoteMachine` yet, so the id is the only signal.
     static func isRemoteMachineThread(_ threadID: String) -> Bool {
@@ -209,5 +216,18 @@ struct ThreadFloatingControlBand: View {
         } else {
             SubagentFloatingCapsuleView(state: state, actions: actions)
         }
+    }
+}
+
+extension ThreadComposerColumn {
+    /// The column with room kept above the pending card for the floating band (P16N-02), the reserve first so the three
+    /// slots stay trailing closures.
+    init(
+        pendingTopReserve: CGFloat,
+        @ViewBuilder feed: @escaping () -> Feed,
+        @ViewBuilder pending: @escaping () -> Pending,
+        @ViewBuilder composer: @escaping () -> Composer
+    ) {
+        self.init(feed: feed, pending: pending, composer: composer, pendingTopReserve: pendingTopReserve)
     }
 }
