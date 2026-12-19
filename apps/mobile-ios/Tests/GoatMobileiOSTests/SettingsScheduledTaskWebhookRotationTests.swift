@@ -147,4 +147,67 @@ struct SettingsScheduledTaskWebhookRotationTests {
         #expect(model.alertError?.title == GoatL10n.string(.scheduledTasksRotateSigningSecretFailed))
         #expect(model.alertError?.message == "host refused")
     }
+
+    @Test func rotationCompletingAfterLeaveDropsSecretAndStoresNothing() async {
+        @MainActor final class Gate {
+            var continuation: CheckedContinuation<GoatScheduledTaskWebhookRotationResult, any Error>?
+        }
+        let gate = Gate()
+        let model = makeModel(signed: true) { _, _ in
+            try await withCheckedThrowingContinuation { continuation in
+                gate.continuation = continuation
+            }
+        }
+
+        model.requestRotateSigningSecret()
+        let task = Task { await model.confirmRotateSigningSecret() }
+        while gate.continuation == nil { await Task.yield() }
+        #expect(model.isRotatingSecret)
+
+        // User leaves the editor before the host replies.
+        model.handleDisappear()
+        #expect(!model.isRotatingSecret)
+        #expect(model.webhookSecretOnce == nil)
+
+        // Late host reply arrives after leave; the secret must be dropped and never stored.
+        gate.continuation?.resume(returning: GoatScheduledTaskWebhookRotationResult(
+            task: webhookTask(signed: true),
+            webhookSecretOnce: "whsec_late_after_leave",
+            secretAlreadyRevealed: false
+        ))
+        await task.value
+
+        #expect(model.webhookSecretOnce == nil)
+        #expect(!model.secretAlreadyRevealed)
+        #expect(!model.isRotatingSecret)
+        #expect(model.alertError == nil)
+    }
+
+    @Test func startRotateSigningSecretCancelsAndDropsSecretOnDisappear() async {
+        @MainActor final class Gate {
+            var continuation: CheckedContinuation<GoatScheduledTaskWebhookRotationResult, any Error>?
+        }
+        let gate = Gate()
+        let model = makeModel(signed: true) { _, _ in
+            try await withCheckedThrowingContinuation { continuation in
+                gate.continuation = continuation
+            }
+        }
+
+        model.startRotateSigningSecret()
+        while gate.continuation == nil { await Task.yield() }
+        model.handleDisappear()
+
+        gate.continuation?.resume(returning: GoatScheduledTaskWebhookRotationResult(
+            task: webhookTask(signed: true),
+            webhookSecretOnce: "whsec_cancelled_on_leave",
+            secretAlreadyRevealed: false
+        ))
+        await Task.yield()
+        await Task.yield()
+
+        #expect(model.webhookSecretOnce == nil)
+        #expect(!model.secretAlreadyRevealed)
+        #expect(!model.isRotatingSecret)
+    }
 }
