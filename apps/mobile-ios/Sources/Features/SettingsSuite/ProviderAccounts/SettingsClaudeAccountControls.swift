@@ -32,7 +32,7 @@ struct SettingsClaudeAccountControls: View {
                     }
                 }
             }
-            if let error = model.errorMessage { Text(error).foregroundStyle(palette.danger.color) }
+            if let error = model.errorMessage { SettingsProviderErrorLine(text: error) }
         }
         .buttonStyle(.settingsRowAction)
         .onChange(of: environment) { _, updated in model.updateEnvironment(updated) }
@@ -61,7 +61,7 @@ struct SettingsAddClaudeAccount: View {
                     .font(.footnote).foregroundStyle(palette.foregroundMuted.color)
                 TextField("Name, e.g. Work", text: $model.name).autocorrectionDisabled().accessibilityLabel("Account name").disabled(model.pending)
                 TextField("Config folder, e.g. ~/.claude-work", text: $model.directory).providerUncorrectedInput().accessibilityLabel("Claude config folder").disabled(model.pending)
-                if let error = model.errorMessage { Text(error).foregroundStyle(palette.danger.color) }
+                if let error = model.errorMessage { SettingsProviderErrorLine(text: error) }
                 HStack {
                     Button("Cancel") { model.adding = false }.disabled(model.pending)
                     Button("Add") { Task { await model.save() } }.disabled(!model.enabled)

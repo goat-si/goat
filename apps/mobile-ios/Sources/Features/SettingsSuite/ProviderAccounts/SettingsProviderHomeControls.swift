@@ -84,7 +84,7 @@ struct SettingsProviderHomeControls: View {
                     Button("Check status", systemImage: "arrow.clockwise") { Task { await model.refresh() } }
                         .disabled(model.pending || !environment.canRefreshProviders)
                 }
-                if let error = model.errorMessage { Text(error).foregroundStyle(palette.danger.color) }
+                if let error = model.errorMessage { SettingsProviderErrorLine(text: error) }
                 if let notice = model.notice { Text(notice).font(.subheadline).foregroundStyle(palette.foregroundMuted.color) }
             }
             .buttonStyle(.settingsRowAction)

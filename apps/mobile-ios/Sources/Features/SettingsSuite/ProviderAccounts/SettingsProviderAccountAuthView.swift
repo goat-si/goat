@@ -52,12 +52,12 @@ struct SettingsProviderAccountAuthView: View {
                     .accessibilityLabel(revealed ? "Hide account email" : "Reveal account email")
             }
             interaction
-            if let error = model.errorMessage ?? model.authError { Text(error).foregroundStyle(palette.danger.color).accessibilityLabel(error) }
+            if let error = model.errorMessage ?? model.authError { SettingsProviderErrorLine(text: error) }
             if model.choosingMethod && !model.active {
                 ForEach(model.state?.methods ?? []) { method in
-                    Button(method.name) { Task { await model.start(methodID: method.id) } }.disabled(disabled)
+                    Button(method.name, systemImage: "person.crop.circle") { Task { await model.start(methodID: method.id) } }.disabled(disabled)
                 }
-                Button("Cancel") { model.cancelChoosingMethod() }
+                Button("Cancel", systemImage: "xmark") { model.cancelChoosingMethod() }
             }
             if let rawURL = signInURL {
                 Button("Open sign-in page", systemImage: "globe") {
@@ -92,7 +92,7 @@ struct SettingsProviderAccountAuthView: View {
             }
             if !model.active {
                 ForEach((model.state?.methods ?? []).filter { SettingsProviderAuthPresentation.showsRemoveMethod(active: model.active, removable: $0.canRemove) }) { method in
-                    Button("Remove incomplete connection · \(method.name)", role: .destructive) {
+                    Button("Remove incomplete connection · \(method.name)", systemImage: "xmark", role: .destructive) {
                         Task { await model.removeMethod(method.id) }
                     }.disabled(SettingsProviderAuthPresentation.removeMethodDisabled(disabled: disabled, canRemove: environment.canRemoveAuthMethod))
                 }
