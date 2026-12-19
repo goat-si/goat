@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import si.goat.mobile.core.PreviewGoatCoreClient
 import si.goat.mobile.core.ThreadBoardEntrySummary
 import si.goat.mobile.core.ThreadChromeSnapshot
 import si.goat.mobile.core.ThreadContentKind
@@ -363,5 +364,44 @@ class ThreadHeaderModelTest {
 
         val chip = threadChipCopyText(GoatThreadRef("env-1", "thread-m3b"), "Fix [header] bug")
         assertEquals("[Fix header bug](goat-context://v1/thread/thread_thread-m3b)", chip)
+    }
+
+    @Test
+    fun observeThreadChromeScopesSnapshotsByEnvironmentAndBlankEnvHidesRoutes() {
+        val client = PreviewGoatCoreClient()
+        val macChrome = fullChrome().copy(
+            threadId = "thread-shared",
+            environmentId = "host-mac-lan",
+            environmentLabel = "Mac Studio",
+            localWorkspaceAvailable = true,
+        )
+        val linuxChrome = fullChrome().copy(
+            threadId = "thread-shared",
+            environmentId = "host-cc03-ts",
+            environmentLabel = "Linux Builder",
+            localWorkspaceAvailable = false,
+        )
+        client.updateThreadChrome("thread-shared", macChrome, environmentId = "host-mac-lan")
+        client.updateThreadChrome("thread-shared", linuxChrome, environmentId = "host-cc03-ts")
+
+        val macObserved = client.observeThreadChrome("thread-shared", "host-mac-lan").value
+        val linuxObserved = client.observeThreadChrome("thread-shared", "host-cc03-ts").value
+        assertEquals("Mac Studio", macObserved?.environmentLabel)
+        assertEquals(true, macObserved?.localWorkspaceAvailable)
+        assertEquals("Linux Builder", linuxObserved?.environmentLabel)
+        assertEquals(false, linuxObserved?.localWorkspaceAvailable)
+
+        val defaultLinux = client.observeThreadChrome("thread-m3b", "host-cc03-ts").value
+        assertEquals("host-cc03-ts", defaultLinux?.environmentId)
+        assertEquals("cc-03 (Linux Builder)", defaultLinux?.environmentLabel)
+
+        val registry = GoatDestinationRegistry().apply {
+            register(GoatRouteName.ThreadFiles) {}
+            register(GoatRouteName.ThreadTerminal) {}
+            register(GoatRouteName.GitOverview) {}
+        }
+        val navigator = GoatNavigator(GoatNavigationState(), registry)
+        val blankEnvDestinations = ThreadChromeDestinations.routed(navigator, GoatThreadRef("", "t-1"))
+        assertTrue(threadHeaderActions(fullChrome(), blankEnvDestinations).isEmpty())
     }
 }

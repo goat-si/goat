@@ -36,7 +36,10 @@ interface GoatCoreClient :
     fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?>
 
     /** Header chrome state for a single thread (capabilities, terminal count, scripts, sync). */
-    fun observeThreadChrome(threadId: String): StateFlow<ThreadChromeSnapshot?>
+    fun observeThreadChrome(
+        threadId: String,
+        environmentId: String = "",
+    ): StateFlow<ThreadChromeSnapshot?>
 
     /** Live streaming token stream for a single thread, observed inside leaf composables only. */
     fun observeStreamingDelta(threadId: String): StateFlow<String>

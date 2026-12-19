@@ -9,9 +9,14 @@ internal object PreviewThreadChromeFixtures {
         threadId: String,
         summary: ThreadSummary?,
         activeEnvironment: String,
+        environmentId: String = "",
+        environmentLabel: String? = null,
     ): ThreadChromeSnapshot {
-        val envId = summary?.environmentId?.takeIf { it.isNotBlank() } ?: "host-mac-lan"
-        val envLabel = summary?.environmentName?.takeIf { it.isNotBlank() }
+        val envId = environmentId.takeIf { it.isNotBlank() }
+            ?: summary?.environmentId?.takeIf { it.isNotBlank() }
+            ?: "host-mac-lan"
+        val envLabel = environmentLabel?.takeIf { it.isNotBlank() }
+            ?: summary?.environmentName?.takeIf { it.isNotBlank() }
             ?: activeEnvironment.takeIf { it.isNotBlank() }
             ?: "Mac Studio (Office)"
         val project = summary?.projectName?.takeIf { it.isNotBlank() } ?: "goat"

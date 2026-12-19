@@ -23,6 +23,10 @@ import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.shadows.ShadowTrace
 import si.goat.mobile.core.PreviewGoatCoreClient
+import si.goat.mobile.navigation.GoatDestinationRegistry
+import si.goat.mobile.navigation.GoatNavigationState
+import si.goat.mobile.navigation.GoatNavigator
+import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.ui.components.GoatHapticCue
 import si.goat.mobile.ui.components.LocalGoatHaptics
 import si.goat.mobile.ui.components.RecordingGoatHapticEngine
@@ -86,10 +90,14 @@ class ThreadHeaderBarTest {
     fun threadHeaderOverflowCopyFindAndLegacyStripRemoval() {
         val client = PreviewGoatCoreClient()
         val haptics = RecordingGoatHapticEngine()
+        val navigator = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry())
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val activity = controller.get()
         activity.setContent {
-            CompositionLocalProvider(LocalGoatHaptics provides haptics) {
+            CompositionLocalProvider(
+                LocalGoatHaptics provides haptics,
+                LocalGoatNavigator provides navigator,
+            ) {
                 GoatNativeTheme(darkTheme = false, dynamicColor = false) {
                     ThreadDetailScreen(
                         threadId = "thread-pen-relay",

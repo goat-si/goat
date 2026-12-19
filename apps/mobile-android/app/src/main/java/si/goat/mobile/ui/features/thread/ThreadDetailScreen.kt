@@ -110,12 +110,13 @@ fun ThreadDetailScreen(
     }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val workspace by coreClient.workspace.collectAsStateWithLifecycle()
-    val environmentId = routeEnvironmentId?.takeIf { it.isNotBlank() }
+    val explicitEnvId = routeEnvironmentId?.takeIf { it.isNotBlank() }
+    val environmentId = explicitEnvId
         ?: workspace.threads.firstOrNull { it.id == threadId }
             ?.environmentId?.takeIf { it.isNotBlank() }
         ?: (workspace.connectionState as? CoreConnectionState.Connected)?.environmentId.orEmpty()
-    val chrome by remember(coreClient, threadId) {
-        coreClient.observeThreadChrome(threadId)
+    val chrome by remember(coreClient, threadId, environmentId) {
+        coreClient.observeThreadChrome(threadId = threadId, environmentId = environmentId)
     }.collectAsStateWithLifecycle()
     val framePacedStreamState = rememberFramePacedStreamingText(viewModel.streamingDelta)
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
@@ -127,7 +128,7 @@ fun ThreadDetailScreen(
     val showJumpToBottom by remember(listState) {
         derivedStateOf { listState.canScrollBackward }
     }
-    val resolvedEnvId = environmentId.ifBlank { chrome?.environmentId.orEmpty() }
+    val resolvedEnvId = explicitEnvId ?: environmentId.ifBlank { chrome?.environmentId.orEmpty() }
     val resolvedTitle = threadHeaderTitle(state.title, chrome)
     val resolvedSubtitle = threadHeaderSubtitle(
         chrome = chrome,

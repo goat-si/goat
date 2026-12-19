@@ -64,9 +64,20 @@ class PreviewGoatCoreClient(
     private val threadStore = PreviewThreadStore(
         sequence = sequence,
         activeEnvironmentProvider = { _workspace.value.activeEnvironmentName.orEmpty() },
+        activeEnvironmentIdProvider = {
+            (_workspace.value.connectionState as? CoreConnectionState.Connected)?.environmentId
+                ?: _workspace.value.hosts.firstOrNull { it.isActive }?.id
+                ?: "host-mac-lan"
+        },
         isOfflineProvider = { _workspace.value.isOffline },
         isConnectedProvider = { _workspace.value.connectionState is CoreConnectionState.Connected },
         findThreadSummary = { id -> _workspace.value.threads.find { it.id == id } },
+        findThreadSummaryForEnv = { id, envId ->
+            _workspace.value.threads.find {
+                it.id == id && (envId.isBlank() || it.environmentId == envId)
+            }
+        },
+        findHostName = { envId -> _workspace.value.hosts.find { it.id == envId }?.name },
         markThreadStoppedInWorkspace = { threadId ->
             _workspace.update { ws ->
                 ws.copy(
@@ -97,11 +108,16 @@ class PreviewGoatCoreClient(
     override fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> =
         threadStore.observeThread(threadId)
 
-    override fun observeThreadChrome(threadId: String): StateFlow<ThreadChromeSnapshot?> =
-        threadStore.observeThreadChrome(threadId)
+    override fun observeThreadChrome(
+        threadId: String,
+        environmentId: String,
+    ): StateFlow<ThreadChromeSnapshot?> = threadStore.observeThreadChrome(threadId, environmentId)
 
-    fun updateThreadChrome(threadId: String, snapshot: ThreadChromeSnapshot?) =
-        threadStore.updateThreadChrome(threadId, snapshot)
+    fun updateThreadChrome(
+        threadId: String,
+        snapshot: ThreadChromeSnapshot?,
+        environmentId: String = snapshot?.environmentId.orEmpty(),
+    ) = threadStore.updateThreadChrome(threadId, snapshot, environmentId)
 
     override fun observeStreamingDelta(threadId: String): StateFlow<String> =
         threadStore.observeStreamingDelta(threadId)

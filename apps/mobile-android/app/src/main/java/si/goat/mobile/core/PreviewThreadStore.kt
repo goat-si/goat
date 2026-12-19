@@ -14,9 +14,12 @@ import java.util.concurrent.atomic.AtomicInteger
 internal class PreviewThreadStore(
     private val sequence: AtomicInteger,
     private val activeEnvironmentProvider: () -> String,
+    private val activeEnvironmentIdProvider: () -> String,
     private val isOfflineProvider: () -> Boolean,
     private val isConnectedProvider: () -> Boolean,
     private val findThreadSummary: (String) -> ThreadSummary?,
+    private val findThreadSummaryForEnv: (threadId: String, environmentId: String) -> ThreadSummary?,
+    private val findHostName: (String) -> String?,
     private val markThreadStoppedInWorkspace: (String) -> Unit,
 ) {
     private val threadFlows = ConcurrentHashMap<String, MutableStateFlow<ThreadDetailSnapshot?>>()
@@ -33,19 +36,40 @@ internal class PreviewThreadStore(
     fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> =
         getOrCreateFlow(threadId).asStateFlow()
 
-    fun observeThreadChrome(threadId: String): StateFlow<ThreadChromeSnapshot?> =
-        chromeFlows.computeIfAbsent(threadId) {
+    private fun resolveChromeEnvironmentId(threadId: String, environmentId: String): String =
+        environmentId.takeIf { it.isNotBlank() }
+            ?: findThreadSummary(threadId)?.environmentId?.takeIf { it.isNotBlank() }
+            ?: activeEnvironmentIdProvider()
+
+    private fun chromeKey(threadId: String, environmentId: String): String =
+        "${resolveChromeEnvironmentId(threadId, environmentId)}::$threadId"
+
+    fun observeThreadChrome(
+        threadId: String,
+        environmentId: String = "",
+    ): StateFlow<ThreadChromeSnapshot?> {
+        val resolvedEnvId = resolveChromeEnvironmentId(threadId, environmentId)
+        val key = "$resolvedEnvId::$threadId"
+        return chromeFlows.computeIfAbsent(key) {
             MutableStateFlow(
                 PreviewThreadChromeFixtures.snapshot(
                     threadId = threadId,
-                    summary = findThreadSummary(threadId),
+                    summary = findThreadSummaryForEnv(threadId, resolvedEnvId),
                     activeEnvironment = activeEnvironmentProvider(),
+                    environmentId = resolvedEnvId,
+                    environmentLabel = findHostName(resolvedEnvId),
                 ),
             )
         }.asStateFlow()
+    }
 
-    fun updateThreadChrome(threadId: String, snapshot: ThreadChromeSnapshot?) {
-        chromeFlows.computeIfAbsent(threadId) { MutableStateFlow(snapshot) }.value = snapshot
+    fun updateThreadChrome(
+        threadId: String,
+        snapshot: ThreadChromeSnapshot?,
+        environmentId: String = snapshot?.environmentId.orEmpty(),
+    ) {
+        val key = chromeKey(threadId, environmentId)
+        chromeFlows.computeIfAbsent(key) { MutableStateFlow(snapshot) }.value = snapshot
     }
 
     fun observeStreamingDelta(threadId: String): StateFlow<String> =

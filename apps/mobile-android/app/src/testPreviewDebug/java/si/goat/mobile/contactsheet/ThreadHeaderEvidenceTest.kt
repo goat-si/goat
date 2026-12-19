@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
@@ -37,6 +38,10 @@ import si.goat.mobile.DemoLaunch
 import si.goat.mobile.MainActivity
 import si.goat.mobile.core.AppThemeMode
 import si.goat.mobile.core.PreviewGoatCoreClient
+import si.goat.mobile.navigation.GoatDestinationRegistry
+import si.goat.mobile.navigation.GoatNavigationState
+import si.goat.mobile.navigation.GoatNavigator
+import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.ui.components.GoatMenuAction
 import si.goat.mobile.ui.components.GoatMenuPanel
 import si.goat.mobile.ui.features.thread.THREAD_ACTIONS_MENU_TITLE
@@ -164,33 +169,38 @@ class ThreadHeaderEvidenceTest {
                 subtitle = item.subtitle,
             )
         }
+        val navigator = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry())
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val ui = ComposeWindowDriver()
         controller.get().setContent {
-            GoatNativeTheme(darkTheme = theme == AppThemeMode.DARK, dynamicColor = false) {
-                val colors = GoatTheme.colors
-                val shape = RoundedCornerShape(14.dp)
-                Box(modifier = Modifier.fillMaxSize()) {
-                    ThreadDetailScreen(
-                        threadId = "thread-m3b",
-                        coreClient = client,
-                        onNavigateBack = {},
-                    )
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = GoatLayout.HeaderHeight + 4.dp, end = 16.dp)
-                            .width(240.dp)
-                            .shadow(8.dp, shape)
-                            .background(colors.card, shape)
-                            .border(GoatLayout.BorderWidth, colors.border, shape)
-                            .padding(vertical = 8.dp),
-                    ) {
-                        GoatMenuPanel(
-                            items = items,
-                            onDismissRequest = {},
-                            title = THREAD_ACTIONS_MENU_TITLE,
+            CompositionLocalProvider(LocalGoatNavigator provides navigator) {
+                GoatNativeTheme(darkTheme = theme == AppThemeMode.DARK, dynamicColor = false) {
+                    val colors = GoatTheme.colors
+                    val shape = RoundedCornerShape(14.dp)
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        ThreadDetailScreen(
+                            threadId = "thread-m3b",
+                            coreClient = client,
+                            onNavigateBack = {},
+                            routeEnvironmentId = "host-mac-lan",
+                            destinations = ThreadChromeDestinations(openGitOverview = {}),
                         )
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = GoatLayout.HeaderHeight + 4.dp, end = 16.dp)
+                                .width(240.dp)
+                                .shadow(8.dp, shape)
+                                .background(colors.card, shape)
+                                .border(GoatLayout.BorderWidth, colors.border, shape)
+                                .padding(vertical = 8.dp),
+                        ) {
+                            GoatMenuPanel(
+                                items = items,
+                                onDismissRequest = {},
+                                title = THREAD_ACTIONS_MENU_TITLE,
+                            )
+                        }
                     }
                 }
             }

@@ -51,7 +51,10 @@ class UnboundGoatCoreClient(
 
     override fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> = emptyThread
 
-    override fun observeThreadChrome(threadId: String): StateFlow<ThreadChromeSnapshot?> = emptyThreadChrome
+    override fun observeThreadChrome(
+        threadId: String,
+        environmentId: String,
+    ): StateFlow<ThreadChromeSnapshot?> = emptyThreadChrome
 
     override fun observeStreamingDelta(threadId: String): StateFlow<String> = emptyDelta
 
