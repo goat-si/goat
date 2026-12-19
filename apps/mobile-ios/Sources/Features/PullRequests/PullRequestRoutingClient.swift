@@ -156,6 +156,7 @@ public final class PullRequestRoutingClient: @unchecked Sendable {
         // Local origin reads try origin first (with read timeout) and fall back to verified alternatives (`pullRequestRouting.ts:408-412`).
         var originError: (any Error)?
         if plan.originIsLocal {
+            try Task.checkCancellation()
             do {
                 let value = try await runTimedRead(environmentID: target.environmentId) { try await operation(target) }
                 return (value, nil)
@@ -196,6 +197,7 @@ public final class PullRequestRoutingClient: @unchecked Sendable {
                 identity: identity,
                 verifier: verifier
             ) else { continue }
+            try Task.checkCancellation()
             let dispatched = Self.routedTarget(
                 from: target, environmentID: candidateID, host: identity.host, expectedAccountId: identity.accountId
             )
@@ -280,6 +282,7 @@ public final class PullRequestRoutingClient: @unchecked Sendable {
                 identity: identity,
                 verifier: verifier
             ) else { continue }
+            try Task.checkCancellation()
             let dispatched = Self.routedTarget(
                 from: target, environmentID: candidateID, host: identity.host, expectedAccountId: identity.accountId
             )
@@ -306,9 +309,13 @@ public final class PullRequestRoutingClient: @unchecked Sendable {
         target: GoatPullRequestTarget,
         state: PrState,
         isDraft: Bool
-    ) async {
-        _ = try? await Self.withTimeout(nanoseconds: reportTimeoutNs, timeoutError: RoutingTimeoutError()) {
-            await verifier.reportPullRequestRoutedState(target: target, state: state, isDraft: isDraft)
+    ) async throws {
+        do {
+            try await Self.withTimeout(nanoseconds: reportTimeoutNs, timeoutError: RoutingTimeoutError()) {
+                await verifier.reportPullRequestRoutedState(target: target, state: state, isDraft: isDraft)
+            }
+        } catch is RoutingTimeoutError {
+            return
         }
     }
 
@@ -483,7 +490,9 @@ public final class PullRequestRoutingClient: @unchecked Sendable {
               alternate.accountId == identity.accountId else {
             return false
         }
-        return await isRoutingAllowed(originID: originID, destinationID: destinationID, isWrite: isWrite)
+        let allowed = await isRoutingAllowed(originID: originID, destinationID: destinationID, isWrite: isWrite)
+        try Task.checkCancellation()
+        return allowed
     }
 
     private func invalidateReaders(for target: GoatPullRequestTarget) async {

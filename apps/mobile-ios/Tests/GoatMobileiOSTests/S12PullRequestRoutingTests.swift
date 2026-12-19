@@ -15,6 +15,8 @@ final class S12PullRequestRoutingTests: XCTestCase {
     @MainActor
     private final class MachineBox {
         var list: [MachineSummary]
+        var armedSnapshotTrigger: Int?
+        var armedSnapshotCount: Int = 0
         init(_ list: [MachineSummary]) { self.list = list }
     }
 
@@ -89,6 +91,7 @@ final class S12PullRequestRoutingTests: XCTestCase {
         private var _failActionByEnv: [String: any Error] = [:]
         private var _hangDetailGates: [String: NonCooperativeGate] = [:]
         private var _hangProbeGates: [String: NonCooperativeGate] = [:]
+        private var _hangReportGate: NonCooperativeGate?
         private var _probeStartedContinuation: CheckedContinuation<Void, Never>?
         private var _probeStarted = false
 
@@ -117,6 +120,9 @@ final class S12PullRequestRoutingTests: XCTestCase {
         }
         func setHangProbe(_ gate: NonCooperativeGate?, for envID: String) {
             lock.withLock { _hangProbeGates[envID] = gate }
+        }
+        func setHangReport(_ gate: NonCooperativeGate?) {
+            lock.withLock { _hangReportGate = gate }
         }
         func waitForProbeStart() async {
             await withCheckedContinuation { cont in
@@ -183,7 +189,11 @@ final class S12PullRequestRoutingTests: XCTestCase {
         }
 
         func reportPullRequestRoutedState(target: GoatPullRequestTarget, state: PrState, isDraft: Bool) async {
-            lock.withLock { _reportedStates.append((target.environmentId, state, isDraft)) }
+            let gate = lock.withLock { () -> NonCooperativeGate? in
+                _reportedStates.append((target.environmentId, state, isDraft))
+                return _hangReportGate
+            }
+            if let gate { await gate.waitIgnoringCancellation() }
         }
 
         func loadPullRequestDetailV2(target: GoatPullRequestTarget) async throws -> PullRequestDetailRecord {
@@ -372,7 +382,8 @@ final class S12PullRequestRoutingTests: XCTestCase {
             underlying: spy,
             routingStore: store,
             probeTimeoutNs: 50_000_000,
-            readTimeoutNs: 50_000_000
+            readTimeoutNs: 50_000_000,
+            reportTimeoutNs: 50_000_000
         )
 
         // Non-cooperative stuck candidate read (ignores Task cancellation) still times out and falls back to origin.
@@ -390,33 +401,59 @@ final class S12PullRequestRoutingTests: XCTestCase {
         spy.setHangProbe(probeGate, for: "local-mac")
         _ = try await router.loadPullRequestDetailV2(target: Self.sampleTarget())
         XCTAssertEqual(spy.detailCalls, ["remote-box"])
+
+        // Non-cooperative stuck state report times out without hanging loadPullRequestDetailV2.
+        spy.resetCalls()
+        spy.setHangProbe(nil, for: "local-mac")
+        let reportGate = NonCooperativeGate()
+        defer { reportGate.release() }
+        spy.setHangReport(reportGate)
+        _ = try await router.loadPullRequestDetailV2(target: Self.sampleTarget())
+        XCTAssertEqual(spy.detailCalls, ["local-mac"])
+        XCTAssertEqual(spy.reportedStates.count, 1)
     }
 
-    func testCancellationDuringOriginProbePropagatesWithoutDispatchingWrite() async throws {
+    func testCancellationDuringVerificationNeverDispatchesWrite() async throws {
         let box = MachineBox([Self.remoteMachine("remote-box"), Self.lanMachine("local-mac")])
-        let store = DevicePullRequestRoutingStore(defaults: defaults) { box.list }
+        let cancelGate = NonCooperativeGate()
+        defer { cancelGate.release() }
+        let enteredFinalCheck = NonCooperativeGate()
+        let store = DevicePullRequestRoutingStore(defaults: defaults, loadedMachines: {
+            if let trigger = box.armedSnapshotTrigger {
+                box.armedSnapshotCount += 1
+                if box.armedSnapshotCount == trigger {
+                    enteredFinalCheck.release()
+                    await cancelGate.waitIgnoringCancellation()
+                }
+            }
+            return box.list
+        })
         _ = try await store.load()
         try await store.save(environmentID: "remote-box", permission: .readWrite)
         try await store.save(environmentID: "local-mac", permission: .readWrite)
 
         let spy = RoutingSpyClient()
+        let router = PullRequestRoutingClient(underlying: spy, routingStore: store)
+
+        // 1. Cancel during origin identity probe -> propagates CancellationError, never falls back to dispatch.
         let probeGate = NonCooperativeGate()
         defer { probeGate.release() }
         spy.setHangProbe(probeGate, for: "remote-box")
-        let router = PullRequestRoutingClient(underlying: spy, routingStore: store)
-
-        let writeTask = Task {
-            try await router.runPullRequestAction(target: Self.sampleTarget(), action: .reopen)
-        }
+        let probeCancelTask = Task { try await router.runPullRequestAction(target: Self.sampleTarget(), action: .reopen) }
         await spy.waitForProbeStart()
+        probeCancelTask.cancel()
+        do { _ = try await probeCancelTask.value; XCTFail("expected CancellationError during origin probe") } catch is CancellationError {}
+        XCTAssertTrue(spy.actionCalls.isEmpty)
+
+        // 2. Cancel during final post-probe isRoutingAllowed snapshot (3rd snapshot: plan=1, pre-probe=2, final=3).
+        spy.setHangProbe(nil, for: "remote-box")
+        box.armedSnapshotTrigger = 3
+        let writeTask = Task { try await router.runPullRequestAction(target: Self.sampleTarget(), action: .reopen) }
+        await enteredFinalCheck.waitIgnoringCancellation()
         writeTask.cancel()
-        do {
-            _ = try await writeTask.value
-            XCTFail("expected CancellationError when cancelled during identity probe")
-        } catch is CancellationError {
-            // Expected
-        }
-        XCTAssertTrue(spy.actionCalls.isEmpty, "cancelled write must never fall back to dispatch on origin")
+        cancelGate.release()
+        do { _ = try await writeTask.value; XCTFail("expected CancellationError during final isRoutingAllowed") } catch is CancellationError {}
+        XCTAssertTrue(spy.actionCalls.isEmpty, "cancelled write must never dispatch after final verification")
     }
 
     func testPreviewClientRejectsMismatchedExpectedAccountIdAcrossReadsAndMutations() async {
