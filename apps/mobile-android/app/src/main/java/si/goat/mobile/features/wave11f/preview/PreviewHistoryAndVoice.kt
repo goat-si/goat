@@ -143,7 +143,11 @@ internal class PreviewHistorySearchClient : HistorySearchClient {
             val detail = detailsById[id]
             val baseEpoch = summary.updatedEpochMs
             val messages = if (detail != null) {
-                detail.items.mapIndexed { index, item ->
+                // History search returns messages only (RN conversationFindMatches.ts:98-106): tool, diff, approval
+                // and ask rows are not indexed, so every hit is one the find bar can reveal.
+                detail.items.mapIndexedNotNull { index, item ->
+                    if (item.kind != ThreadMessageKind.USER && item.kind != ThreadMessageKind.ASSISTANT) return@mapIndexedNotNull null
+                    if (item.body.isEmpty()) return@mapIndexedNotNull null
                     IndexedMessage(
                         id = item.id,
                         source = when (item.kind) {

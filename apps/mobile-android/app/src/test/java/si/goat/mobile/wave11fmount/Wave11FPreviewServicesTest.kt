@@ -419,6 +419,19 @@ class Wave11FPreviewServicesTest {
         assertTrue(allBackoffHits.isNotEmpty())
         assertTrue(allBackoffHits.any { it.threadId == "thread-pen-relay" })
 
+        // Review r2 P2: only user and assistant messages are indexed, so every hit in this thread is one Find can
+        // jump to (RN conversationFindMatches.ts:98-106); tool, diff, approval and ask rows are not messages.
+        val demoItems = requireNotNull(si.goat.mobile.core.PreviewFixtures.initialThreadDetails()[DEMO_THREAD_ID]).items
+        for (query in listOf("Gradle", "unsigned", "adaptive", "preview")) {
+            historySearch.search(HistorySearchRequest(query, HistorySearchScope.THREAD, DEMO_THREAD_ID)).hits.forEach { hit ->
+                val id = hit.messageId ?: return@forEach
+                assertTrue(
+                    "hit ${hit.messageId} for '$query' must be a message Find can reveal",
+                    si.goat.mobile.features.wave11f.wave11fFindScrollIndex(demoItems, id) >= 0,
+                )
+            }
+        }
+
         // Message in thread-m3b's child thread ("goat-dev") is excluded from THREAD, included in SUBTREE and ALL.
         assertTrue(
             historySearch.search(HistorySearchRequest("goat-dev", HistorySearchScope.THREAD, DEMO_THREAD_ID)).hits.isEmpty(),
