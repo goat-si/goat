@@ -10,21 +10,19 @@ final class M3IntiOSComposerConfigAndTitleSeedTests: XCTestCase {
     private func makeConnectedLiveClient() async throws -> (LiveGoatCoreClient, FakeNativeClientBridge, String) {
         let bridge = FakeNativeClientBridge()
         let keychain = InMemoryKeychainForRealHub()
-        let store = NativePairedMachineStore(keychain: keychain, service: "test.composer.config")
-        let machine = PersistedPairedMachineRecord(
-            environmentID: "env-dev",
-            nodeID: "env-dev",
-            label: "Demo Mac",
-            relayURLs: ["wss://relay.goat.si"],
-            directAddresses: [],
-            phoneDeviceID: "phone-1",
-            phoneKeyRef: "phone-key-1"
-        )
-        XCTAssertTrue(store.savePairedMachine(machine))
-        XCTAssertTrue(store.savePhoneIdentity(
-            PenPhoneIdentityRecord(noiseKeyB64: "noise-key", noisePubB64: "noise-pub", signPubB64: "sign-pub"),
-            ref: "phone-key-1"
-        ))
+        let store = NativePairedMachineStore(backend: keychain, accessGroup: "test.composer.config")
+        store.savePairedMachines([
+            PersistedPairedMachineRecord(
+                environmentID: "env-dev",
+                nodeID: "env-dev",
+                displayName: "Demo Mac",
+                remoteNoisePubB64: "bm9pc2VwdWI",
+                relays: ["wss://relay.goat.si"],
+                direct: [],
+                hostAddress: "wss://relay.goat.si",
+                routeKindRaw: "pen_relay"
+            ),
+        ])
 
         let client = LiveGoatCoreClient(
             bridge: bridge,
