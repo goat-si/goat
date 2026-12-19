@@ -1,0 +1,120 @@
+package si.goat.mobile.core
+
+import java.io.File
+import java.lang.reflect.Proxy
+import java.util.UUID
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
+import org.json.JSONObject
+import si.goat.mobile.core.UniFFIReflectionSupport.constructRecord
+import si.goat.mobile.core.UniFFIReflectionSupport.enumConstant
+import si.goat.mobile.core.UniFFIReflectionSupport.invokeInstance
+import si.goat.mobile.core.UniFFIReflectionSupport.invokeStatic
+
+/** PenHttpMedia is in the optional generated bindings, like PenPairingService. */
+internal class LivePenHttp(
+    private val channel: PenChannel,
+    private val hostFor: (String) -> PersistedPairedHost?,
+    private val identityFor: (PersistedPairedHost) -> PenPhoneIdentityRecord,
+    private val socketFor: (String) -> String?,
+    private val execute: suspend (JSONObject, ByteArray?) -> JSONObject = PenMediaService(channel)::execute,
+) {
+    suspend fun post(id: String, path: String, mime: String, bytes: ByteArray): Pair<Int, String> {
+        val result = request(id, path, bytes) {
+            put("method", "POST")
+            put("headers", JSONObject().put("Content-Type", mime).put("Accept", "application/json"))
+        }
+        return result.getInt("status") to result.optString("body")
+    }
+
+    suspend fun image(id: String, path: String): ByteArray = withContext(Dispatchers.IO) {
+        require(avatarPath.matches(path)) { "Invalid bot avatar." }
+        // Android's java.io.tmpdir is the private application cache.
+        val file = File.createTempFile("bot-avatar-", ".image")
+        try {
+            val response = request(id, path, null) {
+                put("sinkPath", file.absolutePath)
+                put("maxBytes", MAX_AVATAR_BYTES)
+            }
+            check(response.optInt("status") == 200 && file.length() in 1L..MAX_AVATAR_BYTES &&
+                file.length() == response.optLong("bytesWritten", -1)) { "Could not read bot avatar." }
+            file.readBytes()
+        } finally {
+            file.delete()
+        }
+    }
+
+    private suspend fun request(id: String, path: String, body: ByteArray?, configure: JSONObject.() -> Unit) =
+        withContext(Dispatchers.IO) {
+            try {
+                val socket = checkNotNull(socketFor(id))
+                val host = checkNotNull(hostFor(id))
+                check(id.isNotBlank() && host.environmentId == id)
+                val identity = identityFor(host)
+                val request = JSONObject().apply {
+                    put("requestId", UUID.randomUUID().toString())
+                    put("nodeId", host.nodeId)
+                    put("noisePub", host.remoteNoisePubB64)
+                    put("noiseKey", identity.noiseKeyB64)
+                    put("relays", JSONArray(host.relays.ifEmpty { channel.compiledDefaultRelays() }))
+                    put("direct", JSONArray(host.direct))
+                    put("service", LiveGoatCoreClientPairing.PEN_SERVICE_NAME)
+                    put("timeoutMs", 120_000)
+                    put("path", path)
+                    configure()
+                }
+                check(socket == socketFor(id) && host == hostFor(id))
+                val result = withTimeout(125_000) { execute(request, body) }
+                check(socket == socketFor(id) && host == hostFor(id))
+                result
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // The native request contains key material and may include a single-use upload URL.
+                error("Could not transfer data to this computer.")
+            } catch (_: LinkageError) {
+                error("Pen media transport unavailable.")
+            }
+        }
+
+    companion object {
+        const val MAX_AVATAR_BYTES = 5 * 1024 * 1024
+    }
+}
+
+private class PenMediaService(private val channel: PenChannel) {
+    private val pkg = UniFFINativeClientBridge.PKG
+    private val service by lazy {
+        val config = invokeStatic(Class.forName("$pkg.Goat_client_coreKt"), "defaultPenHttpMediaConfig",
+            enumConstant("$pkg.PenChannel", channel.name))
+        constructRecord(Class.forName("$pkg.PenHttpMedia"), config)
+    }
+
+    suspend fun execute(request: JSONObject, body: ByteArray?): JSONObject {
+        val completion = Class.forName("$pkg.PenHttpCompletion")
+        val transport = service
+        val requestId = request.getString("requestId")
+        val json = suspendCancellableCoroutine<String> { continuation ->
+            val callback = Proxy.newProxyInstance(completion.classLoader, arrayOf(completion)) { proxy, method, args ->
+                when (method.name) {
+                    "hashCode" -> System.identityHashCode(proxy)
+                    "equals" -> proxy === args?.firstOrNull()
+                    "toString" -> "PenHttpCompletion"
+                    "onSuccess" -> continuation.resume(args!![0] as String)
+                    "onFailure" -> continuation.resumeWithException(IllegalStateException("Pen transfer failed."))
+                    else -> null
+                }
+            }
+            if (body == null) invokeInstance(transport, "fetchToSink", request.toString(), callback)
+            else invokeInstance(transport, "uploadBytes", request.toString(), body, null, callback)
+            continuation.invokeOnCancellation { invokeInstance(transport, "cancel", requestId) }
+        }
+        return JSONObject(json)
+    }
+}

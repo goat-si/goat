@@ -51,6 +51,7 @@ internal class LiveGoatCoreClientFrames(
     private val askQuestionIds = ConcurrentHashMap<String, String>()
     private val pendingInboxParts = LinkedHashMap<String, PendingInboxParts>()
 
+    val botRoster = LiveBotRosterFrames(workspaceFlow)
     val fleetState = LiveGoatCoreClientFleetState(clockMs)
     val usageAndCatalog = LiveGoatCoreClientUsageAndCatalog(clockMs)
 
@@ -90,6 +91,7 @@ internal class LiveGoatCoreClientFrames(
             pendingInboxParts.remove(environmentId)
         }
         threadRequestTargets.entries.removeAll { it.value.first == environmentId }
+        botRoster.disconnect(environmentId)
         fleetState.clearEnvironment(environmentId)
         usageAndCatalog.clearEnvironment(environmentId)
         publishCards()
@@ -99,6 +101,10 @@ internal class LiveGoatCoreClientFrames(
 
     fun handleInboundFrame(environmentId: String, socketId: String, rawJson: String) {
         val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return
+        when (root.optString("type")) {
+            "bot_changed", "bot_removed", "cards_reset", "cards_caught_up", "providers", "error" ->
+                botRoster.accept(environmentId, socketId, root)
+        }
         when (root.optString("type", "")) {
             "phone_hello" -> handlePhoneHello(environmentId, socketId, root)
             "projects" -> handleProjectsFrame(environmentId, root)
@@ -157,6 +163,7 @@ internal class LiveGoatCoreClientFrames(
         val label = root.optString("label", "").trim()
         GoatCoreLog.i("Received phone_hello env=$environmentId reportedEnv=$reportedEnv label=$label")
         onPhoneHelloConnected(environmentId, socketId)
+        botRoster.accept(environmentId, socketId, root)
         if (label.isNotEmpty()) {
             workspaceFlow.update { current ->
                 val conn = current.connectionState
@@ -499,6 +506,7 @@ internal class LiveGoatCoreClientFrames(
             needsAttention = hasNeedsYou,
             isRunning = isRunning,
             environmentId = envId,
+            botId = obj.string("botId"),
             isPinned = obj.optNonNullString("pinnedAt").isNotBlank(),
             isArchived = obj.optNonNullString("archivedAt").isNotBlank(),
             isOwnedByMe = obj.optNonNullString("kind").ifBlank { "user" }.lowercase() != "worker",

@@ -1,0 +1,136 @@
+package si.goat.mobile.core
+
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import org.json.JSONObject
+
+internal data class LiveBotProfile(
+    val entry: BotRosterEntry,
+    val session: String,
+    val modelJson: String?,
+)
+
+internal data class BotMachine(
+    val socket: String,
+    val label: String,
+    val profiles: Map<String, LiveBotProfile> = emptyMap(),
+    val operate: Boolean = false,
+    val ready: Boolean = false,
+    val error: String? = null,
+    val subscription: String? = null,
+    val models: Map<String, BotCreationModel> = emptyMap(),
+)
+
+/** A paired phone receives its local profiles on subscribe_cards, never local list_bots.
+ * See packages/client-runtime/src/goat2/botMethods.ts:783-800. */
+internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<WorkspaceSnapshot>) {
+    val machines = MutableStateFlow<Map<String, BotMachine>>(emptyMap())
+
+    @Synchronized
+    fun connect(id: String, socket: String, label: String) {
+        val old = machines.value[id]?.takeIf { it.socket == socket }
+        publish(id, BotMachine(socket, label, operate = old?.operate == true, models = old?.models.orEmpty()))
+    }
+
+    @Synchronized
+    fun disconnect(id: String, socket: String? = null) {
+        val previous = machines.value[id] ?: return
+        if (socket == null || socket == previous.socket) publish(id, null)
+    }
+
+    @Synchronized
+    fun fail(id: String, socket: String) {
+        val current = machines.value[id] ?: return
+        if (socket == current.socket && !current.ready) publish(id, current.failed())
+    }
+
+    private fun BotMachine.failed() = copy(profiles = emptyMap(), ready = false, error = "Could not sync bots. Try again.")
+
+    @Synchronized
+    fun accept(id: String, socket: String, frame: JSONObject) {
+        val current = machines.value[id] ?: return
+        if (current.socket != socket) return
+        val type = frame.optString("type")
+        if (type == "phone_hello") {
+            val scopes = frame.optJSONArray("scopes")
+            val operate = scopes != null && (0 until scopes.length()).any { scopes.optString(it) == "orchestration:operate" }
+            publish(id, current.copy(operate = operate))
+            return
+        }
+        if (!frame.isNull("machine")) return
+        if (type == "providers") {
+            publish(id, current.copy(models = botModels(frame)))
+            return
+        }
+        val sub = frame.string("subId") ?: return
+        if (current.subscription != null && sub != current.subscription) return
+        val state = current.copy(subscription = sub)
+        val next = when (type) {
+            "cards_reset" -> state.copy(profiles = emptyMap(), ready = false, error = null)
+            "bot_changed" -> {
+                val row = frame.optJSONObject("bot")
+                val key = row?.string("botId")
+                if (key == null) state.failed()
+                else if (!row.isNull("archivedAt")) state.copy(profiles = state.profiles - key)
+                else profile(row, key)?.let { state.copy(profiles = state.profiles + (key to it)) } ?: state.failed()
+            }
+            "bot_removed" -> frame.string("botId")?.let { state.copy(profiles = state.profiles - it) } ?: state.failed()
+            "cards_caught_up" -> state.copy(ready = state.error == null)
+            "error" -> if (current.subscription == sub) state.failed() else return
+            else -> return
+        }
+        publish(id, next)
+    }
+
+    private fun publish(id: String, next: BotMachine?) {
+        val all = if (next == null) machines.value - id else machines.value + (id to next)
+        machines.value = all
+        val summaries = all.values.filter { it.ready }.flatMap { machine ->
+            machine.profiles.values.map { profile ->
+                val bot = profile.entry
+                BotSummary(bot.id, bot.name, machine.label, BotRunStatus.ONLINE, bot.purpose.orEmpty(), 0,
+                    defaultModelLabel = profile.modelJson?.let { JSONObject(it).optString("model") }.orEmpty())
+            }
+        }
+        workspace.update { it.copy(bots = summaries) }
+    }
+
+    private fun profile(row: JSONObject, id: String): LiveBotProfile? {
+        val role = row.string("role") ?: return null
+        if (role != "main" && role != "member") return null
+        val face = row.optJSONObject("face")
+        val model = row.optJSONObject("defaultModelSelection")?.takeIf {
+            it.string("instanceId") != null && it.string("model") != null
+        }
+        return LiveBotProfile(
+            BotRosterEntry(
+                id, row.string("name") ?: return null, role == "main", row.string("purpose"),
+                if (face?.optBoolean("goat") == true) "goat" else face?.string("shape").orEmpty(),
+                face?.string("color"), face?.string("imageUrl")?.takeIf(avatarPath::matches), face?.string("imageCrop"),
+            ),
+            row.string("sessionThreadId") ?: return null,
+            model?.toString(),
+        )
+    }
+
+    // The choice ID encodes the exact pair, including when two providers advertise the same slug.
+    private fun botModels(frame: JSONObject): Map<String, BotCreationModel> = buildMap {
+        val providers = frame.optJSONArray("providers") ?: return@buildMap
+        for (i in 0 until providers.length()) {
+            val provider = providers.optJSONObject(i) ?: continue
+            if (!provider.optBoolean("enabled", true)) continue
+            val instance = provider.string("instanceId") ?: continue
+            val models = provider.optJSONObject("probe")?.optJSONArray("models") ?: provider.optJSONArray("models") ?: continue
+            for (j in 0 until models.length()) {
+                val model = models.optJSONObject(j) ?: continue
+                val slug = model.string("slug") ?: model.string("id") ?: continue
+                val key = JSONObject().put("instanceId", instance).put("model", slug).toString()
+                val name = model.string("name") ?: model.string("displayName") ?: slug
+                put(key, BotCreationModel(key, "$name · $instance"))
+            }
+        }
+    }
+}
+
+internal fun JSONObject.string(key: String) = (opt(key) as? String)?.takeIf { it.isNotBlank() }
+internal val avatarPath = Regex("/api/bots/avatars/av_[0-9a-f]{32}\\.(png|jpg|webp|gif)")
