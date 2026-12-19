@@ -55,7 +55,15 @@ import java.util.Locale
  *    - RN (`validate.ts:680,692,705`, `genui.test.ts:245-271`): explicitly accepts `null` for `initialState`,
  *      `bindings`, and `intents`; uses `invalid_intent` for `submit_form.fields > 128` (Rust `validate.rs:615`
  *      uses `collection_too_large`).
- *    - Resolution: accept `null` optional fields per RN/schema conformance test; follow RN's error code `invalid_intent`.
+ *    - Rust (`mod.rs:64-69`): `initial_state`, `bindings` and `intents` are non-optional BTreeMap/Vec with
+ *      `#[serde(default)]`, so absent is empty and an explicit `null` fails to deserialize.
+ *    - Resolution: absent is empty, explicit `null` is rejected for those three (stricter than RN's test, which
+ *      accepts it); `null` stays accepted for the `Option` fields (title, subtitle, dismissible, node props).
+ *      Error code for `submit_form.fields > 128` follows RN (`invalid_intent`).
+ * 11. **ECMAScript whitespace before a protocol-relative URL**:
+ *    - RN (`validate.ts:130`): JS `\s` includes U+00A0, U+1680, U+2000-U+200A, U+2028, U+2029, U+202F, U+205F,
+ *      U+3000 and U+FEFF. java.util.regex `\s` is ASCII only and Kotlin `isWhitespace` misses U+FEFF.
+ *    - Resolution: [ECMASCRIPT_WHITESPACE_CLASS] and [isEcmaScriptWhitespace] spell the set out.
  */
 
 internal val FORBIDDEN_KEYS: Set<String> = setOf(
@@ -84,8 +92,24 @@ internal val EGRESS_AND_SCRIPT_MARKERS: List<String> = listOf(
     "<embed",
 )
 
+/**
+ * ECMAScript `\s` (WhiteSpace and LineTerminator, ECMA-262 22.2.2.9), which RN's regex at validate.ts:130
+ * uses. java.util.regex `\s` is ASCII only and misses U+00A0, U+1680, U+2000-U+200A, U+2028, U+2029,
+ * U+202F, U+205F, U+3000 and U+FEFF, so the class is spelled out.
+ */
+private const val ECMASCRIPT_WHITESPACE_CLASS =
+    "\\t\\n\\u000B\\f\\r \\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF"
+
+private fun isEcmaScriptWhitespace(c: Char): Boolean = when (c) {
+    '\t', '\n', '\u000B', '\u000C', '\r', ' ', '\u00A0', '\u1680', '\u2028', '\u2029', '\u202F', '\u205F',
+    '\u3000', '\uFEFF',
+    -> true
+    else -> c in '\u2000'..'\u200A' || c.isWhitespace()
+}
+
 private val RN_PROTOCOL_RELATIVE_REGEX = Regex(
-    """(?:^|[\s("'=])//(?:localhost(?:[:/]|$)|\[::1\](?:[:/]|$)|[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:[:/]|$))""",
+    "(?:^|[" + ECMASCRIPT_WHITESPACE_CLASS + "(\"'=])//" +
+        """(?:localhost(?:[:/]|$)|\[::1\](?:[:/]|$)|[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:[:/]|$))""",
 )
 
 private val URI_SCHEME_REGEX = Regex("""^[a-z][a-z0-9+.-]*:""")
@@ -151,7 +175,7 @@ private fun hasProtocolRelativeUrl(lower: String): Boolean {
         if (lower[i] == '/' && lower[i + 1] == '/') {
             val boundary = i == 0 || when (lower[i - 1]) {
                 ' ', '\t', '\n', '\r', '(', '"', '\'', '=' -> true
-                else -> lower[i - 1].isWhitespace()
+                else -> isEcmaScriptWhitespace(lower[i - 1])
             }
             if (boundary) {
                 var end = i + 2
@@ -409,7 +433,9 @@ fun parseGenUiCard(code: String, streaming: Boolean = false): GenUiParseResult {
 
         val initialState = LinkedHashMap<String, GenUiStateValue>()
         val rawState = obj["initialState"]
-        if (rawState != null && rawState !is GenUiJsonValue.Null) {
+        // Absent is empty; an explicit null is rejected (Rust mod.rs GenUiCardSpec: non-optional
+        // BTreeMap/Vec with #[serde(default)] fail on null). RN validate.ts:680/692/705 accepts null.
+        if (rawState != null) {
             val stateObj = (rawState as? GenUiJsonValue.Obj)?.entries
                 ?: failValidation("invalid_state", "initialState must be an object")
             if (stateObj.size > MAX_STATE_ENTRIES) {
@@ -423,7 +449,7 @@ fun parseGenUiCard(code: String, streaming: Boolean = false): GenUiParseResult {
 
         val intents = LinkedHashMap<String, GenUiIntent>()
         val rawIntents = obj["intents"]
-        if (rawIntents != null && rawIntents !is GenUiJsonValue.Null) {
+        if (rawIntents != null) {
             val intentsObj = (rawIntents as? GenUiJsonValue.Obj)?.entries
                 ?: failValidation("invalid_intents", "intents must be an object")
             if (intentsObj.size > MAX_INTENTS) {
@@ -437,7 +463,7 @@ fun parseGenUiCard(code: String, streaming: Boolean = false): GenUiParseResult {
 
         val bindings = ArrayList<GenUiStateBinding>()
         val rawBindings = obj["bindings"]
-        if (rawBindings != null && rawBindings !is GenUiJsonValue.Null) {
+        if (rawBindings != null) {
             val bindingItems = (rawBindings as? GenUiJsonValue.Arr)?.items
             if (bindingItems == null || bindingItems.size > MAX_BINDINGS) {
                 failValidation("too_many_bindings", "bindings must be an array within bounds")
