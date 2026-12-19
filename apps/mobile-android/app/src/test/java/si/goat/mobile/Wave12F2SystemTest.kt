@@ -171,7 +171,7 @@ class Wave12F2SystemTest {
             SettingsDiagnosticsCopy.emptyCrashLogDetail(SettingsStartupCrashLogStatus.DISABLED),
         )
         assertEquals(
-            "Nothing has closed the app in the last 7 days. The system crash history could not be read.",
+            "The system crash history could not be read.",
             SettingsDiagnosticsCopy.emptyCrashLogDetail(SettingsStartupCrashLogStatus.UNREADABLE),
         )
     }

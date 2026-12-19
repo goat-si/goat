@@ -13,7 +13,7 @@ import si.goat.mobile.core.GoatCoreClient
  * machines and project (pass-8 N9-305). The scope lives in the activity-scoped Settings view model.
  */
 class SettingsScopeController internal constructor(private val viewModel: SettingsSuiteViewModel) {
-    /** The scope now, after dropping a project or machine that no longer exists. */
+    /** The scope now, after dropping a project that no longer exists. */
     val current: SettingsScope get() = viewModel.uiState.value.effectiveScope
 
     /** Every change of the scope, starting with the current one. */

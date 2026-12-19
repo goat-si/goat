@@ -39,19 +39,16 @@ data class SettingsSuiteUiState(
     val isMutating: Boolean get() = activeMutations > 0
 
     /**
-     * The Settings scope as it applies now: a chosen project that no longer exists, or a machine that left, drops
-     * out, so removing the selected project clears the scope (pass-8 N9-305). Every Settings page and lane 12G's
-     * Overview and Decision inbox read this one value (SettingsScopeController).
+     * The Settings scope as it applies now: a chosen project that no longer exists drops out, so removing the
+     * selected project clears the scope (pass-8 N9-305). The machine selection stays as chosen, like RN, where an
+     * empty set means no machine and an offline machine keeps its place (settings-environment-filter.logic.ts:3-18).
+     * Every Settings page and lane 12G's Overview and Decision inbox read this one value (SettingsScopeController).
      */
     val effectiveScope: SettingsScope
         get() {
             val snapshot = (loadState as? SettingsSuiteLoadState.Loaded)?.snapshot ?: return scope
-            val project = scope.selectedProjectKey?.takeIf { key -> snapshot.projectGroups.any { it.key == key } }
-            val environments = scope.selectedEnvironmentIds?.let { ids ->
-                ids.filterTo(LinkedHashSet()) { id -> snapshot.environments.any { it.id == id } }.takeIf { it.isNotEmpty() }
-            }
-            return if (project == scope.selectedProjectKey && environments == scope.selectedEnvironmentIds) scope
-            else scope.copy(selectedProjectKey = project, selectedEnvironmentIds = environments)
+            val project = scope.selectedProjectKey ?: return scope
+            return if (snapshot.projectGroups.any { it.key == project }) scope else scope.copy(selectedProjectKey = null)
         }
 
     val hubSections: List<SettingsHubSectionRows>

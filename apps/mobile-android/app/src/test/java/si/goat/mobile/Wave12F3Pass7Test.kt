@@ -148,7 +148,10 @@ class Wave12F3Pass7Test {
             loadState = SettingsSuiteLoadState.Loaded(snapshot),
             scope = SettingsScope(selectedEnvironmentIds = setOf("env-studio", "env-gone"), selectedProjectKey = project),
         )
-        assertEquals(SettingsScope(selectedEnvironmentIds = setOf("env-studio"), selectedProjectKey = project), state.effectiveScope)
+        // Machines stay as chosen (RN keeps an offline machine's place); only a vanished project drops out.
+        assertEquals(state.scope, state.effectiveScope)
+        val none = state.copy(scope = SettingsScope(selectedEnvironmentIds = emptySet()))
+        assertEquals(emptySet<String>(), none.effectiveScope.selectedEnvironmentIds) // empty means no machine, not all
         val removed = state.copy(loadState = SettingsSuiteLoadState.Loaded(snapshot.copy(projectGroups = snapshot.projectGroups.drop(1))))
         assertEquals(null, removed.effectiveScope.selectedProjectKey)
         // Pages read the same scope the header shows.

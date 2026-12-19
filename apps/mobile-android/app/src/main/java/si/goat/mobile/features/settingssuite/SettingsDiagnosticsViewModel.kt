@@ -85,7 +85,7 @@ object SettingsDiagnosticsCopy {
         SettingsStartupCrashLogStatus.DISABLED, SettingsStartupCrashLogStatus.KEPT ->
             "Nothing has closed the app in the last 7 days."
         SettingsStartupCrashLogStatus.UNREADABLE ->
-            "Nothing has closed the app in the last 7 days. The system crash history could not be read."
+            "The system crash history could not be read."
     }
 
     /** RN crash-log-model.ts:72-84. */
