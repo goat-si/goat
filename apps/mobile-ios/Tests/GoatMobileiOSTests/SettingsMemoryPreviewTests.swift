@@ -198,4 +198,30 @@ struct SettingsMemoryPreviewTests {
         let revoked = try #require(try await iterator.next())
         #expect(revoked.settings.dreamAuthorizedProviders.isEmpty)
     }
+
+    @Test func previewSettingsAccessCanBeRevokedAndRestored() async throws {
+        let client = PreviewGoatCoreClient()
+        let environment = "synthetic-selected-tunnel"
+        let stream = try await client.subscribeMemorySettings(environmentID: environment)
+        var iterator = stream.makeAsyncIterator()
+        #expect(try await iterator.next()?.state == "writable")
+        try client.setPreviewMemorySettingsAccess(environmentID: environment, state: "no_permission")
+        #expect(try await iterator.next()?.state == "no_permission")
+        do {
+            try await client.updateMemorySettings(environmentID: environment, patch: .init(memoryEnabled: false))
+            Issue.record("Read-only settings must reject writes")
+        } catch { }
+        try client.setPreviewMemorySettingsAccess(environmentID: environment, state: "outdated")
+        let outdated = try #require(try await iterator.next())
+        #expect(outdated.state == "outdated" && outdated.settings.memoryEnabled)
+        do {
+            try await client.updateMemorySettings(environmentID: environment, patch: .init(memoryEnabled: false))
+            Issue.record("Outdated settings must reject writes")
+        } catch { }
+        try client.setPreviewMemorySettingsAccess(environmentID: environment, state: "writable")
+        let writable = try #require(try await iterator.next())
+        #expect(writable.state == "writable" && writable.settings.memoryEnabled)
+        try await client.updateMemorySettings(environmentID: environment, patch: .init(memoryEnabled: false))
+        #expect(try await iterator.next()?.settings.memoryEnabled == false)
+    }
 }
