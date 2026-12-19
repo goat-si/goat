@@ -43,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -54,6 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import si.goat.mobile.R
 import si.goat.mobile.core.ComposerAttachHostCalls
 import si.goat.mobile.core.ComposerAttachment
 import si.goat.mobile.core.DiffPayload
@@ -732,6 +734,9 @@ internal fun InlineAskCard(
                     }
 
                     if (ask.allowCustomAnswer) {
+                        val customAnswerPlaceholder = stringResource(R.string.a8_composer_question_custom_answer)
+                        val submitLabel = stringResource(R.string.a8_composer_question_submit)
+                        val submitDescription = stringResource(R.string.a8_composer_question_submit_a11y, ask.question)
                         if (hostCalls != null) {
                             QuestionAttachments(
                                 askId = ask.askId,
@@ -752,7 +757,7 @@ internal fun InlineAskCard(
                                     enabled = !isSubmitting,
                                     placeholder = {
                                         Text(
-                                            text = "Custom answer",
+                                            text = customAnswerPlaceholder,
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = colors.foregroundTertiary,
                                         )
@@ -779,10 +784,10 @@ internal fun InlineAskCard(
                                     modifier = Modifier
                                         .sizeIn(minWidth = GoatTokens.MinTouchTarget, minHeight = GoatTokens.MinTouchTarget)
                                         .semantics {
-                                            contentDescription = "Submit answer for ${ask.question}"
+                                            contentDescription = submitDescription
                                         },
                                 ) {
-                                    Text(text = "Submit", style = MaterialTheme.typography.labelLarge)
+                                    Text(text = submitLabel, style = MaterialTheme.typography.labelLarge)
                                 }
                             }
                         } else {
@@ -804,7 +809,7 @@ internal fun InlineAskCard(
                                     enabled = !isSubmitting,
                                     placeholder = {
                                         Text(
-                                            text = "Custom answer",
+                                            text = customAnswerPlaceholder,
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = colors.foregroundTertiary,
                                         )
@@ -831,10 +836,10 @@ internal fun InlineAskCard(
                                     modifier = Modifier
                                         .sizeIn(minWidth = GoatTokens.MinTouchTarget, minHeight = GoatTokens.MinTouchTarget)
                                         .semantics {
-                                            contentDescription = "Submit answer for ${ask.question}"
+                                            contentDescription = submitDescription
                                         },
                                 ) {
-                                    Text(text = "Submit", style = MaterialTheme.typography.labelLarge)
+                                    Text(text = submitLabel, style = MaterialTheme.typography.labelLarge)
                                 }
                             }
                         }

@@ -82,7 +82,7 @@ class QuestionAttachmentsLogicTest {
             ),
             withFiles.map { it.id },
         )
-        assertEquals(listOf("Photo Library", "Take Photo", "Choose Files"), withFiles.map { it.title })
+        assertEquals(listOf("Photo Library", "Take Photo", "Choose Files"), withFiles.map { it.title.resolveEnglish() })
 
         val withoutFiles = buildQuestionAttachmentMenuItems(supportsFiles = false)
         assertEquals(
@@ -115,8 +115,8 @@ class QuestionAttachmentsLogicTest {
 
     @Test
     fun pickerErrorDialogsUseRnQuestionAttachmentsCopyVerbatim() {
-        assertEquals("Too many attachments.", QUESTION_TOO_MANY_ATTACHMENTS_MESSAGE)
-        assertEquals("Try again.", QUESTION_TRY_AGAIN_MESSAGE)
+        assertEquals("Too many attachments.", QUESTION_TOO_MANY_ATTACHMENTS_MESSAGE.resolveEnglish())
+        assertEquals("Try again.", QUESTION_TRY_AGAIN_MESSAGE.resolveEnglish())
 
         val mediaOverflow = questionAttachmentFailureDialog(
             isCamera = false,
@@ -124,8 +124,8 @@ class QuestionAttachmentsLogicTest {
             rejectedCount = 2,
         )
         assertNotNull(mediaOverflow)
-        assertEquals("Could not attach file", mediaOverflow!!.title)
-        assertEquals("Too many attachments.", mediaOverflow.message)
+        assertEquals("Could not attach file", mediaOverflow!!.title.resolveEnglish())
+        assertEquals("Too many attachments.", mediaOverflow.message.resolveEnglish())
 
         val cameraOverflow = questionAttachmentFailureDialog(
             isCamera = true,
@@ -133,26 +133,26 @@ class QuestionAttachmentsLogicTest {
             rejectedCount = 1,
         )
         assertNotNull(cameraOverflow)
-        assertEquals("Could not take photo", cameraOverflow!!.title)
-        assertEquals("Too many attachments.", cameraOverflow.message)
+        assertEquals("Could not take photo", cameraOverflow!!.title.resolveEnglish())
+        assertEquals("Too many attachments.", cameraOverflow.message.resolveEnglish())
 
         val mediaErrorTakesPrecedence = questionAttachmentFailureDialog(
             isCamera = false,
-            error = "'big.jpg' exceeds the 10 MB attachment limit.",
+            error = ComposerAttachText.Raw("'big.jpg' exceeds the 10 MB attachment limit."),
             rejectedCount = 1,
         )
         assertNotNull(mediaErrorTakesPrecedence)
-        assertEquals("Could not attach file", mediaErrorTakesPrecedence!!.title)
-        assertEquals("'big.jpg' exceeds the 10 MB attachment limit.", mediaErrorTakesPrecedence.message)
+        assertEquals("Could not attach file", mediaErrorTakesPrecedence!!.title.resolveEnglish())
+        assertEquals("'big.jpg' exceeds the 10 MB attachment limit.", mediaErrorTakesPrecedence.message.resolveEnglish())
 
         val cameraError = questionAttachmentFailureDialog(
             isCamera = true,
-            error = "Failed to read 'shot.jpg'.",
+            error = ComposerAttachText.Raw("Failed to read 'shot.jpg'."),
             rejectedCount = 0,
         )
         assertNotNull(cameraError)
-        assertEquals("Could not take photo", cameraError!!.title)
-        assertEquals("Failed to read 'shot.jpg'.", cameraError.message)
+        assertEquals("Could not take photo", cameraError!!.title.resolveEnglish())
+        assertEquals("Failed to read 'shot.jpg'.", cameraError.message.resolveEnglish())
 
         assertNull(questionAttachmentFailureDialog(isCamera = false, error = null, rejectedCount = 0))
     }
@@ -274,7 +274,12 @@ class QuestionAttachmentsLogicTest {
                     return gate.await()
                 }
             }
-            val vm = ThreadViewModel("thread-m3b", client, backgroundScope)
+            val vm = ThreadViewModel(
+                threadId = "thread-m3b",
+                coreClient = client,
+                scope = backgroundScope,
+                resolveComposerText = ComposerAttachText::resolveEnglish,
+            )
 
             // 9 x 10 MiB images exceed 80 MiB contract limit
             val tenMib = 10L * 1024L * 1024L
@@ -285,7 +290,7 @@ class QuestionAttachmentsLogicTest {
             )
             vm.submitAskAnswer("ask-privacy-1")
             assertEquals(0, callCount)
-            assertEquals(PROVIDER_TOTAL_IMAGE_LIMIT_MESSAGE, vm.uiState.value.actionErrors["ask-privacy-1"])
+            assertEquals(PROVIDER_TOTAL_IMAGE_LIMIT_MESSAGE.resolveEnglish(), vm.uiState.value.actionErrors["ask-privacy-1"])
 
             // Remove two images -> 70 MiB -> submit starts
             vm.removeQuestionAttachment("ask-privacy-1", "ask-privacy-1", "img-8")

@@ -12,6 +12,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import kotlinx.coroutines.launch
+import si.goat.mobile.R
 import si.goat.mobile.core.ComposerAttachHostCalls
 import si.goat.mobile.core.ComposerAttachment
 import si.goat.mobile.core.ComposerFileAttachmentCapability
@@ -114,8 +115,8 @@ fun ComposerAttachmentMenuButton(
                         // The host refused: say so instead of leaving the toggle silently unchanged.
                         is CoreValueResult.Failure -> picker.showDialog(
                             ComposerAttachDialogState(
-                                title = "Persistence mode",
-                                message = result.message,
+                                title = ComposerAttachText.Res(R.string.a8_composer_menu_persistence),
+                                message = ComposerAttachText.Raw(result.message),
                             ),
                         )
                     }

@@ -8,7 +8,7 @@ import org.w3c.dom.Element
 
 /**
  * Pure-JVM Android string resource resolver for lane A8 unit tests (pass-7 N8-307).
- * Reads `values/strings_a8_{git,notes,media}.xml` so JVM tests assert the exact RN English
+ * Reads `values/strings_a8_{git,notes,media,composer}.xml` so JVM tests assert the exact RN English
  * rendered from `R.string.a8_*` resources without Robolectric.
  */
 object A8TestStringResolver {
@@ -35,7 +35,7 @@ object A8TestStringResolver {
             isExpandEntityReferences = false
         }
         val builder = factory.newDocumentBuilder()
-        for (fileName in listOf("strings_a8_git.xml", "strings_a8_notes.xml", "strings_a8_media.xml")) {
+        for (fileName in listOf("strings_a8_git.xml", "strings_a8_notes.xml", "strings_a8_media.xml", "strings_a8_composer.xml")) {
             val file = File(resDir, fileName)
             if (!file.isFile) continue
             val nodes = builder.parse(file).documentElement.getElementsByTagName("string")

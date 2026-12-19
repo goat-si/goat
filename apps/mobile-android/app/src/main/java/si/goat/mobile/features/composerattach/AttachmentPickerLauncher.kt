@@ -22,6 +22,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import si.goat.mobile.R
 import si.goat.mobile.core.ComposerAttachment
 import si.goat.mobile.ui.features.thread.CameraCaptureUriStore
 
@@ -73,7 +74,7 @@ internal fun rememberAttachmentPickerController(
 
     fun buildFailureDialog(
         kind: ComposerAttachmentMenuActionId,
-        error: String?,
+        error: ComposerAttachText?,
         rejectedCount: Int,
     ): ComposerAttachDialogState? = when (failureMode) {
         AttachmentPickerFailureMode.COMPOSER -> {
@@ -188,7 +189,7 @@ internal fun rememberAttachmentPickerController(
                 if (!finalized) {
                     activeDialog = ComposerAttachDialogState(
                         title = ALERT_TITLE_TAKE_PHOTO,
-                        message = "Failed to read '${candidate.name}'.",
+                        message = ComposerAttachText.Res(R.string.a8_composer_err_failed_to_read, candidate.name),
                     )
                     return@launch
                 }
@@ -213,7 +214,7 @@ internal fun rememberAttachmentPickerController(
         if (outputUri == null) {
             activeDialog = ComposerAttachDialogState(
                 title = ALERT_TITLE_TAKE_PHOTO,
-                message = "Could not open the camera.",
+                message = ComposerAttachText.Res(R.string.a8_composer_err_could_not_open_camera),
             )
             return
         }
@@ -233,7 +234,8 @@ internal fun rememberAttachmentPickerController(
             CameraCaptureUriStore.deletePendingCaptureUri(context, outputUri)
             activeDialog = ComposerAttachDialogState(
                 title = ALERT_TITLE_TAKE_PHOTO,
-                message = error.message?.takeIf { it.isNotBlank() } ?: "Could not open the camera.",
+                message = error.message?.takeIf { it.isNotBlank() }?.let(ComposerAttachText::Raw)
+                    ?: ComposerAttachText.Res(R.string.a8_composer_err_could_not_open_camera),
             )
         }
     }
@@ -292,9 +294,10 @@ internal fun rememberAttachmentPickerController(
                             ALERT_TITLE_ATTACH_MEDIA
                         },
                         message = if (failureMode == AttachmentPickerFailureMode.QUESTION) {
-                            error.message?.takeIf { it.isNotBlank() } ?: QUESTION_TRY_AGAIN_MESSAGE
+                            error.message?.takeIf { it.isNotBlank() }?.let(ComposerAttachText::Raw)
+                                ?: QUESTION_TRY_AGAIN_MESSAGE
                         } else {
-                            "Could not open the photo library."
+                            ComposerAttachText.Res(R.string.a8_composer_err_could_not_open_photo_library)
                         },
                     )
                 }
@@ -315,9 +318,10 @@ internal fun rememberAttachmentPickerController(
                             ALERT_TITLE_ATTACH_MEDIA
                         },
                         message = if (failureMode == AttachmentPickerFailureMode.QUESTION) {
-                            error.message?.takeIf { it.isNotBlank() } ?: QUESTION_TRY_AGAIN_MESSAGE
+                            error.message?.takeIf { it.isNotBlank() }?.let(ComposerAttachText::Raw)
+                                ?: QUESTION_TRY_AGAIN_MESSAGE
                         } else {
-                            "Could not open the photo library."
+                            ComposerAttachText.Res(R.string.a8_composer_err_could_not_open_photo_library)
                         },
                     )
                 }
@@ -369,9 +373,10 @@ internal fun rememberAttachmentPickerController(
             activeDialog = ComposerAttachDialogState(
                 title = ALERT_TITLE_ATTACH_FILE,
                 message = if (failureMode == AttachmentPickerFailureMode.QUESTION) {
-                    error.message?.takeIf { it.isNotBlank() } ?: QUESTION_TRY_AGAIN_MESSAGE
+                    error.message?.takeIf { it.isNotBlank() }?.let(ComposerAttachText::Raw)
+                        ?: QUESTION_TRY_AGAIN_MESSAGE
                 } else {
-                    "Could not open the file picker."
+                    ComposerAttachText.Res(R.string.a8_composer_err_could_not_open_file_picker)
                 },
             )
         }

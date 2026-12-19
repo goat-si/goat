@@ -1,5 +1,6 @@
 package si.goat.mobile.features.composerattach
 
+import si.goat.mobile.R
 import si.goat.mobile.core.AttachmentKind
 import si.goat.mobile.core.ComposerAttachment
 import si.goat.mobile.core.ThreadPersistenceState
@@ -17,8 +18,8 @@ const val COMPOSER_MAX_FILE_BYTES: Long = 50L * 1024L * 1024L
 const val COMPOSER_MAX_TOTAL_IMAGE_BYTES: Long = 80L * 1024L * 1024L
 
 /** Verbatim contract copy (packages/contracts/src/chatAttachment.ts:223). */
-const val PROVIDER_TOTAL_IMAGE_LIMIT_MESSAGE: String =
-    "Images can total up to 80 MiB per message or question response. Use smaller images or send fewer at once."
+val PROVIDER_TOTAL_IMAGE_LIMIT_MESSAGE: ComposerAttachText =
+    ComposerAttachText.Res(R.string.a8_composer_err_provider_total_image_limit)
 
 private val PROVIDER_IMAGE_MIME_TYPES = setOf("image/gif", "image/jpeg", "image/png", "image/webp")
 
@@ -27,9 +28,9 @@ private val PROVIDER_IMAGE_MIME_TYPES = setOf("image/gif", "image/jpeg", "image/
  * at most [COMPOSER_MAX_ATTACHMENTS] attachments, and images (image kind or a supported image MIME type) totalling at
  * most [COMPOSER_MAX_TOTAL_IMAGE_BYTES]. Returns the contract's message, or null when the set can be sent.
  */
-fun providerAttachmentLimitError(attachments: List<ComposerAttachment>): String? {
+fun providerAttachmentLimitError(attachments: List<ComposerAttachment>): ComposerAttachText? {
     if (attachments.size > COMPOSER_MAX_ATTACHMENTS) {
-        return "You can attach up to $COMPOSER_MAX_ATTACHMENTS files per message or question response."
+        return ComposerAttachText.Res(R.string.a8_composer_err_provider_max_files, COMPOSER_MAX_ATTACHMENTS)
     }
     val imageBytes = attachments.sumOf { attachment ->
         val isImage = attachment.kind == AttachmentKind.IMAGE ||
@@ -40,17 +41,24 @@ fun providerAttachmentLimitError(attachments: List<ComposerAttachment>): String?
 }
 
 /** Exact RN alert titles from `apps/mobile/src/state/use-composer-attachment-actions.ts`. */
-const val ALERT_TITLE_ATTACH_MEDIA: String = "Could not attach photo or video"
-const val ALERT_TITLE_ATTACH_FILE: String = "Could not attach file"
-const val ALERT_TITLE_TAKE_PHOTO: String = "Could not take photo"
-const val ERROR_SERVER_UNSUPPORTED_FILES: String = "This server does not support file attachments."
+val ALERT_TITLE_ATTACH_MEDIA: ComposerAttachText =
+    ComposerAttachText.Res(R.string.a8_composer_alert_title_attach_media)
+val ALERT_TITLE_ATTACH_FILE: ComposerAttachText =
+    ComposerAttachText.Res(R.string.a8_composer_alert_title_attach_file)
+val ALERT_TITLE_TAKE_PHOTO: ComposerAttachText =
+    ComposerAttachText.Res(R.string.a8_composer_alert_title_take_photo)
+val ERROR_SERVER_UNSUPPORTED_FILES: ComposerAttachText =
+    ComposerAttachText.Res(R.string.a8_composer_err_server_unsupported_files)
 
 /** Exact RN alert copy from `apps/mobile/src/features/threads/QuestionAttachments.tsx:116,125,180,185`. */
-const val QUESTION_TOO_MANY_ATTACHMENTS_MESSAGE: String = "Too many attachments."
-const val QUESTION_TRY_AGAIN_MESSAGE: String = "Try again."
+val QUESTION_TOO_MANY_ATTACHMENTS_MESSAGE: ComposerAttachText =
+    ComposerAttachText.Res(R.string.a8_composer_question_too_many_attachments)
+val QUESTION_TRY_AGAIN_MESSAGE: ComposerAttachText =
+    ComposerAttachText.Res(R.string.a8_composer_question_try_again)
 
 /** Exact RN accessibility label from `ComposerAttachmentButton.tsx:62`. */
-const val ADD_ATTACHMENT_A11Y_LABEL: String = "Add attachment"
+val ADD_ATTACHMENT_A11Y_LABEL: ComposerAttachText =
+    ComposerAttachText.Res(R.string.a8_composer_add_attachment_a11y)
 
 /**
  * Per-question attachment draft key mirroring RN
@@ -112,17 +120,24 @@ fun buildQuestionAttachmentMenuItems(
     ),
 )
 
+private fun ComposerAttachText?.nonBlankOrNull(): ComposerAttachText? = when (this) {
+    null -> null
+    is ComposerAttachText.Raw -> if (text.isBlank()) null else this
+    is ComposerAttachText.Res -> this
+    is ComposerAttachText.Joined -> if (parts.isEmpty()) null else this
+}
+
 /** Mirrors `apps/mobile/src/features/threads/QuestionAttachments.tsx:177-181`. */
 fun questionAttachmentFailureDialog(
     isCamera: Boolean,
-    error: String?,
+    error: ComposerAttachText?,
     rejectedCount: Int,
 ): ComposerAttachDialogState? {
-    val hasError = !error.isNullOrBlank()
-    if (!hasError && rejectedCount <= 0) return null
+    val nonBlankError = error.nonBlankOrNull()
+    if (nonBlankError == null && rejectedCount <= 0) return null
     return ComposerAttachDialogState(
         title = if (isCamera) ALERT_TITLE_TAKE_PHOTO else ALERT_TITLE_ATTACH_FILE,
-        message = if (hasError) error!! else QUESTION_TOO_MANY_ATTACHMENTS_MESSAGE,
+        message = nonBlankError ?: QUESTION_TOO_MANY_ATTACHMENTS_MESSAGE,
     )
 }
 
@@ -136,8 +151,8 @@ enum class ComposerAttachmentMenuActionId {
 
 data class ComposerAttachmentMenuItem(
     val id: ComposerAttachmentMenuActionId,
-    val title: String,
-    val subtitle: String? = null,
+    val title: ComposerAttachText,
+    val subtitle: ComposerAttachText? = null,
     val checked: Boolean? = null,
     val enabled: Boolean = true,
 )
@@ -150,7 +165,7 @@ data class ComposerAttachmentMenuConfig(
 )
 
 /**
- * Builds the composer `+` menu items in exact RN Android top-to-bottom order and English copy
+ * Builds the composer `+` menu items in exact RN Android top-to-bottom order and localized copy
  * (`apps/mobile/src/features/threads/ComposerAttachmentButton.tsx:33-57`).
  */
 fun buildComposerAttachmentMenuItems(
@@ -159,20 +174,20 @@ fun buildComposerAttachmentMenuItems(
     add(
         ComposerAttachmentMenuItem(
             id = ComposerAttachmentMenuActionId.PHOTOS,
-            title = "Photo Library",
+            title = ComposerAttachText.Res(R.string.a8_composer_menu_photo_library),
         ),
     )
     add(
         ComposerAttachmentMenuItem(
             id = ComposerAttachmentMenuActionId.CAMERA,
-            title = "Take Photo",
+            title = ComposerAttachText.Res(R.string.a8_composer_menu_take_photo),
         ),
     )
     if (config.supportsFiles) {
         add(
             ComposerAttachmentMenuItem(
                 id = ComposerAttachmentMenuActionId.FILES,
-                title = "Choose Files",
+                title = ComposerAttachText.Res(R.string.a8_composer_menu_choose_files),
             ),
         )
     }
@@ -180,7 +195,7 @@ fun buildComposerAttachmentMenuItems(
         add(
             ComposerAttachmentMenuItem(
                 id = ComposerAttachmentMenuActionId.MEDIA_STUDIO,
-                title = "Media Studio",
+                title = ComposerAttachText.Res(R.string.a8_composer_menu_media_studio),
             ),
         )
     }
@@ -189,8 +204,8 @@ fun buildComposerAttachmentMenuItems(
         add(
             ComposerAttachmentMenuItem(
                 id = ComposerAttachmentMenuActionId.PERSISTENCE,
-                title = "Persistence mode",
-                subtitle = "Keeps working on longer tasks in this thread. May use more time and tokens.",
+                title = ComposerAttachText.Res(R.string.a8_composer_menu_persistence),
+                subtitle = ComposerAttachText.Res(R.string.a8_composer_menu_persistence_subtitle),
                 checked = persistence.enabled,
                 enabled = !persistence.disabled,
             ),
@@ -234,15 +249,20 @@ fun clampFileAttachmentUploadBytes(advertisedMaxUploadBytes: Long): Long =
     min(advertisedMaxUploadBytes.coerceAtLeast(0L), COMPOSER_MAX_FILE_BYTES)
 
 /** Mirrors `packages/client-runtime/src/state/attachments.ts:220`. */
-fun fileAttachmentTooLargeMessage(name: String, maxUploadBytes: Long): String {
+fun fileAttachmentTooLargeMessage(name: String, maxUploadBytes: Long): ComposerAttachText {
     val oneMb = 1024L * 1024L
     val oneKb = 1024L
     val maxUploadSize = when {
-        maxUploadBytes >= oneMb && maxUploadBytes % oneMb == 0L -> "${maxUploadBytes / oneMb} MB"
-        maxUploadBytes >= oneKb && maxUploadBytes % oneKb == 0L -> "${maxUploadBytes / oneKb} KB"
-        else -> "$maxUploadBytes ${if (maxUploadBytes == 1L) "byte" else "bytes"}"
+        maxUploadBytes >= oneMb && maxUploadBytes % oneMb == 0L ->
+            ComposerAttachText.Res(R.string.a8_composer_size_mb, maxUploadBytes / oneMb)
+        maxUploadBytes >= oneKb && maxUploadBytes % oneKb == 0L ->
+            ComposerAttachText.Res(R.string.a8_composer_size_kb, maxUploadBytes / oneKb)
+        maxUploadBytes == 1L ->
+            ComposerAttachText.Res(R.string.a8_composer_size_byte_singular, maxUploadBytes)
+        else ->
+            ComposerAttachText.Res(R.string.a8_composer_size_bytes_plural, maxUploadBytes)
     }
-    return "'$name' exceeds the $maxUploadSize attachment limit."
+    return ComposerAttachText.Res(R.string.a8_composer_err_file_too_large, name, maxUploadSize)
 }
 
 /** Mirrors `packages/client-runtime/src/state/attachments.ts:213`. */
@@ -257,10 +277,10 @@ fun formatComposerAttachmentSize(sizeBytes: Long): String {
     }
 }
 
-fun maxAttachmentsError(forFiles: Boolean): String = if (forFiles) {
-    "You can attach up to $COMPOSER_MAX_ATTACHMENTS files per message."
+fun maxAttachmentsError(forFiles: Boolean): ComposerAttachText = if (forFiles) {
+    ComposerAttachText.Res(R.string.a8_composer_err_max_files, COMPOSER_MAX_ATTACHMENTS)
 } else {
-    "You can attach up to $COMPOSER_MAX_ATTACHMENTS attachments per message."
+    ComposerAttachText.Res(R.string.a8_composer_err_max_attachments, COMPOSER_MAX_ATTACHMENTS)
 }
 
 private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "bmp")
@@ -288,46 +308,51 @@ enum class ComposerCameraRefusal {
 }
 
 data class ComposerAttachDialogState(
-    val title: String,
-    val message: String,
-    val primaryActionLabel: String = "OK",
-    val secondaryActionLabel: String? = null,
+    val title: ComposerAttachText,
+    val message: ComposerAttachText,
+    val primaryActionLabel: ComposerAttachText = ComposerAttachText.Res(R.string.a8_composer_ok),
+    val secondaryActionLabel: ComposerAttachText? = null,
     val opensAppSettings: Boolean = false,
 )
 
 /** Mirrors `apps/mobile/src/features/threads/composerCameraRefusal.ts:13-36`. */
 fun cameraRefusalDialog(refusal: ComposerCameraRefusal): ComposerAttachDialogState = when (refusal) {
     ComposerCameraRefusal.PERMISSION_DENIED -> ComposerAttachDialogState(
-        title = "Camera access needed",
-        message = "Camera access was denied for this app. Open Settings to enable it.",
-        primaryActionLabel = "Open Settings",
-        secondaryActionLabel = "Cancel",
+        title = ComposerAttachText.Res(R.string.a8_composer_camera_access_needed_title),
+        message = ComposerAttachText.Res(R.string.a8_composer_camera_denied_message),
+        primaryActionLabel = ComposerAttachText.Res(R.string.a8_composer_open_settings),
+        secondaryActionLabel = ComposerAttachText.Res(R.string.a8_composer_cancel),
         opensAppSettings = true,
     )
     ComposerCameraRefusal.PERMISSION_DISMISSED -> ComposerAttachDialogState(
-        title = "Camera access needed",
-        message = "Camera access is off. Tap Take Photo again to allow it.",
+        title = ComposerAttachText.Res(R.string.a8_composer_camera_access_needed_title),
+        message = ComposerAttachText.Res(R.string.a8_composer_camera_dismissed_message),
     )
     ComposerCameraRefusal.CAMERA_UNAVAILABLE -> ComposerAttachDialogState(
-        title = "Camera unavailable",
-        message = "This device has no camera to take a photo with. Choose one from your Photo Library instead.",
+        title = ComposerAttachText.Res(R.string.a8_composer_camera_unavailable_title),
+        message = ComposerAttachText.Res(R.string.a8_composer_camera_unavailable_message),
     )
 }
 
 /** Mirrors `apps/mobile/src/state/use-composer-attachment-actions.ts:52-60` (`report`). */
 fun attachmentFailureDialog(
-    title: String,
-    error: String?,
+    title: ComposerAttachText,
+    error: ComposerAttachText?,
     rejectedCount: Int,
 ): ComposerAttachDialogState? {
     val problems = buildList {
-        if (!error.isNullOrBlank()) add(error)
+        error.nonBlankOrNull()?.let { add(it) }
         if (rejectedCount > 0) add(maxAttachmentsError(forFiles = false))
     }
     if (problems.isEmpty()) return null
+    val message = if (problems.size == 1) {
+        problems.single()
+    } else {
+        ComposerAttachText.Joined("\n\n", problems)
+    }
     return ComposerAttachDialogState(
         title = title,
-        message = problems.joinToString("\n\n"),
+        message = message,
     )
 }
 
@@ -344,7 +369,7 @@ data class CandidateAttachmentInput(
 
 data class AttachmentValidationOutcome(
     val accepted: List<ComposerAttachment>,
-    val error: String?,
+    val error: ComposerAttachText?,
 )
 
 /**
@@ -365,7 +390,7 @@ fun validatePickedMediaCandidates(
     }
 
     val accepted = mutableListOf<ComposerAttachment>()
-    var error: String? = null
+    var error: ComposerAttachText? = null
     val clampedVideoMax = maxVideoBytes?.let(::clampFileAttachmentUploadBytes)
 
     for (candidate in candidates) {
@@ -379,12 +404,12 @@ fun validatePickedMediaCandidates(
 
         if (treatAsVideo) {
             if (clampedVideoMax == null) {
-                error = "Video attachments are unavailable here."
+                error = ComposerAttachText.Res(R.string.a8_composer_err_video_unavailable)
                 continue
             }
             val videoName = candidate.name.trim().ifEmpty { "video" }
             if (candidate.unreadable || candidate.sizeBytes <= 0L) {
-                error = "'$videoName' is empty or could not be read."
+                error = ComposerAttachText.Res(R.string.a8_composer_err_empty_or_unreadable, videoName)
                 continue
             }
             if (candidate.sizeBytes > clampedVideoMax) {
@@ -405,17 +430,17 @@ fun validatePickedMediaCandidates(
 
         if (!treatAsImage) {
             val fallbackName = candidate.name.trim().ifEmpty { "image" }
-            error = "Unsupported file type for '$fallbackName'."
+            error = ComposerAttachText.Res(R.string.a8_composer_err_unsupported_file_type, fallbackName)
             continue
         }
 
         val imageName = candidate.name.trim().ifEmpty { "image" }
         if (candidate.unreadable) {
-            error = "Failed to read '$imageName'."
+            error = ComposerAttachText.Res(R.string.a8_composer_err_failed_to_read, imageName)
             continue
         }
         if (candidate.sizeBytes <= 0L || candidate.sizeBytes > COMPOSER_MAX_IMAGE_BYTES) {
-            error = "'$imageName' exceeds the 10 MB attachment limit."
+            error = ComposerAttachText.Res(R.string.a8_composer_err_image_too_large, imageName)
             continue
         }
         accepted += ComposerAttachment(
@@ -457,7 +482,7 @@ fun validatePickedFileCandidates(
 
     val clampedMaxBytes = clampFileAttachmentUploadBytes(maxFileBytes)
     val accepted = mutableListOf<ComposerAttachment>()
-    var error: String? = null
+    var error: ComposerAttachText? = null
     var exceededLimit = false
 
     for (candidate in candidates) {
@@ -471,7 +496,7 @@ fun validatePickedFileCandidates(
         val effectiveMaxBytes = if (isImage) max(clampedMaxBytes, COMPOSER_MAX_IMAGE_BYTES) else clampedMaxBytes
 
         if (candidate.unreadable || candidate.sizeBytes <= 0L) {
-            error = "'$safeName' is empty or could not be read."
+            error = ComposerAttachText.Res(R.string.a8_composer_err_empty_or_unreadable, safeName)
             continue
         }
         if (candidate.sizeBytes > effectiveMaxBytes) {
@@ -521,12 +546,15 @@ fun validateCapturedPhotoCandidate(
     }
     val name = candidate.name.trim().ifEmpty { "photo.jpg" }
     if (candidate.unreadable) {
-        return AttachmentValidationOutcome(accepted = emptyList(), error = "Failed to read '$name'.")
+        return AttachmentValidationOutcome(
+            accepted = emptyList(),
+            error = ComposerAttachText.Res(R.string.a8_composer_err_failed_to_read, name),
+        )
     }
     if (candidate.sizeBytes <= 0L || candidate.sizeBytes > COMPOSER_MAX_IMAGE_BYTES) {
         return AttachmentValidationOutcome(
             accepted = emptyList(),
-            error = "'$name' exceeds the 10 MB attachment limit.",
+            error = ComposerAttachText.Res(R.string.a8_composer_err_image_too_large, name),
         )
     }
     return AttachmentValidationOutcome(

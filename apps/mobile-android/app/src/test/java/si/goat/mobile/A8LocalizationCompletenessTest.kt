@@ -10,11 +10,12 @@ import org.junit.Test
 import org.w3c.dom.Element
 
 /**
- * Pass-7 N8-307 localization completeness test for lane A8 (Git, Notes, Media):
- * - Verifies `strings_a8_git.xml`, `strings_a8_notes.xml`, and `strings_a8_media.xml` exist in `values`
- *   and all 8 localized `values-<locale>` directories.
- * - Verifies every key uses the `a8_` prefix (specifically `a8_git_`, `a8_notes_`, `a8_media_`), has no
- *   duplicates across files or with `strings.xml`, has valid AAPT2 escaping, and leaks no RN `{name}` tokens.
+ * Pass-7 N8-307 localization completeness test for lane A8 (Git, Notes, Media, Composer):
+ * - Verifies `strings_a8_git.xml`, `strings_a8_notes.xml`, `strings_a8_media.xml`, and
+ *   `strings_a8_composer.xml` exist in `values` and all 8 localized `values-<locale>` directories.
+ * - Verifies every key uses the `a8_` prefix (specifically `a8_git_`, `a8_notes_`, `a8_media_`,
+ *   `a8_composer_`), has no duplicates across files or with `strings.xml`, has valid AAPT2 escaping,
+ *   and leaks no RN `{name}` tokens.
  * - Verifies every `a8_` key in `values/strings_a8_*.xml` exists in all 8 locales with identical positional
  *   Android format specifiers (`%1$s`, `%1$d`, etc.).
  */
@@ -36,6 +37,7 @@ class A8LocalizationCompletenessTest {
             "strings_a8_git.xml" to "a8_git_",
             "strings_a8_notes.xml" to "a8_notes_",
             "strings_a8_media.xml" to "a8_media_",
+            "strings_a8_composer.xml" to "a8_composer_",
         )
 
         private val VALID_ANDROID_KEY_REGEX = Regex("^[a-z][a-z0-9_]*$")

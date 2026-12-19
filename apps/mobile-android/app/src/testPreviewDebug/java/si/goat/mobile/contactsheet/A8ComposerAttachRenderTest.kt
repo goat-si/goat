@@ -40,6 +40,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.DemoLaunch
 import si.goat.mobile.MainActivity
+import si.goat.mobile.R
 import si.goat.mobile.core.AttachmentKind
 import si.goat.mobile.core.ComposerAttachment
 import si.goat.mobile.core.ComposerFileAttachmentCapability
@@ -50,6 +51,7 @@ import si.goat.mobile.core.ThreadPersistenceState
 import si.goat.mobile.features.composerattach.ALERT_TITLE_ATTACH_FILE
 import si.goat.mobile.features.composerattach.ALERT_TITLE_ATTACH_MEDIA
 import si.goat.mobile.features.composerattach.ComposerAttachDialogState
+import si.goat.mobile.features.composerattach.ComposerAttachText
 import si.goat.mobile.features.composerattach.ComposerAttachmentAlertDialog
 import si.goat.mobile.features.composerattach.ComposerAttachmentMenuButton
 import si.goat.mobile.features.composerattach.ComposerAttachmentMenuCard
@@ -61,6 +63,7 @@ import si.goat.mobile.features.composerattach.ERROR_SERVER_UNSUPPORTED_FILES
 import si.goat.mobile.features.composerattach.attachmentFailureDialog
 import si.goat.mobile.features.composerattach.buildComposerAttachmentMenuItems
 import si.goat.mobile.features.composerattach.cameraRefusalDialog
+import si.goat.mobile.features.composerattach.resolve
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
@@ -144,7 +147,7 @@ class A8ComposerAttachRenderTest {
                     dark = dark,
                     dialog = attachmentFailureDialog(
                         title = ALERT_TITLE_ATTACH_MEDIA,
-                        error = "'hero-capture.jpg' exceeds the 10 MB attachment limit.",
+                        error = ComposerAttachText.Res(R.string.a8_composer_err_image_too_large, "hero-capture.jpg"),
                         rejectedCount = 1,
                     )!!,
                 )
@@ -261,7 +264,8 @@ class A8ComposerAttachRenderTest {
         dark: Boolean,
         dialog: ComposerAttachDialogState,
     ): File = renderInActivity(dark = dark, fileName = fileName, afterCompose = {
-        ui.assertShows(dialog.title)
+        val resources = ApplicationProvider.getApplicationContext<android.content.Context>().resources
+        ui.assertShows(dialog.title.resolve(resources))
     }) {
         Box(
             modifier = Modifier

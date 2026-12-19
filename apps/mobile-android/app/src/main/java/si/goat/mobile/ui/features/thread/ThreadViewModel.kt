@@ -21,6 +21,7 @@ import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.InlineApprovalPayload
 import si.goat.mobile.core.InlineDecisionState
 import si.goat.mobile.core.ThreadDetailSnapshot
+import si.goat.mobile.features.composerattach.ComposerAttachText
 import si.goat.mobile.features.composerattach.QuestionAttachmentKey
 import si.goat.mobile.features.composerattach.otherQuestionsAttachmentCount
 import si.goat.mobile.features.composerattach.providerAttachmentLimitError
@@ -33,6 +34,17 @@ class ThreadViewModel(
     draftStore: ThreadDraftStore? = null,
     private val biometricGate: ThreadApprovalBiometricGate = FailClosedThreadApprovalBiometricGate(),
     private val biometricPolicy: (InlineApprovalPayload) -> Boolean = ::approvalRequiresBiometric,
+    private val resolveComposerText: (ComposerAttachText) -> String = { text ->
+        when (text) {
+            is ComposerAttachText.Raw -> text.text
+            is ComposerAttachText.Res -> error(
+                "ThreadViewModel requires resolveComposerText to format resource ${text.id}",
+            )
+            is ComposerAttachText.Joined -> error(
+                "ThreadViewModel requires resolveComposerText to format joined resource text",
+            )
+        }
+    },
 ) {
     private val store: ThreadDraftStore = draftStore ?: ThreadDraftStore()
     private val bridgeOwner = Any()
@@ -516,13 +528,14 @@ class ThreadViewModel(
             return
         }
         providerAttachmentLimitError(askAttachments)?.let { limitError ->
+            val message = resolveComposerText(limitError)
             store.mutate(threadId) { current ->
                 current.copy(
                     lastAskSubmissions = current.lastAskSubmissions - askId,
-                    actionErrors = current.actionErrors + (askId to limitError),
+                    actionErrors = current.actionErrors + (askId to message),
                 )
             }
-            chrome.update { it.copy(feedbackMessage = limitError) }
+            chrome.update { it.copy(feedbackMessage = message) }
             return
         }
         val reservation = store.tryReserveAskSubmission(threadId, askId, explicitAnswer) ?: return
@@ -661,7 +674,7 @@ class ThreadViewModel(
         if (!scope.isActive) return
         // The contract rejects the turn otherwise (chatAttachment.ts:208-225); the draft and attachments stay.
         providerAttachmentLimitError(uiState.value.attachments)?.let { limitError ->
-            chrome.update { it.copy(feedbackMessage = limitError) }
+            chrome.update { it.copy(feedbackMessage = resolveComposerText(limitError)) }
             return
         }
         val reservation = store.tryReserveSend(threadId) ?: return

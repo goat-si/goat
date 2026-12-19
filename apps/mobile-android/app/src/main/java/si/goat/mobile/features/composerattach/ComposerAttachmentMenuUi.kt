@@ -35,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.dismiss
@@ -42,6 +43,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.R
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
@@ -53,12 +55,13 @@ fun ComposerPlusButton(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
+    val addAttachmentLabel = ADD_ATTACHMENT_A11Y_LABEL.resolve()
     Box(
         modifier = modifier
             .size(GoatTokens.MinTouchTarget)
             .clip(CircleShape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = ADD_ATTACHMENT_A11Y_LABEL },
+            .semantics { contentDescription = addAttachmentLabel },
         contentAlignment = Alignment.Center,
     ) {
         Icon(
@@ -139,10 +142,15 @@ private fun ComposerAttachmentMenuRows(
                 )
             }
             val rowEnabled = item.enabled
+            val titleText = item.title.resolve()
+            val subtitleText = item.subtitle?.resolve()
+            val stateText = item.checked?.let {
+                stringResource(if (it) R.string.a8_composer_state_on else R.string.a8_composer_state_off)
+            }
             val spoken = listOfNotNull(
-                item.title,
-                item.subtitle,
-                item.checked?.let { if (it) "On" else "Off" },
+                titleText,
+                subtitleText?.takeIf { it.isNotBlank() },
+                stateText,
             ).joinToString(", ")
             Row(
                 modifier = Modifier
@@ -168,15 +176,15 @@ private fun ComposerAttachmentMenuRows(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text(
-                        text = item.title,
+                        text = titleText,
                         style = MaterialTheme.typography.bodyLarge,
                         color = colors.foreground,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (!item.subtitle.isNullOrBlank()) {
+                    if (!subtitleText.isNullOrBlank()) {
                         Text(
-                            text = item.subtitle,
+                            text = subtitleText,
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.foregroundMuted,
                             maxLines = 3,
@@ -221,14 +229,14 @@ fun ComposerAttachmentAlertDialog(
         shape = RoundedCornerShape(GoatTokens.PairingCardRadius),
         title = {
             Text(
-                text = dialog.title,
+                text = dialog.title.resolve(),
                 style = MaterialTheme.typography.titleLarge,
                 color = colors.foreground,
             )
         },
         text = {
             Text(
-                text = dialog.message,
+                text = dialog.message.resolve(),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.foregroundMuted,
             )
@@ -239,7 +247,7 @@ fun ComposerAttachmentAlertDialog(
                 modifier = Modifier.defaultMinSize(minHeight = GoatTokens.MinTouchTarget),
             ) {
                 Text(
-                    text = dialog.primaryActionLabel,
+                    text = dialog.primaryActionLabel.resolve(),
                     style = MaterialTheme.typography.labelLarge,
                     color = colors.foreground,
                 )
@@ -252,7 +260,7 @@ fun ComposerAttachmentAlertDialog(
                     modifier = Modifier.defaultMinSize(minHeight = GoatTokens.MinTouchTarget),
                 ) {
                     Text(
-                        text = cancelLabel,
+                        text = cancelLabel.resolve(),
                         style = MaterialTheme.typography.labelLarge,
                         color = colors.foregroundMuted,
                     )
