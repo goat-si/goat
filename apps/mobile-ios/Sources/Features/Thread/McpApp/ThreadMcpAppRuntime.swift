@@ -100,7 +100,7 @@ final class ThreadMcpAppRuntime: ObservableObject {
                             await self.start()
                         }
                     }
-                    else { self.stop(sendTeardown: false); self.status = .failed("The app stopped unexpectedly.") }
+                    else { self.failLoad() }
                 },
                 onLoaded: { [weak self] in
                     guard let self, self.generation == current else { return }
@@ -124,14 +124,14 @@ final class ThreadMcpAppRuntime: ObservableObject {
             }
         } catch {
             guard current == generation else { return }
-            status = .failed(error.localizedDescription)
+            failLoad()
         }
     }
 
     /// RN shows "Unable to load the <server> app" for a WebView or HTTP error (`McpAppWebView.tsx:756-757,765-768`); native adds Reload.
     private func failLoad() {
         stop(sendTeardown: false)
-        status = .failed("Unable to load the \(reference.server) app.")
+        status = .failed("Unable to load the \(reference.server) app")
     }
 
     /// WebKit reports no failure for a subframe that cannot connect, so an app that has not started (`ui/initialize`) by the

@@ -29,7 +29,7 @@ struct ThreadMcpAppView: View {
                     ThreadMcpAppPlaceholder(message: "App paused.", reload: { pool.acquire(slotID: slotID) })
                 } else { switch runtime.status {
                 case .loading:
-                    ThreadMcpAppPlaceholder(message: "Loading app…", reload: nil)
+                    Color.clear
                 case .ready:
                     if let coordinator = runtime.coordinator {
                         // One view per document; the container also swaps in place if SwiftUI keeps this view.
