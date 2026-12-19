@@ -35,6 +35,9 @@ public final class SettingsScheduledTaskEditorModel {
     @ObservationIgnored private let onDidMutate: (@MainActor (String) async -> Void)?
     @ObservationIgnored private var accessGeneration = 0
     @ObservationIgnored private var connectionSnapshots: [String: ScheduledTaskConnectionSnapshot] = [:]
+    @ObservationIgnored private var isPageActive = true
+    @ObservationIgnored private var rotationGeneration = 0
+    @ObservationIgnored private var rotationTask: Task<Void, Never>?
 
     public convenience init(
         session: SettingsScheduledTaskEditorSession,
@@ -328,7 +331,24 @@ public final class SettingsScheduledTaskEditorModel {
 
     public func confirmDiscard(onDismiss: () -> Void) {
         leaveGuardAlert = nil
+        handleDisappear()
         onDismiss()
+    }
+
+    public func handleAppear() {
+        isPageActive = true
+    }
+
+    /// Cancels any in-flight signing-secret rotation and discards ephemeral secret state on page exit
+    /// so a completion arriving after leave can never retain or store a plaintext secret.
+    public func handleDisappear() {
+        isPageActive = false
+        rotationGeneration += 1
+        rotationTask?.cancel()
+        rotationTask = nil
+        isRotatingSecret = false
+        showRotateSecretConfirmation = false
+        webhookSecretOnce = nil
     }
 
     public func copyWebhookAddress() {
@@ -345,15 +365,33 @@ public final class SettingsScheduledTaskEditorModel {
         showRotateSecretConfirmation = false
     }
 
+    public func startRotateSigningSecret() {
+        rotationTask?.cancel()
+        rotationTask = Task { [weak self] in
+            await self?.confirmRotateSigningSecret()
+        }
+    }
+
     /// RN SettingsScheduledTasksRouteScreen.tsx:1140-1171: executes only after user confirmation.
     public func confirmRotateSigningSecret() async {
         showRotateSecretConfirmation = false
-        guard canRotateSigningSecret, let task = baselineTask else { return }
+        guard isPageActive, canRotateSigningSecret, let task = baselineTask else { return }
+        rotationGeneration += 1
+        let generation = rotationGeneration
         isRotatingSecret = true
         secretAlreadyRevealed = false
-        defer { isRotatingSecret = false }
+        defer {
+            if rotationGeneration == generation {
+                isRotatingSecret = false
+                rotationTask = nil
+            }
+        }
         do {
             let result = try await rotateWebhookSecretCall(draft.environmentID, task.id)
+            guard isPageActive, !Task.isCancelled, rotationGeneration == generation else {
+                webhookSecretOnce = nil
+                return
+            }
             baselineTask = result.task
             if let once = result.webhookSecretOnce, !once.isEmpty {
                 webhookSecretOnce = once
@@ -361,7 +399,10 @@ public final class SettingsScheduledTaskEditorModel {
                 secretAlreadyRevealed = true
             }
             await onDidMutate?(draft.environmentID)
+        } catch is CancellationError {
+            return
         } catch {
+            guard isPageActive, !Task.isCancelled, rotationGeneration == generation else { return }
             alertError = SettingsScheduledTaskAlertError(
                 title: GoatL10n.string(.scheduledTasksRotateSigningSecretFailed),
                 message: error.localizedDescription

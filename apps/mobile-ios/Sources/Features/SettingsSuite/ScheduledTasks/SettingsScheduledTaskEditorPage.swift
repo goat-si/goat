@@ -36,6 +36,8 @@ public struct SettingsScheduledTaskEditorPage: View {
         .navigationTitle(model.navigationTitle)
         .tint(palette.primary.color)
         .task(id: model.draft.environmentID) { await model.refreshAccess() }
+        .onAppear { model.handleAppear() }
+        .onDisappear { model.handleDisappear() }
         .navigationBarBackButtonHidden(model.shouldPreventLeave)
         .interactiveDismissDisabled(model.shouldPreventLeave)
         .toolbar {
@@ -76,7 +78,7 @@ public struct SettingsScheduledTaskEditorPage: View {
         }
         .alert(model.rotateConfirmationTitle, isPresented: $model.showRotateSecretConfirmation) {
             Button("Rotate", role: .destructive) {
-                Task { await model.confirmRotateSigningSecret() }
+                model.startRotateSigningSecret()
             }
             Button("Cancel", role: .cancel) {
                 model.cancelRotateSigningSecret()
