@@ -10,11 +10,13 @@ import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
+import org.junit.After
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.android.controller.ActivityController
 import si.goat.mobile.DemoLaunch
 import si.goat.mobile.MainActivity
 import si.goat.mobile.core.PreviewGoatCoreClient
@@ -26,6 +28,12 @@ import si.goat.mobile.core.InboxResponseCapability
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xhdpi")
 class InboxInteractionTest {
+    private var activityController: ActivityController<MainActivity>? = null
+
+    @After fun closeActivity() {
+        activityController?.pause()?.stop()?.destroy()
+    }
+
     @OptIn(ExperimentalComposeUiApi::class)
     private fun assertDisabled(ui: ComposeWindowDriver, label: String) {
         fun owners(view: View): List<ViewRootForTest> = when (view) {
@@ -44,7 +52,9 @@ class InboxInteractionTest {
     private fun start(): Pair<ComposeWindowDriver, PreviewGoatCoreClient> {
         val intent = Intent(ApplicationProvider.getApplicationContext(), MainActivity::class.java)
             .putExtra(DemoLaunch.EXTRA_DEMO, true)
-        val activity = Robolectric.buildActivity(MainActivity::class.java, intent).setup().get()
+        val controller = Robolectric.buildActivity(MainActivity::class.java, intent).setup()
+        activityController = controller
+        val activity = controller.get()
         FleetSelectionStore(FleetPreferences(activity.getSharedPreferences("goat.fleet.ui", 0))).select(null)
         val ui = ComposeWindowDriver()
         ui.settle()
