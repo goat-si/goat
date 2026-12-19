@@ -296,6 +296,7 @@
     <string name="settings_lock_screen_privacy">ロック画面のプライバシー</string>
     <string name="settings_protected_apps">保護されたアプリ</string>
     <string name="settings_privacy_and_security">プライバシーとセキュリティ</string>
+    <string name="settings_host_setting_not_saved">コンピュータが設定を保存しませんでした。</string>
 
     <!-- Machines -->
     <string name="machines_title">マシン</string>

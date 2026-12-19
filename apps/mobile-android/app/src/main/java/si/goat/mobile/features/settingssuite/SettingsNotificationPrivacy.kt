@@ -3,7 +3,10 @@ package si.goat.mobile.features.settingssuite
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -22,6 +25,8 @@ import si.goat.mobile.features.settings.M4CResult
  */
 interface SettingsLockScreenPreviewStore {
     val current: NotificationPrivacyMode
+    /** Changes made elsewhere, so the switch follows them (RN useAtomValue(mobilePreferencesAtom)); null when none come. */
+    val updates: Flow<NotificationPrivacyMode>? get() = null
     suspend fun setPreview(mode: NotificationPrivacyMode): CoreActionResult
 }
 
@@ -42,6 +47,8 @@ fun GoatCoreClient.settingsLockScreenStore(): SettingsLockScreenPreviewStore {
     val client = this
     return object : SettingsLockScreenPreviewStore {
         override val current: NotificationPrivacyMode get() = client.preferences.value.notificationPrivacy
+        override val updates: Flow<NotificationPrivacyMode> =
+            client.preferences.map { it.notificationPrivacy }.distinctUntilChanged()
         override suspend fun setPreview(mode: NotificationPrivacyMode) = client.setNotificationPrivacy(mode)
     }
 }
@@ -59,6 +66,8 @@ enum class SettingsAgentAlertScope(val wire: String) {
 sealed interface SettingsAgentScopeError {
     /** The computer acknowledged the save but kept its old value: it predates the setting. */
     data object UpdateComputer : SettingsAgentScopeError
+    /** The computer did not answer the save or its read-back. */
+    data object NotSaved : SettingsAgentScopeError
     data class Message(val text: String) : SettingsAgentScopeError
 }
 
@@ -76,15 +85,16 @@ data class SettingsNotificationsCopy(
     val agentScopeOwned: String = "Only my agents",
     val agentScopeOwnedDetail: String = "Only your own threads and your own bots.",
     val agentScopeUpdateComputer: String = "Update this computer to choose which agents alert you.",
+    val hostSettingNotSaved: String = "The computer did not save the setting.",
 ) {
     fun errorText(error: SettingsAgentScopeError): String = when (error) {
         SettingsAgentScopeError.UpdateComputer -> agentScopeUpdateComputer
+        SettingsAgentScopeError.NotSaved -> hostSettingNotSaved
         is SettingsAgentScopeError.Message -> error.text
     }
 
     companion object {
         val ENGLISH = SettingsNotificationsCopy()
-        const val NOT_SAVED = "The computer did not save the setting."
     }
 }
 
@@ -98,6 +108,7 @@ internal fun rememberSettingsNotificationsCopy(): SettingsNotificationsCopy = Se
     agentScopeOwned = stringResource(R.string.notifications_agent_scope_owned),
     agentScopeOwnedDetail = stringResource(R.string.notifications_agent_scope_owned_detail),
     agentScopeUpdateComputer = stringResource(R.string.notifications_agent_scope_update_host),
+    hostSettingNotSaved = stringResource(R.string.settings_host_setting_not_saved),
 )
 
 /**
@@ -161,15 +172,18 @@ internal class SettingsNotificationPrivacyController(
                                         loadState = SettingsSuiteLoadState.Loaded(result.value),
                                         agentScopeError = SettingsAgentScopeError.UpdateComputer,
                                     )
-                                    else -> it.copy(agentScopeError = SettingsAgentScopeError.Message(SettingsNotificationsCopy.NOT_SAVED))
+                                    else -> it.copy(agentScopeError = SettingsAgentScopeError.NotSaved)
                                 }
                             }
                         }
                         is M4CResult.Failure -> state.update {
+                            val message = result.error.message
                             it.copy(
-                                agentScopeError = SettingsAgentScopeError.Message(
-                                    result.error.message.ifBlank { SettingsNotificationsCopy.NOT_SAVED },
-                                ),
+                                agentScopeError = if (message.isBlank()) {
+                                    SettingsAgentScopeError.NotSaved
+                                } else {
+                                    SettingsAgentScopeError.Message(message)
+                                },
                             )
                         }
                     }

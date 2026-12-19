@@ -41,7 +41,7 @@ class SettingsSuiteViewModel(
         SettingsNotificationPrivacyController(state, service, lockScreenStore, viewModelScope, writeMutex) { ++loadGeneration }
 
     init {
-        observeSettingsSources(viewModelScope, state, appThemeStore, appLocaleStore)
+        observeSettingsSources(viewModelScope, state, appThemeStore, appLocaleStore, lockScreenStore)
     }
 
     fun load(preserveStatus: Boolean = false) {

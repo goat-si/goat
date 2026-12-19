@@ -296,6 +296,7 @@
     <string name="settings_lock_screen_privacy">Sperrbildschirm-Datenschutz</string>
     <string name="settings_protected_apps">Geschützte Apps</string>
     <string name="settings_privacy_and_security">Datenschutz &amp; Sicherheit</string>
+    <string name="settings_host_setting_not_saved">Der Computer hat die Einstellung nicht gespeichert.</string>
 
     <!-- Machines -->
     <string name="machines_title">Maschinen</string>

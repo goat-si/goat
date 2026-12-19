@@ -296,6 +296,7 @@
     <string name="settings_lock_screen_privacy">Приватность на экране блокировки</string>
     <string name="settings_protected_apps">Защищённые приложения</string>
     <string name="settings_privacy_and_security">Конфиденциальность и безопасность</string>
+    <string name="settings_host_setting_not_saved">Компьютер не сохранил настройку.</string>
 
     <!-- Machines -->
     <string name="machines_title">Компьютеры</string>

@@ -296,6 +296,7 @@
     <string name="settings_lock_screen_privacy">Confidentialité sur l\'écran verrouillé</string>
     <string name="settings_protected_apps">Applications protégées</string>
     <string name="settings_privacy_and_security">Confidentialité et sécurité</string>
+    <string name="settings_host_setting_not_saved">L’ordinateur n’a pas enregistré le paramètre.</string>
 
     <!-- Machines -->
     <string name="machines_title">Machines</string>

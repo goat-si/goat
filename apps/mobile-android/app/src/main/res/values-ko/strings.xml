@@ -296,6 +296,7 @@
     <string name="settings_lock_screen_privacy">잠금 화면 개인정보 보호</string>
     <string name="settings_protected_apps">보호된 앱</string>
     <string name="settings_privacy_and_security">개인정보 보호 및 보안</string>
+    <string name="settings_host_setting_not_saved">컴퓨터에 설정을 저장하지 못했어요.</string>
 
     <!-- Machines -->
     <string name="machines_title">기기</string>

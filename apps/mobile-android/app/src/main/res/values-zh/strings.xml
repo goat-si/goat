@@ -296,6 +296,7 @@
     <string name="settings_lock_screen_privacy">锁屏隐私</string>
     <string name="settings_protected_apps">受保护的应用</string>
     <string name="settings_privacy_and_security">隐私与安全</string>
+    <string name="settings_host_setting_not_saved">电脑未能保存该设置。</string>
 
     <!-- Machines -->
     <string name="machines_title">设备</string>

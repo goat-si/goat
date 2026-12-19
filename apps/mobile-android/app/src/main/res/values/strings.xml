@@ -296,6 +296,7 @@
     <string name="settings_lock_screen_privacy">Lock-screen privacy</string>
     <string name="settings_protected_apps">Protected apps</string>
     <string name="settings_privacy_and_security">Privacy &amp; Security</string>
+    <string name="settings_host_setting_not_saved">The computer did not save the setting.</string>
 
     <!-- Machines -->
     <string name="machines_title">Machines</string>

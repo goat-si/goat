@@ -296,6 +296,7 @@
     <string name="settings_lock_screen_privacy">Privacidade na tela bloqueada</string>
     <string name="settings_protected_apps">Apps protegidos</string>
     <string name="settings_privacy_and_security">Privacidade e segurança</string>
+    <string name="settings_host_setting_not_saved">O computador não salvou a configuração.</string>
 
     <!-- Machines -->
     <string name="machines_title">Máquinas</string>
