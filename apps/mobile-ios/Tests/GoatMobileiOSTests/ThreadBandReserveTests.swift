@@ -67,4 +67,13 @@ final class ThreadBandReserveTests: XCTestCase {
         XCTAssertEqual(ThreadFloatingControlLogic.popoverLift(popoverHeight: 0, composerHidden: false), 0)
         XCTAssertEqual(ThreadFloatingControlLogic.popoverLift(popoverHeight: 220, composerHidden: true), 0)
     }
+
+    /// P18B-07: RN lifts the control by the larger of the pending card and the menu lift
+    /// (`ThreadDetailScreen.tsx:1186-1197`). The band already sits on the card's top edge, so a menu lifts it only by
+    /// what the menu reaches above the card.
+    func testAMenuOverAPendingCardLiftsTheBandOnlyPastTheCard() {
+        XCTAssertEqual(ThreadFloatingControlLogic.popoverLift(popoverHeight: 220, composerHidden: false, pendingSlotHeight: 150), 78)
+        XCTAssertEqual(ThreadFloatingControlLogic.popoverLift(popoverHeight: 220, composerHidden: false, pendingSlotHeight: 300), 0)
+        XCTAssertEqual(ThreadFloatingControlLogic.popoverLift(popoverHeight: 220, composerHidden: false, pendingSlotHeight: 0), 228)
+    }
 }
