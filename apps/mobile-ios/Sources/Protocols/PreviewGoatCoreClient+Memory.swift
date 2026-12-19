@@ -30,6 +30,49 @@ public extension PreviewGoatCoreClient {
         try checkForcedError()
         memorySettings.update(environmentID: environmentID, patch: patch)
     }
+
+    // GOAT 2 snapshot inputs: Goat2Memory.test.ts:12-65.
+    func subscribeMemoryStatus(environmentID: String) async throws -> AsyncThrowingStream<GoatCoreMemoryLiveStatus, any Error> {
+        try checkForcedError()
+        let status = GoatCoreMemoryLiveStatus(enabled: true, syncEnabled: true, deviceId: "device-1",
+            tombstoneCount: 0, indexError: nil,
+            budget: GoatCoreMemoryBudget(filesBytes: 120, filesHardBytes: 2048, historyBytes: 64,
+                indexBytes: 32, syncJournalBytes: 16, syncJournalHardBytes: 256, inboxBytes: 0),
+            sync: GoatCoreMemorySync(peers: []), semantic: nil, episodicRetention: nil, dreamEnabled: nil,
+            dreamRequireL1Approval: nil, dreamLeaderDevice: nil, dreamPendingSessions: nil,
+            dreamLastRunAt: nil, dreamStage: nil, hasGitDir: nil)
+        return AsyncThrowingStream { continuation in
+            continuation.yield(status)
+            continuation.finish()
+        }
+    }
+
+    func loadMemoryDreamProviders(environmentID: String) async throws -> [GoatCoreMemoryDreamProvider] {
+        try checkForcedError()
+        return []
+    }
+
+    func listMemoryHistoryRuns(environmentID: String, limit: Int) async throws -> [GoatCoreMemoryHistoryRun] {
+        try checkForcedError()
+        guard limit > 0 else { return [] }
+        let file = GoatCoreMemoryHistoryRunFile(pageId: "USER.md", path: "USER.md", beforeRevision: nil,
+            afterRevision: nil, unifiedDiff: "+Synthetic memory body", factsAdded: 1, factsMovedToHistory: 0, factsRemoved: 0)
+        return [GoatCoreMemoryHistoryRun(runId: "run-1", kind: "edit", at: "2026-12-02T00:00:00Z",
+            actor: "ui", deviceId: "device-1", summary: "Edited USER.md", revertible: true, revertedBy: nil, files: [file])]
+    }
+
+    func loadMemoryEffectivePrompt(environmentID: String) async throws -> GoatCoreMemoryEffectivePrompt {
+        try checkForcedError()
+        let text = PreviewMemoryFixture.content
+        let slot = GoatCoreMemoryPromptSlot(slot: "User Profile", path: "USER.md", charsUsed: text.count,
+            charsBudget: 2000, truncatedChars: 0, included: true, reason: nil)
+        return GoatCoreMemoryEffectivePrompt(botId: nil, excludeSharedMemory: false, l1Hash: "hash", slots: [slot], rendered: text)
+    }
+
+    func loadMemoryExternalSources(environmentID: String) async throws -> GoatCoreMemoryExternalSources {
+        try checkForcedError()
+        return GoatCoreMemoryExternalSources(sources: [], supported: true)
+    }
     // memoryNativeHarness.tsx:495,649-675 advertises the legacy Memory protocol for this environment.
     func loadMemoryReachability() async throws -> [String: Bool] {
         try checkForcedError()

@@ -14,7 +14,7 @@ public struct SettingsMemoryRouteView: View {
     }
 
     public var body: some View {
-        List {
+        SettingsInsetList(title: "Memory") {
             switch model.state {
             case .chooser:
                 Section {
@@ -61,7 +61,6 @@ public struct SettingsMemoryRouteView: View {
                 }
             }
         }
-        .navigationTitle("Memory")
         .task { await model.load() }
     }
 }
