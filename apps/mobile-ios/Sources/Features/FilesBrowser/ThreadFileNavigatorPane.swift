@@ -111,13 +111,6 @@ public struct ThreadFileNavigatorPane: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                ToolbarItem(placement: .principal) {
-                    VStack(spacing: 1) {
-                        Text("Files").font(.headline)
-                        Text(rootDirectoryPath ?? context.projectName ?? "")
-                            .font(.caption).foregroundStyle(palette.foregroundMuted.color).lineLimit(1)
-                    }
-                }
                 ToolbarItemGroup(placement: .primaryAction) {
                     if model.canCreateFolder {
                         Button { showNewFolder = true } label: { Image(systemName: "folder.badge.plus") }

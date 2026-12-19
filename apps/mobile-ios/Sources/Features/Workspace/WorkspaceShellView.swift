@@ -45,8 +45,12 @@ public struct WorkspaceShellView: View {
                 }
             }
             .animation(.easeOut(duration: 0.16), value: viewModel.isAccountMenuPresented)
-            .onAppear { viewModel.navigator.usesColumns = layout.usesColumns }
+            .onAppear {
+                viewModel.navigator.usesColumns = layout.usesColumns
+                viewModel.inspectorViewportWidth = windowWidth(proxy)
+            }
             .onChange(of: layout) { _, next in viewModel.navigator.usesColumns = next.usesColumns }
+            .onChange(of: windowWidth(proxy)) { _, width in viewModel.inspectorViewportWidth = width }
         }
         .goatPresentations(viewModel.navigator)
         .environment(viewModel.navigator)
@@ -127,6 +131,11 @@ public struct WorkspaceShellView: View {
                 await viewModel.refresh()
             }
         }
+    }
+
+    /// The whole window's width, safe areas included (RN `useWindowDimensions`, used by the inspector rule).
+    private func windowWidth(_ proxy: GeometryProxy) -> CGFloat {
+        proxy.size.width + proxy.safeAreaInsets.leading + proxy.safeAreaInsets.trailing
     }
 
     private func resolvedLayout(_ proxy: GeometryProxy) -> WorkspaceShellLayout {

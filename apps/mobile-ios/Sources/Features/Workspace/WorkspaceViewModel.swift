@@ -76,6 +76,14 @@ public final class WorkspaceViewModel {
     public var newTerminalAction: (@MainActor () -> Void)?
     /// RN `terminalLauncherOpen` (`WorkspaceRootScreen.tsx:273`): the shell presents `NewTerminalSheetView` while true.
     public var isNewTerminalLauncherPresented: Bool = false
+    /// The window width the shell lays out in, for the iPad files inspector rule.
+    public var inspectorViewportWidth: CGFloat = 0
+    /// RN `fileInspectorPreferredVisible` (`AdaptiveWorkspaceLayout.tsx:191`): starts open, closed by Close files.
+    public var filesInspectorPreferredVisible: Bool = true
+    /// The thread whose header asked for files (RN `inspectorSelection` with mode files).
+    public var filesInspectorThread: GoatThreadRef?
+    /// The iPad sidebar's measured width (the system sizes it); RN's `listPaneWidth`.
+    public var padSidebarWidth: CGFloat = 320
     /// RN `newTaskDestination` (`AdaptiveWorkspaceLayout.tsx:504-566`) picks a Thread draft or Choose project;
     /// set by the lane that owns the draft. Without it New thread opens Choose project.
     @ObservationIgnored public var newTaskDestination: (@MainActor () -> GoatRoute)?

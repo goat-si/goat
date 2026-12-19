@@ -18,7 +18,7 @@ struct WorkspacePadShell: View {
                     .goatRouteDestinations()
             }
         } else {
-            NavigationSplitView(columnVisibility: $columnVisibility) {
+            NavigationSplitView(columnVisibility: splitVisibility) {
                 primaryColumn
                     .toolbar(removing: .sidebarToggle)
             } detail: {
@@ -26,23 +26,43 @@ struct WorkspacePadShell: View {
                 // detaches the empty screen while a page is open (`createWorkspaceStackNavigator.ios.tsx:401-403`).
                 NavigationStack(path: detailTail) {
                     detailRoot
-                    .toolbar {
-                        ToolbarItem(placement: .navigation) {
-                            Button {
-                                withAnimation {
-                                    columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly
+                        .toolbar {
+                            ToolbarItem(placement: .navigation) {
+                                Button {
+                                    withAnimation {
+                                        columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly
+                                    }
+                                } label: {
+                                    Image(systemName: "sidebar.left")
                                 }
-                            } label: {
-                                Image(systemName: "sidebar.left")
+                                .accessibilityLabel("Toggle sidebar")
                             }
-                            .accessibilityLabel("Toggle sidebar")
                         }
-                    }
-                    .goatRouteDestinations()
+                        .goatRouteDestinations()
+                }
+                .workspaceFilesInspector(viewModel)
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { detailWidth in
+                    // The system sizes the sidebar; measure it while it shows beside the page.
+                    guard splitVisibility.wrappedValue == .all, !viewModel.isFilesInspectorPresented,
+                          viewModel.inspectorViewportWidth > detailWidth else { return }
+                    viewModel.padSidebarWidth = viewModel.inspectorViewportWidth - detailWidth
                 }
             }
             .navigationSplitViewStyle(.balanced)
         }
+    }
+
+    /// The person's sidebar choice, except while the inspector needs the room (RN suppresses the sidebar without
+    /// changing the person's choice, `lib/layout.ts:308-322`).
+    private var splitVisibility: Binding<NavigationSplitViewVisibility> {
+        Binding(
+            get: { WorkspaceSidebarChoice.shown(preferred: columnVisibility, suppressed: viewModel.inspectorSuppressesSidebar) },
+            set: {
+                columnVisibility = WorkspaceSidebarChoice.afterWrite(
+                    $0, preferred: columnVisibility, suppressed: viewModel.inspectorSuppressesSidebar
+                )
+            }
+        )
     }
 
     @ViewBuilder
