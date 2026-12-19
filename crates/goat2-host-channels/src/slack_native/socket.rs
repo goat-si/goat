@@ -498,6 +498,16 @@ impl Sidecar {
         event
     }
 
+    fn inbound_envelope(&self, mut envelope: Value, envelope_id: Option<&str>) -> Value {
+        if let Some(fields) = envelope.as_object_mut() {
+            fields.insert("connectionId".into(), json!(self.connection_id));
+            fields.insert("leaseSeq".into(), json!(self.lease_seq()));
+            fields.insert("envelopeId".into(), json!(envelope_id.unwrap_or_default()));
+            fields.insert("receivedAt".into(), json!(now_iso()));
+        }
+        envelope
+    }
+
     async fn on_events_api(
         self: Arc<Self>,
         generation: u64,
@@ -521,7 +531,10 @@ impl Sidecar {
                     let decision = route_slack_event(&payload, &state.routing, &state.tracked);
                     if matches!(
                         decision,
-                        RoutingDecision::Route(_) | RoutingDecision::Revocation { .. }
+                        RoutingDecision::Route(_)
+                            | RoutingDecision::AppEventOnly(_)
+                            | RoutingDecision::ReactionAdded(_)
+                            | RoutingDecision::Revocation { .. }
                     ) {
                         state.in_flight.insert(id.clone());
                     }
@@ -621,14 +634,41 @@ impl Sidecar {
                     Ok(())
                 }
                 RoutingDecision::Route(routed) => {
+                    let envelope = serde_json::to_value(&routed).map_err(|e| e.to_string())?;
+                    self.hooks
+                        .hand_off(self.inbound_envelope(envelope, envelope_id))
+                        .await
+                }
+                RoutingDecision::AppEventOnly(routed) => {
                     let mut envelope = serde_json::to_value(&routed).map_err(|e| e.to_string())?;
-                    if let Some(fields) = envelope.as_object_mut() {
-                        fields.insert("connectionId".into(), json!(self.connection_id));
-                        fields.insert("leaseSeq".into(), json!(self.lease_seq()));
-                        fields.insert("envelopeId".into(), json!(envelope_id.unwrap_or_default()));
-                        fields.insert("receivedAt".into(), json!(now_iso()));
-                    }
-                    self.hooks.hand_off(envelope).await
+                    envelope["appEventKind"] = json!("message");
+                    self.hooks
+                        .hand_off(self.inbound_envelope(envelope, envelope_id))
+                        .await
+                }
+                RoutingDecision::ReactionAdded(reaction) => {
+                    let envelope = json!({
+                        "appEventKind": "reaction_added",
+                        "surface": "reaction",
+                        "isDirectMessage": false,
+                        "text": format!(":{}:", reaction.reaction),
+                        "reaction": reaction.reaction,
+                        "itemChannel": reaction.channel_id,
+                        "itemTs": reaction.item_ts,
+                        "dedup": {
+                            "teamId": reaction.team_id,
+                            "channelId": reaction.channel_id,
+                            "userId": reaction.user_id,
+                            "messageTs": reaction.item_ts,
+                            "conversationKey": format!(
+                                "{}:{}:{}",
+                                reaction.team_id, reaction.channel_id, reaction.item_ts
+                            ),
+                        },
+                    });
+                    self.hooks
+                        .hand_off(self.inbound_envelope(envelope, envelope_id))
+                        .await
                 }
                 _ => Ok(()),
             }

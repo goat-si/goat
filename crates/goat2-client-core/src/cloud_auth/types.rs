@@ -37,7 +37,17 @@ pub const CLOUD_META_SECRET_KEY: &str = "goat.cloud.session.meta.v1";
 pub const DEFAULT_VAULT_NAMESPACE: &str = "goat.cloud.default";
 
 /// Allowlisted custom mobile OAuth callback schemes.
-pub const ALLOWED_OAUTH_SCHEMES: &[&str] = &["goat2", "goat2-dev", "goat2-preview"];
+///
+/// Must stay identical to `goat2_contracts::CONNECTOR_MOBILE_SCHEMES` (pinned by
+/// `tests/oauth_scheme_parity.rs` so `goat2-client-core` keeps `goat2-contracts` out of runtime
+/// dependencies).
+pub const ALLOWED_OAUTH_SCHEMES: &[&str] = &[
+    "goat2",
+    "goat2-dev",
+    "goat2-preview",
+    "goat2-native",
+    "goat2-native-dev",
+];
 
 /// High-level GOAT Cloud account session state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

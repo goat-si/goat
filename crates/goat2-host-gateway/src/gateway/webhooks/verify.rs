@@ -299,7 +299,12 @@ impl WebhookIngressGateway {
                 received_at_ms: now_ms,
             };
             if !store
-                .enqueue_webhook_with_replay_expirations(&delivery, &keys_to_persist, now_ms)
+                .enqueue_webhook_with_replay_expirations(
+                    &delivery,
+                    &keys_to_persist,
+                    now_ms,
+                    scheme != WebhookAuthScheme::BearerOrPathSecret,
+                )
                 .map_err(|err| WebhookGatewayError::Storage(err.kind()))?
             {
                 return Ok(build_decision(

@@ -145,9 +145,11 @@ extension SettingsConnectorActionsTests {
 }
 
 extension SettingsConnectorActionsTests {
-    @Test func unsupportedSchemeCannotStartConnectorOAuth() async {
+    /// P12U-02: a scheme this build does not register cannot start sign-in (the rule used to be a fixed RN list).
+    @Test func unregisteredSchemeCannotStartConnectorOAuth() async {
         var invoked = false
-        let model = SettingsBotConnectorsModel(load: { .noComputer }, canOpen: { _ in false }, onOpen: { _ in }, callbackScheme: "goat2-native-dev", perform: { _ in invoked = true; return nil })
+        let model = SettingsBotConnectorsModel(load: { .noComputer }, canOpen: { _ in false }, onOpen: { _ in }, callbackScheme: "goat2-native-dev", perform: { _ in invoked = true; return nil },
+                                               acceptsScheme: { GoatDeepLink.acceptsScheme($0, registered: ["goat2-native"]) })
         #expect(!model.canStartOAuth)
         await model.perform(.startOAuth(server: "mail", mobileScheme: "goat2-native-dev"))
         #expect(!invoked)

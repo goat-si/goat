@@ -365,3 +365,12 @@ fn code_comments_allowed_while_protocol_relative_urls_blocked() {
         "egress_or_script_blocked"
     );
 }
+
+/// Review r2 P1-6: a home-folder path is never workspace-relative.
+#[test]
+fn genui_relative_path_refuses_home_folder_paths() {
+    for path in ["~/Documents/example.txt", "~", "~other/notes.md"] {
+        assert!(super::validate_genui_relative_path(path).is_err(), "{path}");
+    }
+    assert!(super::validate_genui_relative_path("docs/~draft.md").is_ok());
+}

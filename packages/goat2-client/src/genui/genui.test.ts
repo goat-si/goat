@@ -8,6 +8,8 @@ import {
   resolveGenUiIntent,
 } from "./index.ts";
 
+declare const TextEncoder: new () => { encode(input: string): Uint8Array };
+
 function buildFullCard(): GenUiCardSpec {
   return {
     version: 1,
@@ -123,6 +125,18 @@ function buildFullCard(): GenUiCardSpec {
 }
 
 describe("GenUI Interactive Card Protocol (@goat2/client)", () => {
+  it("caps card source by UTF-8 bytes rather than UTF-16 code units", () => {
+    const raw = JSON.stringify({
+      version: 1,
+      cardId: "utf8-cap",
+      title: "가".repeat(22_000),
+      root: { type: "divider", id: "divider" },
+    });
+    expect(raw.length).toBeLessThan(65_536);
+    expect(new TextEncoder().encode(raw).byteLength).toBeGreaterThan(65_536);
+    expect(parseGenUiCard(raw)).toMatchObject({ ok: false, code: "payload_too_large" });
+  });
+
   it("parses all 22 node types, 5 state bindings, and 8 typed intents", () => {
     const raw = JSON.stringify(buildFullCard());
     const parsed = parseGenUiCard(raw);
@@ -208,6 +222,13 @@ describe("GenUI Interactive Card Protocol (@goat2/client)", () => {
       }),
     );
     expect(absPath.ok).toBe(false);
+
+    for (const relativePath of ["~/Documents/example.txt", "~", "~other/notes.md"]) {
+      const home = parseGenUiCard(
+        JSON.stringify({ ...base, intents: { ...base.intents, open: { kind: "open_file", relativePath } } }),
+      );
+      expect(home.ok, relativePath).toBe(false);
+    }
 
     const proto = parseGenUiCard('{"version":1,"cardId":"c1","initialState":{"__proto__":true},"root":{"type":"divider","id":"d1"}}');
     expect(proto.ok).toBe(false);
