@@ -7,6 +7,10 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -25,7 +29,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getAllSemanticsNodes
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import java.io.File
 import org.junit.Assert.assertTrue
@@ -35,6 +46,10 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import si.goat.mobile.core.GoatRichContentHost
+import si.goat.mobile.core.HeldThreadRef
+import si.goat.mobile.core.HostCallError
+import si.goat.mobile.core.HostCallResult
 import si.goat.mobile.core.MessageAttachmentRef
 import si.goat.mobile.core.PreviewArtifactFixtures
 import si.goat.mobile.core.PreviewRichContentHost
@@ -46,12 +61,19 @@ import si.goat.mobile.features.richcontent.ProvideRichContent
 import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.features.richcontent.TurnArtifactChips
 import si.goat.mobile.features.richcontent.markdown.RichMarkdownDocument
+import si.goat.mobile.features.richcontent.media.AttachmentDraftTarget
 import si.goat.mobile.features.richcontent.media.MessageAttachmentList
+import si.goat.mobile.features.richcontent.media.ZipEntryData
+import si.goat.mobile.features.richcontent.media.ZipEntryPreviewScreen
 import si.goat.mobile.features.richcontent.registerRichContentDestinations
+import si.goat.mobile.features.threadboard.encodeRemoteMachineThreadId
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationHost
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
+import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.ui.theme.GoatNativeTheme
 import si.goat.mobile.ui.theme.GoatTheme
 
@@ -82,6 +104,8 @@ class RichContentEvidenceTest {
         LIVE,
         MEDIA,
         LIBRARY,
+        FOLLOWUPS,
+        ZIP_ENTRY,
         GENUI_LAYOUT,
         GENUI_DISPLAY,
         GENUI_INPUTS,
@@ -102,15 +126,35 @@ class RichContentEvidenceTest {
     }
 
     private fun capture(dark: Boolean): List<Pair<String, File>> {
-        val host = PreviewRichContentHost()
+        val preview = PreviewRichContentHost()
+        // Two other machines hold thr_shared, so its link resolves to no single thread (N10-201); att-slow never
+        // fails to load, so its screen shows the header from the route (N9-103). A load that never ends keeps the
+        // progress spinner animating, and Robolectric then never settles.
+        val host = object : GoatRichContentHost by preview {
+            override fun heldThreadRefs() = listOf(
+                HeldThreadRef(MACHINE, encodeRemoteMachineThreadId("node-cc-03", "thr_shared")),
+                HeldThreadRef(MACHINE, encodeRemoteMachineThreadId("node-cc-08", "thr_shared")),
+            )
+
+            override suspend fun loadThreadAttachment(environmentId: String, threadId: String?, attachmentId: String) =
+                if (attachmentId == SLOW_ATTACHMENT) HostCallResult.Failure(HostCallError(message = "The machine is offline.")) else preview.loadThreadAttachment(environmentId, threadId, attachmentId)
+        }
         val section = mutableStateOf(Section.TEXT)
+        val navigatorRef = mutableStateOf<GoatNavigator?>(null)
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val activity = controller.get()
         activity.setContent {
             GoatNativeTheme(darkTheme = dark) {
                 val navigator = remember {
-                    GoatNavigator(GoatNavigationState(), GoatDestinationRegistry().apply { registerRichContentDestinations(host) })
+                    GoatNavigator(
+                        GoatNavigationState(),
+                        GoatDestinationRegistry().apply {
+                            registerRichContentDestinations(host)
+                            register(GoatRouteName.Thread) { }
+                        },
+                    )
                 }
+                navigatorRef.value = navigator
                 Box(Modifier.fillMaxSize()) {
                     GoatNavigationHost(navigator) { EvidenceHome(section, host, navigator) }
                     ArtifactNoticeOverlay(Modifier.align(Alignment.BottomCenter))
@@ -195,6 +239,30 @@ class RichContentEvidenceTest {
             show(Section.GENUI_STREAMING_PREVIEW, "a12-genui-streaming-preview", "Streaming preview")
             show(Section.GENUI_INVALID_FALLBACK, "a12-genui-invalid-fallback", "Genui")
             show(Section.GENUI_OVER_BUDGET, "a12-genui-over-budget", "Earlier cards (8 of 8 budget used)")
+            show(Section.FOLLOWUPS, "17-inline-math-thread-link-file-rows", "can open")
+            tapTextIn(activity, "the shared plan")
+            ui.settle()
+            ui.assertShows("Thread unavailable")
+            shot("18-thread-link-unavailable")
+            ui.click("OK")
+            show(Section.ZIP_ENTRY, "19-zip-entry-add-to-chat", "notes.txt")
+            // The entry preview handles Back itself, so leave it before opening a screen above the home.
+            section.value = Section.TEXT
+            ui.settle()
+            navigatorRef.value!!.navigate(
+                GoatRoute.ThreadAttachment(
+                    GoatThreadRef(MACHINE, PreviewArtifactFixtures.DEMO_THREAD_ID),
+                    SLOW_ATTACHMENT,
+                    "quarterly-report.pdf",
+                    "application/pdf",
+                    2_400_000,
+                ),
+            )
+            ui.assertShows("The machine is offline.")
+            ui.assertShows("quarterly-report.pdf")
+            shot("20-attachment-header-after-failed-load")
+            navigatorRef.value!!.goBack()
+            ui.settle()
             // Last: once a Robolectric WebView is in the composition, later state changes stop recomposing.
             show(Section.LIVE, "03-feed-live-html", "Latency")
         } catch (failure: AssertionError) {
@@ -206,7 +274,7 @@ class RichContentEvidenceTest {
     }
 
     @Composable
-    private fun EvidenceHome(section: MutableState<Section>, host: PreviewRichContentHost, navigator: GoatNavigator) {
+    private fun EvidenceHome(section: MutableState<Section>, host: GoatRichContentHost, navigator: GoatNavigator) {
         val scope = RichContentScope(
             host = host,
             environmentId = MACHINE,
@@ -220,6 +288,19 @@ class RichContentEvidenceTest {
         var refreshKey by remember { mutableIntStateOf(0) }
         val homeFocused = navigator.stack.isEmpty()
         LaunchedEffect(homeFocused) { if (homeFocused) refreshKey += 1 }
+        if (section.value == Section.ZIP_ENTRY) {
+            // A full screen of its own: its body takes the remaining height, which a scrolling column does not have.
+            ZipEntryPreviewScreen(
+                archiveName = "bundle.zip",
+                entry = ZIP_ENTRY,
+                markdownScope = null,
+                draftTarget = object : AttachmentDraftTarget {
+                    override suspend fun addFile(name: String, mimeType: String, bytes: ByteArray): String? = null
+                },
+                onBack = {},
+            )
+            return
+        }
         Column(
             Modifier.fillMaxSize().background(GoatTheme.colors.screen).verticalScroll(rememberScrollState()).padding(16.dp),
         ) {
@@ -240,6 +321,15 @@ class RichContentEvidenceTest {
                         TurnArtifactChips(CHIPS)
                         MessageAttachmentList(ATTACHMENTS)
                     }
+                    Section.FOLLOWUPS -> {
+                        RichMarkdownDocument(FOLLOWUPS_MARKDOWN)
+                        MessageAttachmentList(listOf(REPORT_ATTACHMENT.copy(name = "report-can-open.docx")))
+                        // Without a thread in scope the row cannot open: no chevron, no Open label (N9-105).
+                        ProvideRichContent(scope.copy(threadId = null)) {
+                            MessageAttachmentList(listOf(REPORT_ATTACHMENT.copy(attachmentId = "att-report-2", name = "report-no-thread.docx")))
+                        }
+                    }
+                    Section.ZIP_ENTRY -> Unit
                     Section.LIBRARY -> ArtifactsBrowser(
                         host = host,
                         environmentId = MACHINE,
@@ -256,6 +346,32 @@ class RichContentEvidenceTest {
                 }
             }
         }
+    }
+
+    /**
+     * Taps [phrase] where it is laid out. A link inside a paragraph is part of the Text node, not a clickable
+     * node of its own, so the tap goes through the view like a finger.
+     */
+    @OptIn(ExperimentalComposeUiApi::class)
+    private fun tapTextIn(activity: ComponentActivity, phrase: String) {
+        fun roots(view: View): List<ViewRootForTest> = when (view) {
+            is ViewRootForTest -> listOf(view)
+            is ViewGroup -> (0 until view.childCount).flatMap { roots(view.getChildAt(it)) }
+            else -> emptyList()
+        }
+        val root = roots(activity.window.decorView).first()
+        val node = root.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false).first { candidate ->
+            candidate.config.getOrNull(SemanticsProperties.Text).orEmpty().any { phrase in it.text }
+        }
+        val text = node.config[SemanticsProperties.Text].first { phrase in it.text }.text
+        val layouts = mutableListOf<TextLayoutResult>()
+        node.config[SemanticsActions.GetTextLayoutResult].action!!.invoke(layouts)
+        val box = layouts.first().getBoundingBox(text.indexOf(phrase) + phrase.length / 2)
+        val x = node.positionInRoot.x + box.center.x
+        val y = node.positionInRoot.y + box.center.y
+        val time = SystemClock.uptimeMillis()
+        root.view.dispatchTouchEvent(MotionEvent.obtain(time, time, MotionEvent.ACTION_DOWN, x, y, 0))
+        root.view.dispatchTouchEvent(MotionEvent.obtain(time, time + 40, MotionEvent.ACTION_UP, x, y, 0))
     }
 
     /** One sheet per theme at half size, four columns, labelled. */
@@ -310,6 +426,26 @@ class RichContentEvidenceTest {
         val CHIPS = listOf(
             TurnArtifactTarget("art_demoreport", "art_demoreport", "Release readiness report", 3),
             TurnArtifactTarget("art_demoflow", "art_demoflow", "Pairing flow", 1),
+        )
+        const val SLOW_ATTACHMENT = "att-slow"
+        val FOLLOWUPS_MARKDOWN = """
+            The area is $\pi r^2$ and half of it is $\frac{1}{2}\pi r^2$. A dollar amount like $5 stays text.
+
+            See [the shared plan](goat-thread://v1/thr_shared): two machines hold a thread with that id. Rows that can open and cannot open:
+        """.trimIndent()
+        val REPORT_ATTACHMENT = MessageAttachmentRef(
+            "att-report",
+            "report.docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            24_576,
+        )
+        val ZIP_ENTRY = ZipEntryData(
+            path = "docs/notes.txt",
+            name = "notes.txt",
+            isDirectory = false,
+            sizeBytes = 41,
+            mimeType = "text/plain",
+            bytes = "Release notes for the preview build.".toByteArray(),
         )
         val ATTACHMENTS = listOf(
             MessageAttachmentRef("img-shot", "screenshot.png", "image/png", 48_213),

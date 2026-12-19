@@ -1,5 +1,6 @@
 package si.goat.mobile.features.pullrequests.data
 
+import si.goat.mobile.features.pullrequests.previewClientWithOfflineMachine
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -7,11 +8,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.PreviewGoatCoreClient
 
 /** The shared pull request layer: route params, time, status wording, permissions, drafts and Preview calls. */
 class PullRequestSharedLayerTest {
-    private val target = PullRequestTarget("env-office", "proj-goat", "goat-si/goat", 6537)
+    private val target = PullRequestTarget("host-mac-lan", "proj-goat", "goat-si/goat", 6537)
 
     @Test
     fun childRouteParamsRoundTrip() {
@@ -28,13 +28,13 @@ class PullRequestSharedLayerTest {
         val search = PullRequestRoutes.filterSearch(
             PullRequestFilterOptionKind.LABELS,
             environmentId = null,
-            environmentIds = listOf("env-office", "env-laptop"),
+            environmentIds = listOf("host-mac-lan", "host-cc03-ts"),
             suggestions = listOf("android", "needs review"),
             labelColors = mapOf("android" to "3DDC84"),
         )
         assertEquals(PullRequestFilterOptionKind.LABELS, PullRequestRoutes.filterKind(search.params))
         assertNull(PullRequestRoutes.filterEnvironmentId(search.params))
-        assertEquals(listOf("env-office", "env-laptop"), PullRequestRoutes.filterEnvironmentIds(search.params))
+        assertEquals(listOf("host-mac-lan", "host-cc03-ts"), PullRequestRoutes.filterEnvironmentIds(search.params))
         assertEquals(listOf("android", "needs review"), PullRequestRoutes.filterSuggestions(search.params))
         assertEquals(mapOf("android" to "3DDC84"), PullRequestRoutes.filterLabelColors(search.params))
 
@@ -102,9 +102,9 @@ class PullRequestSharedLayerTest {
 
     @Test
     fun permissionsNeedAConnectedEnvironmentWithWriteScope() = runTest {
-        val client = PreviewGoatCoreClient()
+        val client = previewClientWithOfflineMachine()
         val detail = (client.loadPullRequestDetail(target.ref) as CoreValueResult.Success).value
-        val office = PreviewPullRequestFixtures.environments.first { it.id == "env-office" }
+        val office = PreviewPullRequestFixtures.environmentsFor(si.goat.mobile.core.PreviewFixtures.initialHosts).first { it.id == "host-mac-lan" }
 
         val granted = PullRequestPermissions.of(office, detail)
         assertTrue(granted.canComment && granted.canInlineComment && granted.canReply)
@@ -160,14 +160,14 @@ class PullRequestSharedLayerTest {
 
     @Test
     fun previewCallsFilterAndApplyWrites() = runTest {
-        val client = PreviewGoatCoreClient()
+        val client = previewClientWithOfflineMachine()
         fun numbers(result: CoreValueResult<PullRequestListResult>) =
             (result as CoreValueResult.Success).value.entries.map { it.number }
 
-        assertEquals(listOf(6537), numbers(client.listPullRequests("env-office", PullRequestListInput(PullRequestListState.OPEN, PullRequestInvolvement.REVIEWING))))
-        assertEquals(listOf(6541), numbers(client.listPullRequests("env-office", PullRequestListInput(PullRequestListState.OPEN, filters = PullRequestListFilters(draft = PullRequestDraftFilter.ONLY)))))
-        assertEquals(listOf(6541, 812), numbers(client.listPullRequests("env-office", PullRequestListInput(PullRequestListState.ALL, filters = PullRequestListFilters(labels = listOf(listOf("pen")))))))
-        val offline = client.listPullRequests("env-laptop", PullRequestListInput(PullRequestListState.OPEN))
+        assertEquals(listOf(6537), numbers(client.listPullRequests("host-mac-lan", PullRequestListInput(PullRequestListState.OPEN, PullRequestInvolvement.REVIEWING))))
+        assertEquals(listOf(6541), numbers(client.listPullRequests("host-mac-lan", PullRequestListInput(PullRequestListState.OPEN, filters = PullRequestListFilters(draft = PullRequestDraftFilter.ONLY)))))
+        assertEquals(listOf(6541, 812), numbers(client.listPullRequests("host-mac-lan", PullRequestListInput(PullRequestListState.ALL, filters = PullRequestListFilters(labels = listOf(listOf("pen")))))))
+        val offline = client.listPullRequests("host-cc03-ts", PullRequestListInput(PullRequestListState.OPEN))
         assertTrue(offline is CoreValueResult.Failure && offline.isUnavailable)
 
         client.runPullRequestAction(PullRequestActionInput(target.ref, PullRequestAction.MERGE))

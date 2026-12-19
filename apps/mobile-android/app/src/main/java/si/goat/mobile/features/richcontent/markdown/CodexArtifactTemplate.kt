@@ -106,7 +106,7 @@ private val WINDOWS_DRIVE_PATH = Regex("""^[A-Za-z]:[\\/]""")
 private val WINDOWS_UNC_PATH = Regex("""^(?:\\\\[^\\]+\\[^\\]+|//[^/]+/[^/]+)""")
 private val LEAF_DIRECTIVE_LINE = Regex("""^ {0,3}::artifact-template(?:\[[^\]]*])?\{([^}]*)\}[ \t]*$""")
 private val DIRECTIVE_ATTR = Regex("""([A-Za-z_][A-Za-z0-9_-]*)(?:\s*=\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([^\s}]+)))?""")
-private val TEMPLATE_FENCE_OPEN = Regex("""^ {0,3}(`{3,}|~{3,})([^\r\n]*)$""")
+private val TEMPLATE_FENCE_OPEN = MARKDOWN_FENCE_OPEN
 
 fun codexArtifactTemplatePresentationLabel(
     kind: CodexArtifactTemplateKind,

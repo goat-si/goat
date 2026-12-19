@@ -693,4 +693,9 @@
     <string name="genui_reset">Réinitialiser</string>
     <string name="genui_restore">Restaurer</string>
     <string name="genui_show">Afficher</string>
+    <string name="files_add_to_chat">Ajouter au chat</string>
+    <string name="files_add_to_chat_failed_title">Impossible d’ajouter le fichier au chat</string>
+    <string name="rich_thread_link_unavailable_title">Conversation indisponible</string>
+    <string name="rich_thread_link_ambiguous">Plusieurs machines ont une conversation avec cet identifiant.</string>
+    <string name="rich_thread_link_unplaced">Cette app ne peut pas déterminer sur quelle machine cette conversation s’exécute.</string>
 </resources>

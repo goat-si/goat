@@ -5,6 +5,7 @@ import si.goat.mobile.features.richcontent.livehtml.GenUiBudget
 import si.goat.mobile.features.richcontent.livehtml.LiveVisualBlockSegment
 import si.goat.mobile.features.richcontent.livehtml.splitLiveVisualBlocks
 import si.goat.mobile.features.richcontent.livehtml.utf8ByteCountUpTo
+import si.goat.mobile.features.richcontent.markdown.MARKDOWN_FENCE_OPEN
 import si.goat.mobile.features.richcontent.markdown.MarkdownDetailsSegment
 import si.goat.mobile.features.richcontent.markdown.MAX_DETAILS_NESTING_DEPTH
 import si.goat.mobile.features.richcontent.markdown.isClosingFence
@@ -34,7 +35,8 @@ data class GenUiMessageBudgetPlan(
 private val OPEN_DETAILS_TAG = Regex("""^<details\b(?:[^>"']|"[^"]*"|'[^']*')*>""", RegexOption.IGNORE_CASE)
 private val DETAILS_SUMMARY_BLOCK = Regex("""^\s*<summary\b[^>]*>([\s\S]*?)<\/summary\s*>""", RegexOption.IGNORE_CASE)
 private val ARTIFACT_DIRECTIVE_LINE = Regex("""^ {0,3}::artifact-template(?:\[[^\]]*])?\{[^}]*\}[ \t]*$""")
-private val FENCE_OPEN_LINE = Regex("""^ {0,3}(`{3,}|~{3,})([^\r\n]*)$""")
+// The linear-time opener (MarkdownLinearScanners.kt); the greedy regex backtracked over long backtick lines.
+private val FENCE_OPEN_LINE = MARKDOWN_FENCE_OPEN
 
 /**
  * Spends one [initialBudget] in document order across top-level blocks, `::artifact-template`

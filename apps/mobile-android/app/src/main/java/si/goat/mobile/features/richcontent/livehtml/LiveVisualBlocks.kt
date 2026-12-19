@@ -164,7 +164,8 @@ private val TITLE_META_REGEX = Regex(
 )
 
 private val LIVE_VISUAL_QUICK_CHECK = Regex("""live-html|chart-json|genui|interactive-card""", RegexOption.IGNORE_CASE)
-private val FENCE_OPEN_REGEX = Regex("""^ {0,3}(`{3,}|~{3,})([^\r\n]*)$""")
+// Possessive: the greedy form backtracked about N^2/2 times on N backticks, a carriage return and one more character.
+private val FENCE_OPEN_REGEX = Regex("""^ {0,3}+(`{3,}+|~{3,}+)([^\r\n]*+)$""")
 private val TRAILING_NEWLINE_REGEX = Regex("""\r?\n$""")
 
 /**

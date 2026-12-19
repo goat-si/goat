@@ -19,13 +19,19 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.TextStyle
@@ -33,11 +39,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import si.goat.mobile.R
 import si.goat.mobile.features.richcontent.LocalRichContentScope
 import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.features.richcontent.livehtml.GENUI_MESSAGE_BUDGET
 import si.goat.mobile.features.richcontent.livehtml.GenUiBudget
 import si.goat.mobile.features.richcontent.math.NativeMathBlock
+import si.goat.mobile.features.richcontent.math.rememberInlineMathContent
 import si.goat.mobile.features.richcontent.media.MarkdownImageRef
 import si.goat.mobile.features.richcontent.media.RichMarkdownImage
 import si.goat.mobile.navigation.GoatDeepLink
@@ -230,17 +238,43 @@ internal fun MarkdownText(text: String, style: TextStyle, modifier: Modifier = M
     val navigator = LocalGoatNavigator.current
     val scope = LocalRichContentScope.current
     val allowFileLinks = canOpenMarkdownFileLinks(navigator, scope)
-    val annotated = remember(text, colors, allowFileLinks, navigator, scope) {
+    val mathEnabled = scope?.mathRenderingEnabled ?: true
+    var unavailableThread by remember { mutableStateOf<ThreadLinkTarget?>(null) }
+    val annotated = remember(text, colors, allowFileLinks, navigator, scope, mathEnabled) {
         val parsed = inlineMarkdown(
             text = text,
             colors = InlineMarkdownColors(colors.link, colors.foreground, colors.groupedCard),
             allowFileLinks = allowFileLinks,
             canOpenAppLink = navigator::canOpenLink,
             canOpenThreadLink = { threadId -> navigator.canOpenThreadLink(threadId, scope?.environmentId) },
+            mathEnabled = mathEnabled,
         )
-        withClickableLinks(parsed) { href -> openMarkdownLink(context, navigator, scope, href) }
+        withClickableLinks(parsed) { href ->
+            openMarkdownLink(context, navigator, scope, href) { target -> unavailableThread = target }
+        }
     }
-    SelectionContainer(modifier) { Text(annotated, style = style) }
+    val formulas = remember(annotated) {
+        annotated.getStringAnnotations(INLINE_MATH_TAG, 0, annotated.length).map { it.item }
+    }
+    val inlineMath = rememberInlineMathContent(formulas, style.fontSize, colors.foreground)
+    SelectionContainer(modifier) { Text(annotated, style = style, inlineContent = inlineMath) }
+    unavailableThread?.let { target ->
+        // RN onMarkdownLinkPress (useThreadFeedMarkdown.tsx:183-189): a link that resolves to no single thread opens nothing.
+        AlertDialog(
+            onDismissRequest = { unavailableThread = null },
+            title = { Text(stringResource(R.string.rich_thread_link_unavailable_title)) },
+            text = {
+                Text(
+                    stringResource(
+                        if (target == ThreadLinkTarget.Ambiguous) R.string.rich_thread_link_ambiguous else R.string.rich_thread_link_unplaced,
+                    ),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { unavailableThread = null }) { Text(stringResource(R.string.action_ok)) }
+            },
+        )
+    }
 }
 
 internal fun canOpenMarkdownFileLinks(navigator: GoatNavigator, scope: RichContentScope?): Boolean =
@@ -270,6 +304,7 @@ private fun openMarkdownLink(
     navigator: GoatNavigator,
     scope: RichContentScope?,
     href: String,
+    onThreadUnavailable: (ThreadLinkTarget) -> Unit,
 ) {
     if (href.startsWith("http://", ignoreCase = true) || href.startsWith("https://", ignoreCase = true)) {
         runCatching {
@@ -277,20 +312,36 @@ private fun openMarkdownLink(
         }
         return
     }
-    openInAppMarkdownLink(navigator, scope, href)
+    openInAppMarkdownLink(navigator, scope, href, onThreadUnavailable)
 }
 
 /**
- * Opens a link that stays in the app: a thread link selects that thread in the scope's environment (RN
- * goatBotMarkdownLinks.ts:33-41), an app link opens its route, a workspace file link opens the file viewer.
- * False when nothing here can open [href].
+ * Opens a link that stays in the app. A thread link resolves as RN's `resolveMobileThreadLink` does against the
+ * threads the phone holds ([resolveThreadLink]) and selects that thread, or reports an ambiguous or unplaced target
+ * to [onThreadUnavailable] and opens nothing (N10-201). An app link opens its route, a workspace file link the file
+ * viewer. False when nothing here opened.
  */
-internal fun openInAppMarkdownLink(navigator: GoatNavigator, scope: RichContentScope?, href: String): Boolean {
+internal fun openInAppMarkdownLink(
+    navigator: GoatNavigator,
+    scope: RichContentScope?,
+    href: String,
+    onThreadUnavailable: (ThreadLinkTarget) -> Unit,
+): Boolean {
     val threadId = parseThreadLinkHref(href)
     if (threadId != null) {
-        val environmentId = scope?.environmentId
-        if (environmentId == null || !navigator.canOpenThreadLink(threadId, environmentId)) return false
-        return navigator.selectDetail(threadLinkRoute(threadId, environmentId))
+        if (scope == null || !navigator.canOpenThreadLink(threadId, scope.environmentId)) return false
+        val target = resolveThreadLink(
+            environmentId = scope.environmentId,
+            threadId = threadId,
+            contextThreadId = scope.threadId,
+            refs = scope.host.heldThreadRefs(),
+            placeTurnThread = scope.placeTurnThread,
+        )
+        if (target !is ThreadLinkTarget.Thread) {
+            onThreadUnavailable(target)
+            return false
+        }
+        return navigator.selectDetail(threadLinkRoute(target.ref.threadId, target.ref.environmentId))
     }
     val appLink = GoatDeepLink.parse(href)
     if (appLink != null) {

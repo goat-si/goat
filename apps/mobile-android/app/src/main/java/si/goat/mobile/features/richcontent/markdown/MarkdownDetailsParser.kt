@@ -19,14 +19,12 @@ sealed interface MarkdownDetailsSegment {
 
 private val HAS_DETAILS = Regex("""<details\b""", RegexOption.IGNORE_CASE)
 private val OPEN_DETAILS_LINE = Regex("""^ {0,3}<details\b(?:[^>"']|"[^"]*"|'[^']*')*>""", RegexOption.IGNORE_CASE)
-private val HTML_TAG_OR_COMMENT = Regex("""<!--[\s\S]*?-->|<\/?[a-z](?:[^>"']|"[^"]*"|'[^']*')*>""", RegexOption.IGNORE_CASE)
 private val DETAILS_TAG = Regex("""^<(\/?)details\b""", RegexOption.IGNORE_CASE)
 private val QUOTED_ATTR = Regex(""""[^"]*"|'[^']*'""")
 private val OPEN_ATTR = Regex("""\sopen\b""", RegexOption.IGNORE_CASE)
 private val SUMMARY_BLOCK = Regex("""^\s*<summary\b[^>]*>([\s\S]*?)<\/summary\s*>""", RegexOption.IGNORE_CASE)
-private val ANY_HTML_TAG = Regex("""<[^>]*>""")
 private val HTML_ENTITY = Regex("""&(?:#(\d+)|#x([0-9a-f]+)|amp|apos|gt|lt|nbsp|quot);""", RegexOption.IGNORE_CASE)
-private val DETAILS_FENCE_OPEN = Regex("""^ {0,3}(`{3,}|~{3,})([^\r\n]*)$""")
+private val DETAILS_FENCE_OPEN = MARKDOWN_FENCE_OPEN
 
 /**
  * Nested folds split at most this deep; deeper text is read as plain Markdown. Shared by the block parser and the
@@ -91,7 +89,7 @@ fun splitMarkdownDetails(
             body = body.substring(summaryMatch.value.length)
         }
         val label = summaryMatch?.let { match ->
-            decodeHtmlEntities(ANY_HTML_TAG.replace(match.groupValues[1], "")).trim()
+            decodeHtmlEntities(stripHtmlTags(match.groupValues[1])).trim()
         }.orEmpty()
         segments += MarkdownDetailsSegment.Details(
             summary = label.ifEmpty { defaultSummary },
@@ -236,17 +234,22 @@ private fun scanLineTags(
     var openedComment = false
 
     val codeRanges = inlineCodeSpanRanges(text)
+    // Linear over the line: the tag scanner remembers outcomes per position, and the comment searches move forward.
+    val tags = HtmlTagOrCommentScanner(text)
+    val commentOpen = NextIndexOf(text, "<!--")
+    val commentClose = NextIndexOf(text, "-->")
     var pos = 0
     while (pos < text.length) {
-        val commentIdx = text.indexOf("<!--", pos)
+        val commentIdx = commentOpen.from(pos)
         if (commentIdx >= 0 && !isInsideRanges(commentIdx, codeRanges)) {
-            val endIdx = text.indexOf("-->", commentIdx + 4)
+            val endIdx = commentClose.from(commentIdx + 4)
             if (endIdx < 0) {
                 openedComment = true
                 break
             }
         }
-        val match = HTML_TAG_OR_COMMENT.find(text, pos) ?: break
+        val range = tags.find(pos) ?: break
+        val match = TagMatch(range, text.substring(range.first, range.last + 1))
         pos = match.range.last + 1
         if (match.value.startsWith("<!--")) continue
         if (isInsideRanges(match.range.first, codeRanges)) continue
@@ -257,8 +260,8 @@ private fun scanLineTags(
         if (!isClosing) {
             if (d == 0) {
                 // Only block-level <details> at the start of the line opens a fold.
-                val leading = text.substring(0, match.range.first)
-                if (!allowBlockOpenAtZero || leading.length > 3 || leading.any { it != ' ' }) {
+                val first = match.range.first
+                if (!allowBlockOpenAtZero || first > 3 || (0 until first).any { text[it] != ' ' }) {
                     continue
                 }
                 val stripped = QUOTED_ATTR.replace(match.value, "\"\"")
@@ -289,11 +292,17 @@ private fun scanLineTags(
 private fun inlineCodeSpanRanges(line: String): List<IntRange> {
     if (!line.contains('`')) return emptyList()
     val ranges = mutableListOf<IntRange>()
+    // Once no closing run of a length exists after a point, none exists after any later point: skip the search.
+    val unclosedLengths = HashSet<Int>()
     var i = 0
     while (i < line.length) {
         if (line[i] == '`') {
             var ticks = 0
             while (i + ticks < line.length && line[i + ticks] == '`') ticks++
+            if (ticks in unclosedLengths) {
+                i += ticks
+                continue
+            }
             val needle = "`".repeat(ticks)
             var search = i + ticks
             var close = -1
@@ -313,6 +322,7 @@ private fun inlineCodeSpanRanges(line: String): List<IntRange> {
                 i = close + ticks
                 continue
             }
+            unclosedLengths += ticks
             i += ticks
         } else {
             i++
@@ -321,8 +331,23 @@ private fun inlineCodeSpanRanges(line: String): List<IntRange> {
     return ranges
 }
 
-private fun isInsideRanges(index: Int, ranges: List<IntRange>): Boolean =
-    ranges.any { index in it }
+/** [ranges] are sorted and disjoint (inlineCodeSpanRanges builds them left to right), so a binary search decides. */
+private fun isInsideRanges(index: Int, ranges: List<IntRange>): Boolean {
+    var lo = 0
+    var hi = ranges.size - 1
+    while (lo <= hi) {
+        val mid = (lo + hi) ushr 1
+        val range = ranges[mid]
+        when {
+            index < range.first -> hi = mid - 1
+            index > range.last -> lo = mid + 1
+            else -> return true
+        }
+    }
+    return false
+}
+
+private class TagMatch(val range: IntRange, val value: String)
 
 /** Decodes common HTML entities in `<summary>` text, matching RN `decodeHtmlEntities`. */
 internal fun decodeHtmlEntities(value: String): String =

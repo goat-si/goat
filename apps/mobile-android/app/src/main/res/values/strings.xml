@@ -691,4 +691,9 @@
     <string name="genui_reset">Reset</string>
     <string name="genui_restore">Restore</string>
     <string name="genui_show">Show</string>
+    <string name="files_add_to_chat">Add to chat</string>
+    <string name="files_add_to_chat_failed_title">Could not add file to chat</string>
+    <string name="rich_thread_link_unavailable_title">Thread unavailable</string>
+    <string name="rich_thread_link_ambiguous">More than one machine has a thread with this id.</string>
+    <string name="rich_thread_link_unplaced">This app can\'t tell which machine this thread runs on.</string>
 </resources>

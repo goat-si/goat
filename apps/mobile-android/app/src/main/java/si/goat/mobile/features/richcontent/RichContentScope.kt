@@ -5,6 +5,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import si.goat.mobile.core.GoatRichContentHost
 import si.goat.mobile.features.richcontent.markdown.CodexArtifactTemplate
+import si.goat.mobile.features.richcontent.markdown.ThreadLinkPlacement
 
 /**
  * Where rich feed content reads from: the host, the machine and thread of the feed, and the RN
@@ -40,6 +41,11 @@ data class RichContentScope(
     val onGenUiOpenFile: ((relativePath: String, line: Int?) -> Unit)? = null,
     /** RN `canOperateHost` (`GenUiCardHost.tsx:12`); false disables host-facing GenUI intents. */
     val canOperateHost: Boolean = true,
+    /**
+     * Where the feed's turns place a linked thread (RN `placeFeedTurnThread`, useThreadFeedMarkdown.tsx:160-168): the
+     * thread lane supplies it from the turns that started or messaged the thread. Null when the content has no feed.
+     */
+    val placeTurnThread: ((threadId: String) -> ThreadLinkPlacement?)? = null,
 )
 
 /** Null outside a feed: renderers that need the host then show their offline form. */

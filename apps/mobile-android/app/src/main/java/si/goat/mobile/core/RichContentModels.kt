@@ -149,6 +149,9 @@ data class TurnArtifactTarget(
     val version: Int?,
 )
 
+/** A thread the phone holds (RN `ScopedThreadRef`): its environment and the id it is held under. */
+data class HeldThreadRef(val environmentId: String, val threadId: String)
+
 /**
  * Bytes of an image, attachment or file the feed opens, read through the host asset URL.
  *
