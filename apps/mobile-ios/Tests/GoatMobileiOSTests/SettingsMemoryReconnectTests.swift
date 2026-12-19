@@ -4,9 +4,13 @@ import Testing
 @Suite("Settings Memory reconnect")
 @MainActor
 struct SettingsMemoryReconnectTests {
-    @Test func disconnectRetainsSnapshotAndReconnectReloads() async {
+    @Test func disconnectRetainsSnapshotAndReconnectReloads() async throws {
         let client = PreviewGoatCoreClient()
         let online = SettingsMachineRecord(id: "synthetic-selected-tunnel", label: "Test hub", status: .online)
+        try client.setPreviewLegacyMemoryAccess(
+            environmentID: online.id,
+            snapshot: .init(authenticated: true, permissions: ["memory:read", "memory:write"], proxiedByHub: false, isGoat2Pen: true)
+        )
         let offline = SettingsMachineRecord(id: online.id, label: online.label, status: .offline)
         let model = SettingsMemoryRouteViewModel(params: ["environmentId": online.id], machines: [online], client: client)
         await model.load()

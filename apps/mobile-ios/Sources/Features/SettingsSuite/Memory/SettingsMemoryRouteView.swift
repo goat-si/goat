@@ -37,6 +37,13 @@ public struct SettingsMemoryRouteView: View {
                     .listRowBackground(palette.groupedCard.color)
             case .offline:
                 offlineContent
+            case .unsupported:
+                unsupportedContent
+            case .noPermission:
+                Section {
+                    Text("This connection does not have permission to manage memory.")
+                        .listRowBackground(palette.groupedCard.color)
+                }
             case .loading:
                 ProgressView("Loading memory from \(model.deviceLabel)…")
                     .listRowBackground(palette.groupedCard.color)
@@ -44,6 +51,20 @@ public struct SettingsMemoryRouteView: View {
                 failureContent
             case .connected:
                 connectedContent
+            case .legacyConnected:
+                if let legacy = model.legacy {
+                    SettingsMemoryLegacyContentView(model: legacy)
+                }
+            }
+        }
+        .sheet(isPresented: Binding(
+            get: { activeLegacyEditor != nil },
+            set: { if !$0 { dismissLegacyEditor() } }
+        )) {
+            if let editor = activeLegacyEditor {
+                NavigationStack {
+                    SettingsMemoryEditorView(model: editor)
+                }
             }
         }
         .sheet(item: Binding(
@@ -144,6 +165,31 @@ public struct SettingsMemoryRouteView: View {
                             .font(.footnote)
                             .foregroundStyle(palette.foreground.color)
                     }
+                }
+                .listRowBackground(palette.groupedCard.color)
+            }
+        }
+    }
+
+    private var activeLegacyEditor: SettingsMemoryEditorViewModel? {
+        model.legacy?.detail?.activeEditor ?? model.legacy?.creatingEditor
+    }
+
+    private func dismissLegacyEditor() {
+        if model.legacy?.detail?.activeEditor != nil {
+            model.legacy?.detail?.closeEditor()
+        } else if let editor = model.legacy?.creatingEditor {
+            editor.discardAndClose()
+        }
+    }
+
+    private var unsupportedContent: some View {
+        Section {
+            Text("Update this environment's server and reconnect to use Memory.")
+                .listRowBackground(palette.groupedCard.color)
+            ForEach(SettingsMemoryRouteActions.offline(environmentID: model.environmentID, canOpen: canOpen)) { action in
+                Button { onOpen(action.request) } label: {
+                    Label(action.title, systemImage: "desktopcomputer")
                 }
                 .listRowBackground(palette.groupedCard.color)
             }

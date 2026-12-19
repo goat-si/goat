@@ -19,20 +19,34 @@ final class SettingsMemoryRouteSnapshotTests: XCTestCase {
         let online = SettingsMachineRecord(id: "synthetic-selected-tunnel", label: "Test hub", status: .online)
         let offline = SettingsMachineRecord(id: "two", label: "Two", status: .offline)
         let knownOffline = SettingsMachineRecord(id: online.id, label: online.label, status: .offline)
-        let fixtures: [(String, [String: String], [SettingsMachineRecord], SettingsMemoryRouteViewModel.Tab?)] = [
-            ("chooser", [:], [online, offline], nil),
-            ("invalid", ["memoryId": "bad"], [online], nil),
-            ("offline", ["environmentId": "two"], [offline], nil),
-            ("loading", ["environmentId": online.id], [online], nil),
-            ("failure", ["environmentId": online.id], [online], nil),
-            ("connected-overview", ["environmentId": online.id], [online], .overview),
-            ("connected-history", ["environmentId": online.id], [online], .history),
-            ("connected-configure", ["environmentId": online.id], [online], .configure),
-            ("offline-known", ["environmentId": online.id], [online], nil)
+        let fixtures: [(String, [String: String], [SettingsMachineRecord], SettingsMemoryRouteViewModel.Tab?, Bool)] = [
+            ("chooser", [:], [online, offline], nil, true),
+            ("invalid", ["memoryId": "bad"], [online], nil, true),
+            ("offline", ["environmentId": "two"], [offline], nil, true),
+            ("loading", ["environmentId": online.id], [online], nil, true),
+            ("failure", ["environmentId": online.id], [online], nil, true),
+            ("connected-overview", ["environmentId": online.id], [online], .overview, true),
+            ("connected-history", ["environmentId": online.id], [online], .history, true),
+            ("connected-configure", ["environmentId": online.id], [online], .configure, true),
+            ("offline-known", ["environmentId": online.id], [online], nil, true),
+            ("legacy-browser", ["environmentId": online.id], [online], nil, false),
+            ("legacy-detail", ["environmentId": online.id, "memorySpaceId": "00000000-0000-4000-8000-000000000001", "memoryId": "00000000-0000-4000-8000-000000000002"], [online], nil, false),
+            ("legacy-no-permission", ["environmentId": online.id], [online], nil, false)
         ]
-        for (name, params, machines, tab) in fixtures {
+        for (name, params, machines, tab, isGoat2) in fixtures {
             for scheme in [ColorScheme.light, .dark] {
                 let client = PreviewGoatCoreClient()
+                if isGoat2 {
+                    try client.setPreviewLegacyMemoryAccess(
+                        environmentID: online.id,
+                        snapshot: .init(authenticated: true, permissions: ["memory:read", "memory:write"], proxiedByHub: false, isGoat2Pen: true)
+                    )
+                } else if name == "legacy-no-permission" {
+                    try client.setPreviewLegacyMemoryAccess(
+                        environmentID: online.id,
+                        snapshot: .init(authenticated: true, permissions: [], proxiedByHub: false, isGoat2Pen: false)
+                    )
+                }
                 if name == "failure" { client.forcedError = .rpcFailure(message: "Synthetic failure") }
                 let model = SettingsMemoryRouteViewModel(params: params, machines: machines, client: client)
                 if name != "loading" { await model.load() }

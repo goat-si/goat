@@ -8,8 +8,17 @@ struct SettingsMemoryV2TabsTests {
     private let online = SettingsMachineRecord(id: "synthetic-selected-tunnel", label: "Test hub", status: .online)
     private let offline = SettingsMachineRecord(id: "synthetic-selected-tunnel", label: "Test hub", status: .offline)
 
-    @Test func connectedRouteLoadsFullV2SnapshotSettingsAndDreamProviders() async throws {
+    private func makeGoat2Client() throws -> PreviewGoatCoreClient {
         let client = PreviewGoatCoreClient()
+        try client.setPreviewLegacyMemoryAccess(
+            environmentID: online.id,
+            snapshot: .init(authenticated: true, permissions: ["memory:read", "memory:write"], proxiedByHub: false, isGoat2Pen: true)
+        )
+        return client
+    }
+
+    @Test func connectedRouteLoadsFullV2SnapshotSettingsAndDreamProviders() async throws {
+        let client = try makeGoat2Client()
         let route = SettingsMemoryRouteViewModel(params: ["environmentId": online.id], machines: [online], client: client)
         await route.load()
         defer { route.stop() }
@@ -30,8 +39,8 @@ struct SettingsMemoryV2TabsTests {
         #expect(route.v2.consentRows.map(\.instanceID) == ["codex", "claudeAgent"])
     }
 
-    @Test func overviewSearchShowsServerHitsFallbackAndClearsCleanly() async {
-        let client = PreviewGoatCoreClient()
+    @Test func overviewSearchShowsServerHitsFallbackAndClearsCleanly() async throws {
+        let client = try makeGoat2Client()
         let route = SettingsMemoryRouteViewModel(params: ["environmentId": online.id], machines: [online], client: client)
         await route.load()
         defer { route.stop() }
@@ -53,7 +62,7 @@ struct SettingsMemoryV2TabsTests {
     }
 
     @Test func overviewRemoveRequiresConfirmAndSupportsUndoAndConflictNotice() async throws {
-        let client = PreviewGoatCoreClient()
+        let client = try makeGoat2Client()
         let undoQueue = SettingsMemoryUndoQueue(store: InMemorySettingsMemoryUndoStore())
         let route = SettingsMemoryRouteViewModel(params: ["environmentId": online.id], machines: [online], client: client, undoQueue: undoQueue)
         await route.load()
@@ -84,7 +93,7 @@ struct SettingsMemoryV2TabsTests {
     }
 
     @Test func offlineUndoQueuesRestoreAndReplaysOnSameDeviceReconnect() async throws {
-        let client = PreviewGoatCoreClient()
+        let client = try makeGoat2Client()
         let undoQueue = SettingsMemoryUndoQueue(store: InMemorySettingsMemoryUndoStore())
         let route = SettingsMemoryRouteViewModel(params: ["environmentId": online.id], machines: [online], client: client, undoQueue: undoQueue)
         await route.load()
@@ -108,8 +117,8 @@ struct SettingsMemoryV2TabsTests {
         #expect(restored.content == "Synthetic memory body")
     }
 
-    @Test func permanentForgetRequiresConfirmationAndCallsClient() async {
-        let client = PreviewGoatCoreClient()
+    @Test func permanentForgetRequiresConfirmationAndCallsClient() async throws {
+        let client = try makeGoat2Client()
         let route = SettingsMemoryRouteViewModel(params: ["environmentId": online.id], machines: [online], client: client)
         await route.load()
         defer { route.stop() }
@@ -166,7 +175,7 @@ struct SettingsMemoryV2TabsTests {
     }
 
     @Test func configureTabUpdatesSettingsEnforcesReadOnlyAndRevokesDisconnectedProvider() async throws {
-        let client = PreviewGoatCoreClient()
+        let client = try makeGoat2Client()
         let route = SettingsMemoryRouteViewModel(params: ["environmentId": online.id], machines: [online], client: client)
         await route.load()
         defer { route.stop() }

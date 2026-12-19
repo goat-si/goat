@@ -147,6 +147,7 @@ struct SettingsMemoryLegacyRouteTests {
         #expect(detail.isEditing == true)
         editor.updateText("Updated synthetic memory body")
         await editor.save()
+        await detail.waitForPendingRefresh()
         #expect(detail.isEditing == false)
         #expect(detail.item?.payload?.text == "Updated synthetic memory body")
 
