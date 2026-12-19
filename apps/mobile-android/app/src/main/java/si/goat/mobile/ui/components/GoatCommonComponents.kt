@@ -24,11 +24,11 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -105,6 +105,9 @@ fun GoatSearchField(
 
 /**
  * Neutral-ink selectable filter pill enforcing the 48dp minimum touch target height.
+ *
+ * Uses a single tonal fill (zero resting pill border) so filter rows never stack pill-in-card
+ * outlines (`DESIGN.md` PHIL-01, INV-03).
  */
 @Composable
 fun GoatFilterPill(
@@ -115,9 +118,8 @@ fun GoatFilterPill(
     count: Int? = null,
 ) {
     val colors = GoatTheme.colors
-    val container = if (selected) colors.primary else colors.card
+    val container = if (selected) colors.primary else colors.groupedCard
     val content = if (selected) colors.onPrimary else colors.foreground
-    val border = if (selected) colors.primary else colors.border
 
     Box(
         modifier = modifier
@@ -129,7 +131,6 @@ fun GoatFilterPill(
         Surface(
             shape = RoundedCornerShape(12.dp),
             color = container,
-            border = BorderStroke(GoatTokens.BorderWidth, border),
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -182,7 +183,7 @@ fun GoatSemanticBadge(
             }
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelMedium,
                 color = contentColor,
                 maxLines = 1,
             )
@@ -235,13 +236,12 @@ fun GoatFeedbackBanner(
                 modifier = Modifier.weight(1f),
             )
             if (actionLabel != null && onAction != null) {
-                OutlinedButton(
+                TextButton(
                     onClick = onAction,
                     shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(GoatTokens.BorderWidth, border),
                     modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                 ) {
-                    Text(text = actionLabel, color = textColor, style = MaterialTheme.typography.labelMedium)
+                    Text(text = actionLabel, color = textColor, style = MaterialTheme.typography.labelLarge)
                 }
             }
             if (onDismiss != null) {
@@ -323,13 +323,20 @@ fun GoatStateCard(
                         Text(text = primaryLabel)
                     }
                     if (secondaryLabel != null && onSecondaryClick != null) {
-                        OutlinedButton(
+                        Button(
                             onClick = onSecondaryClick,
                             shape = RoundedCornerShape(GoatTokens.CardRadius),
-                            border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.secondarySurface,
+                                contentColor = colors.onSecondarySurface,
+                            ),
+                            elevation = ButtonDefaults.buttonElevation(
+                                defaultElevation = 0.dp,
+                                pressedElevation = 0.dp,
+                            ),
                             modifier = Modifier.height(GoatTokens.MinTouchTarget),
                         ) {
-                            Text(text = secondaryLabel, color = colors.foreground)
+                            Text(text = secondaryLabel, color = colors.onSecondarySurface)
                         }
                     }
                 }

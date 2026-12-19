@@ -48,6 +48,7 @@ data class MemoryEditDraftState(
 /** Immutable UI state exposed by [MemoryViewModel]. */
 data class MemoryUiState(
     val loadState: MemoryLoadState = MemoryLoadState.Idle,
+    val isRefreshing: Boolean = false,
     val entries: List<MemoryEntry> = emptyList(),
     val selectedBucketTab: MemoryBucketTab = MemoryBucketTab.SHARED,
     val selectedBotId: String? = null,
@@ -58,6 +59,8 @@ data class MemoryUiState(
     val undoToast: MemoryUndoToastState? = null,
     val actionErrorMessage: String? = null,
     val isFlushingQueue: Boolean = false,
+    val pendingDeleteEntry: MemoryEntry? = null,
+    val showFlushConfirmation: Boolean = false,
 ) {
     /** Sorted distinct bot IDs present across all bot-scoped memory entries. */
     val knownBotIds: List<String>

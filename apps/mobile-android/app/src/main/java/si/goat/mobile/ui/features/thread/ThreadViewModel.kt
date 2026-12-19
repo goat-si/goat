@@ -2,32 +2,60 @@ package si.goat.mobile.ui.features.thread
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import si.goat.mobile.core.AttachmentKind
 import si.goat.mobile.core.ComposerAttachment
 import si.goat.mobile.core.ComposerSelection
 import si.goat.mobile.core.ComposerSuggestion
 import si.goat.mobile.core.CoreActionResult
+import si.goat.mobile.core.CoreConnectionState
 import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.core.InlineApprovalPayload
+import si.goat.mobile.core.InlineDecisionState
+import si.goat.mobile.core.ThreadDetailSnapshot
+import java.util.concurrent.ConcurrentHashMap
 
 class ThreadViewModel(
     private val threadId: String,
     private val coreClient: GoatCoreClient,
     private val scope: CoroutineScope,
     draftStore: ThreadDraftStore? = null,
+    private val biometricGate: ThreadApprovalBiometricGate = FailClosedThreadApprovalBiometricGate(),
+    private val biometricPolicy: (InlineApprovalPayload) -> Boolean = ::approvalRequiresBiometric,
 ) {
     private val store: ThreadDraftStore = draftStore ?: ThreadDraftStore()
+    private val bridgeOwner = Any()
+    private val actionLiveFlows = ConcurrentHashMap<ThreadActionKey, MutableStateFlow<ThreadActionLiveState>>()
+
+    private data class SnapshotCacheState(
+        val snapshot: ThreadDetailSnapshot? = null,
+        val invalidated: Boolean = false,
+        val invalidationReason: String? = null,
+    )
+
+    /**
+     * Reactive retained snapshot cache:
+     * - Preserves the last loaded snapshot across transient disconnects/action failures so rows
+     *   are never wiped when `observeThread` briefly emits `null`.
+     * - Observed directly by [uiState] so [invalidateCachedSnapshot] immediately updates the feed
+     *   and distinguishes confirmed removal from transient disconnect.
+     */
+    private val snapshotCache = MutableStateFlow(SnapshotCacheState())
 
     private data class EphemeralChromeState(
         val showModelPickerSheet: Boolean = false,
         val showAttachPickerSheet: Boolean = false,
         val feedbackMessage: String? = null,
+        val isRetryingLoad: Boolean = false,
+        val loadErrorMessage: String? = null,
     )
 
     private val chrome = MutableStateFlow(EphemeralChromeState())
@@ -36,29 +64,50 @@ class ThreadViewModel(
 
     val uiState: StateFlow<ThreadUiState> = combine(
         coreClient.observeThread(threadId),
+        snapshotCache,
+        coreClient.workspace,
         store.observe(threadId),
         chrome,
-    ) { snapshot, draft, chromeState ->
+    ) { liveSnapshot, cacheState, workspaceSnapshot, draft, chromeState ->
+        val effectiveSnapshot = when {
+            liveSnapshot != null -> {
+                if (cacheState.snapshot != liveSnapshot || cacheState.invalidated) {
+                    snapshotCache.value = SnapshotCacheState(snapshot = liveSnapshot)
+                }
+                liveSnapshot
+            }
+            cacheState.invalidated -> null
+            else -> cacheState.snapshot
+        }
         val trigger = detectActiveComposerTrigger(draft.draftText)
         val suggestions = filterComposerSuggestions(
-            suggestions = snapshot?.suggestions.orEmpty(),
+            suggestions = effectiveSnapshot?.suggestions.orEmpty(),
             activeTrigger = trigger,
         )
+        val feedLoadState = resolveFeedLoadState(
+            effectiveSnapshot = effectiveSnapshot,
+            cacheInvalidationReason = if (cacheState.invalidated) cacheState.invalidationReason else null,
+            connectionState = workspaceSnapshot.connectionState,
+            isRetryingLoad = chromeState.isRetryingLoad,
+            explicitLoadError = chromeState.loadErrorMessage,
+        )
+        publishActionLiveStates(effectiveSnapshot, draft)
+
         ThreadUiState(
             threadId = threadId,
-            title = snapshot?.title ?: "Thread",
-            environmentName = snapshot?.environmentName.orEmpty(),
-            modelLabel = snapshot?.modelLabel.orEmpty(),
-            isStreaming = snapshot?.isStreaming ?: false,
-            isOffline = snapshot?.isOffline ?: false,
+            title = effectiveSnapshot?.title ?: "Thread",
+            environmentName = effectiveSnapshot?.environmentName.orEmpty(),
+            modelLabel = effectiveSnapshot?.modelLabel.orEmpty(),
+            isStreaming = liveSnapshot?.isStreaming ?: false,
+            isOffline = liveSnapshot?.isOffline ?: (effectiveSnapshot != null),
             isSending = draft.isSending,
-            items = snapshot?.items.orEmpty(),
-            unreadBelowCount = snapshot?.unreadBelowCount ?: 0,
-            outbox = snapshot?.outbox.orEmpty(),
+            items = effectiveSnapshot?.items.orEmpty(),
+            unreadBelowCount = effectiveSnapshot?.unreadBelowCount ?: 0,
+            outbox = effectiveSnapshot?.outbox.orEmpty(),
             draftText = draft.draftText,
             attachments = draft.attachments,
-            composerSelection = snapshot?.composerSelection ?: ComposerSelection(),
-            availableModels = snapshot?.availableModels.orEmpty(),
+            composerSelection = effectiveSnapshot?.composerSelection ?: ComposerSelection(),
+            availableModels = effectiveSnapshot?.availableModels.orEmpty(),
             activeTrigger = trigger,
             autocompleteSuggestions = suggestions,
             expandedToolCallIds = draft.expandedToolCallIds,
@@ -66,13 +115,23 @@ class ThreadViewModel(
             showModelPickerSheet = chromeState.showModelPickerSheet,
             showAttachPickerSheet = chromeState.showAttachPickerSheet,
             feedbackMessage = chromeState.feedbackMessage,
-            hasSnapshot = snapshot != null,
+            hasSnapshot = effectiveSnapshot != null,
+            inFlightActionIds = draft.inFlightActionIds,
+            actionErrors = draft.actionErrors,
+            feedLoadState = feedLoadState,
         )
     }.stateIn(
         scope = scope,
         started = SharingStarted.Eagerly,
         initialValue = run {
             val initialDraft = store.get(threadId)
+            val initialLoadState = resolveFeedLoadState(
+                effectiveSnapshot = null,
+                cacheInvalidationReason = null,
+                connectionState = coreClient.workspace.value.connectionState,
+                isRetryingLoad = false,
+                explicitLoadError = null,
+            )
             ThreadUiState(
                 threadId = threadId,
                 isSending = initialDraft.isSending,
@@ -80,9 +139,37 @@ class ThreadViewModel(
                 attachments = initialDraft.attachments,
                 expandedToolCallIds = initialDraft.expandedToolCallIds,
                 draftAskAnswers = initialDraft.draftAskAnswers,
+                inFlightActionIds = initialDraft.inFlightActionIds,
+                actionErrors = initialDraft.actionErrors,
+                feedLoadState = initialLoadState,
             )
         },
     )
+
+    init {
+        scope.coroutineContext[Job]?.invokeOnCompletion {
+            ThreadActionBridge.unregisterAll(bridgeOwner)
+            actionLiveFlows.clear()
+        }
+    }
+
+    /**
+     * Reactively clears the retained snapshot (for confirmed thread deletion or host switch) and
+     * transitions [uiState] immediately when the live stream is absent.
+     */
+    fun invalidateCachedSnapshot(reason: String = "Thread is no longer available.") {
+        snapshotCache.value = SnapshotCacheState(
+            snapshot = null,
+            invalidated = true,
+            invalidationReason = reason,
+        )
+    }
+
+    /** Transitions an unresolved initial load from Loading into an explicit retryable Error state. */
+    fun markInitialLoadFailed(reason: String = "Timed out waiting for thread snapshot.") {
+        if (uiState.value.hasSnapshot) return
+        chrome.update { it.copy(isRetryingLoad = false, loadErrorMessage = reason) }
+    }
 
     fun updateDraftText(value: String) {
         chrome.update { it.copy(feedbackMessage = null) }
@@ -176,47 +263,275 @@ class ThreadViewModel(
 
     fun updateAskDraft(askId: String, text: String) {
         store.mutate(threadId) { current ->
-            current.copy(draftAskAnswers = current.draftAskAnswers + (askId to text))
+            val nextRevision = (current.draftAskRevisions[askId] ?: 0L) + 1L
+            current.copy(
+                draftAskAnswers = current.draftAskAnswers + (askId to text),
+                draftAskRevisions = current.draftAskRevisions + (askId to nextRevision),
+                // Editing invalidates any stale failed retry payload and clears prior validation error.
+                lastAskSubmissions = current.lastAskSubmissions - askId,
+                actionErrors = current.actionErrors - askId,
+            )
         }
     }
 
+    /**
+     * Submits an inline approval decision with:
+     * - Token-owned [ThreadUiState.inFlightActionIds] double-submit protection.
+     * - Strict fail-closed biometric authorization bound to the exact original [InlineApprovalPayload]:
+     *   if metadata is missing, no longer pending, OR mutated during authorization, rejects without
+     *   calling [GoatCoreClient.respondToInlineApproval].
+     * - Fail-closed error preservation (retains loaded feed items across transient failures).
+     */
     fun respondToApproval(approvalId: String, approve: Boolean) {
-        launchGuarded("Could not submit approval decision.") {
-            handleActionResult(coreClient.respondToInlineApproval(threadId, approvalId, approve))
-        }
-    }
+        if (!scope.isActive) return
+        val reservation = store.tryReserveApproval(threadId, approvalId, approve) ?: return
+        chrome.update { it.copy(feedbackMessage = null) }
 
-    fun submitAskAnswer(askId: String, explicitAnswer: String? = null) {
-        val answer = (explicitAnswer ?: store.get(threadId).draftAskAnswers[askId].orEmpty()).trim()
-        if (answer.isEmpty()) {
-            chrome.update { it.copy(feedbackMessage = "Select or type an answer first.") }
-            return
-        }
-        launchGuarded("Could not submit answer.") {
-            val result = coreClient.answerInlineAsk(threadId, askId, answer)
-            if (result is CoreActionResult.Accepted) {
-                store.mutate(threadId) { current ->
-                    current.copy(draftAskAnswers = current.draftAskAnswers - askId)
+        val job = scope.launch {
+            var actionError: String? = null
+            var clearDecision = false
+            try {
+                if (approve) {
+                    val originalApproval = findLivePendingApproval(approvalId)
+                    if (originalApproval == null) {
+                        actionError = "Approval metadata is missing or no longer pending."
+                        chrome.update { it.copy(feedbackMessage = actionError) }
+                        return@launch
+                    }
+
+                    if (biometricPolicy(originalApproval)) {
+                        val outcome = try {
+                            biometricGate.authorize(originalApproval)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Throwable) {
+                            val category = error::class.simpleName ?: "BiometricError"
+                            ApprovalBiometricOutcome.Unavailable("Could not verify biometrics ($category).")
+                        }
+                        when (outcome) {
+                            ApprovalBiometricOutcome.Authorized -> {
+                                // Bind authorization strictly to the exact payload the user verified.
+                                val revalidated = findLivePendingApproval(approvalId)
+                                if (revalidated == null || revalidated != originalApproval) {
+                                    actionError = if (revalidated == null) {
+                                        "Approval is no longer pending."
+                                    } else {
+                                        "Approval details changed; verification required again."
+                                    }
+                                    chrome.update { it.copy(feedbackMessage = actionError) }
+                                    return@launch
+                                }
+                            }
+                            ApprovalBiometricOutcome.Cancelled -> {
+                                actionError = "Biometric verification cancelled; approval unchanged."
+                                chrome.update { it.copy(feedbackMessage = actionError) }
+                                return@launch
+                            }
+                            is ApprovalBiometricOutcome.Denied -> {
+                                actionError = "Biometric verification denied: ${outcome.reason}"
+                                chrome.update { it.copy(feedbackMessage = actionError) }
+                                return@launch
+                            }
+                            is ApprovalBiometricOutcome.Unavailable -> {
+                                actionError = outcome.reason
+                                chrome.update { it.copy(feedbackMessage = actionError) }
+                                return@launch
+                            }
+                        }
+                    }
                 }
-                chrome.update { it.copy(feedbackMessage = null) }
-            } else {
-                handleActionResult(result)
+
+                when (val result = coreClient.respondToInlineApproval(threadId, approvalId, approve)) {
+                    CoreActionResult.Accepted -> {
+                        clearDecision = true
+                        chrome.update { it.copy(feedbackMessage = null) }
+                    }
+                    is CoreActionResult.QueuedOffline -> {
+                        clearDecision = true
+                        chrome.update { it.copy(feedbackMessage = result.message) }
+                    }
+                    is CoreActionResult.Unavailable -> {
+                        actionError = result.reason
+                        chrome.update { it.copy(feedbackMessage = result.reason) }
+                    }
+                    is CoreActionResult.Rejected -> {
+                        actionError = result.message
+                        chrome.update { it.copy(feedbackMessage = result.message) }
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                val category = error::class.simpleName ?: "ActionError"
+                actionError = "Could not submit approval decision ($category)."
+                chrome.update { it.copy(feedbackMessage = actionError) }
+            } finally {
+                store.finishAction(
+                    threadId = threadId,
+                    reservation = reservation,
+                    errorMessage = actionError,
+                    clearLastApprovalDecision = clearDecision,
+                )
+            }
+        }
+        job.invokeOnCompletion { cause ->
+            if (cause != null) {
+                store.releaseInFlightAction(threadId, reservation.actionId, reservation.token)
             }
         }
     }
 
     /**
+     * Submits an inline ask response with token-owned double-submit protection and draft-revision
+     * tracking: only clears the exact submitted draft revision on acceptance, and suppresses Retry
+     * on local blank-input validation errors.
+     */
+    fun submitAskAnswer(askId: String, explicitAnswer: String? = null) {
+        if (!scope.isActive) return
+        val trimmedCandidate = (explicitAnswer ?: store.get(threadId).draftAskAnswers[askId].orEmpty()).trim()
+        if (trimmedCandidate.isEmpty()) {
+            val message = "Select or type an answer first."
+            store.mutate(threadId) { current ->
+                current.copy(
+                    lastAskSubmissions = current.lastAskSubmissions - askId,
+                    actionErrors = current.actionErrors + (askId to message),
+                )
+            }
+            chrome.update { it.copy(feedbackMessage = message) }
+            return
+        }
+        val reservation = store.tryReserveAskSubmission(threadId, askId, explicitAnswer) ?: return
+        chrome.update { it.copy(feedbackMessage = null) }
+
+        val job = scope.launch {
+            var accepted = false
+            var actionError: String? = null
+            try {
+                when (val result = coreClient.answerInlineAsk(threadId, askId, reservation.answer)) {
+                    CoreActionResult.Accepted -> {
+                        accepted = true
+                        chrome.update { it.copy(feedbackMessage = null) }
+                    }
+                    is CoreActionResult.QueuedOffline -> {
+                        accepted = true
+                        chrome.update { it.copy(feedbackMessage = result.message) }
+                    }
+                    is CoreActionResult.Unavailable -> {
+                        actionError = result.reason
+                        chrome.update { it.copy(feedbackMessage = result.reason) }
+                    }
+                    is CoreActionResult.Rejected -> {
+                        actionError = result.message
+                        chrome.update { it.copy(feedbackMessage = result.message) }
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                val category = error::class.simpleName ?: "ActionError"
+                actionError = "Could not submit answer ($category)."
+                chrome.update { it.copy(feedbackMessage = actionError) }
+            } finally {
+                store.finishAskSubmission(
+                    threadId = threadId,
+                    reservation = reservation,
+                    accepted = accepted,
+                    errorMessage = actionError,
+                )
+            }
+        }
+        job.invokeOnCompletion { cause ->
+            if (cause != null) {
+                store.releaseInFlightAction(threadId, reservation.askId, reservation.token)
+            }
+        }
+    }
+
+    /**
+     * Retries loading/syncing the thread snapshot without clearing any already-rendered feed items.
+     * If refresh succeeds yet the snapshot remains unavailable, transitions explicitly to Error.
+     */
+    fun retryLoad() {
+        if (!scope.isActive) return
+        val reservation = store.tryReserveAction(threadId, RETRY_LOAD_ACTION_ID) ?: return
+        chrome.update { it.copy(isRetryingLoad = true, loadErrorMessage = null, feedbackMessage = null) }
+
+        val job = scope.launch {
+            var loadError: String? = null
+            try {
+                when (val result = coreClient.refreshWorkspace()) {
+                    CoreActionResult.Accepted -> {
+                        val live = coreClient.observeThread(threadId).value
+                        val retained = snapshotCache.value.takeUnless { it.invalidated }?.snapshot
+                        loadError = if (live == null && retained == null) {
+                            "Thread snapshot is unavailable."
+                        } else {
+                            null
+                        }
+                    }
+                    is CoreActionResult.QueuedOffline -> {
+                        loadError = result.message
+                    }
+                    is CoreActionResult.Unavailable -> {
+                        loadError = result.reason
+                    }
+                    is CoreActionResult.Rejected -> {
+                        loadError = result.message
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                val category = error::class.simpleName ?: "LoadError"
+                loadError = "Could not load thread ($category)."
+            } finally {
+                chrome.update {
+                    it.copy(
+                        isRetryingLoad = false,
+                        loadErrorMessage = loadError,
+                        feedbackMessage = loadError ?: it.feedbackMessage,
+                    )
+                }
+                store.finishAction(threadId, reservation)
+            }
+        }
+        job.invokeOnCompletion { cause ->
+            if (cause != null) {
+                chrome.update { it.copy(isRetryingLoad = false) }
+                store.releaseInFlightAction(threadId, reservation.actionId, reservation.token)
+            }
+        }
+    }
+
+    fun retryApproval(approvalId: String) {
+        val lastDecision = store.get(threadId).lastApprovalDecisions[approvalId] ?: return
+        respondToApproval(approvalId, approve = lastDecision)
+    }
+
+    fun retryAskAnswer(askId: String) {
+        val pending = store.get(threadId).lastAskSubmissions[askId] ?: return
+        if (pending.fromDraft) {
+            submitAskAnswer(askId, explicitAnswer = null)
+        } else {
+            submitAskAnswer(askId, explicitAnswer = pending.answer)
+        }
+    }
+
+    fun clearActionError(actionId: String) {
+        store.setActionError(threadId, actionId, null)
+    }
+
+    /**
      * Atomically reserves one shared per-thread send slot in [ThreadDraftStore] tagged with the
-     * current `draftRevision`. Survives A -> B -> A switches, clears ONLY the exact submitted
-     * revision, catches recoverable send exceptions without crashing the main thread, and always
-     * releases the reservation in `finally`.
+     * current `draftRevision` and unique token.
      */
     fun sendMessage() {
+        if (!scope.isActive) return
         val reservation = store.tryReserveSend(threadId) ?: return
         val selection = uiState.value.composerSelection
         chrome.update { it.copy(feedbackMessage = null) }
 
-        scope.launch {
+        val job = scope.launch {
             var shouldClearDraft = false
             try {
                 when (
@@ -257,6 +572,15 @@ class ThreadViewModel(
                 )
             }
         }
+        job.invokeOnCompletion { cause ->
+            if (cause != null) {
+                store.finishSend(
+                    threadId = threadId,
+                    reservation = reservation,
+                    clearDraftIfUnchanged = false,
+                )
+            }
+        }
     }
 
     fun stopRun() {
@@ -266,14 +590,54 @@ class ThreadViewModel(
     }
 
     fun retryOutbox(outboxId: String) {
-        launchGuarded("Could not retry queued message.") {
-            handleActionResult(coreClient.retryOutboxItem(threadId, outboxId))
+        if (!scope.isActive) return
+        val reservation = store.tryReserveAction(threadId, outboxId) ?: return
+        val job = scope.launch {
+            var actionError: String? = null
+            try {
+                val result = coreClient.retryOutboxItem(threadId, outboxId)
+                actionError = when (result) {
+                    CoreActionResult.Accepted, is CoreActionResult.QueuedOffline -> null
+                    is CoreActionResult.Unavailable -> result.reason
+                    is CoreActionResult.Rejected -> result.message
+                }
+                handleActionResult(result)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                val category = error::class.simpleName ?: "ActionError"
+                actionError = "Could not retry queued message ($category)"
+                chrome.update { it.copy(feedbackMessage = actionError) }
+            } finally {
+                store.finishAction(threadId, reservation, actionError)
+            }
+        }
+        job.invokeOnCompletion { cause ->
+            if (cause != null) {
+                store.releaseInFlightAction(threadId, reservation.actionId, reservation.token)
+            }
         }
     }
 
     fun cancelOutbox(outboxId: String) {
-        launchGuarded("Could not cancel queued message.") {
-            handleActionResult(coreClient.cancelOutboxItem(threadId, outboxId))
+        if (!scope.isActive) return
+        val reservation = store.tryReserveAction(threadId, outboxId) ?: return
+        val job = scope.launch {
+            try {
+                handleActionResult(coreClient.cancelOutboxItem(threadId, outboxId))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                val category = error::class.simpleName ?: "ActionError"
+                chrome.update { it.copy(feedbackMessage = "Could not cancel queued message ($category)") }
+            } finally {
+                store.finishAction(threadId, reservation)
+            }
+        }
+        job.invokeOnCompletion { cause ->
+            if (cause != null) {
+                store.releaseInFlightAction(threadId, reservation.actionId, reservation.token)
+            }
         }
     }
 
@@ -287,6 +651,87 @@ class ThreadViewModel(
 
     fun dismissFeedback() {
         chrome.update { it.copy(feedbackMessage = null) }
+    }
+
+    private fun findLivePendingApproval(approvalId: String): InlineApprovalPayload? {
+        val liveSnapshot = coreClient.observeThread(threadId).value ?: return null
+        val approval = liveSnapshot.items.firstOrNull { it.approval?.approvalId == approvalId }?.approval
+            ?: return null
+        return approval.takeIf { it.decisionState == InlineDecisionState.PENDING }
+    }
+
+    private fun publishActionLiveStates(
+        snapshot: ThreadDetailSnapshot?,
+        draft: ThreadDraftEntry,
+    ) {
+        val activeKeys = HashSet<ThreadActionKey>()
+
+        snapshot?.items?.mapNotNull { it.approval?.approvalId }.orEmpty().forEach { approvalId ->
+            val key = ThreadActionKey(ThreadActionKind.APPROVAL, approvalId)
+            activeKeys += key
+            val flow = actionLiveFlows.computeIfAbsent(key) {
+                MutableStateFlow(ThreadActionLiveState())
+            }
+            val retryCallback: (() -> Unit)? = if (approvalId in draft.lastApprovalDecisions) {
+                { retryApproval(approvalId) }
+            } else {
+                null
+            }
+            flow.value = ThreadActionLiveState(
+                isSubmitting = approvalId in draft.inFlightActionIds,
+                errorMessage = draft.actionErrors[approvalId],
+                onRetry = retryCallback,
+            )
+            ThreadActionBridge.register(ThreadActionKind.APPROVAL, approvalId, bridgeOwner, flow)
+        }
+
+        snapshot?.items?.mapNotNull { it.ask?.askId }.orEmpty().forEach { askId ->
+            val key = ThreadActionKey(ThreadActionKind.ASK, askId)
+            activeKeys += key
+            val flow = actionLiveFlows.computeIfAbsent(key) {
+                MutableStateFlow(ThreadActionLiveState())
+            }
+            // Retry is offered ONLY when a previous server submission failed (never for blank validation).
+            val retryCallback: (() -> Unit)? = if (askId in draft.lastAskSubmissions) {
+                { retryAskAnswer(askId) }
+            } else {
+                null
+            }
+            flow.value = ThreadActionLiveState(
+                isSubmitting = askId in draft.inFlightActionIds,
+                errorMessage = draft.actionErrors[askId],
+                onRetry = retryCallback,
+            )
+            ThreadActionBridge.register(ThreadActionKind.ASK, askId, bridgeOwner, flow)
+        }
+
+        ThreadActionBridge.unregisterKeys(bridgeOwner, activeKeys)
+        actionLiveFlows.keys.retainAll(activeKeys)
+    }
+
+    private fun resolveFeedLoadState(
+        effectiveSnapshot: ThreadDetailSnapshot?,
+        cacheInvalidationReason: String?,
+        connectionState: CoreConnectionState,
+        isRetryingLoad: Boolean,
+        explicitLoadError: String?,
+    ): ThreadFeedLoadState = when {
+        effectiveSnapshot != null -> ThreadFeedLoadState.Ready
+        isRetryingLoad -> ThreadFeedLoadState.Loading
+        explicitLoadError != null -> ThreadFeedLoadState.Error(explicitLoadError)
+        cacheInvalidationReason != null -> ThreadFeedLoadState.Error(cacheInvalidationReason)
+        else -> when (connectionState) {
+            is CoreConnectionState.Connecting,
+            is CoreConnectionState.Reconnecting,
+            is CoreConnectionState.Connected,
+            -> ThreadFeedLoadState.Loading
+            is CoreConnectionState.Unbound -> ThreadFeedLoadState.Error(connectionState.reason)
+            CoreConnectionState.Disconnected -> ThreadFeedLoadState.Error(
+                "Host disconnected. Retry once the connection is restored.",
+            )
+            is CoreConnectionState.AuthExpired -> ThreadFeedLoadState.Error(connectionState.message)
+            is CoreConnectionState.Error -> ThreadFeedLoadState.Error(connectionState.message)
+        }
     }
 
     private fun launchGuarded(fallbackMessage: String, block: suspend () -> Unit) {
@@ -309,5 +754,9 @@ class ThreadViewModel(
             is CoreActionResult.Unavailable -> chrome.update { it.copy(feedbackMessage = result.reason) }
             is CoreActionResult.Rejected -> chrome.update { it.copy(feedbackMessage = result.message) }
         }
+    }
+
+    private companion object {
+        const val RETRY_LOAD_ACTION_ID = "__thread_retry_load__"
     }
 }

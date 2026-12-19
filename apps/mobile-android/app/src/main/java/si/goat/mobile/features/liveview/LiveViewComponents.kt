@@ -1,6 +1,7 @@
 package si.goat.mobile.features.liveview
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -53,7 +55,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -65,7 +68,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import si.goat.mobile.ui.components.GoatSemanticBadge
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
@@ -75,7 +77,7 @@ internal fun LiveViewTargetKind.iconVector(): ImageVector = when (this) {
     LiveViewTargetKind.PHONE_DEVICE -> Icons.Rounded.PhoneAndroid
 }
 
-/** Fail-closed privacy curtain covering the entire viewport surface and blocking all touch input underneath. */
+/** Fail-closed opaque privacy curtain covering the entire viewport surface and blocking all touch input underneath. */
 @Composable
 fun LiveViewPrivacyCurtainOverlay(
     reason: PrivacyCurtainReason,
@@ -129,7 +131,10 @@ fun LiveViewPrivacyCurtainOverlay(
     }
 }
 
-/** Control lease status badge, Take Control / Release action, and semantic-danger Emergency Stop (`>= 48dp`). */
+/**
+ * Flat recessed HUD control strip (`PHIL-01`: no nested bordered pills inside cards) with
+ * lease status readout, Take Control / Release action, and semantic-danger Emergency Stop (`>= 48dp`).
+ */
 @Composable
 fun LiveViewControlBar(
     session: LiveViewSession,
@@ -149,107 +154,117 @@ fun LiveViewControlBar(
         ControlLeaseHolder.NONE -> colors.foregroundMuted
     }
 
-    Surface(
-        shape = RoundedCornerShape(GoatTokens.CardRadius),
-        color = colors.card,
-        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+    Column(
         modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics(mergeDescendants = true) {
+                    val ttl = if (remainingSeconds > 0) ", $remainingSeconds seconds remaining" else ""
+                    contentDescription = "Control holder: ${session.controlLease.holder.displayLabel}$ttl. Access mode: ${session.accessMode.label}."
+                },
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = colors.groupedCard,
-                    border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(leaseColor))
-                        Text(
-                            text = "Control: ${session.controlLease.holder.displayLabel}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.foreground,
-                        )
-                        if (remainingSeconds > 0) {
-                            Text("· ${remainingSeconds}s", style = GoatTokens.TabularNumericStyle, color = colors.foregroundMuted)
-                        }
-                    }
+                Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(leaseColor))
+                Text(
+                    text = "Control: ${session.controlLease.holder.displayLabel}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.foreground,
+                )
+                if (remainingSeconds > 0) {
+                    Text(
+                        text = "· ${remainingSeconds}s",
+                        style = GoatTokens.TabularNumericStyle,
+                        color = colors.foregroundMuted,
+                    )
                 }
-                GoatSemanticBadge(session.accessMode.label, containerColor = colors.groupedCard, contentColor = colors.foregroundMuted)
+            }
+            Text(
+                text = session.accessMode.label,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (session.accessMode == LiveViewAccessMode.OFF) colors.danger else colors.foregroundMuted,
+            )
+        }
+
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (hasLocalLease) {
+                OutlinedButton(
+                    onClick = onReleaseControl,
+                    shape = RoundedCornerShape(GoatTokens.CardRadius),
+                    border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = colors.groupedCard,
+                        contentColor = colors.foreground,
+                    ),
+                    modifier = Modifier.weight(1f).heightIn(min = GoatTokens.MinTouchTarget),
+                ) {
+                    Icon(Icons.Rounded.BackHand, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Release", maxLines = 1)
+                }
+            } else {
+                Button(
+                    onClick = onTakeControl,
+                    enabled = !isCurtainVisible && session.accessMode == LiveViewAccessMode.CONTROL,
+                    shape = RoundedCornerShape(GoatTokens.CardRadius),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.primary,
+                        contentColor = colors.onPrimary,
+                        disabledContainerColor = colors.groupedCard,
+                        disabledContentColor = colors.foregroundTertiary,
+                    ),
+                    modifier = Modifier.weight(1f).heightIn(min = GoatTokens.MinTouchTarget),
+                ) {
+                    Icon(Icons.Rounded.TouchApp, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Take Control", maxLines = 1)
+                }
             }
 
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (hasLocalLease) {
-                    OutlinedButton(
-                        onClick = onReleaseControl,
-                        shape = RoundedCornerShape(GoatTokens.CardRadius),
-                        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.foreground),
-                        modifier = Modifier.weight(1f).heightIn(min = GoatTokens.MinTouchTarget),
-                    ) {
-                        Icon(Icons.Rounded.BackHand, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Release", maxLines = 1)
-                    }
-                } else {
-                    Button(
-                        onClick = onTakeControl,
-                        enabled = !isCurtainVisible && session.accessMode == LiveViewAccessMode.CONTROL,
-                        shape = RoundedCornerShape(GoatTokens.CardRadius),
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
-                        modifier = Modifier.weight(1f).heightIn(min = GoatTokens.MinTouchTarget),
-                    ) {
-                        Icon(Icons.Rounded.TouchApp, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Take Control", maxLines = 1)
-                    }
-                }
-
-                Button(
-                    onClick = onEmergencyStop,
-                    shape = RoundedCornerShape(999.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.danger, contentColor = colors.onPrimary),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = GoatTokens.MinTouchTarget)
-                        .semantics { contentDescription = "Emergency Stop: immediately revoke control and disable live access" },
-                ) {
-                    Icon(Icons.Rounded.StopCircle, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Emergency Stop", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
+            Button(
+                onClick = onEmergencyStop,
+                shape = RoundedCornerShape(GoatTokens.CardRadius),
+                colors = ButtonDefaults.buttonColors(containerColor = colors.danger, contentColor = colors.onPrimary),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = GoatTokens.MinTouchTarget)
+                    .semantics { contentDescription = "Emergency Stop: immediately revoke control and disable live access" },
+            ) {
+                Icon(Icons.Rounded.StopCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Emergency Stop", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
 }
 
-/** Tabular-digit telemetry strip displaying FPS, Dropped, Received, Age ms, and Viewport W×H. */
+/** Flat recessed tabular-digit telemetry strip (`>= 12sp`, `PHIL-01`: no competing outer card box). */
 @Composable
 fun LiveViewTelemetryStrip(
     telemetry: LiveViewTelemetry,
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
-    Surface(
-        shape = RoundedCornerShape(GoatTokens.CardRadius),
-        color = colors.card,
-        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-        modifier = modifier.fillMaxWidth(),
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(colors.groupedCard)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(modifier = Modifier.fillMaxWidth().padding(10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TelemetryMetricCell("FPS", telemetry.formattedFps, Modifier.weight(1f))
-            TelemetryMetricCell("Dropped", telemetry.framesDropped.toString(), Modifier.weight(1f), telemetry.framesDropped > 0L)
-            TelemetryMetricCell("Received", telemetry.framesReceived.toString(), Modifier.weight(1f))
-            TelemetryMetricCell("Age", "${telemetry.lastFrameAgeMs}ms", Modifier.weight(1f))
-            TelemetryMetricCell("Viewport", telemetry.formattedViewport, Modifier.weight(1.2f))
-        }
+        TelemetryMetricCell("FPS", telemetry.formattedFps, Modifier.weight(1f))
+        TelemetryMetricCell("Dropped", telemetry.framesDropped.toString(), Modifier.weight(1f), telemetry.framesDropped > 0L)
+        TelemetryMetricCell("Frames", telemetry.framesReceived.toString(), Modifier.weight(1f))
+        TelemetryMetricCell("Age", "${telemetry.lastFrameAgeMs}ms", Modifier.weight(1f))
+        TelemetryMetricCell("Viewport", telemetry.formattedViewport, Modifier.weight(1.3f))
     }
 }
 
@@ -262,11 +277,13 @@ private fun TelemetryMetricCell(
 ) {
     val colors = GoatTheme.colors
     Column(
-        modifier = modifier,
+        modifier = modifier.semantics(mergeDescendants = true) {
+            contentDescription = "$title $value"
+        },
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        Text(title, style = MaterialTheme.typography.labelSmall, color = colors.foregroundMuted, maxLines = 1)
+        Text(title, style = MaterialTheme.typography.labelMedium, color = colors.foregroundMuted, maxLines = 1)
         Text(
             text = value,
             style = GoatTokens.TabularNumericStyle,
@@ -277,7 +294,13 @@ private fun TelemetryMetricCell(
     }
 }
 
-/** Interactive touch & scroll viewport covered by the fail-closed Privacy Curtain whenever unverified. */
+/**
+ * Single floating hero (`PHIL-01`) interactive viewport surface:
+ * - Preserves remote aspect ratio (clamped between 0.65 and 2.1 for phone ergonomics).
+ * - Strictly gates ALL pointer tap & scroll gestures on `!isCurtainVisible && hasLocalLease`.
+ * - Renders calibrated coordinate grid, live frame metadata, and real-time tap/scroll reticle feedback.
+ * - Covered by opaque fail-closed [LiveViewPrivacyCurtainOverlay] whenever unverified or curtained.
+ */
 @Composable
 fun LiveViewViewportSurface(
     session: LiveViewSession,
@@ -288,11 +311,14 @@ fun LiveViewViewportSurface(
     onScroll: (Double, Double, Double, Double) -> Unit,
     onHistoryNavigate: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    lastTouchIndicator: LiveViewTouchIndicator? = null,
 ) {
     val colors = GoatTheme.colors
     var surfaceSize by remember { mutableStateOf(IntSize(1, 1)) }
     val viewportW = maxOf(session.telemetry.viewportWidth, 1).toDouble()
     val viewportH = maxOf(session.telemetry.viewportHeight, 1).toDouble()
+    val trueAspect = (viewportW / viewportH).toFloat().coerceAtLeast(0.1f)
+    val isPortraitViewport = trueAspect < 1f
 
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (session.targetKind == LiveViewTargetKind.BROWSER_TAB) {
@@ -307,7 +333,9 @@ fun LiveViewViewportSurface(
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(GoatTokens.BorderWidth, colors.border),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.foreground),
-                    modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+                    modifier = Modifier
+                        .heightIn(min = GoatTokens.MinTouchTarget)
+                        .semantics { contentDescription = "Navigate remote browser back" },
                 ) {
                     Icon(Icons.Rounded.ChevronLeft, contentDescription = null, modifier = Modifier.size(18.dp))
                     Text("Back")
@@ -318,7 +346,9 @@ fun LiveViewViewportSurface(
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(GoatTokens.BorderWidth, colors.border),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.foreground),
-                    modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+                    modifier = Modifier
+                        .heightIn(min = GoatTokens.MinTouchTarget)
+                        .semantics { contentDescription = "Navigate remote browser forward" },
                 ) {
                     Text("Forward")
                     Icon(Icons.Rounded.ChevronRight, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -334,85 +364,177 @@ fun LiveViewViewportSurface(
             }
         }
 
+        // Single floating hero card on the recessed well (PHIL-01).
+        // Preserves true remote aspect ratio inside a bounded, letterboxed container so portrait
+        // phone streams (e.g. 393×852) map pointer coordinates 1:1 without distortion, and omits
+        // underlying target/telemetry semantics completely while the privacy curtain is engaged.
         Surface(
-            shape = RoundedCornerShape(GoatTokens.CardRadius),
-            color = colors.groupedCard,
-            border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-            modifier = Modifier.fillMaxWidth().height(260.dp),
+            shape = RoundedCornerShape(GoatTokens.ExpandedCardRadius),
+            color = colors.card,
+            border = BorderStroke(GoatTokens.BorderWidth, if (hasLocalLease && !isCurtainVisible) colors.focus else colors.border),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(320.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .onSizeChanged { surfaceSize = IntSize(maxOf(it.width, 1), maxOf(it.height, 1)) },
-            ) {
+            if (isCurtainVisible) {
+                LiveViewPrivacyCurtainOverlay(reason = curtainReason, modifier = Modifier.fillMaxSize())
+            } else {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .pointerInput(isCurtainVisible, viewportW, viewportH, surfaceSize) {
-                            if (isCurtainVisible) return@pointerInput
-                            detectTapGestures { offset ->
-                                onTap(
-                                    (offset.x / surfaceSize.width.toDouble()) * viewportW,
-                                    (offset.y / surfaceSize.height.toDouble()) * viewportH,
+                        .background(colors.groupedCard),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .aspectRatio(trueAspect, matchHeightConstraintsFirst = isPortraitViewport)
+                            .background(colors.card)
+                            .onSizeChanged { surfaceSize = IntSize(maxOf(it.width, 1), maxOf(it.height, 1)) }
+                            .pointerInput(isCurtainVisible, hasLocalLease, viewportW, viewportH, surfaceSize) {
+                                if (isCurtainVisible || !hasLocalLease) return@pointerInput
+                                detectTapGestures { offset ->
+                                    onTap(
+                                        (offset.x / surfaceSize.width.toDouble()) * viewportW,
+                                        (offset.y / surfaceSize.height.toDouble()) * viewportH,
+                                    )
+                                }
+                            }
+                            .pointerInput(isCurtainVisible, hasLocalLease, viewportW, viewportH, surfaceSize) {
+                                if (isCurtainVisible || !hasLocalLease) return@pointerInput
+                                var dragDx = 0.0
+                                var dragDy = 0.0
+                                var lastX = 0.0
+                                var lastY = 0.0
+                                detectDragGestures(
+                                    onDragStart = { start ->
+                                        dragDx = 0.0
+                                        dragDy = 0.0
+                                        lastX = start.x.toDouble()
+                                        lastY = start.y.toDouble()
+                                    },
+                                    onDrag = { change, amount ->
+                                        change.consume()
+                                        dragDx += amount.x.toDouble()
+                                        dragDy += amount.y.toDouble()
+                                        lastX = change.position.x.toDouble()
+                                        lastY = change.position.y.toDouble()
+                                    },
+                                    onDragEnd = {
+                                        onScroll(
+                                            (lastX / surfaceSize.width.toDouble()) * viewportW,
+                                            (lastY / surfaceSize.height.toDouble()) * viewportH,
+                                            dragDx,
+                                            dragDy,
+                                        )
+                                    },
+                                )
+                            },
+                    ) {
+                        // Calibrated live stream frame surface + crosshair feedback reticle
+                        val gridColor = colors.border.copy(alpha = 0.45f)
+                        val reticleColor = colors.focus
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val cols = 4
+                            val rows = 4
+                            for (c in 1 until cols) {
+                                val x = size.width * (c / cols.toFloat())
+                                drawLine(gridColor, Offset(x, 0f), Offset(x, size.height), strokeWidth = 1f)
+                            }
+                            for (r in 1 until rows) {
+                                val y = size.height * (r / rows.toFloat())
+                                drawLine(gridColor, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
+                            }
+                            if (lastTouchIndicator != null) {
+                                val cx = (lastTouchIndicator.normalizedX * size.width).coerceIn(0f, size.width)
+                                val cy = (lastTouchIndicator.normalizedY * size.height).coerceIn(0f, size.height)
+                                drawCircle(
+                                    color = reticleColor,
+                                    radius = 14.dp.toPx(),
+                                    center = Offset(cx, cy),
+                                    style = Stroke(width = 2.dp.toPx()),
+                                )
+                                drawCircle(
+                                    color = reticleColor,
+                                    radius = 3.dp.toPx(),
+                                    center = Offset(cx, cy),
                                 )
                             }
                         }
-                        .pointerInput(isCurtainVisible, viewportW, viewportH, surfaceSize) {
-                            if (isCurtainVisible) return@pointerInput
-                            var dragDx = 0.0
-                            var dragDy = 0.0
-                            var lastX = 0.0
-                            var lastY = 0.0
-                            detectDragGestures(
-                                onDragStart = { start ->
-                                    dragDx = 0.0
-                                    dragDy = 0.0
-                                    lastX = start.x.toDouble()
-                                    lastY = start.y.toDouble()
-                                },
-                                onDrag = { change, amount ->
-                                    change.consume()
-                                    dragDx += amount.x.toDouble()
-                                    dragDy += amount.y.toDouble()
-                                    lastX = change.position.x.toDouble()
-                                    lastY = change.position.y.toDouble()
-                                },
-                                onDragEnd = {
-                                    onScroll(
-                                        (lastX / surfaceSize.width.toDouble()) * viewportW,
-                                        (lastY / surfaceSize.height.toDouble()) * viewportH,
-                                        dragDx,
-                                        dragDy,
-                                    )
-                                },
-                            )
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.padding(16.dp),
-                    ) {
-                        Icon(session.targetKind.iconVector(), contentDescription = null, tint = colors.foregroundMuted, modifier = Modifier.size(34.dp))
-                        Text(session.targetId, style = MaterialTheme.typography.titleMedium, color = colors.foreground)
-                        Text(
-                            text = if (hasLocalLease) "Tap or drag to send clamped input" else "Acquire control lease to interact",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.foregroundMuted,
-                        )
-                    }
-                }
 
-                if (isCurtainVisible) {
-                    LiveViewPrivacyCurtainOverlay(reason = curtainReason, modifier = Modifier.matchParentSize())
+                        // Minimal top frame telemetry overlay inside clear viewport
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .align(Alignment.TopCenter)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(if (hasLocalLease) colors.statusOnline else colors.foregroundMuted),
+                                )
+                                Text(
+                                    text = "Frame #${session.telemetry.lastFrameSeq} · ${session.telemetry.formattedViewport}",
+                                    style = GoatTokens.TabularNumericStyle,
+                                    color = colors.foregroundMuted,
+                                )
+                            }
+                            if (lastTouchIndicator != null) {
+                                Text(
+                                    text = "${lastTouchIndicator.label} sent",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.focus,
+                                )
+                            }
+                        }
+
+                        // Center live target surface identity
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .padding(16.dp),
+                        ) {
+                            Icon(
+                                session.targetKind.iconVector(),
+                                contentDescription = null,
+                                tint = if (hasLocalLease) colors.foreground else colors.foregroundMuted,
+                                modifier = Modifier.size(30.dp),
+                            )
+                            Text(
+                                text = session.targetId,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.foreground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = if (hasLocalLease) {
+                                    "Interactive control active — tap or drag to send input"
+                                } else {
+                                    "View-only — tap Take Control to send pointer or keyboard input"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.foregroundMuted,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
                 }
             }
         }
     }
 }
 
-/** Redacted keystroke dock using [PasswordVisualTransformation] and displaying ONLY redacted byte confirmations. */
+/** Flat recessed redacted keystroke dock using [PasswordVisualTransformation] and displaying ONLY byte confirmations. */
 @Composable
 fun LiveViewRedactedKeystrokeDock(
     secureText: String,
@@ -424,78 +546,89 @@ fun LiveViewRedactedKeystrokeDock(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
-    Surface(
-        shape = RoundedCornerShape(GoatTokens.CardRadius),
-        color = colors.card,
-        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+    Column(
         modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Icon(Icons.Rounded.Lock, contentDescription = null, tint = colors.foreground, modifier = Modifier.size(16.dp))
-                    Text("Redacted Input", style = MaterialTheme.typography.titleMedium, color = colors.foreground)
-                }
-                keystrokeState.confirmationLabel?.let { confirmation ->
-                    Text(confirmation, style = GoatTokens.TabularNumericStyle, color = colors.statusOnline)
-                }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(Icons.Rounded.Lock, contentDescription = null, tint = colors.foregroundMuted, modifier = Modifier.size(16.dp))
+                Text("Redacted Input", style = MaterialTheme.typography.titleMedium, color = colors.foreground)
             }
+            keystrokeState.confirmationLabel?.let { confirmation ->
+                Text(confirmation, style = GoatTokens.TabularNumericStyle, color = colors.statusOnline)
+            }
+        }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OutlinedTextField(
+                value = secureText,
+                onValueChange = onSecureTextChange,
+                enabled = isEnabled,
+                singleLine = true,
+                placeholder = {
+                    Text(
+                        if (isEnabled) "Type redacted input..." else "Acquire control lease to type...",
+                        color = colors.foregroundTertiary,
+                    )
+                },
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password),
+                shape = RoundedCornerShape(12.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = colors.focus,
+                    unfocusedBorderColor = colors.border,
+                    focusedContainerColor = colors.groupedCard,
+                    unfocusedContainerColor = colors.groupedCard,
+                    disabledContainerColor = colors.groupedCard,
+                    focusedTextColor = colors.foreground,
+                    unfocusedTextColor = colors.foreground,
+                ),
+                modifier = Modifier.weight(1f).heightIn(min = GoatTokens.MinTouchTarget),
+            )
+
+            Button(
+                onClick = onSendText,
+                enabled = isEnabled && secureText.isNotEmpty(),
+                shape = RoundedCornerShape(GoatTokens.CardRadius),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.primary,
+                    contentColor = colors.onPrimary,
+                    disabledContainerColor = colors.groupedCard,
+                    disabledContentColor = colors.foregroundTertiary,
+                ),
+                modifier = Modifier
+                    .heightIn(min = GoatTokens.MinTouchTarget)
+                    .semantics { contentDescription = "Send redacted text input" },
             ) {
-                OutlinedTextField(
-                    value = secureText,
-                    onValueChange = onSecureTextChange,
+                Icon(Icons.Rounded.ArrowUpward, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Send")
+            }
+        }
+
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("Return", "Escape", "Tab").forEach { keyName ->
+                OutlinedButton(
+                    onClick = { onSendKey(keyName) },
                     enabled = isEnabled,
-                    singleLine = true,
-                    placeholder = { Text("Type redacted input...", color = colors.foregroundTertiary) },
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password),
                     shape = RoundedCornerShape(12.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = colors.focus,
-                        unfocusedBorderColor = colors.border,
-                        focusedContainerColor = colors.groupedCard,
-                        unfocusedContainerColor = colors.groupedCard,
-                        disabledContainerColor = colors.groupedCard,
-                        focusedTextColor = colors.foreground,
-                        unfocusedTextColor = colors.foreground,
-                    ),
-                    modifier = Modifier.weight(1f).heightIn(min = GoatTokens.MinTouchTarget),
-                )
-
-                Button(
-                    onClick = onSendText,
-                    enabled = isEnabled && secureText.isNotEmpty(),
-                    shape = RoundedCornerShape(GoatTokens.CardRadius),
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
-                    modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+                    border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.foreground),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = GoatTokens.MinTouchTarget)
+                        .semantics { contentDescription = "Send $keyName key tap" },
                 ) {
-                    Icon(Icons.Rounded.ArrowUpward, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Send")
-                }
-            }
-
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("Return", "Escape", "Tab").forEach { keyName ->
-                    OutlinedButton(
-                        onClick = { onSendKey(keyName) },
-                        enabled = isEnabled,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.foreground),
-                        modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
-                    ) {
-                        Text(keyName)
-                    }
+                    Text(keyName, maxLines = 1)
                 }
             }
         }

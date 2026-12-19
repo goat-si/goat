@@ -200,6 +200,25 @@ func parseTrustProxyCIDRs(raw string) ([]netip.Prefix, error) {
 	return out, nil
 }
 
+// validOriginBrackets rejects malformed bracketed IP-literal authorities (such as
+// "a[::1]:443", "[[::1]", or "[::1][::2]") consistently across Go 1.26.0 and newer Go
+// releases whose net/url.Parse tightened bracket handling.
+func validOriginBrackets(part, parsedHost string) bool {
+	_, rawHost, ok := strings.Cut(part, "://")
+	if !ok {
+		return false
+	}
+	if !strings.ContainsAny(rawHost, "[]") {
+		return !strings.ContainsAny(parsedHost, "[]")
+	}
+	return strings.HasPrefix(rawHost, "[") &&
+		strings.Count(rawHost, "[") == 1 &&
+		strings.Count(rawHost, "]") == 1 &&
+		strings.HasPrefix(parsedHost, "[") &&
+		strings.Count(parsedHost, "[") == 1 &&
+		strings.Count(parsedHost, "]") == 1
+}
+
 func parseWSTicketAllowedOrigins(raw string) ([]string, error) {
 	if strings.TrimSpace(raw) == "" {
 		return nil, nil
@@ -212,7 +231,7 @@ func parseWSTicketAllowedOrigins(raw string) ([]string, error) {
 			return nil, errors.New("--ws-ticket-allowed-origins: empty origin entry")
 		}
 		u, err := url.Parse(part)
-		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" ||
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || !validOriginBrackets(part, u.Host) ||
 			u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
 			return nil, fmt.Errorf("--ws-ticket-allowed-origins: invalid origin %q (want https://host[:port])", part)
 		}

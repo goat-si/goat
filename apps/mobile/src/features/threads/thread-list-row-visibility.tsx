@@ -1,7 +1,11 @@
 import * as LegendListRN from "@legendapp/list/react-native";
 import { createContext, use, useCallback, useState, useSyncExternalStore, type ReactNode } from "react";
 
-import { ThreadListPaneVisibleContext } from "./thread-list-pane-clock";
+/**
+ * Whether the list pane is shown, for the iPad sidebar: it stays on screen while its route loses
+ * focus to an open thread, and stays mounted when hidden. Undefined elsewhere, where focus decides.
+ */
+export const ThreadListPaneVisibleContext = createContext<boolean | undefined>(undefined);
 
 /**
  * LegendList 3.3.5 publishes viewability tokens to `containerId + viewabilityConfig.id` and

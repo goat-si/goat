@@ -1,5 +1,6 @@
 package si.goat.mobile.features.notes
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -9,32 +10,40 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FilterListOff
 import androidx.compose.material.icons.rounded.WifiOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.launch
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import si.goat.mobile.ui.components.GoatFeedbackBanner
 import si.goat.mobile.ui.components.GoatFilterPill
 import si.goat.mobile.ui.components.GoatSearchField
@@ -44,7 +53,8 @@ import si.goat.mobile.ui.theme.GoatTokens
 
 /**
  * Notes & Artifacts parity surface with searchable/tagged catalog, markdown draft editor & preview,
- * and `expected_version` optimistic concurrency conflict resolution.
+ * unsaved-draft exit guard (`BackHandler`), explicit delete confirmation, and `expected_version`
+ * optimistic concurrency conflict resolution.
  */
 @Composable
 fun NotesScreen(
@@ -52,7 +62,18 @@ fun NotesScreen(
     onBack: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    val viewModel = remember(client) { NotesViewModel(client = client) }
+    val owner = LocalViewModelStoreOwner.current
+    val viewModel = if (owner != null) {
+        val providerKey = "m4b_notes_${client::class.java.name}_${System.identityHashCode(client)}"
+        remember(owner, client) {
+            ViewModelProvider(owner, NotesViewModel.factory(client))[
+                providerKey,
+                NotesViewModel::class.java,
+            ]
+        }
+    } else {
+        remember(client) { NotesViewModel(client = client) }
+    }
     NotesScreen(
         viewModel = viewModel,
         onBack = onBack,
@@ -69,19 +90,20 @@ fun NotesScreen(
 ) {
     val colors = GoatTheme.colors
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val scope = rememberCoroutineScope()
-    var isRefreshing by remember { mutableStateOf(false) }
 
     LaunchedEffect(viewModel) {
         if (viewModel.uiState.value.loadState is NotesLoadState.Idle) {
-            viewModel.load()
+            viewModel.launchLoad()
         }
     }
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.screen),
+            .background(colors.screen)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding(),
     ) {
         NotesHeaderBar(
             noteCount = state.filteredNotes.size,
@@ -165,7 +187,7 @@ fun NotesScreen(
                         headline = "Notes offline",
                         detail = loadState.message,
                         primaryLabel = "Reconnect",
-                        onPrimaryClick = { scope.launch { viewModel.load() } },
+                        onPrimaryClick = { viewModel.launchLoad() },
                     )
                 }
             }
@@ -177,7 +199,7 @@ fun NotesScreen(
                         headline = "Could not load notes",
                         detail = loadState.message,
                         primaryLabel = "Retry",
-                        onPrimaryClick = { scope.launch { viewModel.load() } },
+                        onPrimaryClick = { viewModel.launchLoad() },
                     )
                 }
             }
@@ -206,17 +228,8 @@ fun NotesScreen(
                     }
                 } else {
                     PullToRefreshBox(
-                        isRefreshing = isRefreshing,
-                        onRefresh = {
-                            scope.launch {
-                                isRefreshing = true
-                                try {
-                                    viewModel.load()
-                                } finally {
-                                    isRefreshing = false
-                                }
-                            }
-                        },
+                        isRefreshing = state.isRefreshing,
+                        onRefresh = { viewModel.launchRefresh() },
                         modifier = Modifier.fillMaxSize(),
                     ) {
                         LazyColumn(
@@ -242,10 +255,19 @@ fun NotesScreen(
 
     val editorState = state.editorState
     if (editorState != null) {
+        val isDeletingEditorNote = !editorState.isNewNote && state.deletingNoteId == editorState.draft.noteId
+        val isEditorLocked = editorState.isSaving || state.isResolvingConflict || isDeletingEditorNote
         Dialog(
-            onDismissRequest = viewModel::closeEditor,
-            properties = DialogProperties(usePlatformDefaultWidth = false),
+            onDismissRequest = viewModel::requestCloseEditor,
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                dismissOnBackPress = false,
+                dismissOnClickOutside = false,
+            ),
         ) {
+            BackHandler(enabled = !isEditorLocked) {
+                viewModel.requestCloseEditor()
+            }
             Surface(
                 modifier = Modifier.fillMaxSize(),
                 color = colors.screen,
@@ -254,9 +276,10 @@ fun NotesScreen(
                     editorState = editorState,
                     activeConflict = state.activeConflict,
                     isResolvingConflict = state.isResolvingConflict,
-                    onClose = viewModel::closeEditor,
-                    onSave = { scope.launch { viewModel.saveActiveDraft() } },
-                    onDelete = { scope.launch { viewModel.deleteNote(editorState.draft.noteId) } },
+                    isDeleting = isDeletingEditorNote,
+                    onClose = viewModel::requestCloseEditor,
+                    onSave = { viewModel.launchSaveActiveDraft() },
+                    onDelete = { viewModel.requestDeleteConfirmation(editorState.draft.noteId) },
                     onModeChange = viewModel::setEditorMode,
                     onKindChange = viewModel::setEditorKind,
                     onTitleChange = { viewModel.updateDraft(title = it) },
@@ -264,11 +287,90 @@ fun NotesScreen(
                     onTagInputChange = viewModel::setTagInput,
                     onAddTag = { viewModel.addDraftTag(editorState.tagInput) },
                     onRemoveTag = viewModel::removeDraftTag,
-                    onResolveConflict = { strategy ->
-                        scope.launch { viewModel.resolveConflict(strategy) }
-                    },
+                    onResolveConflict = { strategy -> viewModel.launchResolveConflict(strategy) },
                 )
             }
         }
+    }
+
+    if (state.showDiscardDraftDialog) {
+        AlertDialog(
+            onDismissRequest = viewModel::dismissDiscardDraftDialog,
+            containerColor = colors.card,
+            shape = RoundedCornerShape(GoatTokens.ExpandedCardRadius),
+            title = {
+                Text(
+                    text = "Discard unsaved changes?",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = colors.foreground,
+                )
+            },
+            text = {
+                Text(
+                    text = "Your edits to this draft have not been saved yet.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.foregroundMuted,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = viewModel::confirmDiscardAndCloseEditor,
+                    colors = ButtonDefaults.textButtonColors(contentColor = colors.danger),
+                    modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+                ) {
+                    Text("Discard")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = viewModel::dismissDiscardDraftDialog,
+                    colors = ButtonDefaults.textButtonColors(contentColor = colors.foreground),
+                    modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+                ) {
+                    Text("Keep editing")
+                }
+            },
+        )
+    }
+
+    val pendingDelete = state.pendingDeleteNote
+    if (pendingDelete != null) {
+        AlertDialog(
+            onDismissRequest = viewModel::cancelDeleteConfirmation,
+            containerColor = colors.card,
+            shape = RoundedCornerShape(GoatTokens.ExpandedCardRadius),
+            title = {
+                Text(
+                    text = "Delete note?",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = colors.foreground,
+                )
+            },
+            text = {
+                Text(
+                    text = "Permanently delete \"${pendingDelete.title}\" (v${pendingDelete.version})?",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.foregroundMuted,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { viewModel.launchConfirmDeleteNote() },
+                    colors = ButtonDefaults.textButtonColors(contentColor = colors.danger),
+                    modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = viewModel::cancelDeleteConfirmation,
+                    colors = ButtonDefaults.textButtonColors(contentColor = colors.foreground),
+                    modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+                ) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
 }

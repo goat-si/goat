@@ -112,6 +112,17 @@ impl From<FfiRpcRequestSpec> for RpcRequestSpec {
     }
 }
 
+impl From<RpcRequestSpec> for FfiRpcRequestSpec {
+    fn from(spec: RpcRequestSpec) -> Self {
+        Self {
+            environment_id: spec.environment_id,
+            method: spec.method,
+            params_json: spec.params_json,
+            timeout_ms: spec.timeout_ms,
+        }
+    }
+}
+
 /// Logical stream subscription topic across UniFFI.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiStreamTopic {

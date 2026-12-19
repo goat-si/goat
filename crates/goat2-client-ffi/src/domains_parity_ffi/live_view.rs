@@ -13,10 +13,8 @@ pub use super::live_view_types::{
     FfiLiveViewSessionStatus, FfiLiveViewTargetKind, FfiLiveViewTelemetry, FfiPrivacyCurtainReason,
     FfiPrivacyCurtainState,
 };
-use super::wake::{
-    FfiParityDomain, FfiParityRpcRequest, FfiParityStoreError, ParityChangeListener,
-    ParityStoreCell,
-};
+use super::wake::{FfiParityDomain, FfiParityStoreError, ParityChangeListener, ParityStoreCell};
+use crate::rpc_ffi::FfiRpcRequestSpec;
 
 /// Thread-safe UniFFI facade over [`LiveViewStore`] with lock-safe wake signaling.
 #[derive(uniffi::Object)]
@@ -132,7 +130,7 @@ impl LiveViewStoreHandle {
     pub fn build_acquire_control_request(
         &self,
         session_id: String,
-    ) -> Result<FfiParityRpcRequest, FfiParityStoreError> {
+    ) -> Result<FfiRpcRequestSpec, FfiParityStoreError> {
         self.cell
             .read(|store| store.build_acquire_control_request(&session_id))?
             .map(Into::into)
@@ -155,7 +153,7 @@ impl LiveViewStoreHandle {
     pub fn build_release_control_request(
         &self,
         session_id: String,
-    ) -> Result<FfiParityRpcRequest, FfiParityStoreError> {
+    ) -> Result<FfiRpcRequestSpec, FfiParityStoreError> {
         self.cell
             .mutate(
                 |store| store.build_release_control_request(&session_id),

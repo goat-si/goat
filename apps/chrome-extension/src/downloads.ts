@@ -8,6 +8,7 @@
 // - Fail-closed data: URI checks (Part 4-2 2.9d): an active document or program by media type or extension ->
 //   "blocked_executable"; a malformed header or base64 payload, or more than 25 MiB decoded -> "interrupted"
 
+import { DownloadCorrelationWindow } from "./downloadCorrelation.ts";
 import {
   BridgeOperationError,
   PROTOCOL_VERSION,
@@ -177,6 +178,7 @@ export type FilenameListener = (
 ) => boolean | undefined;
 
 export type DownloadChangedListener = (delta: chrome.downloads.DownloadDelta) => void;
+export type DownloadCreatedListener = (item: chrome.downloads.DownloadItem) => void;
 
 export interface DownloadsChromeApi {
   readonly hasDownloadsPermission: () => Promise<boolean>;
@@ -186,6 +188,8 @@ export interface DownloadsChromeApi {
   readonly removeDeterminingFilenameListener: (fn: FilenameListener) => void;
   readonly addChangedListener: (fn: DownloadChangedListener) => void;
   readonly removeChangedListener: (fn: DownloadChangedListener) => void;
+  readonly addCreatedListener?: (fn: DownloadCreatedListener) => void;
+  readonly removeCreatedListener?: (fn: DownloadCreatedListener) => void;
   readonly notifyBlocked?: (title: string, message: string) => void;
 }
 
@@ -210,11 +214,14 @@ export class DownloadGuardManager {
 
   private readonly windows = new Map<number, ActiveGuardWindow>();
   private readonly trackedDownloads = new Map<number, TrackedDownload>();
+  private readonly correlation: DownloadCorrelationWindow;
   private filenameListenerAttached = false;
   private changedListenerAttached = false;
+  private createdListenerAttached = false;
 
   private readonly boundDeterminingFilename: FilenameListener;
   private readonly boundChanged: DownloadChangedListener;
+  private readonly boundCreated: DownloadCreatedListener;
 
   constructor(
     api: DownloadsChromeApi,
@@ -224,8 +231,25 @@ export class DownloadGuardManager {
     this.api = api;
     this.emitDownloadEvent = emitDownloadEvent;
     this.clock = clock;
+    this.correlation = new DownloadCorrelationWindow(clock);
     this.boundDeterminingFilename = (item, suggest) => this.handleDeterminingFilename(item, suggest);
     this.boundChanged = (delta) => this.handleDownloadChanged(delta);
+    this.boundCreated = (item) => {
+      this.correlation.correlateCreatedDownload(item);
+    };
+  }
+
+  recordCdpDownloadWillBegin(params: {
+    readonly tabId: number;
+    readonly guid?: string;
+    readonly url?: string;
+    readonly suggestedFilename?: string;
+  }): void {
+    this.correlation.recordDownloadWillBegin(params);
+  }
+
+  getCorrelatedTabForDownload(downloadId: number): number | undefined {
+    return this.correlation.getCorrelatedDownload(downloadId)?.tabId;
   }
 
   isListenerAttached(): boolean {
@@ -306,6 +330,7 @@ export class DownloadGuardManager {
       this.clock.clearTimeout(existing.timer);
       this.windows.delete(tabId);
     }
+    this.correlation.clearTab(tabId);
     this.detachListenersIfIdle();
   }
 
@@ -315,6 +340,7 @@ export class DownloadGuardManager {
     }
     this.windows.clear();
     this.trackedDownloads.clear();
+    this.correlation.clearAll();
     this.detachListenersIfIdle();
   }
 
@@ -327,12 +353,20 @@ export class DownloadGuardManager {
       this.api.addChangedListener(this.boundChanged);
       this.changedListenerAttached = true;
     }
+    if (!this.createdListenerAttached && typeof this.api.addCreatedListener === "function") {
+      this.api.addCreatedListener(this.boundCreated);
+      this.createdListenerAttached = true;
+    }
   }
 
   private detachListenersIfIdle(): void {
     if (this.filenameListenerAttached && this.windows.size === 0) {
       this.api.removeDeterminingFilenameListener(this.boundDeterminingFilename);
       this.filenameListenerAttached = false;
+    }
+    if (this.createdListenerAttached && this.windows.size === 0) {
+      this.api.removeCreatedListener?.(this.boundCreated);
+      this.createdListenerAttached = false;
     }
     // Keep onChanged attached until all in-flight tracked downloads complete or interrupt.
     if (this.changedListenerAttached && this.windows.size === 0 && this.trackedDownloads.size === 0) {
@@ -345,7 +379,15 @@ export class DownloadGuardManager {
     item: chrome.downloads.DownloadItem,
     suggest: (suggestion?: chrome.downloads.FilenameSuggestion) => void,
   ): boolean | undefined {
-    const active = this.selectLatestActiveWindow();
+    let correlated = this.correlation.consumeCorrelatedDownload(item.id);
+    if (!correlated) {
+      // Chrome may emit downloads.onCreated with an empty filename on redirects; retry correlation now.
+      const lateMatch = this.correlation.correlateCreatedDownload(item);
+      if (lateMatch) {
+        correlated = this.correlation.consumeCorrelatedDownload(item.id) ?? lateMatch;
+      }
+    }
+    const active = this.selectWindowForDownload(correlated?.tabId);
     if (!active) {
       // No active guard window; let Chrome handle unrelated user downloads normally.
       suggest();
@@ -445,6 +487,15 @@ export class DownloadGuardManager {
       }
     }
     return false;
+  }
+
+  private selectWindowForDownload(correlatedTabId: number | undefined): ActiveGuardWindow | undefined {
+    if (correlatedTabId !== undefined) {
+      const now = this.clock.monoNow();
+      const matched = this.windows.get(correlatedTabId);
+      return matched && matched.expiresAtMs >= now ? matched : undefined;
+    }
+    return this.selectLatestActiveWindow();
   }
 
   private selectLatestActiveWindow(): ActiveGuardWindow | undefined {

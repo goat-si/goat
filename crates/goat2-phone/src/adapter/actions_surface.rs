@@ -435,6 +435,6 @@ impl Goat2PhoneAdapter {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "actions_surface_tests.rs"]
 mod tests;

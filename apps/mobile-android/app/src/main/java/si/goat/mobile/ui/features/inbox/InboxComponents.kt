@@ -4,23 +4,24 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.DoneAll
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Snooze
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -28,7 +29,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.core.InboxBucket
@@ -36,65 +41,77 @@ import si.goat.mobile.core.InboxItem
 import si.goat.mobile.core.InboxItemKind
 import si.goat.mobile.ui.components.GoatFilterPill
 import si.goat.mobile.ui.components.GoatSemanticBadge
+import si.goat.mobile.ui.theme.GoatColorTokens
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
+
+internal data class InboxKindBadgeSpec(
+    val label: String,
+    val containerColor: Color,
+    val contentColor: Color,
+)
+
+/**
+ * Pure badge mapping obeying `PHIL-02` (Default Is Silent) & `PHIL-03` (Tactile Monochrome):
+ * - Finished (`RUN_DONE`) rows omit any completion badge (unread emphasis uses SemiBold 600 title).
+ * - Running (`RUN_ACTIVE`) rows stay monochrome ink/surface (zero green status tint).
+ * - Actionable live signals (`APPROVAL`, `DECISION`, `QUESTION`) use `attention`; `FAILURE` uses `danger`.
+ */
+internal fun inboxKindBadgeSpec(
+    kind: InboxItemKind,
+    colors: GoatColorTokens,
+    isResolved: Boolean = false,
+): InboxKindBadgeSpec? = when (kind) {
+    InboxItemKind.APPROVAL -> if (isResolved) {
+        InboxKindBadgeSpec("Approval", colors.groupedCard, colors.foregroundMuted)
+    } else {
+        InboxKindBadgeSpec("Approval", colors.attentionSurface, colors.attention)
+    }
+    InboxItemKind.DECISION -> if (isResolved) {
+        InboxKindBadgeSpec("Decision", colors.groupedCard, colors.foregroundMuted)
+    } else {
+        InboxKindBadgeSpec("Decision", colors.attentionSurface, colors.attention)
+    }
+    InboxItemKind.QUESTION -> if (isResolved) {
+        InboxKindBadgeSpec("Question", colors.groupedCard, colors.foregroundMuted)
+    } else {
+        InboxKindBadgeSpec("Question", colors.attentionSurface, colors.attention)
+    }
+    InboxItemKind.FAILURE -> if (isResolved) {
+        InboxKindBadgeSpec("Failed", colors.groupedCard, colors.foregroundMuted)
+    } else {
+        InboxKindBadgeSpec("Failed", colors.dangerSurface, colors.danger)
+    }
+    InboxItemKind.RUN_ACTIVE -> InboxKindBadgeSpec("Running", colors.groupedCard, colors.foregroundMuted)
+    InboxItemKind.RUN_DONE -> null
+    InboxItemKind.MENTION -> InboxKindBadgeSpec("Update", colors.groupedCard, colors.foregroundMuted)
+}
 
 @Composable
 internal fun InboxBucketBar(
     state: InboxUiState,
     onSelectBucket: (InboxBucket?) -> Unit,
-    onMarkAllRead: () -> Unit,
 ) {
-    val colors = GoatTheme.colors
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        GoatFilterPill(
+            label = "All",
+            selected = state.selectedBucketFilter == null,
+            onClick = { onSelectBucket(null) },
+            count = state.allItems.size,
+        )
+        INBOX_BUCKET_ORDER.forEach { bucket ->
             GoatFilterPill(
-                label = "All",
-                selected = state.selectedBucketFilter == null,
-                onClick = { onSelectBucket(null) },
-                count = state.allItems.size,
+                label = bucket.label,
+                selected = state.selectedBucketFilter == bucket,
+                onClick = { onSelectBucket(bucket) },
+                count = state.countForBucket(bucket),
             )
-            INBOX_BUCKET_ORDER.forEach { bucket ->
-                GoatFilterPill(
-                    label = bucket.label,
-                    selected = state.selectedBucketFilter == bucket,
-                    onClick = { onSelectBucket(bucket) },
-                    count = state.countForBucket(bucket),
-                )
-            }
-        }
-
-        if (state.hasUnreadDone) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-            ) {
-                OutlinedButton(
-                    onClick = onMarkAllRead,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-                    modifier = Modifier.height(GoatTokens.MinTouchTarget),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.DoneAll,
-                        contentDescription = null,
-                        tint = colors.foreground,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        text = "Mark all read",
-                        color = colors.foreground,
-                        style = MaterialTheme.typography.labelMedium,
-                        modifier = Modifier.padding(start = 6.dp),
-                    )
-                }
-            }
         }
     }
 }
@@ -105,9 +122,9 @@ internal fun InboxBucketHeader(
     count: Int,
 ) {
     val colors = GoatTheme.colors
-    val accentColor = when (bucket) {
+    val headerColor = when (bucket) {
         InboxBucket.NEEDS_YOU -> colors.attention
-        InboxBucket.RUNNING -> colors.statusOnline
+        InboxBucket.RUNNING -> colors.foregroundMuted
         InboxBucket.UNREAD_DONE -> colors.foregroundMuted
         InboxBucket.SNOOZED -> colors.foregroundTertiary
     }
@@ -121,7 +138,7 @@ internal fun InboxBucketHeader(
         Text(
             text = bucket.label,
             style = MaterialTheme.typography.labelLarge,
-            color = accentColor,
+            color = headerColor,
         )
         Text(
             text = count.toString(),
@@ -135,6 +152,7 @@ internal fun InboxBucketHeader(
 internal fun InboxItemCard(
     item: InboxItem,
     draftAnswer: String,
+    isInFlight: Boolean = false,
     onOpen: () -> Unit,
     onRespond: (Boolean) -> Unit,
     onDraftAnswerChange: (String) -> Unit,
@@ -145,14 +163,16 @@ internal fun InboxItemCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
-    val (badgeSurface, badgeText, badgeLabel) = when (item.kind) {
-        InboxItemKind.APPROVAL -> Triple(colors.attentionSurface, colors.attention, "Approval")
-        InboxItemKind.DECISION -> Triple(colors.attentionSurface, colors.attention, "Decision")
-        InboxItemKind.QUESTION -> Triple(colors.attentionSurface, colors.attention, "Question")
-        InboxItemKind.FAILURE -> Triple(colors.dangerSurface, colors.danger, "Failed")
-        InboxItemKind.RUN_ACTIVE -> Triple(colors.statusOnlineSurface, colors.statusOnline, "Running")
-        InboxItemKind.RUN_DONE -> Triple(colors.groupedCard, colors.foreground, "Completed")
-        InboxItemKind.MENTION -> Triple(colors.groupedCard, colors.foreground, "Update")
+    val badgeSpec = inboxKindBadgeSpec(
+        kind = item.kind,
+        colors = colors,
+        isResolved = item.resolvedLabel != null,
+    )
+    val isUnreadFinished = item.bucket == InboxBucket.UNREAD_DONE && !item.isRead
+    val titleWeight = when {
+        item.requiresAction || isUnreadFinished -> FontWeight.SemiBold
+        item.isRead -> FontWeight.Normal
+        else -> FontWeight.Medium
     }
 
     Surface(
@@ -171,11 +191,13 @@ internal fun InboxItemCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                GoatSemanticBadge(
-                    label = badgeLabel,
-                    containerColor = badgeSurface,
-                    contentColor = badgeText,
-                )
+                if (badgeSpec != null) {
+                    GoatSemanticBadge(
+                        label = badgeSpec.label,
+                        containerColor = badgeSpec.containerColor,
+                        contentColor = badgeSpec.contentColor,
+                    )
+                }
                 Text(
                     text = item.environmentName,
                     style = MaterialTheme.typography.bodySmall,
@@ -193,7 +215,7 @@ internal fun InboxItemCard(
 
             Text(
                 text = item.title,
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = titleWeight),
                 color = colors.foreground,
             )
             Text(
@@ -204,10 +226,10 @@ internal fun InboxItemCard(
 
             val commandPreview = item.commandPreview
             if (!commandPreview.isNullOrBlank()) {
+                // Borderless recessed code well inside the card (PHIL-01: no box-in-box border soup).
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = colors.groupedCard,
-                    border = BorderStroke(GoatTokens.BorderWidth, colors.border),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
@@ -224,8 +246,8 @@ internal fun InboxItemCard(
             if (item.resolvedLabel != null) {
                 GoatSemanticBadge(
                     label = item.resolvedLabel,
-                    containerColor = colors.statusOnlineSurface,
-                    contentColor = colors.statusOnline,
+                    containerColor = colors.groupedCard,
+                    contentColor = colors.foregroundMuted,
                 )
             }
 
@@ -240,21 +262,26 @@ internal fun InboxItemCard(
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundTertiary,
                     )
-                    OutlinedButton(
+                    Button(
                         onClick = onUnsnooze,
+                        enabled = !isInFlight,
                         shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.secondarySurface,
+                            contentColor = colors.onSecondarySurface,
+                        ),
+                        elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
                         modifier = Modifier.height(GoatTokens.MinTouchTarget),
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.NotificationsActive,
                             contentDescription = null,
-                            tint = colors.foreground,
+                            tint = colors.onSecondarySurface,
                             modifier = Modifier.size(16.dp),
                         )
                         Text(
                             text = "Unsnooze",
-                            color = colors.foreground,
+                            color = colors.onSecondarySurface,
                             modifier = Modifier.padding(start = 6.dp),
                         )
                     }
@@ -263,6 +290,7 @@ internal fun InboxItemCard(
                 InboxQuestionActionBlock(
                     item = item,
                     draftAnswer = draftAnswer,
+                    isInFlight = isInFlight,
                     onDraftAnswerChange = onDraftAnswerChange,
                     onSubmitAnswer = onSubmitAnswer,
                     onSnooze = onSnooze,
@@ -270,10 +298,12 @@ internal fun InboxItemCard(
             } else if (item.requiresAction) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(top = 4.dp),
                 ) {
                     Button(
                         onClick = { onRespond(true) },
+                        enabled = !isInFlight,
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = colors.primary,
@@ -281,27 +311,51 @@ internal fun InboxItemCard(
                         ),
                         modifier = Modifier.height(GoatTokens.MinTouchTarget),
                     ) {
-                        Text(text = "Approve")
+                        if (item.requiresBiometricProtection()) {
+                            Icon(
+                                imageVector = Icons.Outlined.Lock,
+                                contentDescription = null,
+                                tint = colors.onPrimary,
+                                modifier = Modifier
+                                    .padding(end = 6.dp)
+                                    .size(15.dp),
+                            )
+                        }
+                        Text(text = if (isInFlight) "Working..." else "Approve")
                     }
-                    OutlinedButton(
+                    Button(
                         onClick = { onRespond(false) },
+                        enabled = !isInFlight,
                         shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.secondarySurface,
+                            contentColor = colors.onSecondarySurface,
+                        ),
+                        elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
                         modifier = Modifier.height(GoatTokens.MinTouchTarget),
                     ) {
-                        Text(text = "Deny", color = colors.foreground)
+                        Text(text = "Deny", color = colors.onSecondarySurface)
                     }
-                    OutlinedButton(
+                    Button(
                         onClick = onSnooze,
+                        enabled = !isInFlight,
                         shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-                        modifier = Modifier.height(GoatTokens.MinTouchTarget),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.secondarySurface,
+                            contentColor = colors.foregroundMuted,
+                        ),
+                        elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
+                        contentPadding = PaddingValues(0.dp),
+                        modifier = Modifier
+                            .size(GoatTokens.MinTouchTarget)
+                            .widthIn(min = GoatTokens.MinTouchTarget)
+                            .semantics { contentDescription = "Snooze item" },
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Snooze,
-                            contentDescription = "Snooze item",
+                            contentDescription = null,
                             tint = colors.foregroundMuted,
-                            modifier = Modifier.size(16.dp),
+                            modifier = Modifier.size(18.dp),
                         )
                     }
                 }
@@ -310,21 +364,31 @@ internal fun InboxItemCard(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    OutlinedButton(
+                    Button(
                         onClick = onMarkRead,
+                        enabled = !isInFlight,
                         shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.secondarySurface,
+                            contentColor = colors.onSecondarySurface,
+                        ),
+                        elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
                         modifier = Modifier.height(GoatTokens.MinTouchTarget),
                     ) {
-                        Text(text = "Mark read", color = colors.foreground)
+                        Text(text = "Mark read", color = colors.onSecondarySurface)
                     }
-                    OutlinedButton(
+                    Button(
                         onClick = onSnooze,
+                        enabled = !isInFlight,
                         shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.secondarySurface,
+                            contentColor = colors.onSecondarySurface,
+                        ),
+                        elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
                         modifier = Modifier.height(GoatTokens.MinTouchTarget),
                     ) {
-                        Text(text = "Snooze", color = colors.foreground)
+                        Text(text = "Snooze", color = colors.onSecondarySurface)
                     }
                 }
             }
@@ -336,6 +400,7 @@ internal fun InboxItemCard(
 private fun InboxQuestionActionBlock(
     item: InboxItem,
     draftAnswer: String,
+    isInFlight: Boolean,
     onDraftAnswerChange: (String) -> Unit,
     onSubmitAnswer: (String?) -> Unit,
     onSnooze: () -> Unit,
@@ -350,13 +415,22 @@ private fun InboxQuestionActionBlock(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 item.answerOptions.forEach { option ->
-                    OutlinedButton(
+                    Button(
                         onClick = { onSubmitAnswer(option) },
+                        enabled = !isInFlight,
                         shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.secondarySurface,
+                            contentColor = colors.onSecondarySurface,
+                        ),
+                        elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
                         modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                     ) {
-                        Text(text = option, color = colors.foreground, style = MaterialTheme.typography.labelMedium)
+                        Text(
+                            text = option,
+                            color = colors.onSecondarySurface,
+                            style = MaterialTheme.typography.labelMedium,
+                        )
                     }
                 }
             }
@@ -369,6 +443,7 @@ private fun InboxQuestionActionBlock(
             OutlinedTextField(
                 value = draftAnswer,
                 onValueChange = onDraftAnswerChange,
+                enabled = !isInFlight,
                 placeholder = { Text("Type custom answer") },
                 singleLine = true,
                 colors = OutlinedTextFieldDefaults.colors(
@@ -377,10 +452,13 @@ private fun InboxQuestionActionBlock(
                     focusedTextColor = colors.foreground,
                     unfocusedTextColor = colors.foreground,
                 ),
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = GoatTokens.MinTouchTarget),
             )
             Button(
                 onClick = { onSubmitAnswer(null) },
+                enabled = !isInFlight,
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = colors.primary,
@@ -390,17 +468,26 @@ private fun InboxQuestionActionBlock(
             ) {
                 Text(text = "Answer")
             }
-            OutlinedButton(
+            Button(
                 onClick = onSnooze,
+                enabled = !isInFlight,
                 shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-                modifier = Modifier.height(GoatTokens.MinTouchTarget),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.secondarySurface,
+                    contentColor = colors.foregroundMuted,
+                ),
+                elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
+                contentPadding = PaddingValues(0.dp),
+                modifier = Modifier
+                    .size(GoatTokens.MinTouchTarget)
+                    .widthIn(min = GoatTokens.MinTouchTarget)
+                    .semantics { contentDescription = "Snooze question" },
             ) {
                 Icon(
                     imageVector = Icons.Outlined.Snooze,
-                    contentDescription = "Snooze question",
+                    contentDescription = null,
                     tint = colors.foregroundMuted,
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.size(18.dp),
                 )
             }
         }

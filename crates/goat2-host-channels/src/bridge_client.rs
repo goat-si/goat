@@ -67,6 +67,7 @@ fn now_ms() -> u64 {
 }
 fn plat_str(p: ChannelPlatform) -> &'static str {
     match p {
+        ChannelPlatform::Sidecar => "sidecar",
         ChannelPlatform::Slack => "slack",
         ChannelPlatform::Discord => "discord",
         ChannelPlatform::Telegram => "telegram",
@@ -620,6 +621,11 @@ impl BridgeHttpClient {
         ch: Option<&str>,
     ) -> Result<BridgeOAuthInit, BridgeError> {
         let path = match plat {
+            ChannelPlatform::Sidecar => {
+                return Err(BridgeError::InvalidRequest(
+                    "Sidecar slots never use the channels bridge".into(),
+                ));
+            }
             ChannelPlatform::Slack => "/v1/channels/slack/oauth/init",
             ChannelPlatform::Discord => "/v1/channels/discord/oauth/init",
             ChannelPlatform::Telegram => {
@@ -672,6 +678,9 @@ impl BridgeHttpClient {
             h.get("bindingVersion").and_then(Value::as_u64),
         );
         match plat {
+            ChannelPlatform::Sidecar => Err(BridgeError::InvalidRequest(
+                "Sidecar slots never use the channels bridge".into(),
+            )),
             ChannelPlatform::Slack => {
                 let exp_in = h
                     .get("expiresIn")
@@ -805,6 +814,11 @@ impl BridgeHttpClient {
         args: Value,
     ) -> Result<Value, BridgeError> {
         let path = match connection.platform {
+            ChannelPlatform::Sidecar => {
+                return Err(BridgeError::InvalidRequest(
+                    "Sidecar slots never use the channels bridge".into(),
+                ));
+            }
             ChannelPlatform::Discord => "/v1/channels/discord/tools",
             ChannelPlatform::Telegram => "/v1/channels/telegram/tools",
             ChannelPlatform::Slack => {
@@ -845,6 +859,11 @@ impl BridgeHttpClient {
         payload: Value,
     ) -> Result<Value, BridgeError> {
         let path = match plat {
+            ChannelPlatform::Sidecar => {
+                return Err(BridgeError::InvalidRequest(
+                    "Sidecar slots never use the channels bridge".into(),
+                ));
+            }
             ChannelPlatform::Discord => "/v1/channels/discord/send",
             ChannelPlatform::Telegram => "/v1/channels/telegram/send",
             ChannelPlatform::Slack => {

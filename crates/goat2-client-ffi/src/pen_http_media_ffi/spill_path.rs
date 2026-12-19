@@ -389,7 +389,7 @@ impl PinnedCacheRoot {
         Ok((file, len))
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn staging_path_for_test(&self, tmp_name: &str) -> PathBuf {
         self.pinned_root_path.join(STAGING_DIR_NAME).join(tmp_name)
     }

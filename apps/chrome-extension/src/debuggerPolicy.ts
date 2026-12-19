@@ -17,11 +17,13 @@ export const CAPTURE_SCREENSHOT_TIMEOUT_MS = 3_000;
 export const MAX_IFRAMES_PER_TAB = 100;
 export const MAX_OOPIF_DEPTH = 5;
 export const ORPHAN_RECONCILE_GRACE_MS = 10_000;
+export const SW_RECOVERY_PROBE_TIMEOUT_MS = 1_500;
 
 export type TabDebuggerState =
   | "detached_idle"
   | "attached"
   | "reattaching"
+  | "withheld"
   | "user_in_control"
   | "devtools_open"
   | "closed";
@@ -48,6 +50,9 @@ export interface DebuggerChromeApi {
   readonly getWindow: (windowId: number) => Promise<chrome.windows.Window | null>;
   readonly isAllowedFileSchemeAccess: () => Promise<boolean>;
   readonly getExtensionId: () => string;
+  readonly isDrivenTab?: (tabId: number) => boolean;
+  readonly mitigateForeignExtensionIframes?: (tabId: number) => Promise<number>;
+  readonly restoreForeignExtensionIframes?: (tabId: number) => Promise<void>;
 }
 
 export interface DebuggerManagerCallbacks {
@@ -56,6 +61,14 @@ export interface DebuggerManagerCallbacks {
   readonly emitHumanYield: (frame: HumanYieldFrame) => void;
   readonly emitTabRemoved: (frame: TabRemovedFrame) => void;
   readonly onAttachedTabsChanged?: (attachedTabIds: readonly number[]) => void;
+  readonly onUserCanceledChanged?: (userCanceledTabIds: readonly number[]) => void;
+  readonly onWithheldTabsChanged?: (withheldTabIds: readonly number[]) => void;
+  readonly onDownloadWillBegin?: (info: {
+    readonly tabId: number;
+    readonly guid?: string;
+    readonly url?: string;
+    readonly suggestedFilename?: string;
+  }) => void;
   readonly onCdpNetworkInspect?: (
     tabId: number,
     method: string,

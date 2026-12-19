@@ -195,7 +195,7 @@ quick-boot snapshots, 9.4 GB Gradle caches and 5.4 GB DerivedData. Rules:
   Gradle builds inside the worktree. Both are removed with the lane (`scripts/sweep-lane.sh`).
 - **Anything you created, you delete.** A simulator/AVD a task had to create (a specific OS/device not covered by the two
   shared ones) is deleted by that task when it ends (`xcrun simctl delete <id>`, `avdmanager delete avd -n <name>`).
-- **Mobile PRs boot the simulator and show it (owner 2026-12-08).** #4433 changed only
+- **Mobile and native app PRs show the app from their head (owner 2026-12-08, native apps 2026-12-19).** #4433 changed only
   `apps/mobile/src/i18n/safeGT.ts` and its Hermes splash-screen crash reached TestFlight. Every PR that changes production
   code under `apps/mobile/` (`src/**`, `modules/**`, `plugins/**`, `app.config.*`, `index.*`, assets, package and
   build config; tests, `__tests__`, Markdown and the `modules/*/go` bridge are exempt) boots `GOAT Dev iPhone` (or
@@ -205,10 +205,17 @@ quick-boot snapshots, 9.4 GB Gradle caches and 5.4 GB DerivedData. Rules:
   `scripts/pr-evidence-upload.sh <pr-number> <png>` run from that head (for a fork without push access, a maintainer
   boots the head and uploads). The PR Evidence check fails these PRs with
   `missing_mobile_simulator_screenshot` until evidence for the current head is there: after every push, boot and upload
-  again, so the final head carries its own proof when it merges. Any other image or a "no UI change" comment does not
-  count. Never ask
-  for or apply `ui-screenshot-waived` on a mobile runtime, i18n, UI or startup change: it is only for test or refactor PRs
-  with zero runtime change. TestFlight uploads add the Release-build gate in
+  again, so the final head carries its own proof when it merges. Native app PRs get the same head-tied check on every
+  base branch, stacked trunks included: a PR numbered from the cutoff in `.github/scripts/pr-evidence.cjs` that changes
+  production files under `apps/mobile-ios/` or `apps/mobile-android/` (all files except `apps/mobile-ios/Tests/**`,
+  Android test source sets (a module's `src/test/` or `src/androidTest/`, or the same name plus a capitalised variant such as
+  `src/testPreviewDebug/`), Markdown and `.gitignore`, so the Gradle wrapper and variant main source sets such as
+  `src/debug` count) uploads the
+  changed screen in Light and Dark from its current head with `scripts/pr-evidence-upload.sh`, captured on
+  `GOAT Dev iPhone` or the `goat-dev` emulator, or rendered headless from the head and labelled headless when the screen
+  is not reachable yet. It fails with `missing_native_screenshot` until that upload exists. Any other image or a "no UI change"
+  comment does not count. Never ask for or apply `ui-screenshot-waived` on a mobile or native runtime, i18n, UI or startup
+  change: it is only for test or refactor PRs with zero runtime change. TestFlight uploads add the Release-build gate in
   `docs/operations/mobile-testflight-goat2.md`.
 - **Simulator and emulator runs pair to an isolated GOAT Dev host and show the changed screen (owner 2026-12-10).**
   Screenshots of the first screen proved nothing. Every Simulator/emulator E2E pairs the shared device to a scratch,
@@ -370,6 +377,6 @@ Every agent and reviewer editing `apps/web`, `apps/desktop`, `apps/mobile`, `pac
 ## Issues, pull requests, branch & security hygiene
 
 - **Branches:** `goat2` is the default branch and single integration line for GOAT 2 (Rust + pnpm + Go `pen/`; `dev` is GOAT 1 maintenance only). Stacked child PRs targeting another open PR's head are retargeted to `goat2` once the parent lands.
-- **PR contract & merge-union checks:** fill `.github/PULL_REQUEST_TEMPLATE.md` (`Summary`, `Verification` with exact commands/results — never claim unrun suites passed — `Checklist`). A PR that changes UI code (`apps/web`, `apps/desktop`, `packages/bot-face`, `packages/provider-icons`, `packages/agent-cursor`) shows the changed UI from its head in the PR description: drag in a screenshot or short video, or run `scripts/pr-evidence-upload.sh <pr-number> <file>` from that head; never commit screenshots to the branch (the PR Evidence check; a maintainer may waive it with `ui-screenshot-waived` or a "no UI change" comment). Mobile production PRs need the Release Hermes iOS Simulator proof on the final head instead (section 8). Watch downward-only ratchets (`pnpm check:ratchets`, `scripts/check-layers.py --manifests`) and exhaustive unions across concurrent branches; gate combined batch tips (`scripts/lane-merge.sh --batch`).
+- **PR contract & merge-union checks:** fill `.github/PULL_REQUEST_TEMPLATE.md` (`Summary`, `Verification` with exact commands/results — never claim unrun suites passed — `Checklist`). A PR that changes UI code (`apps/web`, `apps/desktop`, `packages/bot-face`, `packages/provider-icons`, `packages/agent-cursor`) shows the changed UI from its head in the PR description: drag in a screenshot or short video, or run `scripts/pr-evidence-upload.sh <pr-number> <file>` from that head; never commit screenshots to the branch (the PR Evidence check; a maintainer may waive it with `ui-screenshot-waived` or a "no UI change" comment). Mobile production PRs (`apps/mobile`) need the Release Hermes iOS Simulator proof on the final head instead, and native app PRs (`apps/mobile-ios`, `apps/mobile-android`, on any base branch) need an upload of the changed screen in Light and Dark from the final head (section 8). Watch downward-only ratchets (`pnpm check:ratchets`, `scripts/check-layers.py --manifests`) and exhaustive unions across concurrent branches; gate combined batch tips (`scripts/lane-merge.sh --batch`).
 - **Security & workflow trust boundaries:** pre-disclosure security working notes belong only in scratch space (`~/.cache/goat2/scratch/` or `mktemp -d`), never in tracked directories. GitHub Actions edits must use least-privilege `permissions:`, `persist-credentials: false`, expressions passed via `env:` (never raw `${{ ... }}` in `run:`), and zero untrusted PR-head execution on self-hosted runners or with write tokens.
 - Authoritative governance and contributor rules: [`CONTRIBUTING.md`](./CONTRIBUTING.md) and [`MAINTAINERS.md`](./MAINTAINERS.md).

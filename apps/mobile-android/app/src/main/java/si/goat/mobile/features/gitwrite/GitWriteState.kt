@@ -29,11 +29,16 @@ sealed interface PendingConfirmationIntent {
     data class Stash(val message: String?, val includeUntracked: Boolean) : PendingConfirmationIntent
 }
 
-/** Active destructive confirmation dialog state including explicit arming. */
+/** Active destructive confirmation dialog state including explicit affected targets and arming. */
 data class ActiveConfirmationDialogState(
     val challenge: GitConfirmationChallenge,
     val intent: PendingConfirmationIntent,
     val isArmed: Boolean = false,
+    val affectedPaths: List<String> = emptyList(),
+    val branchName: String = "",
+    val repoPath: String = "",
+    val environmentId: String = "",
+    val dialogErrorMessage: String? = null,
 )
 
 /** Picker sheet section between Branches and Worktrees. */
@@ -54,11 +59,14 @@ data class BranchWorktreePickerState(
     val newWorktreeBranch: String = "",
     val newWorktreePath: String = "",
     val newWorktreeBaseRef: String = "",
+    val sheetErrorMessage: String? = null,
 )
 
 /** Immutable UI state snapshot emitted by [GitWriteViewModel]. */
 data class GitWriteUiState(
     val loadState: GitWriteLoadState = GitWriteLoadState.Idle,
+    val lastLoadedRepoPath: String? = null,
+    val lastLoadedEnvironmentId: String? = null,
     val selectedStagePaths: Set<String> = emptySet(),
     val selectedUnstagePaths: Set<String> = emptySet(),
     val commitDraft: GitCommitDraft = GitCommitDraft(),

@@ -1,7 +1,6 @@
 package si.goat.mobile.ui.workspace
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -40,7 +40,8 @@ import si.goat.mobile.ui.theme.GoatTokens
  * Shared 52dp top bar across Bots, Threads, Inbox, and Library tabs.
  *
  * Leading account button (`48dp` slot), centered title, and trailing action (`48dp` slot) keep
- * identical geometry on every tab so switching tabs never shifts chrome.
+ * identical geometry on every tab so switching tabs never shifts chrome (`PHIL-04`).
+ * Top-bar icons stay flat and borderless monochrome (`DESIGN.md` §3.4 NO 5).
  */
 @Composable
 fun WorkspaceTabHeader(
@@ -71,16 +72,15 @@ fun WorkspaceTabHeader(
             Box(
                 modifier = Modifier
                     .size(GoatTokens.MinTouchTarget)
-                    .semantics { contentDescription = accountDescription }
+                    .semantics(mergeDescendants = true) { contentDescription = accountDescription }
                     .clickable(role = Role.Button, onClick = onOpenAccount),
                 contentAlignment = Alignment.CenterStart,
             ) {
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(34.dp)
                         .clip(CircleShape)
-                        .background(colors.groupedCard)
-                        .border(GoatTokens.BorderWidth, colors.border, CircleShape),
+                        .background(colors.groupedCard),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -139,24 +139,43 @@ fun WorkspaceHeaderIconButton(
     Box(
         modifier = modifier
             .size(GoatTokens.MinTouchTarget)
-            .semantics { this.contentDescription = contentDescription }
+            .semantics(mergeDescendants = true) { this.contentDescription = contentDescription }
             .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.CenterEnd,
     ) {
-        Box(
+        Icon(
+            painter = painterResource(iconRes),
+            contentDescription = null,
+            tint = colors.foreground,
             modifier = Modifier
-                .size(38.dp)
-                .clip(CircleShape)
-                .background(colors.card)
-                .border(GoatTokens.BorderWidth, colors.border, CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                painter = painterResource(iconRes),
-                contentDescription = null,
-                tint = colors.foreground,
-                modifier = Modifier.size(18.dp),
-            )
-        }
+                .padding(end = 4.dp)
+                .size(20.dp),
+        )
+    }
+}
+
+@Composable
+fun WorkspaceHeaderIconButton(
+    imageVector: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = GoatTheme.colors
+    Box(
+        modifier = modifier
+            .size(GoatTokens.MinTouchTarget)
+            .semantics(mergeDescendants = true) { this.contentDescription = contentDescription }
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.CenterEnd,
+    ) {
+        Icon(
+            imageVector = imageVector,
+            contentDescription = null,
+            tint = colors.foreground,
+            modifier = Modifier
+                .padding(end = 4.dp)
+                .size(20.dp),
+        )
     }
 }

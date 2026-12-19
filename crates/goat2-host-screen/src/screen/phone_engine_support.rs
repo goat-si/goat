@@ -222,7 +222,8 @@ pub(super) fn policy_code(code: &str) -> &str {
         | "input_busy"
         | "window_offscreen_transition"
         | "uiautomation_connect_failed"
-        | "deadline_exceeded" => code,
+        | "deadline_exceeded"
+        | "developer_mode_disabled" => code,
         _ => "policy_denied",
     }
 }
@@ -246,7 +247,9 @@ pub(super) fn classify_diagnostic_cause(receipt: &CommandReceipt) -> &'static st
         text.push_str(&field.to_ascii_lowercase());
     }
 
-    if text.contains("dex_not_bundled")
+    if goat2_phone::is_developer_mode_disabled_text(&text) {
+        "developer_mode_disabled"
+    } else if text.contains("dex_not_bundled")
         || (text.contains("dex")
             && (text.contains("not bundled")
                 || text.contains("missing")
@@ -300,6 +303,7 @@ fn log_unclassified_receipt(raw_code: &str, receipt: &CommandReceipt) {
         "policy_denied" => "policy_denied",
         "window_offscreen_transition" => "window_offscreen_transition",
         "uiautomation_connect_failed" => "uiautomation_connect_failed",
+        "developer_mode_disabled" => "developer_mode_disabled",
         _ => "unrecognized_code",
     };
     let verdict: &'static str = match receipt.verdict {
@@ -346,7 +350,7 @@ pub(super) fn map_receipt(
         }
         (CommandVerdict::Refused, ActionEffect::NotSent)
         | (CommandVerdict::Confirmed, ActionEffect::NotSent) => {
-            let raw = match receipt.error_code.as_deref() {
+            let mut raw = match receipt.error_code.as_deref() {
                 Some("policy_denied") => policy_code(
                     receipt
                         .detail
@@ -357,6 +361,14 @@ pub(super) fn map_receipt(
                 Some(code) => code,
                 None => "phone_refused",
             };
+            if goat2_phone::is_developer_mode_disabled_code(raw)
+                || (matches!(
+                    raw,
+                    "transport_error" | "mount_failed" | "command_failed" | "phone_refused"
+                ) && classify_diagnostic_cause(&receipt) == "developer_mode_disabled")
+            {
+                raw = goat2_phone::DEVELOPER_MODE_DISABLED_CODE;
+            }
             if raw == "transport_error" || static_refusal_info(raw).0 == "phone_refused" {
                 log_unclassified_receipt(raw, &receipt);
             }
@@ -481,16 +493,41 @@ pub(super) fn reconcile_describe_summary(
     }
 }
 
-pub(super) fn find_device_match<'a>(
+fn strip_android_transport_prefix(requested: &str) -> Option<&str> {
+    let trimmed = requested.trim();
+    for prefix in ["android:", "adb:"] {
+        if let Some(head) = trimmed.get(..prefix.len())
+            && head.eq_ignore_ascii_case(prefix)
+        {
+            let rest = trimmed[prefix.len()..].trim();
+            if !rest.is_empty() {
+                return Some(rest);
+            }
+        }
+    }
+    None
+}
+
+fn match_device_in<'a>(
     devices: &'a [DeviceDescriptor],
     requested: &str,
+    android_only: bool,
 ) -> Option<&'a DeviceDescriptor> {
+    let eligible = |d: &&DeviceDescriptor| {
+        !android_only
+            || matches!(
+                d.platform,
+                goat2_phone::Platform::AndroidEmulator | goat2_phone::Platform::PhysicalAndroid
+            )
+    };
     devices
         .iter()
+        .filter(eligible)
         .find(|d| d.device_id == requested)
         .or_else(|| {
             devices
                 .iter()
+                .filter(eligible)
                 .find(|d| d.device_id.eq_ignore_ascii_case(requested))
         })
         .or_else(|| {
@@ -505,6 +542,17 @@ pub(super) fn find_device_match<'a>(
                 Some(first)
             }
         })
+}
+
+pub(super) fn find_device_match<'a>(
+    devices: &'a [DeviceDescriptor],
+    requested: &str,
+) -> Option<&'a DeviceDescriptor> {
+    let trimmed = requested.trim();
+    match_device_in(devices, trimmed, false).or_else(|| {
+        strip_android_transport_prefix(trimmed)
+            .and_then(|stripped| match_device_in(devices, stripped, true))
+    })
 }
 
 #[cfg(test)]

@@ -89,6 +89,34 @@ use zeroize::Zeroize;
 /// Request ids cancelled before their request reached Rust (a cancel that overtook the queued start), kept so that
 /// start fails `canceled`. Ids are unique per JS runtime; the oldest are forgotten first.
 const MAX_EARLY_CANCELS: usize = 256;
+/// Hard ceiling on simultaneously tracked in-flight HTTP/media requests so runaway callers cannot OOM.
+const MAX_RUNNING_OPS: usize = 256;
+const RUNTIME_SHUTDOWN_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
+
+fn shutdown_runtime_safely(rt: Runtime) {
+    if Handle::try_current().is_ok() {
+        // Never drop or shut down a Tokio Runtime on a Tokio worker thread (Tokio panics).
+        // Offload teardown onto a dedicated OS thread with a bounded timeout.
+        let slot = Arc::new(Mutex::new(Some(rt)));
+        let worker_slot = Arc::clone(&slot);
+        if std::thread::Builder::new()
+            .name("goat-pen-http-drop".into())
+            .spawn(move || {
+                if let Some(rt) = lock(&worker_slot).take() {
+                    rt.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT);
+                }
+            })
+            .is_err()
+        {
+            // Safe non-blocking fallback when OS thread creation fails inside Tokio: never panics or leaks.
+            if let Some(rt) = lock(&slot).take() {
+                rt.shutdown_background();
+            }
+        }
+    } else {
+        rt.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT);
+    }
+}
 
 #[derive(Default)]
 struct OpTable {
@@ -126,7 +154,7 @@ struct Inner {
 impl Drop for Inner {
     fn drop(&mut self) {
         if let Some(rt) = lock(&self.runtime).take() {
-            rt.shutdown_background();
+            shutdown_runtime_safely(rt);
         }
     }
 }
@@ -137,6 +165,10 @@ impl Inner {
             return Err(stopped());
         }
         let mut rt = lock(&self.runtime);
+        // Re-check under the runtime lock so shutdown() cannot race past runtime creation and leak threads.
+        if self.shut.load(Ordering::Acquire) {
+            return Err(stopped());
+        }
         if let Some(rt) = rt.as_ref() {
             return Ok(rt.handle().clone());
         }
@@ -204,6 +236,13 @@ impl Inner {
         }
         if ops.running.contains_key(id) {
             return Err(invalid("duplicate requestId"));
+        }
+        if ops.running.len() >= MAX_RUNNING_OPS {
+            return Err(PenHttpFailure::new(
+                PenHttpFailureKind::OwnerBusy,
+                None,
+                "too many in-flight HTTP operations",
+            ));
         }
         let cancel = Cancel::new();
         ops.running.insert(id.to_owned(), cancel.clone());
@@ -565,11 +604,16 @@ impl PenHttpMedia {
 
     /// Cancels every request, stops the proxy and empties the pool; later requests fail `canceled`. Idempotent.
     pub fn shutdown(&self) {
+        // Also tears down the Tokio runtime safely (offloading off Tokio worker threads if called reentrantly).
         let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
             if self.inner.shut.swap(true, Ordering::AcqRel) {
                 return;
             }
-            let running: Vec<Cancel> = lock(&self.inner.ops).running.values().cloned().collect();
+            let running: Vec<Cancel> = {
+                let mut ops = lock(&self.inner.ops);
+                ops.early.clear();
+                ops.running.values().cloned().collect()
+            };
             for c in running {
                 c.cancel();
             }
@@ -577,6 +621,11 @@ impl PenHttpMedia {
                 proxy.shutdown();
             }
             self.inner.pool.evict();
+            self.inner.dialer.clear();
+            let runtime = lock(&self.inner.runtime).take();
+            if let Some(rt) = runtime {
+                shutdown_runtime_safely(rt);
+            }
         }));
     }
 

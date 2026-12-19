@@ -19,6 +19,9 @@ class DiagnosticsViewModel(
 
     private val loadGeneration = AtomicLong(0L)
 
+    @Volatile
+    private var lastLoadedSnapshot: DiagnosticsBundleSnapshot? = null
+
     private fun tryAcquireActionLock(clearPendingConfirmation: Boolean = false): Boolean {
         var acquired = false
         _uiState.update { state ->
@@ -52,11 +55,15 @@ class DiagnosticsViewModel(
             when (val res = service.loadDiagnostics()) {
                 is M4CResult.Failure -> {
                     if (gen != loadGeneration.get()) return@launch
-                    _uiState.update { it.copy(loadState = DiagnosticsLoadState.Failed(res.error.message)) }
+                    _uiState.update {
+                        it.copy(loadState = DiagnosticsLoadState.Failed(DiagnosticsRedactor.redact(res.error.message)))
+                    }
                 }
                 is M4CResult.Success -> {
                     if (gen != loadGeneration.get()) return@launch
-                    _uiState.update { it.copy(loadState = DiagnosticsLoadState.Loaded(res.value.sanitized())) }
+                    val sanitized = res.value.sanitized()
+                    lastLoadedSnapshot = sanitized
+                    _uiState.update { it.copy(loadState = DiagnosticsLoadState.Loaded(sanitized)) }
                 }
             }
         }
@@ -68,24 +75,37 @@ class DiagnosticsViewModel(
             try {
                 when (val exported = service.buildRedactedExport()) {
                     is M4CResult.Failure -> _uiState.update {
-                        it.copy(actionErrorMessage = exported.error.message)
+                        it.copy(actionErrorMessage = DiagnosticsRedactor.redact(exported.error.message))
                     }
                     is M4CResult.Success -> {
-                        when (val verified = DiagnosticsRedactor.safeRedactedExport(exported.value.payload)) {
+                        when (
+                            val verified = RedactedDiagnosticsExport.createVerified(
+                                filename = exported.value.safeFilename,
+                                rawPayload = exported.value.payload,
+                            )
+                        ) {
                             is M4CResult.Failure -> _uiState.update {
-                                it.copy(actionErrorMessage = verified.error.message)
+                                it.copy(actionErrorMessage = DiagnosticsRedactor.redact(verified.error.message))
                             }
                             is M4CResult.Success -> {
-                                val safeBundle = RedactedDiagnosticsExport(
-                                    filename = DiagnosticsRedactor.sanitizeFilename(exported.value.filename),
-                                    payload = verified.value,
-                                )
-                                copyToClipboard(safeBundle.payload)
-                                _uiState.update {
-                                    it.copy(
-                                        lastExportedBundle = safeBundle,
-                                        statusBannerMessage = "Copied redacted bundle (${safeBundle.lineCount} lines; secrets scrubbed).",
-                                    )
+                                val safeBundle = verified.value
+                                val copyResult = runCatching { copyToClipboard(safeBundle.payload) }
+                                if (copyResult.isFailure) {
+                                    val detail = copyResult.exceptionOrNull()?.message ?: "clipboard unavailable"
+                                    _uiState.update {
+                                        it.copy(
+                                            actionErrorMessage = DiagnosticsRedactor.redact(
+                                                "Could not copy diagnostics bundle: $detail",
+                                            ),
+                                        )
+                                    }
+                                } else {
+                                    _uiState.update {
+                                        it.copy(
+                                            lastExportedBundle = safeBundle,
+                                            statusBannerMessage = "Copied redacted bundle (${safeBundle.lineCount} lines; secrets scrubbed).",
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -103,18 +123,20 @@ class DiagnosticsViewModel(
             try {
                 when (val exported = service.buildRedactedExport()) {
                     is M4CResult.Failure -> _uiState.update {
-                        it.copy(actionErrorMessage = exported.error.message)
+                        it.copy(actionErrorMessage = DiagnosticsRedactor.redact(exported.error.message))
                     }
                     is M4CResult.Success -> {
-                        when (val verified = DiagnosticsRedactor.safeRedactedExport(exported.value.payload)) {
+                        when (
+                            val verified = RedactedDiagnosticsExport.createVerified(
+                                filename = exported.value.safeFilename,
+                                rawPayload = exported.value.payload,
+                            )
+                        ) {
                             is M4CResult.Failure -> _uiState.update {
-                                it.copy(actionErrorMessage = verified.error.message)
+                                it.copy(actionErrorMessage = DiagnosticsRedactor.redact(verified.error.message))
                             }
                             is M4CResult.Success -> {
-                                val safeBundle = RedactedDiagnosticsExport(
-                                    filename = DiagnosticsRedactor.sanitizeFilename(exported.value.filename),
-                                    payload = verified.value,
-                                )
+                                val safeBundle = verified.value
                                 _uiState.update {
                                     it.copy(
                                         lastExportedBundle = safeBundle,
@@ -150,22 +172,28 @@ class DiagnosticsViewModel(
 
     fun confirmClearVolatileCache() {
         if (!tryAcquireActionLock(clearPendingConfirmation = true)) return
-        loadGeneration.incrementAndGet()
         scope.launch {
             try {
                 when (val res = service.clearVolatileCache()) {
                     is M4CResult.Failure -> _uiState.update {
-                        it.copy(actionErrorMessage = res.error.message)
+                        it.copy(actionErrorMessage = DiagnosticsRedactor.redact(res.error.message))
                     }
                     is M4CResult.Success -> {
-                        loadGeneration.incrementAndGet()
+                        val sanitizedStorage = res.value.sanitized()
                         _uiState.update { state ->
-                            val updatedLoad = (state.loadState as? DiagnosticsLoadState.Loaded)?.let { loaded ->
-                                DiagnosticsLoadState.Loaded(loaded.snapshot.copy(storage = res.value))
-                            } ?: state.loadState
+                            val baseSnapshot = (state.loadState as? DiagnosticsLoadState.Loaded)?.snapshot
+                                ?: lastLoadedSnapshot
+                            val nextLoadState = if (baseSnapshot != null) {
+                                loadGeneration.incrementAndGet()
+                                val updated = baseSnapshot.copy(storage = sanitizedStorage).sanitized()
+                                lastLoadedSnapshot = updated
+                                DiagnosticsLoadState.Loaded(updated)
+                            } else {
+                                state.loadState
+                            }
                             state.copy(
-                                loadState = updatedLoad,
-                                statusBannerMessage = "Cleared volatile cache. Preserved ${res.value.pairedMachineCredentialsCount} paired host credential(s).",
+                                loadState = nextLoadState,
+                                statusBannerMessage = "Cleared volatile cache. Preserved ${sanitizedStorage.pairedMachineCredentialsCount} paired host credential(s).",
                             )
                         }
                     }

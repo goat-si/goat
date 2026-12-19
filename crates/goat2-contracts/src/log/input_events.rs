@@ -79,6 +79,17 @@ pub enum InputSource {
         user_id: String,
         message_id: String,
     },
+    /// A message relayed by a loopback sidecar slot from an unlinked external sender.
+    Sidecar {
+        slot_id: String,
+        sender_id: String,
+        /// The sidecar's conversation id, when the event named one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        conversation_id: Option<String>,
+        /// The host's restart-durable dedup key of the event.
+        event_key: String,
+    },
 }
 
 impl InputSource {
@@ -86,7 +97,11 @@ impl InputSource {
     pub fn is_human(&self) -> bool {
         matches!(
             self,
-            Self::User | Self::Slack { .. } | Self::Discord { .. } | Self::Telegram { .. }
+            Self::User
+                | Self::Slack { .. }
+                | Self::Discord { .. }
+                | Self::Telegram { .. }
+                | Self::Sidecar { .. }
         )
     }
 }

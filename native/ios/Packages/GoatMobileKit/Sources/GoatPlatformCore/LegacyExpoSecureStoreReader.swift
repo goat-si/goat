@@ -272,7 +272,7 @@ private final class ProtectedDataAvailabilityState: @unchecked Sendable {
 
 public extension ProtectedDataGate {
   /// App-wide gate backed by `UIApplication.shared.isProtectedDataAvailable` without ever
-  /// blocking a background thread with `DispatchQueue.main.sync`.
+  /// blocking a background thread by synchronously dispatching onto the main queue.
   @MainActor
   static func makeApplicationGate(
     application: UIApplication? = nil,

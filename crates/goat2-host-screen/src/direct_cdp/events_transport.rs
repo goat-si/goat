@@ -164,6 +164,15 @@ pub(crate) fn handle_transport_event(browser: &Arc<Browser>, event: TransportEve
                 state.drop_tab(&tab_id);
             }
         }
-        TransportEvent::DownloadObserved { .. } => {}
+        TransportEvent::DownloadObserved {
+            filename, state, ..
+        } => {
+            let sanitized = super::super::download_filename::sanitize_download_filename(&filename);
+            tracing::debug!(
+                sanitized_filename = %sanitized,
+                download_state = %state,
+                "direct CDP: observed download"
+            );
+        }
     }
 }

@@ -29,6 +29,11 @@ import {
   ScheduledTaskSchedule,
   ScheduledTaskUpsertSchedule,
   ScheduledTaskWebhookEndpoint,
+  ScheduledTaskReplayWebhookDeliveryInput,
+  ScheduledTaskTestWebhookInput,
+  ScheduledTaskWebhookDeliveryOutcome,
+  ScheduledTaskWebhookQueuedDeliveryResult,
+  WEBHOOK_TEST_BODY_MAX_LENGTH,
 } from "./scheduledTask.ts";
 
 import { ScheduledTaskRecentRun } from "./scheduledTaskRecentRuns.ts";
@@ -395,4 +400,95 @@ it("accepts only known policy writes and keeps future policies on task reads", (
   expect(Schema.decodeUnknownSync(ScheduledTask.fields.notificationPolicy)("future")).toBe(
     "future",
   );
+});
+
+describe("webhook auth, capture, and queued deliveries", () => {
+  const task = {
+    id: "task",
+    title: "Hook",
+    prompt: "Run",
+    enabled: true,
+    schedule: {
+      type: "webhook",
+      signature: { header: "x-signature", encoding: "hex", prefix: "", scheme: "later" },
+    },
+    projectId: "project",
+    threadId: null,
+    workspaceStrategy: { type: "root" },
+    modelSelection: { instanceId: "codex", model: "model" },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    createdBy: "user",
+    creationSource: "web",
+    createdAt: "2026-10-15T00:00:00.000Z",
+    updatedAt: "2026-10-15T00:00:00.000Z",
+    nextRunAt: null,
+    lastRunAt: null,
+    lastRunStatus: "never",
+    lastRunError: null,
+    runCount: 0,
+    webhookAuth: "later",
+    webhookPath: "/v1/hooks/task/token",
+    captureMode: true,
+  };
+
+  it("keeps an unknown scheme and auth on a task read", () => {
+    const decoded = Schema.decodeUnknownSync(ScheduledTask)(task);
+    expect(decoded.webhookAuth).toBe("later");
+    expect(decoded.webhookPath).toBe("/v1/hooks/task/token");
+    expect(decoded.captureMode).toBe(true);
+    expect(decoded.schedule).toMatchObject({
+      type: "webhook",
+      signature: { scheme: "later" },
+    });
+  });
+
+  it("accepts a signed capture write and rejects an unknown scheme", () => {
+    const decode = Schema.decodeUnknownSync(ScheduledTaskUpsertSchedule);
+    expect(
+      decode({
+        type: "webhook",
+        captureMode: true,
+        signature: {
+          header: "x-hub-signature-256",
+          encoding: "hex",
+          prefix: "sha256=",
+          scheme: "github",
+          secret: "topsecret",
+        },
+      }),
+    ).toMatchObject({
+      type: "webhook",
+      captureMode: true,
+      signature: { scheme: "github" },
+    });
+    expect(() =>
+      decode({
+        type: "webhook",
+        signature: { header: "x-signature", encoding: "hex", prefix: "", scheme: "url_token" },
+      }),
+    ).toThrow();
+  });
+
+  it("names captured as a delivery outcome and bounds a test body", () => {
+    expect(Schema.decodeUnknownSync(ScheduledTaskWebhookDeliveryOutcome)("captured")).toBe(
+      "captured",
+    );
+    const decodeTest = Schema.decodeUnknownSync(ScheduledTaskTestWebhookInput);
+    expect(decodeTest({ id: "task", body: "a".repeat(WEBHOOK_TEST_BODY_MAX_LENGTH) }).body).toHaveLength(
+      WEBHOOK_TEST_BODY_MAX_LENGTH,
+    );
+    expect(() => decodeTest({ id: "task", body: "a".repeat(WEBHOOK_TEST_BODY_MAX_LENGTH + 1) })).toThrow();
+    const queued = Schema.decodeUnknownSync(ScheduledTaskWebhookQueuedDeliveryResult)({
+      deliveryId: "del-1",
+    });
+    expect(
+      Schema.decodeUnknownSync(ScheduledTaskReplayWebhookDeliveryInput)({
+        id: "task",
+        deliveryId: queued.deliveryId,
+      }).deliveryId,
+    ).toBe("del-1");
+    expect(WsRpcGroup.requests.has(WS_METHODS.scheduledTasksTestWebhook)).toBe(true);
+    expect(WsRpcGroup.requests.has(WS_METHODS.scheduledTasksReplayWebhookDelivery)).toBe(true);
+  });
 });

@@ -1,5 +1,7 @@
 package si.goat.mobile.features.fleetcontrol
 
+import androidx.compose.runtime.Immutable
+
 enum class FleetAgentStatus(val label: String) {
     RUNNING("Running"),
     PAUSED("Paused"),
@@ -14,6 +16,7 @@ enum class FleetRoutineStatus(val label: String) {
     FAILED("Failed"),
 }
 
+@Immutable
 data class FleetAgentItem(
     val id: String,
     val name: String,
@@ -30,6 +33,7 @@ data class FleetAgentItem(
         get() = status == FleetAgentStatus.PAUSED
 }
 
+@Immutable
 data class ScheduledRoutineItem(
     val id: String,
     val name: String,
@@ -46,6 +50,7 @@ data class ScheduledRoutineItem(
         get() = status == FleetRoutineStatus.PAUSED
 }
 
+@Immutable
 data class FleetControlSnapshot(
     val agents: List<FleetAgentItem>,
     val routines: List<ScheduledRoutineItem>,
@@ -68,18 +73,59 @@ enum class FleetStatusFilterOption(val label: String) {
     ATTENTION("Attention"),
 }
 
+@Immutable
 sealed interface FleetControlLoadState {
     data object Idle : FleetControlLoadState
     data object Loading : FleetControlLoadState
+    @Immutable
     data class Loaded(val snapshot: FleetControlSnapshot) : FleetControlLoadState
+    @Immutable
     data class Failed(val message: String) : FleetControlLoadState
 }
 
+@Immutable
+sealed interface PendingFleetConfirmation {
+    val title: String
+    val message: String
+    val confirmButtonTitle: String
+    val isDestructive: Boolean
+
+    @Immutable
+    data class TriggerRoutineNow(
+        val routineId: String,
+        val routineName: String,
+        val botName: String,
+        val machineName: String,
+    ) : PendingFleetConfirmation {
+        override val title: String = "Run $routineName now?"
+        override val message: String =
+            "This triggers $botName on $machineName immediately outside its normal schedule. You can pause the schedule at any time."
+        override val confirmButtonTitle: String = "Run Now"
+        override val isDestructive: Boolean = false
+    }
+
+    @Immutable
+    data class PauseActiveAgent(
+        val agentId: String,
+        val agentName: String,
+        val machineName: String,
+        val activeRunsCount: Int,
+    ) : PendingFleetConfirmation {
+        override val title: String = "Pause $agentName?"
+        override val message: String =
+            "$agentName currently has $activeRunsCount active run(s) on $machineName. Pausing drains active dispatch until you resume it."
+        override val confirmButtonTitle: String = "Pause Agent"
+        override val isDestructive: Boolean = true
+    }
+}
+
+@Immutable
 data class FleetControlUiState(
     val onlyMyAgents: Boolean = false,
     val statusFilter: FleetStatusFilterOption = FleetStatusFilterOption.ALL,
     val searchQuery: String = "",
     val loadState: FleetControlLoadState = FleetControlLoadState.Idle,
+    val pendingConfirmation: PendingFleetConfirmation? = null,
     val busyItemId: String? = null,
     val statusBannerMessage: String? = null,
     val actionErrorMessage: String? = null,

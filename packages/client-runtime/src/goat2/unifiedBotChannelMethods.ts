@@ -6,6 +6,7 @@ import {
   GOAT2_BOT_CHANNEL_METHODS,
   isMobileBotChannelPhoneOp,
   redactBotChannelSecrets,
+  toMessengerBotChannelResult,
   type BotChannelOp,
   type Goat2BotChannelOpResult,
   type Goat2BotChannelsAvailability,
@@ -58,14 +59,15 @@ export function runGoat2BotChannelOp(
     if (availability !== "available") return DISABLED;
     const value = yield* wire.command({ type: "bot_channel", request: op });
     const result = value?.botChannel;
-    if (result === undefined || result === null) {
+    const narrowed = result === undefined || result === null ? null : toMessengerBotChannelResult(result);
+    if (narrowed === null) {
       return {
         ok: false,
         reason: "no_answer",
         message: "The computer did not return channel settings.",
       } satisfies Goat2BotChannelOpResult;
     }
-    return { ok: true, result } satisfies Goat2BotChannelOpResult;
+    return { ok: true, result: narrowed } satisfies Goat2BotChannelOpResult;
   }).pipe(
     Effect.catch((error: unknown): Effect.Effect<Goat2BotChannelOpResult> => {
       const e = error as { _tag?: unknown; reason?: unknown; message?: unknown };

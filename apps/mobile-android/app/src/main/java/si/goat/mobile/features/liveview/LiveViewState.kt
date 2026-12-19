@@ -41,6 +41,13 @@ data class LiveViewActionFeedback(
     enum class Tone { NEUTRAL, SUCCESS, WARNING, DANGER }
 }
 
+/** Visual reticle indicator showing the last clamped viewport coordinate dispatched (never carries text). */
+data class LiveViewTouchIndicator(
+    val normalizedX: Float,
+    val normalizedY: Float,
+    val label: String,
+)
+
 /** Immutable UI state snapshot published by [LiveViewViewModel]. */
 data class LiveViewUiState(
     val loadState: LiveViewLoadState = LiveViewLoadState.Idle,
@@ -50,6 +57,7 @@ data class LiveViewUiState(
     val pendingSecureText: String = "",
     val keystrokeState: RedactedKeystrokeState = RedactedKeystrokeState(),
     val lastValidatedInput: ValidatedLiveViewInput? = null,
+    val lastTouchIndicator: LiveViewTouchIndicator? = null,
     val feedback: LiveViewActionFeedback? = null,
     val lastError: LiveViewDomainError? = null,
 ) {
@@ -58,24 +66,29 @@ data class LiveViewUiState(
             ?: sessions.firstOrNull()
 
     /**
-     * Fail-closed overlay visibility: true whenever session is missing, curtain is not [PrivacyCurtainState.Clear],
-     * frame is redacted, or session is not actively [LiveViewSessionStatus.STREAMING].
+     * Fail-closed overlay visibility: true whenever session is missing, access is OFF, curtain is
+     * not [PrivacyCurtainState.Clear], frame is redacted, viewport/frames are unverified, or
+     * session is not actively [LiveViewSessionStatus.STREAMING].
      */
     val isCurtainOverlayVisible: Boolean
         get() {
             val session = selectedSession ?: return true
-            return !session.privacyCurtain.isClear ||
+            return session.accessMode == LiveViewAccessMode.OFF ||
+                !session.privacyCurtain.isClear ||
                 session.telemetry.frameRedacted ||
+                session.telemetry.framesReceived <= 0L ||
+                session.telemetry.viewportWidth <= 0 ||
+                session.telemetry.viewportHeight <= 0 ||
                 session.status != LiveViewSessionStatus.STREAMING
         }
 
     val activeCurtainReason: PrivacyCurtainReason
         get() {
             val session = selectedSession ?: return PrivacyCurtainReason.AWAITING_VERIFICATION
-            session.privacyCurtain.engagedReason?.let { return it }
             if (session.accessMode == LiveViewAccessMode.OFF) {
                 return PrivacyCurtainReason.ACCESS_OFF
             }
+            session.privacyCurtain.engagedReason?.let { return it }
             return PrivacyCurtainReason.AWAITING_VERIFICATION
         }
 
@@ -84,6 +97,7 @@ data class LiveViewUiState(
         if (isCurtainOverlayVisible) return false
         return session.accessMode == LiveViewAccessMode.CONTROL &&
             session.controlLease.holder == ControlLeaseHolder.LOCAL_OPERATOR &&
+            !session.controlLease.leaseId.isNullOrBlank() &&
             session.controlLease.isActive(nowMs)
     }
 

@@ -62,6 +62,7 @@ data class NotesEditorSheetState(
 /** Immutable UI state exposed by [NotesViewModel]. */
 data class NotesUiState(
     val loadState: NotesLoadState = NotesLoadState.Idle,
+    val isRefreshing: Boolean = false,
     val records: List<NoteRecord> = emptyList(),
     val filter: NoteFilter = NoteFilter(),
     val editorState: NotesEditorSheetState? = null,
@@ -69,6 +70,9 @@ data class NotesUiState(
     val lastConflictOutcome: NoteConflictOutcome? = null,
     val bannerMessage: String? = null,
     val isResolvingConflict: Boolean = false,
+    val deletingNoteId: String? = null,
+    val pendingDeleteNote: NoteRecord? = null,
+    val showDiscardDraftDialog: Boolean = false,
 ) {
     /**
      * Deterministic ordering matching Rust `NotesStore::filtered_notes`:

@@ -306,6 +306,22 @@ interface LiveViewClient {
     suspend fun acquireControl(sessionId: String, nowMs: Long, ttlMs: Long): LiveViewSession
     suspend fun releaseControl(sessionId: String): LiveViewSession
     suspend fun dispatchInput(sessionId: String, action: LiveViewInputAction, nowMs: Long): ValidatedLiveViewInput
+
+    /**
+     * Lease-bound input dispatch: verifies that the host's active local control lease still
+     * matches [expectedLeaseId] (when non-null) before applying [action].
+     */
+    suspend fun dispatchInput(
+        sessionId: String,
+        action: LiveViewInputAction,
+        nowMs: Long,
+        expectedLeaseId: String?,
+    ): ValidatedLiveViewInput {
+        if (expectedLeaseId != null) {
+            throw LiveViewDomainError.ControlLeaseRequired(sessionId, ControlLeaseHolder.NONE)
+        }
+        return dispatchInput(sessionId, action, nowMs)
+    }
     suspend fun emergencyStop(sessionId: String): LiveViewSession
 }
 
@@ -510,6 +526,18 @@ class PreviewLiveViewClient(
         sessionId: String,
         action: LiveViewInputAction,
         nowMs: Long,
+    ): ValidatedLiveViewInput = dispatchInput(
+        sessionId = sessionId,
+        action = action,
+        nowMs = nowMs,
+        expectedLeaseId = null,
+    )
+
+    override suspend fun dispatchInput(
+        sessionId: String,
+        action: LiveViewInputAction,
+        nowMs: Long,
+        expectedLeaseId: String?,
     ): ValidatedLiveViewInput = mutex.withLock {
         requireOnline()
         val session = requireStreamingControlClear(sessionId)
@@ -519,6 +547,9 @@ class PreviewLiveViewClient(
         val rawLeaseId = session.controlLease.leaseId
         if (rawLeaseId == null || rawLeaseId.trim().isEmpty()) {
             throw LiveViewDomainError.ControlLeaseRequired(sessionId, ControlLeaseHolder.NONE)
+        }
+        if (expectedLeaseId != null && rawLeaseId != expectedLeaseId) {
+            throw LiveViewDomainError.ControlLeaseRequired(sessionId, session.controlLease.holder)
         }
         if (nowMs < session.controlLease.grantedAtMs || nowMs >= session.controlLease.expiresAtMs) {
             recordsById[sessionId]?.let { it.session = it.session.copy(controlLease = ControlLease.NONE) }

@@ -20,12 +20,13 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Unarchive
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -36,6 +37,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.core.PullRequestBadgeState
@@ -159,6 +163,11 @@ internal fun ThreadRowCard(
 ) {
     val colors = GoatTheme.colors
     var menuExpanded by remember(thread.id) { mutableStateOf(false) }
+    val titleWeight = if (thread.unreadCount > 0 || thread.needsAttention) {
+        FontWeight.SemiBold
+    } else {
+        FontWeight.Medium
+    }
 
     Surface(
         onClick = onClick,
@@ -179,13 +188,14 @@ internal fun ThreadRowCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (thread.needsAttention || thread.isRunning) {
+                    val dotColor = if (thread.needsAttention) colors.attention else colors.foreground
+                    val dotLabel = if (thread.needsAttention) "Needs your attention" else "Running"
                     Box(
                         modifier = Modifier
                             .size(8.dp)
                             .clip(CircleShape)
-                            .background(
-                                if (thread.needsAttention) colors.attention else colors.statusOnline,
-                            ),
+                            .background(dotColor)
+                            .semantics { contentDescription = dotLabel },
                     )
                 }
                 if (thread.isPinned) {
@@ -198,7 +208,7 @@ internal fun ThreadRowCard(
                 }
                 Text(
                     text = thread.title,
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = titleWeight),
                     color = colors.foreground,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -301,6 +311,9 @@ internal fun ThreadRowCard(
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = colors.groupedCard,
+                        modifier = Modifier.semantics {
+                            contentDescription = "${thread.unreadCount} unread"
+                        },
                     ) {
                         Text(
                             text = thread.unreadCount.toString(),
@@ -321,42 +334,47 @@ internal fun LoadMoreThreadsButton(
     onClick: () -> Unit,
 ) {
     val colors = GoatTheme.colors
-    OutlinedButton(
+    Button(
         onClick = onClick,
         enabled = !isLoading,
         shape = RoundedCornerShape(GoatTokens.CardRadius),
-        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = colors.secondarySurface,
+            contentColor = colors.onSecondarySurface,
+        ),
+        elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
         modifier = Modifier
             .fillMaxWidth()
             .height(GoatTokens.MinTouchTarget),
     ) {
         Text(
             text = if (isLoading) "Loading more threads..." else "Load older threads",
-            color = colors.foreground,
+            color = colors.onSecondarySurface,
         )
     }
 }
 
+/**
+ * Monochrome PR reference pill on default thread list rows (`PHIL-03` Tactile Monochrome:
+ * chromatic PR badges stay on dedicated Pull Requests surfaces, not resting thread list rows).
+ */
 @Composable
 private fun PullRequestStateBadge(
     state: PullRequestBadgeState,
     number: Int,
 ) {
     val colors = GoatTheme.colors
-    val (bg, fg) = when (state) {
-        PullRequestBadgeState.OPEN -> colors.prOpenSurface to colors.prOpen
-        PullRequestBadgeState.DRAFT -> colors.prDraftSurface to colors.prDraft
-        PullRequestBadgeState.MERGED -> colors.prMergedSurface to colors.prMerged
-        PullRequestBadgeState.CLOSED -> colors.prClosedSurface to colors.prClosed
-    }
     Surface(
         shape = RoundedCornerShape(8.dp),
-        color = bg,
+        color = colors.groupedCard,
+        modifier = Modifier.semantics {
+            contentDescription = "Pull request #$number, ${state.name.lowercase()}"
+        },
     ) {
         Text(
             text = "#$number",
             style = GoatTokens.TabularNumericStyle,
-            color = fg,
+            color = colors.foregroundMuted,
             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
         )
     }

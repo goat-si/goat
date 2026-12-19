@@ -126,6 +126,11 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
             "Phone automation sidecar is not provisioned or unavailable on this host.",
             "Install or bundle the agent-iphone sidecar (or enable GOAT2_PHONE_AUTO_INSTALL=1) and retry screen.phone().",
         ),
+        "adb_unavailable" => (
+            "phone_unavailable",
+            "The Android ADB server could not be reached by the phone automation sidecar; nothing was sent.",
+            "Start the ADB server (`adb start-server`), verify `adb devices` and `ANDROID_ADB_SERVER_PORT`, then retry screen.phone().",
+        ),
         "sidecar_abi_unsupported" => (
             "phone_unavailable",
             "The phone automation sidecar (agent-iphone) cannot start on this host: this OS's system libraries are older than the sidecar build requires (detail names the missing version). Nothing was sent to the phone.",
@@ -339,6 +344,12 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
                 "Verify the Android emulator or device is unlocked and ADB shell accessibility is available, then retry phone.observe().",
             ),
         ),
+        "developer_mode_disabled" => (
+            "developer_mode_disabled",
+            "Developer Mode is off on this iOS device; nothing was sent.",
+            goat2_phone::recovery_next_step("developer_mode_disabled")
+                .unwrap_or(goat2_phone::DEVELOPER_MODE_REMEDIATION),
+        ),
         _ => (
             "phone_refused",
             "Phone command was refused before sending.",
@@ -366,9 +377,26 @@ pub(super) fn refusal(raw: &str) -> PhoneError {
         .with_detail(token)
 }
 
+const DISCOVERY_ERR_SCAN_BYTES: usize = 4096;
+
 pub(super) fn map_discovery_error(err: &str) -> PhoneError {
     if let Some(failure) = goat2_phone::SidecarFailure::parse(err) {
         return sidecar_failure_refusal(&failure);
+    }
+    let mut end = err.len().min(DISCOVERY_ERR_SCAN_BYTES);
+    while end > 0 && !err.is_char_boundary(end) {
+        end -= 1;
+    }
+    let lower = err[..end].to_ascii_lowercase();
+    if lower.contains("adb")
+        && (lower.contains("connection refused")
+            || lower.contains("econnrefused")
+            || lower.contains("list_devices")
+            || lower.contains("5037")
+            || lower.contains("smart-socket")
+            || lower.contains("adb server"))
+    {
+        return refusal("adb_unavailable");
     }
     let (code, message, next_step) = static_refusal_info("phone_unavailable");
     let token = SafeRefusalCode::parse_or_unknown("phone_unavailable");

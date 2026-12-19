@@ -1,8 +1,14 @@
 // Per-tab serialized chrome.debugger 1.3 manager, Chrome 125+ flat OOPIF sessions,
-// lazy attach + 30s idle detach + turn-end detach, onDetach 3-branch FSM (COOP Reattaching <= 2s),
-// BFCache generation bumping, non-focus-stealing tab activation intercept, and fail-closed error mapping.
+// lazy attach + 30s idle detach + turn-end detach, onDetach FSM (COOP Reattaching <= 2s,
+// withheld PDF/internal ownership preservation, explicit user-cancel persistence),
+// extension origin barrier, vault permission gate, and non-focus-stealing tab activation.
 
-import { redactAxTreePasswords } from "./axPasswordMask.ts";
+import {
+  attachTabLockedHelper,
+  executeSendCommandLocked,
+  handleTabUrlChangedLocked,
+  type CommandExecContext,
+} from "./debuggerCommandExec.ts";
 import {
   CAPTURE_SCREENSHOT_TIMEOUT_MS,
   CDP_PROTOCOL_VERSION,
@@ -13,12 +19,7 @@ import {
   ORPHAN_RECONCILE_GRACE_MS,
   REATTACH_BACKOFF_MS,
   REATTACH_DEADLINE_MS,
-  activateTabWithoutFocusSteal,
-  assertActivationTargetMatchesTab,
-  isForbiddenCdpMethod,
   isForeignExtensionConflictError,
-  isNonFocusStealingActivationMethod,
-  mapCdpCommandError,
   type AttachedTabRuntime,
   type DebuggerChromeApi,
   type DebuggerManagerCallbacks,
@@ -26,13 +27,14 @@ import {
   type TabDebuggerState,
 } from "./debuggerPolicy.ts";
 import {
-  attachOrReleaseStaleHelper,
+  attachWithForeignIframeMitigationHelper,
+  reconcileOrphanAttachmentsHelper,
+} from "./debuggerRecovery.ts";
+import {
   evaluateInIsolatedWorldHelper,
-  executeCaptureScreenshotHelper,
   handleDebuggerDetachHelper,
   handleDebuggerEventHelper,
   rearmAttachedDomainsAndOverlayHelper,
-  reconcileOrphanAttachmentsHelper,
   type SessionHelperContext,
 } from "./debuggerSessions.ts";
 import type { HumanYieldManager } from "./humanYield.ts";
@@ -43,6 +45,7 @@ import {
   type DetachReason,
 } from "./protocol.ts";
 import type { UrlGuard } from "./urlGuard.ts";
+import type { VaultPermissionGate } from "./vaultPermissionGate.ts";
 
 export {
   CAPTURE_SCREENSHOT_TIMEOUT_MS,
@@ -65,9 +68,13 @@ export class DebuggerManager {
   private readonly humanYield: HumanYieldManager;
   private readonly callbacks: DebuggerManagerCallbacks;
   private readonly clock: ClockAdapter;
+  private readonly vaultGate: VaultPermissionGate | undefined;
 
   private readonly attachedTabs = new Map<number, AttachedTabRuntime>();
   private readonly tabStates = new Map<number, TabDebuggerState>();
+  private readonly userCanceledTabs = new Set<number>();
+  private readonly withheldTabs = new Set<number>();
+  private readonly withheldUrlByTab = new Map<number, string>();
   private readonly surfaceGenerations = new Map<number, number>();
   private readonly tabQueues = new Map<number, Promise<void>>();
   private readonly tabEpochs = new Map<number, number>();
@@ -83,17 +90,22 @@ export class DebuggerManager {
     humanYield: HumanYieldManager,
     callbacks: DebuggerManagerCallbacks,
     clock: ClockAdapter = SYSTEM_CLOCK,
+    vaultGate?: VaultPermissionGate,
   ) {
     this.api = api;
     this.urlGuard = urlGuard;
     this.humanYield = humanYield;
     this.callbacks = callbacks;
     this.clock = clock;
+    this.vaultGate = vaultGate;
   }
 
   getTabState(tabId: number): TabDebuggerState {
-    if (this.humanYield.isPaused(tabId)) {
+    if (this.userCanceledTabs.has(tabId) || this.humanYield.isPaused(tabId)) {
       return "user_in_control";
+    }
+    if (this.withheldTabs.has(tabId)) {
+      return "withheld";
     }
     return this.tabStates.get(tabId) ?? "detached_idle";
   }
@@ -108,6 +120,48 @@ export class DebuggerManager {
 
   isAttached(tabId: number): boolean {
     return this.attachedTabs.has(tabId);
+  }
+
+  isUserCanceled(tabId: number): boolean {
+    return this.userCanceledTabs.has(tabId);
+  }
+
+  getUserCanceledTabIds(): number[] {
+    return [...this.userCanceledTabs];
+  }
+
+  rehydrateUserCanceledTabs(tabIds: readonly number[]): void {
+    for (const tabId of tabIds) {
+      this.userCanceledTabs.add(tabId);
+      this.tabStates.set(tabId, "user_in_control");
+    }
+  }
+
+  grantUserReconsent(tabId: number): void {
+    const changed = this.userCanceledTabs.delete(tabId);
+    if (this.tabStates.get(tabId) === "user_in_control") {
+      this.tabStates.set(tabId, "detached_idle");
+    }
+    if (changed) {
+      this.callbacks.onUserCanceledChanged?.(this.getUserCanceledTabIds());
+    }
+  }
+
+  isWithheld(tabId: number): boolean {
+    return this.withheldTabs.has(tabId);
+  }
+
+  getWithheldTabIds(): number[] {
+    return [...this.withheldTabs];
+  }
+
+  rehydrateWithheldTabs(tabIds: readonly number[]): void {
+    for (const tabId of tabIds) {
+      if (!this.userCanceledTabs.has(tabId)) {
+        this.withheldTabs.add(tabId);
+        this.tabStates.set(tabId, "withheld");
+      }
+    }
   }
 
   getChildSessionCount(tabId: number): number {
@@ -130,83 +184,46 @@ export class DebuggerManager {
   }
 
   resetTabControlStateAfterHandBack(tabId: number): void {
-    if (this.tabStates.get(tabId) === "user_in_control") {
-      this.tabStates.set(tabId, "detached_idle");
+    this.grantUserReconsent(tabId);
+  }
+
+  clearTab(tabId: number): void {
+    this.purgePerTabMaps(tabId);
+    const canceledChanged = this.userCanceledTabs.delete(tabId);
+    const withheldChanged = this.withheldTabs.delete(tabId);
+    this.withheldUrlByTab.delete(tabId);
+    this.tabStates.delete(tabId);
+    this.vaultGate?.revokeForTab(tabId);
+    if (canceledChanged) {
+      this.callbacks.onUserCanceledChanged?.(this.getUserCanceledTabIds());
     }
+    if (withheldChanged) {
+      this.callbacks.onWithheldTabsChanged?.(this.getWithheldTabIds());
+    }
+  }
+
+  async handleTabUrlChanged(
+    tabId: number,
+    tab: chrome.tabs.Tab,
+    mimeType?: string,
+  ): Promise<void> {
+    // Always enforce vault origin-drift revocation on ANY tab navigation (driven or not).
+    this.revokeVaultForTabExceptUrl(tabId, tab.pendingUrl ?? tab.url);
+    if (this.api.isDrivenTab?.(tabId) !== true) {
+      return;
+    }
+    await this.enqueueTabOp(tabId, () =>
+      handleTabUrlChangedLocked(this.commandContext(), tabId, tab, mimeType),
+    );
   }
 
   async attachTab(tabId: number): Promise<{ readonly externalTabId: number; readonly surfaceGeneration: number }> {
-    return this.enqueueTabOp(tabId, () => this.attachTabLocked(tabId));
-  }
-
-  private async attachTabLocked(
-    tabId: number,
-  ): Promise<{ readonly externalTabId: number; readonly surfaceGeneration: number }> {
-    const state = this.getTabState(tabId);
-    if (state === "user_in_control") {
-      throw new BridgeOperationError({
-        code: "user_in_control",
-        message: "User took control of this tab. Wait for Hand back before reattaching.",
-        nothingSent: true,
-      });
-    }
-    if (state === "devtools_open") {
-      throw new BridgeOperationError({
-        code: "devtools_open",
-        message: "Chrome DevTools is open on this tab. Close DevTools before retrying.",
-        nothingSent: true,
-      });
-    }
-    if (state === "closed") {
-      throw new BridgeOperationError({
-        code: "tab_closed",
-        message: `Tab ${tabId} is closed.`,
-        nothingSent: true,
-      });
-    }
-
-    const existing = this.attachedTabs.get(tabId);
-    if (existing) {
-      this.resetIdleTimer(existing);
-      return { externalTabId: tabId, surfaceGeneration: this.getSurfaceGeneration(tabId) };
-    }
-
-    const tab = await this.api.getTab(tabId);
-    if (!tab) {
-      this.tabStates.set(tabId, "closed");
-      throw new BridgeOperationError({
-        code: "tab_closed",
-        message: `Tab ${tabId} no longer exists.`,
-        nothingSent: true,
-      });
-    }
-    if (tab.discarded === true) {
-      throw new BridgeOperationError({
-        code: "tab_discarded",
-        message: `Tab ${tabId} is discarded. Reload or navigate before interacting.`,
-        nothingSent: true,
-      });
-    }
-
-    const allowFileScheme = await this.api.isAllowedFileSchemeAccess().catch(() => false);
-    const urlDecision = this.urlGuard.checkTab(tab, {
-      allowFileScheme,
-      allowAboutBlank: true,
-    });
-    if (!urlDecision.allowed) {
-      throw new BridgeOperationError({
-        code: urlDecision.code,
-        message: urlDecision.message,
-        nothingSent: true,
-      });
-    }
-
-    await this.attachAndRearmDomains(tabId);
-    return { externalTabId: tabId, surfaceGeneration: this.getSurfaceGeneration(tabId) };
+    return this.enqueueTabOp(tabId, () => attachTabLockedHelper(this.commandContext(), tabId));
   }
 
   async detachTab(tabId: number): Promise<void> {
     await this.enqueueTabOp(tabId, async () => {
+      this.vaultGate?.revokeForTab(tabId);
       const runtime = this.attachedTabs.get(tabId);
       if (!runtime) return;
       await this.humanYield.removeOverlay(tabId).catch(() => {});
@@ -238,12 +255,6 @@ export class DebuggerManager {
     }
   }
 
-  /**
-   * Send a CDP command to a tab (or flat Chrome 125+ child OOPIF `sessionId`), serialized
-   * through the per-tab queue so Input.* windows, screenshots, attach, and detach never race.
-   * Intercepts `Page.bringToFront` and `Target.activateTarget` before `chrome.debugger.sendCommand`
-   * and translates them to `chrome.tabs.update(tabId, { active: true })` (never focusing the window).
-   */
   async sendCommand(
     tabId: number,
     method: string,
@@ -251,177 +262,16 @@ export class DebuggerManager {
     sessionId?: string,
     effectiveBudgetMs?: number,
   ): Promise<Record<string, unknown>> {
-    return this.enqueueTabOp(tabId, async () => {
-      if (isForbiddenCdpMethod(method, params)) {
-        throw new BridgeOperationError({
-          code: "restricted_cdp_method",
-          message: `CDP method "${method}" is blocked by extension firewall.`,
-          nothingSent: true,
-        });
-      }
-
-      this.humanYield.assertCommandAllowed(tabId, method, params);
-
-      const waiter = this.reattachWaiters.get(tabId);
-      if (waiter !== undefined) {
-        const recovered = await waiter.promise;
-        if (!recovered) {
-          const postState = this.getTabState(tabId);
-          throw new BridgeOperationError({
-            code: postState === "closed" ? "tab_closed" : "restricted_url",
-            message:
-              postState === "closed"
-                ? `Tab ${tabId} closed during navigation reattach.`
-                : `Tab ${tabId} could not be reattached after navigation.`,
-            nothingSent: true,
-          });
-        }
-      }
-
-      const state = this.getTabState(tabId);
-      if (state === "devtools_open") {
-        throw new BridgeOperationError({
-          code: "devtools_open",
-          message: "Chrome DevTools is attached to this tab.",
-          nothingSent: true,
-        });
-      }
-      if (state === "closed") {
-        throw new BridgeOperationError({
-          code: "tab_closed",
-          message: `Tab ${tabId} is closed.`,
-          nothingSent: true,
-        });
-      }
-
-      if (method === "DOM.setFileInputFiles" && sessionId !== undefined && sessionId.length > 0) {
-        throw new BridgeOperationError({
-          code: "unsupported_oopif_upload",
-          message: "File upload inside a cross-origin iframe (OOPIF) is not supported.",
-          nothingSent: true,
-        });
-      }
-
-      const allowFileScheme = await this.api.isAllowedFileSchemeAccess().catch(() => false);
-
-      if (method === "Page.navigate") {
-        const navUrl = typeof params?.["url"] === "string" ? params["url"] : undefined;
-        const navDecision = this.urlGuard.checkUrl(navUrl, {
-          allowFileScheme,
-          allowAboutBlank: true,
-        });
-        if (!navDecision.allowed) {
-          throw new BridgeOperationError({
-            code: navDecision.code,
-            message: navDecision.message,
-            nothingSent: true,
-          });
-        }
-      }
-
-      if (!this.attachedTabs.has(tabId)) {
-        await this.attachTabLocked(tabId);
-      }
-
-      const runtime = this.attachedTabs.get(tabId);
-      if (!runtime) {
-        throw new BridgeOperationError({
-          code: "tab_closed",
-          message: `Tab ${tabId} is not attached.`,
-          nothingSent: true,
-        });
-      }
-
-      this.resetIdleTimer(runtime);
-
-      const tab = await this.api.getTab(tabId);
-      if (!tab) {
-        this.tabStates.set(tabId, "closed");
-        throw new BridgeOperationError({
-          code: "tab_closed",
-          message: `Tab ${tabId} no longer exists.`,
-          nothingSent: true,
-        });
-      }
-      if (tab.discarded === true) {
-        throw new BridgeOperationError({
-          code: "tab_discarded",
-          message: `Tab ${tabId} is discarded. Reload or navigate before interacting.`,
-          nothingSent: true,
-        });
-      }
-
-      const currentUrlDecision = this.urlGuard.checkTab(tab, {
-        allowFileScheme,
-        allowAboutBlank: true,
-      });
-      if (!currentUrlDecision.allowed) {
-        throw new BridgeOperationError({
-          code: currentUrlDecision.code,
-          message: currentUrlDecision.message,
-          nothingSent: true,
-        });
-      }
-
-      // Intercept focus-stealing CDP activation methods before chrome.debugger.sendCommand.
-      // Activate the tab inside its window without ever calling chrome.windows.update({ focused: true }).
-      if (isNonFocusStealingActivationMethod(method)) {
-        await assertActivationTargetMatchesTab(this.api, tabId, method, params);
-        try {
-          await activateTabWithoutFocusSteal(tabId, this.api.updateTab);
-          return {};
-        } catch (err) {
-          throw mapCdpCommandError(method, err);
-        }
-      }
-
-      if (method === "Page.captureScreenshot") {
-        return executeCaptureScreenshotHelper(
-          this.sessionContext(),
-          tab,
-          params,
-          sessionId,
-          effectiveBudgetMs,
-        );
-      }
-
-      const target: ChromeDebuggee =
-        sessionId !== undefined && sessionId.length > 0 ? { tabId, sessionId } : { tabId };
-
-      const isInputMethod = method.startsWith("Input.");
-      if (isInputMethod) {
-        await this.humanYield.setAgentInputWindow(tabId, true);
-      }
-
-      try {
-        if (method === "Network.disable") {
-          runtime.hostEnabledNetwork = false;
-          return {};
-        }
-        const result = await this.api.sendCommand(target, method, params);
-        if (method === "Network.enable") {
-          runtime.hostEnabledNetwork = true;
-        }
-        this.humanYield.recordObservationCompleted(tabId, method);
-        return method.startsWith("Accessibility.") ? redactAxTreePasswords(result ?? {}) : (result ?? {});
-      } catch (err) {
-        if (
-          /debugger is not attached/iu.test(toErrorMessage(err)) &&
-          this.attachedTabs.get(tabId) === runtime
-        ) {
-          this.purgePerTabMaps(tabId);
-          if (this.tabStates.get(tabId) === "attached") {
-            this.tabStates.set(tabId, "detached_idle");
-          }
-          this.notifyAttachedChanged();
-        }
-        throw mapCdpCommandError(method, err);
-      } finally {
-        if (isInputMethod) {
-          await this.humanYield.setAgentInputWindow(tabId, false);
-        }
-      }
-    });
+    return this.enqueueTabOp(tabId, () =>
+      executeSendCommandLocked(
+        this.commandContext(),
+        tabId,
+        method,
+        params,
+        sessionId,
+        effectiveBudgetMs,
+      ),
+    );
   }
 
   async evaluateInIsolatedWorld(
@@ -454,8 +304,9 @@ export class DebuggerManager {
 
   private async attachAndRearmDomains(tabId: number): Promise<void> {
     try {
-      await attachOrReleaseStaleHelper(this.sessionContext(), tabId);
+      await attachWithForeignIframeMitigationHelper(this.sessionContext(), tabId);
     } catch (err) {
+      if (err instanceof BridgeOperationError) throw err;
       const msg = toErrorMessage(err);
       if (isForeignExtensionConflictError(msg)) {
         throw new BridgeOperationError({
@@ -468,6 +319,15 @@ export class DebuggerManager {
       throw new BridgeOperationError({ code: "attach_failed", message: msg, nothingSent: true });
     }
 
+    if (this.userCanceledTabs.has(tabId) || this.humanYield.isPaused(tabId)) {
+      await this.api.detach({ tabId }).catch(() => {});
+      throw new BridgeOperationError({
+        code: "user_in_control",
+        message: "User cancelled debugging while attach was in flight.",
+        nothingSent: true,
+      });
+    }
+
     const runtime: AttachedTabRuntime = {
       tabId,
       childSessions: new Map(),
@@ -478,13 +338,113 @@ export class DebuggerManager {
       mainFrameId: null,
       hostEnabledNetwork: false,
     };
-    this.bumpTabEpoch(tabId);
+    const epoch = this.bumpTabEpoch(tabId);
     this.attachedTabs.set(tabId, runtime);
     this.tabStates.set(tabId, "attached");
     this.resetIdleTimer(runtime);
 
     await rearmAttachedDomainsAndOverlayHelper(this.sessionContext(), tabId);
+
+    // Close cancel/detach race occurring during domain/overlay setup.
+    if (
+      this.userCanceledTabs.has(tabId) ||
+      this.humanYield.isPaused(tabId) ||
+      this.tabEpoch(tabId) !== epoch ||
+      this.attachedTabs.get(tabId) !== runtime
+    ) {
+      if (this.attachedTabs.get(tabId) === runtime) {
+        this.purgePerTabMaps(tabId);
+      }
+      await this.api.detach({ tabId }).catch(() => {});
+      this.notifyAttachedChanged();
+      throw new BridgeOperationError({
+        code: "user_in_control",
+        message: "Tab debugging was cancelled or interrupted during domain setup.",
+        nothingSent: true,
+      });
+    }
     this.notifyAttachedChanged();
+  }
+
+  private async enterWithheldLocked(tabId: number, withheldUrl?: string): Promise<void> {
+    this.markTabWithheld(tabId, withheldUrl);
+    this.vaultGate?.revokeForTab(tabId);
+    const runtime = this.attachedTabs.get(tabId);
+    if (runtime) {
+      await this.humanYield.removeOverlay(tabId).catch(() => {});
+      this.purgePerTabMaps(tabId);
+      await this.api.detach({ tabId }).catch(() => {});
+      this.notifyAttachedChanged();
+    }
+  }
+
+  private recordUserCancel(tabId: number): void {
+    const added = !this.userCanceledTabs.has(tabId);
+    this.userCanceledTabs.add(tabId);
+    this.clearWithheldFlag(tabId);
+    this.vaultGate?.revokeForTab(tabId);
+    if (added) {
+      this.callbacks.onUserCanceledChanged?.(this.getUserCanceledTabIds());
+    }
+  }
+
+  private markTabWithheld(tabId: number, withheldUrl?: string): void {
+    if (this.userCanceledTabs.has(tabId)) return;
+    const added = !this.withheldTabs.has(tabId);
+    this.withheldTabs.add(tabId);
+    if (typeof withheldUrl === "string" && withheldUrl.trim().length > 0) {
+      this.withheldUrlByTab.set(tabId, withheldUrl.trim());
+    }
+    this.tabStates.set(tabId, "withheld");
+    if (added) {
+      this.callbacks.onWithheldTabsChanged?.(this.getWithheldTabIds());
+    }
+  }
+
+  private clearWithheldFlag(tabId: number): void {
+    this.withheldUrlByTab.delete(tabId);
+    if (this.withheldTabs.delete(tabId)) {
+      this.callbacks.onWithheldTabsChanged?.(this.getWithheldTabIds());
+    }
+  }
+
+  private revokeVaultForTabExceptUrl(tabId: number, rawUrl: string | undefined): void {
+    if (!this.vaultGate) return;
+    if (!rawUrl || rawUrl.trim().length === 0) {
+      this.vaultGate.revokeForTab(tabId);
+      return;
+    }
+    try {
+      const origin = new URL(rawUrl).origin.toLowerCase();
+      this.vaultGate.revokeForTabExceptOrigin(tabId, origin);
+    } catch {
+      this.vaultGate.revokeForTab(tabId);
+    }
+  }
+
+  private commandContext(): CommandExecContext {
+    return {
+      api: this.api,
+      urlGuard: this.urlGuard,
+      humanYield: this.humanYield,
+      vaultGate: this.vaultGate,
+      attachedTabs: this.attachedTabs,
+      userCanceledTabs: this.userCanceledTabs,
+      withheldTabs: this.withheldTabs,
+      withheldUrlByTab: this.withheldUrlByTab,
+      reattachWaiters: this.reattachWaiters,
+      getTabState: (id) => this.getTabState(id),
+      setTabState: (id, state) => this.tabStates.set(id, state),
+      getSurfaceGeneration: (id) => this.getSurfaceGeneration(id),
+      attachAndRearmDomains: (id) => this.attachAndRearmDomains(id),
+      resetIdleTimer: (runtime) => this.resetIdleTimer(runtime),
+      purgePerTabMaps: (id) => this.purgePerTabMaps(id),
+      notifyAttachedChanged: () => this.notifyAttachedChanged(),
+      bumpSurfaceGeneration: (id, opts) => this.bumpSurfaceGeneration(id, opts),
+      enterWithheldLocked: (id, url) => this.enterWithheldLocked(id, url),
+      clearWithheldFlag: (id) => this.clearWithheldFlag(id),
+      sessionContext: () => this.sessionContext(),
+    };
   }
 
   private sessionContext(): SessionHelperContext {
@@ -497,6 +457,15 @@ export class DebuggerManager {
       attachedTabs: this.attachedTabs,
       reattachWaiters: this.reattachWaiters,
       getTabState: (id) => this.getTabState(id),
+      isUserCanceled: (id) => this.userCanceledTabs.has(id),
+      recordUserCancel: (id) => this.recordUserCancel(id),
+      markTabWithheld: (id, url) => this.markTabWithheld(id, url),
+      enterWithheldFromEvent: (id, url) => {
+        this.markTabWithheld(id, url);
+        void this.enqueueTabOp(id, () => this.enterWithheldLocked(id, url));
+      },
+      revokeVaultForTab: (id) => this.vaultGate?.revokeForTab(id),
+      revokeVaultForTabExceptUrl: (id, url) => this.revokeVaultForTabExceptUrl(id, url),
       tabEpoch: (id) => this.tabEpoch(id),
       bumpTabEpoch: (id) => this.bumpTabEpoch(id),
       bumpSurfaceGeneration: (id, opts) => this.bumpSurfaceGeneration(id, opts),

@@ -1165,3 +1165,62 @@ it("keeps navigationThreadShellsAtom quiet across active streaming ticks and emi
     registry.dispose();
   }
 });
+
+it("updates quietThreadShellsAtom and navigationThreadShellsAtom when a row is deleted and the remaining row is archived", () => {
+  const { registry, threads, snapshotAtom } = makeHarness();
+  const alpha: OrchestrationV2ThreadShell = {
+    ...v2ThreadShell,
+    id: ThreadId.make("thread-alpha"),
+    title: "Alpha",
+    archivedAt: null,
+  };
+  const beta: OrchestrationV2ThreadShell = {
+    ...v2ThreadShell,
+    id: ThreadId.make("thread-beta"),
+    title: "Beta",
+    archivedAt: null,
+  };
+  registry.set(snapshotAtom(environmentId), {
+    ...v2ShellSnapshot,
+    snapshotSequence: 1,
+    threads: [alpha, beta],
+  });
+  const dispose = registry.subscribe(threads.navigationThreadShellsAtom, () => {});
+  try {
+    expect(registry.get(threads.navigationThreadShellsAtom).map((t) => t.title)).toEqual([
+      "Alpha",
+      "Beta",
+    ]);
+
+    registry.set(snapshotAtom(environmentId), {
+      ...v2ShellSnapshot,
+      snapshotSequence: 2,
+      threads: [alpha],
+    });
+    expect(registry.get(threads.navigationThreadShellsAtom).map((t) => t.title)).toEqual(["Alpha"]);
+
+    registry.set(snapshotAtom(environmentId), {
+      ...v2ShellSnapshot,
+      snapshotSequence: 3,
+      threads: [{ ...alpha, archivedAt: v2Now }],
+    });
+    expect(registry.get(threads.navigationThreadShellsAtom)).toEqual([]);
+
+    // Repeated IDs still resolve to their last row without reading a separate index atom.
+    registry.set(snapshotAtom(environmentId), {
+      ...v2ShellSnapshot,
+      snapshotSequence: 4,
+      threads: [
+        { ...alpha, title: "Stale duplicate", archivedAt: null },
+        { ...alpha, title: "Latest duplicate", archivedAt: null },
+      ],
+    });
+    expect(registry.get(threads.navigationThreadShellsAtom).map((t) => t.title)).toEqual([
+      "Latest duplicate",
+      "Latest duplicate",
+    ]);
+  } finally {
+    dispose();
+    registry.dispose();
+  }
+});

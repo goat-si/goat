@@ -193,6 +193,7 @@ enum Internal {
     },
     GoalActivated {
         generation: u64,
+        goal_rev: u64,
         result: Result<Value, CallError>,
     },
     GoalControlAnswer {

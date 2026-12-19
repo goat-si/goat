@@ -1382,6 +1382,87 @@
             "connectionId"
           ],
           "type": "object"
+        },
+        {
+          "description": "Lists the loopback sidecar slots with their saved settings and live status.",
+          "properties": {
+            "op": {
+              "const": "list_sidecar_slots",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Creates or updates one sidecar slot. Carries the write-only bearer token, so it stays local.",
+          "properties": {
+            "op": {
+              "const": "upsert_sidecar_slot",
+              "type": "string"
+            },
+            "slot": {
+              "$ref": "#/$defs/SidecarSlotInput"
+            }
+          },
+          "required": [
+            "op",
+            "slot"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Reopens the slot's event stream without telling the sidecar to shut down.",
+          "properties": {
+            "op": {
+              "const": "reconnect_sidecar_slot",
+              "type": "string"
+            },
+            "slotId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "slotId"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Sends `POST /shutdown` to the sidecar, then starts the slot again.",
+          "properties": {
+            "op": {
+              "const": "stop_and_restart_sidecar_slot",
+              "type": "string"
+            },
+            "slotId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "slotId"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Stops the slot (`POST /shutdown`), deletes its settings and its bearer token.",
+          "properties": {
+            "op": {
+              "const": "remove_sidecar_slot",
+              "type": "string"
+            },
+            "slotId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "slotId"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -1767,11 +1848,12 @@
       "type": "object"
     },
     "ChannelPlatform": {
-      "description": "Supported external messaging platforms for GOAT Bot channels.",
+      "description": "Supported external messaging platforms for GOAT Bot channels. `Sidecar` names a loopback\nHTTP+SSE sidecar slot; it owns no connection and is managed with the `*_sidecar_slot` ops.",
       "enum": [
         "slack",
         "discord",
-        "telegram"
+        "telegram",
+        "sidecar"
       ],
       "type": "string"
     },
@@ -4610,6 +4692,14 @@
         }
       ]
     },
+    "PenImplChoice": {
+      "description": "Which Pen 2 implementation a host runs: Go `goat2-pen` (the default) or the opt-in Rust `goat2-pen-rust`.",
+      "enum": [
+        "go",
+        "rust"
+      ],
+      "type": "string"
+    },
     "PermissionGuideOutcome": {
       "anyOf": [
         {
@@ -7113,6 +7203,14 @@
                 "null"
               ]
             },
+            "captureMode": {
+              "description": "Write-only: `true` stores the next request as a sample without running (0 LLM),\nthen turns itself off. The view reports it as `captureMode`.",
+              "type": [
+                "boolean",
+                "null"
+              ],
+              "writeOnly": true
+            },
             "dedupe": {
               "anyOf": [
                 {
@@ -7227,9 +7325,34 @@
       ],
       "type": "string"
     },
+    "ScheduledTaskWebhookScheme": {
+      "description": "How a signed webhook proves its sender: the HMAC flavour a routine verifies.",
+      "oneOf": [
+        {
+          "const": "hmac",
+          "description": "HMAC-SHA256 over the raw body in `header` (with `prefix` and `encoding`), no timestamp.",
+          "type": "string"
+        },
+        {
+          "const": "github",
+          "description": "GitHub `X-Hub-Signature-256: sha256=<hex>`.",
+          "type": "string"
+        },
+        {
+          "const": "slack",
+          "description": "Slack `X-Slack-Signature` + `X-Slack-Request-Timestamp`.",
+          "type": "string"
+        },
+        {
+          "const": "standard_webhooks",
+          "description": "Standard Webhooks / Svix: `webhook-id`, `webhook-timestamp`, `webhook-signature`\n(or the `svix-*` names) and a `whsec_` base64 secret.",
+          "type": "string"
+        }
+      ]
+    },
     "ScheduledTaskWebhookSignature": {
       "additionalProperties": false,
-      "description": "Non-secret webhook signature verification metadata.",
+      "description": "Webhook signature verification metadata. `scheme` and `secret` are write-only: a host reads\nthem on create and update and never sends them back (the view carries `webhookAuth`).",
       "properties": {
         "encoding": {
           "type": [
@@ -7254,6 +7377,28 @@
             "boolean",
             "null"
           ]
+        },
+        "scheme": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScheduledTaskWebhookScheme"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Write-only. Omitted: `hmac`.",
+          "writeOnly": true
+        },
+        "secret": {
+          "description": "Write-only signing secret (`whsec_...` for `standard_webhooks`). Omitted: keep the stored one.",
+          "maxLength": 1024,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ],
+          "writeOnly": true
         },
         "secretRef": {
           "maxLength": 256,
@@ -7789,6 +7934,124 @@
           "type": "string"
         }
       ]
+    },
+    "SidecarBackpressurePolicy": {
+      "description": "Policy applied when a sidecar slot's bounded inbound event queue is full.",
+      "enum": [
+        "drop_newest",
+        "block_with_timeout"
+      ],
+      "type": "string"
+    },
+    "SidecarSlotInput": {
+      "description": "Create-or-update input for one sidecar slot. Omitted optional fields keep their saved value\n(or the default for a new slot). `bearer_token` is write-only.",
+      "properties": {
+        "allowAttachments": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "allowedSenderIds": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "backpressurePolicy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SidecarBackpressurePolicy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "baseUrl": {
+          "type": "string"
+        },
+        "bearerToken": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretPlaintext"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "New bearer token; required for a new slot, kept when omitted on an update."
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "effectiveRuntimeMode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuntimeMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "eventsPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "healthPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "openDm": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "outboundPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "shutdownPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "slotId": {
+          "type": "string"
+        },
+        "targetBotId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "slotId",
+        "displayName",
+        "baseUrl",
+        "enabled"
+      ],
+      "type": "object"
     },
     "SlackAuthMode": {
       "description": "Identity authorization policy for inbound Slack messages.\n\nDefaults to [`SlackAuthMode::Linked`] so unlinked Slack users are denied unless a workspace\nowner explicitly opts into [`SlackAuthMode::Workspace`].",
@@ -10987,6 +11250,10 @@
         "notifications": {
           "$ref": "#/$defs/HostNotificationSettings",
           "description": "Sets [crate::HostSettings::notifications]. Absent leaves it unchanged; null is invalid."
+        },
+        "penImpl": {
+          "$ref": "#/$defs/PenImplChoice",
+          "description": "Sets [crate::HostSettings::pen_impl] (Labs: the Pen implementation; Phase 4a-1). Absent leaves it;\nnull is invalid. A person's setting: this frame from the local UI is the only way to change it, and\nit takes effect at the host's next start."
         },
         "proactiveBot": {
           "$ref": "#/$defs/ProactiveBotSettings",
@@ -20426,6 +20693,155 @@
         },
         "type": {
           "const": "run_scheduled_task",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "scheduledTaskId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "List a webhook routine's recorded requests (newest first). With `deliveryId`: that one\nrequest with its redacted headers, query, body and rendered prompt.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "deliveryId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "scheduledTaskId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "list_webhook_deliveries",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "scheduledTaskId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Send a test request to a webhook routine through the same intake as a real one (the\nsender's credential check is skipped). `body` defaults to `{}`.",
+      "properties": {
+        "body": {
+          "maxLength": 65536,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "scheduledTaskId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "test_webhook_task",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "scheduledTaskId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Send a recorded request of a webhook routine again as a new request.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "deliveryId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "scheduledTaskId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "replay_webhook_delivery",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "scheduledTaskId",
+        "deliveryId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Give a webhook routine a new URL token; the old URL stops working at once.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "scheduledTaskId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "rotate_webhook_token",
           "type": "string"
         }
       },

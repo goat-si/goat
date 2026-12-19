@@ -78,7 +78,7 @@ pub(crate) fn collect_card_spans_in_slice(
     slice: &[u8],
     base_offset: usize,
     compiled: &CompiledRule,
-    priority: usize,
+    priority: u32,
     out: &mut Vec<RedactSpan>,
 ) {
     let TextRule::Luhn {
@@ -149,7 +149,7 @@ pub(crate) fn collect_exposed_card_at_start(
     gap: &[u8],
     base_offset: usize,
     compiled: &CompiledRule,
-    priority: usize,
+    priority: u32,
     out: &mut Vec<RedactSpan>,
 ) {
     let TextRule::Luhn {

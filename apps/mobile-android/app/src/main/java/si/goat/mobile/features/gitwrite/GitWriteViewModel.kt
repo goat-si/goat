@@ -1,23 +1,73 @@
 package si.goat.mobile.features.gitwrite
 
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 
 /**
- * Presentation ViewModel for the GOAT 2 Native M4-B Git Write domain.
+ * Lifecycle-aware Presentation ViewModel for the GOAT 2 Native M4-B Git Write domain.
  *
  * Manages staging/unstaging selections, commit drafting with live inline validation,
- * branch & worktree mutations, and single-use destructive confirmation challenges.
+ * branch & worktree mutations with in-sheet error surfacing, accurate repository-switch
+ * invalidation across loads, and single-use destructive confirmation challenges guarded
+ * against double-submit and stale tokens.
  */
 class GitWriteViewModel(
     private val client: GitWriteClient,
     private val nowProvider: () -> Long = { System.currentTimeMillis() },
-) {
+    private val externalScope: CoroutineScope? = null,
+) : ViewModel() {
     private val _uiState = MutableStateFlow(GitWriteUiState())
     val uiState: StateFlow<GitWriteUiState> = _uiState.asStateFlow()
+
+    private val workScope: CoroutineScope
+        get() = externalScope ?: viewModelScope
+
+    private val mutationInFlight = AtomicBoolean(false)
+    private val loadRequestSeq = AtomicLong(0L)
+
+    // ViewModelScope launchers for UI events (survive configuration changes)
+
+    fun launchLoad(): Job = workScope.launch { load() }
+
+    fun launchStageSelected(): Job = workScope.launch { stageSelected() }
+
+    fun launchUnstageSelected(): Job = workScope.launch { unstageSelected() }
+
+    fun launchStageSingleFile(path: String): Job = workScope.launch { stageSingleFile(path) }
+
+    fun launchUnstageSingleFile(path: String): Job = workScope.launch { unstageSingleFile(path) }
+
+    fun launchCommit(): Job = workScope.launch { commit() }
+
+    fun launchCheckoutBranch(name: String): Job = workScope.launch { checkoutBranch(name) }
+
+    fun launchCreateBranch(name: String, baseRef: String? = null, checkout: Boolean): Job =
+        workScope.launch { createBranch(name, baseRef, checkout) }
+
+    fun launchSwitchWorktree(path: String): Job = workScope.launch { switchWorktree(path) }
+
+    fun launchCreateWorktree(branch: String, path: String, baseRef: String? = null): Job =
+        workScope.launch { createWorktree(branch, path, baseRef) }
+
+    fun launchRequestDiscardConfirmation(paths: List<String>): Job =
+        workScope.launch { requestDiscardConfirmation(paths) }
+
+    fun launchRequestStashConfirmation(message: String? = null, includeUntracked: Boolean): Job =
+        workScope.launch { requestStashConfirmation(message, includeUntracked) }
+
+    fun launchConfirmPendingChallenge(expectedToken: String, requireArmed: Boolean = true): Job =
+        workScope.launch { confirmPendingChallenge(expectedToken = expectedToken, requireArmed = requireArmed) }
 
     // Form & dialog setters
 
@@ -38,7 +88,23 @@ class GitWriteViewModel(
     }
 
     fun updatePickerState(transform: (BranchWorktreePickerState) -> BranchWorktreePickerState) {
-        _uiState.update { it.copy(pickerState = transform(it.pickerState)) }
+        _uiState.update { state ->
+            val nextPicker = transform(state.pickerState)
+            val clearError = !nextPicker.isPresented ||
+                nextPicker.selectedTab != state.pickerState.selectedTab ||
+                nextPicker.newBranchName != state.pickerState.newBranchName ||
+                nextPicker.newBranchBaseRef != state.pickerState.newBranchBaseRef ||
+                nextPicker.newWorktreeBranch != state.pickerState.newWorktreeBranch ||
+                nextPicker.newWorktreePath != state.pickerState.newWorktreePath ||
+                nextPicker.newWorktreeBaseRef != state.pickerState.newWorktreeBaseRef
+            state.copy(
+                pickerState = if (clearError) nextPicker.copy(sheetErrorMessage = null) else nextPicker,
+            )
+        }
+    }
+
+    fun dismissPickerError() {
+        _uiState.update { it.copy(pickerState = it.pickerState.copy(sheetErrorMessage = null)) }
     }
 
     fun updateStashMessage(message: String) {
@@ -52,7 +118,12 @@ class GitWriteViewModel(
     fun setConfirmationArmed(armed: Boolean) {
         _uiState.update { state ->
             val current = state.activeConfirmation ?: return@update state
-            state.copy(activeConfirmation = current.copy(isArmed = armed))
+            state.copy(
+                activeConfirmation = current.copy(
+                    isArmed = armed,
+                    dialogErrorMessage = null,
+                ),
+            )
         }
     }
 
@@ -68,6 +139,7 @@ class GitWriteViewModel(
     // Snapshot loading
 
     suspend fun load() {
+        val requestId = loadRequestSeq.incrementAndGet()
         _uiState.update {
             it.copy(
                 loadState = GitWriteLoadState.Loading,
@@ -77,16 +149,19 @@ class GitWriteViewModel(
         }
         try {
             val loaded = client.loadSnapshot()
+            if (loadRequestSeq.get() != requestId) return
             applyLoadedSnapshot(loaded)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: GitWriteDomainError) {
+            if (loadRequestSeq.get() != requestId) return
             val nextLoadState = when (error) {
                 is GitWriteDomainError.Offline -> GitWriteLoadState.Offline(error.message)
                 else -> GitWriteLoadState.Failed(error.message)
             }
             _uiState.update { it.copy(lastError = error, loadState = nextLoadState) }
         } catch (error: Throwable) {
+            if (loadRequestSeq.get() != requestId) return
             val message = error.message ?: "Failed to load repository."
             _uiState.update {
                 it.copy(
@@ -174,7 +249,12 @@ class GitWriteViewModel(
         performMutation(
             successMessage = "Switched to branch '$name'.",
             operation = { client.checkoutBranch(name) },
-            onSuccess = { it.copy(pickerState = it.pickerState.copy(isPresented = false)) },
+            onSuccess = {
+                it.copy(
+                    activeConfirmation = null,
+                    pickerState = it.pickerState.copy(isPresented = false, sheetErrorMessage = null),
+                )
+            },
         )
     }
 
@@ -190,9 +270,11 @@ class GitWriteViewModel(
             operation = { client.createBranch(name, resolvedBase, checkout) },
             onSuccess = { state ->
                 state.copy(
+                    activeConfirmation = if (checkout) null else state.activeConfirmation,
                     pickerState = state.pickerState.copy(
                         newBranchName = "",
                         newBranchBaseRef = "",
+                        sheetErrorMessage = null,
                         isPresented = if (checkout) false else state.pickerState.isPresented,
                     ),
                 )
@@ -210,7 +292,7 @@ class GitWriteViewModel(
                     selectedStagePaths = emptySet(),
                     selectedUnstagePaths = emptySet(),
                     commitDraft = GitCommitDraft(),
-                    pickerState = state.pickerState.copy(isPresented = false),
+                    pickerState = state.pickerState.copy(isPresented = false, sheetErrorMessage = null),
                 )
             },
         )
@@ -227,6 +309,7 @@ class GitWriteViewModel(
                         newWorktreeBranch = "",
                         newWorktreePath = "",
                         newWorktreeBaseRef = "",
+                        sheetErrorMessage = null,
                     ),
                 )
             },
@@ -236,20 +319,26 @@ class GitWriteViewModel(
     // Single-use destructive confirmation fence
 
     suspend fun requestDiscardConfirmation(paths: List<String>) {
-        if (_uiState.value.isBusy) return
+        if (!mutationInFlight.compareAndSet(false, true)) return
         _uiState.update { it.copy(isBusy = true, lastError = null, feedback = null) }
         try {
+            val sortedPaths = paths.distinct().sorted()
+            val snapshot = _uiState.value.snapshot
             val challenge = client.requestConfirmation(
                 action = GitWriteAction.DISCARD_CHANGES,
-                targets = paths,
+                targets = sortedPaths,
                 nowMs = nowProvider(),
             )
             _uiState.update {
                 it.copy(
                     activeConfirmation = ActiveConfirmationDialogState(
                         challenge = challenge,
-                        intent = PendingConfirmationIntent.Discard(paths),
+                        intent = PendingConfirmationIntent.Discard(sortedPaths),
                         isArmed = false,
+                        affectedPaths = sortedPaths,
+                        branchName = snapshot?.currentBranch.orEmpty(),
+                        repoPath = snapshot?.repoPath.orEmpty(),
+                        environmentId = snapshot?.environmentId.orEmpty(),
                     ),
                 )
             }
@@ -258,16 +347,19 @@ class GitWriteViewModel(
         } catch (error: Throwable) {
             recordError(error)
         } finally {
+            mutationInFlight.set(false)
             _uiState.update { it.copy(isBusy = false) }
         }
     }
 
     suspend fun requestStashConfirmation(message: String? = null, includeUntracked: Boolean) {
-        if (_uiState.value.isBusy) return
+        if (!mutationInFlight.compareAndSet(false, true)) return
         _uiState.update { it.copy(isBusy = true, lastError = null, feedback = null) }
         val targets = if (includeUntracked) listOf("include_untracked") else emptyList()
         val resolvedMessage = message?.trim()?.takeIf { it.isNotEmpty() }
         try {
+            val snapshot = _uiState.value.snapshot
+            val affectedPaths = snapshot?.let { stashAffectedPaths(it, includeUntracked) }.orEmpty()
             val challenge = client.requestConfirmation(
                 action = GitWriteAction.STASH,
                 targets = targets,
@@ -282,6 +374,10 @@ class GitWriteViewModel(
                             includeUntracked = includeUntracked,
                         ),
                         isArmed = false,
+                        affectedPaths = affectedPaths,
+                        branchName = snapshot?.currentBranch.orEmpty(),
+                        repoPath = snapshot?.repoPath.orEmpty(),
+                        environmentId = snapshot?.environmentId.orEmpty(),
                     ),
                 )
             }
@@ -290,21 +386,83 @@ class GitWriteViewModel(
         } catch (error: Throwable) {
             recordError(error)
         } finally {
+            mutationInFlight.set(false)
             _uiState.update { it.copy(isBusy = false) }
         }
     }
 
+    /** Legacy 0-arg entry point kept for backward compatibility with existing unit suites. */
     suspend fun confirmPendingChallenge() {
-        val pending = _uiState.value.activeConfirmation
-        if (pending == null) {
-            recordError(GitWriteDomainError.InvalidConfirmationToken)
-            return
-        }
-        if (_uiState.value.isBusy) return
-        _uiState.update { it.copy(isBusy = true, lastError = null, feedback = null) }
+        executeConfirmPendingChallenge(expectedToken = null, requireArmed = false)
+    }
 
-        val nowMs = nowProvider()
+    /** Token-bound confirmation entry point enforcing explicit arming by default (`requireArmed = true`). */
+    suspend fun confirmPendingChallenge(
+        expectedToken: String,
+        requireArmed: Boolean = true,
+    ) {
+        executeConfirmPendingChallenge(expectedToken = expectedToken, requireArmed = requireArmed)
+    }
+
+    private suspend fun executeConfirmPendingChallenge(
+        expectedToken: String?,
+        requireArmed: Boolean,
+    ) {
+        if (!mutationInFlight.compareAndSet(false, true)) return
         try {
+            val state = _uiState.value
+            val pending = state.activeConfirmation
+            if (pending == null) {
+                recordError(GitWriteDomainError.InvalidConfirmationToken)
+                return
+            }
+            if (expectedToken != null && pending.challenge.token != expectedToken) {
+                recordError(GitWriteDomainError.InvalidConfirmationToken)
+                return
+            }
+            // Fail closed whenever no loaded snapshot is present (Loading/Offline/Failed/Idle).
+            val currentSnapshot = state.snapshot
+            if (currentSnapshot == null) {
+                _uiState.update { it.copy(activeConfirmation = null) }
+                recordError(GitWriteDomainError.InvalidConfirmationToken)
+                return
+            }
+            if ((pending.repoPath.isNotEmpty() && pending.repoPath != currentSnapshot.repoPath) ||
+                (pending.environmentId.isNotEmpty() && pending.environmentId != currentSnapshot.environmentId) ||
+                (pending.branchName.isNotEmpty() && pending.branchName != currentSnapshot.currentBranch)
+            ) {
+                _uiState.update { it.copy(activeConfirmation = null) }
+                recordError(GitWriteDomainError.InvalidConfirmationToken)
+                return
+            }
+            // Revalidate affected targets against the current snapshot so newly modified files
+            // cannot be silently stashed or discarded without appearing in the confirmed list.
+            if (!isConfirmationStillMatchingSnapshot(pending, currentSnapshot)) {
+                _uiState.update { it.copy(activeConfirmation = null) }
+                recordError(GitWriteDomainError.InvalidConfirmationToken)
+                return
+            }
+            if (requireArmed && !pending.isArmed) {
+                _uiState.update { current ->
+                    current.copy(
+                        activeConfirmation = current.activeConfirmation?.copy(
+                            dialogErrorMessage = "Arm the destructive confirmation switch before confirming.",
+                        ),
+                    )
+                }
+                return
+            }
+
+            _uiState.update {
+                it.copy(
+                    isBusy = true,
+                    lastError = null,
+                    feedback = null,
+                    activeConfirmation = it.activeConfirmation?.copy(dialogErrorMessage = null),
+                )
+            }
+
+            val nowMs = nowProvider()
             val updated: GitRepoSnapshot
             val message: String
             var clearStashMessage = false
@@ -333,10 +491,10 @@ class GitWriteViewModel(
                     }
                 }
             }
-            applyLoadedSnapshot(updated) { state ->
-                state.copy(
+            applyLoadedSnapshot(updated) { nextState ->
+                nextState.copy(
                     activeConfirmation = null,
-                    stashMessage = if (clearStashMessage) "" else state.stashMessage,
+                    stashMessage = if (clearStashMessage) "" else nextState.stashMessage,
                     feedback = GitWriteFeedback.Success(message),
                 )
             }
@@ -352,6 +510,7 @@ class GitWriteViewModel(
         } catch (error: Throwable) {
             recordError(error)
         } finally {
+            mutationInFlight.set(false)
             _uiState.update { it.copy(isBusy = false) }
         }
     }
@@ -367,7 +526,7 @@ class GitWriteViewModel(
         operation: suspend () -> GitRepoSnapshot,
         onSuccess: (GitWriteUiState) -> GitWriteUiState,
     ) {
-        if (_uiState.value.isBusy) return
+        if (!mutationInFlight.compareAndSet(false, true)) return
         _uiState.update { it.copy(isBusy = true, lastError = null, feedback = null) }
         try {
             val updated = operation()
@@ -379,6 +538,7 @@ class GitWriteViewModel(
         } catch (error: Throwable) {
             recordError(error)
         } finally {
+            mutationInFlight.set(false)
             _uiState.update { it.copy(isBusy = false) }
         }
     }
@@ -390,19 +550,33 @@ class GitWriteViewModel(
         val validUnstaged = snapshot.unstagedFiles.map { it.path }.toSet()
         val validStaged = snapshot.stagedFiles.map { it.path }.toSet()
         _uiState.update { state ->
-            val previousRepoPath = state.snapshot?.repoPath
-            val switchedRepo = previousRepoPath != null && previousRepoPath != snapshot.repoPath
+            val previousRepoPath = state.lastLoadedRepoPath ?: state.snapshot?.repoPath
+            val previousEnvironmentId = state.lastLoadedEnvironmentId ?: state.snapshot?.environmentId
+            val switchedRepo = (previousRepoPath != null && previousRepoPath != snapshot.repoPath) ||
+                (previousEnvironmentId != null && previousEnvironmentId != snapshot.environmentId)
             val updated = if (switchedRepo) {
                 state.copy(
                     loadState = GitWriteLoadState.Loaded(snapshot),
+                    lastLoadedRepoPath = snapshot.repoPath,
+                    lastLoadedEnvironmentId = snapshot.environmentId,
                     activeConfirmation = null,
                     selectedStagePaths = emptySet(),
                     selectedUnstagePaths = emptySet(),
                     commitDraft = GitCommitDraft(),
+                    pickerState = BranchWorktreePickerState(),
+                    stashMessage = "",
+                    stashIncludeUntracked = false,
                 )
             } else {
+                val retainedConfirmation = state.activeConfirmation?.takeIf { pending ->
+                    (pending.branchName.isEmpty() || pending.branchName == snapshot.currentBranch) &&
+                        isConfirmationStillMatchingSnapshot(pending, snapshot)
+                }
                 state.copy(
                     loadState = GitWriteLoadState.Loaded(snapshot),
+                    lastLoadedRepoPath = snapshot.repoPath,
+                    lastLoadedEnvironmentId = snapshot.environmentId,
+                    activeConfirmation = retainedConfirmation,
                     selectedStagePaths = state.selectedStagePaths.intersect(validUnstaged),
                     selectedUnstagePaths = state.selectedUnstagePaths.intersect(validStaged),
                 )
@@ -411,16 +585,61 @@ class GitWriteViewModel(
         }
     }
 
+    private fun stashAffectedPaths(
+        snapshot: GitRepoSnapshot,
+        includeUntracked: Boolean,
+    ): List<String> = snapshot.files
+        .filter { includeUntracked || !it.untracked || it.staged || it.unstaged }
+        .map { it.path }
+        .sorted()
+
+    private fun isConfirmationStillMatchingSnapshot(
+        pending: ActiveConfirmationDialogState,
+        snapshot: GitRepoSnapshot,
+    ): Boolean = when (val intent = pending.intent) {
+        is PendingConfirmationIntent.Stash -> {
+            val currentAffected = stashAffectedPaths(snapshot, intent.includeUntracked)
+            currentAffected == pending.affectedPaths
+        }
+        is PendingConfirmationIntent.Discard -> {
+            val currentUnstaged = snapshot.unstagedFiles.map { it.path }.toSet()
+            intent.paths.all { it in currentUnstaged }
+        }
+    }
+
     private fun recordError(error: Throwable) {
         val domainError = when (error) {
             is GitWriteDomainError -> error
             else -> GitWriteDomainError.Domain(error.message ?: "Git write operation failed.")
         }
-        _uiState.update {
-            it.copy(
+        _uiState.update { state ->
+            state.copy(
                 lastError = domainError,
                 feedback = GitWriteFeedback.Error(domainError.message),
+                pickerState = if (state.pickerState.isPresented) {
+                    state.pickerState.copy(sheetErrorMessage = domainError.message)
+                } else {
+                    state.pickerState
+                },
+                activeConfirmation = state.activeConfirmation?.copy(
+                    dialogErrorMessage = domainError.message,
+                ),
             )
+        }
+    }
+
+    companion object {
+        fun factory(
+            client: GitWriteClient,
+            nowProvider: () -> Long = { System.currentTimeMillis() },
+        ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                require(modelClass.isAssignableFrom(GitWriteViewModel::class.java)) {
+                    "Unsupported ViewModel class: ${modelClass.name}"
+                }
+                return GitWriteViewModel(client = client, nowProvider = nowProvider) as T
+            }
         }
     }
 }

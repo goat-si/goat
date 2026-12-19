@@ -6,34 +6,30 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.core.AppThemeMode
-import si.goat.mobile.core.PreviewGoatCoreClient
+import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.ui.theme.GoatNativeTheme
 import si.goat.mobile.ui.workspace.GoatWorkspaceApp
 
 class MainActivity : ComponentActivity() {
+    /**
+     * The core client this activity renders. Always the application's real client, except in
+     * debug builds launched with the demo extra (see DemoLaunch in src/debug and src/release).
+     */
+    internal lateinit var activeCoreClient: GoatCoreClient
+        private set
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
         val app = application as GoatNativeApplication
+        val demoClient = DemoLaunch.clientFor(intent, app.coreClient.penChannel)
+        activeCoreClient = demoClient ?: app.coreClient
+        val client = activeCoreClient
         setContent {
-            // Default launch remains honest UnboundGoatCoreClient until M3-INT links live UniFFI.
-            // PreviewGoatCoreClient is allocated lazily ONLY upon explicit user opt-in.
-            var usePreviewDemo by remember { mutableStateOf(false) }
-            var previewClient by remember { mutableStateOf<PreviewGoatCoreClient?>(null) }
-            val activeClient = if (usePreviewDemo) {
-                previewClient ?: PreviewGoatCoreClient(penChannel = app.coreClient.penChannel).also {
-                    previewClient = it
-                }
-            } else {
-                app.coreClient
-            }
-            val preferences by activeClient.preferences.collectAsStateWithLifecycle()
+            val preferences by client.preferences.collectAsStateWithLifecycle()
             val darkTheme = when (preferences.themeMode) {
                 AppThemeMode.SYSTEM -> isSystemInDarkTheme()
                 AppThemeMode.LIGHT -> false
@@ -45,17 +41,12 @@ class MainActivity : ComponentActivity() {
                 dynamicColor = preferences.dynamicColorEnabled,
             ) {
                 GoatWorkspaceApp(
-                    coreClient = activeClient,
+                    coreClient = client,
                     cutoverStateFlow = app.cutoverMigrationState,
                     onRetryCutover = { app.retryLegacySecureStoreMigration() },
-                    isPreviewDemoActive = usePreviewDemo,
-                    onTogglePreviewDemo = {
-                        val next = !usePreviewDemo
-                        if (next && previewClient == null) {
-                            previewClient = PreviewGoatCoreClient(penChannel = app.coreClient.penChannel)
-                        }
-                        usePreviewDemo = next
-                    },
+                    isPreviewDemoActive = demoClient != null,
+                    // RN has no in-app demo switch, so the Library and Pairing toggle stays hidden.
+                    onTogglePreviewDemo = null,
                 )
             }
         }

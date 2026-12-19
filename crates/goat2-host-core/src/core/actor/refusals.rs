@@ -149,7 +149,8 @@ pub(super) fn priority_of(source: &InputSource) -> Priority {
         InputSource::User
         | InputSource::Slack { .. }
         | InputSource::Discord { .. }
-        | InputSource::Telegram { .. } => Priority::Human,
+        | InputSource::Telegram { .. }
+        | InputSource::Sidecar { .. } => Priority::Human,
         InputSource::Child { .. } => Priority::Child,
         InputSource::System => Priority::Background,
     }

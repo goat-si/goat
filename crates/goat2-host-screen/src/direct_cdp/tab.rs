@@ -3,12 +3,19 @@
 use super::browser::Browser;
 use super::guard::LoopbackGrants;
 use super::socks::EgressProxy;
+use super::stability::{CallFence, ReattachError};
 use super::transport::{CdpError, CdpTarget};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::Notify;
 use tokio::time::Instant;
+
+#[path = "tab_dialog.rs"]
+mod dialog;
+pub(crate) use dialog::{
+    PendingDialog, attach_dialog_location, redact_dialog_location_field, sanitize_dialog_location,
+};
 
 /// The isolated world every in-page script runs in (page scripts never see its globals).
 pub(crate) const WORLD_NAME: &str = "goat2_direct_cdp";
@@ -51,105 +58,6 @@ pub(crate) enum TabLifecycleState {
     UserInControl { reason: String },
     DevtoolsOpen,
     Closed,
-}
-
-/// A pending JavaScript dialog (its message already redacted).
-#[derive(Clone, Debug)]
-pub(crate) struct PendingDialog {
-    pub(crate) seq: u64,
-    pub(crate) kind: String,
-    pub(crate) message: String,
-    /// Normalized `http`/`https` origin of the frame that opened the dialog (omitted if unparseable).
-    pub(crate) origin: Option<String>,
-    /// Sanitized `http`/`https` frame URL with credentials, query, and fragment stripped.
-    pub(crate) url: Option<String>,
-}
-
-/// Parses a JS dialog frame URL, allowing only `http`/`https` URLs with a non-opaque origin,
-/// stripping credentials, query string, and fragment. Unparseable or non-HTTP(S) inputs return
-/// `(None, None)` so raw unparsed strings and query secrets are never exposed.
-pub(crate) fn sanitize_dialog_location(raw: Option<&str>) -> (Option<String>, Option<String>) {
-    let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
-        return (None, None);
-    };
-    let Ok(mut parsed) = url::Url::parse(raw) else {
-        return (None, None);
-    };
-    if !matches!(parsed.scheme(), "http" | "https") || parsed.host().is_none() {
-        return (None, None);
-    }
-    let origin = parsed.origin().ascii_serialization();
-    if origin.is_empty() || origin == "null" {
-        return (None, None);
-    }
-    let _ = parsed.set_username("");
-    let _ = parsed.set_password(None);
-    parsed.set_query(None);
-    parsed.set_fragment(None);
-    (Some(origin), Some(parsed.into()))
-}
-
-/// Redacts a sanitized dialog location value against static secret patterns (including Luhn card
-/// numbers and password bullets) and known dynamic/cookie secrets (case-insensitive percent
-/// encoding, longest-first matching, blank-secret skipping), then clamps to `max_chars`.
-/// When `is_origin` is true, preserves exact WHATWG origin serialization without appending a path `/`.
-pub(crate) fn redact_dialog_location_field(
-    raw: &str,
-    secrets: &[String],
-    max_chars: usize,
-    is_origin: bool,
-) -> String {
-    if max_chars == 0 {
-        return String::new();
-    }
-    let mut s = if is_origin {
-        if super::redact::contains_luhn_card_number(raw) {
-            crate::secrets::redact::replacement().to_owned()
-        } else {
-            super::redact::mask_password_bullets(&crate::secrets::redact::redact_text(raw))
-        }
-    } else {
-        super::redact::redact_observed_text(raw)
-    };
-    let snapshot = super::dynamic_secrets::DynamicSecrets {
-        cookies: Vec::new(),
-        sensitive_values: secrets.to_vec(),
-    };
-    if let Some(redactor) = super::dynamic_secrets::DynamicSecretRedactor::new(&snapshot) {
-        s = redactor.redact_text(&s);
-    }
-    let mut chars = s.chars();
-    let out: String = chars.by_ref().take(max_chars).collect();
-    if chars.next().is_some() {
-        format!("{out}…[truncated]")
-    } else {
-        out
-    }
-}
-
-/// Additively attaches sanitized, redacted `origin` and `url` fields onto `observation["dialog"]`.
-pub(crate) fn attach_dialog_location(
-    map: &mut serde_json::Map<String, Value>,
-    dialog: &PendingDialog,
-    secrets: &[String],
-    include_url: bool,
-    max_url_chars: usize,
-) {
-    let Some(Value::Object(dlg)) = map.get_mut("dialog") else {
-        return;
-    };
-    if let Some(origin) = dialog.origin.as_deref() {
-        let masked = redact_dialog_location_field(origin, secrets, max_url_chars, true);
-        if !masked.is_empty() {
-            dlg.insert("origin".into(), json!(masked));
-        }
-    }
-    if include_url && let Some(url) = dialog.url.as_deref() {
-        let masked = redact_dialog_location_field(url, secrets, max_url_chars, false);
-        if !masked.is_empty() {
-            dlg.insert("url".into(), json!(masked));
-        }
-    }
 }
 
 /// An intercepted `Page.fileChooserOpened` event awaiting file delivery.
@@ -368,7 +276,12 @@ impl TabHandle {
     pub(crate) fn target(&self) -> CdpTarget {
         match self.external_tab_id {
             Some(id) => CdpTarget::chrome_tab(id, None),
-            None => CdpTarget::session(self.session_id.clone()),
+            None => {
+                let current_session = self
+                    .with_tab(|t| t.session_id.clone())
+                    .unwrap_or_else(|| self.session_id.clone());
+                CdpTarget::session(current_session)
+            }
         }
     }
 
@@ -381,26 +294,91 @@ impl TabHandle {
         match (self.external_tab_id, child_session) {
             (Some(id), child) => CdpTarget::chrome_tab(id, child),
             (None, Some(child)) => CdpTarget::session(child),
-            (None, None) => CdpTarget::session(self.session_id.clone()),
+            (None, None) => self.target(),
+        }
+    }
+
+    /// Runs `fut` under an optional [`CallFence`], immediately returning `CdpError::Timeout` if the
+    /// fence is already cancelled or cancels while awaiting.
+    async fn run_under_fence<T>(
+        fence: Option<&Arc<CallFence>>,
+        fut: impl std::future::Future<Output = Result<T, CdpError>>,
+    ) -> Result<T, CdpError> {
+        let Some(f) = fence else {
+            return fut.await;
+        };
+        if f.is_cancelled() {
+            return Err(CdpError::Timeout);
+        }
+        let cancelled = f.notified();
+        tokio::pin!(cancelled);
+        cancelled.as_mut().enable();
+        if f.is_cancelled() {
+            return Err(CdpError::Timeout);
+        }
+        tokio::select! {
+            res = fut => res,
+            () = &mut cancelled => Err(CdpError::Timeout),
         }
     }
 
     /// Raw CDP call returning [`CdpError`] so callers can inspect protocol error codes.
+    ///
+    /// Enforces the per-tool-call cancellation fence across both the primary call and any
+    /// single-flight session re-attach + retry on `-32001` ("Session with given id not found").
     pub(crate) async fn cdp_raw(
         &self,
         method: &str,
         params: Value,
         until: Instant,
     ) -> Result<Value, CdpError> {
+        let fence = self.browser.call_fences.get(&self.request_id);
         let until = until.min(self.deadline);
         if Instant::now() >= until {
             return Err(CdpError::Timeout);
         }
         let target = self.target();
-        self.browser
-            .transport
-            .call(&target, method, params, until)
-            .await
+        let first_attempt = Self::run_under_fence(
+            fence.as_ref(),
+            self.browser
+                .transport
+                .call(&target, method, params.clone(), until),
+        )
+        .await;
+        match first_attempt {
+            Ok(val) => Ok(val),
+            Err(err)
+                if self.external_tab_id.is_none()
+                    && super::stability::is_session_not_found_error(&err) =>
+            {
+                let stale_sid = target.session_id.as_deref().unwrap_or("");
+                let reattached = Self::run_under_fence(fence.as_ref(), async {
+                    super::stability::reattach_session_once(
+                        &self.browser,
+                        &self.tab_id,
+                        stale_sid,
+                        until,
+                    )
+                    .await
+                    .map_err(|re| match re {
+                        ReattachError::AlreadyInFlight => err.clone(),
+                        ReattachError::Failed(e) => e,
+                    })
+                })
+                .await?;
+                Self::run_under_fence(
+                    fence.as_ref(),
+                    self.browser.transport.call(
+                        &CdpTarget::session(reattached),
+                        method,
+                        params,
+                        until,
+                    ),
+                )
+                .await
+            }
+            Err(err) => Err(err),
+        }
     }
 
     /// One CDP call on the tab's session, bounded by the op deadline.
@@ -418,7 +396,7 @@ impl TabHandle {
         Ok(self.cdp_raw(method, params, until).await?)
     }
 
-    /// One CDP call routed to a specific child frame session (OOPIF-aware).
+    /// One CDP call routed to a specific child frame session (OOPIF-aware), enforcing `CallFence`.
     #[allow(dead_code)] // reason: wired by OOPIF CDP routing in PR E4
     pub async fn cdp_frame(
         &self,
@@ -429,12 +407,15 @@ impl TabHandle {
         if Instant::now() >= self.deadline {
             return Err(OpError::Expired);
         }
+        let fence = self.browser.call_fences.get(&self.request_id);
         let target = self.frame_target(frame_id);
-        Ok(self
-            .browser
-            .transport
-            .call(&target, method, params, self.deadline)
-            .await?)
+        Ok(Self::run_under_fence(
+            fence.as_ref(),
+            self.browser
+                .transport
+                .call(&target, method, params, self.deadline),
+        )
+        .await?)
     }
 
     /// Reads a snapshot of the tab entry.

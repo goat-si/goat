@@ -6,11 +6,6 @@
 //! cleanup executes relative to pinned kernel `OwnedFd` descriptors. Non-Unix targets explicitly
 //! fail closed rather than silently degrading confinement guarantees.
 
-use std::fs::File;
-use std::path::Path;
-
-use super::spill_types::MediaSpillError;
-
 /// Kernel file identity used to bind verified content to the directory entry being published or
 /// cleaned up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,12 +19,15 @@ mod unix_impl {
     use super::super::spill_dirfd_sys::{
         ModeT, fchmod, flags, flock, geteuid, linkat, mkdirat, openat, renameat, unlinkat,
     };
-    use super::*;
+    use super::super::spill_types::MediaSpillError;
+    use super::FileIdentity;
     use std::ffi::{CString, c_int, c_uint};
+    use std::fs::File;
     use std::io::{self, ErrorKind};
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
+    use std::path::Path;
 
     fn current_euid() -> u32 {
         // SAFETY: `geteuid()` takes no arguments and always succeeds.

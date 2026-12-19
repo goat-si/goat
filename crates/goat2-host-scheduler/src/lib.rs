@@ -89,7 +89,10 @@ pub(crate) mod scheduled_tasks {
 #[cfg(test)]
 mod cadence_tests;
 #[cfg(test)]
+mod gateway_routine_tests;
 mod gateway_webhook_tests;
+#[cfg(test)]
+mod outbound_webhook_tests;
 #[cfg(test)]
 mod part8_autonomy_tests;
 #[cfg(test)]

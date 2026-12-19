@@ -271,6 +271,7 @@ pub fn convert_schedule_trigger(
                         .as_deref()
                         .is_some_and(|v| !v.trim().is_empty()),
                 secret_ref: s.secret_ref.clone(),
+                scheme: s.scheme.clone(),
             });
             let dedupe =
                 trigger
@@ -310,6 +311,7 @@ pub fn convert_schedule_trigger(
                     allow_checks_without_pull_request: trigger
                         .allow_checks_without_pull_request
                         .flatten(),
+                    capture_mode: trigger.capture_mode.flatten(),
                 },
                 secret,
                 secret_ref,
@@ -408,8 +410,7 @@ pub fn schedule_create_refusal(
     if args.fresh_session == Some(true) {
         return Some(crate::unshipped::Unshipped::FreshSession.surface());
     }
-    (args.schedule.kind == crate::mcp::schedule::ScheduleTriggerKind::Webhook)
-        .then(webhook_unavailable)
+    None
 }
 
 /// What `schedule.update` refuses before any gate, here and from another machine.
@@ -427,12 +428,25 @@ pub fn schedule_update_refusal(
     if args.fresh_session == Some(true) {
         return Some(crate::unshipped::Unshipped::FreshSession.surface());
     }
-    args.schedule
-        .as_ref()
-        .is_some_and(|s| s.kind == crate::mcp::schedule::ScheduleTriggerKind::Webhook)
-        .then(webhook_unavailable)
+    None
 }
 
-pub fn webhook_unavailable() -> crate::api::SurfaceResult {
-    crate::unshipped::Unshipped::WebhookSchedule.surface()
+/// What the owner refuses when another machine creates or changes a schedule: a webhook or a
+/// webhook signature (its secret must never be carried to another machine; the caller checks
+/// the same in `remote_symmetry`). Webhook routines are made on the machine that receives them.
+pub fn peer_schedule_webhook_refusal(
+    trigger: Option<&crate::mcp::schedule::ScheduleTriggerInput>,
+) -> Option<crate::api::SurfaceResult> {
+    trigger
+        .is_some_and(|t| {
+            t.kind == crate::mcp::schedule::ScheduleTriggerKind::Webhook || t.signature.is_some()
+        })
+        .then(|| {
+            crate::api::SurfaceResult::err(
+                crate::api::ErrorCode::InvalidRequest,
+                "invalid_params",
+                "webhook schedules are not created or changed from another machine",
+                false,
+            )
+        })
 }

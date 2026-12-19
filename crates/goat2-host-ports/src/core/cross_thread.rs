@@ -140,11 +140,15 @@ pub fn effective_bot_capabilities(bot: &BotProfile) -> BotSessionCapabilities {
     effective
 }
 
-/// Returns `true` when `source` came from an external messaging channel (Slack, Discord, or Telegram).
+/// Returns `true` when `source` came from an external messaging channel (Slack, Discord, Telegram,
+/// or a sidecar slot).
 pub fn is_external_channel_source(source: &InputSource) -> bool {
     matches!(
         source,
-        InputSource::Slack { .. } | InputSource::Discord { .. } | InputSource::Telegram { .. }
+        InputSource::Slack { .. }
+            | InputSource::Discord { .. }
+            | InputSource::Telegram { .. }
+            | InputSource::Sidecar { .. }
     )
 }
 
@@ -328,6 +332,23 @@ mod tests {
         let mut with_kind = accepted("a6", InputSource::User, None, None);
         with_kind.kind = Some(InputKind::MergeBack);
         assert!(!is_person_authored_input(&with_kind));
+    }
+
+    #[test]
+    fn sidecar_source_is_an_external_channel() {
+        let sidecar = InputSource::Sidecar {
+            slot_id: "relay-1".into(),
+            sender_id: "sender-1".into(),
+            conversation_id: Some("conversation-1".into()),
+            event_key: "event-1".into(),
+        };
+        assert!(is_external_channel_source(&sidecar));
+        assert!(!is_person_authored_input(&accepted(
+            "sidecar-1",
+            sidecar,
+            None,
+            None
+        )));
     }
 
     #[test]
