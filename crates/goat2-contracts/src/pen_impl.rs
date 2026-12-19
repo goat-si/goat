@@ -45,10 +45,27 @@ pub enum PenImplSource {
     Default,
 }
 
+/// Why the selected Rust implementation is not running (`host_status.penImpl.blocked`, Phase 4a-2). The host's
+/// diagnostics name the precise reason.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum PenImplBlocked {
+    /// This machine has no `goat2-pen-rust` (beside the host, on PATH or in `~/.local/bin`): Pen stays off.
+    BinaryMissing,
+    /// No Rust daemon has passed the health check yet: it is starting, it failed, or the host waits because another
+    /// Pen node holds this machine (a Go daemon or service, or a stopped node).
+    NotRunning,
+}
+
 /// The implementation this host process runs and why (`host_status.penImpl`), fixed for the life of the process.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PenImplStatus {
     pub active: PenImplChoice,
     pub source: PenImplSource,
+    /// Set only while Rust is selected and not running, so the UI never reports Rust as running when it is not;
+    /// omitted otherwise (Go selected, or a healthy Rust daemon).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub blocked: Option<PenImplBlocked>,
 }

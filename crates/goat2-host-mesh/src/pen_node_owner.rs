@@ -51,9 +51,9 @@ fn note_init(
     }
 }
 
-/// `host_status.penImpl`: what this process runs and why.
+/// `host_status.penImpl`: what this process runs, why, and for Rust whether it is not running (Phase 4a-2).
 pub fn impl_status() -> PenImplStatus {
-    goat2_mesh::pen::impl_resolution().status()
+    goat2_mesh::pen::impl_status()
 }
 
 /// This channel's Rust executable name, without .exe.

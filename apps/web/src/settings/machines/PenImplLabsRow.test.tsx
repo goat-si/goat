@@ -77,6 +77,18 @@ describe("Labs: Rust Pen", () => {
     expect(penImplNoteKey({ active: "go", source: "env" }, "rust")).toBe("settings.machines.penImpl.envGo");
   });
 
+  it("never says Rust runs while it is blocked (no goat2-pen-rust, or no healthy Rust daemon yet)", () => {
+    const missing = { active: "rust", source: "setting", blocked: "binaryMissing" } as const;
+    const waiting = { active: "rust", source: "setting", blocked: "notRunning" } as const;
+    expect(penImplNoteKey(missing, "rust")).toBe("settings.machines.penImpl.missingRust");
+    expect(penImplNoteKey(waiting, "rust")).toBe("settings.machines.penImpl.notRunningRust");
+    // a pending switch back to Go still says what the restart does
+    expect(penImplNoteKey(missing, "go")).toBe("settings.machines.penImpl.restartGo");
+    // GOAT_PEN_IMPL=rust without goat2-pen-rust: the missing executable is what matters
+    expect(penImplNoteKey({ ...missing, source: "env" }, "go")).toBe("settings.machines.penImpl.missingRust");
+    expect(penImplNoteKey({ ...waiting, source: "env" }, "rust")).toBe("settings.machines.penImpl.notRunningRust");
+  });
+
   it("waits for both feeds, then follows the setting, saves a change and says it applies at the next start", async () => {
     const source = new FakeSource();
     const c = mountRow(source);

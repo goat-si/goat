@@ -16,9 +16,10 @@
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use goat2_contracts::{PenImplChoice, PenImplSource, PenImplStatus};
+use goat2_contracts::{PenImplBlocked, PenImplChoice, PenImplSource, PenImplStatus};
 
 use super::home::PenChannel;
 
@@ -156,7 +157,7 @@ impl ResolvedImpl {
         }
     }
 
-    /// What `host_status.penImpl` reports.
+    /// What `host_status.penImpl` reports, without the run state (`blocked` is None; see [impl_status]).
     pub fn status(&self) -> PenImplStatus {
         PenImplStatus {
             active: match self.selection.requested {
@@ -164,7 +165,24 @@ impl ResolvedImpl {
                 PenImpl::Rust => PenImplChoice::Rust,
             },
             source: self.source,
+            blocked: None,
         }
+    }
+
+    /// [ResolvedImpl::status] with `blocked` for a Rust selection that is not running (Phase 4a-2): its executable is
+    /// missing (`binary_missing`), or the Pen supervisor has no healthy Rust daemon (`running` false). Go has none.
+    pub fn status_with(&self, binary_missing: bool, running: bool) -> PenImplStatus {
+        let mut status = self.status();
+        if self.selection.is_rust() {
+            status.blocked = if binary_missing {
+                Some(PenImplBlocked::BinaryMissing)
+            } else if !running {
+                Some(PenImplBlocked::NotRunning)
+            } else {
+                None
+            };
+        }
+        status
     }
 }
 
@@ -178,6 +196,48 @@ fn resolution_cell() -> &'static OnceLock<ResolvedImpl> {
 pub fn impl_resolution() -> &'static ResolvedImpl {
     resolution_cell()
         .get_or_init(|| ResolvedImpl::resolve(std::env::var_os(PEN_IMPL_ENV).as_deref(), None))
+}
+
+static RUST_BINARY_MISSING: AtomicBool = AtomicBool::new(false);
+static PEN_RUNNING: AtomicBool = AtomicBool::new(false);
+
+/// Ticks when [impl_status] changes, so the host_status feed sends it again (the supervisor reports health on every
+/// probe; only a change ticks).
+fn impl_changes() -> &'static tokio::sync::watch::Sender<u64> {
+    static CHANGES: OnceLock<tokio::sync::watch::Sender<u64>> = OnceLock::new();
+    CHANGES.get_or_init(|| tokio::sync::watch::channel(0).0)
+}
+
+fn record(flag: &AtomicBool, value: bool) {
+    if flag.swap(value, Ordering::Relaxed) != value {
+        impl_changes().send_modify(|n| *n = n.wrapping_add(1));
+    }
+}
+
+/// Changes whenever [impl_status] may report something new.
+pub fn watch_impl_status() -> tokio::sync::watch::Receiver<u64> {
+    impl_changes().subscribe()
+}
+
+/// Records whether the host's Pen start found no executable for a Rust selection (Pen then stays off for the life of
+/// the process). Called once by the host's Pen start.
+pub fn report_rust_binary_missing(missing: bool) {
+    record(&RUST_BINARY_MISSING, missing);
+}
+
+/// Records whether the host's Pen supervisor has a healthy daemon now. With `rust` selected its health probe passes
+/// only for a daemon that proved it is Rust on the connection ([IMPL_CHECK_LINE]), so healthy means a Rust daemon runs.
+pub fn report_pen_running(running: bool) {
+    record(&PEN_RUNNING, running);
+}
+
+/// `host_status.penImpl`: this process's selection, its source and, for Rust, why it is not running
+/// ([ResolvedImpl::status_with] over what [report_rust_binary_missing] and [report_pen_running] recorded).
+pub fn impl_status() -> PenImplStatus {
+    impl_resolution().status_with(
+        RUST_BINARY_MISSING.load(Ordering::Relaxed),
+        PEN_RUNNING.load(Ordering::Relaxed),
+    )
 }
 
 /// Fixes this process's selection from `GOAT_PEN_IMPL` and the host's Labs `setting`, once, before anything reads it.

@@ -69,15 +69,25 @@ export function usePenImplStatus(client: PenImplClient | null): { readonly sourc
   return status === null ? null : { source, status };
 }
 
-/** The status the row shows, or null when it has nothing to add (Go, chosen and running: the default). */
+/**
+ * The status the row shows, or null when it has nothing to add (Go, chosen and running: the default). A Rust selection
+ * that is not running (host_status.penImpl.blocked, Phase 4a-2: no goat2-pen-rust in this GOAT, or no healthy Rust
+ * daemon yet) is said as such, never as "runs the Rust version".
+ */
 export function penImplNoteKey(status: PenImplStatus, setting: PenImplChoice): WebTranslationKey | null {
+  const blocked: WebTranslationKey | null =
+    status.active !== "rust" || status.blocked === undefined
+      ? null
+      : status.blocked === "binaryMissing"
+        ? "settings.machines.penImpl.missingRust"
+        : "settings.machines.penImpl.notRunningRust";
   if (status.source === "env") {
-    return status.active === "rust" ? "settings.machines.penImpl.envRust" : "settings.machines.penImpl.envGo";
+    return blocked ?? (status.active === "rust" ? "settings.machines.penImpl.envRust" : "settings.machines.penImpl.envGo");
   }
   if (setting !== status.active) {
     return setting === "rust" ? "settings.machines.penImpl.restartRust" : "settings.machines.penImpl.restartGo";
   }
-  return status.active === "rust" ? "settings.machines.penImpl.runningRust" : null;
+  return status.active === "rust" ? (blocked ?? "settings.machines.penImpl.runningRust") : null;
 }
 
 export function PenImplLabsRow({ source }: { readonly source: PenImplLabsSource }) {

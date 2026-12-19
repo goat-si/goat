@@ -496,12 +496,14 @@ pub fn impl_start(
     channel: PenChannel,
     diagnostics: Option<&goat2_host_diagnostics::HostDiagnostics>,
 ) -> ImplStart {
-    impl_start_with(
+    let start = impl_start_with(
         goat2_mesh::pen::impl_selection(),
         channel,
         diagnostics,
         |s| crate::pen_links::pen_binary_for(channel, s),
-    )
+    );
+    goat2_mesh::pen::report_rust_binary_missing(start.pen_off); // host_status.penImpl.blocked (Phase 4a-2)
+    start
 }
 
 /// [impl_start] for an explicit selection and executable lookup (tests answer for them).
