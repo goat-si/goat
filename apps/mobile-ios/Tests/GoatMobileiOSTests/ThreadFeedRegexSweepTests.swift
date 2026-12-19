@@ -118,4 +118,18 @@ final class ThreadFeedRegexSweepTests: XCTestCase {
             XCTAssertEqual(GoatMcpToolName.withoutCompletionSuffix(line), line)
         }
     }
+// MARK: approval permission text
+
+    func testPermissionPatternMatchesTheOldPattern() {
+        let old = #"accessibility|screen\s*(?:&|and)?\s*(?:system\s+audio\s+)?recording|computer[\s-]use\s+permission|helper\s+(?:did\s+not|didn't)\s+(?:answer|respond)|wayland[_\s-]*portal|desktop\s+portal|at[\s_-]*spi|toolkit-accessibility|uac[_\s-]*secure[_\s-]*desktop|secure\s+desktop|session[\s_-]*0|uia[_\s-]*helper|ui\s+automation"#
+        let alphabet = ["screen", "SCREEN", " ", "\t", "\u{85}", "&", "and", "AND", "system", "audio", "recording", "x", "an", "&&"]
+        for text in random(alphabet, seed: 0x5C2E, length: 12) {
+            let options: String.CompareOptions = [.regularExpression, .caseInsensitive]
+            XCTAssertEqual(text.range(of: ThreadApprovalPresentation.permissionPattern, options: options),
+                           text.range(of: old, options: options), text.debugDescription)
+        }
+        // The old pattern needed minutes on this; a regression hangs this test.
+        let long = "screen" + String(repeating: " ", count: 200_000) + "x"
+        XCTAssertNil(long.range(of: ThreadApprovalPresentation.permissionPattern, options: [.regularExpression, .caseInsensitive]))
+    }
 }
