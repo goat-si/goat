@@ -178,3 +178,25 @@ NOT RUN: live-host integration, device/emulator and Korean IME verification
 (the worker brief forbids an emulator on this machine), independent review
 (owned by the lead), CI/PR evidence upload (this worker does not push or open a
 PR), and the existing opt-in Wave 12G render noted above.
+
+## Part 3 integration
+
+Merged Android trunk `3c84d376a0` and the Bots branch. The workspace shell keeps
+the Bots and Inbox hooks alongside the trunk artifact notice; the preview client
+keeps both its Inbox fixture and the trunk service delegates. The preview Inbox
+actions moved to `core/PreviewInboxQueue.kt` to keep the merged client under 600
+lines. Shared fleet files match the Bots branch.
+
+RN `features/decisions/DecisionsRouteScreen.tsx:44-302` defines the separate
+focused Decisions route. `features/home/HomeScreen.tsx:885,942,1010` and
+`features/threads/ThreadNavigationSidebar.tsx:775,840,854` mount its row; the
+latter belongs to the Threads slice. PR #6674 supplies a native entry and route,
+but has not landed on the fetched trunk. The Inbox history clock remains gated
+on the Settings and SettingsDecisionInbox registrations.
+
+Plan: prove route registration and navigation with a red-first regression,
+port the route and its supported queue actions, then run the three-flavor gate,
+contact sheets and assembly through the lane wrapper. Verify the clock in both
+registration states and inspect the Light/Dark renders.
+NOT RUN: part 3 regression red/green, final flavor gate, assembly, final-head
+screenshots and visual inspection.
