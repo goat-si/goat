@@ -389,4 +389,19 @@
     <string name="adaptive_copy_pr_success">PR link copied</string>
     <string name="adaptive_copy_pr_failure">Failed to copy PR link</string>
     <string name="adaptive_copy_try_again">Try again.</string>
+
+    <!-- Scheduled Tasks & GOAT Bot Routines (R16-17) -->
+    <string name="scheduled_tasks_webhook_signing_secret_title">Secreto de firma del webhook</string>
+    <string name="scheduled_tasks_webhook_secret_once_warning">Este secreto no se volverá a mostrar. Cópialo ahora.</string>
+    <string name="scheduled_tasks_copy_secret">Copiar secreto</string>
+    <string name="scheduled_tasks_rotate_signing_secret">Rotar secreto de firma</string>
+    <string name="scheduled_tasks_rotate_signing_secret_title">¿Rotar secreto de firma?</string>
+    <string name="scheduled_tasks_rotate_signing_secret_detail">Los remitentes que usan el secreto actual se rechazan de inmediato.</string>
+    <string name="scheduled_tasks_rotate_signing_secret_failed">No se pudo rotar el secreto de firma</string>
+    <string name="scheduled_tasks_rotate_signing_secret_already_revealed">Esta rotación ya se realizó. Rota de nuevo para obtener un nuevo secreto.</string>
+    <string name="scheduled_tasks_fixed_context_note">Se ejecuta con el modelo y la carpeta del hilo vinculado, o con el modelo predeterminado de este equipo en la carpeta del proyecto.</string>
+    <string name="scheduled_tasks_webhook_schedule_read_only">Este host permite rotar la URL de este webhook, pero no editar su programación.</string>
+    <string name="goat_bot_routine_delete_title">¿Eliminar rutina?</string>
+    <string name="goat_bot_routine_delete_failed">No se pudo eliminar esta rutina: %1$s</string>
+    <string name="goat_bot_routine_rotate_from_edit">Rota su secreto de firma desde Editar.</string>
 </resources>
