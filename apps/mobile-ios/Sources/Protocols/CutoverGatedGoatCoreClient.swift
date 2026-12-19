@@ -618,5 +618,14 @@ public final class CutoverGatedGoatCoreClient: GoatCoreClientProtocol, Sendable 
         try await ensureCutoverAllowed(operation: "running scheduled task")
         try await underlying.runScheduledTaskNow(environmentID: environmentID, taskID: taskID)
     }
+    // MARK: - Host notification settings (Settings lane)
+    public func loadHostNotificationSettings(environmentID: String) async throws -> HostNotificationSettingsSnapshot {
+        try await ensureCutoverAllowed(operation: "loading notification settings")
+        return try await underlying.loadHostNotificationSettings(environmentID: environmentID)
+    }
+    public func updateHostNotificationSettings(environmentID: String, settings: HostNotificationSettings) async throws -> HostNotificationSettings {
+        try await ensureCutoverAllowed(operation: "updating notification settings")
+        return try await underlying.updateHostNotificationSettings(environmentID: environmentID, settings: settings)
+    }
 
 }

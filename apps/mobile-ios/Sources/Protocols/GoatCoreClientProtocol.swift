@@ -242,6 +242,11 @@ public protocol GoatCoreClientProtocol: Sendable, GoatCoreNewTaskClient, GoatCor
     func loadScheduledTasks(environmentID: String) async throws -> GoatScheduledTasksResult
     func setScheduledTaskEnabled(environmentID: String, taskID: String, enabled: Bool) async throws
     func runScheduledTaskNow(environmentID: String, taskID: String) async throws
+    // Host notification settings (Settings lane): goat2.notifications.get / update
+    // (apps/mobile/src/features/settings/HostNotificationSettingsSection.tsx:58-139).
+    func loadHostNotificationSettings(environmentID: String) async throws -> HostNotificationSettingsSnapshot
+    /// Returns the settings the computer saved; a refusal throws with the computer's message.
+    func updateHostNotificationSettings(environmentID: String, settings: HostNotificationSettings) async throws -> HostNotificationSettings
 
 }
 

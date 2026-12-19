@@ -140,6 +140,7 @@ extension SettingsPageDestinations {
         )) { SettingsMicrophonePage(model: $0, onOpen: open) }) }
         builders[.settingsNotifications] = { _, _ in AnyView(SettingsStatefulPage(SettingsNotificationsViewModel(
             preferences: preferences, notifications: SystemLocalNotificationCenter(),
+            hostSettings: ClientHostNotificationSettings(client: context.client, machines: context.machines),
             onOpenSystemSettings: { SystemNotificationSettingsOpener.open() }
         )) { SettingsNotificationsPage(model: $0) }) }
         #endif
