@@ -14,6 +14,8 @@ struct ThreadPendingQuestionCard: View {
     @Binding var drafts: [String: ThreadUserInputDraftAnswer]
     /// The thread's keyboard dismissal requests (a feed tap, a submit, a send): each one takes focus off the answer.
     var dismissRequests = 0
+    /// The thread's feed taps (they leave this card's keyboard up, RN collapseComposer blurs only the composer).
+    var feedTapRequests = 0
     let onSubmit: ([String: ThreadUserInputAnswer]) -> Void
     let onDismiss: () -> Void
     /// The tap targets (tests read them); nil keeps the card's own.
