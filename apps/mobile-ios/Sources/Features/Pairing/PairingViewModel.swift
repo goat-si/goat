@@ -186,7 +186,12 @@ public final class PairingViewModel: Identifiable {
 
     /// Every scanned, pasted or typed string is classified here, after the build's own scheme is moved onto the Pen one.
     func classifyPairingInput(_ raw: String) -> ClassifiedPairingInput {
-        PairingInputClassifier.classify(withPenScheme(raw), currentChannel: currentChannel)
+        let classified = PairingInputClassifier.classify(withPenScheme(raw), currentChannel: currentChannel)
+        if case .unrecognized(.notGoatQR) = classified,
+           PairingInputClassifier.isAppSchemePairLinkWithoutPen(raw, appScheme: identity.urlScheme) {
+            return .unrecognized(.missingPenParam)
+        }
+        return classified
     }
 
     var replaceEnvironmentId: String? {
