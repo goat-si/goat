@@ -1,7 +1,7 @@
 import Testing
 @testable import GoatMobileiOSCore
 
-// RN SettingsMemoryRouteScreen.logic.ts:25-46 rejects incomplete or cross-environment links.
+// RN SettingsMemoryRouteScreen.logic.ts:25-46 rejects incomplete links.
 @Suite("Settings Memory destination")
 struct SettingsMemoryDestinationTests {
     @Test func acceptsChooserAndEnvironment() {
