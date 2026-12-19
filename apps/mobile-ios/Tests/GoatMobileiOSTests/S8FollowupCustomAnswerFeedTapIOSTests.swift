@@ -84,4 +84,3 @@ final class S8FollowupCustomAnswerFeedTapIOSTests: XCTestCase {
     }
     #endif
 }
-

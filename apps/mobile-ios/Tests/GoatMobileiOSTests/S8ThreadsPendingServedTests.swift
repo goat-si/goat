@@ -86,4 +86,3 @@ final class S8ThreadsPendingServedTests: XCTestCase {
         XCTAssertTrue(ThreadsTabView.showsList(hasThreads: true, hasPending: false, pendingError: nil))
     }
 }
-

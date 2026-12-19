@@ -29,4 +29,3 @@ public enum ThreadUnsentTitle {
         return String(decoding: units[..<end], as: UTF16.self).trimmingCharacters(in: .whitespaces) + "..."
     }
 }
-

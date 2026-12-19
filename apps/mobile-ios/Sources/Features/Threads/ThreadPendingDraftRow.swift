@@ -261,4 +261,3 @@ struct ThreadPendingLoadErrorRow: View {
         .listRowBackground(Color.clear)
     }
 }
-

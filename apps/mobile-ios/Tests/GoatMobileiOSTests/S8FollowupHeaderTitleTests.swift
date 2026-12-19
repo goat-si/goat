@@ -52,4 +52,3 @@ final class S8FollowupHeaderTitleTests: XCTestCase {
         )
     }
 }
-
