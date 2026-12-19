@@ -58,4 +58,34 @@ final class PreviewMemoryFilesBacking: @unchecked Sendable {
                 bytes: updated.bytes, created: old == nil)
         }
     }
+
+    func search(environmentID: String, query: String) -> GoatCoreMemoryFullSearchResult {
+        lock.withLock {
+            let current = documents(environmentID)
+            var hits: [GoatCoreMemorySearchHit] = []
+            if !query.isEmpty {
+                for document in current.values.sorted(by: { $0.path < $1.path }) {
+                    for (index, line) in document.content.components(separatedBy: "\n").enumerated()
+                    where line.localizedCaseInsensitiveContains(query) {
+                        hits.append(GoatCoreMemorySearchHit(path: document.path, kind: document.kind,
+                            line: index + 1, endLine: index + 1, excerpt: line, matchKind: "exact", score: 1,
+                            revision: document.revision, updatedAt: document.updatedAt, externalSource: nil))
+                    }
+                }
+            }
+            return GoatCoreMemoryFullSearchResult(query: query, hits: hits, incomplete: false,
+                incompleteReasons: [], scannedFiles: current.count)
+        }
+    }
+
+    func forget(environmentID: String, path: String) -> GoatCoreMemoryForgetResult {
+        lock.withLock {
+            var current = documents(environmentID)
+            let existed = current.removeValue(forKey: path) != nil
+            files[environmentID] = current
+            return GoatCoreMemoryForgetResult(tombstoneId: UUID().uuidString,
+                removedFiles: existed ? [path] : [], updatedFiles: [], scrubbedHistoryEntries: 0,
+                purgedOps: 0, removedConflicts: 0, noop: !existed, externalUntouched: nil)
+        }
+    }
 }

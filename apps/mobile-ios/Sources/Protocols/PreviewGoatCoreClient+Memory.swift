@@ -63,4 +63,14 @@ public extension PreviewGoatCoreClient {
         try checkForcedError()
         return try memoryFiles.write(environmentID: environmentID, path: path, content: content, baseRevision: baseRevision)
     }
+
+    func searchMemory(environmentID: String, query: String) async throws -> GoatCoreMemoryFullSearchResult {
+        try checkForcedError()
+        return memoryFiles.search(environmentID: environmentID, query: query)
+    }
+
+    func forgetMemoryFile(environmentID: String, path: String) async throws -> GoatCoreMemoryForgetResult {
+        try checkForcedError()
+        return memoryFiles.forget(environmentID: environmentID, path: path)
+    }
 }
