@@ -392,8 +392,15 @@ public enum ThreadHeaderLogic {
         firstPrompt: ThreadUnsentTitle.Prompt? = nil
     ) -> String {
         if case .sideChat = snapshot.sideChat { return "Side chat" }
-        // RN `selectedThread?.title ?? "Thread"` (ThreadRouteScreen.tsx:279, 1196): a thread the host has not titled yet.
-        return threadTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Thread" : threadTitle
+        let trimmed = threadTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A thread the host has not titled yet: no title, or its own id where the live client has nothing else.
+        let untitled = trimmed.isEmpty || threadID.map { id in
+            trimmed == id || trimmed == HostScopedThreadID.rawThreadID(from: id)
+        } == true
+        guard untitled else { return threadTitle }
+        // RN shows the unsent title from the first message (pending-thread-creation.ts:224), and `?? "Thread"` only
+        // when there is nothing to derive it from (ThreadRouteScreen.tsx:279, 1196).
+        return firstPrompt.map(ThreadUnsentTitle.derive) ?? "Thread"
     }
 
     /// RN subtitle (iOS 26 glass header only): sync label, remote notice, side-chat line, then project · machine
