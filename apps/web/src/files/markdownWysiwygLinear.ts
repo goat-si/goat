@@ -165,12 +165,14 @@ export function isTableSeparatorLine(text: string, meter?: LinearScanMeter): boo
 }
 
 class NextWhitespaceIndex {
+  private readonly text: string;
+  private readonly meter: LinearScanMeter | undefined;
   private table: Int32Array | undefined;
 
-  constructor(
-    private readonly text: string,
-    private readonly meter: LinearScanMeter | undefined,
-  ) {}
+  constructor(text: string, meter: LinearScanMeter | undefined) {
+    this.text = text;
+    this.meter = meter;
+  }
 
   next(from: number): number {
     if (from >= this.text.length) return -1;

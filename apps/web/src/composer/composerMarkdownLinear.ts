@@ -30,12 +30,14 @@ function canReadSingleLabelChar(text: string, position: number): boolean {
 }
 
 class NextWhitespaceIndex {
+  private readonly text: string;
+  private readonly meter: LinearScanMeter | undefined;
   private table: Int32Array | undefined;
 
-  constructor(
-    private readonly text: string,
-    private readonly meter: LinearScanMeter | undefined,
-  ) {}
+  constructor(text: string, meter: LinearScanMeter | undefined) {
+    this.text = text;
+    this.meter = meter;
+  }
 
   next(from: number): number {
     if (from >= this.text.length) return -1;
@@ -60,11 +62,10 @@ class LinkTable {
   private readonly closeAfterLabel: Int32Array;
   private readonly closeParen: NextCharIndex;
   private readonly whitespace: NextWhitespaceIndex;
+  private readonly text: string;
 
-  constructor(
-    private readonly text: string,
-    meter: LinearScanMeter | undefined,
-  ) {
+  constructor(text: string, meter: LinearScanMeter | undefined) {
+    this.text = text;
     this.closeParen = new NextCharIndex(text, meter);
     this.whitespace = new NextWhitespaceIndex(text, meter);
     this.closeAfterLabel = new Int32Array(text.length + 1);
