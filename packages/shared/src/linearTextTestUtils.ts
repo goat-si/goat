@@ -11,10 +11,10 @@ export function seededTextCases(
   };
   return Array.from({ length: count }, () => {
     const length = next() % 65;
-    let text = "";
+    const text: string[] = [];
     for (let index = 0; index < length; index += 1) {
-      text += alphabet[next() % alphabet.length] ?? "";
+      text.push(alphabet[next() % alphabet.length] ?? "");
     }
-    return text;
+    return text.join("");
   });
 }
