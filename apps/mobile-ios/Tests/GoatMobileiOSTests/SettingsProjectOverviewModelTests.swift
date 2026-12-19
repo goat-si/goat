@@ -14,6 +14,7 @@ final class StubProjectOverviewClient: GoatCoreClientProtocol, @unchecked Sendab
     var failDeleteProjectID: String?
     var failDraftClear = false
     var failActionsUpdate = false
+    var onLoadSnapshot: (@Sendable () async throws -> SettingsProjectOverviewSnapshot)?
     var onUpdateStart: (@Sendable (String, String, SettingsProjectOverviewMemberUpdate) async -> Void)?
     var onDeleteStart: (@Sendable (String, String) async -> Void)?
 
@@ -24,7 +25,10 @@ final class StubProjectOverviewClient: GoatCoreClientProtocol, @unchecked Sendab
     var canLoadProjectOverview: Bool { true }
 
     func loadProjectOverviewSnapshot() async throws -> SettingsProjectOverviewSnapshot {
-        lock.withLock { snapshot }
+        if let hook = lock.withLock({ onLoadSnapshot }) {
+            return try await hook()
+        }
+        return lock.withLock { snapshot }
     }
 
     func updateProjectOverviewMember(

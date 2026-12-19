@@ -77,4 +77,91 @@ struct SettingsProjectOverviewConcurrencyTests {
         model.syncScopeIdentity()
         #expect(model.draftName == nil)
     }
+
+    @Test func staleSnapshotLoadReleasedOutOfOrderDoesNotOverwriteNewerSnapshot() async {
+        let load1Gate = RemovalGate()
+        let load2Gate = RemovalGate()
+        let staleSnapshot = makeSnapshot(goatTitle: "Stale Name")
+        let freshSnapshot = makeSnapshot(goatTitle: "Fresh Name")
+        let callCounter = LoadCallCounter()
+
+        let client = StubProjectOverviewClient(snapshot: staleSnapshot)
+        client.onLoadSnapshot = {
+            let callIndex = await callCounter.next()
+            if callIndex == 1 {
+                await load1Gate.arriveAndWait()
+                return staleSnapshot
+            }
+            await load2Gate.arriveAndWait()
+            return freshSnapshot
+        }
+
+        let scope = SettingsScopeStore()
+        scope.selection.selectProject("repo:goat")
+        let model = SettingsProjectOverviewModel(client: client, scopeStore: scope)
+
+        let firstLoad = Task { await model.refresh() }
+        await load1Gate.waitUntilStarted()
+
+        let secondLoad = Task { await model.refresh() }
+        await load2Gate.waitUntilStarted()
+
+        // Release the newer load first, then the older load out of order.
+        await load2Gate.release()
+        await secondLoad.value
+        #expect(model.displayName == "Fresh Name")
+        #expect(!model.isLoading)
+
+        await load1Gate.release()
+        await firstLoad.value
+        #expect(model.displayName == "Fresh Name")
+        #expect(model.snapshot == freshSnapshot)
+        #expect(!model.isLoading)
+    }
+
+    @Test func staleSnapshotLoadIsDroppedAfterScopeChange() async {
+        let initialSnapshot = makeSnapshot(goatTitle: "Initial Name")
+        let staleSnapshot = makeSnapshot(goatTitle: "Stale Name")
+        let staleGate = RemovalGate()
+        let callCounter = LoadCallCounter()
+
+        let client = StubProjectOverviewClient(snapshot: initialSnapshot)
+        client.onLoadSnapshot = {
+            let callIndex = await callCounter.next()
+            if callIndex == 1 {
+                return initialSnapshot
+            }
+            await staleGate.arriveAndWait()
+            return staleSnapshot
+        }
+
+        let scope = SettingsScopeStore()
+        scope.selection.selectProject("repo:goat")
+        let model = SettingsProjectOverviewModel(client: client, scopeStore: scope)
+        await model.refresh()
+        #expect(model.displayName == "Initial Name")
+
+        let staleLoad = Task { await model.refresh() }
+        await staleGate.waitUntilStarted()
+
+        // Changing scope bumps request generation so the in-flight snapshot is dropped.
+        scope.selection.selectProject("local:notes")
+        model.syncScopeIdentity()
+
+        await staleGate.release()
+        await staleLoad.value
+
+        let goatTitle = model.snapshot?.groups.first(where: { $0.key == "repo:goat" })?.representative.title
+        #expect(goatTitle == "Initial Name")
+        #expect(!model.isLoading)
+    }
+}
+
+private actor LoadCallCounter {
+    private var count = 0
+
+    func next() -> Int {
+        count += 1
+        return count
+    }
 }
