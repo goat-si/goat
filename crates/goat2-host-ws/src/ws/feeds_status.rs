@@ -340,9 +340,16 @@ pub(super) async fn host_status(
             let account_join_approvals = visible_account_join_approvals(local, host.as_ref());
             // Labs: the Pen implementation and, with Rust, whether it runs (its own watch, so part of the compared value).
             let pen_impl_status = local.then(goat2_mesh::pen::impl_status);
-            let current = (value, dev_import, lan_connections, account_join_approvals, pen_impl_status);
+            let current = (
+                value,
+                dev_import,
+                lan_connections,
+                account_join_approvals,
+                pen_impl_status,
+            );
             if last.as_ref() != Some(&current) {
-                let (value, dev_import, lan_connections, account_join_approvals, pen_impl_status) = &current;
+                let (value, dev_import, lan_connections, account_join_approvals, pen_impl_status) =
+                    &current;
                 send(
                     &tx,
                     HostFrame::HostStatus {

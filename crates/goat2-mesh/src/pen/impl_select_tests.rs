@@ -159,12 +159,27 @@ fn status_reports_a_rust_selection_that_is_not_running() {
         (true, false, Some(B::BinaryMissing)),
         (true, true, Some(B::BinaryMissing)),
     ] {
-        assert_eq!(rust.status_with(missing, running).blocked, want, "{missing} {running}");
-        assert_eq!(env_rust.status_with(missing, running).blocked, want, "{missing} {running}");
-        assert_eq!(go.status_with(missing, running).blocked, None, "{missing} {running}");
+        assert_eq!(
+            rust.status_with(missing, running).blocked,
+            want,
+            "{missing} {running}"
+        );
+        assert_eq!(
+            env_rust.status_with(missing, running).blocked,
+            want,
+            "{missing} {running}"
+        );
+        assert_eq!(
+            go.status_with(missing, running).blocked,
+            None,
+            "{missing} {running}"
+        );
     }
     let s = rust.status_with(false, false);
-    assert_eq!((s.active, s.source), (PenImplChoice::Rust, PenImplSource::Setting));
+    assert_eq!(
+        (s.active, s.source),
+        (PenImplChoice::Rust, PenImplSource::Setting)
+    );
     // on the wire: omitted while running, camelCase otherwise
     let json = |s: &PenImplStatus| serde_json::to_value(s).unwrap();
     assert_eq!(
