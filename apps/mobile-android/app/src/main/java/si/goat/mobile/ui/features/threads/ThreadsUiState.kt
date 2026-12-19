@@ -2,6 +2,8 @@ package si.goat.mobile.ui.features.threads
 
 import si.goat.mobile.core.CoreConnectionState
 import si.goat.mobile.core.FleetMachine
+import si.goat.mobile.core.ThreadListActionCall
+import si.goat.mobile.core.ThreadListItemMetadata
 import si.goat.mobile.core.ThreadSummary
 import si.goat.mobile.core.ThreadsShellMachineCounts
 import si.goat.mobile.core.ThreadsTerminalSummary
@@ -45,7 +47,11 @@ data class ThreadsUiState(
     val workingShelfExpanded: Boolean = false,
     val snoozedShelfExpanded: Boolean = false,
     val settledShelfExpanded: Boolean = false,
+    val workingShelfEnabled: Boolean = true,
     val hasPrioritySeam: Boolean = false,
+    val availableActionCalls: Set<ThreadListActionCall> = emptySet(),
+    val metadataByThreadId: Map<String, ThreadListItemMetadata> = emptyMap(),
+    val rowActions: ThreadsRowActionsUiState = ThreadsRowActionsUiState(),
     val shellSummaryCounts: Map<String, ThreadsShellMachineCounts> = emptyMap(),
     val feedbackMessage: String? = null,
     val hubFailoverActiveHubId: String? = null,

@@ -1,8 +1,12 @@
 package si.goat.mobile.ui.features.threads
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.text.format.DateFormat
 import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,6 +22,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -33,6 +38,7 @@ import si.goat.mobile.core.FleetPreferences
 import si.goat.mobile.core.FleetSelectionStore
 import si.goat.mobile.core.FleetStatus
 import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.core.ThreadListActionCall
 import si.goat.mobile.core.ThreadsFilterStore
 import si.goat.mobile.core.ThreadsTerminalSummary
 import si.goat.mobile.navigation.GoatNavigator
@@ -45,6 +51,7 @@ import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.ui.components.GoatFeedbackBanner
 import si.goat.mobile.ui.components.GoatListSectionHeader
+import si.goat.mobile.ui.components.GoatUndoToast
 import si.goat.mobile.ui.components.LocalGoatHaptics
 import si.goat.mobile.ui.components.NoOpGoatHapticEngine
 import si.goat.mobile.ui.theme.GoatTheme
@@ -111,6 +118,21 @@ fun ThreadsScreen(
     val navigator = LocalGoatNavigator.current
     val haptics = LocalGoatHaptics.current
     val hostView = LocalView.current
+    val context = LocalContext.current
+    val is24Hour = remember(context) { runCatching { DateFormat.is24HourFormat(context) }.getOrDefault(false) }
+    val copyToClipboard: (String) -> Unit = remember(context, haptics) {
+        { text ->
+            val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            manager?.setPrimaryClip(ClipData.newPlainText("GOAT thread", text))
+            haptics.lightTap()
+        }
+    }
+    val canStartThreadOnBranch = remember(navigator) {
+        navigator.canDraw(GoatRoute.Thread(GoatThreadTarget.Draft(GoatThreadDraft())))
+    }
+    val snoozePresets = remember(state.listItems.size, is24Hour) {
+        resolveDefaultSnoozePresets(nowEpochMs = activeViewModel.currentClockEpochMs(), is24Hour = is24Hour)
+    }
 
     val onSetHub: ((String) -> Unit)? = if (coreClient is FleetHubClient) {
         activeViewModel::setFleetHub
@@ -143,11 +165,16 @@ fun ThreadsScreen(
     }
     val preferredHubId = selectHubEnvironmentId(hubEnvironments, state.fleetHubId)
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(colors.screen),
     ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(colors.screen),
+        ) {
         // RN HomeRouteScreen.tsx:379-396 — mounted on Android phones above HomeScreen.
         OfflineHubRecoveryBanner(
             catalogReady = !state.isLoadingConnections,
@@ -191,10 +218,7 @@ fun ThreadsScreen(
                 onOpenTerminal = resolvedOpenTerminal,
                 modifier = Modifier.weight(1f),
             )
-            return
-        }
-
-        if (state.allThreads.isEmpty() && state.listItems.isEmpty()) {
+        } else if (state.allThreads.isEmpty() && state.listItems.isEmpty()) {
             ThreadsCatalogEmptyBody(
                 catalogInput = state.toCatalogEmptyInput(),
                 projectCount = state.availableProjects.size,
@@ -204,16 +228,12 @@ fun ThreadsScreen(
                 onRetry = activeViewModel::refresh,
                 modifier = Modifier.weight(1f),
             )
-            return
-        }
-
-        if (state.listItems.isEmpty()) {
+        } else if (state.listItems.isEmpty()) {
             ThreadsFilteredEmptyBody(
                 state = state,
                 modifier = Modifier.weight(1f),
             )
-            return
-        }
+        } else {
 
         // RN HomeScreen.tsx:1048-1055 & state/use-environment-pull-refresh.ts:38-42:
         // pull to refresh with light haptic impact on start.
@@ -236,7 +256,10 @@ fun ThreadsScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(colors.screen),
-                contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp),
+                contentPadding = PaddingValues(
+                    top = 4.dp,
+                    bottom = if (state.rowActions.undoNotice != null) 88.dp else 16.dp,
+                ),
             ) {
                 if (state.feedbackMessage != null) {
                     item(key = "threads-feedback", contentType = "feedback") {
@@ -277,29 +300,88 @@ fun ThreadsScreen(
                                     navigator.selectDetail(draftRoute)
                                 }
                             },
-                        )
-
-                        is ThreadListV2Entry.ThreadRow -> ThreadListV2Row(
-                            entry = entry,
-                            onOpenThread = {
-                                openThreadViaNavigatorOrCallback(
-                                    navigator = navigator,
-                                    environmentId = entry.thread.environmentId,
-                                    threadId = entry.thread.id,
-                                    fallback = onOpenThread,
-                                )
-                            },
-                            onOpenPullRequest = { route ->
-                                if (navigator.canOpen(route.name)) {
-                                    navigator.navigate(route)
-                                }
-                            },
-                            onDismissWoke = if (state.hasPrioritySeam) {
-                                { activeViewModel.acknowledgeThreadWoke(entry.thread.id) }
+                            onDiscardDraft = if (ThreadListActionCall.DISCARD_DRAFT in state.availableActionCalls) {
+                                { activeViewModel.discardPendingDraft(entry.draft.key) }
                             } else {
                                 null
                             },
+                            swipeRevealed = state.rowActions.revealedSwipeRowKey == entry.key,
+                            onSwipeRevealedChange = { revealed ->
+                                activeViewModel.setRevealedSwipeRow(if (revealed) entry.key else null)
+                            },
                         )
+
+                        is ThreadListV2Entry.ThreadRow -> {
+                            val actionContext = ThreadRowActionContext(
+                                entry = entry,
+                                metadata = state.metadataByThreadId[entry.thread.id],
+                                availableCalls = state.availableActionCalls,
+                                snoozePresets = snoozePresets,
+                                workingShelfEnabled = state.workingShelfEnabled,
+                                canMoveUp = entry.canMoveUp,
+                                canMoveDown = entry.canMoveDown,
+                                canStartThreadOnBranch = canStartThreadOnBranch,
+                            )
+                            ThreadListV2Row(
+                                entry = entry,
+                                onOpenThread = {
+                                    openThreadViaNavigatorOrCallback(
+                                        navigator = navigator,
+                                        environmentId = entry.thread.environmentId,
+                                        threadId = entry.thread.id,
+                                        fallback = onOpenThread,
+                                    )
+                                },
+                                onOpenPullRequest = { route ->
+                                    if (navigator.canOpen(route.name)) {
+                                        navigator.navigate(route)
+                                    }
+                                },
+                                onDismissWoke = if (state.hasPrioritySeam) {
+                                    { activeViewModel.acknowledgeThreadWoke(entry.thread.id) }
+                                } else {
+                                    null
+                                },
+                                swipeModel = ThreadRowActionResolver.resolveSwipe(actionContext),
+                                menuEntries = ThreadRowActionResolver.resolveMenu(actionContext),
+                                swipeRevealed = state.rowActions.revealedSwipeRowKey == entry.key,
+                                onSwipeRevealedChange = { revealed ->
+                                    activeViewModel.setRevealedSwipeRow(if (revealed) entry.key else null)
+                                },
+                                menuExpanded = state.rowActions.openMenuRowKey == entry.key,
+                                onMenuExpandedChange = { open ->
+                                    activeViewModel.setOpenMenuRow(if (open) entry.key else null)
+                                },
+                                onRowAction = { action ->
+                                    activeViewModel.performRowAction(
+                                        action = action,
+                                        entry = entry,
+                                        onCopyText = copyToClipboard,
+                                        onNewThreadOnBranch = { envId, branch ->
+                                            val route = GoatRoute.Thread(
+                                                GoatThreadTarget.Draft(
+                                                    GoatThreadDraft(
+                                                        environmentId = envId,
+                                                        extras = mapOf("branch" to branch),
+                                                    ),
+                                                ),
+                                            )
+                                            if (navigator.canDraw(route)) {
+                                                navigator.selectDetail(route)
+                                            }
+                                        },
+                                        onOpenThread = { newId ->
+                                            openThreadViaNavigatorOrCallback(
+                                                navigator = navigator,
+                                                environmentId = entry.thread.environmentId,
+                                                threadId = newId,
+                                                fallback = onOpenThread,
+                                            )
+                                        },
+                                    )
+                                },
+                            )
+                        }
 
                         is ThreadListV2Entry.LaunchGroupRow -> ThreadListV2LaunchGroupRow(
                             entry = entry,
@@ -334,6 +416,52 @@ fun ThreadsScreen(
                     }
                 }
             }
+        }
+        }
+        }
+
+        // RN features/home/ThreadUndoNotice.tsx:86-99 — floating bottom undo toast.
+        state.rowActions.undoNotice?.let { notice ->
+            GoatUndoToast(
+                message = notice.message,
+                onAction = activeViewModel::undoLastAction,
+                onDismiss = activeViewModel::dismissUndoNotice,
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
+        }
+
+        state.rowActions.renameDialog?.let { dialog ->
+            RenameThreadDialog(
+                initialTitle = dialog.originalTitle,
+                externalError = dialog.errorMessage,
+                onDismiss = activeViewModel::dismissRename,
+                onConfirm = activeViewModel::submitRename,
+            )
+        }
+
+        state.rowActions.deleteDialog?.let { dialog ->
+            DeleteThreadConfirmDialog(
+                message = dialog.message,
+                onDismiss = activeViewModel::dismissDelete,
+                onConfirm = activeViewModel::confirmDelete,
+            )
+        }
+
+        state.rowActions.customSnoozeDialog?.let { dialog ->
+            CustomSnoozeDialog(
+                nowEpochMs = activeViewModel.currentClockEpochMs(),
+                initialMode = dialog.initialMode,
+                onDismiss = activeViewModel::dismissCustomSnooze,
+                onSnooze = activeViewModel::submitCustomSnooze,
+            )
+        }
+
+        state.rowActions.alert?.let { alert ->
+            ThreadsActionAlertDialog(
+                title = alert.title,
+                message = alert.message,
+                onDismiss = activeViewModel::dismissActionAlert,
+            )
         }
     }
 }

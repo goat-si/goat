@@ -4,6 +4,7 @@ import si.goat.mobile.core.CoreConnectionState
 import si.goat.mobile.core.FleetSelectionState
 import si.goat.mobile.core.PaletteProject
 import si.goat.mobile.core.PendingThreadDraft
+import si.goat.mobile.core.ThreadListActionCall
 import si.goat.mobile.core.ThreadListItemMetadata
 import si.goat.mobile.core.ThreadMessageSearchMatch
 import si.goat.mobile.core.ThreadsShelfPreferences
@@ -50,6 +51,7 @@ internal data class ThreadsListSeamInputs(
     val metadata: Map<String, ThreadListItemMetadata>,
     val drafts: List<PendingThreadDraft>,
     val seam: ThreadsSeamSnapshot,
+    val rowActions: ThreadsRowActionsUiState = ThreadsRowActionsUiState(),
 )
 
 internal data class ThreadsUiProjection(
@@ -63,6 +65,7 @@ internal fun projectThreadsUiState(
     localState: ThreadsLocalState,
     seamInputs: ThreadsListSeamInputs,
     hasPrioritySeam: Boolean,
+    availableActionCalls: Set<ThreadListActionCall> = emptySet(),
     nowEpochMs: Long,
 ): ThreadsUiProjection {
     val machines = workspace.fleetMachines()
@@ -163,7 +166,11 @@ internal fun projectThreadsUiState(
         workingShelfExpanded = filters.shelves.workingShelfExpanded,
         snoozedShelfExpanded = filters.shelves.snoozedShelfExpanded,
         settledShelfExpanded = filters.shelves.settledShelfExpanded,
+        workingShelfEnabled = filters.shelves.workingShelfEnabled,
         hasPrioritySeam = hasPrioritySeam,
+        availableActionCalls = availableActionCalls,
+        metadataByThreadId = seamInputs.metadata,
+        rowActions = seamInputs.rowActions,
         shellSummaryCounts = seamInputs.seam.shellSummaryCounts,
         feedbackMessage = localState.feedbackMessage,
     )

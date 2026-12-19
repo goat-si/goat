@@ -1,8 +1,11 @@
 package si.goat.mobile.ui.features.threads
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,6 +20,7 @@ import androidx.compose.material.icons.automirrored.outlined.ScheduleSend
 import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Computer
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Folder
@@ -25,11 +29,17 @@ import androidx.compose.material.icons.outlined.HourglassTop
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -46,6 +56,8 @@ import si.goat.mobile.core.ThreadListStatus
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.ui.components.GoatListSectionHeader
 import si.goat.mobile.ui.components.GoatProviderGlyph
+import si.goat.mobile.ui.components.GoatSwipeActionRow
+import si.goat.mobile.ui.components.GoatSwipeActionSpec
 import si.goat.mobile.ui.theme.GoatColorTokens
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
@@ -247,14 +259,31 @@ internal fun ThreadPrControlButton(
  * Pending draft / unsent row matching RN `ThreadListV2PendingRow`
  * (`features/threads/thread-list-v2-items.tsx:128-356`).
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ThreadListV2PendingRow(
     entry: ThreadListV2Entry.PendingRow,
     onSelectDraft: () -> Unit,
     modifier: Modifier = Modifier,
+    onDiscardDraft: (() -> Unit)? = null,
+    swipeRevealed: Boolean = false,
+    onSwipeRevealedChange: (Boolean) -> Unit = {},
 ) {
     val colors = GoatTheme.colors
     val draft = entry.draft
+    var menuExpanded by remember(entry.key) { mutableStateOf(false) }
+    val deleteLabel = if (draft.isDraft) "Discard" else "Delete"
+    val deleteSwipe = onDiscardDraft?.let { discard ->
+        GoatSwipeActionSpec(
+            label = deleteLabel,
+            icon = Icons.Outlined.DeleteOutline,
+            accessibilityLabel = "$deleteLabel ${draft.title}",
+            destructive = true,
+            isPrimary = true,
+            onClick = discard,
+        )
+    }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -263,62 +292,109 @@ internal fun ThreadListV2PendingRow(
         if (entry.showPendingDivider) {
             GoatListSectionHeader(label = "Unsent")
         }
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = GoatTokens.MinTouchTarget)
-                .clickable(role = Role.Button, onClick = onSelectDraft)
-                .padding(horizontal = 20.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+        GoatSwipeActionRow(
+            enabled = deleteSwipe != null,
+            primaryAction = deleteSwipe,
+            secondaryAction = null,
+            compact = false,
+            revealed = swipeRevealed,
+            onRevealedChange = onSwipeRevealedChange,
+            onFullSwipeCommit = { onDiscardDraft?.invoke() },
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(
-                    imageVector = if (draft.isDraft) Icons.Outlined.EditNote else Icons.AutoMirrored.Outlined.ScheduleSend,
-                    contentDescription = null,
-                    tint = colors.foregroundMuted,
-                    modifier = Modifier.size(15.dp),
-                )
-                Text(
-                    text = draft.title,
-                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                    color = colors.foreground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    text = if (draft.isDraft) "Draft" else "Queued",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.foregroundMuted,
-                    maxLines = 1,
-                )
-            }
-            val meta = listOfNotNull(
-                draft.projectName.takeIf { it.isNotBlank() },
-                draft.environmentLabel?.takeIf { it.isNotBlank() },
-            ).joinToString(" · ")
-            if (meta.isNotEmpty()) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.screen)
+                        .heightIn(min = GoatTokens.MinTouchTarget)
+                        .combinedClickable(
+                            role = Role.Button,
+                            onClick = { if (swipeRevealed) onSwipeRevealedChange(false) else onSelectDraft() },
+                            onLongClick = if (onDiscardDraft != null) {
+                                {
+                                    if (swipeRevealed) onSwipeRevealedChange(false)
+                                    menuExpanded = true
+                                }
+                            } else {
+                                null
+                            },
+                        )
+                        .padding(horizontal = 20.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Folder,
-                        contentDescription = null,
-                        tint = colors.foregroundTertiary,
-                        modifier = Modifier.size(13.dp),
-                    )
-                    Text(
-                        text = meta,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.foregroundTertiary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (draft.isDraft) Icons.Outlined.EditNote else Icons.AutoMirrored.Outlined.ScheduleSend,
+                            contentDescription = null,
+                            tint = colors.foregroundMuted,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Text(
+                            text = draft.title,
+                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                            color = colors.foreground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = if (draft.isDraft) "Draft" else "Queued",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.foregroundMuted,
+                            maxLines = 1,
+                        )
+                    }
+                    val meta = listOfNotNull(
+                        draft.projectName.takeIf { it.isNotBlank() },
+                        draft.environmentLabel?.takeIf { it.isNotBlank() },
+                    ).joinToString(" · ")
+                    if (meta.isNotEmpty()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Folder,
+                                contentDescription = null,
+                                tint = colors.foregroundTertiary,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = meta,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.foregroundTertiary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                if (onDiscardDraft != null) {
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                        containerColor = colors.card,
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(deleteLabel, color = colors.danger) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.DeleteOutline,
+                                    contentDescription = null,
+                                    tint = colors.danger,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onDiscardDraft()
+                            },
+                        )
+                    }
                 }
             }
         }

@@ -1,8 +1,11 @@
 package si.goat.mobile.ui.features.threads
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -12,12 +15,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.automirrored.outlined.ScheduleSend
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
@@ -29,6 +37,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.ui.components.GoatSwipeActionRow
+import si.goat.mobile.ui.components.GoatSwipeActionSpec
 import si.goat.mobile.ui.theme.GoatColorTokens
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
@@ -42,6 +52,7 @@ private const val ROW_NESTING_INDENT_DP = 16
  * Replaces the legacy bordered card, status dot, overflow button, two-line preview, monochrome
  * number badge, and unread count pill.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ThreadListV2Row(
     entry: ThreadListV2Entry.ThreadRow,
@@ -49,27 +60,111 @@ internal fun ThreadListV2Row(
     onOpenPullRequest: (GoatRoute) -> Unit,
     onDismissWoke: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    swipeModel: ThreadRowSwipeModel = ThreadRowSwipeModel(),
+    menuEntries: List<ThreadRowMenuEntry> = emptyList(),
+    swipeRevealed: Boolean = false,
+    onSwipeRevealedChange: (Boolean) -> Unit = {},
+    menuExpanded: Boolean = false,
+    onMenuExpandedChange: (Boolean) -> Unit = {},
+    onRowAction: (ThreadRowAction) -> Unit = {},
 ) {
-    when (entry.variant) {
-        ThreadListV2RowVariant.CARD -> ThreadListV2CardRow(
-            entry = entry,
-            onOpenThread = onOpenThread,
-            onOpenPullRequest = onOpenPullRequest,
-            onDismissWoke = onDismissWoke,
-            modifier = modifier,
+    var snoozeMenuOpen by remember(entry.key) { mutableStateOf(false) }
+
+    val primarySpec = swipeModel.primary?.let { primary ->
+        GoatSwipeActionSpec(
+            label = primary.label,
+            icon = primary.icon.toImageVector(),
+            accessibilityLabel = primary.accessibilityLabel,
+            destructive = primary.destructive,
+            isPrimary = true,
+            onClick = { onRowAction(primary.action) },
         )
-        ThreadListV2RowVariant.SLIM -> ThreadListV2SlimRow(
-            entry = entry,
-            onOpenThread = onOpenThread,
-            modifier = modifier,
+    }
+    val secondarySpec = swipeModel.snoozeMenuEntries?.let {
+        GoatSwipeActionSpec(
+            label = "Snooze",
+            icon = Icons.Outlined.Schedule,
+            accessibilityLabel = "Choose when to snooze ${entry.thread.title}",
+            destructive = false,
+            isPrimary = false,
+            onClick = { snoozeMenuOpen = true },
         )
+    }
+
+    val openOrCloseSwipe = {
+        if (swipeRevealed) onSwipeRevealedChange(false) else onOpenThread()
+    }
+    val openContextMenu: (() -> Unit)? = if (menuEntries.isNotEmpty()) {
+        {
+            if (swipeRevealed) onSwipeRevealedChange(false)
+            onMenuExpandedChange(true)
+        }
+    } else {
+        null
+    }
+
+    GoatSwipeActionRow(
+        enabled = !swipeModel.isEmpty,
+        primaryAction = primarySpec,
+        secondaryAction = secondarySpec,
+        compact = entry.variant == ThreadListV2RowVariant.SLIM,
+        revealed = swipeRevealed,
+        onRevealedChange = { open ->
+            if (!open) snoozeMenuOpen = false
+            onSwipeRevealedChange(open)
+        },
+        onFullSwipeCommit = {
+            swipeModel.primary?.let { onRowAction(it.action) }
+        },
+        secondaryOverlay = swipeModel.snoozeMenuEntries?.let { entries ->
+            {
+                ThreadSnoozeDropdownMenu(
+                    expanded = snoozeMenuOpen,
+                    entries = entries,
+                    onDismiss = { snoozeMenuOpen = false },
+                    onAction = { action ->
+                        snoozeMenuOpen = false
+                        onSwipeRevealedChange(false)
+                        onRowAction(action)
+                    },
+                )
+            }
+        },
+        modifier = modifier,
+    ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            when (entry.variant) {
+                ThreadListV2RowVariant.CARD -> ThreadListV2CardRow(
+                    entry = entry,
+                    onOpenThread = openOrCloseSwipe,
+                    onLongPress = openContextMenu,
+                    onOpenPullRequest = onOpenPullRequest,
+                    onDismissWoke = onDismissWoke,
+                )
+                ThreadListV2RowVariant.SLIM -> ThreadListV2SlimRow(
+                    entry = entry,
+                    onOpenThread = openOrCloseSwipe,
+                    onLongPress = openContextMenu,
+                )
+            }
+            if (menuEntries.isNotEmpty()) {
+                ThreadRowContextMenu(
+                    expanded = menuExpanded,
+                    entries = menuEntries,
+                    onDismiss = { onMenuExpandedChange(false) },
+                    onAction = onRowAction,
+                )
+            }
+        }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ThreadListV2CardRow(
     entry: ThreadListV2Entry.ThreadRow,
     onOpenThread: () -> Unit,
+    onLongPress: (() -> Unit)?,
     onOpenPullRequest: (GoatRoute) -> Unit,
     onDismissWoke: (() -> Unit)?,
     modifier: Modifier = Modifier,
@@ -89,7 +184,11 @@ private fun ThreadListV2CardRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = GoatTokens.MinTouchTarget)
-                .clickable(role = Role.Button, onClick = onOpenThread)
+                .combinedClickable(
+                    role = Role.Button,
+                    onClick = onOpenThread,
+                    onLongClick = onLongPress,
+                )
                 .padding(horizontal = 20.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
@@ -214,10 +313,12 @@ private fun CardTrailingCluster(
 }
 
 /** Compact slim row for Snoozed and Settled shelves (`thread-list-v2-items.tsx:1311-1365`). */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ThreadListV2SlimRow(
     entry: ThreadListV2Entry.ThreadRow,
     onOpenThread: () -> Unit,
+    onLongPress: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
@@ -234,7 +335,11 @@ private fun ThreadListV2SlimRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = GoatTokens.MinTouchTarget)
-                .clickable(role = Role.Button, onClick = onOpenThread)
+                .combinedClickable(
+                    role = Role.Button,
+                    onClick = onOpenThread,
+                    onLongClick = onLongPress,
+                )
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),

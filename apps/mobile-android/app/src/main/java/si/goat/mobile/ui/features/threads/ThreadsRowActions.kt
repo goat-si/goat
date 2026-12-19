@@ -1,132 +1,6 @@
 package si.goat.mobile.ui.features.threads
 
 import si.goat.mobile.core.ThreadListActionCall
-import si.goat.mobile.core.ThreadListItemMetadata
-import si.goat.mobile.core.ThreadListStatus
-
-/**
- * Row action intents matching RN `thread-list-v2-items.tsx:690-965,1371-1430` and native iOS
- * `ThreadRowAction` (`apps/mobile-ios/Sources/Features/Threads/ThreadRowActions.swift:4-27`).
- */
-sealed interface ThreadRowAction {
-    data object Settle : ThreadRowAction
-    data object Unsettle : ThreadRowAction
-    data object Archive : ThreadRowAction
-    data object Unsnooze : ThreadRowAction
-    data class Snooze(val untilEpochMs: Long, val wakeLabel: String? = null) : ThreadRowAction
-    data object CustomSnooze : ThreadRowAction
-    data object Stop : ThreadRowAction
-    data object MarkRead : ThreadRowAction
-    data object Pin : ThreadRowAction
-    data object Unpin : ThreadRowAction
-    data object MoveUp : ThreadRowAction
-    data object MoveDown : ThreadRowAction
-    data object Rename : ThreadRowAction
-    data object RegenerateTitle : ThreadRowAction
-    data object MarkUnread : ThreadRowAction
-    data object TurnIntoProject : ThreadRowAction
-    data class SetAutoSettle(val enabled: Boolean) : ThreadRowAction
-    data object Delete : ThreadRowAction
-    data object CopyThread : ThreadRowAction
-    data object CopyThreadId : ThreadRowAction
-    data class NewThreadOnBranch(val branch: String) : ThreadRowAction
-    data object ForkCurrent : ThreadRowAction
-    data object ForkNewWorktree : ThreadRowAction
-}
-
-/** Semantic icon roles mapped to Material Icons in UI composables. */
-enum class ThreadRowActionIcon {
-    CHECK,
-    UNSETTLE,
-    ARCHIVE,
-    CLOCK,
-    STOP,
-    MARK_READ,
-    MARK_UNREAD,
-    PIN,
-    UNPIN,
-    MOVE_UP,
-    MOVE_DOWN,
-    RENAME,
-    REGENERATE,
-    TURN_INTO_PROJECT,
-    AUTO_SETTLE,
-    DELETE,
-    COPY,
-    BRANCH,
-    FORK,
-}
-
-data class ThreadRowSwipeAction(
-    val action: ThreadRowAction,
-    val label: String,
-    val icon: ThreadRowActionIcon,
-    val destructive: Boolean,
-    val accessibilityLabel: String,
-)
-
-/**
- * Left-swipe actions for a thread row (`thread-list-v2-items.tsx:888-968`).
- * Right swipe does nothing; full left swipe commits [primary].
- */
-data class ThreadRowSwipeModel(
-    val primary: ThreadRowSwipeAction? = null,
-    val snoozeMenuEntries: List<ThreadRowMenuEntry>? = null,
-) {
-    val isEmpty: Boolean
-        get() = primary == null && snoozeMenuEntries == null
-}
-
-/** Long-press menu row; non-empty [children] renders a submenu (Snooze, Auto-settle, Fork). */
-data class ThreadRowMenuEntry(
-    val id: String,
-    val title: String,
-    val action: ThreadRowAction?,
-    val icon: ThreadRowActionIcon? = null,
-    val subtitle: String? = null,
-    val destructive: Boolean = false,
-    val disabled: Boolean = false,
-    val checked: Boolean = false,
-    val children: List<ThreadRowMenuEntry> = emptyList(),
-)
-
-data class ThreadRowActionContext(
-    val entry: ThreadListV2Entry.ThreadRow,
-    val metadata: ThreadListItemMetadata?,
-    val availableCalls: Set<ThreadListActionCall>,
-    val snoozePresets: List<ResolvedSnoozePreset> = emptyList(),
-    val workingShelfEnabled: Boolean = true,
-    val canMoveUp: Boolean = entry.canMoveUp,
-    val canMoveDown: Boolean = entry.canMoveDown,
-    val canStartThreadOnBranch: Boolean = false,
-) {
-    val isRemote: Boolean get() = metadata?.isRemoteMachine == true
-    val canOperate: Boolean get() = metadata?.canOperate ?: true
-    val triageOnly: Boolean get() = !canOperate && metadata?.operateScopePending == true
-    val settlementSupported: Boolean get() = metadata?.settlementSupported ?: true
-    val snoozeSupported: Boolean get() = metadata?.snoozeSupported ?: true
-    val canUnsettle: Boolean
-        get() = entry.variant == ThreadListV2RowVariant.SLIM ||
-            (settlementSupported && (entry.isSettled || metadata?.isSettled == true))
-    val snoozable: Boolean
-        get() = snoozeSupported &&
-            (metadata?.canSnooze ?: true) &&
-            ThreadListActionCall.SNOOZE in availableCalls
-    val runtimeActive: Boolean
-        get() = entry.thread.isRunning ||
-            entry.status == ThreadListStatus.WORKING ||
-            entry.status == ThreadListStatus.WAITING ||
-            entry.status == ThreadListStatus.APPROVAL ||
-            entry.status == ThreadListStatus.INPUT ||
-            entry.status == ThreadListStatus.REQUEST
-    val canStopRemote: Boolean
-        get() = isRemote && canOperate && runtimeActive && ThreadListActionCall.STOP in availableCalls
-    val canMarkRemoteRead: Boolean
-        get() = isRemote && canOperate && (entry.isUnread || entry.isWoke) &&
-            ThreadListActionCall.MARK_READ in availableCalls
-    val canForwardRemote: Boolean
-        get() = isRemote && canOperate && metadata?.remoteThreadCommandsSupported == true
-}
 
 /**
  * Pure port of RN row swipe and long-press menu resolution
@@ -195,38 +69,14 @@ object ThreadRowActionResolver {
 
         val primary = when {
             !ctx.settlementSupported -> if (ThreadListActionCall.ARCHIVE in ctx.availableCalls) {
-                ThreadRowSwipeAction(
-                    action = ThreadRowAction.Archive,
-                    label = "Archive",
-                    icon = ThreadRowActionIcon.ARCHIVE,
-                    destructive = false,
-                    accessibilityLabel = "Archive $title",
-                )
-            } else {
-                null
-            }
+                ThreadRowSwipeAction(ThreadRowAction.Archive, "Archive", ThreadRowActionIcon.ARCHIVE, false, "Archive $title")
+            } else null
             ctx.canUnsettle -> if (ThreadListActionCall.UNSETTLE in ctx.availableCalls) {
-                ThreadRowSwipeAction(
-                    action = ThreadRowAction.Unsettle,
-                    label = "Un-settle",
-                    icon = ThreadRowActionIcon.UNSETTLE,
-                    destructive = false,
-                    accessibilityLabel = "Un-settle $title",
-                )
-            } else {
-                null
-            }
+                ThreadRowSwipeAction(ThreadRowAction.Unsettle, "Un-settle", ThreadRowActionIcon.UNSETTLE, false, "Un-settle $title")
+            } else null
             else -> if (ThreadListActionCall.SETTLE in ctx.availableCalls) {
-                ThreadRowSwipeAction(
-                    action = ThreadRowAction.Settle,
-                    label = "Settle",
-                    icon = ThreadRowActionIcon.CHECK,
-                    destructive = false,
-                    accessibilityLabel = "Settle $title",
-                )
-            } else {
-                null
-            }
+                ThreadRowSwipeAction(ThreadRowAction.Settle, "Settle", ThreadRowActionIcon.CHECK, false, "Settle $title")
+            } else null
         }
         return ThreadRowSwipeModel(
             primary = primary,
@@ -244,18 +94,8 @@ object ThreadRowActionResolver {
     }
 
     private fun buildFullMenu(ctx: ThreadRowActionContext): List<ThreadRowMenuEntry> {
-        val copyThread = ThreadRowMenuEntry(
-            id = "copy-thread",
-            title = "Copy thread",
-            action = ThreadRowAction.CopyThread,
-            icon = ThreadRowActionIcon.COPY,
-        )
-        val copyId = ThreadRowMenuEntry(
-            id = "copy-thread-id",
-            title = "Copy thread ID",
-            action = ThreadRowAction.CopyThreadId,
-            icon = ThreadRowActionIcon.COPY,
-        )
+        val copyThread = ThreadRowMenuEntry("copy-thread", "Copy thread", ThreadRowAction.CopyThread, ThreadRowActionIcon.COPY)
+        val copyId = ThreadRowMenuEntry("copy-thread-id", "Copy thread ID", ThreadRowAction.CopyThreadId, ThreadRowActionIcon.COPY)
         if (ctx.isRemote) {
             return buildList {
                 add(copyThread)
@@ -268,110 +108,44 @@ object ThreadRowActionResolver {
             add(copyThread)
             val branch = ctx.metadata?.branchName?.takeIf { it.isNotBlank() }
             if (branch != null && ctx.canStartThreadOnBranch) {
-                add(
-                    ThreadRowMenuEntry(
-                        id = "new-thread-on-branch",
-                        title = "New thread on branch",
-                        action = ThreadRowAction.NewThreadOnBranch(branch),
-                        icon = ThreadRowActionIcon.BRANCH,
-                    ),
-                )
+                add(ThreadRowMenuEntry("new-thread-on-branch", "New thread on branch", ThreadRowAction.NewThreadOnBranch(branch), ThreadRowActionIcon.BRANCH))
             }
             addAll(buildForkEntries(ctx))
             add(copyId)
         }
 
         val archive = if (ThreadListActionCall.ARCHIVE in ctx.availableCalls) {
-            listOf(
-                ThreadRowMenuEntry(
-                    id = "archive",
-                    title = "Archive",
-                    action = ThreadRowAction.Archive,
-                    icon = ThreadRowActionIcon.ARCHIVE,
-                ),
-            )
-        } else {
-            emptyList()
-        }
+            listOf(ThreadRowMenuEntry("archive", "Archive", ThreadRowAction.Archive, ThreadRowActionIcon.ARCHIVE))
+        } else emptyList()
         val delete = if (ThreadListActionCall.DELETE in ctx.availableCalls) {
-            listOf(
-                ThreadRowMenuEntry(
-                    id = "delete",
-                    title = "Delete",
-                    action = ThreadRowAction.Delete,
-                    icon = ThreadRowActionIcon.DELETE,
-                    destructive = true,
-                ),
-            )
-        } else {
-            emptyList()
-        }
+            listOf(ThreadRowMenuEntry("delete", "Delete", ThreadRowAction.Delete, ThreadRowActionIcon.DELETE, destructive = true))
+        } else emptyList()
         val titles = buildTitleEntries(ctx)
         val autoSettle = buildAutoSettleEntries(ctx)
 
         return when {
             ctx.entry.isSnoozed -> {
                 val wake = if (ThreadListActionCall.UNSNOOZE in ctx.availableCalls) {
-                    listOf(
-                        ThreadRowMenuEntry(
-                            id = "unsnooze",
-                            title = "Wake thread",
-                            action = ThreadRowAction.Unsnooze,
-                            icon = ThreadRowActionIcon.CLOCK,
-                        ),
-                    )
-                } else {
-                    emptyList()
-                }
+                    listOf(ThreadRowMenuEntry("unsnooze", "Wake thread", ThreadRowAction.Unsnooze, ThreadRowActionIcon.CLOCK))
+                } else emptyList()
                 prefix + wake + titles + autoSettle + archive + delete
             }
-
             !ctx.settlementSupported -> {
                 prefix + archive + buildArrangementEntries(ctx, includeMoves = true) + titles + delete
             }
-
             ctx.canUnsettle -> {
                 val unsettle = if (ThreadListActionCall.UNSETTLE in ctx.availableCalls) {
-                    listOf(
-                        ThreadRowMenuEntry(
-                            id = "unsettle",
-                            title = "Un-settle",
-                            action = ThreadRowAction.Unsettle,
-                            icon = ThreadRowActionIcon.UNSETTLE,
-                        ),
-                    )
-                } else {
-                    emptyList()
-                }
+                    listOf(ThreadRowMenuEntry("unsettle", "Un-settle", ThreadRowAction.Unsettle, ThreadRowActionIcon.UNSETTLE))
+                } else emptyList()
                 prefix + unsettle + buildArrangementEntries(ctx, includeMoves = false) + titles + autoSettle + archive + delete
             }
-
             else -> {
                 val settle = if (ThreadListActionCall.SETTLE in ctx.availableCalls) {
-                    listOf(
-                        ThreadRowMenuEntry(
-                            id = "settle",
-                            title = "Settle",
-                            action = ThreadRowAction.Settle,
-                            icon = ThreadRowActionIcon.CHECK,
-                        ),
-                    )
-                } else {
-                    emptyList()
-                }
+                    listOf(ThreadRowMenuEntry("settle", "Settle", ThreadRowAction.Settle, ThreadRowActionIcon.CHECK))
+                } else emptyList()
                 val snooze = if (ctx.snoozable) {
-                    listOf(
-                        ThreadRowMenuEntry(
-                            id = "snooze",
-                            title = "Snooze",
-                            action = null,
-                            icon = ThreadRowActionIcon.CLOCK,
-                            children = buildSnoozeEntries(ctx),
-                        ),
-                    )
-                } else {
-                    emptyList()
-                }
+                    listOf(ThreadRowMenuEntry("snooze", "Snooze", null, ThreadRowActionIcon.CLOCK, children = buildSnoozeEntries(ctx)))
+                } else emptyList()
                 prefix + settle + snooze + buildArrangementEntries(ctx, includeMoves = true) + titles + autoSettle + archive + delete
             }
         }
@@ -385,11 +159,7 @@ object ThreadRowActionResolver {
                 action = ThreadRowAction.Snooze(preset.snoozedUntilEpochMs, preset.whenLabel),
                 subtitle = preset.whenLabel,
             )
-        } + ThreadRowMenuEntry(
-            id = "snooze:custom",
-            title = "Custom…",
-            action = ThreadRowAction.CustomSnooze,
-        )
+        } + ThreadRowMenuEntry("snooze:custom", "Custom…", ThreadRowAction.CustomSnooze)
 
     private fun buildForkEntries(ctx: ThreadRowActionContext): List<ThreadRowMenuEntry> {
         val meta = ctx.metadata ?: return emptyList()
@@ -415,85 +185,40 @@ object ThreadRowActionResolver {
                 subtitle = meta.forkDisabledReason,
                 disabled = !meta.canFork,
                 children = listOf(
-                    ThreadRowMenuEntry(
-                        id = "fork:current",
-                        title = inPlaceLabel,
-                        action = ThreadRowAction.ForkCurrent,
-                    ),
-                    ThreadRowMenuEntry(
-                        id = "fork:worktree",
-                        title = "Fork thread in new worktree",
-                        action = ThreadRowAction.ForkNewWorktree,
-                    ),
+                    ThreadRowMenuEntry("fork:current", inPlaceLabel, ThreadRowAction.ForkCurrent),
+                    ThreadRowMenuEntry("fork:worktree", "Fork thread in new worktree", ThreadRowAction.ForkNewWorktree),
                 ),
             ),
         )
     }
 
-    private fun buildArrangementEntries(
-        ctx: ThreadRowActionContext,
-        includeMoves: Boolean,
-    ): List<ThreadRowMenuEntry> = buildList {
-        val meta = ctx.metadata
-        val reorderSupported = if (ctx.entry.isPinned || ctx.entry.thread.isPinned) {
-            meta?.pinReorderSupported ?: true
-        } else {
-            !ctx.workingShelfEnabled && (meta?.activeReorderSupported ?: true)
-        }
-        if (includeMoves && reorderSupported && ThreadListActionCall.MOVE in ctx.availableCalls) {
-            add(
-                ThreadRowMenuEntry(
-                    id = "move-up",
-                    title = "Move up",
-                    action = ThreadRowAction.MoveUp,
-                    icon = ThreadRowActionIcon.MOVE_UP,
-                    disabled = !ctx.canMoveUp,
-                ),
-            )
-            add(
-                ThreadRowMenuEntry(
-                    id = "move-down",
-                    title = "Move down",
-                    action = ThreadRowAction.MoveDown,
-                    icon = ThreadRowActionIcon.MOVE_DOWN,
-                    disabled = !ctx.canMoveDown,
-                ),
-            )
-        }
-        if ((meta?.pinningSupported ?: true) && ThreadListActionCall.PIN in ctx.availableCalls) {
-            if (ctx.entry.thread.isPinned) {
-                add(
-                    ThreadRowMenuEntry(
-                        id = "unpin",
-                        title = "Unpin",
-                        action = ThreadRowAction.Unpin,
-                        icon = ThreadRowActionIcon.UNPIN,
-                    ),
-                )
+    private fun buildArrangementEntries(ctx: ThreadRowActionContext, includeMoves: Boolean): List<ThreadRowMenuEntry> =
+        buildList {
+            val meta = ctx.metadata
+            val reorderSupported = if (ctx.entry.isPinned || ctx.entry.thread.isPinned) {
+                meta?.pinReorderSupported ?: true
             } else {
+                !ctx.workingShelfEnabled && (meta?.activeReorderSupported ?: true)
+            }
+            if (includeMoves && reorderSupported && ThreadListActionCall.MOVE in ctx.availableCalls) {
+                add(ThreadRowMenuEntry("move-up", "Move up", ThreadRowAction.MoveUp, ThreadRowActionIcon.MOVE_UP, disabled = !ctx.canMoveUp))
+                add(ThreadRowMenuEntry("move-down", "Move down", ThreadRowAction.MoveDown, ThreadRowActionIcon.MOVE_DOWN, disabled = !ctx.canMoveDown))
+            }
+            if ((meta?.pinningSupported ?: true) && ThreadListActionCall.PIN in ctx.availableCalls) {
                 add(
-                    ThreadRowMenuEntry(
-                        id = "pin",
-                        title = "Pin",
-                        action = ThreadRowAction.Pin,
-                        icon = ThreadRowActionIcon.PIN,
-                    ),
+                    if (ctx.entry.thread.isPinned) {
+                        ThreadRowMenuEntry("unpin", "Unpin", ThreadRowAction.Unpin, ThreadRowActionIcon.UNPIN)
+                    } else {
+                        ThreadRowMenuEntry("pin", "Pin", ThreadRowAction.Pin, ThreadRowActionIcon.PIN)
+                    },
                 )
             }
         }
-    }
 
     private fun buildTitleEntries(ctx: ThreadRowActionContext): List<ThreadRowMenuEntry> = buildList {
         val meta = ctx.metadata
         if (ThreadListActionCall.RENAME in ctx.availableCalls) {
-            add(
-                ThreadRowMenuEntry(
-                    id = "rename",
-                    title = "Rename",
-                    action = ThreadRowAction.Rename,
-                    icon = ThreadRowActionIcon.RENAME,
-                ),
-            )
+            add(ThreadRowMenuEntry("rename", "Rename", ThreadRowAction.Rename, ThreadRowActionIcon.RENAME))
         }
         if (meta?.titleRegenerationSupported == true && ThreadListActionCall.REGENERATE_TITLE in ctx.availableCalls) {
             val busy = meta.isRegeneratingTitle
@@ -508,14 +233,7 @@ object ThreadRowActionResolver {
             )
         }
         if (meta?.canMarkUnread == true && ThreadListActionCall.MARK_UNREAD in ctx.availableCalls) {
-            add(
-                ThreadRowMenuEntry(
-                    id = "mark-unread",
-                    title = "Mark unread",
-                    action = ThreadRowAction.MarkUnread,
-                    icon = ThreadRowActionIcon.MARK_UNREAD,
-                ),
-            )
+            add(ThreadRowMenuEntry("mark-unread", "Mark unread", ThreadRowAction.MarkUnread, ThreadRowActionIcon.MARK_UNREAD))
         }
         if (meta?.canTurnIntoProject == true && ThreadListActionCall.TURN_INTO_PROJECT in ctx.availableCalls) {
             add(
@@ -543,18 +261,8 @@ object ThreadRowActionResolver {
                 action = null,
                 icon = ThreadRowActionIcon.AUTO_SETTLE,
                 children = listOf(
-                    ThreadRowMenuEntry(
-                        id = "auto-settle:enabled",
-                        title = "Follow settings",
-                        action = ThreadRowAction.SetAutoSettle(enabled = true),
-                        checked = enabled,
-                    ),
-                    ThreadRowMenuEntry(
-                        id = "auto-settle:disabled",
-                        title = "Never",
-                        action = ThreadRowAction.SetAutoSettle(enabled = false),
-                        checked = !enabled,
-                    ),
+                    ThreadRowMenuEntry("auto-settle:enabled", "Follow settings", ThreadRowAction.SetAutoSettle(true), checked = enabled),
+                    ThreadRowMenuEntry("auto-settle:disabled", "Never", ThreadRowAction.SetAutoSettle(false), checked = !enabled),
                 ),
             ),
         )
@@ -562,25 +270,10 @@ object ThreadRowActionResolver {
 
     private fun buildRemoteMenuEntries(ctx: ThreadRowActionContext): List<ThreadRowMenuEntry> = buildList {
         if (ctx.canStopRemote) {
-            add(
-                ThreadRowMenuEntry(
-                    id = "stop",
-                    title = "Stop",
-                    action = ThreadRowAction.Stop,
-                    icon = ThreadRowActionIcon.STOP,
-                    destructive = true,
-                ),
-            )
+            add(ThreadRowMenuEntry("stop", "Stop", ThreadRowAction.Stop, ThreadRowActionIcon.STOP, destructive = true))
         }
         if (ctx.canMarkRemoteRead) {
-            add(
-                ThreadRowMenuEntry(
-                    id = "mark-read",
-                    title = "Mark as read",
-                    action = ThreadRowAction.MarkRead,
-                    icon = ThreadRowActionIcon.MARK_READ,
-                ),
-            )
+            add(ThreadRowMenuEntry("mark-read", "Mark as read", ThreadRowAction.MarkRead, ThreadRowActionIcon.MARK_READ))
         }
         if (!ctx.canForwardRemote) return@buildList
         if (ThreadListActionCall.PIN in ctx.availableCalls) {
@@ -604,15 +297,7 @@ object ThreadRowActionResolver {
                 add(ThreadRowMenuEntry("unsnooze", "Wake thread", ThreadRowAction.Unsnooze, ThreadRowActionIcon.CLOCK))
             }
         } else if (ctx.snoozable) {
-            add(
-                ThreadRowMenuEntry(
-                    id = "snooze",
-                    title = "Snooze",
-                    action = null,
-                    icon = ThreadRowActionIcon.CLOCK,
-                    children = buildSnoozeEntries(ctx),
-                ),
-            )
+            add(ThreadRowMenuEntry("snooze", "Snooze", null, ThreadRowActionIcon.CLOCK, children = buildSnoozeEntries(ctx)))
         }
         if (ThreadListActionCall.RENAME in ctx.availableCalls) {
             add(ThreadRowMenuEntry("rename", "Rename", ThreadRowAction.Rename, ThreadRowActionIcon.RENAME))

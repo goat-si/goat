@@ -20,6 +20,7 @@ import si.goat.mobile.core.PendingThreadDraft
 import si.goat.mobile.core.ThreadListItemMetadata
 import si.goat.mobile.core.ThreadsFilterStore
 import si.goat.mobile.core.ThreadsIndexPageRequest
+import si.goat.mobile.core.ThreadsListActionsClient
 import si.goat.mobile.core.ThreadsListClient
 import si.goat.mobile.core.ThreadsTerminalClient
 import si.goat.mobile.core.WorkspaceSnapshot
@@ -39,6 +40,11 @@ class ThreadsViewModel(
     )
     private val seams = MutableStateFlow(ThreadsSeamSnapshot())
     private val listClient: ThreadsListClient? = coreClient as? ThreadsListClient
+    private val actionsController = ThreadsRowActionsController(
+        actionsClient = coreClient as? ThreadsListActionsClient,
+        scope = scope,
+        clockEpochMs = clockEpochMs,
+    )
     private val hubIdFlow: StateFlow<String?> = (coreClient as? FleetHubClient)?.fleetHubId ?: MutableStateFlow(null)
     private val metadataFlow: StateFlow<Map<String, ThreadListItemMetadata>> =
         listClient?.threadsListMetadata ?: MutableStateFlow(emptyMap())
@@ -66,8 +72,13 @@ class ThreadsViewModel(
         ThreadsFilterInputs(fleet, projectKey, tabFilter, hubId, shelves)
     }
 
-    private val listSeamCombined = combine(metadataFlow, draftsFlow, seams) { metadata, drafts, seam ->
-        ThreadsListSeamInputs(metadata, drafts, seam)
+    private val listSeamCombined = combine(
+        metadataFlow,
+        draftsFlow,
+        seams,
+        actionsController.state,
+    ) { metadata, drafts, seam, rowActions ->
+        ThreadsListSeamInputs(metadata, drafts, seam, rowActions)
     }
 
     val uiState: StateFlow<ThreadsUiState> = combine(
@@ -90,7 +101,12 @@ class ThreadsViewModel(
                 shelves = filterStore.shelfPreferences,
             ),
             localState = local.value,
-            seamInputs = ThreadsListSeamInputs(metadataFlow.value, draftsFlow.value, seams.value),
+            seamInputs = ThreadsListSeamInputs(
+                metadataFlow.value,
+                draftsFlow.value,
+                seams.value,
+                actionsController.state.value,
+            ),
         ),
     )
 
@@ -391,6 +407,48 @@ class ThreadsViewModel(
         scope.launch { applyActionFeedback(coreClient.toggleThreadPin(threadId)) }
     }
 
+    fun performRowAction(
+        action: ThreadRowAction,
+        entry: ThreadListV2Entry.ThreadRow,
+        onCopyText: (String) -> Unit = {},
+        onNewThreadOnBranch: ((environmentId: String, branch: String) -> Unit)? = null,
+        onOpenThread: ((threadId: String) -> Unit)? = null,
+    ) = actionsController.performAction(
+        action = action,
+        entry = entry,
+        metadata = metadataFlow.value[entry.thread.id],
+        onCopyText = onCopyText,
+        onNewThreadOnBranch = onNewThreadOnBranch,
+        onOpenThread = onOpenThread,
+    )
+
+    fun submitRename(draftTitle: String) = actionsController.submitRename(draftTitle)
+
+    fun dismissRename() = actionsController.dismissRename()
+
+    fun confirmDelete() = actionsController.confirmDelete()
+
+    fun dismissDelete() = actionsController.dismissDelete()
+
+    fun submitCustomSnooze(wakeEpochMs: Long, wakeLabel: String? = null) =
+        actionsController.submitCustomSnooze(wakeEpochMs, wakeLabel)
+
+    fun dismissCustomSnooze() = actionsController.dismissCustomSnooze()
+
+    fun undoLastAction() = actionsController.undo()
+
+    fun dismissUndoNotice() = actionsController.dismissUndo()
+
+    fun dismissActionAlert() = actionsController.dismissAlert()
+
+    fun setRevealedSwipeRow(rowKey: String?) = actionsController.setRevealedSwipeRow(rowKey)
+
+    fun setOpenMenuRow(rowKey: String?) = actionsController.setOpenMenuRow(rowKey)
+
+    fun discardPendingDraft(draftKey: String) = actionsController.discardPendingDraft(draftKey)
+
+    internal fun currentClockEpochMs(): Long = clockEpochMs()
+
     /** RN `HomeScreen.tsx:1048-1054` & `state/use-environment-pull-refresh.ts`. */
     fun pullRefresh() {
         if (local.value.isRefreshing) return
@@ -469,6 +527,7 @@ class ThreadsViewModel(
             localState = localState,
             seamInputs = seamInputs,
             hasPrioritySeam = listClient != null,
+            availableActionCalls = actionsController.availableActionCalls,
             nowEpochMs = clockEpochMs(),
         )
         lastPartition = projected.partition
