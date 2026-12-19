@@ -6,7 +6,7 @@ import XCTest
 /// frame loads and fails visibly with Reload (P1-4), and the download path reaches the share sheet only then (P1-6).
 @MainActor
 final class ThreadMcpAppDocumentLifecycleTests: XCTestCase {
-    private final class Shares { var files: [(Data, String)] = []; var answer = true }
+    private final class Shares { var files: [(Data, String, String?)] = []; var answer = true }
 
     private func runtime(shares: Shares = Shares()) async throws -> ThreadMcpAppRuntime {
         let client = PreviewGoatCoreClient()
@@ -19,7 +19,7 @@ final class ThreadMcpAppDocumentLifecycleTests: XCTestCase {
         }.first)
         return ThreadMcpAppRuntime(client: client, viewModel: model, environmentID: nil, reference: reference,
                                    slotID: "test-\(UUID().uuidString)", openURL: { _ in false },
-                                   share: { bytes, name in shares.files.append((bytes, name)); return shares.answer },
+                                   share: { bytes, name, mime in shares.files.append((bytes, name, mime)); return shares.answer },
                                    loadTimeout: .seconds(600))
     }
 
@@ -83,6 +83,7 @@ final class ThreadMcpAppDocumentLifecycleTests: XCTestCase {
         runtime.sheetDismissed()
         await until { !shares.files.isEmpty }
         XCTAssertEqual(shares.files.first?.1, "report.txt")
+        XCTAssertEqual(shares.files.first?.2, "text/plain")
         XCTAssertEqual(shares.files.first.map { String(decoding: $0.0, as: UTF8.self) }, "hello")
     }
 
@@ -115,7 +116,7 @@ final class ThreadMcpAppDocumentLifecycleTests: XCTestCase {
         await runtime.start()
         let failed = try XCTUnwrap(runtime.coordinator)
         failed.onFailed()
-        XCTAssertEqual(runtime.status, .failed("Unable to load the Preview app."))
+        XCTAssertEqual(runtime.status, .failed("Unable to load the Preview app"))
         XCTAssertNil(runtime.coordinator)
         failed.onFailed()
         await runtime.reload()
@@ -131,7 +132,7 @@ final class ThreadMcpAppDocumentLifecycleTests: XCTestCase {
         runtime.loadDeadlinePassed(generation: runtime.generation - 1)
         XCTAssertEqual(runtime.status, .ready, "an older document's deadline does nothing")
         runtime.loadDeadlinePassed(generation: runtime.generation)
-        XCTAssertEqual(runtime.status, .failed("Unable to load the Preview app."))
+        XCTAssertEqual(runtime.status, .failed("Unable to load the Preview app"))
         let started = try await self.runtime()
         await started.start()
         try initialize(started)
