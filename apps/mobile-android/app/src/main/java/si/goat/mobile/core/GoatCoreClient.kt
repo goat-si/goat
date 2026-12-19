@@ -16,6 +16,7 @@ import si.goat.mobile.features.settingssuite.UnconfiguredSettingsSuiteService
  * UniFFI handles with zero screen rewrites.
  */
 interface GoatCoreClient :
+    Wave12GCloudCoreCalls,
     GoatRichContentHost,
     PullRequestCoreCalls,
     GitHostCalls,

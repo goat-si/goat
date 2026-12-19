@@ -109,8 +109,35 @@ object QrVerification {
                 return "Biometric confirmation was canceled."
             "ERR_BIOMETRIC_UNAVAILABLE" ->
                 return "Face ID or device biometrics must be enabled to approve."
+            "ERR_BIOMETRIC_INVALIDATED" ->
+                return if (message.isNullOrBlank()) {
+                    "Biometric enrollment changed; re-bind approval key"
+                } else {
+                    message
+                }
         }
         return if (message.isNullOrBlank()) "Could not complete approval." else message
+    }
+
+    /** QrApprovalSheet.tsx:665-690: max 6 digits for mesh (optional space), max 2 digits for web. */
+    fun limitCodeInput(raw: String, isMesh: Boolean): String {
+        val maxDigits = if (isMesh) 6 else 2
+        val out = StringBuilder(raw.length)
+        var digits = 0
+        var hasSpace = false
+        for (ch in raw) {
+            when {
+                ch in '0'..'9' -> if (digits < maxDigits) {
+                    out.append(ch)
+                    digits++
+                }
+                ch == ' ' && !hasSpace && digits > 0 && digits < maxDigits -> {
+                    out.append(ch)
+                    hasSpace = true
+                }
+            }
+        }
+        return out.toString()
     }
 
     fun approvalReason(payload: ApproveQrPayload): String = when (payload) {
@@ -155,6 +182,13 @@ class ApprovalSigningException(
 
 interface ApprovalSigner {
     fun status(): ApprovalSignerStatus
+    suspend fun provision(reason: String): Result<ApprovalSignerStatus> = Result.failure(
+        ApprovalSigningException(
+            code = "ERR_APPROVAL_SIGNING_UNAVAILABLE",
+            message = "ERR_APPROVAL_SIGNING_UNAVAILABLE: this build has no approval signing module",
+        ),
+    )
+    suspend fun reset(): Result<Unit> = Result.success(Unit)
     suspend fun sign(transcriptBase64Url: String, reason: String): Result<String>
 }
 
@@ -165,6 +199,15 @@ object UnavailableApprovalSigner : ApprovalSigner {
         biometricAvailable = false,
         protection = SigningProtection.UNAVAILABLE,
     )
+
+    override suspend fun provision(reason: String): Result<ApprovalSignerStatus> = Result.failure(
+        ApprovalSigningException(
+            code = "ERR_APPROVAL_SIGNING_UNAVAILABLE",
+            message = "ERR_APPROVAL_SIGNING_UNAVAILABLE: this build has no approval signing module",
+        ),
+    )
+
+    override suspend fun reset(): Result<Unit> = Result.success(Unit)
 
     override suspend fun sign(transcriptBase64Url: String, reason: String): Result<String> =
         Result.failure(

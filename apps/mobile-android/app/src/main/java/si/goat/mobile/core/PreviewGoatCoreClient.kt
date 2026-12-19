@@ -25,6 +25,7 @@ class PreviewGoatCoreClient private constructor(
     private val pullRequestHosts: PreviewPullRequestHosts,
 ) : GoatCoreClient,
     FleetHubClient,
+    Wave12GCloudCoreCalls by PreviewWave12GCloud(),
     GoatRichContentHost by PreviewRichContentHost(),
     PullRequestCoreCalls by PreviewPullRequestCalls(pullRequestHosts),
     GitHostCalls by PreviewGitHostCalls(),

@@ -45,6 +45,7 @@ import si.goat.mobile.core.pairing.ConnectHubIntent
 import si.goat.mobile.core.LibrarySectionId
 import si.goat.mobile.core.WorkspaceSnapshot
 import si.goat.mobile.features.artifacts.ArtifactNoticeOverlay
+import si.goat.mobile.features.cloudprojects.ProvideQrApprovalLauncher
 import si.goat.mobile.navigation.GoatNavigationHost
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
@@ -156,22 +157,24 @@ fun GoatWorkspaceApp(
             // RN's app-root dictation control (App.tsx:479, GlobalVoiceInputControl.tsx:33-72, lane 11F): the edge
             // dictation pill shows while an unfocused composer's dictation is active, over phone and split layouts.
             GlobalVoiceInputControl(minBottomOffset = dictationPillFloor(dockCovers, dockShowing = navigator.stack.isEmpty())) {
-                AdaptiveWorkspaceRoot(
-                    navigator = navigator,
-                    coreClient = coreClient,
-                    inboxBadgeCount = snapshot.needsYouCount,
-                    onStartNewTask = hooks.startNewTask,
-                    sidebar = withHeader,
-                    homeContent = { tab -> if (tab != WorkspaceTab.THREADS) withHeader(tab) },
-                    compactContent = {
-                        GoatNavigationHost(navigator = navigator) {
-                            WorkspacePhoneHome(navigator, snapshot, hooks, header, tabBody) { dockCovers = it }
-                        }
-                    },
-                    // The open account menu is modal: TalkBack reaches only the menu (AccountMenuPopover.tsx:226
-                    // accessibilityViewIsModal; pass-6 N7-504).
-                    modifier = if (menuOpen) Modifier.clearAndSetSemantics { } else Modifier,
-                )
+                ProvideQrApprovalLauncher(coreClient) {
+                    AdaptiveWorkspaceRoot(
+                        navigator = navigator,
+                        coreClient = coreClient,
+                        inboxBadgeCount = snapshot.needsYouCount,
+                        onStartNewTask = hooks.startNewTask,
+                        sidebar = withHeader,
+                        homeContent = { tab -> if (tab != WorkspaceTab.THREADS) withHeader(tab) },
+                        compactContent = {
+                            GoatNavigationHost(navigator = navigator) {
+                                WorkspacePhoneHome(navigator, snapshot, hooks, header, tabBody) { dockCovers = it }
+                            }
+                        },
+                        // The open account menu is modal: TalkBack reaches only the menu (AccountMenuPopover.tsx:226
+                        // accessibilityViewIsModal; pass-6 N7-504).
+                        modifier = if (menuOpen) Modifier.clearAndSetSemantics { } else Modifier,
+                    )
+                }
             }
             WorkspaceFleetSheet(fleetSheetOpen, { fleetSheetOpen = false }, snapshot, fleet, navigator)
             WorkspaceAccountMenu(menuOpen, { menuOpen = false }, navigator, snapshot, hooks)
