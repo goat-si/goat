@@ -80,6 +80,10 @@ public final class WorkspaceViewModel {
     public var isNewTerminalLauncherPresented: Bool = false
     /// The window width the shell lays out in, for the iPad files inspector rule.
     public var inspectorViewportWidth: CGFloat = 0
+    /// The window's leading plus trailing safe area, which RN takes off the width in the sidebar rule (`lib/layout.ts:315`).
+    public var inspectorHorizontalSafeArea: CGFloat = 0
+    /// The files column's width as drawn, which the person can drag (RN `nativeInspectorWidth`); nil before it shows.
+    public var inspectorColumnWidth: CGFloat?
     /// RN `fileInspectorPreferredVisible` (`AdaptiveWorkspaceLayout.tsx:191`): starts open, closed by Close files.
     public var filesInspectorPreferredVisible: Bool = true
     /// The thread whose header asked for files (RN `inspectorSelection` with mode files).
