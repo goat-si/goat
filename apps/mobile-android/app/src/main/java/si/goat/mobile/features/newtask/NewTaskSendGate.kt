@@ -22,8 +22,9 @@ fun newTaskSendGate(state: NewTaskDraftState, project: NewTaskProject, catalog: 
     val selection = state.selection ?: state.defaultSelection
     // RN modelUnavailable: a connected machine that cannot run the selected model.
     val modelUnavailable = connected && selection != null && selection.modelId in state.unavailableModelIds
+    val alreadyStarted = state.startResult is NewTaskStartOutcome.Started
     return NewTaskSendGate(
-        allowed = reason == null && mayOperate && selection != null && !modelUnavailable,
+        allowed = reason == null && !alreadyStarted && mayOperate && selection != null && !modelUnavailable,
         reason = reason,
     )
 }

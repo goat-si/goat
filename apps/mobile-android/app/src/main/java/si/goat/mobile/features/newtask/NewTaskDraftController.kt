@@ -1,6 +1,7 @@
 package si.goat.mobile.features.newtask
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import java.util.UUID
 import kotlinx.coroutines.launch
 import si.goat.mobile.core.ComposerSelection
@@ -286,17 +287,23 @@ class NewTaskDraftController(
 
     private fun fleetOpenKey(requestId: String) = "fleet-open:$requestId"
 
-    /** Whether a send started by [send] is still running. */
-    fun isSending(requestId: String): Boolean = store.get(requestId).submitting && store.isRunning(sendKey(requestId))
+    /** Whether a send started by [send] or [start] is still running. */
+    fun isSending(requestId: String): Boolean = store.isRunning(sendKey(requestId)) || store.get(requestId).submitting
 
     /** Starts [start] in the flow's scope; the outcome lands in [NewTaskDraftState.startResult]. */
     fun send(requestId: String, project: NewTaskProject) {
-        if (isSending(requestId)) return
-        store.track(sendKey(requestId), scope.launch {
+        val current = store.get(requestId)
+        if (current.startResult is NewTaskStartOutcome.Started || isSending(requestId)) return
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             val outcome = start(requestId, project)
             // A refusal before the request (model, attachments) is shown the same way as a host refusal.
             if (outcome is NewTaskStartOutcome.Refused) store.update(requestId) { it.copy(startResult = outcome) }
-        })
+        }
+        if (store.tryTrack(sendKey(requestId), job)) {
+            job.start()
+        } else {
+            job.cancel()
+        }
     }
 
     /** The thread is open: the draft is done (RN clearComposerDraftContent after the send). */
@@ -331,7 +338,9 @@ class NewTaskDraftController(
         val selection = offered ?: state.defaultSelection ?: return NewTaskStartOutcome.Ignored
         val text = state.text.trim()
         val branch = state.effectiveBranch.takeIf { project.isGitRepo }
-        if (state.submitting || (text.isEmpty() && state.attachments.isEmpty())) return NewTaskStartOutcome.Ignored
+        if (state.submitting || state.startResult is NewTaskStartOutcome.Started || (text.isEmpty() && state.attachments.isEmpty())) {
+            return NewTaskStartOutcome.Ignored
+        }
         if (newTaskSetupBlockReason(false, state.workspaceMode, branch, project.isGitRepo) != null) {
             return NewTaskStartOutcome.Ignored
         }
@@ -345,41 +354,48 @@ class NewTaskDraftController(
         if (state.attachments.size > NEW_TASK_MAX_ATTACHMENTS) {
             return NewTaskStartOutcome.Refused("Too many attachments", "Remove attachments until there are at most $NEW_TASK_MAX_ATTACHMENTS.")
         }
-        val fleet = environment?.fleet
-        if (fleet != null) return startOnFleetMachine(requestId, project, environment.label, fleet, selection, text, branch)
-        store.update(requestId) { it.copy(submitting = true) }
-        val result = coreClient.startNewTask(
-            NewTaskStartRequest(
-                requestId = requestId,
-                environmentId = project.environmentId,
-                projectId = project.id,
-                workspaceRoot = project.workspaceRoot,
-                workspaceMode = state.workspaceMode,
-                branch = branch,
-                worktreePath = state.worktreePath,
-                startFromOrigin = state.startFromOrigin,
-                pullRequestReference = state.pullRequestReference.takeIf { state.workspaceMode == NewTaskWorkspaceMode.WORKTREE },
-                selection = selection,
-                text = text,
-                attachments = state.attachments,
-                runtimeMode = state.runtimeMode,
-                interactionMode = resolveNewTaskInteractionMode(state.interactionMode),
-            ),
-        )
-        return when (result) {
-            is CoreValueResult.Failure -> {
-                val refused = NewTaskStartOutcome.Refused(
-                    "Could not queue task",
-                    result.message.ifBlank { "The task could not be saved to the outbox." },
+        if (!store.claimSubmit(requestId)) return NewTaskStartOutcome.Ignored
+        return try {
+            val fleet = environment?.fleet
+            if (fleet != null) {
+                startOnFleetMachine(requestId, project, environment.label, fleet, selection, text, branch)
+            } else {
+                val result = coreClient.startNewTask(
+                    NewTaskStartRequest(
+                        requestId = requestId,
+                        environmentId = project.environmentId,
+                        projectId = project.id,
+                        workspaceRoot = project.workspaceRoot,
+                        workspaceMode = state.workspaceMode,
+                        branch = branch,
+                        worktreePath = state.worktreePath,
+                        startFromOrigin = state.startFromOrigin,
+                        pullRequestReference = state.pullRequestReference.takeIf { state.workspaceMode == NewTaskWorkspaceMode.WORKTREE },
+                        selection = selection,
+                        text = text,
+                        attachments = state.attachments,
+                        runtimeMode = state.runtimeMode,
+                        interactionMode = resolveNewTaskInteractionMode(state.interactionMode),
+                    ),
                 )
-                store.update(requestId) { it.copy(submitting = false, startResult = refused) }
-                refused
+                when (result) {
+                    is CoreValueResult.Failure -> {
+                        val refused = NewTaskStartOutcome.Refused(
+                            "Could not queue task",
+                            result.message.ifBlank { "The task could not be saved to the outbox." },
+                        )
+                        store.update(requestId) { it.copy(submitting = false, startResult = refused) }
+                        refused
+                    }
+                    is CoreValueResult.Success -> {
+                        val started = NewTaskStartOutcome.Started(GoatThreadRef(result.value.environmentId, result.value.threadId))
+                        store.update(requestId) { it.copy(submitting = false, startResult = started) }
+                        started
+                    }
+                }
             }
-            is CoreValueResult.Success -> {
-                val started = NewTaskStartOutcome.Started(GoatThreadRef(result.value.environmentId, result.value.threadId))
-                store.update(requestId) { it.copy(submitting = false, startResult = started) }
-                started
-            }
+        } finally {
+            store.update(requestId) { if (it.submitting) it.copy(submitting = false) else it }
         }
     }
 
@@ -400,7 +416,6 @@ class NewTaskDraftController(
             "Could not start the thread on $machineLabel",
             message?.trim()?.takeIf { it.isNotEmpty() } ?: "$machineLabel did not answer. Try again.",
         ).also { refused -> store.update(requestId) { it.copy(submitting = false, startResult = refused) } }
-        store.update(requestId) { it.copy(submitting = true) }
         val state = store.get(requestId)
         val uploaded = if (state.attachments.isEmpty()) {
             emptyList()

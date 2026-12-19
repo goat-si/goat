@@ -164,8 +164,34 @@ class NewTaskFlowStore(private val persistence: NewTaskDraftPersistence = NewTas
         job.invokeOnCompletion { synchronized(this) { if (jobs[key] === job) jobs.remove(key) } }
     }
 
+    /** Atomically tracks [job] under [key] only if no non-completed job already holds [key]. */
+    @Synchronized
+    fun tryTrack(key: String, job: Job): Boolean {
+        val existing = jobs[key]
+        if (existing != null && !existing.isCompleted) return false
+        jobs[key] = job
+        job.invokeOnCompletion { synchronized(this) { if (jobs[key] === job) jobs.remove(key) } }
+        return true
+    }
+
     @Synchronized
     fun isRunning(key: String): Boolean = jobs[key]?.isActive == true
+
+    /** Atomically claims `submitting = true` for [requestId] unless already submitting or started. */
+    fun claimSubmit(requestId: String): Boolean {
+        var claimed = false
+        drafts.update { current ->
+            val previous = current[requestId] ?: NewTaskDraftState(requestId)
+            if (previous.submitting || previous.startResult is NewTaskStartOutcome.Started) {
+                claimed = false
+                current
+            } else {
+                claimed = true
+                current + (requestId to previous.copy(submitting = true))
+            }
+        }
+        return claimed
+    }
 
     fun get(requestId: String): NewTaskDraftState = drafts.value[requestId] ?: NewTaskDraftState(requestId)
 
