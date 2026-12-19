@@ -34,14 +34,12 @@ public struct NotesHeaderBar: View {
                 Text("Notes")
                     .font(GoatTokens.Typography.headerTitle)
                     .foregroundStyle(palette.foreground.color)
-                Text("\(noteCount)")
-                    .font(GoatTokens.Typography.badge)
-                    .foregroundStyle(palette.foregroundMuted.color)
-                    .goatTabularDigits()
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(palette.groupedCard.color)
-                    .clipShape(Capsule())
+                if noteCount > 0 {
+                    Text("\(noteCount)")
+                        .font(GoatTokens.Typography.badge)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .goatTabularDigits()
+                }
             }
 
             Spacer(minLength: 8)
@@ -50,16 +48,6 @@ public struct NotesHeaderBar: View {
                 Image(systemName: "plus")
                     .font(.system(size: GoatTokens.Layout.headerIconSize, weight: .medium))
                     .foregroundStyle(palette.icon.color)
-                    .frame(
-                        width: GoatTokens.Layout.headerActionButtonSize,
-                        height: GoatTokens.Layout.headerActionButtonSize
-                    )
-                    .background(palette.groupedCard.color)
-                    .clipShape(Circle())
-                    .overlay(
-                        Circle()
-                            .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-                    )
                     .goatMinTouchTarget()
             }
             .buttonStyle(.plain)
@@ -104,10 +92,6 @@ public struct NoteCatalogRowCard: View {
                         .font(GoatTokens.Typography.badge)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .goatTabularDigits()
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(palette.groupedCard.color)
-                        .clipShape(Capsule())
                 }
 
                 if !note.body.isEmpty {
@@ -122,19 +106,15 @@ public struct NoteCatalogRowCard: View {
                     Text(note.kind.displayTitle)
                         .font(GoatTokens.Typography.badge)
                         .foregroundStyle(palette.foregroundMuted.color)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(palette.groupedCard.color)
-                        .clipShape(Capsule())
 
-                    ForEach(note.tags.prefix(4), id: \.self) { tag in
-                        Text("#\(tag)")
+                    if !note.tags.isEmpty {
+                        Text("·")
                             .font(GoatTokens.Typography.badge)
-                            .foregroundStyle(palette.foreground.color)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(palette.groupedCard.color)
-                            .clipShape(Capsule())
+                            .foregroundStyle(palette.foregroundMuted.color)
+                        Text(note.tags.prefix(4).map { "#\($0)" }.joined(separator: " "))
+                            .font(GoatTokens.Typography.badge)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .lineLimit(1)
                     }
                     Spacer(minLength: 0)
                 }
@@ -145,6 +125,7 @@ public struct NoteCatalogRowCard: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("\(note.title), \(note.kind.displayTitle), version \(note.version)\(note.pinned ? ", pinned" : "")")
     }
 }
 
@@ -301,6 +282,10 @@ public struct NoteEditorPaneView: View {
 
                         if state.mode == .write {
                             writeEditorSection(state: state)
+                                .disabled(
+                                    viewModel.isDeletingNoteId == state.draft.noteId
+                                    || viewModel.isResolvingConflictNoteId == state.draft.noteId
+                                )
                         } else {
                             previewSection(state: state)
                         }
@@ -310,12 +295,66 @@ public struct NoteEditorPaneView: View {
             }
         }
         .background(palette.screen.color)
+        .confirmationDialog(
+            "Delete \"\(viewModel.pendingDeleteConfirmation?.title ?? "note")\"?",
+            isPresented: Binding(
+                get: { viewModel.pendingDeleteConfirmation != nil },
+                set: { isPresented in
+                    if !isPresented {
+                        viewModel.cancelDeleteConfirmation()
+                    }
+                }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Delete Note", role: .destructive) {
+                if let capturedTarget = viewModel.pendingDeleteConfirmation {
+                    Task { _ = await viewModel.confirmDelete(target: capturedTarget) }
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                viewModel.cancelDeleteConfirmation()
+            }
+        } message: {
+            if let pending = viewModel.pendingDeleteConfirmation {
+                Text("This permanently deletes \"\(pending.title)\" (v\(pending.version)) across synced devices.")
+            }
+        }
+        .confirmationDialog(
+            "Discard unsaved changes?",
+            isPresented: Binding(
+                get: { viewModel.isDiscardDraftPromptPresented },
+                set: { isPresented in
+                    if !isPresented {
+                        viewModel.cancelDiscardDraftPrompt()
+                    }
+                }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Save Draft") {
+                viewModel.cancelDiscardDraftPrompt()
+                Task {
+                    if await viewModel.saveActiveDraft(), !viewModel.hasUnsavedDraftChanges {
+                        viewModel.closeEditor()
+                    }
+                }
+            }
+            Button("Discard Changes", role: .destructive) {
+                viewModel.confirmDiscardDraftAndClose()
+            }
+            Button("Keep Editing", role: .cancel) {
+                viewModel.cancelDiscardDraftPrompt()
+            }
+        } message: {
+            Text("You have uncommitted edits in this draft.")
+        }
     }
 
     private var editorTopBar: some View {
         HStack(spacing: 8) {
             GoatSecondaryButton("Close") {
-                viewModel.closeEditor()
+                _ = viewModel.requestCloseEditor()
             }
 
             Spacer()
@@ -327,13 +366,16 @@ public struct NoteEditorPaneView: View {
                     .goatTabularDigits()
 
                 GoatSecondaryButton("Delete", systemImage: "trash", isDestructive: true) {
-                    Task { _ = await viewModel.deleteNote(noteId: state.draft.noteId) }
+                    viewModel.requestDeleteConfirmation(for: state.draft.noteId)
                 }
+                .accessibilityLabel("Delete \(state.draft.title.isEmpty ? "note" : state.draft.title)")
             }
 
             GoatPrimaryButton(
                 viewModel.editorState?.isSaving == true ? "Saving..." : "Save",
                 isDisabled: viewModel.editorState?.isSaving == true
+                    || viewModel.isDeletingNoteId == viewModel.editorState?.draft.noteId
+                    || viewModel.isResolvingConflictNoteId == viewModel.editorState?.draft.noteId
             ) {
                 Task { _ = await viewModel.saveActiveDraft() }
             }

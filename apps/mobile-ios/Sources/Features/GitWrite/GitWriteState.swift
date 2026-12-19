@@ -32,20 +32,43 @@ public enum PendingConfirmationIntent: Sendable, Equatable {
     case stash(message: String?, includeUntracked: Bool)
 }
 
-/// Active destructive confirmation dialog state including explicit arming.
+/// Active destructive confirmation dialog state including explicit arming, branch context, and affected file paths.
 public struct ActiveConfirmationDialogState: Sendable, Equatable {
     public let challenge: GitConfirmationChallenge
     public let intent: PendingConfirmationIntent
     public var isArmed: Bool
+    public let branchName: String
+    public let repoPath: String
+    public let environmentId: String
+    public let affectedPaths: [String]
 
     public init(
         challenge: GitConfirmationChallenge,
         intent: PendingConfirmationIntent,
-        isArmed: Bool = false
+        isArmed: Bool = false,
+        branchName: String = "",
+        repoPath: String = "",
+        environmentId: String = "",
+        affectedPaths: [String] = []
     ) {
         self.challenge = challenge
         self.intent = intent
         self.isArmed = isArmed
+        self.branchName = branchName
+        self.repoPath = repoPath
+        self.environmentId = environmentId
+        self.affectedPaths = affectedPaths
+    }
+
+    /// Explicit affected file paths to display in the destructive confirmation dialog (never blind).
+    public var displayAffectedPaths: [String] {
+        if !affectedPaths.isEmpty {
+            return affectedPaths
+        }
+        if case .discard(let paths) = intent {
+            return paths.sorted()
+        }
+        return []
     }
 }
 

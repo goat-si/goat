@@ -57,7 +57,7 @@ public struct ThreadDetailView: View {
                 viewModel.markJumpedToBottom()
             }
         }
-        .background(palette.screen.color.ignoresSafeArea())
+        .background(ThreadRNFeedStyle.threadCanvas(for: palette).color.ignoresSafeArea())
         .navigationTitle(navigationTitle)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -134,7 +134,7 @@ public struct ThreadDetailView: View {
             .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
             .padding(.vertical, 6)
         }
-        .background(palette.screen.color)
+        .background(ThreadRNFeedStyle.threadCanvas(for: palette).color)
     }
 
     private func devToolButton(title: String, symbol: String, action: @escaping () -> Void) -> some View {

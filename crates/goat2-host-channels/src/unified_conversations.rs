@@ -8,8 +8,9 @@ use std::sync::Mutex;
 
 use goat2_contracts::{
     DISCORD_CONVERSATION_THREAD_PREFIX, DISCORD_UNLINKED_THREAD_PREFIX, LogLine, ReplyAddress,
-    SLACK_CONVERSATION_THREAD_PREFIX, TELEGRAM_CONVERSATION_THREAD_PREFIX,
-    TELEGRAM_UNLINKED_THREAD_PREFIX, ThreadCard, ThreadId, ThreadKind,
+    SIDECAR_CONVERSATION_THREAD_PREFIX, SLACK_CONVERSATION_THREAD_PREFIX,
+    TELEGRAM_CONVERSATION_THREAD_PREFIX, TELEGRAM_UNLINKED_THREAD_PREFIX, ThreadCard, ThreadId,
+    ThreadKind,
 };
 use rusqlite::{Connection, params};
 
@@ -20,6 +21,7 @@ pub fn is_unified_channel_thread(tid: &str) -> bool {
         || tid.starts_with(TELEGRAM_UNLINKED_THREAD_PREFIX)
         || tid.starts_with(SLACK_CONVERSATION_THREAD_PREFIX)
         || tid.starts_with("thr_slack_unlinked_")
+        || tid.starts_with(SIDECAR_CONVERSATION_THREAD_PREFIX)
 }
 
 /// The channel conversation bot threads among `cards`: the threads whose replies an outbound
@@ -39,6 +41,44 @@ pub fn extract_reply_texts(lines: &[LogLine], after: u64) -> (Vec<(u64, String)>
         .replies
         .into_iter()
         .map(|(s, r)| (s, r.text))
+        .collect();
+    (replies, last)
+}
+
+/// One reply line of a channel thread with the run that wrote it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChannelReplyItem {
+    pub seq: u64,
+    pub run_id: Option<String>,
+    pub text: String,
+}
+
+/// Replies with their run ids, and the last seq read.
+pub type ReplyItems = (Vec<ChannelReplyItem>, u64);
+
+/// Like [read_replies], keeping each reply's run id.
+pub async fn read_reply_items<E: std::fmt::Display + Send + 'static>(
+    read: impl FnOnce() -> Result<Vec<LogLine>, E> + Send + 'static,
+    after: u64,
+) -> Result<ReplyItems, String> {
+    let lines = tokio::task::spawn_blocking(read)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    Ok(extract_reply_items(&lines, after))
+}
+
+/// Like [extract_reply_texts], keeping each reply's run id.
+pub fn extract_reply_items(lines: &[LogLine], after: u64) -> ReplyItems {
+    let last = lines.last().map_or(after, |l| l.seq);
+    let replies = crate::slack_attachments_extract::collect_slack_scan_items(lines)
+        .replies
+        .into_iter()
+        .map(|(seq, r)| ChannelReplyItem {
+            seq,
+            run_id: r.run_id,
+            text: r.text,
+        })
         .collect();
     (replies, last)
 }

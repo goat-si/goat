@@ -813,21 +813,11 @@ impl WsHost for Host {
     }
 
     fn lan_connections_status(&self) -> Option<goat2_contracts::LanConnectionsStatus> {
-        // Shown once the host drives Pen's switch (the split-feature switch, with the web half).
-        if !goat2_host_kit::lan_switch::HOST_DRIVES_SWITCH {
-            return None;
-        }
-        let setting = self.inner.settings.get().direct_mode_setting();
-        Some(
-            self.inner
-                .mesh
-                .lan()
-                .status(setting, std::time::Instant::now()),
-        )
+        goat2_host_mesh::pen_lan::host_status(self.inner.mesh.lan(), &self.inner.settings.get())
     }
 
     fn watch_lan_connections(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
-        goat2_host_kit::lan_switch::HOST_DRIVES_SWITCH.then(|| self.inner.mesh.lan().subscribe())
+        goat2_host_mesh::pen_lan::host_watch(self.inner.mesh.lan())
     }
 
     fn current_providers(&self) -> crate::providers::ProviderList {

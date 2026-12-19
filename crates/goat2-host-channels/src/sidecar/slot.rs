@@ -16,6 +16,10 @@ use super::client::{SidecarHttpClient, SidecarOutboundAck, SseStreamItem};
 use super::config::{SidecarBackpressure, SidecarSlotConfig, ValidatedSidecarConfig};
 use super::{SidecarError, redact_sidecar_message};
 
+mod watchdog;
+
+use watchdog::run_watchdog_loop;
+
 /// Abstraction implemented by pluggable external bot sidecar slots.
 #[async_trait]
 pub trait ExternalBotSidecar: Send + Sync {
@@ -33,6 +37,12 @@ pub trait ExternalBotSidecar: Send + Sync {
 
     /// Gracefully and idempotently stops the sidecar slot and drains background tasks.
     async fn stop(&self) -> Result<(), SidecarError>;
+}
+
+/// Supplies the durable resume cursor a slot sends as `Last-Event-ID` on every SSE connect and
+/// reconnect, so an event the host has not committed yet is sent again after a reconnect.
+pub trait SidecarCursorProvider: Send + Sync {
+    fn committed_last_event_id(&self, slot_id: &str) -> Option<String>;
 }
 
 struct SlotStateInner {
@@ -106,6 +116,10 @@ struct SlotShared {
     config: ValidatedSidecarConfig,
     client: SidecarHttpClient,
     outbound_sem: Arc<Semaphore>,
+    /// When set, the committed cursor every (re)connect resumes from (instead of the last id read).
+    cursor: Option<Arc<dyn SidecarCursorProvider>>,
+    /// Drops the open SSE stream and reconnects at once (a stored permit survives a busy loop).
+    reconnect_notify: Notify,
     /// Signaled only on explicit `stop()` so `send_message` returns `SlotStopped` only when stopping/stopped.
     shutdown_tx: watch::Sender<bool>,
     /// Signaled on both `stop()` and terminal `Failed` transitions so background SSE and watchdog
@@ -171,6 +185,14 @@ impl SidecarSlot {
     pub fn start(
         config: SidecarSlotConfig,
     ) -> Result<(Arc<Self>, mpsc::Receiver<SidecarEventEnvelope>), SidecarError> {
+        Self::start_with_cursor(config, None)
+    }
+
+    /// Like [`SidecarSlot::start`], resuming every SSE connect from `cursor` when one is given.
+    pub fn start_with_cursor(
+        config: SidecarSlotConfig,
+        cursor: Option<Arc<dyn SidecarCursorProvider>>,
+    ) -> Result<(Arc<Self>, mpsc::Receiver<SidecarEventEnvelope>), SidecarError> {
         let validated = config.validate()?;
         let (event_tx, event_rx) = mpsc::channel(validated.inbound_queue_capacity);
         let (shutdown_tx, _shutdown_rx) = watch::channel(false);
@@ -183,6 +205,8 @@ impl SidecarSlot {
             config: validated,
             client,
             outbound_sem,
+            cursor,
+            reconnect_notify: Notify::new(),
             shutdown_tx,
             halt_tx,
             state: Mutex::new(SlotStateInner::new()),
@@ -292,6 +316,13 @@ impl SidecarSlot {
         }
 
         let result = self.shared.client.send_message(&message).await;
+        // A sidecar that echoes the bearer token in its acknowledgement never hands it on.
+        let result = result.map(|mut ack| {
+            ack.body = ack
+                .body
+                .map(|b| super::strip_bearer_echo_json(b, &self.shared.config.bearer_token));
+            ack
+        });
         if let Err(ref err) = result {
             let is_auth_failure = matches!(err, SidecarError::Unauthorized { .. });
             let redacted = self.shared.redact_error(err);
@@ -315,6 +346,23 @@ impl SidecarSlot {
     /// Gracefully and idempotently stops the sidecar slot, notifies `POST <shutdown_path>`,
     /// and drains background tasks within the configured shutdown timeout.
     pub async fn stop(&self) -> Result<(), SidecarError> {
+        self.stop_inner(true).await
+    }
+
+    /// Stops the slot's background tasks without sending `POST <shutdown_path>`: the sidecar
+    /// process keeps running (host shutdown, a settings change, or a stream reconnect).
+    pub async fn halt(&self) {
+        // stop_inner never fails: the shutdown notification it skips here is its only error path.
+        let _ = self.stop_inner(false).await;
+    }
+
+    /// Asks the SSE task to drop its open stream and reconnect at once (resuming from the
+    /// committed cursor). The sidecar is not told to shut down.
+    pub fn request_reconnect(&self) {
+        self.shared.reconnect_notify.notify_one();
+    }
+
+    async fn stop_inner(&self, notify_sidecar: bool) -> Result<(), SidecarError> {
         {
             let mut guard = self
                 .shared
@@ -336,7 +384,7 @@ impl SidecarSlot {
         // stop() callers block until draining has finished and state is Stopped.
         let mut tasks_guard = self.shared.tasks.lock().await;
         if let Some(tasks) = tasks_guard.take() {
-            if let Err(err) = self.shared.client.notify_shutdown().await {
+            if notify_sidecar && let Err(err) = self.shared.client.notify_shutdown().await {
                 let redacted = self.shared.redact_error(&err);
                 debug!(
                     slot_id = %self.shared.config.slot_id,
@@ -407,13 +455,6 @@ fn now_epoch_ms() -> i64 {
     Utc::now().timestamp_millis()
 }
 
-fn is_healthy_status(status: &str) -> bool {
-    let normalized = status.trim();
-    normalized.eq_ignore_ascii_case("ok")
-        || normalized.eq_ignore_ascii_case("healthy")
-        || normalized.eq_ignore_ascii_case("ready")
-}
-
 fn compute_backoff(
     config: &ValidatedSidecarConfig,
     failures: u32,
@@ -460,12 +501,18 @@ async fn run_sse_loop(
             break;
         }
 
-        let last_event_id = {
+        let last_seen_event_id = {
             let guard = shared.state.lock().expect("sidecar state lock poisoned");
             if guard.is_terminal() {
                 break;
             }
             guard.last_event_id.clone()
+        };
+        // A committed cursor (read outside the state lock) wins over the last id merely read, so
+        // an event read but not yet admitted downstream is sent again after this reconnect.
+        let last_event_id = match &shared.cursor {
+            Some(cursor) => cursor.committed_last_event_id(&shared.config.slot_id),
+            None => last_seen_event_id,
         };
 
         let open_result = tokio::select! {
@@ -508,11 +555,24 @@ async fn run_sse_loop(
                 }
 
                 let mut should_exit = false;
+                let mut reconnect_now = false;
                 loop {
                     let next = tokio::select! {
                         biased;
                         _ = wait_for_shutdown(&mut halt_rx) => {
                             should_exit = true;
+                            break;
+                        }
+                        _ = shared.reconnect_notify.notified() => {
+                            reconnect_now = true;
+                            shared.update_state(|st| {
+                                if !st.is_terminal() {
+                                    st.sse_connected = false;
+                                    st.healthy = false;
+                                    st.state = SidecarSlotState::Disconnected;
+                                    st.reconnect_count = st.reconnect_count.saturating_add(1);
+                                }
+                            });
                             break;
                         }
                         res = tokio::time::timeout(heartbeat_timeout, stream.next_item()) => res,
@@ -522,12 +582,30 @@ async fn run_sse_loop(
                         Ok(Ok(SseStreamItem::Event(evt))) => {
                             let now_inst = Instant::now();
                             let now_ms = now_epoch_ms();
-                            let payload = serde_json::from_str::<serde_json::Value>(&evt.data)
-                                .unwrap_or(serde_json::Value::String(evt.data));
+                            // The bearer token never leaves the transport: an echoed token in the
+                            // data, the type or the id is redacted before anything else sees it.
+                            let secret = &shared.config.bearer_token;
+                            let data = super::strip_bearer_echo(&evt.data, secret);
+                            // Redacted again after decoding: JSON escapes can spell the token.
+                            let payload = super::strip_bearer_echo_json(
+                                serde_json::from_str::<serde_json::Value>(&data)
+                                    .unwrap_or(serde_json::Value::String(data)),
+                                secret,
+                            );
+                            let echoed_id = evt
+                                .id
+                                .as_deref()
+                                .is_some_and(|id| id.contains(secret.expose()));
+                            let seen_id = evt
+                                .id
+                                .as_deref()
+                                .map(|id| super::strip_bearer_echo(id, secret));
                             let envelope = SidecarEventEnvelope {
                                 slot_id: shared.config.slot_id.clone(),
-                                event_id: evt.id.clone(),
-                                event_type: evt.event_type,
+                                // Only an id this frame set names the event; an inherited one is
+                                // the stream's resume point, not this event's identity.
+                                event_id: evt.id.clone().filter(|_| evt.id_in_frame && !echoed_id),
+                                event_type: super::strip_bearer_echo(&evt.event_type, secret),
                                 payload,
                                 received_at_ms: now_ms,
                             };
@@ -542,8 +620,8 @@ async fn run_sse_loop(
                                 st.last_sse_activity = Some(now_inst);
                                 st.last_heartbeat_ms = Some(now_ms);
                                 if evt.id_updated {
-                                    st.last_event_id = evt.id.clone();
-                                } else if let Some(ref id) = evt.id {
+                                    st.last_event_id = seen_id.clone();
+                                } else if let Some(ref id) = seen_id {
                                     st.last_event_id = Some(id.clone());
                                 }
                                 if let Some(retry_ms) = evt.retry_ms {
@@ -582,6 +660,10 @@ async fn run_sse_loop(
                                                 dropped,
                                                 "inbound sidecar event queue full; dropping newest event",
                                             );
+                                            if shared.config.stop_stream_on_drop {
+                                                should_exit = true;
+                                                break;
+                                            }
                                         }
                                         Err(mpsc::error::TrySendError::Closed(_)) => {
                                             should_exit = true;
@@ -612,6 +694,10 @@ async fn run_sse_loop(
                                                 dropped,
                                                 "inbound sidecar event queue timed out; dropping event",
                                             );
+                                            if shared.config.stop_stream_on_drop {
+                                                should_exit = true;
+                                                break;
+                                            }
                                         }
                                         Err(mpsc::error::SendTimeoutError::Closed(_)) => {
                                             should_exit = true;
@@ -630,7 +716,12 @@ async fn run_sse_loop(
                                     st.last_sse_activity = Some(now_inst);
                                     st.last_heartbeat_ms = Some(now_ms);
                                     if let Some(updated_id) = pending_id_update {
-                                        st.last_event_id = updated_id;
+                                        st.last_event_id = updated_id.map(|id| {
+                                            super::strip_bearer_echo(
+                                                &id,
+                                                &shared.config.bearer_token,
+                                            )
+                                        });
                                     }
                                     if st.sse_is_fresh(now_inst, heartbeat_timeout)
                                         && st.health_is_fresh(now_inst, heartbeat_timeout)
@@ -651,7 +742,12 @@ async fn run_sse_loop(
                             shared.update_state(|st| {
                                 if !st.is_terminal() {
                                     if let Some(updated_id) = pending_id_update {
-                                        st.last_event_id = updated_id;
+                                        st.last_event_id = updated_id.map(|id| {
+                                            super::strip_bearer_echo(
+                                                &id,
+                                                &shared.config.bearer_token,
+                                            )
+                                        });
                                     }
                                     st.sse_connected = false;
                                     st.healthy = false;
@@ -674,7 +770,9 @@ async fn run_sse_loop(
                                     return;
                                 }
                                 if let Some(updated_id) = pending_id_update {
-                                    st.last_event_id = updated_id;
+                                    st.last_event_id = updated_id.map(|id| {
+                                        super::strip_bearer_echo(&id, &shared.config.bearer_token)
+                                    });
                                 }
                                 st.sse_connected = false;
                                 st.healthy = false;
@@ -702,7 +800,12 @@ async fn run_sse_loop(
                             shared.update_state(|st| {
                                 if !st.is_terminal() {
                                     if let Some(updated_id) = pending_id_update {
-                                        st.last_event_id = updated_id;
+                                        st.last_event_id = updated_id.map(|id| {
+                                            super::strip_bearer_echo(
+                                                &id,
+                                                &shared.config.bearer_token,
+                                            )
+                                        });
                                     }
                                     st.sse_connected = false;
                                     st.healthy = false;
@@ -721,6 +824,9 @@ async fn run_sse_loop(
                 drop(stream);
                 if should_exit {
                     break;
+                }
+                if reconnect_now {
+                    continue;
                 }
             }
             Err(err) => {
@@ -764,145 +870,8 @@ async fn run_sse_loop(
         tokio::select! {
             biased;
             _ = wait_for_shutdown(&mut halt_rx) => break,
+            _ = shared.reconnect_notify.notified() => {}
             _ = tokio::time::sleep(delay) => {}
         }
-    }
-}
-
-async fn run_watchdog_loop(shared: Arc<SlotShared>, mut halt_rx: watch::Receiver<bool>) {
-    let mut ticker = tokio::time::interval(shared.config.heartbeat_interval);
-    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-
-    loop {
-        tokio::select! {
-            biased;
-            _ = wait_for_shutdown(&mut halt_rx) => break,
-            _ = ticker.tick() => {}
-        }
-
-        {
-            let guard = shared.state.lock().expect("sidecar state lock poisoned");
-            if guard.is_terminal() {
-                break;
-            }
-        }
-
-        let probe_result = tokio::select! {
-            biased;
-            _ = wait_for_shutdown(&mut halt_rx) => break,
-            res = shared.client.health_check() => res,
-        };
-
-        let now_inst = Instant::now();
-        let now_ms = now_epoch_ms();
-        let heartbeat_timeout = shared.config.heartbeat_timeout;
-
-        match probe_result {
-            Ok(payload) if is_healthy_status(&payload.status) => {
-                shared.update_state(|st| {
-                    if st.is_terminal() {
-                        return;
-                    }
-                    st.health_probe_ok = Some(true);
-                    st.last_health_ok = Some(now_inst);
-                    st.last_heartbeat_ms = Some(now_ms);
-                    if st.sse_is_fresh(now_inst, heartbeat_timeout) {
-                        st.state = SidecarSlotState::Healthy;
-                        st.healthy = true;
-                        st.consecutive_failures = 0;
-                        st.last_error = None;
-                    } else {
-                        st.healthy = false;
-                        if st.sse_connected {
-                            st.state = SidecarSlotState::Degraded;
-                            if st.last_error.is_none() {
-                                st.last_error = Some("SSE stream idle timeout".to_owned());
-                            }
-                        } else if st.state != SidecarSlotState::Starting {
-                            st.state = SidecarSlotState::Disconnected;
-                        }
-                    }
-                });
-            }
-            Ok(payload) => {
-                let detail = redact_sidecar_message(
-                    &format!("sidecar health reported status '{}'", payload.status),
-                    Some(&shared.config.bearer_token),
-                );
-                shared.update_state(|st| {
-                    if st.is_terminal() {
-                        return;
-                    }
-                    st.health_probe_ok = Some(false);
-                    st.healthy = false;
-                    st.consecutive_failures = st.consecutive_failures.saturating_add(1);
-                    st.last_error = Some(detail);
-                    st.state = if st.sse_connected {
-                        SidecarSlotState::Degraded
-                    } else {
-                        SidecarSlotState::Disconnected
-                    };
-                });
-            }
-            Err(err) => {
-                let is_auth_failure = matches!(err, SidecarError::Unauthorized { .. });
-                let redacted = shared.redact_error(&err);
-                shared.update_state(|st| {
-                    if st.is_terminal() {
-                        return;
-                    }
-                    st.health_probe_ok = Some(false);
-                    st.healthy = false;
-                    st.consecutive_failures = st.consecutive_failures.saturating_add(1);
-                    st.last_error = Some(redacted);
-                    if is_auth_failure {
-                        st.state = SidecarSlotState::Failed;
-                        st.sse_connected = false;
-                    } else if st.sse_connected {
-                        st.state = SidecarSlotState::Degraded;
-                    } else {
-                        st.state = SidecarSlotState::Disconnected;
-                    }
-                });
-                if is_auth_failure {
-                    let _ = shared.halt_tx.send(true);
-                    break;
-                }
-            }
-        }
-
-        // Enforce SSE and health-probe freshness independently (never conflate via max).
-        shared.update_state(|st| {
-            if st.is_terminal() {
-                return;
-            }
-            let sse_stale = st
-                .last_sse_activity
-                .is_some_and(|last| now_inst.saturating_duration_since(last) > heartbeat_timeout);
-            let health_stale = st.health_probe_ok == Some(true)
-                && st.last_health_ok.is_some_and(|last| {
-                    now_inst.saturating_duration_since(last) > heartbeat_timeout
-                });
-
-            if !st.sse_is_fresh(now_inst, heartbeat_timeout)
-                || !st.health_is_fresh(now_inst, heartbeat_timeout)
-            {
-                st.healthy = false;
-                if st.state != SidecarSlotState::Starting {
-                    st.state = if st.sse_connected {
-                        SidecarSlotState::Degraded
-                    } else {
-                        SidecarSlotState::Disconnected
-                    };
-                }
-                if st.last_error.is_none() {
-                    if sse_stale {
-                        st.last_error = Some("SSE stream idle timeout".to_owned());
-                    } else if health_stale {
-                        st.last_error = Some("sidecar health probe timed out".to_owned());
-                    }
-                }
-            }
-        });
     }
 }

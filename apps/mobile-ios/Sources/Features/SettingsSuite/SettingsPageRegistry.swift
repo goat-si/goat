@@ -1,0 +1,168 @@
+import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
+
+/// What the Settings pages need from the app. The shell builds this once; tests build their own destinations.
+public struct SettingsPageContext {
+    public let client: any GoatCoreClientProtocol
+    public let preferences: SettingsPreferences
+    public let identity: GoatAppIdentity
+    /// The paired machines as the hub last loaded them (Archived threads' environment menu).
+    public let machines: @MainActor () -> [SettingsMachineRecord]
+    /// The pairing lane's fleet sheet (Machines pill).
+    public let onOpenFleet: @MainActor () -> Void
+
+    public init(
+        client: any GoatCoreClientProtocol,
+        preferences: SettingsPreferences,
+        identity: GoatAppIdentity,
+        machines: @escaping @MainActor () -> [SettingsMachineRecord],
+        onOpenFleet: @escaping @MainActor () -> Void
+    ) {
+        self.client = client
+        self.preferences = preferences
+        self.identity = identity
+        self.machines = machines
+        self.onOpenFleet = onOpenFleet
+    }
+}
+
+/// Keeps one view model for the life of a pushed page; SwiftUI may rebuild the destination closure many times.
+struct SettingsStatefulPage<Model: AnyObject, Content: View>: View {
+    @State private var model: Model
+    private let content: (Model) -> Content
+
+    init(_ make: @autoclosure () -> Model, @ViewBuilder content: @escaping (Model) -> Content) {
+        _model = State(initialValue: make())
+        self.content = content
+    }
+
+    var body: some View { content(model) }
+}
+
+extension SettingsPageDestinations {
+    /// Every page this lane builds, keyed by its RN route. Account stays out while the client has no account call
+    /// (the hub hides its row for the same reason); Legal is a full-screen modal (Stack.tsx:249-254).
+    @MainActor
+    public static func live(_ context: SettingsPageContext) -> SettingsPageDestinations {
+        let preferences = context.preferences
+        var builders: [SettingsRouteName: Builder] = [
+            .settingsAppearance: { _, open in AnyView(SettingsStatefulPage(SettingsAppearancePageModel(preferences: preferences, onOpen: open)) {
+                SettingsAppearancePage(model: $0, onOpen: open)
+            }) },
+            .settingsLanguage: { _, open in AnyView(SettingsStatefulPage(SettingsLanguagePageModel(preferences: preferences, onOpen: open)) {
+                SettingsLanguagePage(model: $0, onOpen: open)
+            }) },
+            .settingsKeyboard: { _, open in AnyView(SettingsStatefulPage(SettingsKeyboardPageModel(preferences: preferences, onOpen: open)) {
+                SettingsKeyboardPage(model: $0, onOpen: open)
+            }) },
+            .settingsThreads: { _, open in AnyView(SettingsStatefulPage(SettingsThreadBehaviorPageModel(preferences: preferences, onOpen: open)) {
+                SettingsThreadBehaviorPage(model: $0, onOpen: open)
+            }) },
+            .settingsFollowUp: { _, open in AnyView(SettingsStatefulPage(SettingsFollowUpsPageModel(preferences: preferences, onOpen: open)) {
+                SettingsFollowUpsPage(model: $0, onOpen: open)
+            }) },
+            .settingsAbout: { _, open in AnyView(SettingsStatefulPage(SettingsAboutViewModel(
+                build: SettingsAboutBuildInfo(
+                    version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0",
+                    build: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
+                    bundleIdentifier: context.identity.bundleIdentifier,
+                    penChannel: context.identity.penChannel
+                ),
+                onOpen: open,
+                onOpenURL: { await SettingsSystemLinks.open($0) }
+            )) { SettingsAboutPage(model: $0) }) },
+            .settingsDiagnostics: { _, _ in AnyView(SettingsStatefulPage(SettingsDiagnosticsViewModel(
+                crashes: nil,
+                copier: SystemReportCopier(),
+                version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0",
+                build: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "dev",
+                copiedAt: { Date() }
+            )) { SettingsDiagnosticsPage(model: $0) }) },
+            .settingsOpenSourceLicenses: { _, open in AnyView(SettingsStatefulPage(SettingsLicensesViewModel(
+                provider: BundledOpenSourceLicenseProvider(), onOpen: open, onOpenURL: { url in Task { await SettingsSystemLinks.open(url) } }
+            )) { SettingsOpenSourceLicensesPage(model: $0) }) },
+            .settingsOpenSourceLicense: { request, open in AnyView(SettingsStatefulPage(SettingsLicensesViewModel(
+                provider: BundledOpenSourceLicenseProvider(), onOpen: open, onOpenURL: { url in Task { await SettingsSystemLinks.open(url) } }
+            )) { SettingsLicenseNoticePage(model: $0, entryKey: request.params["entryKey"] ?? "") }) },
+            .settingsClientStorage: { _, _ in AnyView(SettingsStatefulPage(SettingsClientStorageViewModel(
+                service: LibraryClientStorageService(client: context.client, identity: context.identity)
+            )) { SettingsClientStoragePage(model: $0) }) },
+            .settingsEnvironments: { _, open in AnyView(SettingsStatefulPage(SettingsMachinesViewModel(
+                client: GoatCoreMachinesClient(client: context.client), onOpen: open, onOpenFleet: context.onOpenFleet
+            )) { SettingsMachinesPage(model: $0) }) },
+            .settingsEnvironmentDetail: { request, _ in AnyView(SettingsStatefulPage(SettingsMachineDetailViewModel(
+                environmentID: request.params["environmentId"] ?? "", client: GoatCoreMachinesClient(client: context.client)
+            )) { SettingsMachineDetailPage(model: $0) }) },
+            .settingsArchive: { _, _ in AnyView(SettingsStatefulPage(SettingsArchivedThreadsViewModel(
+                source: GoatClientArchivedThreadsSource(client: context.client), machines: context.machines()
+            )) { SettingsArchivedThreadsPage(model: $0) }) },
+            .settingsLegal: { _, _ in AnyView(SettingsLegalModalHost()) },
+        ]
+        builders[.settingsProjectGrouping] = { _, open in AnyView(SettingsStatefulPage(SettingsProjectGroupingPageModel(preferences: preferences, onOpen: open)) {
+            SettingsProjectGroupingPage(model: $0, onOpen: open)
+        }) }
+        builders[.settingsOrganization] = builders[.settingsProjectGrouping]
+        #if os(iOS)
+        builders[.settingsMicrophone] = { _, open in AnyView(SettingsStatefulPage(SettingsMicrophonePageModel(
+            preferences: preferences, permissionSource: AVAudioSessionMicrophonePermission(),
+            onOpenSystemSettings: { SystemNotificationSettingsOpener.open() }, onOpen: open
+        )) { SettingsMicrophonePage(model: $0, onOpen: open) }) }
+        builders[.settingsNotifications] = { _, _ in AnyView(SettingsStatefulPage(SettingsNotificationsViewModel(
+            preferences: preferences, notifications: SystemLocalNotificationCenter(),
+            onOpenSystemSettings: { SystemNotificationSettingsOpener.open() }
+        )) { SettingsNotificationsPage(model: $0) }) }
+        #endif
+        return SettingsPageDestinations(builders: builders)
+    }
+}
+
+/// Legal as a full-screen modal with its own close (RN LEGAL_DOCUMENT_HEADER_OPTIONS).
+private struct SettingsLegalModalHost: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var model: SettingsLegalViewModel?
+
+    var body: some View {
+        NavigationStack {
+            if let model {
+                SettingsLegalPage(model: model)
+            }
+        }
+        .onAppear {
+            if model == nil {
+                model = SettingsLegalViewModel(
+                    onClose: { dismiss() },
+                    onOpenURL: { url in Task { await SettingsSystemLinks.open(url) } }
+                )
+            }
+        }
+    }
+}
+
+/// Opens links outside the app (RN Linking.openURL).
+enum SettingsSystemLinks {
+    @MainActor
+    static func open(_ url: URL) async -> Bool {
+        #if canImport(UIKit)
+        return await UIApplication.shared.open(url)
+        #else
+        return false
+        #endif
+    }
+}
+
+/// Copies report text to the pasteboard (RN tryCopyTextWithHaptic).
+@MainActor
+public final class SystemReportCopier: SettingsReportCopying {
+    public init() {}
+
+    public func copy(_ text: String) -> Bool {
+        #if canImport(UIKit)
+        UIPasteboard.general.string = text
+        return UIPasteboard.general.string == text
+        #else
+        return false
+        #endif
+    }
+}

@@ -1,0 +1,164 @@
+import SwiftUI
+
+/// Draws one route through the registry. The navigator only opens drawable routes, so a missing screen here
+/// means a registration was removed while the route was on screen.
+public struct GoatRouteView: View {
+    @Environment(GoatNavigator.self) private var navigator
+    public let route: GoatRoute
+
+    public init(route: GoatRoute) {
+        self.route = route
+    }
+
+    public var body: some View {
+        if let view = navigator.registry.view(for: route) {
+            view
+        } else {
+            Color.clear.onAppear {
+                navigator.onUnregisteredRoute(route)
+            }
+        }
+    }
+}
+
+extension View {
+    /// Registers `GoatRoute` card destinations on the enclosing `NavigationStack`.
+    public func goatRouteDestinations() -> some View {
+        navigationDestination(for: GoatRoute.self) { route in
+            GoatRouteView(route: route)
+        }
+    }
+
+    /// Presents the navigator's sheet and full-screen layers, starting at `level` (0 at the app root).
+    public func goatPresentations(_ navigator: GoatNavigator, level: Int = 0) -> some View {
+        modifier(GoatPresentationModifier(navigator: navigator, level: level))
+    }
+}
+
+struct GoatPresentationModifier: ViewModifier {
+    let navigator: GoatNavigator
+    let level: Int
+
+    private func layer(where isMatch: @escaping (GoatRoutePresentation) -> Bool) -> Binding<GoatPresentedLayer?> {
+        Binding(
+            get: {
+                guard navigator.presentations.indices.contains(level) else { return nil }
+                let layer = navigator.presentations[level]
+                return isMatch(layer.root.presentation) ? layer : nil
+            },
+            set: { next in
+                // A swipe-down or system dismissal closes this layer and every layer above it.
+                if next == nil, navigator.presentations.count > level {
+                    navigator.presentations.removeSubrange(level...)
+                }
+            }
+        )
+    }
+
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        content
+            .sheet(item: layer { $0.isModal && $0 != .fullScreenModal }) { layer in
+                GoatPresentedLayerView(navigator: navigator, level: level)
+                    .goatSheetPresentation(layer.root.presentation)
+            }
+            .fullScreenCover(item: layer { $0 == .fullScreenModal }) { _ in
+                GoatPresentedLayerView(navigator: navigator, level: level)
+            }
+        #else
+        content
+            .sheet(item: layer { $0.isModal }) { layer in
+                GoatPresentedLayerView(navigator: navigator, level: level)
+                    .goatSheetPresentation(layer.root.presentation)
+            }
+        #endif
+    }
+}
+
+/// One presented layer: its own stack, with the next layer presented from it.
+struct GoatPresentedLayerView: View {
+    let navigator: GoatNavigator
+    let level: Int
+
+    var body: some View {
+        if navigator.presentations.indices.contains(level) {
+            NavigationStack(path: layerPath) {
+                GoatRouteView(route: navigator.presentations[level].root)
+                    .goatRouteDestinations()
+            }
+            .goatPresentations(navigator, level: level + 1)
+            .environment(navigator)
+        }
+    }
+
+    /// The layer's stack, safe while the layer is being dismissed.
+    private var layerPath: Binding<[GoatRoute]> {
+        Binding(
+            get: { navigator.presentations.indices.contains(level) ? navigator.presentations[level].path : [] },
+            set: { next in
+                if navigator.presentations.indices.contains(level) {
+                    navigator.presentations[level].path = next
+                }
+            }
+        )
+    }
+}
+
+extension View {
+    /// RN `sheetAllowedDetents` and `sheetGrabberVisible` as SwiftUI presentation detents.
+    @ViewBuilder
+    func goatSheetPresentation(_ presentation: GoatRoutePresentation) -> some View {
+        if case .formSheet(let detents, let grabberVisible) = presentation {
+            if detents == [.fitToContents] {
+                self.modifier(GoatFitToContentsSheet())
+                    .presentationDragIndicator(grabberVisible ? .visible : .hidden)
+            } else {
+                self.modifier(GoatDetentSheet(detents: detents))
+                    .presentationDragIndicator(grabberVisible ? .visible : .hidden)
+            }
+        } else {
+            self
+        }
+    }
+}
+
+extension GoatSheetDetent {
+    var swiftUIDetent: PresentationDetent {
+        switch self {
+        case .fraction(let value): return .fraction(value)
+        case .large, .fitToContents: return .large
+        }
+    }
+}
+
+/// RN opens a sheet at `sheetAllowedDetents[0]` (the smaller fraction from `formSheetDetents`); SwiftUI would
+/// open a multi-detent sheet at its largest detent, so the first detent is selected explicitly.
+struct GoatDetentSheet: ViewModifier {
+    let detents: [GoatSheetDetent]
+    @State private var selection: PresentationDetent
+
+    init(detents: [GoatSheetDetent]) {
+        self.detents = detents
+        _selection = State(initialValue: (detents.first ?? .large).swiftUIDetent)
+    }
+
+    func body(content: Content) -> some View {
+        content.presentationDetents(Set(detents.map(\.swiftUIDetent)), selection: $selection)
+    }
+}
+
+/// RN `sheetAllowedDetents: "fitToContents"`: the sheet is as tall as its content.
+struct GoatFitToContentsSheet: ViewModifier {
+    @State private var height: CGFloat = 320
+
+    func body(content: Content) -> some View {
+        content
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.size.height
+            } action: { newHeight in
+                if newHeight > 0 { height = newHeight }
+            }
+            .presentationDetents([.height(height)])
+    }
+}

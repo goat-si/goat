@@ -1,0 +1,106 @@
+import Foundation
+import Observation
+
+@Observable
+@MainActor
+public final class SettingsThreadBehaviorPageModel {
+    private let preferences: SettingsPreferences
+    private let onOpen: (SettingsRouteRequest) -> Void
+    private let hostSettings: (any SettingsThreadHostSettingsServing)?
+    public private(set) var hostSnapshot: SettingsThreadHostSnapshot?
+    public var projectSelected = false
+    public let goatBotSubtitle = "List bot conversations and the work bots keep under their tasks. Search finds them either way. Applies to this device."
+    public let workingFooter = "Order active threads by when each last came back to you. Running work stays in Priority at the top of the list. While this is on, active threads cannot be moved."
+    public let toolCallFooter = "Hide the commands, edits, and searches agents run, so a thread reads like a conversation. Hide successful keeps calls that fail. Zen also hides the agent's in-between messages and shows only final answers. Approvals, questions, and errors always show."
+
+    public init(
+        preferences: SettingsPreferences,
+        hostSettings: (any SettingsThreadHostSettingsServing)? = nil,
+        onOpen: @escaping (SettingsRouteRequest) -> Void = { _ in }
+    ) {
+        self.preferences = preferences
+        self.hostSettings = hostSettings
+        self.onOpen = onOpen
+    }
+
+    public func open(_ request: SettingsRouteRequest) { onOpen(request) }
+
+    public var useLastProject: Bool {
+        get { preferences.document.resolvedUseLastProjectForNewThreads }
+        set { preferences.update { $0.useLastProjectForNewThreads = newValue } }
+    }
+    public var showGoatBotThreads: Bool {
+        get { preferences.document.resolvedShowGoatBotThreads }
+        set { preferences.update { $0.showGoatBotThreads = newValue } }
+    }
+    public var workingSection: Bool {
+        get { preferences.document.resolvedWorkingShelfEnabled }
+        set { preferences.update { $0.workingShelfEnabled = newValue } }
+    }
+
+    public var toolCallChoices: [SettingsMarkedChoice] {
+        let selected = preferences.document.resolvedToolCallVisibility.rawValue
+        return [
+            SettingsMarkedChoice(id: "showAll", label: "Show all", isSelected: selected == "showAll"),
+            SettingsMarkedChoice(id: "hideSuccessful", label: "Hide successful", isSelected: selected == "hideSuccessful"),
+            SettingsMarkedChoice(id: "hideAll", label: "Hide all", isSelected: selected == "hideAll"),
+            SettingsMarkedChoice(id: "zen", label: "Zen", isSelected: selected == "zen"),
+        ]
+    }
+
+    public func selectToolCall(_ id: String) {
+        guard let visibility = SettingsToolCallVisibility(rawValue: id) else { return }
+        preferences.update { $0.toolCallVisibility = visibility }
+    }
+
+    /// RN AutoSettleSettingsRows returns null without a reference target (SettingsThreadsRouteScreen.tsx).
+    public var showsUsageLimits: Bool { hostSnapshot != nil && !projectSelected }
+    public var showsAutoSettle: Bool { hostSnapshot != nil }
+    public var showsAcrossEnvironments: Bool { hostSnapshot?.mismatchLabels.isEmpty == false }
+    public var mismatchSummary: String { hostSnapshot?.mismatchLabels.joined(separator: ", ") ?? "" }
+    /// RN PLAN_MODE_ENABLED is false (packages/goat2-client/src/planMode.ts), so the note is omitted.
+    public var showsPlanModeNote: Bool { false }
+    public var inactiveDays: Int? { hostSnapshot?.inactiveDays }
+    public var inactiveDaysLabel: String? {
+        guard let days = inactiveDays else { return nil }
+        return days == 1 ? "1 day" : String(days) + " days"
+    }
+    public var autoResumeLimitedThreads: Bool { hostSnapshot?.autoResumeLimitedThreads ?? false }
+    public var snoozeLimitedThreads: Bool { hostSnapshot?.snoozeLimitedThreads ?? false }
+    public var autoSettleOnMerge: Bool { hostSnapshot?.autoSettleOnMerge ?? false }
+
+    public func loadHostSettings() async {
+        guard let hostSettings else {
+            hostSnapshot = nil
+            return
+        }
+        hostSnapshot = await hostSettings.load()
+    }
+
+    public func setAutoResume(_ enabled: Bool) async { await mutate { $0.autoResumeLimitedThreads = enabled } }
+    public func setSnooze(_ enabled: Bool) async { await mutate { $0.snoozeLimitedThreads = enabled } }
+    public func setAutoSettleOnMerge(_ enabled: Bool) async { await mutate { $0.autoSettleOnMerge = enabled } }
+
+    public func setInactiveThreads(_ enabled: Bool) async {
+        await mutate { snapshot in
+            snapshot.inactiveDays = enabled ? (snapshot.inactiveDays ?? 7) : nil
+        }
+    }
+
+    public func setInactiveDays(_ days: Int) async {
+        let clamped = min(90, max(1, days))
+        await mutate { $0.inactiveDays = clamped }
+    }
+
+    public func applyAutoSettleDefaults() async {
+        await hostSettings?.applyAutoSettleDefaults()
+    }
+
+    private func mutate(_ change: (inout SettingsThreadHostSnapshot) -> Void) async {
+        guard var snapshot = hostSnapshot else { return }
+        change(&snapshot)
+        hostSnapshot = snapshot
+        await hostSettings?.update(snapshot)
+    }
+}
+

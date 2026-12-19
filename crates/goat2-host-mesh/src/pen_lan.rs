@@ -17,6 +17,20 @@ use goat2_mesh::pen::{DirectSetAnswer, PenChannel, PenNode, Snapshot, set_direct
 /// stays relay only in Pen itself), stores no advice and shows no switch.
 pub const LIVE: bool = goat2_host_kit::lan_switch::HOST_DRIVES_SWITCH;
 
+/// `host_status.lanConnections`: the switch's state for the person's setting, shown once the host drives Pen's switch
+/// (the split-feature switch, with the web half). Moved from goat2-host-core's WsHost (Phase 4a-1, host-core lines).
+pub fn host_status(
+    switch: &LanSwitch,
+    settings: &goat2_contracts::HostSettings,
+) -> Option<goat2_contracts::LanConnectionsStatus> {
+    LIVE.then(|| switch.status(settings.direct_mode_setting(), Instant::now()))
+}
+
+/// What wakes `host_status` when the switch changes (none until the host drives it).
+pub fn host_watch(switch: &LanSwitch) -> Option<tokio::sync::watch::Receiver<u64>> {
+    LIVE.then(|| switch.subscribe())
+}
+
 /// The wait after a direct.set that failed (an older Pen without the op, a busy socket): the first, doubling up to
 /// RETRY_AFTER_ERROR while it keeps failing.
 const ERROR_FIRST: Duration = Duration::from_secs(1);

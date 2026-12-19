@@ -34,14 +34,12 @@ public struct MemoryHeaderBar: View {
                 Text("Memory")
                     .font(GoatTokens.Typography.headerTitle)
                     .foregroundStyle(palette.foreground.color)
-                Text("\(entryCount)")
-                    .font(GoatTokens.Typography.badge)
-                    .foregroundStyle(palette.foregroundMuted.color)
-                    .goatTabularDigits()
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(palette.groupedCard.color)
-                    .clipShape(Capsule())
+                if entryCount > 0 {
+                    Text("\(entryCount)")
+                        .font(GoatTokens.Typography.badge)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .goatTabularDigits()
+                }
             }
 
             Spacer(minLength: 8)
@@ -50,16 +48,6 @@ public struct MemoryHeaderBar: View {
                 Image(systemName: "arrow.clockwise")
                     .font(.system(size: GoatTokens.Layout.headerIconSize, weight: .medium))
                     .foregroundStyle(palette.icon.color)
-                    .frame(
-                        width: GoatTokens.Layout.headerActionButtonSize,
-                        height: GoatTokens.Layout.headerActionButtonSize
-                    )
-                    .background(palette.groupedCard.color)
-                    .clipShape(Circle())
-                    .overlay(
-                        Circle()
-                            .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-                    )
                     .goatMinTouchTarget()
             }
             .buttonStyle(.plain)
@@ -95,49 +83,32 @@ public struct MemoryBucketSegmentedControl: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 4) {
-                ForEach(MemoryBucketTab.allCases) { tab in
-                    let isSelected = selectedTab == tab
-                    Button {
-                        onSelectTab(tab)
-                    } label: {
-                        Text(tab.rawValue)
-                            .font(GoatTokens.Typography.pill)
-                            .foregroundStyle(isSelected ? palette.primaryForeground.color : palette.foreground.color)
-                            .frame(maxWidth: .infinity)
-                            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                            .background(isSelected ? palette.primary.color : Color.clear)
-                            .clipShape(Capsule())
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+        HStack(spacing: 4) {
+            ForEach(MemoryBucketTab.allCases) { tab in
+                let isSelected = selectedTab == tab
+                Button {
+                    onSelectTab(tab)
+                } label: {
+                    Text(tab.rawValue)
+                        .font(GoatTokens.Typography.pill)
+                        .foregroundStyle(isSelected ? palette.primaryForeground.color : palette.foreground.color)
+                        .frame(maxWidth: .infinity)
+                        .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                        .background(isSelected ? palette.primary.color : Color.clear)
+                        .clipShape(Capsule())
+                        .contentShape(Rectangle())
                 }
-            }
-            .padding(4)
-            .background(palette.groupedCard.color)
-            .clipShape(Capsule())
-            .overlay(
-                Capsule()
-                    .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-            )
-
-            if selectedTab == .bot && !knownBotIds.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        GoatFilterChip("All Bots", isSelected: selectedBotId == nil) {
-                            onSelectBot(nil)
-                        }
-                        ForEach(knownBotIds, id: \.self) { botId in
-                            GoatFilterChip(botId, isSelected: selectedBotId == botId) {
-                                onSelectBot(botId)
-                            }
-                        }
-                    }
-                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
+        .padding(4)
+        .background(palette.groupedCard.color)
+        .clipShape(Capsule())
+        .overlay(
+            Capsule()
+                .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+        )
     }
 }
 
@@ -224,10 +195,7 @@ public struct MemoryEntryCardView: View {
                             .font(GoatTokens.Typography.badge)
                     }
                     .foregroundStyle(palette.foregroundMuted.color)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(palette.groupedCard.color)
-                    .clipShape(Capsule())
+                    .accessibilityLabel("Read-only memory entry")
                 }
                 Text(entry.revision)
                     .font(GoatTokens.Typography.mono)
@@ -245,18 +213,10 @@ public struct MemoryEntryCardView: View {
                 .multilineTextAlignment(.leading)
 
             if !entry.tags.isEmpty {
-                HStack(spacing: 6) {
-                    ForEach(entry.tags.prefix(5), id: \.self) { tag in
-                        Text("#\(tag)")
-                            .font(GoatTokens.Typography.badge)
-                            .foregroundStyle(palette.foregroundMuted.color)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(palette.groupedCard.color)
-                            .clipShape(Capsule())
-                    }
-                    Spacer(minLength: 0)
-                }
+                Text(entry.tags.prefix(5).map { "#\($0)" }.joined(separator: "  "))
+                    .font(GoatTokens.Typography.badge)
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .lineLimit(1)
             }
 
             if let pendingMutation {
@@ -264,9 +224,25 @@ public struct MemoryEntryCardView: View {
             }
 
             if !entry.readOnly {
-                HStack(spacing: 8) {
-                    GoatSecondaryButton("Edit", systemImage: "pencil", action: onEdit)
-                    GoatSecondaryButton("Delete", systemImage: "trash", isDestructive: true, action: onDelete)
+                HStack(spacing: 16) {
+                    Button(action: onEdit) {
+                        Label("Edit", systemImage: "pencil")
+                            .font(GoatTokens.Typography.pill)
+                            .foregroundStyle(palette.foreground.color)
+                            .goatMinTouchTarget()
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Edit \(entry.title)")
+
+                    Button(action: onDelete) {
+                        Label("Delete", systemImage: "trash")
+                            .font(GoatTokens.Typography.pill)
+                            .foregroundStyle(palette.danger.color)
+                            .goatMinTouchTarget()
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Delete \(entry.title)")
+
                     Spacer(minLength: 0)
                 }
             }

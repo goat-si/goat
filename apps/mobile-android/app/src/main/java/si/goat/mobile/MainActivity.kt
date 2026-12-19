@@ -4,11 +4,13 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.core.AppThemeMode
 import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.navigation.GoatShellViewModel
 import si.goat.mobile.ui.theme.GoatNativeTheme
 import si.goat.mobile.ui.workspace.GoatWorkspaceApp
 
@@ -19,6 +21,9 @@ class MainActivity : ComponentActivity() {
      */
     internal lateinit var activeCoreClient: GoatCoreClient
         private set
+
+    /** Navigation state above activity recreation (rotation, system dark mode); it dies with the process like RN's. */
+    private val shell: GoatShellViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -47,6 +52,7 @@ class MainActivity : ComponentActivity() {
                     isPreviewDemoActive = demoClient != null,
                     // RN has no in-app demo switch, so the Library and Pairing toggle stays hidden.
                     onTogglePreviewDemo = null,
+                    navigation = shell.navigation,
                 )
             }
         }

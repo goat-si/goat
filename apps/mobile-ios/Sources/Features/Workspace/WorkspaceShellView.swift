@@ -1,11 +1,21 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
-/// Adaptive 4-tab workspace shell:
-/// - Compact width (`< 720pt`): floating neutral dock (`29pt` radius) with `Bots`, `Threads`, `Inbox`, `Library`.
-/// - Regular / iPad width (`>= 720pt`): `NavigationSplitView` sidebar + primary column + thread detail column.
+/// The workspace shell (RN `WorkspaceRootScreen` + `AdaptiveWorkspaceLayout`):
+/// - iPhone: one stack over the selected tab, with the floating `WorkspaceMuseDock` that leaves while the
+///   keyboard is up. Pages push over the whole screen, dock included.
+/// - iPad: `WorkspacePadShell`, the selected tab in the primary column and the workspace page in the detail.
+/// The account popover overlays every tab. RN has no connection banner here; degraded connections show as the
+/// quiet status pill beside the Threads wordmark.
 public struct WorkspaceShellView: View {
     @Environment(\.goatPalette) private var palette
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
     @Bindable public var viewModel: WorkspaceViewModel
+    @State private var keyboard = WorkspaceKeyboardState()
 
     public init(viewModel: WorkspaceViewModel) {
         self.viewModel = viewModel
@@ -13,26 +23,62 @@ public struct WorkspaceShellView: View {
 
     public var body: some View {
         GeometryReader { proxy in
-            let useSplitView = proxy.size.width >= GoatTokens.Layout.iPadSplitBreakpoint
+            let layout = resolvedLayout(proxy)
             Group {
                 if viewModel.isBlockedByCutover {
                     cutoverBlockingView
-                } else if useSplitView {
-                    iPadSplitShell
                 } else {
-                    iPhoneCompactShell
+                    switch layout {
+                    case .phoneDock:
+                        phoneShell
+                    case .padSplit, .padCollapsed:
+                        WorkspacePadShell(viewModel: viewModel, collapsed: layout == .padCollapsed)
+                    }
                 }
             }
             .background(palette.screen.color.ignoresSafeArea())
+            .overlay {
+                if viewModel.isAccountMenuPresented && !viewModel.isBlockedByCutover {
+                    AccountMenuPopover(workspace: viewModel)
+                        .transition(.opacity)
+                }
+            }
+            .animation(.easeOut(duration: 0.16), value: viewModel.isAccountMenuPresented)
+            .onAppear { viewModel.navigator.usesColumns = layout.usesColumns }
+            .onChange(of: layout) { _, next in viewModel.navigator.usesColumns = next.usesColumns }
         }
-        .sheet(isPresented: $viewModel.isPairingSheetPresented) {
+        .goatPresentations(viewModel.navigator)
+        .environment(viewModel.navigator)
+        .onChange(of: viewModel.navigator.path) { _, _ in
+            // RN closes the popover when its screen loses focus (`AccountMenuPopover.tsx:117-124`).
+            if viewModel.isAccountMenuPresented { viewModel.dismissAccountMenu() }
+        }
+        #if canImport(UIKit)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            keyboard.handle(.willShow)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
+            keyboard.handle(.didShow)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
+            keyboard.handle(.didHide)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+            keyboard.handle(.enteredBackground)
+        }
+        #endif
+        .sheet(
+            item: Binding(
+                get: { viewModel.activePairingViewModel },
+                set: { next in
+                    if next == nil {
+                        viewModel.dismissPairing()
+                    }
+                }
+            )
+        ) { pairingViewModel in
             PairingSheetView(
-                viewModel: PairingViewModel(
-                    client: viewModel.client,
-                    identity: viewModel.identity,
-                    cutoverGate: viewModel.cutoverGate,
-                    initialCutoverState: viewModel.cutoverState
-                ),
+                viewModel: pairingViewModel,
                 onPaired: {
                     Task { await viewModel.refresh() }
                 }
@@ -62,7 +108,27 @@ public struct WorkspaceShellView: View {
             if case .idle = viewModel.loadState {
                 await viewModel.refresh()
             }
+            if case .idle = viewModel.deviceSettings.settingsState, !viewModel.isBlockedByCutover {
+                await viewModel.loadDeviceSettings()
+            }
         }
+    }
+
+    private func resolvedLayout(_ proxy: GeometryProxy) -> WorkspaceShellLayout {
+        #if os(iOS)
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        let regular = horizontalSizeClass == .regular
+        #else
+        let isPad = false
+        let regular = true
+        #endif
+        return WorkspaceShellLayout.resolve(
+            isPad: isPad,
+            horizontalSizeClassIsRegular: regular,
+            width: proxy.size.width + proxy.safeAreaInsets.leading + proxy.safeAreaInsets.trailing,
+            height: proxy.size.height + proxy.safeAreaInsets.top + proxy.safeAreaInsets.bottom,
+            horizontalSafeArea: proxy.safeAreaInsets.leading + proxy.safeAreaInsets.trailing
+        )
     }
 
     // MARK: - Cutover Blocking Gate
@@ -76,214 +142,39 @@ public struct WorkspaceShellView: View {
             KeychainCutoverMigrationBanner(state: viewModel.cutoverState) {
                 Task { await viewModel.retryCutoverMigration() }
             }
-            if case .idle = viewModel.cutoverState {
-                GoatPrimaryButton("Check Keychain cutover") {
-                    Task { await viewModel.refresh() }
-                }
-            }
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(palette.screen.color)
     }
 
-    // MARK: - iPhone Compact Shell (< 720pt)
+    // MARK: - iPhone
 
-    private var iPhoneCompactShell: some View {
-        NavigationStack {
-            ZStack(alignment: .bottom) {
-                VStack(spacing: 0) {
-                    statusBanners
-                    tabContent
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(.bottom, 74)
-
-                floatingGlassDock
-                    .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
-                    .padding(.bottom, 10)
-            }
-            .background(palette.screen.color.ignoresSafeArea())
-            .navigationDestination(item: $viewModel.selectedThreadID) { threadID in
-                ThreadDetailView(viewModel: viewModel.detailViewModel(for: threadID))
-            }
-        }
-    }
-
-    private var floatingGlassDock: some View {
-        HStack(spacing: 4) {
-            ForEach(WorkspaceTab.allCases) { tab in
-                let isSelected = viewModel.selectedTab == tab
-                Button {
-                    viewModel.selectedTab = tab
-                } label: {
-                    VStack(spacing: 3) {
-                        ZStack(alignment: .topTrailing) {
-                            tabGlyph(for: tab, isSelected: isSelected)
-                                .frame(width: 22, height: 22)
-
-                            if tab.showsAttentionDot(needsYouCount: viewModel.needsYouCount) {
-                                Text("\(viewModel.needsYouCount)")
-                                    .font(.system(size: 10, weight: .bold))
-                                    .foregroundStyle(palette.primaryForeground.color)
-                                    .goatTabularDigits()
-                                    .padding(.horizontal, 4)
-                                    .frame(minWidth: 16, minHeight: 16)
-                                    .background(palette.attention.color)
-                                    .clipShape(Capsule())
-                                    .overlay(
-                                        Capsule()
-                                            .strokeBorder(palette.card.color, lineWidth: 1.5)
-                                    )
-                                    .offset(x: 10, y: -5)
-                            }
-                        }
-                        Text(tab.title)
-                            .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
-                            .foregroundStyle(
-                                isSelected ? palette.primary.color : palette.foregroundMuted.color
-                            )
-                            .lineLimit(1)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .frame(minWidth: GoatTokens.Layout.minTouchTarget, minHeight: GoatTokens.Layout.minTouchTarget)
-                    .padding(.vertical, 6)
-                    .background(isSelected ? palette.groupedCard.color : Color.clear)
-                    .clipShape(Capsule())
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(tabAccessibilityLabel(tab))
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
-            }
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background(.ultraThinMaterial)
-        .background(palette.card.color.opacity(0.86))
-        .clipShape(RoundedRectangle(cornerRadius: GoatTokens.Radius.floatingDock, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: GoatTokens.Radius.floatingDock, style: .continuous)
-                .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-        )
-    }
-
-    // MARK: - iPad Adaptive Split Shell (>= 720pt)
-
-    private var iPadSplitShell: some View {
-        NavigationSplitView {
-            List(WorkspaceTab.allCases, selection: Binding(
-                get: { viewModel.selectedTab },
-                set: { if let next = $0 { viewModel.selectedTab = next } }
-            )) { tab in
-                HStack(spacing: 12) {
-                    tabGlyph(for: tab, isSelected: viewModel.selectedTab == tab)
-                        .frame(width: 20, height: 20)
-                    Text(tab.title)
-                        .font(GoatTokens.Typography.rowTitle)
-                        .foregroundStyle(palette.foreground.color)
-                    Spacer()
-                    if tab.showsAttentionDot(needsYouCount: viewModel.needsYouCount) {
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(palette.attention.color)
-                                .frame(
-                                    width: GoatTokens.Layout.attentionDotSize,
-                                    height: GoatTokens.Layout.attentionDotSize
-                                )
-                            Text("\(viewModel.needsYouCount)")
-                                .font(GoatTokens.Typography.badge)
-                                .foregroundStyle(palette.attention.color)
-                                .goatTabularDigits()
-                        }
-                    }
-                }
-                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                .tag(tab)
-            }
-            .navigationTitle(viewModel.identity.displayName)
-        } content: {
+    private var phoneShell: some View {
+        @Bindable var navigator = viewModel.navigator
+        return NavigationStack(path: $navigator.path) {
             VStack(spacing: 0) {
-                statusBanners
-                tabContent
+                if viewModel.cutoverState.needsAttentionBanner {
+                    KeychainCutoverMigrationBanner(state: viewModel.cutoverState) {
+                        Task { await viewModel.retryCutoverMigration() }
+                    }
+                    .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
+                    .padding(.top, 8)
+                }
+                WorkspaceRetainedSlots(viewModel: viewModel)
             }
-            .background(palette.screen.color)
-        } detail: {
-            if let threadID = viewModel.selectedThreadID {
-                ThreadDetailView(viewModel: viewModel.detailViewModel(for: threadID))
-            } else {
-                GoatEmptyStateView(
-                    symbolName: "text.alignleft",
-                    title: "Select a thread",
-                    subtitle: "Choose a thread or bot conversation from the list to inspect activity and reply."
-                )
-                .background(palette.screen.color)
-            }
-        }
-    }
-
-    // MARK: - Status Banners & Tab Router
-
-    @ViewBuilder
-    private var statusBanners: some View {
-        if viewModel.cutoverState.needsAttentionBanner {
-            KeychainCutoverMigrationBanner(state: viewModel.cutoverState) {
-                Task { await viewModel.retryCutoverMigration() }
-            }
-            .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
-            .padding(.top, 8)
-        }
-
-        if let bannerMessage = viewModel.connectionBannerMessage {
-            HStack(spacing: 10) {
-                Image(systemName: "exclamationmark.triangle")
-                    .foregroundStyle(palette.danger.color)
-                Text(bannerMessage)
-                    .font(GoatTokens.Typography.caption)
-                    .foregroundStyle(palette.foreground.color)
-                    .lineLimit(2)
-                Spacer()
-                GoatSecondaryButton("Pair") {
-                    viewModel.presentPairing()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(palette.screen.color.ignoresSafeArea())
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                // RN returns no dock while the keyboard is up (`WorkspaceMuseDock.tsx:143`). No backing: lists
+                // scroll beneath the floating dock.
+                if !keyboard.isVisible {
+                    WorkspaceMuseDock(viewModel: viewModel)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
                 }
             }
-            .padding(GoatTokens.Layout.cardPadding)
-            .goatCardStyle(palette)
-            .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
-            .padding(.top, 8)
+            .goatRouteDestinations()
         }
-    }
-
-    @ViewBuilder
-    private var tabContent: some View {
-        switch viewModel.selectedTab {
-        case .bots:
-            BotsTabView(workspace: viewModel)
-        case .threads:
-            ThreadsTabView(workspace: viewModel)
-        case .inbox:
-            InboxTabView(workspace: viewModel)
-        case .library:
-            LibraryTabView(workspace: viewModel)
-        }
-    }
-
-    @ViewBuilder
-    private func tabGlyph(for tab: WorkspaceTab, isSelected: Bool) -> some View {
-        let tint = isSelected ? palette.primary.color : palette.iconMuted.color
-        if tab.usesCustomGoatGlyph {
-            GoatBotGlyphView(size: 20, inkColor: tint, eyeColor: palette.card.color)
-        } else if let symbol = tab.sfSymbolName {
-            Image(systemName: symbol)
-                .font(.system(size: 18, weight: isSelected ? .semibold : .regular))
-                .foregroundStyle(tint)
-        }
-    }
-
-    private func tabAccessibilityLabel(_ tab: WorkspaceTab) -> String {
-        if tab.showsAttentionDot(needsYouCount: viewModel.needsYouCount) {
-            return "\(tab.title), \(viewModel.needsYouCount) awaiting your attention"
-        }
-        return tab.title
     }
 }

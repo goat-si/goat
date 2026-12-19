@@ -5,4 +5,12 @@ import type { ThreadId } from "./ThreadId.ts";
 /**
  * Who put an input in the mailbox.
  */
-export type InputSource = { "kind": "user" } | { "kind": "child", threadId: ThreadId, } | { "kind": "system" } | { "kind": "slack", connectionId: string, teamId: string, channelId: string, userId: string, threadTs?: string, messageTs: string, replyAddress: ReplyAddress, } | { "kind": "discord", connectionId: string, guildId?: string, channelId: string, threadId?: string, userId: string, messageId: string, } | { "kind": "telegram", connectionId: string, chatId: string, messageThreadId?: string, userId: string, messageId: string, };
+export type InputSource = { "kind": "user" } | { "kind": "child", threadId: ThreadId, } | { "kind": "system" } | { "kind": "slack", connectionId: string, teamId: string, channelId: string, userId: string, threadTs?: string, messageTs: string, replyAddress: ReplyAddress, } | { "kind": "discord", connectionId: string, guildId?: string, channelId: string, threadId?: string, userId: string, messageId: string, } | { "kind": "telegram", connectionId: string, chatId: string, messageThreadId?: string, userId: string, messageId: string, } | { "kind": "sidecar", slotId: string, senderId: string,
+/**
+ * The sidecar's conversation id, when the event named one.
+ */
+conversationId?: string,
+/**
+ * The host's restart-durable dedup key of the event.
+ */
+eventKey: string, };

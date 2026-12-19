@@ -447,7 +447,7 @@ public struct MediaGenerateSheet: View {
 
                     GoatPrimaryButton(
                         isSubmitting ? "Queueing..." : "Generate",
-                        systemImage: "sparkles",
+                        systemImage: "photo.stack",
                         isFullWidth: true,
                         isDisabled: isSubmitting,
                         action: onSubmit

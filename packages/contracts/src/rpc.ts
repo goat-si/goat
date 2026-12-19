@@ -463,6 +463,9 @@ import {
   ScheduledTaskGetWebhookDeliveryInput,
   ScheduledTaskGetWebhookDeliveryResult,
   ScheduledTaskRunNowResult,
+  ScheduledTaskTestWebhookInput,
+  ScheduledTaskReplayWebhookDeliveryInput,
+  ScheduledTaskWebhookQueuedDeliveryResult,
   ScheduledTaskSetEnabledInput,
   ScheduledTaskUpsertInput,
   ScheduledTaskMutationResult,
@@ -706,6 +709,8 @@ export const WS_METHODS = {
   guestShareCreate: "guestShare.create",
   scheduledTasksListWebhookDeliveries: "scheduledTasks.listWebhookDeliveries",
   scheduledTasksGetWebhookDelivery: "scheduledTasks.getWebhookDelivery",
+  scheduledTasksTestWebhook: "scheduledTasks.testWebhook",
+  scheduledTasksReplayWebhookDelivery: "scheduledTasks.replayWebhookDelivery",
 
   // Markdown notes on this environment
   ...DECISION_WS_METHODS,
@@ -2384,6 +2389,21 @@ const WsScheduledTasksGetWebhookDeliveryRpc = Rpc.make(
   },
 );
 
+const WsScheduledTasksTestWebhookRpc = Rpc.make(WS_METHODS.scheduledTasksTestWebhook, {
+  payload: ScheduledTaskTestWebhookInput,
+  success: ScheduledTaskWebhookQueuedDeliveryResult,
+  error: Schema.Union([ScheduledTaskError, EnvironmentAuthorizationError]),
+});
+
+const WsScheduledTasksReplayWebhookDeliveryRpc = Rpc.make(
+  WS_METHODS.scheduledTasksReplayWebhookDelivery,
+  {
+    payload: ScheduledTaskReplayWebhookDeliveryInput,
+    success: ScheduledTaskWebhookQueuedDeliveryResult,
+    error: Schema.Union([ScheduledTaskError, EnvironmentAuthorizationError]),
+  },
+);
+
 const WsSubscribeBackgroundPolicyRpc = Rpc.make(WS_METHODS.subscribeBackgroundPolicy, {
   payload: Schema.Struct({}),
   success: BackgroundPolicySnapshot,
@@ -2509,6 +2529,8 @@ export const WsCoreServerRpcGroup = RpcGroup.make(
   WsHandoffsRespondRpc,
   WsScheduledTasksListWebhookDeliveriesRpc,
   WsScheduledTasksGetWebhookDeliveryRpc,
+  WsScheduledTasksTestWebhookRpc,
+  WsScheduledTasksReplayWebhookDeliveryRpc,
   WsCloudMachinesListRpc,
   WsCloudAgentsListRunsRpc,
   WsCloudAgentsListFolderTrustRpc,

@@ -110,7 +110,7 @@ export abstract class FakeHostScenes extends FakeHostState {
     this.keybindings = rules === null ? [] : rules.map((rule) => ({ ...rule }));
   }
 
-  /** Tests & `?fake=bot-channels`: advertise `host_status.botChannels` and serve fake `bot_channel` commands. */
+  /** Tests and `?fake=bot-channels`: advertise `host_status.botChannels` and `sidecars`, and serve fake `bot_channel` commands. */
   enableBotChannelsScene(served = true): void {
     this.botChannelsServed = served;
     for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
@@ -437,7 +437,7 @@ export abstract class FakeHostScenes extends FakeHostState {
           roster: Object.fromEntries(this.world.bots.map((b) => ["demo/" + b.botId, b.botId])),
         },
       } : {}),
-      ...(this.botChannelsServed ? { botChannels: true } : {}),
+      ...(this.botChannelsServed ? { botChannels: true, sidecars: true } : {}),
       ...(this.codexHooksState.served ? { codexHooks: true } : {}),
       ...(this.world.forgePullRequests
         ? {

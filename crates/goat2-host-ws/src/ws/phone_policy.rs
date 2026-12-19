@@ -597,6 +597,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             keep_awake_while_agents_work,
             lan_connections,
             direct_mode,
+            pen_impl,
             automatic_runtime_updates,
             automatic_server_updates,
             computer_use_enabled,
@@ -667,6 +668,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
                 && keep_awake_while_agents_work.is_none()
                 && lan_connections.is_none()
                 && direct_mode.is_none()
+                && pen_impl.is_none()
                 && automatic_runtime_updates.is_none()
                 && automatic_server_updates.is_none()
                 && computer_use_enabled.is_none()
@@ -799,6 +801,11 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         // - Verdict 49: scheduled task creation, permanent deletion, bot waits, and team routine catalog stay desktop-only
         | ClientFrame::CreateScheduledTask { .. }
         | ClientFrame::DeleteScheduledTask { .. }
+        // - Webhook routine request history (payloads), test, replay and URL token rotation
+        | ClientFrame::ListWebhookDeliveries { .. }
+        | ClientFrame::TestWebhookTask { .. }
+        | ClientFrame::ReplayWebhookDelivery { .. }
+        | ClientFrame::RotateWebhookToken { .. }
         | ClientFrame::ListBotWaits { .. }
         | ClientFrame::CancelBotWait { .. }
         | ClientFrame::ListTeamRoutines { .. }
@@ -869,12 +876,16 @@ pub fn slack_channel_policy(op: &goat2_contracts::SlackChannelOp) -> PhoneFrameP
 /// Exhaustive paired-phone policy for every [goat2_contracts::BotChannelOp] variant (no wildcard).
 /// Reads require `orchestration:read`, routing/OAuth/ping/link/BYOB config ops require
 /// `settings:write`, and destructive disconnect/connection removal stay strictly `LocalUiOnly`.
+/// Sidecar slots: listing is a read, a stream reconnect (no `POST /shutdown`) is
+/// `settings:write`, and upsert (it carries the write-only bearer token), stop-and-restart (it
+/// sends `POST /shutdown`) and removal stay `LocalUiOnly`.
 pub fn bot_channel_policy(op: &goat2_contracts::BotChannelOp) -> PhoneFramePolicy {
     use goat2_contracts::BotChannelOp as Op;
     match op {
-        Op::ListConnections { .. } | Op::GetConnection { .. } | Op::ListScopes { .. } => {
-            PhoneFramePolicy::Scope("orchestration:read")
-        }
+        Op::ListConnections { .. }
+        | Op::GetConnection { .. }
+        | Op::ListScopes { .. }
+        | Op::ListSidecarSlots => PhoneFramePolicy::Scope("orchestration:read"),
         Op::StartOAuth { .. }
         | Op::CompleteOAuth { .. }
         | Op::ConfigureByob { .. }
@@ -882,8 +893,13 @@ pub fn bot_channel_policy(op: &goat2_contracts::BotChannelOp) -> PhoneFramePolic
         | Op::Reconnect { .. }
         | Op::IssueLinkCode { .. }
         | Op::UnlinkUser { .. }
-        | Op::UpdateRouting { .. } => PhoneFramePolicy::Scope("settings:write"),
-        Op::Disconnect { .. } | Op::RemoveConnection { .. } => PhoneFramePolicy::LocalUiOnly,
+        | Op::UpdateRouting { .. }
+        | Op::ReconnectSidecarSlot { .. } => PhoneFramePolicy::Scope("settings:write"),
+        Op::Disconnect { .. }
+        | Op::RemoveConnection { .. }
+        | Op::UpsertSidecarSlot { .. }
+        | Op::StopAndRestartSidecarSlot { .. }
+        | Op::RemoveSidecarSlot { .. } => PhoneFramePolicy::LocalUiOnly,
     }
 }
 

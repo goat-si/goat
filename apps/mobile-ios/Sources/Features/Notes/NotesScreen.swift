@@ -47,13 +47,14 @@ public struct NotesScreen: View {
                 get: { viewModel.editorState != nil },
                 set: { isPresented in
                     if !isPresented {
-                        viewModel.closeEditor()
+                        _ = viewModel.requestCloseEditor()
                     }
                 }
             )
         ) {
             NoteEditorPaneView(viewModel: viewModel)
                 .environment(\.goatPalette, palette)
+                .interactiveDismissDisabled(viewModel.hasUnsavedDraftChanges)
         }
         .task {
             if case .idle = viewModel.loadState {

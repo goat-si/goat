@@ -1,0 +1,144 @@
+package si.goat.mobile.navigation
+
+import java.net.URLDecoder
+
+/** Matches a link path against the RN `linking` patterns in [GoatRouteName.linkingPath]. */
+internal object GoatLinkMatcher {
+    data class Match(val name: GoatRouteName, val params: Map<String, String>, val pattern: String)
+
+    /** The best match: the pattern with the most literal segments wins, like React Navigation's ranking. */
+    fun match(segments: List<String>): Match? {
+        var best: Match? = null
+        var bestLiterals = -1
+        for (name in GoatRouteName.entries) {
+            val patterns = listOfNotNull(name.linkingPath) + name.linkingAliases
+            for (pattern in patterns) {
+                val params = bind(pattern, segments) ?: continue
+                val literals = pattern.split("/").count { !it.startsWith(":") }
+                if (literals > bestLiterals) {
+                    best = Match(name, params, pattern)
+                    bestLiterals = literals
+                }
+            }
+        }
+        return best
+    }
+
+    /** Binds `:name`, `:name?` (optional) and `:name*` (rest of the path) segments. */
+    fun bind(pattern: String, segments: List<String>): Map<String, String>? {
+        val params = HashMap<String, String>()
+        var index = 0
+        for (part in pattern.split("/")) {
+            if (part.startsWith(":")) {
+                var key = part.drop(1)
+                if (key.endsWith("*")) {
+                    val rest = segments.drop(index).joinToString("/")
+                    if (rest.isEmpty()) return null
+                    params[key.dropLast(1)] = decodePathSegment(rest)
+                    return params
+                }
+                val optional = key.endsWith("?")
+                if (optional) key = key.dropLast(1)
+                if (index < segments.size && segments[index].isNotEmpty()) {
+                    params[key] = decodePathSegment(segments[index])
+                    index += 1
+                } else if (!optional) {
+                    return null
+                }
+            } else {
+                if (index >= segments.size || segments[index] != part) return null
+                index += 1
+            }
+        }
+        return if (index == segments.size) params else null
+    }
+
+    /** The typed route for a match, or null when a required typed param is missing or invalid. */
+    fun route(match: Match, query: Map<String, String>): GoatRoute? {
+        val p = match.params
+        val bag = GoatRouteParams(query)
+        fun ref(): GoatThreadRef? {
+            val environmentId = p["environmentId"] ?: return null
+            val threadId = p["threadId"] ?: return null
+            return GoatThreadRef(environmentId, threadId)
+        }
+        fun scope(): GoatFilesScope? = ref()?.let {
+            GoatFilesScope(it.environmentId, it.threadId, query["projectId"], query["cwd"], query["projectName"], query["machineId"])
+        }
+        return when (match.name) {
+            GoatRouteName.MediaStudio -> p["environmentId"]?.let { GoatRoute.MediaStudio(it) }
+            GoatRouteName.Notes -> GoatRoute.Notes
+            GoatRouteName.Note -> {
+                val environmentId = p["environmentId"] ?: return null
+                GoatRoute.Note(environmentId, p["path"] ?: return null)
+            }
+            GoatRouteName.Decisions -> GoatRoute.Decisions
+            GoatRouteName.PullRequests -> GoatRoute.PullRequests
+            GoatRouteName.PullRequest -> {
+                val number = p["number"]?.toIntOrNull() ?: return null
+                GoatRoute.PullRequest(
+                    environmentId = p["environmentId"] ?: return null,
+                    projectId = p["projectId"] ?: return null,
+                    repository = p["repository"] ?: return null,
+                    number = number,
+                )
+            }
+            // RN passes the link's query as the route params (BotsTabScreen.tsx:500-509 names them).
+            GoatRouteName.GoatBot -> GoatRoute.GoatBot(query["botId"], query["rosterEnvironmentId"])
+            // `new/draft` links are rebuilt by GoatDeepLink before matching.
+            GoatRouteName.Thread -> ref()?.let { GoatRoute.Thread(GoatThreadTarget.Existing(it)) }
+            GoatRouteName.NewTaskProject -> GoatRoute.NewTaskProject(defaultMachine = query["defaultMachine"] == "1")
+            GoatRouteName.NewTaskEnvironment -> GoatRoute.NewTaskEnvironment
+            GoatRouteName.NewTaskBranch -> GoatRoute.NewTaskBranch
+            GoatRouteName.AddProject -> GoatRoute.AddProject
+            GoatRouteName.AddProjectRepository -> GoatRoute.AddProjectRepository(bag)
+            GoatRouteName.AddProjectDestination -> GoatRoute.AddProjectDestination(bag)
+            GoatRouteName.AddProjectLocal -> GoatRoute.AddProjectLocal(bag)
+            GoatRouteName.AddProjectNew -> GoatRoute.AddProjectNew(bag)
+            GoatRouteName.NewTaskFiles -> GoatRoute.NewTaskFiles
+            GoatRouteName.NewTaskFile -> p["path"]?.let { GoatRoute.NewTaskFile(it) }
+            GoatRouteName.NewTaskAttachment -> p["attachmentId"]?.let { GoatRoute.NewTaskAttachment(it) }
+            GoatRouteName.NewTaskThreadSettings -> GoatRoute.NewTaskThreadSettings
+            GoatRouteName.ThreadTerminal -> ref()?.let { GoatRoute.ThreadTerminal(it) }
+            GoatRouteName.ThreadDevicePreview -> ref()?.let { GoatRoute.ThreadDevicePreview(it) }
+            GoatRouteName.ThreadBrowserPreview -> ref()?.let { GoatRoute.ThreadBrowserPreview(it) }
+            GoatRouteName.ThreadReview -> ref()?.let { GoatRoute.ThreadReview(it) }
+            GoatRouteName.ThreadReviewComment -> ref()?.let { GoatRoute.ThreadReviewComment(it) }
+            GoatRouteName.ProjectFiles -> {
+                val environmentId = p["environmentId"] ?: return null
+                GoatRoute.ProjectFiles(environmentId, p["projectId"] ?: return null)
+            }
+            GoatRouteName.ThreadFiles -> scope()?.let { GoatRoute.ThreadFiles(it) }
+            GoatRouteName.ThreadFile -> {
+                val scope = scope() ?: return null
+                val path = p["path"]?.split("/")?.filter { it.isNotEmpty() } ?: return null
+                GoatRoute.ThreadFile(scope, path, query["line"]?.toIntOrNull())
+            }
+            GoatRouteName.ThreadMcpApp -> {
+                val ref = ref() ?: return null
+                GoatRoute.ThreadMcpApp(ref, p["itemId"] ?: return null)
+            }
+            GoatRouteName.ThreadAttachment -> {
+                val ref = ref() ?: return null
+                GoatRoute.ThreadAttachment(ref, p["attachmentId"] ?: return null)
+            }
+            GoatRouteName.GitOverview -> ref()?.let { GoatRoute.GitOverview(it) }
+            GoatRouteName.ThreadPullRequests -> ref()?.let { GoatRoute.ThreadPullRequests(it) }
+            GoatRouteName.GitCommit -> ref()?.let { GoatRoute.GitCommit(it) }
+            GoatRouteName.GitBranches -> ref()?.let { GoatRoute.GitBranches(it) }
+            GoatRouteName.GitConfirm -> ref()?.let { GoatRoute.GitConfirm(it, query["confirmAction"]) }
+            GoatRouteName.Settings -> GoatRoute.Settings
+            GoatRouteName.SettingsEnvironmentDetail -> p["environmentId"]?.let { GoatRoute.SettingsEnvironmentDetail(it) }
+            GoatRouteName.SettingsOpenSourceLicense -> p["entryKey"]?.let { GoatRoute.SettingsOpenSourceLicense(it) }
+            GoatRouteName.SettingsLegal -> GoatRoute.SettingsLegal
+            GoatRouteName.Connections -> GoatRoute.Connections
+            GoatRouteName.ConnectionsNew -> GoatRoute.ConnectionsNew(bag)
+            GoatRouteName.Pair -> GoatRoute.Pair(bag)
+            else -> GoatRoute.settingsPageRoute(match.name, bag)
+        }
+    }
+
+    /** `decodeURIComponent` for a path segment: percent escapes only, a `+` stays a plus. */
+    fun decodePathSegment(segment: String): String =
+        runCatching { URLDecoder.decode(segment.replace("+", "%2B"), Charsets.UTF_8.name()) }.getOrDefault(segment)
+}
