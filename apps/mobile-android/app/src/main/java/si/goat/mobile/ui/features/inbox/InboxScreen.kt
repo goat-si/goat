@@ -157,6 +157,11 @@ fun InboxScreen(
                 style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
             if (queue.items.isEmpty()) GoatInboxLoadingSkeleton()
         }
+        val checking = queue.checkingItem?.takeUnless { it.id in skipped }
+        val selected = checking ?: focusedId?.let { id -> queue.items.find { it.id == id } } ?: queue.items.firstOrNull()
+        if (checking != null || selected?.paused == true) Text(
+            stringResource(R.string.inbox_queue_checking_decision),
+            style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
         if (queue.unreachable.isNotEmpty()) {
             val count = queue.unreachable.map { it.machineId }.distinct().size
             GoatInboxUnreachable(count, unreachableOpen || queue.items.isEmpty() && count == 1,

@@ -31,8 +31,6 @@ fun InboxRequestBody(
     val enabled = item.canOperate && !item.paused && !busy && item.requestId != null &&
         item.machineId.isNotBlank() && item.threadId.isNotBlank()
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (item.paused) Text(stringResource(R.string.inbox_queue_checking_decision), color = colors.foregroundMuted,
-            style = MaterialTheme.typography.bodySmall)
         when (item.kind) {
             InboxQueueKind.APPROVAL -> {
                 if (focus) {

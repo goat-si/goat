@@ -48,6 +48,8 @@ capture walk covers expanded approval, staged approval, question draft, Focus,
 and handoff in both themes. The capture walk is not yet verified.
 The `Answer to continue` heading appears in Focus only, matching
 `InboxTabScreen.tsx:1150-1154,1480-1544`.
+The paused decision notice is above the list or Focus card, including when a
+checking request has no expanded row (`InboxTabScreen.tsx:983-987`).
 Focus fallback labels can include a decision absent from the provider request;
 `useDecisionInbox.ts:340-345` rejects that decision before dispatch. A
 regression first failed on sending such a choice and now passes; an explicitly
