@@ -56,6 +56,29 @@ final class ThreadGitToastAccessibilityTests: XCTestCase {
         #endif
     }
 
+    /// Keeper walk on #6702's head: the find bar was missing from Phone Use's tree over a scrolled feed. VoiceOver reaches
+    /// its controls. This walk cannot read SwiftUI text inputs (the composer's field is missing from it too), so the
+    /// field itself is checked on the device, not here.
+    func testTheFindBarControlsAreReachableOverTheFeed() async throws {
+        #if canImport(UIKit)
+        _ = Self.enableAccessibility
+        let navigator = GoatNavigator(registry: GoatDestinationRegistry(), effects: .none, onUnregisteredRoute: { _ in })
+        let workspace = WorkspaceViewModel(client: PreviewGoatCoreClient(), identity: .preview, navigator: navigator)
+        await workspace.refresh()
+        let model = workspace.detailViewModel(for: ref.threadId, machineID: ref.environmentId)
+        let chrome = ThreadChromeViewModel(threadID: ref.threadId, client: model.client)
+        chrome.openFind(messages: [])
+        let screen = ThreadDetailView(viewModel: model, destinations: workspace.threadChromeDestinations(for: ref), chrome: chrome)
+        let host = try host(NavigationStack { screen })
+        let labels = reachableLabels(host, settle: 2.5)
+        for label in ["Previous match", "Next match", "Close find"] {
+            XCTAssertTrue(labels.contains(label), "\(label) is not reachable. Reachable: \(labels)")
+        }
+        #else
+        throw XCTSkip("Needs UIKit accessibility (iOS Simulator)")
+        #endif
+    }
+
     #if canImport(UIKit)
     private var windows: [UIWindow] = []
 
@@ -91,7 +114,12 @@ final class ThreadGitToastAccessibilityTests: XCTestCase {
         if object.accessibilityElementsHidden { return }
         if let view = object as? UIView, view.isHidden || view.alpha < 0.01 { return }
         if object.isAccessibilityElement {
-            if let label = object.accessibilityLabel, !label.isEmpty { labels.append(label) }
+            if let label = object.accessibilityLabel, !label.isEmpty {
+                labels.append(label)
+            } else if let field = object as? UITextField, let placeholder = field.placeholder, !placeholder.isEmpty {
+                // A text field VoiceOver reads by its placeholder when it has no label.
+                labels.append(placeholder)
+            }
             return
         }
         var children: [Any] = []

@@ -42,6 +42,14 @@ public struct ThreadDetailView: View {
         ))
     }
 
+    /// A screen whose header model is supplied (tests open Find on it before it is shown).
+    init(viewModel: ThreadDetailViewModel, destinations: ThreadChromeDestinations, chrome: ThreadChromeViewModel) {
+        self.viewModel = viewModel
+        self.destinations = destinations
+        self.liveSurfaces = .current
+        _chrome = State(initialValue: chrome)
+    }
+
     public var body: some View {
         ThreadComposerColumn(pendingTopReserve: bandReserve) {
             feedBody
