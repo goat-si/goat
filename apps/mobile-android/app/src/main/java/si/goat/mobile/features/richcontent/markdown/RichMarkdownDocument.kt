@@ -35,6 +35,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import si.goat.mobile.features.richcontent.LocalRichContentScope
 import si.goat.mobile.features.richcontent.RichContentScope
+import si.goat.mobile.features.richcontent.livehtml.GENUI_MESSAGE_BUDGET
+import si.goat.mobile.features.richcontent.livehtml.GenUiBudget
 import si.goat.mobile.features.richcontent.math.NativeMathBlock
 import si.goat.mobile.features.richcontent.media.MarkdownImageRef
 import si.goat.mobile.features.richcontent.media.RichMarkdownImage
@@ -62,8 +64,11 @@ fun RichMarkdownDocument(
     visualScopeId: String? = null,
     mathRenderingEnabled: Boolean = LocalRichContentScope.current?.mathRenderingEnabled ?: true,
     onUseArtifactTemplate: ((CodexArtifactTemplate) -> Unit)? = LocalRichContentScope.current?.onUseArtifactTemplate,
+    genUiBudget: GenUiBudget = GENUI_MESSAGE_BUDGET,
 ) {
-    val blocks = remember(markdown) { parseRichBlocks(markdown) }
+    val blocks = remember(markdown, streaming, genUiBudget) {
+        parseRichBlocks(markdown, streaming = streaming, genUiBudget = genUiBudget)
+    }
     val images = remember(blocks) { collectMarkdownImages(blocks) }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         blocks.forEach { block ->

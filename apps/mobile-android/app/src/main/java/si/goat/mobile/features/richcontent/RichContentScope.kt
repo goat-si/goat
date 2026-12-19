@@ -26,6 +26,20 @@ data class RichContentScope(
     val onUseArtifactTemplate: ((CodexArtifactTemplate) -> Unit)? = null,
     /** RN `mathRenderingEnabled` (`AppearancePreferencesProvider.tsx:362`); defaults to true unless turned off. */
     val mathRenderingEnabled: Boolean = true,
+    /**
+     * RN GenUI `onFollowUp` (`send_prompt`, `submit_form`), kept separate from [onVisualFollowUp]:
+     * thread replies wire live-html follow-ups without GenUI follow-ups (`AssistantMarkdownContent.tsx:404-415`).
+     */
+    val onGenUiFollowUp: ((String) -> Unit)? = null,
+    /** RN GenUI `onComposerPrefill` (`run_command_proposal`); returns false when the draft was occupied. */
+    val onGenUiComposerPrefill: ((String) -> Boolean)? = null,
+    /**
+     * RN GenUI `onOpenFile` (`open_file`); when null, `GenUiCardHost` falls back to `GoatRoute.ThreadFile`
+     * navigation under the same gating as `MarkdownFileLinks` (`navigator.canOpen(ThreadFile)` + thread scope).
+     */
+    val onGenUiOpenFile: ((relativePath: String, line: Int?) -> Unit)? = null,
+    /** RN `canOperateHost` (`GenUiCardHost.tsx:12`); false disables host-facing GenUI intents. */
+    val canOperateHost: Boolean = true,
 )
 
 /** Null outside a feed: renderers that need the host then show their offline form. */

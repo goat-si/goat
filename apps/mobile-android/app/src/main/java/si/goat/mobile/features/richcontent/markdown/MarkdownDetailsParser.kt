@@ -28,6 +28,19 @@ private val ANY_HTML_TAG = Regex("""<[^>]*>""")
 private val HTML_ENTITY = Regex("""&(?:#(\d+)|#x([0-9a-f]+)|amp|apos|gt|lt|nbsp|quot);""", RegexOption.IGNORE_CASE)
 private val DETAILS_FENCE_OPEN = Regex("""^ {0,3}(`{3,}|~{3,})([^\r\n]*)$""")
 
+/** CommonMark closing fence: 0-3 spaces, at least [minLength] of [fenceChar], then only spaces or tabs. */
+internal fun isClosingFence(line: String, fenceChar: Char, minLength: Int): Boolean {
+    var index = 0
+    while (index < line.length && index < 3 && line[index] == ' ') index++
+    var count = 0
+    while (index < line.length && line[index] == fenceChar) {
+        count++
+        index++
+    }
+    if (count < minLength) return false
+    return line.substring(index).all { it == ' ' || it == '\t' }
+}
+
 private data class OpenFoldMatch(
     val start: Int,
     val openTagEnd: Int,

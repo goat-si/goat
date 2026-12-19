@@ -684,4 +684,13 @@
     <string name="adaptive_copy_pr_failure">Failed to copy PR link</string>
     <string name="adaptive_copy_try_again">Try again.</string>
     <string name="rich_badge_live">En direct</string>
+    <string name="genui_copied">Copié</string>
+    <string name="genui_copy">Copier</string>
+    <string name="genui_dismiss">Masquer</string>
+    <string name="genui_dismissed">Ignorée</string>
+    <string name="genui_hide">Masquer</string>
+    <string name="genui_preparing">Préparation</string>
+    <string name="genui_reset">Réinitialiser</string>
+    <string name="genui_restore">Restaurer</string>
+    <string name="genui_show">Afficher</string>
 </resources>

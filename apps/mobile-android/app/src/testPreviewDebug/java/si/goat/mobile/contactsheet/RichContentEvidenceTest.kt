@@ -76,7 +76,20 @@ class RichContentEvidenceTest {
 
     private val outputDir = File("build/outputs/a12-evidence")
 
-    private enum class Section { TEXT, CHART, LIVE, MEDIA, LIBRARY }
+    private enum class Section {
+        TEXT,
+        CHART,
+        LIVE,
+        MEDIA,
+        LIBRARY,
+        GENUI_LAYOUT,
+        GENUI_DISPLAY,
+        GENUI_INPUTS,
+        GENUI_STREAMING_SKELETON,
+        GENUI_STREAMING_PREVIEW,
+        GENUI_INVALID_FALLBACK,
+        GENUI_OVER_BUDGET,
+    }
 
     @Test
     fun richContentScreensRenderInLightAndDark() {
@@ -171,6 +184,17 @@ class RichContentEvidenceTest {
                 throw AssertionError("The deleted artifact is still in the Library list")
             }
             shot("16-library-after-delete-notice")
+            // GenUI native card evidence shots (zero WebView, before Section.LIVE).
+            show(Section.GENUI_LAYOUT, "a12-genui-layout", "Release layout")
+            ui.click("Dismiss")
+            ui.assertShows("Restore")
+            shot("a12-genui-dismissed")
+            show(Section.GENUI_DISPLAY, "a12-genui-display", "Gate telemetry")
+            show(Section.GENUI_INPUTS, "a12-genui-inputs", "Release controls")
+            show(Section.GENUI_STREAMING_SKELETON, "a12-genui-streaming-skeleton", "Deploy plan - Preparing")
+            show(Section.GENUI_STREAMING_PREVIEW, "a12-genui-streaming-preview", "Streaming preview")
+            show(Section.GENUI_INVALID_FALLBACK, "a12-genui-invalid-fallback", "Genui")
+            show(Section.GENUI_OVER_BUDGET, "a12-genui-over-budget", "Earlier cards (8 of 8 budget used)")
             // Last: once a Robolectric WebView is in the composition, later state changes stop recomposing.
             show(Section.LIVE, "03-feed-live-html", "Latency")
         } catch (failure: AssertionError) {
@@ -183,7 +207,15 @@ class RichContentEvidenceTest {
 
     @Composable
     private fun EvidenceHome(section: MutableState<Section>, host: PreviewRichContentHost, navigator: GoatNavigator) {
-        val scope = RichContentScope(host = host, environmentId = MACHINE, threadId = PreviewArtifactFixtures.DEMO_THREAD_ID, machineLabel = MACHINE_LABEL)
+        val scope = RichContentScope(
+            host = host,
+            environmentId = MACHINE,
+            threadId = PreviewArtifactFixtures.DEMO_THREAD_ID,
+            machineLabel = MACHINE_LABEL,
+            onGenUiFollowUp = { _ -> },
+            onGenUiComposerPrefill = { _ -> true },
+            // Leave onGenUiOpenFile null and ThreadFile unregistered so open_file renders disabled in a12-genui-inputs.
+        )
         // RN bumps the browser's refreshKey each time the Library regains focus (LibraryTabScreen.tsx:136-137).
         var refreshKey by remember { mutableIntStateOf(0) }
         val homeFocused = navigator.stack.isEmpty()
@@ -196,6 +228,13 @@ class RichContentEvidenceTest {
                     Section.TEXT -> RichMarkdownDocument(TEXT_MARKDOWN)
                     Section.CHART -> RichMarkdownDocument(CHART_MARKDOWN)
                     Section.LIVE -> RichMarkdownDocument(LIVE_MARKDOWN)
+                    Section.GENUI_LAYOUT -> RichMarkdownDocument(GenUiEvidenceFixtures.LAYOUT_MARKDOWN)
+                    Section.GENUI_DISPLAY -> RichMarkdownDocument(GenUiEvidenceFixtures.DISPLAY_MARKDOWN)
+                    Section.GENUI_INPUTS -> RichMarkdownDocument(GenUiEvidenceFixtures.INPUTS_MARKDOWN)
+                    Section.GENUI_STREAMING_SKELETON -> RichMarkdownDocument(GenUiEvidenceFixtures.STREAMING_SKELETON_MARKDOWN, streaming = true)
+                    Section.GENUI_STREAMING_PREVIEW -> RichMarkdownDocument(GenUiEvidenceFixtures.STREAMING_PREVIEW_MARKDOWN, streaming = true)
+                    Section.GENUI_INVALID_FALLBACK -> RichMarkdownDocument(GenUiEvidenceFixtures.INVALID_FALLBACK_MARKDOWN)
+                    Section.GENUI_OVER_BUDGET -> RichMarkdownDocument(GenUiEvidenceFixtures.OVER_BUDGET_MARKDOWN)
                     Section.MEDIA -> {
                         RichMarkdownDocument(IMAGE_MARKDOWN)
                         TurnArtifactChips(CHIPS)
