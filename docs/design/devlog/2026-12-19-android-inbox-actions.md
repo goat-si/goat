@@ -59,6 +59,8 @@ request and offered choice; an incomplete thread reference cannot be answered.
 its scope flushes pending responses as the tab leaves composition.
 Approval options wrap as in `InboxTabScreen.tsx:1395-1447`, so long provider
 labels remain visible without a separate horizontal scroll.
+Focused option checks also cover permission, computer-use, sign-in and custom
+provider labels; non-approval kinds have no default approval choices.
 
 NOT RUN: the three flavor unit-test tasks, contact-sheet gate, preview assemble,
 changed-files discipline check, and Part 2 screenshot inspection remain pending.
