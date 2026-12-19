@@ -33,4 +33,13 @@ public extension PreviewGoatCoreClient {
         }
         return PreviewMemoryFixture.document
     }
+
+    func listMemoryFiles(environmentID: String, includeConflicts: Bool) async throws -> [GoatCoreMemoryFileEntry] {
+        try checkForcedError()
+        return [PreviewMemoryFixture.file]
+    }
+
+    func readMemoryFile(environmentID: String, path: String, includeHistory: Bool) async throws -> GoatCoreMemoryFileDocument {
+        try await readHostMemoryFile(environmentID: environmentID, path: path)
+    }
 }
