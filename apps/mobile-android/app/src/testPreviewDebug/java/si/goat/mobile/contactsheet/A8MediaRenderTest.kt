@@ -136,7 +136,12 @@ class A8MediaRenderTest {
         val w = decor.width.coerceAtLeast(822)
         val h = decor.height.coerceAtLeast(1782)
         val suffix = if (darkTheme) "dark" else "light"
-        ui.writePng(ui.render(w, h), File(outDir, "media-$name-$suffix.png"))
+        val frame = ui.render(w, h)
+        try {
+            ui.writePng(frame, File(outDir, "media-$name-$suffix.png"))
+        } finally {
+            frame.recycle()
+        }
         controller.pause().stop().destroy()
         removeWindowsExcept(keep = null)
     }
@@ -292,6 +297,13 @@ class A8MediaRenderTest {
                 ui.assertShows("After")
                 ui.click("Info")
                 ui.assertShows("OpenAI · GPT Image 1.5")
+            }
+
+            // 7b. Video viewer (routes video to framework MediaPlayer + TextureView player)
+            renderState("viewer-video", dark, PreviewGoatCoreClient()) {
+                ui.click("Slow pan across paper-cut architectural courtyard")
+                ui.assertShows("Close")
+                ui.assertShows("Share")
             }
 
             // 8. Delete confirmation ("Delete media?" / "This cannot be undone.")

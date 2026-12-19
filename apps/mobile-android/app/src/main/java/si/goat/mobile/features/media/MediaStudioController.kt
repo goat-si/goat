@@ -375,6 +375,7 @@ class MediaStudioController(
 
     suspend fun addReferenceBytes(bytes: ByteArray, mimeType: String, localPreviewUri: String): Boolean {
         if (mimeType !in ALLOWED_REFERENCE_MIMES) return false
+        if (bytes.isEmpty() || bytes.size > MEDIA_MAX_IMAGE_BYTES) return false
         return when (val res = hostCalls.uploadMediaInput(environmentId, bytes, mimeType)) {
             is CoreValueResult.Success -> {
                 setDraft { cur ->

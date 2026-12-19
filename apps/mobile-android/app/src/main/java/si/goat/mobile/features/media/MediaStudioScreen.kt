@@ -1,6 +1,5 @@
 package si.goat.mobile.features.media
 
-import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -9,19 +8,23 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
+import androidx.compose.foundation.lazy.staggeredgrid.items
+import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.Photo
@@ -35,6 +38,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -45,14 +49,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -103,15 +107,27 @@ fun MediaStudioDestination(
     }
 
     val bitmapCache = remember(route.environmentId, coreClient) {
-        ConcurrentHashMap<String, ImageBitmap>()
+        MediaByteLruCache<CachedMediaBitmap>(
+            maxBytes = computeMediaBitmapCacheMaxBytes(),
+            sizeOfValue = { it.byteCount },
+        )
     }
-    val loadBitmap: suspend (String) -> ImageBitmap? = remember(route.environmentId, coreClient, bitmapCache) {
-        { path ->
-            bitmapCache[path] ?: when (val fetched = coreClient.fetchMediaBytes(route.environmentId, path)) {
+    DisposableEffect(bitmapCache) {
+        onDispose { bitmapCache.evictAll() }
+    }
+
+    val loadBitmap: suspend (String, Int) -> ImageBitmap? = remember(route.environmentId, coreClient, bitmapCache) {
+        { path, targetWidthPx ->
+            val bucketWidth = bucketDecodeWidthPx(targetWidthPx)
+            val cacheKey = mediaBitmapCacheKey(path, bucketWidth)
+            bitmapCache.get(cacheKey)?.image ?: when (val fetched = coreClient.fetchMediaBytes(route.environmentId, path)) {
                 is CoreValueResult.Success -> withContext(Dispatchers.Default) {
-                    BitmapFactory.decodeByteArray(fetched.value.bytes, 0, fetched.value.bytes.size)
-                        ?.asImageBitmap()
-                        ?.also { bitmapCache[path] = it }
+                    decodeBoundedMediaBitmap(
+                        bytes = fetched.value.bytes,
+                        targetWidthPx = bucketWidth,
+                    )?.also { cached ->
+                        bitmapCache.put(cacheKey, cached)
+                    }?.image
                 }
                 is CoreValueResult.Failure -> null
             }
@@ -178,17 +194,18 @@ private fun MediaConnectHostEmpty(onBack: () -> Unit) {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MediaStudioContent(
     controller: MediaStudioController,
     coreClient: GoatCoreClient,
-    loadBitmap: suspend (String) -> ImageBitmap?,
+    loadBitmap: suspend (String, Int) -> ImageBitmap?,
     canOpenProviderSettings: Boolean,
     onOpenProviderSettings: () -> Unit,
     onBack: () -> Unit,
 ) {
     val colors = GoatTheme.colors
+    val density = LocalDensity.current
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
     val state by controller.state.collectAsState()
     val capabilities by controller.capabilities.collectAsState()
     val draft by controller.draft.collectAsState()
@@ -223,17 +240,32 @@ private fun MediaStudioContent(
 
     BackHandler(enabled = picking) { picking = false }
 
-    val columns = remember(state.items) {
-        balanceMasonryColumns(state.items, 2) { mediaAspect(it.aspectRatio, it.width, it.height) }
-    }
     val hasProviders = (capabilities.data?.providers?.size ?: 0) > 0
     val isFiltered = state.filter != MediaLibraryFilter.ALL
-    val scrollState = rememberScrollState()
+    val gridState = rememberLazyStaggeredGridState()
 
-    LaunchedEffect(scrollState.value, scrollState.maxValue, state.nextCursor) {
-        if (scrollState.maxValue > 0 && scrollState.value >= scrollState.maxValue - 240) {
+    val shouldLoadMore by remember(gridState, state.nextCursor, state.items.size) {
+        derivedStateOf {
+            if (state.items.isEmpty()) return@derivedStateOf false
+            val layoutInfo = gridState.layoutInfo
+            val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            shouldTriggerMediaPagination(
+                lastVisibleIndex = lastVisible,
+                totalItemsCount = layoutInfo.totalItemsCount,
+                hasNextCursor = state.nextCursor != null,
+            )
+        }
+    }
+
+    LaunchedEffect(shouldLoadMore, state.nextCursor) {
+        if (shouldLoadMore) {
             controller.loadMore()
         }
+    }
+
+    val refThumbWidthPx = remember(density) { with(density) { 64.dp.roundToPx() } }
+    val viewerWidthPx = remember(density, screenWidthDp) {
+        with(density) { (screenWidthDp.coerceAtLeast(360).dp * 2).roundToPx() }.coerceAtMost(2048)
     }
 
     Box(
@@ -296,78 +328,98 @@ private fun MediaStudioContent(
                 }
             }
 
-            Column(
+            BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(scrollState)
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .fillMaxWidth(),
             ) {
-                if (state.pending.isNotEmpty()) {
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        maxItemsInEachRow = 2,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        state.pending.forEach { job ->
+                val tileWidthPx = remember(maxWidth, density) {
+                    val colWidth = ((maxWidth - 32.dp - 8.dp) / 2f).coerceAtLeast(80.dp)
+                    with(density) { colWidth.roundToPx() }
+                }
+                val loadTileBitmap: suspend (String) -> ImageBitmap? = remember(loadBitmap, tileWidthPx) {
+                    { path -> loadBitmap(path, tileWidthPx) }
+                }
+
+                LazyVerticalStaggeredGrid(
+                    columns = StaggeredGridCells.Fixed(2),
+                    state = gridState,
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalItemSpacing = 8.dp,
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    if (state.pending.isNotEmpty()) {
+                        items(
+                            items = state.pending,
+                            key = { "pending:${it.id}" },
+                            contentType = { "pending" },
+                        ) { job ->
                             PendingJobTile(
                                 job = job,
                                 nowMs = nowMs,
                                 onCancel = { controller.cancel(job.id) },
                                 onRetry = { controller.retry(job.id) },
                                 onDismiss = { controller.dismiss(job.id) },
-                                modifier = Modifier.fillMaxWidth(0.485f),
+                                modifier = Modifier.fillMaxWidth(),
                             )
                         }
                     }
-                }
 
-                if (state.status == MediaLibraryStatus.ERROR || state.error != null) {
-                    MediaLoadErrorCard(onRetry = { controller.refresh() })
-                }
+                    if (state.status == MediaLibraryStatus.ERROR || state.error != null) {
+                        item(
+                            key = "error",
+                            span = StaggeredGridItemSpan.FullLine,
+                            contentType = "error",
+                        ) {
+                            MediaLoadErrorCard(onRetry = { controller.refresh() })
+                        }
+                    }
 
-                if ((state.status == MediaLibraryStatus.LOADING || state.status == MediaLibraryStatus.IDLE) && state.items.isEmpty()) {
-                    StudioSkeletonGrid()
-                }
+                    if ((state.status == MediaLibraryStatus.LOADING || state.status == MediaLibraryStatus.IDLE) && state.items.isEmpty()) {
+                        item(
+                            key = "skeleton",
+                            span = StaggeredGridItemSpan.FullLine,
+                            contentType = "skeleton",
+                        ) {
+                            StudioSkeletonGrid()
+                        }
+                    }
 
-                if (state.status == MediaLibraryStatus.READY && state.items.isEmpty() && state.pending.isEmpty()) {
-                    MediaLibraryEmptyView(
-                        isFiltered = isFiltered,
-                        onShowAll = { controller.setFilter(MediaLibraryFilter.ALL) },
-                        onSelectStarter = { prompt -> controller.setDraft { it.copy(prompt = prompt) } },
-                    )
-                }
+                    if (state.status == MediaLibraryStatus.READY && state.items.isEmpty() && state.pending.isEmpty()) {
+                        item(
+                            key = "empty",
+                            span = StaggeredGridItemSpan.FullLine,
+                            contentType = "empty",
+                        ) {
+                            MediaLibraryEmptyView(
+                                isFiltered = isFiltered,
+                                onShowAll = { controller.setFilter(MediaLibraryFilter.ALL) },
+                                onSelectStarter = { prompt -> controller.setDraft { it.copy(prompt = prompt) } },
+                            )
+                        }
+                    }
 
-                if (state.items.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        columns.forEach { columnItems ->
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                columnItems.forEach { item ->
-                                    MediaMasonryTile(
-                                        item = item,
-                                        loadBitmap = loadBitmap,
-                                        onClick = {
-                                            if (picking) {
-                                                controller.setDraft { cur ->
-                                                    mediaStudioDraftFromItem(cur, item, MediaStudioItemIntent.REFERENCE)
-                                                }
-                                                picking = false
-                                            } else {
-                                                viewerId = item.id
-                                            }
-                                        },
-                                    )
-                                }
-                            }
+                    if (state.items.isNotEmpty()) {
+                        items(
+                            items = state.items,
+                            key = { "item:${it.id}" },
+                            contentType = { it.kind },
+                        ) { item ->
+                            MediaMasonryTile(
+                                item = item,
+                                loadBitmap = loadTileBitmap,
+                                onClick = {
+                                    if (picking) {
+                                        controller.setDraft { cur ->
+                                            mediaStudioDraftFromItem(cur, item, MediaStudioItemIntent.REFERENCE)
+                                        }
+                                        picking = false
+                                    } else {
+                                        viewerId = item.id
+                                    }
+                                },
+                            )
                         }
                     }
                 }
@@ -377,7 +429,7 @@ private fun MediaStudioContent(
                 draft = draft,
                 capabilities = capabilities.data,
                 canConnectKey = hasProviders || canOpenProviderSettings,
-                loadThumbnail = loadBitmap,
+                loadThumbnail = { path -> loadBitmap(path, refThumbWidthPx) },
                 onUpdateDraft = controller::setDraft,
                 onGenerate = controller::generate,
                 onAddReferenceBytes = controller::addReferenceBytes,
@@ -420,7 +472,7 @@ private fun MediaStudioContent(
                 capabilities = capabilities.data,
                 hostCalls = coreClient,
                 findItem = { id -> controller.state.value.items.firstOrNull { it.id == id } },
-                loadMediaBitmap = loadBitmap,
+                loadMediaBitmap = { path -> loadBitmap(path, viewerWidthPx) },
                 onClose = { viewerId = null },
                 onToggleSaved = { item -> controller.setSaved(item.id, !item.saved) },
                 onDelete = { item -> controller.remove(item.id) },

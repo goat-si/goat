@@ -8,12 +8,46 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.provider.OpenableColumns
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.MediaHostCalls
 import si.goat.mobile.core.MediaKind
 import si.goat.mobile.core.MediaLibraryItem
+
+/** Matches RN `PROVIDER_SEND_TURN_MAX_IMAGE_BYTES` (`packages/contracts/src/chatAttachment.ts:15`). */
+internal const val MEDIA_MAX_IMAGE_BYTES: Int = 10 * 1024 * 1024
+private const val PICKED_IMAGE_CHUNK_BYTES: Int = 64 * 1024
+private val SUPPORTED_PICKED_IMAGE_MIMES = setOf("image/gif", "image/jpeg", "image/png", "image/webp")
+
+internal sealed interface PickedImageReadResult {
+    data class Success(
+        val bytes: ByteArray,
+        val mimeType: String,
+        val displayName: String,
+    ) : PickedImageReadResult {
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is Success) return false
+            return mimeType == other.mimeType && displayName == other.displayName && bytes.contentEquals(other.bytes)
+        }
+
+        override fun hashCode(): Int {
+            var result = bytes.contentHashCode()
+            result = 31 * result + mimeType.hashCode()
+            result = 31 * result + displayName.hashCode()
+            return result
+        }
+    }
+
+    data class TooLarge(val displayName: String, val message: String) : PickedImageReadResult
+    data class UnsupportedType(val displayName: String, val message: String) : PickedImageReadResult
+    data class Unreadable(val displayName: String, val message: String) : PickedImageReadResult
+}
 
 /**
  * Android system share sheet & MediaStore helper porting `mobileMediaShare.ts` and
@@ -97,16 +131,134 @@ private fun saveMediaBytesToMediaStore(
     }
 }
 
+/**
+ * Streams a picked image with a hard byte cap ([MEDIA_MAX_IMAGE_BYTES] = 10 MiB), stopping as soon
+ * as the stream exceeds the cap and returning RN's exact error copy (`composerImages.ts`).
+ */
+internal fun readBoundedImageStream(
+    input: InputStream,
+    mimeType: String,
+    displayName: String = "image",
+    maxBytes: Int = MEDIA_MAX_IMAGE_BYTES,
+): PickedImageReadResult {
+    val name = displayName.trim().ifEmpty { "image" }
+    val normalizedMime = normalizePickedImageMime(mimeType)
+    if (normalizedMime !in SUPPORTED_PICKED_IMAGE_MIMES) {
+        return PickedImageReadResult.UnsupportedType(
+            displayName = name,
+            message = "Unsupported file type for '$name'.",
+        )
+    }
+    if (maxBytes <= 0) {
+        return PickedImageReadResult.TooLarge(
+            displayName = name,
+            message = "'$name' exceeds the 10 MB attachment limit.",
+        )
+    }
+    return try {
+        val out = ByteArrayOutputStream(minOf(PICKED_IMAGE_CHUNK_BYTES, maxBytes))
+        val buffer = ByteArray(PICKED_IMAGE_CHUNK_BYTES)
+        var totalRead = 0
+        while (true) {
+            val remaining = maxBytes - totalRead
+            val toRead = minOf(buffer.size, remaining + 1)
+            val read = input.read(buffer, 0, toRead)
+            if (read <= 0) break
+            if (totalRead + read > maxBytes) {
+                return PickedImageReadResult.TooLarge(
+                    displayName = name,
+                    message = "'$name' exceeds the 10 MB attachment limit.",
+                )
+            }
+            out.write(buffer, 0, read)
+            totalRead += read
+        }
+        if (totalRead <= 0) {
+            PickedImageReadResult.Unreadable(
+                displayName = name,
+                message = "Failed to read '$name'.",
+            )
+        } else {
+            PickedImageReadResult.Success(
+                bytes = out.toByteArray(),
+                mimeType = normalizedMime,
+                displayName = name,
+            )
+        }
+    } catch (_: Throwable) {
+        PickedImageReadResult.Unreadable(
+            displayName = name,
+            message = "Failed to read '$name'.",
+        )
+    }
+}
+
 internal suspend fun readPickedImageFromUri(
     context: Context,
     uri: Uri,
-): Pair<ByteArray, String>? = withContext(Dispatchers.IO) {
+    maxBytes: Int = MEDIA_MAX_IMAGE_BYTES,
+): PickedImageReadResult = withContext(Dispatchers.IO) {
+    val resolver = context.contentResolver
+    var displayName = uri.lastPathSegment?.substringAfterLast('/')?.trim().orEmpty().ifEmpty { "image" }
+    var reportedSize: Long? = null
     runCatching {
-        val resolver = context.contentResolver
-        val mime = resolver.getType(uri)?.substringBefore(';')?.trim()?.lowercase() ?: "image/png"
-        val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching null
-        bytes to mime
-    }.getOrNull()
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
+            ?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
+                        val queried = cursor.getString(nameIdx)?.trim().orEmpty()
+                        if (queried.isNotEmpty()) displayName = queried
+                    }
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                        reportedSize = cursor.getLong(sizeIdx)
+                    }
+                }
+            }
+    }
+
+    val mime = normalizePickedImageMime(
+        resolver.getType(uri) ?: inferImageMimeFromName(displayName),
+    )
+    if (mime !in SUPPORTED_PICKED_IMAGE_MIMES) {
+        return@withContext PickedImageReadResult.UnsupportedType(
+            displayName = displayName,
+            message = "Unsupported file type for '$displayName'.",
+        )
+    }
+    if (reportedSize != null && reportedSize!! > maxBytes.toLong()) {
+        return@withContext PickedImageReadResult.TooLarge(
+            displayName = displayName,
+            message = "'$displayName' exceeds the 10 MB attachment limit.",
+        )
+    }
+    val stream = runCatching { resolver.openInputStream(uri) }.getOrNull()
+        ?: return@withContext PickedImageReadResult.Unreadable(
+            displayName = displayName,
+            message = "Failed to read '$displayName'.",
+        )
+    stream.use { input ->
+        readBoundedImageStream(
+            input = input,
+            mimeType = mime,
+            displayName = displayName,
+            maxBytes = maxBytes,
+        )
+    }
+}
+
+private fun normalizePickedImageMime(raw: String): String {
+    val base = raw.substringBefore(';').trim().lowercase(Locale.US)
+    return if (base == "image/jpg") "image/jpeg" else base
+}
+
+private fun inferImageMimeFromName(name: String): String = when (name.substringAfterLast('.', "").lowercase(Locale.US)) {
+    "jpg", "jpeg" -> "image/jpeg"
+    "png" -> "image/png"
+    "webp" -> "image/webp"
+    "gif" -> "image/gif"
+    else -> "application/octet-stream"
 }
 
 private fun sanitizeShareFileName(name: String): String {

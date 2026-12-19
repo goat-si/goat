@@ -320,13 +320,15 @@ class MediaStudioControllerTest {
     }
 
     @Test
-    fun addReferenceBytesValidatesMimeType() = runTest {
+    fun addReferenceBytesValidatesMimeTypeAndSize() = runTest {
         val envId = "env-ref"
         MediaStudioDraftRegistry.resetForTest(envId)
         val fake = FakeMediaHostCalls()
         val controller = MediaStudioController(envId, fake, backgroundScope)
 
         assertFalse(controller.addReferenceBytes(byteArrayOf(1, 2), "application/pdf", "content://bad"))
+        assertFalse(controller.addReferenceBytes(ByteArray(0), "image/png", "content://empty"))
+        assertFalse(controller.addReferenceBytes(ByteArray(MEDIA_MAX_IMAGE_BYTES + 1), "image/png", "content://huge"))
         assertTrue(controller.addReferenceBytes(byteArrayOf(1, 2), "image/png", "content://ok"))
         assertEquals(1, controller.draft.value.references.size)
         assertEquals("inputs/u1.png", controller.draft.value.references.first().path)

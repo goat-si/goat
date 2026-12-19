@@ -106,13 +106,15 @@ fun MediaPromptCapsule(
             if (uris.isEmpty()) return@rememberLauncherForActivityResult
             scope.launch {
                 for (uri in uris) {
-                    val loaded = readPickedImageFromUri(context, uri)
-                    if (loaded == null) {
-                        hint = "Could not add image"
-                        continue
+                    when (val loaded = readPickedImageFromUri(context, uri)) {
+                        is PickedImageReadResult.Success -> {
+                            val ok = onAddReferenceBytes(loaded.bytes, loaded.mimeType, uri.toString())
+                            if (!ok) hint = "Could not add image"
+                        }
+                        is PickedImageReadResult.TooLarge -> hint = loaded.message
+                        is PickedImageReadResult.UnsupportedType -> hint = loaded.message
+                        is PickedImageReadResult.Unreadable -> hint = loaded.message
                     }
-                    val ok = onAddReferenceBytes(loaded.first, loaded.second, uri.toString())
-                    if (!ok) hint = "Could not add image"
                 }
             }
         }

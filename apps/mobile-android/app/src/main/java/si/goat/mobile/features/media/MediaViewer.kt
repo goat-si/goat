@@ -205,6 +205,9 @@ fun MediaViewerOverlay(
                     val key = "${pageItem.id}-${displayed.id}"
                     ViewerMediaPage(
                         item = displayed,
+                        active = page == safeIndex && deleteConfirmItem == null && errorAlert == null,
+                        environmentId = environmentId,
+                        hostCalls = hostCalls,
                         loadMediaBitmap = loadMediaBitmap,
                         onZoomChanged = { zoomed ->
                             zoomedKey = if (zoomed) key else if (zoomedKey == key) null else zoomedKey

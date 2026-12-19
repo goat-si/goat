@@ -18,9 +18,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -49,7 +46,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import kotlin.math.roundToInt
+import si.goat.mobile.core.MediaHostCalls
 import si.goat.mobile.core.MediaKind
 import si.goat.mobile.core.MediaLibraryItem
 import si.goat.mobile.ui.theme.GoatTheme
@@ -61,29 +58,69 @@ import si.goat.mobile.ui.theme.GoatTokens
 @Composable
 internal fun ViewerMediaPage(
     item: MediaLibraryItem,
+    active: Boolean,
+    environmentId: String,
+    hostCalls: MediaHostCalls,
     loadMediaBitmap: suspend (String) -> ImageBitmap?,
     onZoomChanged: (Boolean) -> Unit,
     onVerticalDrag: (Float) -> Unit,
     onVerticalDragEnd: () -> Unit,
 ) {
-    var bitmap by remember(item.id, item.url) { mutableStateOf<ImageBitmap?>(null) }
-    var loading by remember(item.id, item.url) { mutableStateOf(!item.url.isNullOrBlank()) }
+    val url = item.url
+    if (url.isNullOrBlank()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(item.id) {
+                    detectVerticalDragGestures(
+                        onVerticalDrag = { _, dragAmount -> onVerticalDrag(dragAmount) },
+                        onDragEnd = onVerticalDragEnd,
+                        onDragCancel = onVerticalDragEnd,
+                    )
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Text("Media unavailable", style = MaterialTheme.typography.bodyMedium, color = Color.White)
+        }
+        return
+    }
+
+    if (item.kind == MediaKind.VIDEO) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(item.id) {
+                    detectVerticalDragGestures(
+                        onVerticalDrag = { _, dragAmount -> onVerticalDrag(dragAmount) },
+                        onDragEnd = onVerticalDragEnd,
+                        onDragCancel = onVerticalDragEnd,
+                    )
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            MediaVideoPlayerView(
+                item = item,
+                url = url,
+                active = active,
+                environmentId = environmentId,
+                hostCalls = hostCalls,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        return
+    }
+
+    var bitmap by remember(item.id, url) { mutableStateOf<ImageBitmap?>(null) }
+    var loading by remember(item.id, url) { mutableStateOf(true) }
     var scale by remember(item.id) { mutableFloatStateOf(1f) }
     var offsetX by remember(item.id) { mutableFloatStateOf(0f) }
     var offsetY by remember(item.id) { mutableFloatStateOf(0f) }
     var frameSize by remember { mutableStateOf(IntSize.Zero) }
-    var videoPlaying by remember(item.id) { mutableStateOf(false) }
 
-    LaunchedEffect(item.id, item.url) {
-        val url = item.url
-        if (url.isNullOrBlank()) {
-            bitmap = null
-            loading = false
-        } else {
-            loading = true
-            bitmap = loadMediaBitmap(url)
-            loading = false
-        }
+    LaunchedEffect(item.id, url) {
+        loading = true
+        bitmap = loadMediaBitmap(url)
+        loading = false
     }
 
     Box(
@@ -107,58 +144,11 @@ internal fun ViewerMediaPage(
     ) {
         val loaded = bitmap
         when {
-            item.url.isNullOrBlank() || (loaded == null && !loading) -> {
+            loaded == null && !loading -> {
                 Text("Media unavailable", style = MaterialTheme.typography.bodyMedium, color = Color.White)
             }
             loading -> {
                 Text("Loading", style = MaterialTheme.typography.bodyMedium, color = Color.White)
-            }
-            item.kind == MediaKind.VIDEO -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    if (loaded != null) {
-                        Image(
-                            bitmap = loaded,
-                            contentDescription = item.prompt.ifBlank { "Media" },
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    }
-                    Surface(
-                        shape = CircleShape,
-                        color = Color.Black.copy(alpha = 0.65f),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
-                        modifier = Modifier
-                            .size(64.dp)
-                            .clip(CircleShape)
-                            .clickable(role = Role.Button) { videoPlaying = !videoPlaying }
-                            .semantics { contentDescription = if (videoPlaying) "Pause" else "Play" },
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (videoPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(32.dp),
-                            )
-                        }
-                    }
-                    item.durationMs?.let { duration ->
-                        Surface(
-                            shape = CircleShape,
-                            color = Color.Black.copy(alpha = 0.65f),
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .padding(bottom = 16.dp),
-                        ) {
-                            Text(
-                                text = "${(duration / 1000.0).roundToInt()}s",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = Color.White,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                            )
-                        }
-                    }
-                }
             }
             loaded != null -> {
                 Image(
