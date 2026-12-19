@@ -1,10 +1,6 @@
 package si.goat.mobile.ui.workspace
 
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
@@ -16,7 +12,6 @@ import si.goat.mobile.R
 import si.goat.mobile.ui.components.GoatCapsuleDock
 import si.goat.mobile.ui.components.GoatDockComposer
 import si.goat.mobile.ui.components.GoatDockItem
-import si.goat.mobile.ui.theme.GoatLayout
 
 /**
  * RN `WorkspaceMuseDock` (WorkspaceMuseDock.tsx:143-311), the phone's floating dock, drawn by lane A4's shared
@@ -34,7 +29,6 @@ fun WorkspaceMuseDock(
     onSelectTab: (WorkspaceTab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val bottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val composerLabel = composer?.let {
         stringResource(
             when (it) {
@@ -54,6 +48,8 @@ fun WorkspaceMuseDock(
             showsAttentionDot = showsDot,
             // RN speaks the Inbox tab with its waiting count (WorkspaceMuseDock.tsx:254-261).
             accessibilityLabel = if (showsDot) stringResource(R.string.muse_tab_waiting, label, needsYouCount) else label,
+            // The dot itself is silent in RN; the label already says how many wait (pass-13 N14-309).
+            attentionLabel = "",
         )
     }
     GoatCapsuleDock(
@@ -64,12 +60,7 @@ fun WorkspaceMuseDock(
             if (tab != selectedTab) onSelectTab(tab)
         },
         composer = composerLabel?.let { GoatDockComposer(placeholder = it, onClick = onComposer) },
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(
-                start = GoatLayout.DockHorizontalInset,
-                end = GoatLayout.DockHorizontalInset,
-                bottom = maxOf(bottomInset, 12.dp),
-            ),
+        // Lane A4's GoatFloatingDockLayout places the dock: navigation bar, 14dp sides, 6dp below (pass-13 N14-302).
+        modifier = modifier.fillMaxWidth(),
     )
 }
