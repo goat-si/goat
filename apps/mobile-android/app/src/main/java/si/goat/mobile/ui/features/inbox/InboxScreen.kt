@@ -70,6 +70,7 @@ fun InboxScreen(
     val fleetState by fleet.stateFlow.collectAsStateWithLifecycle()
     val workspace by coreClient.workspace.collectAsStateWithLifecycle()
     val client = coreClient as? InboxQueueClient
+    val navigator = LocalGoatNavigator.current
     val sharedActions = remember(viewModel, coreClient) { viewModel?.queueViewModelFor(coreClient) }
     val actionScope = remember(client, sharedActions) {
         if (client != null && sharedActions == null) CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) else null
@@ -85,6 +86,9 @@ fun InboxScreen(
     }
     DisposableEffect(actions, sharedActions) {
         onDispose { if (sharedActions != null) actions?.flush() else actions?.close() }
+    }
+    LaunchedEffect(navigator.stack, actions) {
+        if (navigator.stack.isNotEmpty()) actions?.flush()
     }
     val emptyActions = remember { mutableStateOf(InboxActionState()) }
     val actionState by (actions?.actions?.collectAsStateWithLifecycle() ?: emptyActions)
@@ -112,7 +116,6 @@ fun InboxScreen(
         }
         if (completed.isNotEmpty()) nextByPending = nextByPending - completed
     }
-    val navigator = LocalGoatNavigator.current
     val canPair = navigator.canOpen(GoatRouteName.Settings) && navigator.canOpen(GoatRouteName.SettingsEnvironmentNew)
     val pair: (() -> Unit)? = if (canPair) ({
         navigator.openSettings(requireNotNull(GoatRoute.settingsPageRoute(GoatRouteName.SettingsEnvironmentNew)))
