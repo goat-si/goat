@@ -240,6 +240,14 @@ pub trait EngineFactory: Send + Sync + 'static {
         false
     }
 
+    /// Whether this driver loads only the skills a session's [crate::SkillScope] allows (B-14):
+    /// it reads the skills its engine would load and starts the session with the others off,
+    /// and refuses to start when it cannot prove that. Defaults to `false` (fail-closed: the
+    /// host refuses a bot's work with narrowed skills on such a driver).
+    fn enforces_skill_scope(&self) -> bool {
+        false
+    }
+
     /// Starts a strictly isolated MCP-only session exposing ONLY `allowed_goat_mcp_tools` on
     /// `spec.mcp` (used by background Agentic Dreaming). Drivers that do not enforce strict
     /// MCP-only isolation fail closed with [EngineError::Unsupported].

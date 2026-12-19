@@ -34,6 +34,7 @@ pub(super) fn msg_part(msg: &Msg) -> u8 {
         | Msg::SwitchBranch { .. }
         | Msg::MemoryWithdrawalFailed { .. } => 0,
         Msg::Input(..)
+        | Msg::FreshSessionInput(..)
         | Msg::UiInput(..)
         | Msg::TracedInput(..)
         | Msg::ChatApproval(..)

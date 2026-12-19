@@ -106,6 +106,12 @@ impl EngineFactory for CodexEngineFactory {
         true
     }
 
+    /// B-14: [super::skill_scope] lists the skills Codex would load and starts the session with
+    /// the others off, then lists them again before the thread opens.
+    fn enforces_skill_scope(&self) -> bool {
+        true
+    }
+
     async fn start_strict_mcp_session(
         &self,
         mut spec: SessionSpec,

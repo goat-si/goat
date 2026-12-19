@@ -466,7 +466,7 @@ export function createHostRoutinesStore(client: HostClient | null): RoutinesStor
         enabled: input.enabled,
         schedule: toWireSchedule(input.schedule),
         notificationPolicy: input.notificationPolicy,
-        // A bot's routine posts every run into the bot's own chat (freshSession stays off: the WS host refuses it).
+        // A bot's routine posts every run into the bot's own chat and keeps its session (no freshSession sent).
         ...(boundThreadId ? { boundThreadId } : {}),
         ...(gateScript ? { gateScript } : {}),
         ...(gateScript && gateTimeoutMs !== undefined ? { gateTimeoutMs } : {}),

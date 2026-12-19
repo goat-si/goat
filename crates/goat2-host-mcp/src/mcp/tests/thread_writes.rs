@@ -404,11 +404,14 @@ async fn attachment_calls_check_keys_and_targets_before_the_host() {
     }
     assert_eq!(host.caller_calls.load(Ordering::SeqCst), 0);
     assert!(host.routes.lock().unwrap().is_empty());
-    // Another thread, a child included, is refused before the host and before any key is held.
-    let other = json!({"path":"thread.send_attachments","args":{"threadId":"child","attachments":sent,"clientRequestId":"k"}});
-    let refused = call(&url, "parent", "goat_call", other.clone()).await;
-    assert_eq!(refused["error"]["reason"], "not_available", "{refused}");
-    assert!(host.routes.lock().unwrap().is_empty());
+    // Another thread reaches the host, which applies thread.send's authorization to the target.
+    let other = json!({"path":"thread.send_attachments","args":{"threadId":"child","attachments":sent,"clientRequestId":"other"}});
+    let first_other = call(&url, "parent", "goat_call", other.clone()).await;
+    assert_eq!(first_other["status"], "ok", "{first_other}");
+    assert_eq!(
+        host.routes.lock().unwrap().as_slice(),
+        &["thread.send_attachments"]
+    );
     let own = json!({"path":"thread.send_attachments","args":{"threadId":"parent","attachments":sent,"clientRequestId":"k"}});
     let first = call(&url, "parent", "goat_call", own.clone()).await;
     assert_eq!(first["status"], "ok", "{first}");
@@ -419,14 +422,24 @@ async fn attachment_calls_check_keys_and_targets_before_the_host() {
         conflict["error"]["reason"], "idempotency_mismatch",
         "{conflict}"
     );
-    // Another target under the key the successful own-thread send used answers exactly as under
-    // an unused key (the refusal above, made before "k" was used): no replay, no host call.
-    let reused = call(&url, "parent", "goat_call", other.clone()).await;
-    assert_eq!(reused, refused);
+    // Another target under the successful own-thread send's key conflicts with its arguments.
+    let reused = call(
+        &url,
+        "parent",
+        "goat_call",
+        json!({"path":"thread.send_attachments","args":{"threadId":"child","attachments":sent,"clientRequestId":"k"}}),
+    )
+    .await;
+    assert_eq!(reused["error"]["reason"], "idempotency_mismatch", "{reused}");
     let fresh = json!({"path":"thread.send_attachments","args":{"threadId":"child","attachments":sent,"clientRequestId":"unused"}});
-    assert_eq!(call(&url, "parent", "goat_call", fresh).await, refused);
+    let fresh = call(&url, "parent", "goat_call", fresh).await;
+    assert_eq!(fresh["status"], "ok", "{fresh}");
     assert_eq!(
         host.routes.lock().unwrap().as_slice(),
-        &["thread.send_attachments"]
+        &[
+            "thread.send_attachments",
+            "thread.send_attachments",
+            "thread.send_attachments",
+        ]
     );
 }

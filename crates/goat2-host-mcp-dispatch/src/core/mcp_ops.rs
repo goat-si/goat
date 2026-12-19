@@ -3,7 +3,6 @@
 //! children; a worker may not start children (depth 1); a parent runs up to its configured
 //! concurrent child budget (default `DEFAULT_MAX_CHILDREN_PER_PARENT` = 32).
 
-use goat2_host_ports::unshipped::Unshipped;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -216,17 +215,14 @@ fn refusal(result: Box<SurfaceResult>) -> SurfaceError {
     }
 }
 
-/// The thread an attachment call acts on: always the caller's own (an absent `threadId` or the
-/// caller's). Any other thread, a child included, is not_available: moving an upload between
-/// threads would take two thread locks, which the upload lock order forbids (lane E).
+/// The thread an attachment call acts on. Upload preparation, listing and discard always pass
+/// `None`, keeping them caller-only. A cross-thread send is authorized by thread.send in its
+/// effect, so this step only verifies the calling thread and resolves the requested target.
 fn attachment_target(
     host: &Host,
     caller: &Caller,
     thread: Option<&ThreadId>,
 ) -> Result<ThreadId, Box<SurfaceError>> {
-    if thread.is_some_and(|t| t != &caller.thread_id) {
-        return Err(Box::new(Unshipped::CrossThreadAttachment.surface_error()));
-    }
     if host.store().card(&caller.thread_id).is_none() {
         return Err(Box::new(SurfaceError::new(
             ErrorCode::NotFound,
@@ -235,7 +231,7 @@ fn attachment_target(
             false,
         )));
     }
-    Ok(caller.thread_id.clone())
+    Ok(thread.cloned().unwrap_or_else(|| caller.thread_id.clone()))
 }
 
 /// Tries a reply inbox watch makes to read a thread log that fails (backing off 2, 4, 8 and 16 s)

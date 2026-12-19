@@ -98,7 +98,14 @@ vi.mock("../../state/client-cache-state", () => ({
 vi.mock("../../state/preferences", () => ({
   mobilePreferencesAtom: "mobilePreferencesAtom",
   updateMobilePreferencesAtom: "updateMobilePreferencesAtom",
+  lockScreenPreviewOf: () => "safe_generic",
 }));
+vi.mock("../../state/hostNotificationSettingsReader", () => ({ callGoat2NotificationsCommand: {} }));
+vi.mock("../../state/goatBotHomeEnvironment", () => ({ mobileGoatBotHomeEnvironmentIdAtom: "home" }));
+vi.mock("../../state/environments", () => ({
+  useEnvironments: () => ({ environments: [], presentationById: new Map() }),
+}));
+vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => vi.fn() }));
 vi.mock("../../state/entities", () => ({ useServerConfigs: () => new Map() }));
 vi.mock("../../state/session", () => ({ useEnvironmentScope: () => true }));
 vi.mock("../../state/use-remote-environment-registry", () => ({
@@ -360,8 +367,9 @@ describe("Mobile i18n H2 screens render cleanly in Korean", () => {
     const text = renderWithLocale(createElement(GoatBotLocalNotificationsSettings));
     expect(text).not.toContain("[missing:");
     expect(text).toContain("이 기기의 봇 알림");
+    expect(text).toContain("잠금 화면에서 메시지 내용 숨기기");
     expect(text).toContain("시스템 알림 설정 열기");
-    expect(text).not.toMatch(/Bot alerts on this device|Open system notification settings/);
+    expect(text).not.toMatch(/Bot alerts on this device|Open system notification settings|Hide message content/);
   });
 
   it("localizes all Appearance sections, preview prose, and decimal font sizes", () => {
