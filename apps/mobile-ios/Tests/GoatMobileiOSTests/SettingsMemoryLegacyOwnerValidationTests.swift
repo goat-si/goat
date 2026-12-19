@@ -23,4 +23,17 @@ struct SettingsMemoryLegacyOwnerValidationTests {
             try JSONDecoder().decode(GoatCoreLegacyMemoryOwnerPolicyUpdateInput.self, from: Data(json.utf8))
         }
     }
+    @Test func invalidRevokeAcknowledgementIsRejected() {
+        let json = #"{"memorySpaceId":"00000000-0000-4000-8000-000000000001","ownerEnvironmentId":"owner","requesterEnvironmentId":"requester","removalEpoch":3,"revokedThroughEpoch":2}"#
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder().decode(GoatCoreLegacyMemoryOwnerRevokeAck.self, from: Data(json.utf8))
+        }
+    }
+    @Test func ownerPolicyRejectsInvalidSpaceIdentifier() {
+        let json = #"{"version":1,"revocationPropagation":"acknowledged","policy":{"allowedRequesterEnvironmentIds":["requester"],"ownerPolicyEpoch":1,"removals":[],"enrollments":[{"memorySpaceId":"invalid","ownerEnvironmentId":"owner","requesterEnvironmentId":"requester","ownerPolicyEpoch":1,"state":"active"}]}}"#
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder().decode(GoatCoreLegacyMemoryOwnerPolicyView.self, from: Data(json.utf8))
+        }
+    }
+
 }
