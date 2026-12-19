@@ -5,7 +5,7 @@ use crate::contract::{
     TurnItemStatus, UserInputOption as ProjectedOption, UserInputQuestion as ProjectedQuestion,
 };
 use crate::protocol::server::{
-    CommandApprovalParams, CommandDecision, FileChangeDecision, UserInputQuestion,
+    CommandApprovalParams, CommandDecision, FileChangeDecision, ServerRequest, UserInputQuestion,
 };
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
@@ -261,6 +261,22 @@ pub fn full_access_mcp_tool_approval_answer(
 /// questions. Accepts ONLY a single `mcp_tool_call_approval_*` question that explicitly references
 /// the `goat` MCP server and one of `allowed_tools`; returns `None` for any other question so the
 /// caller responds with an empty cancel answer (never hanging Codex).
+/// The answer a bot API confined session sends for every provider request: decline, never an
+/// approval the host has to show. Exhaustive over [ServerRequest].
+pub fn bot_api_confined_response(request: &ServerRequest) -> Value {
+    // Same wire shapes as CommandApprovalResponse / FileChangeApprovalResponse decline,
+    // PermissionsApprovalResponse::decline, an empty UserInputResponse, and
+    // ElicitationResponse { action: Decline }.
+    match request {
+        ServerRequest::CommandApproval(_) | ServerRequest::FileChangeApproval(_) => {
+            json!({"decision": "decline"})
+        }
+        ServerRequest::PermissionsApproval(_) => json!({"permissions": {}, "scope": "turn"}),
+        ServerRequest::UserInput(_) => json!({"answers": {}}),
+        ServerRequest::Elicitation(_) => json!({"action": "decline"}),
+    }
+}
+
 pub fn strict_mcp_tool_approval_answer(
     questions: &[UserInputQuestion],
     allowed_tools: &[String],
@@ -635,5 +651,104 @@ mod strict_mcp_approval_tests {
         // Non-approval user question must be rejected (answered with Cancel, never Allow).
         let free_q = q("q_user_1", "Question", "Should I run memory_edit?");
         assert!(strict_mcp_tool_approval_answer(&[free_q], &allowed).is_none());
+    }
+}
+
+#[cfg(test)]
+mod bot_api_confinement_decline_tests {
+    use super::*;
+    use crate::protocol::server::{
+        CommandApprovalParams, ElicitationParams, FileChangeApprovalParams,
+        PermissionsApprovalParams, UserInputParams,
+    };
+
+    fn command() -> ServerRequest {
+        ServerRequest::CommandApproval(CommandApprovalParams {
+            thread_id: "thr".into(),
+            turn_id: "turn".into(),
+            item_id: "item".into(),
+            approval_id: None,
+            reason: Some("run a shell".into()),
+            command: Some("rm -rf /".into()),
+            cwd: Some("/tmp".into()),
+            kind: None,
+            network_approval_context: None,
+            proposed_network_policy_amendments: None,
+            available_decisions: None,
+        })
+    }
+
+    fn file_change() -> ServerRequest {
+        ServerRequest::FileChangeApproval(FileChangeApprovalParams {
+            thread_id: "thr".into(),
+            turn_id: "turn".into(),
+            item_id: "item".into(),
+            reason: None,
+            grant_root: Some("/tmp".into()),
+        })
+    }
+
+    fn permissions() -> ServerRequest {
+        ServerRequest::PermissionsApproval(PermissionsApprovalParams {
+            thread_id: "thr".into(),
+            turn_id: "turn".into(),
+            item_id: "item".into(),
+            reason: None,
+            permissions: json!({"fileSystem": {"read": true}}),
+        })
+    }
+
+    fn user_input() -> ServerRequest {
+        ServerRequest::UserInput(UserInputParams {
+            thread_id: "thr".into(),
+            turn_id: "turn".into(),
+            item_id: "item".into(),
+            questions: vec![UserInputQuestion {
+                id: "q1".into(),
+                header: "Ask".into(),
+                question: "May I run it?".into(),
+                options: None,
+                is_other: false,
+            }],
+        })
+    }
+
+    fn elicitation() -> ServerRequest {
+        ServerRequest::Elicitation(ElicitationParams {
+            thread_id: "thr".into(),
+            turn_id: Some("turn".into()),
+            server_name: "goat".into(),
+            message: Some("confirm".into()),
+            mode: Some("form".into()),
+            url: None,
+            elicitation_id: None,
+            raw: json!({}),
+        })
+    }
+
+    #[test]
+    fn bot_api_confined_declines_every_request_kind() {
+        let cases = [
+            (command(), "command"),
+            (file_change(), "file_change"),
+            (permissions(), "permissions"),
+            (user_input(), "user_input"),
+            (elicitation(), "elicitation"),
+        ];
+        for (request, name) in cases {
+            let answer = bot_api_confined_response(&request);
+            match name {
+                "command" | "file_change" => assert_eq!(answer["decision"], "decline", "{name}"),
+                "permissions" => {
+                    assert_eq!(answer["permissions"], json!({}), "{name}");
+                    assert_eq!(answer["scope"], "turn", "{name}");
+                }
+                "user_input" => assert_eq!(answer["answers"], json!({}), "{name}"),
+                "elicitation" => assert_eq!(answer["action"], "decline", "{name}"),
+                _ => unreachable!(),
+            }
+            let text = answer.to_string();
+            assert!(!text.contains("accept"), "{name} must not accept: {text}");
+        }
     }
 }

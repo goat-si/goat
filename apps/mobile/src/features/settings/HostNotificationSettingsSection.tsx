@@ -105,7 +105,21 @@ export function HostNotificationSettingsSection() {
     setSettings(next);
     setSaving(true);
     setError(null);
-    const patch: Goat2NotificationSettingsPatch = { notifications: next };
+    // "Alerts from agents" (GoatBotLocalNotificationsSettings) saves agentScope on its own: keep the computer's
+    // current value rather than the copy this section read when it opened, so this save never widens it again.
+    const fresh = await call({ environmentId, input: { method: GOAT2_NOTIFICATIONS_METHODS.get } });
+    const current = AsyncResult.isSuccess(fresh) ? asReadResult(fresh.value) : null;
+    if (!current?.ok) {
+      setSaving(false);
+      setSettings(previous);
+      setError(gt("The computer did not save the setting."));
+      return;
+    }
+    const { agentScope: _staleScope, ...rest } = next;
+    const scope = current.notifications.agentScope;
+    const patch: Goat2NotificationSettingsPatch = {
+      notifications: scope === undefined ? rest : { ...rest, agentScope: scope },
+    };
     const res = await call({
       environmentId,
       input: { method: GOAT2_NOTIFICATIONS_METHODS.update, payload: patch },

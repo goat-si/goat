@@ -331,9 +331,56 @@ fun boardEventsForChannel(events: List<BoardEvent>, channel: String): List<Board
     val selected = if (channel == BOARD_CHANNEL_ALL) {
         events
     } else {
-        events.filter { (it.channel ?: BOARD_CHANNEL_MAIN) == channel }
+        events.filter { (it.channel?.takeIf(String::isNotEmpty) ?: BOARD_CHANNEL_MAIN) == channel }
     }
     return selected.sortedBy { it.seq }
+}
+
+/** RN MobileBoardTimeline.tsx:45 temporary highlight duration in milliseconds. */
+const val BOARD_JUMP_HIGHLIGHT_MS = 200L
+
+/**
+ * Pure resolution of a tap on `#seq` (RN boardPresentation.ts:93-94 `mobileChannelForJump`,
+ * MobileBoardTimeline.tsx:48,51): target channel, index within the sorted channel timeline, and
+ * LazyColumn item index in [ThreadBoardBody].
+ */
+data class BoardEventJumpResolution(
+    val seq: Long,
+    val channel: String,
+    val timelineIndex: Int?,
+    val listItemIndex: Int?,
+) {
+    val isMissing: Boolean get() = timelineIndex == null
+}
+
+/** RN boardPresentation.ts:93-94 `mobileChannelForJump`: keep selected channel only if `#seq` belongs to it. */
+fun boardChannelForJump(events: List<BoardEvent>, selectedChannel: String, seq: Long): String {
+    val eventChannel = events.firstOrNull { it.seq == seq }?.channel?.takeIf(String::isNotEmpty) ?: BOARD_CHANNEL_MAIN
+    return if (eventChannel == selectedChannel) selectedChannel else BOARD_CHANNEL_ALL
+}
+
+/** LazyColumn item index of the Activity header card in [ThreadBoardBody] (narrow stacks overview + needs-you above). */
+fun boardActivityHeaderItemIndex(wide: Boolean, hasChannels: Boolean): Int =
+    (if (wide) 0 else 2) + (if (hasChannels) 1 else 0)
+
+/** Maps `#seq` to the target channel, sorted timeline index, and activity LazyColumn index. */
+fun resolveBoardEventJump(
+    events: List<BoardEvent>,
+    selectedChannel: String,
+    seq: Long,
+    wide: Boolean,
+    hasChannels: Boolean,
+): BoardEventJumpResolution {
+    val targetChannel = boardChannelForJump(events, selectedChannel, seq)
+    val timeline = boardEventsForChannel(events, targetChannel)
+    val timelineIndex = timeline.indexOfFirst { it.seq == seq }.takeIf { it >= 0 }
+    val firstTimelineIndex = boardActivityHeaderItemIndex(wide = wide, hasChannels = hasChannels) + 1
+    return BoardEventJumpResolution(
+        seq = seq,
+        channel = targetChannel,
+        timelineIndex = timelineIndex,
+        listItemIndex = timelineIndex?.let { firstTimelineIndex + it },
+    )
 }
 
 enum class BoardPostKind {

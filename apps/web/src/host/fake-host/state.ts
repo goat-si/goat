@@ -167,6 +167,8 @@ export abstract class FakeHostState {
    * botStallAlerts (unless advertise is false: rows from a host that does not say it keeps the ledger), then the bot's
    * rows on the cards subscription (bot_work_changed). */
   protected botWatchdog = false;
+  /** B-14: host_status.botTools and botSkillsDenylist, as goat2-host serves them with GOAT2_BOT_TOOLS ([serveBotTools]). */
+  protected botToolsServed = false;
   protected botWorkRows = new Map<string, BotWorkRow[]>();
   /** work_stall_wait commands the host took (tests read them). */
   readonly stallWaits: Array<{ threadId: string; runId: string; lastActivityAt: string }> = [];

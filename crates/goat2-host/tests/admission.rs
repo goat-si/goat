@@ -1330,6 +1330,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         account_join_approvals: Vec::new(),
         tailnet_peers: false,
         bot_tools: false,
+        bot_skills_denylist: false,
         bot_turn_economy: false,
         bot_cache_keepwarm: false,
         machine_identity: false,

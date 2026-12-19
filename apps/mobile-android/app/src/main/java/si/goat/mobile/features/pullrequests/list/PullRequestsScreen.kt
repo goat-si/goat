@@ -136,6 +136,12 @@ fun PullRequestsScreen(
             }
     }
 
+    LoadMoreOnEndReached(
+        listState = listState,
+        canLoadMore = uiState.hasMore && !uiState.loadingMore && uiState.loadMoreError == null,
+        onEndReached = { holder.loadMore() },
+    )
+
     val openFilterSearch: (PullRequestFilterOptionKind) -> Unit = { kind ->
         val suggestions = if (kind == PullRequestFilterOptionKind.LABELS) uiState.knownLabels else uiState.knownAuthors
         val route = PullRequestRoutes.filterSearch(
@@ -206,10 +212,7 @@ fun PullRequestsScreen(
                 number = item.entry.number,
                 host = item.entry.host,
             )
-            val route = PullRequestRoutes.pullRequest(target)
-            if (navigator.canDraw(route)) {
-                if (inSplitView) navigator.selectDetail(route) else navigator.push(route)
-            }
+            PullRequestListNavigation.open(navigator, target, pushed = pushed, inSplitView = inSplitView)
         }
 
         val handleRowQuickAction: (EnvironmentPullRequestListEntry, String) -> Unit = { item, actionId ->
@@ -226,14 +229,12 @@ fun PullRequestsScreen(
                                 number = entry.number,
                                 host = entry.host,
                             )
-                            val prRoute = PullRequestRoutes.pullRequest(target)
-                            val reviewersRoute = PullRequestRoutes.reviewers(target)
-                            if (inSplitView && navigator.canDraw(prRoute) && navigator.canDraw(reviewersRoute)) {
-                                navigator.selectDetail(prRoute, sheet = reviewersRoute)
-                            } else {
-                                if (navigator.canDraw(prRoute)) navigator.push(prRoute)
-                                if (navigator.canDraw(reviewersRoute)) navigator.navigate(reviewersRoute)
-                            }
+                            PullRequestListNavigation.requestReview(
+                                navigator,
+                                target,
+                                pushed = pushed,
+                                inSplitView = inSplitView,
+                            )
                         }
                     }
                 }

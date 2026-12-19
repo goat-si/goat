@@ -85,3 +85,28 @@ Bring native Android (`apps/mobile-android`) to full React Native parity (`origi
   - `NOT RUN: Android emulator / live device verification` (no Android emulator installed on lidge; UI, account error/not-attached states, and themed widgets verified via Robolectric unit tests and 22 headless Light/Dark renders).
   - `NOT RUN: Usage on a live GOAT 2 host` (live UniFFI usage client calls are wired by M3-INT; `UnboundGoatCoreClient` exposes the standard not-attached state).
   - `NOT RUN: Live widget tap routing from launcher and Settings -> Appearance picker` (owned by lanes A1 `N6-103` and 12F `N6-302` respectively).
+
+## Pass-7 / Pass-9 Follow-up (`goat2_nt_android_a13_usage_pass7`)
+
+- **Base & PR target**: `origin/goat2_native_android_trunk` (`a29569620c`, after `#6646` merged via `af01a42eb5`).
+- **Scope**: Pass-7 rows `N8-402` (P2) and `N8-507` (P1, A13 half; shared with 12F2), pass-9 row `N10-202` (P2), plus status & A13 half hardening for `N7-202` (P1, shared with A9) and `N6-105` (P1, shared with 12F2).
+- **Red-first commits (one per row)**:
+  1. `12d3710075` — `N8-402`: gate `UsageTab.USAGE` + `UsageScope.Connected` `canPullToRefresh` with `!isNotAttached && (selected.any { it.canReadDiagnostics } || snapshot == null)` in `UsageViewModel.kt`, matching `UsageTab.LIMITS` and RN `UsageRouteScreen.tsx:218-220,522`, while keeping explicit `Try again` and transient-error recovery intact.
+  2. `593391e855` — `N8-507` (A13 half, also advances `N6-105`): deprecate legacy `GoatCoreClient.setThemeId` and `AppPreferences.withThemeId` in favor of `setThemeIdForAppearance` / `withThemeIdForAppearance`, route `withThemeId` only to the active appearance (`LIGHT` -> light, `DARK` -> dark, `SYSTEM` -> `systemDarkTheme` read from `Configuration.UI_MODE_NIGHT_MASK` in `SharedPreferencesAppPreferencesStore`), and keep `withDynamicColorEnabled(true)` updating both appearances directly so legacy callers cannot silently clobber Light and Dark themes.
+  3. `2c42967a93` — `N10-202`: change `UsageDestinations.kt` `onOpenThread` from `navigator.navigate(target)` to `navigator.selectDetail(target)` (matching RN `UsageFleetSection.tsx:59-65`) so tapping a running thread / cloud run in `Usage > Fleet` selects it as the workspace detail instead of pushing `Thread` on top of Settings.
+  4. `48386cbee9` — `N7-202` (A13 half): remove empty `GoatThreadDraft()` construction from `UsageDestinations.kt` and gate `onNewThread` on `GoatRoute.NewTaskProject(defaultMachine = true)` (RN `AdaptiveWorkspaceLayout.tsx:561-563` fallback) until A9's `startNewTask` helper lands on trunk.
+- **What remains on partial shared rows**:
+  - `N6-105` / `N8-507`: A13 half closed (`lightThemeId`/`darkThemeId`, `activeThemeId(darkTheme)`, `isMaterialYouActive(darkTheme, sdkInt)`, `setThemeIdForAppearance`, `SharedPreferencesAppPreferencesStore`, deprecated active-appearance `setThemeId`); 12F2 half remains (`features/settingssuite/SettingsAppearanceBinding.kt` to read `activeThemeId(false/true)` and write `setThemeIdForAppearance`).
+  - `N7-202`: A13 empty-draft hazard removed (`NewTaskProject(defaultMachine = true)` fallback); once A9 (`#6562`) lands `startNewTask` and `coreClient.newTaskCatalog` on trunk, switch `onNewThread` to `navigator.startNewTask(...)` so users with a default/last project jump directly to a pre-filled draft.
+- **Verification (fresh on `48386cbee9`, `--no-daemon --max-workers=2`, shared lock `/tmp/goat2-android-gradle.lock`)**:
+  - `testPreviewDebugUnitTest`: **1110 tests, 0 failures, 0 errors, 6 skipped** (175 suites)
+  - `testDevDebugUnitTest`: **1110 tests, 0 failures, 0 errors, 6 skipped** (175 suites)
+  - `testProductionDebugUnitTest`: **1110 tests, 0 failures, 0 errors, 6 skipped** (175 suites)
+  - `contactSheetPreviewDebug` (`UsageHeadlessRenderTest`, `WorkspaceNavigationRobolectricTest`, `DemoContactSheetTest`): **3 tests, 0 failures, 0 errors, 0 skipped** (plus full 21/21 `contactSheetPreviewDebug` passed on `593391e855`)
+  - `:app:assemblePreviewDebug`: passed
+  - `node scripts/check-discipline.ts origin/goat2_native_android_trunk HEAD`: **0 finding(s)**; all 10 touched Kotlin files <= 599 lines.
+- **Independent Code Review**: `antigravity / gemini-4-neon` (`thought_level: xhigh`, 2 rounds: Round 1 PASS on `593391e855`, Round 2 PASS on `48386cbee9`, 0 P0/P1 findings).
+- **NOT RUN**:
+  - `NOT RUN: Android emulator / live device verification` (no Android emulator installed on lidge; verified via 3-flavor JVM/Robolectric unit tests and headless Light/Dark renders).
+  - `NOT RUN: Usage on a live GOAT 2 host` (live UniFFI usage client calls are wired by M3-INT; `UnboundGoatCoreClient` exposes the standard not-attached state).
+  - `NOT RUN: Settings -> Appearance picker end-to-end with separate Light/Dark pickers and A9 startNewTask direct-draft jump` (awaiting 12F2 `SettingsAppearanceBinding.kt` and A9 `#6562` landing on trunk).

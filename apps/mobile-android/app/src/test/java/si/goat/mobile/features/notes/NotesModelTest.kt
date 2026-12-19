@@ -7,6 +7,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import si.goat.mobile.A8TestStringResolver
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.NoteDeleteOutcome
 import si.goat.mobile.core.NoteModelSelection
@@ -23,6 +24,24 @@ import si.goat.mobile.core.NoteWorkTarget
 import si.goat.mobile.core.NoteWriteOutcome
 import si.goat.mobile.core.NoteWriteRequest
 import si.goat.mobile.core.PreviewNotesHostCalls
+
+private fun NotesText.resolveEnglish(): String = when (this) {
+    is NotesText.Res -> {
+        if (args.isEmpty()) {
+            A8TestStringResolver.getString(id)
+        } else {
+            val resolvedArgs = Array<Any>(args.size) { i ->
+                when (val arg = args[i]) {
+                    is NotesText -> arg.resolveEnglish()
+                    else -> arg
+                }
+            }
+            A8TestStringResolver.getString(id, *resolvedArgs)
+        }
+    }
+    is NotesText.Raw -> text
+    is NotesText.Joined -> parts.joinToString(separator) { it.resolveEnglish() }
+}
 
 class NotesModelTest {
 
@@ -113,13 +132,13 @@ class NotesModelTest {
         assertEquals(4, rows.size)
         // Pinned first, then root folder ("") -> "Notes", then "alpha" (newest updatedAt first).
         assertEquals("ops/pin.md", rows[0].path)
-        assertEquals("Pinned", rows[0].group)
+        assertEquals("Pinned", rows[0].group.resolveEnglish())
         assertEquals("zeta.md", rows[1].path)
-        assertEquals("Notes", rows[1].group)
+        assertEquals("Notes", rows[1].group.resolveEnglish())
         assertEquals("Zeta", rows[1].title)
         assertEquals(NoteSyncState.CONFLICT, rows[1].sync)
         assertEquals("alpha/plan.md", rows[2].path)
-        assertEquals("alpha", rows[2].group)
+        assertEquals("alpha", rows[2].group.resolveEnglish())
         assertEquals("alpha/new-draft.md", rows[3].path)
         assertEquals("Draft heading", rows[3].title)
         assertEquals(NoteSyncState.PENDING, rows[3].sync)
@@ -132,15 +151,15 @@ class NotesModelTest {
 
         val pending = NoteOutboxRow("e", "a.md", "x", NoteStatus.IDEA, null, 1L, NoteOutboxState.PENDING)
         assertEquals(NoteSyncState.PENDING, noteSyncState(pending))
-        assertEquals("Saved on this phone · syncs when connected", noteSyncLabel(NoteSyncState.PENDING))
+        assertEquals("Saved on this phone · syncs when connected", noteSyncLabel(NoteSyncState.PENDING)?.resolveEnglish())
 
         val syncing = pending.copy(inFlight = NoteSentEdit("x", NoteStatus.IDEA, null, 1L))
         assertEquals(NoteSyncState.SYNCING, noteSyncState(syncing))
-        assertEquals("Syncing…", noteSyncLabel(NoteSyncState.SYNCING))
+        assertEquals("Syncing…", noteSyncLabel(NoteSyncState.SYNCING)?.resolveEnglish())
 
         val conflict = pending.copy(state = NoteOutboxState.CONFLICT)
         assertEquals(NoteSyncState.CONFLICT, noteSyncState(conflict))
-        assertEquals("Needs your choice", noteSyncLabel(NoteSyncState.CONFLICT))
+        assertEquals("Needs your choice", noteSyncLabel(NoteSyncState.CONFLICT)?.resolveEnglish())
     }
 
     @Test
@@ -202,21 +221,21 @@ class NotesModelTest {
         assertFalse(canEditNoteDraft(allowed = false, connected = false, knownEnvironment = false))
 
         val noResult = noteThreadPresentation(NoteThreadLink("t1", host = null, lastResult = null), null)
-        assertEquals("Thread · This hub", noResult.label)
-        assertEquals("No result yet", noResult.status)
+        assertEquals("Thread · This hub", noResult.label.resolveEnglish())
+        assertEquals("No result yet", noResult.status.resolveEnglish())
 
         val running = noteThreadPresentation(
             NoteThreadLink("t2", host = "cc-03", lastResult = NoteThreadResult("running", null, null)),
             "Build check",
         )
-        assertEquals("Build check · cc-03", running.label)
-        assertEquals("Running · No result reported", running.status)
+        assertEquals("Build check · cc-03", running.label.resolveEnglish())
+        assertEquals("Running · No result reported", running.status.resolveEnglish())
 
         val done = noteThreadPresentation(
             NoteThreadLink("t3", host = null, lastResult = NoteThreadResult("completed", "succeeded", "All green")),
             "Release",
         )
-        assertEquals("Completed · Completed", done.status)
+        assertEquals("Completed · Completed", done.status.resolveEnglish())
 
         assertEquals("▶ demo.mp4", playableMediaLabel("https://example.com/demo.mp4?x=1", ""))
         assertEquals("▶ Clip", playableMediaLabel("/.attachments/0123456789abcdef.mp3", "Clip"))

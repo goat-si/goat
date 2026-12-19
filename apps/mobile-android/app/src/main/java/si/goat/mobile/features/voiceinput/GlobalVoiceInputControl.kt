@@ -11,7 +11,9 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -62,7 +64,12 @@ import si.goat.mobile.ui.theme.GoatTokens
 
 private val EdgePillCollapsedWidth = 72.dp
 private val EdgePillExpandedMaxWidth = 280.dp
-private val EdgePillBottomClearance = 88.dp
+// RN androidControlSizing.ts:7 at scale 1 (the native app has no base font size setting).
+private val EdgePillFabSize = 56.dp
+
+/** RN EdgeDictationPill.tsx:68-71 on Android: max(inset, 16) + 16 + fabSize + 12 from the bottom, on every screen. */
+internal fun edgePillBottomOffset(navigationBarInset: Dp, fabSize: Dp = EdgePillFabSize): Dp =
+    maxOf(navigationBarInset, 16.dp) + 16.dp + fabSize + 12.dp
 private val EdgePillCompactWaveformWidth = 34.dp
 private const val EdgePillCompactWaveformBars = 8
 private val EdgePillShape = RoundedCornerShape(topStart = 999.dp, bottomStart = 999.dp)
@@ -127,8 +134,11 @@ fun GlobalVoiceInputControl(
                 BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxSize()
-                        .navigationBarsPadding()
-                        .padding(bottom = EdgePillBottomClearance),
+                        .padding(
+                            bottom = edgePillBottomOffset(
+                                WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(),
+                            ),
+                        ),
                     contentAlignment = Alignment.BottomEnd,
                 ) {
                     val expandedMaxWidth = (maxWidth - 32.dp)

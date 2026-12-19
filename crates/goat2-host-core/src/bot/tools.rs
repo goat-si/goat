@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use goat2_contracts::{BotProfile, BotTools, StoppedBy, ThreadCard, ThreadKind, ThreadStatus};
+use goat2_contracts::{BotProfile, BotTools, StoppedBy, ThreadCard, ThreadStatus};
 pub use goat2_host_ports::connectors::scope::{
     BOT_TOOLS_MAX_NAME_CHARS as MAX_NAME_CHARS, BOT_TOOLS_MAX_NAMES as MAX_NAMES,
     BOT_TOOLS_SWITCH_ENV as SWITCH_ENV, bot_tools_stopped_reason as stopped_reason,
@@ -12,30 +12,33 @@ pub use goat2_host_ports::connectors::scope::{
 
 use crate::core::Host;
 
-/// The bot `card`'s runs belong to: the bot of its own thread, or of the thread that started
-/// it on this machine (a local child or a `thread.launch`).
+/// The bot `card`'s runs belong to: the bot of its own thread or of any thread up its lineage on
+/// this machine (children, launches and side chats, crate::core::actor::resolve_owning_bot).
 pub(crate) fn owner(host: &Host, card: &ThreadCard) -> Option<BotProfile> {
-    if card.kind == ThreadKind::Bot {
-        return super::registry::bot_of_thread(host, &card.id);
-    }
-    let parent = super::routing::parent_thread_id(host, card)?;
-    super::registry::bot_of_thread(host, &parent)
+    crate::core::actor::resolve_owning_bot(host, card)
 }
 
 pub(crate) fn refusal(host: &Host, card: &ThreadCard) -> Option<String> {
     use goat2_host_ports::connectors::scope::BotScopeEvaluator;
+    if let Some(why) = crate::gateway::bot_api::run_refusal(&host.inner.opts.data_dir, card) {
+        return Some(why);
+    }
     let b = owner(host, card)?;
     let mcp = &host.inner.mcp;
     let bad = mcp.connectors().map(|s| s.registry.has_corrupt_manifests());
+    // B-14: narrowed skills run on a driver that keeps to them; every other one refuses here.
+    let id = card.engine.provider_instance_id.as_str();
+    let skills_enforced = (host.inner.providers.factory_for_start(id))
+        .is_ok_and(|(factory, ..)| factory.enforces_skill_scope());
     if !BotScopeEvaluator::needs_tool_refusal(
         b.tools.as_ref(),
         b.connectors.as_ref(),
         mcp.oauth().is_some(),
         bad,
+        skills_enforced,
     ) {
         return None;
     }
-    let id = card.engine.provider_instance_id.as_str();
     let dst = host
         .inner
         .providers
@@ -46,6 +49,23 @@ pub(crate) fn refusal(host: &Host, card: &ThreadCard) -> Option<String> {
         "{}'s tool limits can't be applied on {dst}.",
         b.name
     ))
+}
+
+/// B-14: work of a bot with narrowed skills never starts on another machine: no peer is told the
+/// limits yet, so it would run there without them.
+pub(crate) fn remote_refusal(host: &Host, thread: &goat2_contracts::ThreadId) -> Option<String> {
+    let card = host.inner.store.card(thread)?;
+    let bot = owner(host, &card).filter(|_| !skill_scope(host, &card).is_all())?;
+    Some(format!(
+        "{}'s skill limits can't be applied on another machine.",
+        bot.name
+    ))
+}
+
+/// The skills a session of `card` may load: its bot's `tools.skills` (B-14).
+pub(crate) fn skill_scope(host: &Host, card: &ThreadCard) -> crate::engine::SkillScope {
+    let tools = owner(host, card).and_then(|b| b.tools);
+    crate::engine::SkillScope::from_bot_skills(tools.as_ref().map(|t| &t.skills))
 }
 
 /// The stop reason for work launched from `thread` when that thread's bot has narrowed tools
@@ -92,6 +112,18 @@ pub async fn stop_running(host: &Host, bot: &BotProfile) -> Vec<goat2_contracts:
     let origins: HashSet<goat2_contracts::ThreadId> = owned.into_iter().map(|c| c.id).collect();
     enqueue_remote_cancels(host, &origins, &reason, StoppedBy::ToolsChanged);
     stopped
+}
+
+/// B-14: stops the idle sessions of `bot`'s work so the next run starts under its current skills.
+pub async fn retire_idle_sessions(host: &Host, bot: &BotProfile) {
+    let owned: Vec<ThreadCard> = (host.inner.store.cards().into_iter())
+        .filter(|c| owner(host, c).is_some_and(|b| b.bot_id == bot.bot_id))
+        .collect();
+    for card in owned {
+        if host.runtime_of(&card.id).is_some_and(|rt| rt.session_alive) {
+            let _ = host.stop_idle_session_for_workspace(&card.id).await;
+        }
+    }
 }
 
 /// Retire active and idle provider sessions when the owning bot's capabilities narrow.

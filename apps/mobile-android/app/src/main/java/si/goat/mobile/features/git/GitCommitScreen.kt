@@ -33,6 +33,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -47,6 +48,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import si.goat.mobile.R
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.GitChangedFile
 import si.goat.mobile.core.GitHostCalls
@@ -169,8 +171,6 @@ class GitCommitController(
                     }
                     if (isStillFocused()) onCommitted()
                 }
-                // Sheet and typed message stay intact on failure (GitCommitSheet.tsx:74);
-                // GitActionFailureCard observes the recorded error from actionStore.
             } finally {
                 _uiState.update { it.copy(isSubmitting = false) }
             }
@@ -204,7 +204,9 @@ fun GitCommitDestination(
     val colors = GoatTheme.colors
     val busy = actionSnapshot.operationLabels[route.ref] != null
     val notification = actionSnapshot.notifications[route.ref]
-    val subtitle = uiState.status?.refName ?: "(detached HEAD)"
+    val subtitle = uiState.status?.refName ?: stringResource(R.string.a8_git_detached_head_paren)
+    val commitTitle = stringResource(R.string.a8_git_commit_title)
+    val commitMessageLabel = stringResource(R.string.a8_git_commit_message)
 
     fun isStillFocused(): Boolean =
         active && (navigator.topRoute == null || navigator.topRoute == route)
@@ -215,10 +217,10 @@ fun GitCommitDestination(
             .background(colors.card),
     ) {
         DomainHeader(
-            title = "Commit changes",
+            title = commitTitle,
             subtitle = subtitle,
             onClose = { navigator.goBack() },
-            closeLabel = "Cancel commit",
+            closeLabel = stringResource(R.string.a8_git_cancel_commit),
             showBottomBorder = false,
         )
 
@@ -237,7 +239,7 @@ fun GitCommitDestination(
 
             if (uiState.isDefaultRef) {
                 Text(
-                    text = "You\u2019re on the default branch. You can create a new branch when committing.",
+                    text = stringResource(R.string.a8_git_default_branch_commit_hint),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.warning,
                 )
@@ -245,15 +247,15 @@ fun GitCommitDestination(
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "Commit message",
+                    text = commitMessageLabel,
                     style = MaterialTheme.typography.labelLarge,
                     color = colors.foreground,
                 )
                 GitSheetTextField(
                     value = uiState.commitMessage,
                     onValueChange = controller::updateMessage,
-                    placeholder = "Describe your changes\u2026",
-                    accessibilityLabel = "Commit message",
+                    placeholder = stringResource(R.string.a8_git_commit_message_placeholder),
+                    accessibilityLabel = commitMessageLabel,
                     singleLine = false,
                     minLines = 4,
                     enabled = !busy,
@@ -261,7 +263,7 @@ fun GitCommitDestination(
                 )
                 if (uiState.gitTextGenerationSupported) {
                     Text(
-                        text = "Leave empty to generate a message automatically.",
+                        text = stringResource(R.string.a8_git_commit_auto_generate_hint),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
                     )
@@ -281,21 +283,27 @@ fun GitCommitDestination(
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Text(
-                            text = "Changed files",
+                            text = stringResource(R.string.a8_git_changed_files),
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                             color = colors.foreground,
                         )
                         Text(
-                            text = "${uiState.selectedFiles.size} of ${uiState.allFiles.size} selected \u00b7 " +
-                                "+${formatDiffCount(uiState.selectedInsertions)} " +
-                                "\u2212${formatDiffCount(uiState.selectedDeletions)}",
+                            text = stringResource(
+                                R.string.a8_git_selected_files_summary,
+                                uiState.selectedFiles.size,
+                                uiState.allFiles.size,
+                                formatDiffCount(uiState.selectedInsertions),
+                                formatDiffCount(uiState.selectedDeletions),
+                            ),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.foregroundMuted,
                         )
                     }
                     if (uiState.allFiles.isNotEmpty()) {
                         DomainButton(
-                            label = if (uiState.allSelected) "Deselect all" else "Select all",
+                            label = stringResource(
+                                if (uiState.allSelected) R.string.a8_git_deselect_all else R.string.a8_git_select_all,
+                            ),
                             onClick = controller::toggleSelectAll,
                             tone = DomainButtonTone.Text,
                         )
@@ -304,7 +312,7 @@ fun GitCommitDestination(
 
                 if (uiState.allFiles.isEmpty()) {
                     Text(
-                        text = "No changed files to commit.",
+                        text = stringResource(R.string.a8_git_no_changed_files),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.foregroundMuted,
                         modifier = Modifier.padding(vertical = 16.dp),
@@ -322,7 +330,7 @@ fun GitCommitDestination(
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 GitSheetActionButton(
-                    label = "Commit changes",
+                    label = commitTitle,
                     icon = Icons.Rounded.Check,
                     tone = DomainButtonTone.Primary,
                     enabled = uiState.canCommit(busy = busy, featureBranch = false),
@@ -336,7 +344,7 @@ fun GitCommitDestination(
                     },
                 )
                 GitSheetActionButton(
-                    label = "Commit on a new branch",
+                    label = stringResource(R.string.a8_git_commit_new_branch),
                     icon = Icons.AutoMirrored.Rounded.CallSplit,
                     tone = DomainButtonTone.Text,
                     enabled = uiState.canCommit(busy = busy, featureBranch = true),

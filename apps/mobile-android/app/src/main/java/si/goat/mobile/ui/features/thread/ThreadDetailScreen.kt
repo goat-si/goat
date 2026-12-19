@@ -1,5 +1,12 @@
 package si.goat.mobile.ui.features.thread
 
+import si.goat.mobile.features.wave11f.Wave11FAutomationStripSlot
+import si.goat.mobile.features.wave11f.Wave11FBoardSheetHost
+import si.goat.mobile.features.wave11f.Wave11FDictationControl
+import si.goat.mobile.features.wave11f.Wave11FFeedOverlays
+import si.goat.mobile.features.wave11f.Wave11FPreviewChips
+import si.goat.mobile.features.wave11f.Wave11FThreadActionsButton
+import si.goat.mobile.features.wave11f.rememberWave11FThreadSurfaces
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -53,6 +60,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -69,6 +77,7 @@ import si.goat.mobile.core.DiffScope
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.features.composerattach.ComposerAttachmentMenuButton
 import si.goat.mobile.features.composerattach.ComposerAttachmentStrip
+import si.goat.mobile.features.composerattach.resolve
 import si.goat.mobile.features.diffviewer.DiffViewerScreen
 import si.goat.mobile.features.filesbrowser.FilesBrowserScreen
 import si.goat.mobile.features.git.GitActionProgressOverlay
@@ -116,12 +125,14 @@ fun ThreadDetailScreen(
     DisposableEffect(vmScope) {
         onDispose { vmScope.cancel() }
     }
-    val viewModel = remember(coreClient, threadId, vmScope, draftStore) {
+    val resources = LocalContext.current.resources
+    val viewModel = remember(coreClient, threadId, vmScope, draftStore, resources) {
         ThreadViewModel(
             threadId = threadId,
             coreClient = coreClient,
             scope = vmScope,
             draftStore = draftStore,
+            resolveComposerText = { it.resolve(resources) },
         )
     }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -130,6 +141,7 @@ fun ThreadDetailScreen(
         ?.environmentId?.takeIf { it.isNotBlank() }
         ?: (workspace.connectionState as? CoreConnectionState.Connected)?.environmentId.orEmpty()
     val navigator = LocalGoatNavigator.current
+    val wave11f = rememberWave11FThreadSurfaces(coreClient, environmentId, threadId) // Hook for Wave 11F (N5-201)
     val framePacedStreamState = rememberFramePacedStreamingText(viewModel.streamingDelta)
     var activeDevSheet by rememberSaveable(threadId) { mutableStateOf<ThreadDevSurfaceSheet?>(null) }
     var pendingDiffScope by rememberSaveable(threadId) { mutableStateOf(DiffScope.WORKING_TREE) }
@@ -202,9 +214,12 @@ fun ThreadDetailScreen(
             },
             isStreaming = state.isStreaming,
             onNavigateBack = onNavigateBack,
+            trailing = { Wave11FThreadActionsButton(wave11f) }, // Hook for Wave 11F (N5-201): Thread actions
         )
 
         HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
+
+        Wave11FAutomationStripSlot(wave11f) // Hook for Wave 11F (N5-201): RN ThreadDetailScreen.tsx:1456-1467
 
         ThreadDevSurfaceToolbarStrip(
             onOpenDiff = {
@@ -215,7 +230,9 @@ fun ThreadDetailScreen(
             onOpenTerminal = { activeDevSheet = ThreadDevSurfaceSheet.TERMINAL },
             onOpenPullRequests = onOpenPullRequests,
             // RN ThreadHeader.tsx:171-176 "Open git controls" -> ThreadRouteScreen.tsx:674-684 GitOverview on phones.
-            onOpenGitControls = if (environmentId.isNotBlank() && navigator.canOpen(GoatRouteName.GitOverview)) {
+            onOpenGitControls = if (
+                state.localWorkspaceAvailable && environmentId.isNotBlank() && navigator.canOpen(GoatRouteName.GitOverview)
+            ) {
                 { navigator.navigate(GoatRoute.GitOverview(GoatThreadRef(environmentId, threadId))) }
             } else {
                 null
@@ -282,6 +299,11 @@ fun ThreadDetailScreen(
                             onAskDraftChange = viewModel::updateAskDraft,
                             onSubmitAskAnswer = viewModel::submitAskAnswer,
                             onCopyCode = { /* clipboard write handled in component */ },
+                            environmentId = environmentId,
+                            hostCalls = coreClient,
+                            draftQuestionAttachments = state.draftQuestionAttachments,
+                            onQuestionAttachmentsAdded = viewModel::addQuestionAttachments,
+                            onRemoveQuestionAttachment = viewModel::removeQuestionAttachment,
                         )
                     }
                 }
@@ -310,6 +332,7 @@ fun ThreadDetailScreen(
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                 )
             }
+            Wave11FFeedOverlays(wave11f, state.items, listState) // Hook for Wave 11F (N5-201): browser cards, find bar
         }
 
         if (state.outbox.isNotEmpty()) {
@@ -336,6 +359,9 @@ fun ThreadDetailScreen(
                 )
             }
         }
+
+        Wave11FPreviewChips(wave11f) // Hook for Wave 11F (N5-201): RN floating-working-control.tsx:237-241
+        Wave11FDictationControl(wave11f, draftStore, state.title, !state.hasSnapshot || state.isSending, state.draftText, viewModel::updateDraftText, viewModel::sendMessage) // Hook for Wave 11F (N5-201)
 
         HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
 
@@ -365,6 +391,7 @@ fun ThreadDetailScreen(
             },
         )
     }
+    Wave11FBoardSheetHost(wave11f) // Hook for Wave 11F (N5-201): RN MobileBoardHost.tsx
 }
 
 @Composable
@@ -373,6 +400,7 @@ private fun ThreadDetailHeader(
     subtitle: String,
     isStreaming: Boolean,
     onNavigateBack: (() -> Unit)?,
+    trailing: @Composable () -> Unit = {}, // Hook for Wave 11F (N5-201)
 ) {
     val colors = GoatTheme.colors
     Row(
@@ -416,6 +444,7 @@ private fun ThreadDetailHeader(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        trailing() // Hook for Wave 11F (N5-201)
     }
 }
 

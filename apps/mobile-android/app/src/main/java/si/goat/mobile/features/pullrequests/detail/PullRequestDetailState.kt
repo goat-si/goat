@@ -99,6 +99,10 @@ data class PullRequestDetailUiState(
     fun agentReachableFor(task: PullRequestAgentTask): Boolean =
         PullRequestAgentLogic.hasDestination(linkedThreads, task, canAskInNewThread)
 
+    /** [action] can run now: asking is allowed, the action applies, and its task has somewhere to go. */
+    fun agentActionEnabled(action: PullRequestAgentActionItem): Boolean =
+        canAsk && !action.disabled && agentReachableFor(action.task)
+
     /** RN PullRequestRouteScreen.tsx:413-415 (AndroidScreenHeader title/subtitle). */
     val headerTitle: String
         get() = if (connected || environment == null) "#${target.number}" else "#${target.number} \u00B7 Offline"

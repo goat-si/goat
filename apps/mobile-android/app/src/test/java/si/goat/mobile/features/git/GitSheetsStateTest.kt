@@ -31,7 +31,6 @@ import si.goat.mobile.core.GitThreadCapabilities
 import si.goat.mobile.core.GitThreadStatusSnapshot
 import si.goat.mobile.core.GitWorktreeMutationOutcome
 import si.goat.mobile.core.HOST_CALL_NOT_ATTACHED
-import si.goat.mobile.features.pullrequests.data.PullRequestCoreCalls
 import si.goat.mobile.navigation.GoatThreadRef
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -56,7 +55,7 @@ class GitSheetsStateTest {
     @Test
     fun defaultGitHostCallsFailHonestlyAsNotAttached() = runTest(testDispatcher) {
         val unattached = object : GitHostCalls {}
-        val controller = GitOverviewController(ref, unattached, this, prCalls = object : PullRequestCoreCalls {})
+        val controller = GitOverviewController(ref, unattached, this)
         controller.load()
         advanceUntilIdle()
 
@@ -64,7 +63,7 @@ class GitSheetsStateTest {
         val notification = GitActionStateStore.notificationFor(ref)
         assertNotNull(notification)
         assertTrue(notification!!.isError)
-        assertEquals(HOST_CALL_NOT_ATTACHED, notification.description)
+        assertEquals(HOST_CALL_NOT_ATTACHED, notification.description?.resolveEnglish())
     }
 
     @Test
@@ -77,7 +76,7 @@ class GitSheetsStateTest {
                 capabilities = GitThreadCapabilities(gitPullSupported = true),
             ),
         )
-        val controller = GitOverviewController(ref, fake, this, prCalls = object : PullRequestCoreCalls {})
+        val controller = GitOverviewController(ref, fake, this)
         controller.load()
         advanceUntilIdle()
         assertEquals(2, controller.uiState.value.status?.behindCount)
@@ -86,7 +85,7 @@ class GitSheetsStateTest {
         advanceUntilIdle()
         assertEquals(1, fake.pullCalls)
         assertEquals(0, controller.uiState.value.status?.behindCount)
-        assertEquals("Pulled latest on feat/sync", GitActionStateStore.notificationFor(ref)?.title)
+        assertEquals("Pulled latest on feat/sync", GitActionStateStore.notificationFor(ref)?.title?.resolveEnglish())
     }
 
     @Test
@@ -120,7 +119,7 @@ class GitSheetsStateTest {
 
         assertEquals(0, closedCount)
         assertEquals("fix: keep what I typed", controller.uiState.value.commitMessage)
-        assertEquals("Pre-commit hook failed", GitActionStateStore.notificationFor(ref)?.description)
+        assertEquals("Pre-commit hook failed", GitActionStateStore.notificationFor(ref)?.description?.resolveEnglish())
         assertEquals(listOf("src/include.kt"), fake.stackedRequests.last().filePaths)
 
         // Succeed while unfocused -> should NOT close.
@@ -190,8 +189,8 @@ class GitSheetsStateTest {
 
         assertEquals("", controller.uiState.value.worktreeBaseBranch)
         assertEquals(listOf("main", "feat/other-wt"), controller.uiState.value.localBranches.map { it.name })
-        assertEquals("Checked out in this thread", controller.uiState.value.branchSubtitle(pageOne[0]))
-        assertEquals("Checked out in another worktree", controller.uiState.value.branchSubtitle(pageOne[1]))
+        assertEquals("Checked out in this thread", controller.uiState.value.branchSubtitle(pageOne[0]).resolveEnglish())
+        assertEquals("Checked out in another worktree", controller.uiState.value.branchSubtitle(pageOne[1]).resolveEnglish())
         assertFalse(controller.uiState.value.isBranchOccupiedElsewhere(pageOne[0]))
         assertTrue(controller.uiState.value.isBranchOccupiedElsewhere(pageOne[1]))
 
@@ -213,6 +212,10 @@ class GitSheetsStateTest {
         assertEquals(0, closed)
         assertEquals(0, fake.worktreeRequests.size)
         assertEquals(WORKTREE_MOVE_BUSY_MESSAGE, GitActionStateStore.notificationFor(ref)?.description)
+        assertEquals(
+            "This thread has a turn running, and moving it to another worktree would end it. Wait for the turn to finish, or press Stop, then try again.",
+            GitActionStateStore.notificationFor(ref)?.description?.resolveEnglish(),
+        )
 
         // Checkout occupied branch does nothing; checkout available branch succeeds.
         controller.checkoutBranch(pageOne[1], isStillFocused = { true }) { closed += 1 }
@@ -260,8 +263,8 @@ class GitSheetsStateTest {
         val pushConfirm = GitConfirmController(ref, "push", fake, this)
         pushConfirm.load()
         advanceUntilIdle()
-        assertEquals("Push to default branch?", pushConfirm.uiState.value.copy?.title)
-        assertEquals("Push to main", pushConfirm.uiState.value.copy?.continueLabel)
+        assertEquals("Push to default branch?", pushConfirm.uiState.value.copy?.title?.resolveEnglish())
+        assertEquals("Push to main", pushConfirm.uiState.value.copy?.continueLabel?.resolveEnglish())
         var returned = 0
         pushConfirm.moveToFeatureBranchAndContinue { returned += 1 }
         advanceUntilIdle()
@@ -274,7 +277,7 @@ class GitSheetsStateTest {
         val commitPushConfirm = GitConfirmController(ref, "commit_push", fake, this)
         commitPushConfirm.load()
         advanceUntilIdle()
-        assertEquals("Commit & push to default branch?", commitPushConfirm.uiState.value.copy?.title)
+        assertEquals("Commit & push to default branch?", commitPushConfirm.uiState.value.copy?.title?.resolveEnglish())
         commitPushConfirm.moveToFeatureBranchAndContinue { returned += 1 }
         advanceUntilIdle()
         assertEquals(2, returned)

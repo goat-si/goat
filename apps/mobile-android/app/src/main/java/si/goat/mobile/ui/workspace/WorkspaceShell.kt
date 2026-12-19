@@ -61,6 +61,7 @@ import si.goat.mobile.ui.features.inbox.InboxBiometricAuthorizer
 import si.goat.mobile.ui.features.inbox.InboxScreen
 import si.goat.mobile.ui.features.library.LibraryScreen
 import si.goat.mobile.features.voiceinput.GlobalVoiceInputControl
+import si.goat.mobile.features.wave11f.wave11fServicesFor
 import si.goat.mobile.ui.adaptive.AdaptiveWorkspaceRoot
 import si.goat.mobile.ui.components.GoatFloatingDockLayout
 import si.goat.mobile.ui.features.thread.ThreadDraftStore
@@ -109,7 +110,15 @@ fun GoatWorkspaceApp(
     val focusManager = LocalFocusManager.current
     val registry = remember(coreClient, draftStore, isPreviewDemoActive) {
         GoatDestinationRegistry().apply {
-            registerWorkspaceDestinations(coreClient, draftStore, isPreviewDemoActive) { lastOpenedThreadId }
+            // Hook for Wave 11F (N5-201): the host's browser and device stream sources register the two preview routes.
+            val wave11f = wave11fServicesFor(coreClient)
+            registerWorkspaceDestinations(
+                coreClient,
+                draftStore,
+                isPreviewDemoActive,
+                wave11f.remoteBrowserSource,
+                wave11f.devicePreviewSource,
+            ) { lastOpenedThreadId }
         }
     }
     val navigator = remember(navigation, registry) {
