@@ -340,6 +340,13 @@ public final class SettingsProjectOverviewModel {
         finishRemoval()
     }
 
+    /// Snapshot-only state helper showing the in-flight removing UI without holding an open task.
+    func markRemovingForSnapshot() {
+        removalPending = true
+        isRemoving = true
+        removalConfirmation = nil
+    }
+
     public func confirmRemoval() async {
         guard removalPending, let confirmation = removalConfirmation else { return }
         removalConfirmation = nil
