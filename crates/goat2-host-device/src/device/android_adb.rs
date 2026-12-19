@@ -308,7 +308,7 @@ pub async fn hardware_serial(serial: &str) -> Option<String> {
         .remove("ro.serialno")
         .filter(|s| !s.trim().is_empty())
 }
-async fn avd_name(serial: &str) -> Option<String> {
+pub(crate) async fn avd_name(serial: &str) -> Option<String> {
     if !valid_serial(serial) {
         return None;
     }
@@ -478,6 +478,61 @@ pub fn adb_devices_lists_serial(stdout: &str, serial: &str) -> bool {
     stdout
         .lines()
         .any(|line| line.split_whitespace().next() == Some(serial))
+}
+
+/// Whether adb lists `serial` online (state `device`).
+pub(crate) async fn adb_lists_online(serial: &str) -> bool {
+    run_adb(&["devices"], SHORT).await.is_ok_and(|out| {
+        out.status.success()
+            && parse_adb_devices_l(&String::from_utf8_lossy(&out.stdout))
+                .iter()
+                .any(|e| e.serial == serial && e.state == AdbDeviceState::Device)
+    })
+}
+
+/// Bound on each step of the adb server check (connect, reply).
+const ADB_SERVER_PROBE: Duration = Duration::from_millis(500);
+
+/// Why the configured adb server cannot be used, worded so a person can act on it (#6553). `None` when an adb
+/// server answers there or the port is free (adb's own error then tells more).
+pub(crate) async fn adb_server_problem() -> Option<String> {
+    match super::android_env::adb_server_addr() {
+        Ok(addr) => adb_server_problem_at(&addr).await,
+        Err(message) => Some(message),
+    }
+}
+
+pub(crate) async fn adb_server_problem_at(addr: &str) -> Option<String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let socket: std::net::SocketAddr = addr.parse().ok()?;
+    let port = socket.port();
+    let why = match tokio::time::timeout(ADB_SERVER_PROBE, tokio::net::TcpStream::connect(socket))
+        .await
+    {
+        Ok(Ok(mut stream)) => {
+            let answered = tokio::time::timeout(ADB_SERVER_PROBE, async {
+                stream.write_all(b"000chost:version").await.ok()?;
+                let mut status = [0u8; 4];
+                stream.read_exact(&mut status).await.ok()?;
+                Some(status == *b"OKAY")
+            })
+            .await;
+            if matches!(answered, Ok(Some(true))) {
+                return None;
+            }
+            "another program listens there and does not answer as an adb server".to_owned()
+        }
+        // Nothing answers: adb can start its server there unless the port cannot be bound.
+        _ => match std::net::TcpListener::bind(socket) {
+            Ok(_) => return None,
+            Err(err) => super::emulator_port::bind_failure(&err),
+        },
+    };
+    Some(format!(
+        "The adb server port {port} ({addr}) cannot be used: {why}. Set ANDROID_ADB_SERVER_PORT to a free port in \
+         the environment the GOAT host starts with (on Windows a User environment variable, then restart the GOAT 2 \
+         host), or free port {port}."
+    ))
 }
 pub async fn emulator_exited(serial: &str) -> bool {
     if !is_android_emulator_serial(serial) {
@@ -680,6 +735,49 @@ pub async fn cleanup_goat_owned_forwards_set(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #6553: the refusal names the adb server port and why it cannot be used.
+    #[tokio::test]
+    async fn adb_server_check_names_the_port_and_why() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        async fn serve(reply: &'static [u8]) -> String {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap().to_string();
+            tokio::spawn(async move {
+                while let Ok((mut stream, _)) = listener.accept().await {
+                    let mut request = [0u8; 16];
+                    let _ = stream.read_exact(&mut request).await;
+                    let _ = stream.write_all(reply).await;
+                }
+            });
+            addr
+        }
+        let adb = serve(b"OKAY00040029").await;
+        assert_eq!(
+            adb_server_problem_at(&adb).await,
+            None,
+            "an adb server answers"
+        );
+
+        let other = serve(b"HTTP/1.1 400 Bad Request\r\n\r\n").await;
+        let port = other.rsplit_once(':').unwrap().1;
+        let message = adb_server_problem_at(&other).await.expect("not adb");
+        assert!(message.contains(&format!("port {port}")), "{message}");
+        assert!(
+            message.contains("does not answer as an adb server"),
+            "{message}"
+        );
+        assert!(message.contains("ANDROID_ADB_SERVER_PORT"), "{message}");
+
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let free_addr = free.local_addr().unwrap().to_string();
+        drop(free);
+        assert_eq!(
+            adb_server_problem_at(&free_addr).await,
+            None,
+            "a free port: adb's own error tells more"
+        );
+    }
 
     #[tokio::test]
     async fn kill_emulator_refuses_physical_serials_before_running_adb() {

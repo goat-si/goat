@@ -217,8 +217,14 @@ final class Wave12AGoatBotFullTests: XCTestCase {
         var opened: [GoatBotArtifactRef] = []
         viewModel.navigation.openArtifact = { opened.append($0) }
         viewModel.openArtifact(GoatBotFullFixtures.artifact)
-        XCTAssertEqual(viewModel.presentedArtifact, GoatBotFullFixtures.artifact)
-        XCTAssertEqual(opened, [GoatBotFullFixtures.artifact])
+        // The artifact opens on the open chat's machine (pass-7 fix-check: a label is never machine identity).
+        let owned = GoatBotArtifactRef(
+            artifactID: GoatBotFullFixtures.artifact.artifactID, title: GoatBotFullFixtures.artifact.title,
+            version: GoatBotFullFixtures.artifact.version, machineLabel: GoatBotFullFixtures.artifact.machineLabel,
+            machineID: viewModel.bot?.machineID
+        )
+        XCTAssertEqual(viewModel.presentedArtifact, owned)
+        XCTAssertEqual(opened, [owned])
         XCTAssertEqual(GoatBotFullFixtures.artifact.accessibilityLabel, "Open Release notes draft")
     }
 

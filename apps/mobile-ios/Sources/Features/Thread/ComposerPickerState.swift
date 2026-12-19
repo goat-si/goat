@@ -9,56 +9,22 @@ public enum ComposerPickerStage: String, Sendable, Equatable {
     case models
 }
 
-/// Response speed a model can offer. `standard` is the default and stays silent on the composer rail (`PHIL-02`).
-public enum ComposerSpeedLevel: String, CaseIterable, Identifiable, Sendable, Equatable, Hashable {
-    case standard = "Standard"
-    case fast = "Fast"
-    case ultrafast = "Ultrafast"
-
-    public var id: String { rawValue }
-
-    /// Number of filled bolts drawn for this level (`0` for Standard).
-    public var boltCount: Int {
-        switch self {
-        case .standard: return 0
-        case .fast: return 1
-        case .ultrafast: return 2
-        }
-    }
-
-    public var subtitle: String {
-        switch self {
-        case .standard: return "Default speed and price"
-        case .fast: return "Faster replies, higher cost"
-        case .ultrafast: return "Fastest replies, highest cost"
-        }
-    }
-}
-
 /// What a model offers in the picker. Models without explicit traits fall back to `inferred(from:)`.
 public struct ComposerModelTraits: Sendable, Equatable, Hashable {
     /// Reasoning steps in ascending order; empty for models without reasoning levels.
     public var effortLevels: [ReasoningEffortLevel]
     /// The provider's default step (shown with a quiet `Default` tag).
     public var defaultEffort: ReasoningEffortLevel?
-    /// Speed choices; fewer than two means the model offers no speed control.
-    public var speedLevels: [ComposerSpeedLevel]
-    /// Whether the model can run in Persistent (`∞`) mode.
-    public var supportsPersistent: Bool
     /// Whether this model is the host's default model (quiet `Default` tag on its row).
     public var isDefault: Bool
 
     public init(
         effortLevels: [ReasoningEffortLevel],
         defaultEffort: ReasoningEffortLevel? = nil,
-        speedLevels: [ComposerSpeedLevel] = [],
-        supportsPersistent: Bool = false,
         isDefault: Bool = false
     ) {
         self.effortLevels = effortLevels
         self.defaultEffort = defaultEffort
-        self.speedLevels = speedLevels
-        self.supportsPersistent = supportsPersistent
         self.isDefault = isDefault
     }
 
@@ -74,19 +40,11 @@ public struct ComposerModelTraits: Sendable, Equatable, Hashable {
     }
 }
 
-/// Picker choices that `ComposerConfiguration` does not carry yet (speed, Persistent, favorites).
+/// Favorites the configuration does not carry. Speed and Persistent live on `optionSelections`.
 public struct ComposerPickerExtras: Sendable, Equatable, Hashable {
-    public var speed: ComposerSpeedLevel
-    public var isPersistent: Bool
     public var favoriteModelIDs: Set<String>
 
-    public init(
-        speed: ComposerSpeedLevel = .standard,
-        isPersistent: Bool = false,
-        favoriteModelIDs: Set<String> = []
-    ) {
-        self.speed = speed
-        self.isPersistent = isPersistent
+    public init(favoriteModelIDs: Set<String> = []) {
         self.favoriteModelIDs = favoriteModelIDs
     }
 }
@@ -122,7 +80,6 @@ public struct ComposerPickerState: Sendable, Equatable {
         self.stage = stage
         self.searchQuery = ""
         self.chosenTab = nil
-        normalizeExtras()
     }
 
     // MARK: Stage
@@ -239,13 +196,15 @@ public struct ComposerPickerState: Sendable, Equatable {
             config.effort = next.defaultEffort.flatMap { next.effortLevels.contains($0) ? $0 : nil }
                 ?? next.effortLevels[next.effortLevels.count - 1]
         }
-        normalizeExtras()
-    }
-
-    private mutating func normalizeExtras() {
-        let current = activeTraits
-        if !current.speedLevels.contains(extras.speed) { extras.speed = .standard }
-        if !current.supportsPersistent { extras.isPersistent = false }
+        config.runtimeMode = ComposerRuntimeOptions.displayed(
+            current: config.runtimeMode,
+            choices: ComposerRuntimeOptions.choices(for: model),
+            canUpdate: true
+        )
+        if !ComposerProviderOptions.showsInteractionMode(for: model) {
+            config.interactionMode = .build
+        }
+        config.optionSelections = ComposerProviderOptions.selections(validOn: model, from: config.optionSelections)
     }
 
     // MARK: Effort
@@ -278,16 +237,16 @@ public struct ComposerPickerState: Sendable, Equatable {
     }
 
     /// Persistent keeps the chosen step but shows the slider quiet until the person picks a step again.
-    public var isSliderDimmed: Bool { !isEffortAvailable || extras.isPersistent }
+    public var isSliderDimmed: Bool { !isEffortAvailable || isPersistent }
 
     public var effortTitle: String {
-        if extras.isPersistent { return "Persistent" }
+        if isPersistent { return "Persistent" }
         guard let index = sliderIndex else { return "Standard" }
         return activeTraits.effortLevels[index].rawValue
     }
 
     public var showsDefaultTag: Bool {
-        isEffortAvailable && !extras.isPersistent && activeTraits.defaultEffort == config.effort
+        isEffortAvailable && !isPersistent && activeTraits.defaultEffort == config.effort
     }
 
     public var effortUnavailableNote: String? {
@@ -300,7 +259,9 @@ public struct ComposerPickerState: Sendable, Equatable {
     public mutating func setEffort(_ level: ReasoningEffortLevel) {
         guard isEffortAvailable, activeTraits.effortLevels.contains(level) else { return }
         config.effort = level
-        extras.isPersistent = false
+        if showsPersistentButton && isPersistent {
+            upsert(ProviderOptionSelection(id: "persistenceMode", value: .bool(false)))
+        }
     }
 
     public mutating func setEffort(index: Int) {
@@ -309,47 +270,117 @@ public struct ComposerPickerState: Sendable, Equatable {
         setEffort(steps[index])
     }
 
-    // MARK: Speed, Persistent, mode
+    // MARK: Speed, Persistent, runtime, options
 
-    public var availableSpeeds: [ComposerSpeedLevel] {
-        activeTraits.speedLevels
+    public var speedMenu: ComposerSpeedMenuModel? {
+        ComposerSpeedMenuModel.derive(
+            descriptors: selectedModel?.optionDescriptors ?? [],
+            selections: config.optionSelections
+        )
     }
 
-    public var showsSpeedControl: Bool { availableSpeeds.count > 1 }
+    public var showsSpeedControl: Bool { speedMenu != nil }
 
-    public mutating func setSpeed(_ level: ComposerSpeedLevel) {
-        guard showsSpeedControl, availableSpeeds.contains(level) else { return }
-        extras.speed = level
+    /// Standard when the model has no speed descriptor (`thread-settings-traits-model.ts:61-113`).
+    public var speedLevel: ComposerSpeedTier { speedMenu?.level ?? .standard }
+
+    public mutating func setSpeed(choiceID: String) {
+        guard let change = speedMenu?.change(for: choiceID) else { return }
+        upsert(change)
     }
 
-    public var showsPersistentButton: Bool { activeTraits.supportsPersistent }
+    public var showsPersistentButton: Bool {
+        ComposerProviderOptions.showsPersistence(selectedModel?.optionDescriptors ?? [])
+    }
+
+    public var isPersistent: Bool {
+        ComposerProviderOptions.isPersistent(
+            descriptors: selectedModel?.optionDescriptors ?? [],
+            selections: config.optionSelections
+        )
+    }
 
     public mutating func togglePersistent() {
         guard showsPersistentButton else { return }
-        extras.isPersistent.toggle()
+        upsert(ProviderOptionSelection(id: "persistenceMode", value: .bool(!isPersistent)))
     }
 
-    public mutating func setMode(_ mode: AgentExecutionMode) {
-        config.mode = mode
+    public var runtimeChoices: [ComposerRuntimeOptions.Choice] {
+        ComposerRuntimeOptions.choices(for: selectedModel)
     }
 
-    /// One quiet dot on the options corner while an option differs from its default (`PHIL-02`).
+    public var displayedRuntime: ComposerRuntimeMode {
+        ComposerRuntimeOptions.displayed(current: config.runtimeMode, choices: runtimeChoices, canUpdate: true)
+    }
+
+    public var runtimeLabel: String {
+        runtimeChoices.first { $0.mode == displayedRuntime }?.label ?? displayedRuntime.label
+    }
+
+    public mutating func setRuntime(_ mode: ComposerRuntimeMode) {
+        guard runtimeChoices.contains(where: { $0.mode == mode }) else { return }
+        config.runtimeMode = mode
+    }
+
+    public var showsInteractionMode: Bool {
+        ComposerProviderOptions.showsInteractionMode(for: selectedModel)
+    }
+
+    public mutating func setInteractionMode(_ mode: ComposerInteractionMode) {
+        guard showsInteractionMode else { return }
+        config.interactionMode = mode
+    }
+
+    public var extraDescriptors: [ProviderOptionDescriptor] {
+        ComposerProviderOptions.extraDescriptors(
+            descriptors: selectedModel?.optionDescriptors ?? [],
+            selections: config.optionSelections
+        )
+    }
+
+    public var optionsSummary: String {
+        ComposerProviderOptions.optionsSummary(descriptors: extraDescriptors, selections: config.optionSelections)
+    }
+
+    public var optionsFooterLabel: String {
+        ComposerProviderOptions.footerLabel(for: optionsSummary)
+    }
+
+    /// One quiet dot while a non-default option or a non-default runtime is selected (`PHIL-02`).
     public var optionsDeviateFromDefault: Bool {
-        config.mode != ComposerConfiguration().mode
+        !optionsSummary.isEmpty || config.runtimeMode != ComposerRuntimeMode.defaultMode
+    }
+
+    public mutating func setOption(id: String, value: ProviderOptionValue) {
+        guard let descriptor = extraDescriptors.first(where: { $0.id == id }) else { return }
+        switch (descriptor.kind, value) {
+        case (.boolean, .bool):
+            upsert(ProviderOptionSelection(id: id, value: value))
+        case (.select(let options, _, let injected), .string(let raw)):
+            guard options.contains(where: { $0.id == raw }), !injected.contains(raw) else { return }
+            upsert(ProviderOptionSelection(id: id, value: value))
+        default:
+            return
+        }
+    }
+
+    private mutating func upsert(_ selection: ProviderOptionSelection) {
+        if let index = config.optionSelections.firstIndex(where: { $0.id == selection.id }) {
+            config.optionSelections[index] = selection
+        } else {
+            config.optionSelections.append(selection)
+        }
     }
 }
 
-/// One presentation of the picker: the live state plus what the person actually changed.
+/// One presentation of the picker.
 ///
 /// The sheet can open while the thread is still loading, so the parent's configuration may arrive after the
-/// sheet's state was created. Until the person edits something, `reconcile` follows the parent; a close
-/// without edits saves nothing, and a second close never saves twice.
+/// sheet's state was created. Until the person edits something, `reconcile` follows the parent. A setting
+/// change is returned immediately for apply-on-tap. Navigation, search and favorites are not settings.
 public struct ComposerPickerSession: Sendable, Equatable {
     public private(set) var state: ComposerPickerState
-    public private(set) var baselineConfig: ComposerConfiguration
-    public private(set) var baselineExtras: ComposerPickerExtras
     public private(set) var hasUserEdits: Bool = false
-    public private(set) var isCommitted: Bool = false
 
     public init(
         models: [ComposerModelOption],
@@ -359,29 +390,25 @@ public struct ComposerPickerSession: Sendable, Equatable {
         stage: ComposerPickerStage = .effort
     ) {
         self.state = ComposerPickerState(models: models, config: config, traits: traits, extras: extras, stage: stage)
-        self.baselineConfig = config
-        self.baselineExtras = extras
     }
 
-    /// Applies a state change from the views. Model, effort, mode, speed and Persistent count as edits; the stage,
-    /// dock tab, search text and favorites do not.
-    public mutating func update(_ next: ComposerPickerState) {
-        if next.config != state.config
-            || next.extras.speed != state.extras.speed
-            || next.extras.isPersistent != state.extras.isPersistent {
-            hasUserEdits = true
-        }
+    /// Model, effort, runtime, speed, options and Persistent return the configuration to save now.
+    @discardableResult
+    public mutating func update(_ next: ComposerPickerState) -> ComposerConfiguration? {
+        let changed = next.config != state.config
+        if changed { hasUserEdits = true }
         state = next
+        return changed ? state.config : nil
     }
 
-    /// Follows new parent inputs (late load, host refresh) while the person has not edited anything yet.
+    /// Follows new parent inputs (late load, host refresh, a failed write's rollback). Apply-on-tap makes the parent
+    /// configuration the source of truth, so this follows it even after edits; stage, search, tab and favorites stay.
     public mutating func reconcile(
         models: [ComposerModelOption],
         config: ComposerConfiguration,
         traits: [String: ComposerModelTraits],
         extras: ComposerPickerExtras
     ) {
-        guard !hasUserEdits, !isCommitted else { return }
         var favorites = state.extras.favoriteModelIDs
         favorites.formUnion(extras.favoriteModelIDs)
         var merged = extras
@@ -394,27 +421,15 @@ public struct ComposerPickerSession: Sendable, Equatable {
             next.chosenTab = state.chosenTab
         }
         state = next
-        baselineConfig = config
-        baselineExtras = extras
-    }
-
-    /// What to save when the sheet closes: `nil` parts mean nothing to save. Only the first call returns changes.
-    public mutating func commit() -> (config: ComposerConfiguration?, extras: ComposerPickerExtras?) {
-        guard !isCommitted else { return (nil, nil) }
-        isCommitted = true
-        guard hasUserEdits else { return (nil, nil) }
-        let config = state.config != baselineConfig ? state.config : nil
-        let changedExtras = state.extras.speed != baselineExtras.speed
-            || state.extras.isPersistent != baselineExtras.isPersistent
-        return (config, changedExtras ? state.extras : nil)
     }
 }
+
 
 /// Fixed sheet geometry: heights depend on the stage only, never on the model or its options (`PHIL-04`).
 public enum ComposerPickerLayout {
     /// Stage 1 compact effort sheet height (header, slider with labels, note line, footer, home inset).
     public static let effortStageHeight: CGFloat = 300
-    /// Sheet top corner radius (`DESIGN.md` §10.2 Bottom Sheets).
+    /// Sheet top corner radius (`DESIGN.md` section 10.2 Bottom Sheets).
     public static let sheetCornerRadius: CGFloat = 20
     /// Model list hero card radius (concentric with the 20pt sheet).
     public static let heroCardRadius: CGFloat = 20
@@ -422,31 +437,32 @@ public enum ComposerPickerLayout {
     public static let cornerSlot: CGFloat = 44
 }
 
-/// The closed composer rail's fused model phrase: `[⚡] [provider] Model Effort-or-∞` (`PHIL-02`, `PHIL-06`).
+/// The closed composer rail phrase: provider, name, speed bolts, and the effort word.
+/// RN ComposerModelControl.tsx:48-59 and 154-197: infinity replaces the effort word only while persistent.
 public struct ComposerRailPhrase: Sendable, Equatable {
     public let boltCount: Int
     public let providerLabel: String?
     public let modelLabel: String
     public let effortLabel: String?
-    public let modeLabel: String?
     public let isPersistent: Bool
 
     public init(
         config: ComposerConfiguration,
-        extras: ComposerPickerExtras = ComposerPickerExtras(),
+        descriptors: [ProviderOptionDescriptor] = [],
         supportsEffort: Bool,
         providerLabel: String? = nil
     ) {
-        self.boltCount = extras.speed.boltCount
+        let speed = ComposerSpeedMenuModel.derive(descriptors: descriptors, selections: config.optionSelections)
+        self.boltCount = speed?.level.boltCount ?? 0
         self.providerLabel = providerLabel
         self.modelLabel = config.modelLabel
-        self.isPersistent = extras.isPersistent
-        if extras.isPersistent {
+        let persistent = ComposerProviderOptions.isPersistent(descriptors: descriptors, selections: config.optionSelections)
+        self.isPersistent = persistent
+        if persistent {
             self.effortLabel = "∞"
         } else {
             self.effortLabel = supportsEffort ? config.effort.rawValue : nil
         }
-        self.modeLabel = config.mode == ComposerConfiguration().mode ? nil : config.mode.rawValue
     }
 
     public var accessibilityLabel: String {
@@ -458,7 +474,6 @@ public struct ComposerRailPhrase: Sendable, Equatable {
         }
         if boltCount == 1 { parts.append("Fast speed") }
         if boltCount >= 2 { parts.append("Ultrafast speed") }
-        if let modeLabel { parts.append("\(modeLabel) mode") }
         return parts.joined(separator: ", ")
     }
 }

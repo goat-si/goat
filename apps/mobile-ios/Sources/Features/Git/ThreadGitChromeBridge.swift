@@ -1,0 +1,131 @@
+import Foundation
+
+/// Action closures produced by the Git lane (S10) so the Thread Chrome lane (`ThreadChromeDestinations.routed`)
+/// can wire `.gitConfirm`, host Git runs, pull, and in-app `.pullRequest` navigation in one line without
+/// coupling `Features/Workspace` to Git ViewModel internals (P7T2a-06, P7T1b-05).
+@MainActor
+public struct ThreadGitChromeActions {
+    public let openChangeRequest: ((String) -> Bool)?
+    public let pullBranch: (() -> Void)?
+    public let runGitAction: ((ThreadGitStackedAction) -> Void)?
+    public let confirmGitAction: ((ThreadGitStackedAction) -> Void)?
+
+    public init(
+        openChangeRequest: ((String) -> Bool)?,
+        pullBranch: (() -> Void)?,
+        runGitAction: ((ThreadGitStackedAction) -> Void)?,
+        confirmGitAction: ((ThreadGitStackedAction) -> Void)?
+    ) {
+        self.openChangeRequest = openChangeRequest
+        self.pullBranch = pullBranch
+        self.runGitAction = runGitAction
+        self.confirmGitAction = confirmGitAction
+    }
+}
+
+/// Pure bridge & menu-liveness helpers shared with the Thread Chrome lane (P7T2a-06, P7T1b-05).
+public enum ThreadGitChromeBridge {
+    /// Builds the thread-header Git actions backed by `GoatNavigator` and `GoatCoreClientProtocol`.
+    /// Every route-backed action is `nil` until its destination is registered (`canDraw`), so no dead button appears.
+    @MainActor
+    public static func actions(
+        for thread: GoatThreadRef,
+        projectId: String?,
+        navigator: GoatNavigator,
+        client: any GoatCoreClientProtocol,
+        feedbackStore: ThreadGitActionFeedbackStore = .shared
+    ) -> ThreadGitChromeActions {
+        let confirmRoute = GoatRoute.gitConfirm(thread, confirmAction: .push)
+        let confirmGitAction: ((ThreadGitStackedAction) -> Void)? = navigator.registry.canDraw(confirmRoute)
+            ? { stacked in
+                guard let confirm = stacked.confirmAction else { return }
+                let target = GoatRoute.gitConfirm(thread, confirmAction: confirm)
+                if navigator.registry.canDraw(target) {
+                    navigator.navigate(target)
+                }
+            }
+            : nil
+
+        let trimmedProjectId = projectId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let openChangeRequest: ((String) -> Bool)?
+        if navigator.canOpen(.pullRequest), let trimmedProjectId, !trimmedProjectId.isEmpty {
+            openChangeRequest = { rawURL in
+                guard let route = PullRequestLinkParser.route(
+                    fromURL: rawURL,
+                    environmentId: thread.environmentId,
+                    projectId: trimmedProjectId,
+                    threadId: thread.threadId
+                ),
+                ThreadGitPullRequestRouting.canOpen(route: route, navigator: navigator) else {
+                    return false
+                }
+                navigator.navigate(route)
+                return true
+            }
+        } else {
+            openChangeRequest = nil
+        }
+
+        let pullBranch: () -> Void = {
+            Task { @MainActor in
+                feedbackStore.dismiss(for: thread)
+                do {
+                    _ = try await client.pullThreadGitBranch(thread: thread)
+                } catch is CancellationError {
+                    return
+                } catch {
+                    feedbackStore.recordFailure(
+                        title: "Pull failed",
+                        description: error.localizedDescription,
+                        for: thread
+                    )
+                }
+            }
+        }
+
+        let runGitAction: (ThreadGitStackedAction) -> Void = { stacked in
+            Task { @MainActor in
+                feedbackStore.dismiss(for: thread)
+                do {
+                    _ = try await client.runThreadGitAction(
+                        thread: thread,
+                        input: ThreadGitActionRequest(action: stacked)
+                    )
+                } catch is CancellationError {
+                    return
+                } catch {
+                    feedbackStore.recordFailure(
+                        title: "Git action failed",
+                        description: error.localizedDescription,
+                        for: thread
+                    )
+                }
+            }
+        }
+
+        return ThreadGitChromeActions(
+            openChangeRequest: openChangeRequest,
+            pullBranch: pullBranch,
+            runGitAction: runGitAction,
+            confirmGitAction: confirmGitAction
+        )
+    }
+
+    /// Returns `true` iff at least one menu entry in the Git toolbar menu is enabled and wired (P7T1b-05).
+    public static func hasActionableGitMenuEntry(
+        isRepo: Bool,
+        hasThread: Bool = true,
+        quickActionDisabled: Bool,
+        canOpenQuickAction: Bool,
+        canOpenReview: Bool,
+        canOpenGitOverview: Bool,
+        mergeBackAvailable: Bool,
+        canMergeBack: Bool
+    ) -> Bool {
+        if !quickActionDisabled && canOpenQuickAction { return true }
+        if isRepo && hasThread && canOpenReview { return true }
+        if hasThread && canOpenGitOverview { return true }
+        if mergeBackAvailable && canMergeBack { return true }
+        return false
+    }
+}

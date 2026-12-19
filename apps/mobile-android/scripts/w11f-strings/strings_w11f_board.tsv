@@ -1,0 +1,51 @@
+# Wave 11F Thread Board string resources (RN truth: apps/mobile/src/features/board/* & lib/threadBoardEntry.ts)
+w11f_board_title	Board
+w11f_board_close	Close board
+w11f_board_read_only	Read-only
+w11f_board_loading	Loading
+w11f_board_try_again	Try again
+w11f_board_channel_all	All
+w11f_board_activity	Activity
+w11f_board_no_updates_in_channel	No updates in #{channel}. Select All to see other channels.
+w11f_board_needs_you	Needs you
+w11f_board_nothing_needs_attention	Nothing needs your attention.
+w11f_board_left_or_finished_count	Left or finished · {count}
+w11f_board_resolving	Resolving…
+w11f_board_clear_all	Clear all
+w11f_board_left_the_board	Left the board
+w11f_board_finished	Finished
+w11f_board_update_unavailable	This update is unavailable.
+w11f_board_go_to_seq	Go to #{seq}
+w11f_board_resolve	Resolve
+w11f_board_quick_steer	Quick steer
+w11f_board_resume	Resume
+w11f_board_hold	Hold
+w11f_board_steer_held	Sending is on hold. Your draft is saved.
+w11f_board_send_guidance_to	Send guidance to {name}
+w11f_board_steer_placeholder	What should change?
+w11f_board_sending	Sending...
+w11f_board_send	Send
+w11f_board_goal	Goal
+w11f_board_outcomes	Outcomes
+w11f_board_show_all_outcomes	Show all outcomes
+w11f_board_read_only_notice	This board is read-only.
+w11f_board_add_outcome	Add outcome
+w11f_board_members	Members
+w11f_board_status_working	Working
+w11f_board_status_done	Done
+w11f_board_status_waiting	Waiting
+w11f_board_status_muted	Muted
+w11f_board_plan_conflict	The plan changed. Review it before saving.
+w11f_board_resolve_forbidden	Update GOAT on the machine that owns this board to clear items from here.
+w11f_board_resolve_failed	Couldn't clear this item. Try again.
+w11f_board_steer_departed	{name} is no longer on this board. Choose who should get this message.
+w11f_board_need_you_count	{count} need you
+w11f_board_active_count	{count} active
+w11f_board_remote_outdated	Update GOAT on {machine}
+w11f_board_remote_unavailable	{machine} is unavailable
+w11f_board_join_confirm_title	Join the board for {title}?
+w11f_board_cancel	Cancel
+w11f_board_join	Join board
+w11f_board_handoff_details	Handoff details
+w11f_board_open_thread	Open thread
+w11f_board_back	Back

@@ -1,4 +1,7 @@
-import type { ScheduledTaskSchedule } from "@goat2/contracts-rs";
+import type {
+  ScheduledTaskSchedule,
+  ScheduledTaskWebhookDelivery,
+} from "@goat2/contracts-rs";
 import type { HostClient } from "../../host/client.ts";
 import { webT } from "../../i18n/index.ts";
 import type { CommandBody, CommandResult } from "../../host/wire.ts";
@@ -12,11 +15,40 @@ import {
   type RoutineLastRunStatus,
   type RoutineNotificationPolicy,
   type RoutineSchedule,
+  type RoutineWebhookSchedule,
   type RoutinesListResult,
   type RoutinesMutationResult,
   type RoutinesStorePort,
   type UpdateRoutineInput,
+  type WebhookDeliveriesListResult,
 } from "./types.ts";
+import {
+  buildReplacementSigningSecretSchedule,
+  capturedSampleFromDelivery,
+  extractUrlTokenFromHookEndpoint,
+  hasMismatchedWebhookTaskId,
+  parseWebhookDedupe,
+  parseWebhookEncoding,
+  parseWebhookFilters,
+  parseWebhookScheme,
+  presetFromWebhookAuth,
+  resolveWebhookUrl,
+  toWireWebhookSchedule,
+} from "./webhookHostCodec.ts";
+import {
+  hasExplicitFailureSignal,
+  inferWebhookPreset,
+  isOwnerWebhookDeliveryId,
+  parseWebhookCapturedSample,
+  parseWebhookDeliveriesPayload,
+  parseWebhookDeliveryRecord,
+  parseWebhookReplayPayload,
+  parseWebhookSecretRotatePayload,
+  parseWebhookTestEventPayload,
+  type WebhookDeliveryRecord,
+  type WebhookSecretRotateResult,
+  type WebhookTestEventResult,
+} from "./webhookPresets.ts";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -77,16 +109,123 @@ function parseSchedule(raw: unknown, taskRaw: Record<string, unknown>): RoutineS
       taskRaw.webhookSignature === "set" ||
       sigObj?.secretSet === true ||
       raw.signatureSet === true;
+    const signatureRequired =
+      typeof sigObj?.required === "boolean" ? sigObj.required : undefined;
+    const signatureSecretRef =
+      asString(sigObj?.secretRef) ??
+      asString(taskRaw.webhookSignatureSecretRef) ??
+      asString(raw.signatureSecretRef);
     const signatureHeader = asString(sigObj?.header) ?? asString(raw.signatureHeader);
-    const webhookUrl = asString(taskRaw.webhookUrl) ?? asString(raw.webhookUrl);
+    const signaturePrefix =
+      typeof sigObj?.prefix === "string" && sigObj.prefix.length > 0
+        ? sigObj.prefix
+        : typeof raw.signaturePrefix === "string" && raw.signaturePrefix.length > 0
+          ? raw.signaturePrefix
+          : null;
+    const signatureEncoding =
+      parseWebhookEncoding(sigObj?.encoding) ?? parseWebhookEncoding(raw.signatureEncoding);
+    const timestampHeader =
+      asString(sigObj?.timestampHeader) ??
+      asString(raw.timestampHeader) ??
+      asString(raw.timestamp_header);
+    const scheme =
+      parseWebhookScheme(taskRaw.webhookAuth) ??
+      parseWebhookScheme(raw.scheme) ??
+      parseWebhookScheme(sigObj?.scheme) ??
+      parseWebhookScheme(taskRaw.webhookScheme);
+    const authPreset = presetFromWebhookAuth(taskRaw.webhookAuth);
+    const rawPreset =
+      asString(raw.preset) ?? asString(taskRaw.webhookPreset) ?? authPreset;
+    const rawWebhookPath = asString(taskRaw.webhookPath) ?? asString(raw.webhookPath);
+    const webhookUrl = resolveWebhookUrl(
+      asString(taskRaw.webhookUrl) ?? asString(raw.webhookUrl),
+      rawWebhookPath,
+    );
     const webhookUrlUnavailableReason =
       asString(taskRaw.webhookUrlUnavailableReason) ?? asString(raw.webhookUrlUnavailableReason);
+    const secretPreview =
+      asString(taskRaw.webhookSecretPreview) ??
+      asString(taskRaw.webhook_secret_preview) ??
+      asString(raw.secretPreview) ??
+      asString(raw.secret_preview);
+    const secret =
+      asString(taskRaw.webhookSecret) ??
+      asString(taskRaw.webhook_secret) ??
+      asString(raw.secret);
+    const isUrlTokenAuth =
+      taskRaw.webhookAuth === "url_token" ||
+      (scheme === "BearerOrPathSecret" && !signatureSet);
+    const extractedUrlToken = isUrlTokenAuth
+      ? extractUrlTokenFromHookEndpoint(rawWebhookPath ?? webhookUrl)
+      : null;
+    const bearerToken =
+      asString(taskRaw.webhookBearerToken) ??
+      asString(taskRaw.webhook_bearer_token) ??
+      asString(taskRaw.webhookToken) ??
+      asString(taskRaw.webhook_token) ??
+      asString(raw.bearerToken) ??
+      asString(raw.bearer_token) ??
+      extractedUrlToken;
+    const maxDeliveryAgeMinutes =
+      typeof raw.maxDeliveryAgeMinutes === "number" && Number.isFinite(raw.maxDeliveryAgeMinutes)
+        ? raw.maxDeliveryAgeMinutes
+        : undefined;
+    const dedupe = parseWebhookDedupe(raw.dedupe);
+    const allowChecksWithoutPullRequest =
+      typeof raw.allowChecksWithoutPullRequest === "boolean"
+        ? raw.allowChecksWithoutPullRequest
+        : undefined;
+    const filters = parseWebhookFilters(raw.filters);
+    const captureModeRaw =
+      raw.captureMode ?? raw.capture_mode ?? taskRaw.captureMode ?? taskRaw.capture_mode;
+    const captureMode = typeof captureModeRaw === "boolean" ? captureModeRaw : undefined;
+    const capturedSample = parseWebhookCapturedSample(
+      raw.capturedSample ??
+        raw.captured_sample ??
+        taskRaw.capturedSample ??
+        taskRaw.captured_sample ??
+        taskRaw.lastCapturedPayload ??
+        taskRaw.last_captured_payload,
+    );
+    const hasExtendedPresetSignal =
+      rawPreset !== null ||
+      scheme !== null ||
+      signaturePrefix !== null ||
+      signatureEncoding !== null ||
+      timestampHeader !== null;
+    const preset = hasExtendedPresetSignal
+      ? inferWebhookPreset({
+          preset: rawPreset,
+          scheme,
+          signatureSet,
+          signatureHeader,
+          signaturePrefix,
+          signatureEncoding,
+          timestampHeader,
+        })
+      : undefined;
     return {
       type: "webhook",
       signatureSet,
+      ...(preset ? { preset } : {}),
+      ...(scheme ? { scheme } : {}),
+      ...(signatureRequired !== undefined ? { signatureRequired } : {}),
+      ...(signatureSecretRef ? { signatureSecretRef } : {}),
       ...(signatureHeader ? { signatureHeader } : {}),
+      ...(signaturePrefix ? { signaturePrefix } : {}),
+      ...(signatureEncoding ? { signatureEncoding } : {}),
+      ...(timestampHeader ? { timestampHeader } : {}),
       ...(webhookUrl ? { webhookUrl } : {}),
       ...(webhookUrlUnavailableReason ? { webhookUrlUnavailableReason } : {}),
+      ...(secretPreview ? { secretPreview } : {}),
+      ...(secret ? { secret } : {}),
+      ...(bearerToken ? { bearerToken } : {}),
+      ...(maxDeliveryAgeMinutes !== undefined ? { maxDeliveryAgeMinutes } : {}),
+      ...(dedupe ? { dedupe } : {}),
+      ...(allowChecksWithoutPullRequest !== undefined ? { allowChecksWithoutPullRequest } : {}),
+      ...(filters ? { filters } : {}),
+      ...(captureMode !== undefined ? { captureMode } : {}),
+      ...(capturedSample ? { capturedSample } : {}),
     };
   }
   return null;
@@ -107,18 +246,7 @@ function toWireSchedule(schedule: RoutineSchedule): ScheduledTaskSchedule {
       ...(weekdays ? { weekdays } : {}),
     };
   }
-  const signatureHeader = asString(schedule.signatureHeader);
-  return {
-    type: "webhook",
-    ...(signatureHeader
-      ? {
-          signature: {
-            header: signatureHeader,
-            secretSet: Boolean(schedule.signatureSet),
-          },
-        }
-      : {}),
-  };
+  return toWireWebhookSchedule(schedule);
 }
 
 function parseRoutineEntry(raw: unknown): RoutineEntry | null {
@@ -258,6 +386,24 @@ function sendRoutineCommand(
   payload: CommandBody,
 ): Promise<CommandResult> {
   return client.command(payload);
+}
+
+async function fetchWebhookDeliveryDetail(
+  client: HostClient,
+  scheduledTaskId: string,
+  deliveryId: string,
+): Promise<{ readonly raw: ScheduledTaskWebhookDelivery; readonly parsed: WebhookDeliveryRecord } | null> {
+  const detailResult = await sendRoutineCommand(client, {
+    type: "list_webhook_deliveries",
+    scheduledTaskId,
+    deliveryId,
+  });
+  if (!detailResult.ok || !Array.isArray(detailResult.value?.webhookDeliveries)) return null;
+  const rows = detailResult.value.webhookDeliveries;
+  const matched = rows.find((row) => row.id === deliveryId && row.taskId === scheduledTaskId);
+  if (!matched) return null;
+  const parsed = parseWebhookDeliveryRecord(matched);
+  return parsed ? { raw: matched, parsed } : null;
 }
 
 /**
@@ -451,6 +597,358 @@ export function createHostRoutinesStore(client: HostClient | null): RoutinesStor
         };
       }
       return { ok: true };
+    },
+
+    async rotateWebhookSecret(
+      id: string,
+    ): Promise<RoutinesMutationResult<WebhookSecretRotateResult>> {
+      if (!client || client.getSnapshot().connection !== "open") {
+        return { ok: false, message: webT("settings.routines.error.notConnected"), code: "unavailable" };
+      }
+      const result = await sendRoutineCommand(client, {
+        type: "rotate_webhook_token",
+        scheduledTaskId: id,
+      });
+      if (!result.ok) {
+        return {
+          ok: false,
+          message: result.error?.message ?? webT("settings.routines.webhook.rotateError"),
+          code: mutationErrorCode(result),
+        };
+      }
+      if (
+        hasMismatchedWebhookTaskId(result.value, id) ||
+        hasExplicitFailureSignal(result.value)
+      ) {
+        return {
+          ok: false,
+          message: webT("settings.routines.webhook.rotateError"),
+          code: "error",
+        };
+      }
+      const view = result.value?.scheduledTask;
+      if (view !== undefined) {
+        const updated = parseRoutineEntry(view);
+        if (!updated || updated.id !== id || updated.schedule.type !== "webhook") {
+          return {
+            ok: false,
+            message: webT("settings.routines.webhook.rotateError"),
+            code: "error",
+          };
+        }
+        const rotated: WebhookSecretRotateResult = {
+          secretPreview: updated.schedule.secretPreview ?? null,
+          secret: updated.schedule.secret ?? null,
+          bearerToken: updated.schedule.bearerToken ?? null,
+          webhookUrl: updated.schedule.webhookUrl ?? null,
+          rotatedAt: null,
+        };
+        const confirmed =
+          rotated.webhookUrl !== null ||
+          rotated.bearerToken !== null ||
+          rotated.secret !== null ||
+          rotated.secretPreview !== null;
+        if (!confirmed) {
+          return {
+            ok: false,
+            message: webT("settings.routines.webhook.rotateError"),
+            code: "error",
+          };
+        }
+        return { ok: true, routine: rotated };
+      }
+      const parsed = parseWebhookSecretRotatePayload(result.value);
+      const confirmed =
+        parsed.secret !== null ||
+        parsed.secretPreview !== null ||
+        parsed.bearerToken !== null ||
+        parsed.webhookUrl !== null ||
+        parsed.rotatedAt !== null;
+      if (!confirmed) {
+        return {
+          ok: false,
+          message: webT("settings.routines.webhook.rotateError"),
+          code: "error",
+        };
+      }
+      return { ok: true, routine: parsed };
+    },
+
+    async replaceWebhookSigningSecret(
+      id: string,
+      secret: string,
+      schedule: RoutineWebhookSchedule,
+    ): Promise<RoutinesMutationResult<RoutineEntry>> {
+      if (!client || client.getSnapshot().connection !== "open") {
+        return { ok: false, message: webT("settings.routines.error.notConnected"), code: "unavailable" };
+      }
+      const built = buildReplacementSigningSecretSchedule(schedule, secret);
+      if (!built.ok) {
+        const message =
+          built.reason === "required"
+            ? webT("settings.routines.webhook.signingSecretRequiredError")
+            : built.reason === "base64"
+              ? webT("settings.routines.webhook.signingSecretBase64Error")
+              : webT("settings.routines.webhook.replaceSecretError");
+        return { ok: false, message, code: "invalid_request" };
+      }
+      const result = await sendRoutineCommand(client, {
+        type: "update_scheduled_task",
+        scheduledTaskId: id,
+        schedule: built.wireSchedule,
+      });
+      if (!result.ok) {
+        return {
+          ok: false,
+          message: result.error?.message ?? webT("settings.routines.webhook.replaceSecretError"),
+          code: mutationErrorCode(result),
+        };
+      }
+      const view = result.value?.scheduledTask;
+      if (!view) {
+        return {
+          ok: false,
+          message: webT("settings.routines.webhook.replaceSecretError"),
+          code: "error",
+        };
+      }
+      const parsed = parseRoutineEntry(view);
+      if (
+        !parsed ||
+        parsed.id !== id ||
+        parsed.schedule.type !== "webhook" ||
+        !parsed.schedule.signatureSet
+      ) {
+        return {
+          ok: false,
+          message: webT("settings.routines.webhook.replaceSecretError"),
+          code: "error",
+        };
+      }
+      return { ok: true, routine: parsed };
+    },
+
+    async setWebhookCaptureMode(
+      id: string,
+      captureMode: boolean,
+      schedule?: RoutineWebhookSchedule,
+    ): Promise<RoutinesMutationResult<RoutineEntry>> {
+      if (!client || client.getSnapshot().connection !== "open") {
+        return { ok: false, message: webT("settings.routines.error.notConnected"), code: "unavailable" };
+      }
+      const result = await sendRoutineCommand(client, {
+        type: "update_scheduled_task",
+        scheduledTaskId: id,
+        schedule: toWireSchedule({ ...(schedule ?? { type: "webhook" }), captureMode }),
+      });
+      if (!result.ok) {
+        return {
+          ok: false,
+          message: result.error?.message ?? webT("settings.routines.webhook.captureModeError"),
+          code: mutationErrorCode(result),
+        };
+      }
+      const view = result.value?.scheduledTask;
+      if (!view) {
+        return {
+          ok: false,
+          message: webT("settings.routines.webhook.captureModeError"),
+          code: "error",
+        };
+      }
+      const parsed = parseRoutineEntry(view);
+      if (
+        !parsed ||
+        parsed.id !== id ||
+        parsed.schedule.type !== "webhook" ||
+        parsed.schedule.captureMode !== captureMode
+      ) {
+        return {
+          ok: false,
+          message: webT("settings.routines.webhook.captureModeError"),
+          code: "error",
+        };
+      }
+      return { ok: true, routine: parsed };
+    },
+
+    async sendWebhookTestEvent(
+      id: string,
+    ): Promise<RoutinesMutationResult<WebhookTestEventResult>> {
+      if (!client || client.getSnapshot().connection !== "open") {
+        return { ok: false, message: webT("settings.routines.error.notConnected"), code: "unavailable" };
+      }
+      const result = await sendRoutineCommand(client, {
+        type: "test_webhook_task",
+        scheduledTaskId: id,
+      });
+      if (!result.ok) {
+        return {
+          ok: false,
+          message: result.error?.message ?? webT("settings.routines.webhook.testEventError"),
+          code: mutationErrorCode(result),
+        };
+      }
+      if (
+        hasMismatchedWebhookTaskId(result.value, id) ||
+        hasExplicitFailureSignal(result.value)
+      ) {
+        return {
+          ok: false,
+          message: webT("settings.routines.webhook.testEventError"),
+          code: "error",
+        };
+      }
+      const deliveryId = asString(result.value?.webhookDeliveryId);
+      if (deliveryId) {
+        const detail = await fetchWebhookDeliveryDetail(client, id, deliveryId);
+        if (detail) {
+          if (!detail.parsed.ok) {
+            return {
+              ok: false,
+              message: detail.parsed.reason ?? webT("settings.routines.webhook.testEventError"),
+              code: "error",
+            };
+          }
+          const ownerNotice =
+            detail.parsed.source && detail.parsed.source !== "external"
+              ? webT("settings.routines.webhook.testEventOwnerSuccess")
+              : null;
+          return {
+            ok: true,
+            routine: {
+              ok: true,
+              delivery: detail.parsed,
+              capturedSample: capturedSampleFromDelivery(detail.raw, detail.parsed),
+              message: ownerNotice,
+            },
+          };
+        }
+        return {
+          ok: true,
+          routine: {
+            ok: true,
+            delivery: null,
+            capturedSample: null,
+            message: isOwnerWebhookDeliveryId(deliveryId)
+              ? webT("settings.routines.webhook.testEventOwnerSuccess")
+              : null,
+          },
+        };
+      }
+      const parsed = parseWebhookTestEventPayload(result.value);
+      if (!parsed.ok) {
+        return {
+          ok: false,
+          message: parsed.message ?? webT("settings.routines.webhook.testEventError"),
+          code: "error",
+        };
+      }
+      return { ok: true, routine: parsed };
+    },
+
+    async listWebhookDeliveries(
+      id: string,
+      limit = 20,
+    ): Promise<WebhookDeliveriesListResult> {
+      if (!client || client.getSnapshot().connection !== "open") {
+        return { ok: false, message: webT("settings.routines.error.notConnected"), code: "unavailable" };
+      }
+      const result = await sendRoutineCommand(client, {
+        type: "list_webhook_deliveries",
+        scheduledTaskId: id,
+      });
+      if (!result.ok) {
+        return {
+          ok: false,
+          message: result.error?.message ?? webT("settings.routines.webhook.deliveriesError"),
+          code: mutationErrorCode(result),
+        };
+      }
+      const rows = result.value?.webhookDeliveries;
+      if (!Array.isArray(rows)) {
+        return {
+          ok: false,
+          message: webT("settings.routines.webhook.deliveriesError"),
+          code: "error",
+        };
+      }
+      const deliveries = parseWebhookDeliveriesPayload(rows.filter((row) => row.taskId === id));
+      const capped = limit > 0 ? deliveries.slice(0, limit) : deliveries;
+      return { ok: true, deliveries: capped };
+    },
+
+    async getWebhookDelivery(
+      id: string,
+      deliveryId: string,
+    ): Promise<RoutinesMutationResult<WebhookDeliveryRecord>> {
+      if (!client || client.getSnapshot().connection !== "open") {
+        return { ok: false, message: webT("settings.routines.error.notConnected"), code: "unavailable" };
+      }
+      const detail = await fetchWebhookDeliveryDetail(client, id, deliveryId);
+      if (!detail) {
+        return {
+          ok: false,
+          message: webT("settings.routines.webhook.deliveryLoadPayloadError"),
+          code: "error",
+        };
+      }
+      return { ok: true, routine: detail.parsed };
+    },
+
+    async replayWebhookDelivery(
+      id: string,
+      deliveryId: string,
+    ): Promise<RoutinesMutationResult<WebhookDeliveryRecord>> {
+      if (!client || client.getSnapshot().connection !== "open") {
+        return { ok: false, message: webT("settings.routines.error.notConnected"), code: "unavailable" };
+      }
+      const result = await sendRoutineCommand(client, {
+        type: "replay_webhook_delivery",
+        scheduledTaskId: id,
+        deliveryId,
+      });
+      if (!result.ok) {
+        return {
+          ok: false,
+          message: result.error?.message ?? webT("settings.routines.webhook.deliveryReplayError"),
+          code: mutationErrorCode(result),
+        };
+      }
+      if (
+        hasMismatchedWebhookTaskId(result.value, id) ||
+        hasExplicitFailureSignal(result.value)
+      ) {
+        return {
+          ok: false,
+          message: webT("settings.routines.webhook.deliveryReplayError"),
+          code: "error",
+        };
+      }
+      const queuedDeliveryId = asString(result.value?.webhookDeliveryId);
+      if (queuedDeliveryId) {
+        const detail = await fetchWebhookDeliveryDetail(client, id, queuedDeliveryId);
+        if (detail) {
+          if (!detail.parsed.ok) {
+            return {
+              ok: false,
+              message: detail.parsed.reason ?? webT("settings.routines.webhook.deliveryReplayError"),
+              code: "error",
+            };
+          }
+          return { ok: true, routine: detail.parsed };
+        }
+        return { ok: true };
+      }
+      const parsed = parseWebhookReplayPayload(result.value);
+      if (!parsed.ok) {
+        return {
+          ok: false,
+          message: parsed.message ?? webT("settings.routines.webhook.deliveryReplayError"),
+          code: "error",
+        };
+      }
+      return parsed.delivery ? { ok: true, routine: parsed.delivery } : { ok: true };
     },
   };
 }

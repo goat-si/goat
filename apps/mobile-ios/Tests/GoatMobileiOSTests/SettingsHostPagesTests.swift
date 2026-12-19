@@ -158,10 +158,13 @@ struct SettingsMachinesPageTests {
         view.openFleet()
         #expect(opened.fleet == 1)
     }
+    /// Remove is only in the detail page (SettingsEnvironmentDetailRouteScreen.tsx:290-296), with RN's confirm.
     @Test func removeConfirmsBeforeTheClientCall() async {
-        let (view, client, _) = model([machine("studio", "Mac Studio", .online)])
+        let client = FakeMachines([machine("studio", "Mac Studio", .online)])
+        let view = SettingsMachineDetailViewModel(environmentID: "studio", client: client)
         await view.load()
-        view.requestRemove("studio")
+        view.toggleConnection()
+        view.requestRemove()
         #expect(client.removed.isEmpty)
         #expect(view.removePrompt?.title == "Remove from this device?")
         #expect(view.removePrompt?.message == "Forget Mac Studio and its cached threads on this device. Switch it off instead to keep it saved.")
@@ -170,11 +173,9 @@ struct SettingsMachinesPageTests {
         view.cancelRemove()
         #expect(view.removePrompt == nil)
         #expect(client.removed.isEmpty)
-        view.requestRemove("studio")
+        view.requestRemove()
         await view.confirmRemove()
         #expect(client.removed == ["studio"])
-        #expect(view.rows.isEmpty)
-        #expect(view.pairingLabel == "Pair a machine")
     }
     @Test func tryAgainReconnectsAnExpiredMachine() async {
         let (view, client, _) = model([machine("studio", "Mac Studio", .authExpired)])
@@ -284,7 +285,8 @@ struct SettingsMachineDetailPageTests {
         #expect(view.hubRole?.showsSetAsHubButton == false)
         #expect(view.hubRole?.disabledReason == "Connect this machine before setting it as Hub.")
         #expect(view.manageNote == "Connect this environment to manage it.")
-        #expect(!view.showsGoatVersion && !view.showsProviders && !view.showsComputerUse && !view.showsRoutes && !view.showsDirectConnection)
+        // Routes shows for a saved machine (EnvironmentRoutesSection.tsx:90-91; pass 7 P7T1a-11).
+        #expect(!view.showsGoatVersion && !view.showsProviders && !view.showsComputerUse && !view.showsDirectConnection && view.showsRoutes)
         view.toggleConnection()
         #expect(view.connectionExpanded)
         #expect(view.showsReconnect && view.showsRemove)
@@ -310,7 +312,6 @@ struct SettingsMachineDetailPageTests {
 }
 
 private struct EmptyAccountError: Error {}
-
 @MainActor
 private final class FakeAccount: SettingsAccountServing {
     var status: SettingsAccountStatus

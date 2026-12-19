@@ -1,0 +1,66 @@
+import Foundation
+
+/// RN `projectFolderLabel` (`packages/contracts-rs/src/folderPlacement.ts:55-71`): a display name only. A renamed title
+/// wins, else the folder; a managed checkout (`worktrees/<repository>/<lane>`) shows its repository; a UUID, a bare
+/// drive or an unknown project shows nothing.
+public enum ThreadProjectLabel {
+    public static func folderLabel(_ path: String?, _ title: String?) -> String? {
+        let parts = (path?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+            .split(whereSeparator: { $0 == "/" || $0 == "\\" }).map(String.init)
+        let leaf = parts.last
+        if let name = title?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty, name != leaf, !isUUID(name) {
+            return name
+        }
+        guard let leaf, !isDrive(leaf) else { return nil }
+        let managed = parts.count >= 3 && parts[parts.count - 3].lowercased() == "worktrees"
+            && (isUUID(leaf) || isGeneratedLane(leaf) || parts.dropLast(3).contains(where: isGoatDataFolder))
+        let folder = managed ? parts[parts.count - 2] : leaf
+        return isUUID(folder) ? nil : folder
+    }
+
+    static func isUUID(_ text: String) -> Bool {
+        text.range(of: "^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$", options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    private static func isDrive(_ text: String) -> Bool {
+        text.range(of: "^[a-z]:$", options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    private static func isGeneratedLane(_ text: String) -> Bool {
+        text.range(of: "-[a-f0-9]{16}(?:-[0-9]+)?$", options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    private static func isGoatDataFolder(_ text: String) -> Bool {
+        text.range(of: "^\\.(?:goat2?|t3)(?:-.*)?$", options: [.regularExpression, .caseInsensitive]) != nil
+    }
+}
+
+/// A project the filter offers: keyed by project id, shown by its folder label.
+public struct ThreadProjectOption: Hashable, Sendable {
+    public let key: String
+    public let label: String
+}
+
+extension ThreadSummary {
+    /// The filter key: environment and project id as RN keys a project (`threadListV2.ts:476-500`), or the older
+    /// project name when a client sends no id.
+    public var projectKey: String { projectID.isEmpty ? projectName : "\(machineID):\(projectID)" }
+
+    /// RN's row folder label. With the joined project record it reads the record; without one it reads the older
+    /// project name, which a live client fills with the project id, so a UUID shows nothing.
+    public var projectLabel: String? {
+        if projectTitle != nil || projectWorkspaceRoot != nil {
+            return ThreadProjectLabel.folderLabel(projectWorkspaceRoot, projectTitle)
+        }
+        return ThreadProjectLabel.folderLabel(nil, projectName)
+    }
+}
+
+/// The row's second line: the project folder, then the machine (RN `ThreadListV2RowOrigin`, environment label).
+enum ThreadRowOrigin {
+    static func text(for thread: ThreadSummary, remoteMachineName: String?) -> String {
+        var parts = [thread.projectLabel ?? "", thread.machineName].filter { !$0.isEmpty }
+        if let remote = remoteMachineName, !parts.contains(remote) { parts.append(remote) }
+        return parts.joined(separator: " · ")
+    }
+}

@@ -7,7 +7,7 @@ import UIKit
 /// - iPhone: one stack over the selected tab, with the floating `WorkspaceMuseDock` that leaves while the
 ///   keyboard is up. Pages push over the whole screen, dock included.
 /// - iPad: `WorkspacePadShell`, the selected tab in the primary column and the workspace page in the detail.
-/// The account popover overlays every tab. RN has no connection banner here; degraded connections show as the
+/// The account popover overlays every tab. RN has no connection banner here; a lost connection shows as the
 /// quiet status pill beside the Threads wordmark.
 public struct WorkspaceShellView: View {
     @Environment(\.goatPalette) private var palette
@@ -16,6 +16,7 @@ public struct WorkspaceShellView: View {
     #endif
     @Bindable public var viewModel: WorkspaceViewModel
     @State private var keyboard = WorkspaceKeyboardState()
+    @State private var pairAfterMachinesDismiss = false
 
     public init(viewModel: WorkspaceViewModel) {
         self.viewModel = viewModel
@@ -67,49 +68,63 @@ public struct WorkspaceShellView: View {
             keyboard.handle(.enteredBackground)
         }
         #endif
-        .sheet(
-            item: Binding(
-                get: { viewModel.activePairingViewModel },
-                set: { next in
-                    if next == nil {
-                        viewModel.dismissPairing()
-                    }
-                }
+        // Add Environment is the RN `SettingsEnvironmentNew` card, opened through the navigator
+        // (`WorkspaceViewModel.presentPairing(route:)`, registered in `GoatAppDestinations`).
+        .sheet(isPresented: $viewModel.isMachinePickerPresented, onDismiss: {
+            // Pair machine closes Machines first, then opens Add Environment (FleetSwitcherSheet.tsx:135-138).
+            if pairAfterMachinesDismiss {
+                pairAfterMachinesDismiss = false
+                viewModel.presentPairing()
+            }
+        }) {
+            // Machines sheet (lane S1b). Library lists no "All machines" row (LibraryTabScreen.tsx:711).
+            let surface = viewModel.selectedTab.machinePillSurface
+            let fleetUI = viewModel.fleetUI
+            let sheet = MachinesSheetConfiguration.make(
+                surface: surface,
+                machines: viewModel.snapshot?.machines ?? [],
+                threads: viewModel.snapshot?.threads ?? [],
+                sharedSelection: fleetUI.selectedEnvironmentId,
+                librarySelection: viewModel.librarySelectedMachineID?(),
+                activeMachineID: viewModel.snapshot?.activeMachine?.id
             )
-        ) { pairingViewModel in
-            PairingSheetView(
-                viewModel: pairingViewModel,
-                onPaired: {
-                    Task { await viewModel.refresh() }
-                }
+            FleetSwitcherSheetView(
+                machines: sheet.machines,
+                selectedEnvironmentId: sheet.selectedEnvironmentId,
+                pinnedIds: fleetUI.pinnedIds,
+                recentIds: fleetUI.recentIds,
+                allowAllOption: sheet.allowAllOption,
+                preserveOrder: sheet.preserveOrder,
+                onSelectMachine: { environmentID in
+                    switch fleetUI.recordPick(environmentID, from: surface) {
+                    case .shared(let machineID):
+                        Task { await viewModel.selectMachine(id: machineID) }
+                    case .libraryOnly(let machineID):
+                        if let pick = viewModel.libraryMachinePick {
+                            pick(machineID)
+                        } else {
+                            // Until the Library tab registers its pick, Library follows the workspace machine.
+                            Task { await viewModel.selectMachine(id: machineID) }
+                        }
+                    case .allMachines, .ignored:
+                        // recordPick already cleared the shared pick, which Threads, Inbox and Bots filter on.
+                        break
+                    }
+                },
+                onTogglePin: { fleetUI.togglePin($0) },
+                onPairMachine: { pairAfterMachinesDismiss = true }
             )
             .environment(\.goatPalette, palette)
         }
-        .sheet(isPresented: $viewModel.isMachinePickerPresented) {
-            MachineSwitcherSheetView(
-                machines: viewModel.snapshot?.machines ?? [],
-                activeMachineID: viewModel.snapshot?.activeMachine?.id,
-                onSelect: { machine in
-                    Task { await viewModel.selectMachine(id: machine.id) }
-                },
-                onReconnect: { machine in
-                    Task { await viewModel.reconnectMachine(id: machine.id) }
-                },
-                onRemove: { machine in
-                    Task { await viewModel.removeMachine(id: machine.id) }
-                },
-                onPairNew: {
-                    viewModel.presentPairing()
-                }
-            )
-            .environment(\.goatPalette, palette)
+        // RN `NewTerminalSheet`: a form sheet with its own title bar and close (`ModalSheet.tsx:26-31`), opened from the
+        // dock pill and the Terminals roster (`WorkspaceRootScreen.tsx:529,557-561`).
+        .sheet(isPresented: $viewModel.isNewTerminalLauncherPresented) {
+            NewTerminalSheetView(workspace: viewModel)
+                .environment(\.goatPalette, palette)
         }
         .task {
             if case .idle = viewModel.loadState {
                 await viewModel.refresh()
-            }
-            if case .idle = viewModel.deviceSettings.settingsState, !viewModel.isBlockedByCutover {
-                await viewModel.loadDeviceSettings()
             }
         }
     }
@@ -165,16 +180,43 @@ public struct WorkspaceShellView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(palette.screen.color.ignoresSafeArea())
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                // RN returns no dock while the keyboard is up (`WorkspaceMuseDock.tsx:143`). No backing: lists
-                // scroll beneath the floating dock.
-                if !keyboard.isVisible {
-                    WorkspaceMuseDock(viewModel: viewModel)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 6)
-                }
-            }
+            .modifier(WorkspaceDockBar(isHidden: keyboard.isVisible) {
+                WorkspaceMuseDock(viewModel: viewModel)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+            })
             .goatRouteDestinations()
         }
     }
 }
+
+/// Mounts the floating dock at the bottom. RN returns no dock while the keyboard is up
+/// (`WorkspaceMuseDock.tsx:143`). Lists scroll beneath the dock with no opaque bar behind it; on iOS 26 the dock
+/// is a safe-area bar, so scroll views fade their content with a soft edge before it reaches the glass.
+private struct WorkspaceDockBar<Dock: View>: ViewModifier {
+    let isHidden: Bool
+    @ViewBuilder let dock: () -> Dock
+
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        if #available(iOS 26.0, *) {
+            content
+                .scrollEdgeEffectStyle(.soft, for: .bottom)
+                .safeAreaBar(edge: .bottom, spacing: 0) {
+                    if !isHidden { dock() }
+                }
+        } else {
+            fallback(content)
+        }
+        #else
+        fallback(content)
+        #endif
+    }
+
+    private func fallback(_ content: Content) -> some View {
+        content.safeAreaInset(edge: .bottom, spacing: 0) {
+            if !isHidden { dock() }
+        }
+    }
+}
+
