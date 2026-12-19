@@ -14,7 +14,8 @@ struct SettingsChannelPlatformPills: View {
     let selection: SettingsBotChannelPlatform?
     let select: (SettingsBotChannelPlatform?) -> Void
 
-    static func options(_ platforms: [SettingsBotChannelPlatform]) -> [Option] {
+    /// Pure, so it is not tied to the main actor the View conformance gives the type.
+    nonisolated static func options(_ platforms: [SettingsBotChannelPlatform]) -> [Option] {
         [Option(platform: nil, label: "All")] + platforms.map { Option(platform: $0, label: $0.label) }
     }
 
