@@ -158,7 +158,6 @@ internal fun PullRequestActionToolbar(
     pendingReviewCommentCount: Int,
     canDrawReview: Boolean,
     canDrawThread: Boolean,
-    canDrawFiles: Boolean,
     onOpenReview: () -> Unit,
     onSelectAgentEvent: (String) -> Unit,
     onOpenFiles: () -> Unit,
@@ -178,7 +177,6 @@ internal fun PullRequestActionToolbar(
     val agentActions = PullRequestAgentLogic.actions(pr, state.canWatch).filter { it.task != PullRequestAgentTask.ASK }
     val showPrimary = pendingReview || canOpenThread
 
-    if (!showAgentControls && !showPrimary && !canDrawFiles) return
 
     var agentMenuOpen by remember { mutableStateOf(false) }
     var agentThreadPickerTask by remember { mutableStateOf<PullRequestAgentTask?>(null) }
@@ -294,13 +292,11 @@ internal fun PullRequestActionToolbar(
                         }
                     }
                 }
-                if (canDrawFiles) {
-                    PullRequestCircleButton(
-                        icon = Icons.Rounded.Description,
-                        contentDescription = "Changed files",
-                        onClick = onOpenFiles,
-                    )
-                }
+                PullRequestCircleButton(
+                    icon = Icons.Rounded.Description,
+                    contentDescription = "Changed files",
+                    onClick = onOpenFiles,
+                )
             }
         }
     }
