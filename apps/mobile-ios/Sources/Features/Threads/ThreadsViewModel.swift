@@ -294,7 +294,7 @@ public final class ThreadsViewModel {
     /// Clear read threads: release the plan's rows, then mark its rows read.
     public func clearReadThreads(threads: [ThreadSummary], client: any GoatCoreClientProtocol,
                                  refresh: @escaping @MainActor () async -> Void) async {
-        await runPriorityRead(priorityClearPlan(threads: threads), client: client, refresh: refresh)
+        await runPriorityRead(priorityClearPlan(threads: threads), threads: threads, client: client, refresh: refresh)
     }
 
     /// RN `selectPriorityMarkReadTargets` (`threadListPriority.ts:228-248`): every Priority row, whatever its rank, with an
@@ -317,19 +317,21 @@ public final class ThreadsViewModel {
     /// Mark all as read: release the plan's rows, then mark its rows read.
     public func markAllRead(threads: [ThreadSummary], client: any GoatCoreClientProtocol,
                             refresh: @escaping @MainActor () async -> Void) async {
-        await runPriorityRead(priorityMarkAllPlan(threads: threads), client: client, refresh: refresh)
+        await runPriorityRead(priorityMarkAllPlan(threads: threads), threads: threads, client: client, refresh: refresh)
     }
 
     /// RN `markPriorityRead` with the visit time RN's header picks (`thread-list-v2-priority-header.tsx:49-73`,
     /// `threadListPriority.ts:294-310`): rows leave Priority at once, each is visited at the latest wake still ahead of
-    /// now (else now), and a row whose visit fails comes back.
-    private func runPriorityRead(_ plan: ThreadsPriorityClearPlan, client: any GoatCoreClientProtocol,
+    /// now among every row the header shows (else now), and a row whose visit fails comes back.
+    private func runPriorityRead(_ plan: ThreadsPriorityClearPlan, threads: [ThreadSummary],
+                                 client: any GoatCoreClientProtocol,
                                  refresh: @escaping @MainActor () async -> Void) async {
+        let shown = layout(threads: threads, selectedThreadID: nil).priorityThreadIDs
         let released = Dictionary(uniqueKeysWithValues: plan.releaseIDs.compactMap { id in priorityHolds[id].map { (id, $0) } })
         for id in plan.releaseIDs { priorityHolds[id] = nil }
         guard !plan.markReadIDs.isEmpty, let list = ThreadListClientResolver.resolve(client) else { return }
         let start = now()
-        let visitedAt = plan.markReadIDs.compactMap { lifecycle.lifecycle(for: $0).wokeAt }.filter { $0 > start }.max()
+        let visitedAt = shown.compactMap { lifecycle.lifecycle(for: $0).wokeAt }.filter { $0 > start }.max()
         for id in plan.markReadIDs {
             let visited = await run("Mark thread as read", refresh) {
                 try await list.markThreadRead(threadID: id, visitedAt: visitedAt)
