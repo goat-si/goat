@@ -370,7 +370,7 @@ class WorkspaceNavigationRobolectricTest {
         ui.assertShows("Open Files")
         controller.get().onBackPressedDispatcher.onBackPressed()
         ui.settle()
-        ui.assertShows("Load older threads")
+        ui.assertShows("Show more (2)")
         controller.pause().stop().destroy()
         removeWindowsExcept(keep = null)
     }
@@ -391,7 +391,7 @@ class WorkspaceNavigationRobolectricTest {
         dispatcher.dispatchOnBackProgressed(BackEventCompat(200f, 400f, 0.7f, BackEventCompat.EDGE_LEFT))
         dispatcher.onBackPressed()
         ui.settle()
-        ui.assertShows("Load older threads")
+        ui.assertShows("Show more (2)")
         controller.pause().stop().destroy()
         removeWindowsExcept(keep = null)
     }

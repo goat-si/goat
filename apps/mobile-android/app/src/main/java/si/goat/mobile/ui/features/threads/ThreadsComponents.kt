@@ -1,33 +1,25 @@
 package si.goat.mobile.ui.features.threads
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Archive
-import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.PushPin
-import androidx.compose.material.icons.outlined.Unarchive
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.automirrored.outlined.ScheduleSend
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -36,346 +28,367 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import si.goat.mobile.core.PullRequestBadgeState
-import si.goat.mobile.core.ThreadSummary
-import si.goat.mobile.ui.components.GoatFilterPill
-import si.goat.mobile.ui.components.GoatSearchField
+import androidx.compose.ui.unit.sp
+import si.goat.mobile.R
+import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.ui.components.GoatSwipeActionRow
+import si.goat.mobile.ui.components.GoatSwipeActionSpec
+import si.goat.mobile.ui.theme.GoatColorTokens
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
+private const val ROW_NESTING_INDENT_DP = 16
+
+/**
+ * Flat full-width Android thread row matching RN `thread-list-v2-row-appearance.android.ts:5-6`,
+ * `thread-list-v2-items.tsx:1045-1365`, and `thread-list-v2-row-meta.tsx:23-126`.
+ *
+ * Replaces the legacy bordered card, status dot, overflow button, two-line preview, monochrome
+ * number badge, and unread count pill.
+ */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun ThreadsFilterHeader(
-    state: ThreadsUiState,
-    onSearchChange: (String) -> Unit,
-    onSelectGrouping: (ThreadGroupingMode) -> Unit,
-    onSelectStatus: (ThreadStatusFilter) -> Unit,
-    onSelectMachine: (String?) -> Unit,
-    onToggleOwnedOnly: () -> Unit,
+internal fun ThreadListV2Row(
+    entry: ThreadListV2Entry.ThreadRow,
+    onOpenThread: () -> Unit,
+    onOpenPullRequest: (GoatRoute) -> Unit,
+    onDismissWoke: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+    swipeModel: ThreadRowSwipeModel = ThreadRowSwipeModel(),
+    menuEntries: List<ThreadRowMenuEntry> = emptyList(),
+    swipeRevealed: Boolean = false,
+    onSwipeRevealedChange: (Boolean) -> Unit = {},
+    menuExpanded: Boolean = false,
+    onMenuExpandedChange: (Boolean) -> Unit = {},
+    onRowAction: (ThreadRowAction) -> Unit = {},
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        GoatSearchField(
-            query = state.searchQuery,
-            placeholder = "Search threads, projects, or snippets",
-            onQueryChange = onSearchChange,
+    var snoozeMenuOpen by remember(entry.key) { mutableStateOf(false) }
+
+    val primarySpec = swipeModel.primary?.let { primary ->
+        GoatSwipeActionSpec(
+            label = primary.label,
+            icon = primary.icon.toImageVector(),
+            accessibilityLabel = primary.accessibilityLabel,
+            destructive = primary.destructive,
+            isPrimary = true,
+            onClick = { onRowAction(primary.action) },
         )
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            ThreadGroupingMode.entries.forEach { mode ->
-                GoatFilterPill(
-                    label = mode.label,
-                    selected = state.groupingMode == mode,
-                    onClick = { onSelectGrouping(mode) },
-                )
-            }
-            GoatFilterPill(
-                label = "Owned agents only",
-                selected = state.ownedAgentsOnly,
-                onClick = onToggleOwnedOnly,
-            )
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            ThreadStatusFilter.entries.forEach { filter ->
-                GoatFilterPill(
-                    label = filter.label,
-                    selected = state.statusFilter == filter,
-                    onClick = { onSelectStatus(filter) },
-                )
-            }
-            if (state.availableMachines.size > 1) {
-                GoatFilterPill(
-                    label = "All machines",
-                    selected = state.selectedMachine == null,
-                    onClick = { onSelectMachine(null) },
-                )
-                state.availableMachines.forEach { machine ->
-                    GoatFilterPill(
-                        label = machine,
-                        selected = state.selectedMachine == machine,
-                        onClick = { onSelectMachine(machine) },
-                    )
-                }
-            }
-        }
     }
-}
+    val secondarySpec = swipeModel.snoozeMenuEntries?.let {
+        GoatSwipeActionSpec(
+            label = "Snooze",
+            icon = Icons.Outlined.Schedule,
+            accessibilityLabel = "Choose when to snooze ${entry.thread.title}",
+            destructive = false,
+            isPrimary = false,
+            onClick = { snoozeMenuOpen = true },
+        )
+    }
 
-@Composable
-internal fun ThreadProjectHeader(
-    projectName: String,
-    count: Int,
-) {
-    val colors = GoatTheme.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 6.dp, bottom = 2.dp, start = 4.dp, end = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    val openOrCloseSwipe = {
+        if (swipeRevealed) onSwipeRevealedChange(false) else onOpenThread()
+    }
+    val openContextMenu: (() -> Unit)? = if (menuEntries.isNotEmpty()) {
+        {
+            if (swipeRevealed) onSwipeRevealedChange(false)
+            onMenuExpandedChange(true)
+        }
+    } else {
+        null
+    }
+
+    GoatSwipeActionRow(
+        enabled = !swipeModel.isEmpty,
+        primaryAction = primarySpec,
+        secondaryAction = secondarySpec,
+        compact = entry.variant == ThreadListV2RowVariant.SLIM,
+        revealed = swipeRevealed,
+        onRevealedChange = { open ->
+            if (!open) snoozeMenuOpen = false
+            onSwipeRevealedChange(open)
+        },
+        onFullSwipeCommit = {
+            swipeModel.primary?.let { onRowAction(it.action) }
+        },
+        secondaryOverlay = swipeModel.snoozeMenuEntries?.let { entries ->
+            {
+                ThreadSnoozeDropdownMenu(
+                    expanded = snoozeMenuOpen,
+                    entries = entries,
+                    onDismiss = { snoozeMenuOpen = false },
+                    onAction = { action ->
+                        snoozeMenuOpen = false
+                        onSwipeRevealedChange(false)
+                        onRowAction(action)
+                    },
+                )
+            }
+        },
+        modifier = modifier,
     ) {
-        Icon(
-            imageVector = Icons.Outlined.Folder,
-            contentDescription = null,
-            tint = colors.foregroundMuted,
-            modifier = Modifier.size(16.dp),
-        )
-        Text(
-            text = projectName,
-            style = MaterialTheme.typography.labelLarge,
-            color = colors.foregroundMuted,
-            modifier = Modifier.weight(1f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            text = count.toString(),
-            style = GoatTokens.TabularNumericStyle,
-            color = colors.foregroundTertiary,
-        )
+        Box(modifier = Modifier.fillMaxWidth()) {
+            when (entry.variant) {
+                ThreadListV2RowVariant.CARD -> ThreadListV2CardRow(
+                    entry = entry,
+                    onOpenThread = openOrCloseSwipe,
+                    onLongPress = openContextMenu,
+                    onOpenPullRequest = onOpenPullRequest,
+                    onDismissWoke = onDismissWoke,
+                )
+                ThreadListV2RowVariant.SLIM -> ThreadListV2SlimRow(
+                    entry = entry,
+                    onOpenThread = openOrCloseSwipe,
+                    onLongPress = openContextMenu,
+                )
+            }
+            if (menuEntries.isNotEmpty()) {
+                ThreadRowContextMenu(
+                    expanded = menuExpanded,
+                    entries = menuEntries,
+                    onDismiss = { onMenuExpandedChange(false) },
+                    onAction = onRowAction,
+                )
+            }
+        }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun ThreadRowCard(
-    thread: ThreadSummary,
-    onClick: () -> Unit,
-    onTogglePin: () -> Unit,
-    onSetArchived: (Boolean) -> Unit,
+private fun ThreadListV2CardRow(
+    entry: ThreadListV2Entry.ThreadRow,
+    onOpenThread: () -> Unit,
+    onLongPress: (() -> Unit)?,
+    onOpenPullRequest: (GoatRoute) -> Unit,
+    onDismissWoke: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
-    var menuExpanded by remember(thread.id) { mutableStateOf(false) }
-    val titleWeight = if (thread.unreadCount > 0 || thread.needsAttention) {
-        FontWeight.SemiBold
-    } else {
-        FontWeight.Medium
-    }
+    val navigator = LocalGoatNavigator.current
+    val nestPad = (entry.depth * ROW_NESTING_INDENT_DP).dp
+    val prControl = entry.prControl?.takeIf { navigator.canDraw(it.route) }
 
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(GoatTokens.CardRadius),
-        color = colors.card,
-        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-        modifier = modifier.fillMaxWidth(),
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(colors.screen)
+            .padding(start = nestPad),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+                .heightIn(min = GoatTokens.MinTouchTarget)
+                .combinedClickable(
+                    role = Role.Button,
+                    onClick = onOpenThread,
+                    onLongClick = onLongPress,
+                )
+                .padding(horizontal = 20.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (thread.needsAttention || thread.isRunning) {
-                    val dotColor = if (thread.needsAttention) colors.attention else colors.foreground
-                    val dotLabel = if (thread.needsAttention) "Needs your attention" else "Running"
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(dotColor)
-                            .semantics { contentDescription = dotLabel },
-                    )
-                }
-                if (thread.isPinned) {
-                    Icon(
-                        imageVector = Icons.Outlined.PushPin,
-                        contentDescription = "Pinned",
-                        tint = colors.foregroundMuted,
-                        modifier = Modifier.size(14.dp),
-                    )
-                }
+                ProviderMark(
+                    providerId = entry.providerId,
+                    providerHistory = entry.providerHistory,
+                    tint = colors.foregroundMuted,
+                )
                 Text(
-                    text = thread.title,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = titleWeight),
+                    text = entry.thread.title,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontWeight = if (entry.isUnread) FontWeight.SemiBold else FontWeight.Medium,
+                    ),
                     color = colors.foreground,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                Text(
-                    text = thread.updatedRelativeLabel,
-                    style = GoatTokens.TabularNumericStyle,
-                    color = colors.foregroundTertiary,
-                )
-                Box {
-                    IconButton(
-                        onClick = { menuExpanded = true },
-                        modifier = Modifier.size(GoatTokens.MinTouchTarget),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.MoreVert,
-                            contentDescription = "Thread actions",
-                            tint = colors.foregroundMuted,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false },
-                        containerColor = colors.card,
-                    ) {
-                        if (!thread.isArchived) {
-                            DropdownMenuItem(
-                                text = { Text(if (thread.isPinned) "Unpin thread" else "Pin thread") },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Outlined.PushPin,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                },
-                                onClick = {
-                                    menuExpanded = false
-                                    onTogglePin()
-                                },
-                            )
-                        }
-                        DropdownMenuItem(
-                            text = { Text(if (thread.isArchived) "Unarchive thread" else "Archive thread") },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = if (thread.isArchived) {
-                                        Icons.Outlined.Unarchive
-                                    } else {
-                                        Icons.Outlined.Archive
-                                    },
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                onSetArchived(!thread.isArchived)
-                            },
-                        )
-                    }
-                }
-            }
-
-            if (thread.lastMessagePreview.isNotBlank()) {
-                Text(
-                    text = thread.lastMessagePreview,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.foregroundMuted,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(end = 10.dp),
+                CardTrailingCluster(
+                    entry = entry,
+                    colors = colors,
+                    onDismissWoke = onDismissWoke,
                 )
             }
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(end = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = "${thread.projectName} · ${thread.environmentName}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.foregroundTertiary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-
-                val prState = thread.pullRequestState
-                val prNumber = thread.pullRequestNumber
-                if (prState != null && prNumber != null) {
-                    PullRequestStateBadge(state = prState, number = prNumber)
-                }
-
-                if (thread.unreadCount > 0) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = colors.groupedCard,
-                        modifier = Modifier.semantics {
-                            contentDescription = "${thread.unreadCount} unread"
-                        },
-                    ) {
-                        Text(
-                            text = thread.unreadCount.toString(),
-                            style = GoatTokens.TabularNumericStyle,
-                            color = colors.foreground,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                        )
-                    }
-                }
-            }
+            CardMetadataLine(
+                entry = entry,
+                prControl = prControl,
+                colors = colors,
+                onOpenPullRequest = onOpenPullRequest,
+            )
+        }
+        if (entry.showTrailingDivider) {
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 20.dp),
+                thickness = GoatTokens.BorderWidth,
+                color = colors.divider,
+            )
         }
     }
 }
 
 @Composable
-internal fun LoadMoreThreadsButton(
-    isLoading: Boolean,
-    onClick: () -> Unit,
+private fun CardTrailingCluster(
+    entry: ThreadListV2Entry.ThreadRow,
+    colors: GoatColorTokens,
+    onDismissWoke: (() -> Unit)?,
 ) {
-    val colors = GoatTheme.colors
-    Button(
-        onClick = onClick,
-        enabled = !isLoading,
-        shape = RoundedCornerShape(GoatTokens.CardRadius),
-        colors = ButtonDefaults.buttonColors(
-            containerColor = colors.secondarySurface,
-            contentColor = colors.onSecondarySurface,
-        ),
-        elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(GoatTokens.MinTouchTarget),
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text(
-            text = if (isLoading) "Loading more threads..." else "Load older threads",
-            color = colors.onSecondarySurface,
-        )
+        if (entry.hasQueuedMessages) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Outlined.ScheduleSend,
+                contentDescription = stringResource(R.string.thread_row_queued_message),
+                tint = colors.foregroundMuted,
+                modifier = Modifier.size(13.dp),
+            )
+        }
+        if (entry.isPinned) {
+            Icon(
+                imageVector = Icons.Outlined.PushPin,
+                contentDescription = stringResource(R.string.thread_row_pinned),
+                tint = colors.foregroundMuted,
+                modifier = Modifier.size(12.dp),
+            )
+        }
+        when {
+            entry.isWoke -> {
+                val dismissWokeLabel = stringResource(R.string.thread_row_dismiss_woke)
+                val wokeMod = if (onDismissWoke != null) {
+                    Modifier
+                        .clickable(role = Role.Button, onClick = onDismissWoke)
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = dismissWokeLabel
+                        }
+                } else {
+                    Modifier
+                }
+                Row(
+                    modifier = wokeMod,
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.NotificationsActive,
+                        contentDescription = null,
+                        tint = colors.warning,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.thread_row_woke),
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = colors.warning,
+                        maxLines = 1,
+                    )
+                }
+            }
+
+            entry.statusWord != null -> StatusWordBadge(
+                word = entry.statusWord,
+                durationLabel = entry.workingDurationLabel,
+                colors = colors,
+            )
+
+            entry.timeLabel.isNotEmpty() -> Text(
+                text = entry.timeLabel,
+                style = GoatTokens.TabularNumericStyle,
+                color = colors.foregroundTertiary,
+                maxLines = 1,
+            )
+        }
     }
 }
 
-/**
- * Monochrome PR reference pill on default thread list rows (`PHIL-03` Tactile Monochrome:
- * chromatic PR badges stay on dedicated Pull Requests surfaces, not resting thread list rows).
- */
+/** Compact slim row for Snoozed and Settled shelves (`thread-list-v2-items.tsx:1311-1365`). */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun PullRequestStateBadge(
-    state: PullRequestBadgeState,
-    number: Int,
+private fun ThreadListV2SlimRow(
+    entry: ThreadListV2Entry.ThreadRow,
+    onOpenThread: () -> Unit,
+    onLongPress: (() -> Unit)?,
+    modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
-    Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = colors.groupedCard,
-        modifier = Modifier.semantics {
-            contentDescription = "Pull request #$number, ${state.name.lowercase()}"
-        },
+    val nestPad = (entry.depth * ROW_NESTING_INDENT_DP).dp
+    val trailingText = entry.snoozeWakeLabel ?: entry.timeLabel
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(colors.screen)
+            .padding(start = nestPad),
     ) {
-        Text(
-            text = "#$number",
-            style = GoatTokens.TabularNumericStyle,
-            color = colors.foregroundMuted,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = GoatTokens.MinTouchTarget)
+                .combinedClickable(
+                    role = Role.Button,
+                    onClick = onOpenThread,
+                    onLongClick = onLongPress,
+                )
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ProviderMark(
+                    providerId = entry.providerId,
+                    providerHistory = entry.providerHistory,
+                    tint = colors.foregroundMuted,
+                )
+                Text(
+                    text = entry.thread.title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = colors.foregroundMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (entry.hasQueuedMessages) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.ScheduleSend,
+                        contentDescription = stringResource(R.string.thread_row_queued_message),
+                        tint = colors.foregroundMuted,
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
+                if (trailingText.isNotEmpty()) {
+                    Text(
+                        text = trailingText,
+                        style = GoatTokens.MonoStyle.copy(fontSize = 12.sp, lineHeight = 16.sp),
+                        color = if (entry.isSnoozed) colors.foregroundMuted else colors.foregroundTertiary,
+                        maxLines = 1,
+                    )
+                }
+            }
+            CardMetadataLine(entry, null, colors, {}, showMachine = false)
+        }
+        if (entry.showTrailingDivider) {
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 20.dp),
+                thickness = GoatTokens.BorderWidth,
+                color = colors.divider,
+            )
+        }
     }
 }

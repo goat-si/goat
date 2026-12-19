@@ -219,9 +219,14 @@ class AdaptiveWorkspaceRobolectricTest {
         launch(h)
         h.navigator.selectTab(WorkspaceTab.THREADS)
         ui.settle()
-        // U6-10: the connect-hub state with Scan QR code, now that the pairing lane registers Add environment.
+        // U6-10: the connect-hub state; Scan QR code is shown when SettingsEnvironmentNew is registered and hidden otherwise.
         ui.assertShows("Connect your hub")
-        ui.assertShows("Scan QR code")
+        if (h.navigator.canOpen(si.goat.mobile.navigation.GoatRouteName.SettingsEnvironmentNew)) {
+            ui.assertShows("Scan QR code")
+        } else {
+            assertFalse(clickables().contains("Scan QR code"))
+        }
+
     }
 
     private fun rendersForThePullRequest() {

@@ -28,6 +28,7 @@ class PreviewGoatCoreClient private constructor(
     GitHostCalls by PreviewGitHostCalls(),
     NotesHostCalls by PreviewNotesHostCalls(),
     MediaHostCalls by PreviewMediaHostCalls(),
+    ThreadsTerminalClient, ThreadsListClient, ThreadsListActionsClient,
     ComposerAttachHostCalls by PreviewComposerAttachHostCalls() {
     constructor(penChannel: PenChannel = PenChannel.RELEASE) : this(penChannel, PreviewPullRequestHosts())
     private val previewCreation = PreviewBotCreation()
@@ -172,6 +173,42 @@ class PreviewGoatCoreClient private constructor(
         activeEnvironmentProvider = { _workspace.value.activeEnvironmentName.orEmpty() },
         isOfflineProvider = { _workspace.value.isOffline },
     )
+    private val threadsListStore = PreviewThreadsListStore(
+        workspaceProvider = { _workspace.value },
+        loadMorePageAction = { loadMoreThreads() },
+        updateThreadsAction = { transform -> _workspace.update { it.copy(threads = transform(it.threads)) } },
+        archiveThreadAction = { id -> setThreadArchived(id, archived = true) },
+        stopThreadRunAction = { id -> stopThreadRun(id) },
+    )
+    override val threadsListMetadata get() = threadsListStore.threadsListMetadata
+    override val pendingThreadDrafts get() = threadsListStore.pendingThreadDrafts
+    override val supportedActionCalls get() = threadsListStore.supportedActionCalls
+    override suspend fun loadThreadsIndexPage(request: ThreadsIndexPageRequest) = threadsListStore.loadThreadsIndexPage(request)
+    override suspend fun markThreadsRead(threadIds: List<String>, visitedAtEpochMs: Long) = threadsListStore.markThreadsRead(threadIds, visitedAtEpochMs)
+    override suspend fun acknowledgeThreadWoke(threadId: String, visitedAtEpochMs: Long) = threadsListStore.acknowledgeThreadWoke(threadId, visitedAtEpochMs)
+    override suspend fun loadShellSummaryCounts() = threadsListStore.loadShellSummaryCounts()
+    override suspend fun settleThread(threadId: String) = threadsListStore.settleThread(threadId)
+    override suspend fun unsettleThread(threadId: String) = threadsListStore.unsettleThread(threadId)
+    override suspend fun snoozeThread(threadId: String, snoozedUntilEpochMs: Long, wakeLabel: String?) = threadsListStore.snoozeThread(threadId, snoozedUntilEpochMs, wakeLabel)
+    override suspend fun unsnoozeThread(threadId: String) = threadsListStore.unsnoozeThread(threadId)
+    override suspend fun stopThread(threadId: String) = threadsListStore.stopThread(threadId)
+    override suspend fun markThreadRead(threadId: String, visitedAtEpochMs: Long) = threadsListStore.markThreadRead(threadId, visitedAtEpochMs)
+    override suspend fun markThreadUnread(threadId: String) = threadsListStore.markThreadUnread(threadId)
+    override suspend fun renameThread(threadId: String, title: String) = threadsListStore.renameThread(threadId, title)
+    override suspend fun deleteThread(threadId: String) = threadsListStore.deleteThread(threadId)
+    override suspend fun archiveThread(threadId: String) = threadsListStore.archiveThread(threadId)
+    override suspend fun pinThread(threadId: String, restoreOrderKey: String?) = threadsListStore.pinThread(threadId, restoreOrderKey)
+    override suspend fun unpinThread(threadId: String) = threadsListStore.unpinThread(threadId)
+    override suspend fun moveThread(threadId: String, direction: ThreadMoveDirection) = threadsListStore.moveThread(threadId, direction)
+    override suspend fun setThreadAutoSettle(threadId: String, enabled: Boolean) = threadsListStore.setThreadAutoSettle(threadId, enabled)
+    override suspend fun turnThreadIntoProject(threadId: String) = threadsListStore.turnThreadIntoProject(threadId)
+    override suspend fun regenerateThreadTitle(threadId: String) = threadsListStore.regenerateThreadTitle(threadId)
+    override suspend fun forkThread(threadId: String, newWorktree: Boolean) = threadsListStore.forkThread(threadId, newWorktree)
+    override suspend fun discardPendingDraft(draftKey: String) = threadsListStore.discardPendingDraft(draftKey)
+    override suspend fun readSoftDeleteReceipts(environmentId: String) = threadsListStore.readSoftDeleteReceipts(environmentId)
+
+    override suspend fun loadThreadsTerminals() = previewThreadsTerminals(devSurfaceStore, _workspace.value)
+
     private val usageStore = PreviewUsageStore(isOfflineProvider = { _workspace.value.isOffline })
     override fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> =
         threadStore.observeThread(threadId)
@@ -603,48 +640,5 @@ class PreviewGoatCoreClient private constructor(
                 needsYouCount = updated.count { it.bucket == InboxBucket.NEEDS_YOU },
             )
         }
-    }
-
-    private fun buildInitialWorkspace(): WorkspaceSnapshot {
-        val inbox = PreviewFixtures.initialInboxItems
-        val threads = PreviewFixtures.initialThreadsPageOne
-        val activeHost = PreviewFixtures.initialHosts.first()
-        return WorkspaceSnapshot(
-            connectionState = CoreConnectionState.Connected(
-                environmentId = activeHost.id,
-                environmentName = activeHost.name,
-                transportLabel = activeHost.endpointSummary,
-                routeKind = activeHost.routeKind,
-                latencyMs = activeHost.latencyMs,
-            ),
-            activeEnvironmentName = activeHost.name,
-            accountInitial = "G",
-            needsYouCount = inbox.count { it.bucket == InboxBucket.NEEDS_YOU },
-            bots = PreviewFixtures.initialBots,
-            threads = threads,
-            inboxItems = inbox,
-            librarySections = listOf(
-                LibrarySectionSummary(LibrarySectionId.NOTES, "Notes", "Shared project notes and drafts", 4),
-                LibrarySectionSummary(LibrarySectionId.ARTIFACTS, "Artifacts", "Saved reports, diagrams, and previews", 7),
-                LibrarySectionSummary(LibrarySectionId.PULL_REQUESTS, "Pull Requests", "Open reviews and merge checks", 2),
-                LibrarySectionSummary(LibrarySectionId.MEDIA_STUDIO, "Media Studio", "Generated images and captures", 3),
-                LibrarySectionSummary(LibrarySectionId.USAGE, "Usage", "Provider quotas and token ledger", null),
-                LibrarySectionSummary(
-                    LibrarySectionId.ARCHIVE,
-                    "Archive",
-                    "Archived threads across environments",
-                    threads.count { it.isArchived },
-                ),
-            ),
-            hosts = PreviewFixtures.initialHosts,
-            threadPagination = ThreadPageCursor(nextCursor = "page-2", hasMore = true),
-            cacheSummary = ClientCacheSummary(
-                volatileBytes = 14_680_064L,
-                cachedThreadsCount = threads.size,
-                cachedMessagesCount = 86,
-                durableMetadataPreserved = true,
-            ),
-            isOffline = false,
-        )
     }
 }

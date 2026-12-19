@@ -297,6 +297,10 @@ class M3IntAndroidRealHubTest {
             assertEquals("bot", startParams.getString("kind"))
             assertEquals("bot-1", startParams.getString("botId"))
             assertFalse(startParams.has("text"))
+            assertEquals(CoreActionResult.Accepted, client.createThread("Run tests", null).first)
+            val userParams = JSONObject(bridge.sentRpcs.last { it.method == "start_thread" }.paramsJson)
+            assertEquals("user", userParams.getString("kind"))
+            assertEquals("Run tests", userParams.getString("title"))
 
             // M4-A Dev Surfaces: canonical tags + closed-schema fields + fire-and-forget terminal_input.
             assertTrue(client.loadDiffSnapshot("env-mbp::thr-100", DiffScope.WORKING_TREE) is CoreValueResult.Success)

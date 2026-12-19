@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="thread_row_approval">Genehmigung</string>
+    <string name="thread_row_input">Eingabe</string>
+    <string name="thread_row_working">Arbeitet</string>
+    <string name="thread_row_waiting">Wartet</string>
+    <string name="thread_row_failed">Fehlgeschlagen</string>
+    <string name="thread_row_limited">Eingeschränkt</string>
+    <string name="thread_row_pinned">Angeheftet</string>
+    <string name="thread_row_dismiss_woke">Weckbenachrichtigung schließen</string>
+    <string name="thread_row_request">Anfrage</string>
+    <string name="thread_row_woke">Aufgewacht</string>
+    <string name="thread_row_queued_message">Nachricht in Warteschlange</string>
+    <string name="thread_pr_open">offen</string>
+    <string name="thread_pr_draft">Entwurf</string>
+    <string name="thread_pr_merged">zusammengeführt</string>
+    <string name="thread_pr_closed">geschlossen</string>
+    <string name="thread_pr_pending">Status ausstehend</string>
+    <string name="thread_pr_single">#%1$d Pull-Request %2$s</string>
+    <string name="thread_pr_stack">%1$d Pull-Requests im Stack, %2$s</string>
+    <string name="thread_pr_linked">%1$d verknüpfte Pull-Requests, insgesamt %2$s</string>
+    <string name="thread_pr_show">%1$s anzeigen</string>
+    <string name="thread_pr_open_action">%1$s öffnen</string>
+    <string name="thread_history_archived">Archiviert, wird beim Öffnen wiederhergestellt</string>
+    <string name="thread_history_deleted">Tool-Verlauf gelöscht</string>
+</resources>
