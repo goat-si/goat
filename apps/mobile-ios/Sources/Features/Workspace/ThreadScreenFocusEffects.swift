@@ -1,0 +1,176 @@
+import SwiftUI
+
+/// What the thread screen does while it is focused, from RN's thread screen. The hook is one line in
+/// `ThreadDetailView` (`.threadScreenFocusEffects(viewModel:isDraft:)`).
+/// - The visit: showing the thread marks it read and clears Woke, and later updates are visited too (`ThreadDetailScreen.tsx:1227-1233`).
+///   RN mounts the tracker with the screen, so it keeps its state while another screen covers the thread.
+/// - The Pen active scope: claimed while focused, released on blur (`ThreadPenFocusScope.tsx`).
+/// - The return landing: a return to a thread that changed lands at the newest message (`useThreadFeedReturnLanding.ts:173-178`).
+///   RN keeps the covered screen live; native refreshes the uncovered thread in place, and that refresh is the catch-up.
+/// RN's `viewLiveThread` (`ThreadComposer.tsx:651-663`) moves an open voice call to the focused thread; the native app has no voice
+/// call, so there is nothing for it to move.
+@MainActor
+final class ThreadScreenFocusState {
+    private let clock: any ThreadFocusClock
+    private let claims: ThreadFocusSurfaceClaims
+    private(set) var returnLanding: ThreadFeedReturnTracker?
+    private(set) var visit: ThreadVisitTracker?
+    private var surfaceClaim: UUID?
+    private var isFocused = false
+    private var isCatchingUp = false
+    private var refreshTask: Task<Void, Never>?
+    private var wakeTimer: ThreadFocusTimer?
+
+    init(clock: any ThreadFocusClock = ThreadFocusSystemClock.shared, claims: ThreadFocusSurfaceClaims = .shared) {
+        self.clock = clock
+        self.claims = claims
+    }
+
+    static func visitShell(_ viewModel: ThreadDetailViewModel) -> ThreadVisitTracker.Shell? {
+        guard case .loaded(let detail) = viewModel.loadState else { return nil }
+        return ThreadVisitTracker.Shell(updatedAt: detail.summary.updatedAt, isRunning: detail.summary.runState == .running)
+    }
+
+    func gain(viewModel: ThreadDetailViewModel, isDraft: Bool, landAtLatest: @escaping @MainActor () -> Void) {
+        guard !isFocused else { return }
+        isFocused = true
+        if let returnLanding {
+            returnLanding.returned(.screen)
+            if viewModel.isDetailLoaded { refreshOnReturn(viewModel) }
+        } else {
+            let tracker = ThreadFeedReturnTracker(
+                clock: clock,
+                tail: { [weak viewModel] in viewModel.map(ThreadFeedReturnTracker.tailSignature) ?? "" },
+                catchingUp: { [weak self] in self?.isCatchingUp ?? false },
+                landAtLatest: landAtLatest
+            )
+            returnLanding = tracker
+            tracker.open()
+        }
+        guard !isDraft else { return }
+        if let surface = viewModel.client as? any ThreadFocusSurfaceClient {
+            surfaceClaim = claims.claim(surface, threadID: viewModel.threadID, machineID: viewModel.machineID)
+        }
+        // A tracker stopped because the client lacked the read call starts again on the next focus, so a client that
+        // gains the call (a reconnect, a host update) is visited.
+        if visit?.isActive != true, let list = ThreadListClientResolver.resolve(viewModel.client) {
+            let tracker = ThreadVisitTracker(clock: clock, visit: Self.recordVisit(list: list, threadID: viewModel.threadID))
+            visit = tracker
+            tracker.start(Self.visitShell(viewModel))
+        }
+        if let list = ThreadListClientResolver.resolve(viewModel.client) {
+            scheduleWake(list: list, threadID: viewModel.threadID)
+        }
+    }
+
+    func lose() {
+        guard isFocused else { return }
+        isFocused = false
+        returnLanding?.leave(.screen)
+        if let surfaceClaim {
+            claims.release(surfaceClaim)
+            self.surfaceClaim = nil
+        }
+    }
+
+    func appLeft() { returnLanding?.leave(.app) }
+    func appReturned() { returnLanding?.returned(.app) }
+    func shellChanged(_ viewModel: ThreadDetailViewModel) { visit?.shellChanged(Self.visitShell(viewModel)) }
+    func tailChanged() { returnLanding?.tailChanged() }
+    /// The reader scrolled or jumped to a find match: their own move wins over the return.
+    func readerMoved() { returnLanding?.cancel() }
+
+    private func refreshOnReturn(_ viewModel: ThreadDetailViewModel) {
+        refreshTask?.cancel()
+        isCatchingUp = true
+        returnLanding?.catchingUpChanged()
+        refreshTask = Task { [weak self, weak viewModel] in
+            await viewModel?.refreshSilently(afterSave: false)
+            guard let self else { return }
+            self.isCatchingUp = false
+            self.returnLanding?.catchingUpChanged()
+        }
+    }
+
+    /// RN schedules a refresh of the visited shell for a snooze that ends while the thread is shown, so the wake is
+    /// visited when it takes effect (`threadVisitTracker.ts:8-27`).
+    private func scheduleWake(list: any ThreadListActionsClient, threadID: String) {
+        Task { [weak self] in
+            guard let snapshot = try? await list.loadThreadListLifecycle(threadIDs: [threadID]),
+                  let wake = snapshot.lifecycle(for: threadID).snoozedUntil,
+                  let self else { return }
+            let delay = wake.timeIntervalSince(self.clock.now)
+            guard delay > 0 else { return }
+            self.wakeTimer?.cancel()
+            self.wakeTimer = self.clock.schedule(after: delay + 0.05) { [weak self] in
+                self?.wakeTimer = nil
+                self?.visit?.woke(at: wake)
+            }
+        }
+    }
+
+    /// RN `threadEnvironment.visit` at the later of the update and the wake (`threadVisitTracker.ts:11-33`), then the list reloads.
+    /// RN reports no failure to the person (`threadVisits.ts` `reportFailure: false`). A client that does not serve the
+    /// read call stops the tracker, as the Threads tab offers no read action then (`ThreadListLifecycleSnapshot.calls`).
+    private static func recordVisit(
+        list: any ThreadListActionsClient,
+        threadID: String
+    ) -> @MainActor (Date?) async -> ThreadVisitTracker.VisitResult {
+        { visitTime in
+            let snapshot: ThreadListLifecycleSnapshot
+            do {
+                snapshot = try await list.loadThreadListLifecycle(threadIDs: [threadID])
+            } catch {
+                GoatCoreLog.info("Thread visit not recorded for \(threadID): \(error.localizedDescription)")
+                return .failed
+            }
+            guard snapshot.calls.contains(.markRead) else { return .unsupported }
+            let visitedAt = ThreadVisitTracker.visitedAt(updatedAt: visitTime, wokeAt: snapshot.lifecycle(for: threadID).wokeAt)
+            do {
+                try await list.markThreadRead(threadID: threadID, visitedAt: visitedAt)
+            } catch {
+                GoatCoreLog.info("Thread visit not recorded for \(threadID): \(error.localizedDescription)")
+                return .failed
+            }
+            // The same signal a host update sends: the workspace reloads, and the Threads list with it.
+            NotificationCenter.default.post(name: .goatLiveWorkspaceDidChange, object: nil)
+            return .recorded
+        }
+    }
+}
+
+struct ThreadScreenFocusEffects: ViewModifier {
+    let viewModel: ThreadDetailViewModel
+    let isDraft: Bool
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var focus = ThreadScreenFocusState()
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear {
+                let model = viewModel
+                focus.gain(viewModel: model, isDraft: isDraft) { [weak model] in model?.markJumpedToBottom() }
+            }
+            .onDisappear { focus.lose() }
+            .onChange(of: scenePhase) { _, phase in
+                switch phase {
+                case .background: focus.appLeft()
+                case .active: focus.appReturned()
+                default: break
+                }
+            }
+            .onChange(of: ThreadScreenFocusState.visitShell(viewModel)) { _, _ in focus.shellChanged(viewModel) }
+            .onChange(of: ThreadFeedReturnTracker.tailSignature(viewModel)) { _, _ in focus.tailChanged() }
+            .onChange(of: viewModel.scrollState.isUserDragging) { _, dragging in
+                if dragging { focus.readerMoved() }
+            }
+            .onChange(of: viewModel.scrollState.findReveals) { _, _ in focus.readerMoved() }
+    }
+}
+
+extension View {
+    /// The thread screen's focus effects (`ThreadScreenFocusState`).
+    func threadScreenFocusEffects(viewModel: ThreadDetailViewModel, isDraft: Bool) -> some View {
+        modifier(ThreadScreenFocusEffects(viewModel: viewModel, isDraft: isDraft))
+    }
+}
