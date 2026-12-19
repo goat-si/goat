@@ -47,6 +47,10 @@ extension CutoverGatedGoatCoreClient: GoatCoreNewTaskFleetClient {
         return try await underlying.newThreadEnqueueStatus(messageId: messageId)
     }
 
+    public var canLoadProjectOverview: Bool {
+        cutoverGate.allowsClientStartupSync ? underlying.canLoadProjectOverview : false
+    }
+
     public var projectsManagerClient: (any ProjectsManagerClient)? {
         guard cutoverGate.allowsClientStartupSync else { return nil }
         return CutoverGatedProjectsManagerClient(gatedClient: self)

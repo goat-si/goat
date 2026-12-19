@@ -27,6 +27,8 @@ public protocol GoatCoreNewTaskClient: Sendable {
     func newThreadEnqueueStatus(messageId: String) async throws -> GoatThreadRef?
     /// The 12C Add project client, when this core can manage projects; nil hides Add new project.
     var projectsManagerClient: (any ProjectsManagerClient)? { get }
+    /// Whether all project overview operations and data are available without resolving a live client.
+    var canLoadProjectOverview: Bool { get }
 }
 
 /// New-thread operations (S8c). They are protocol requirements, so a client that implements them is called through
@@ -65,4 +67,5 @@ extension GoatCoreNewTaskClient {
     }
 
     public var projectsManagerClient: (any ProjectsManagerClient)? { nil }
+    public var canLoadProjectOverview: Bool { false }
 }
