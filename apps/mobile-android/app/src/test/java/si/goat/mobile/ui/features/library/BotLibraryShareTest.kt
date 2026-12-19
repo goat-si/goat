@@ -18,7 +18,15 @@ import si.goat.mobile.core.BotLibraryContent
 class BotLibraryShareTest {
     @Test fun sharedFileUsesPrivateProviderAndGrantsReadAccess() {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
-        shareBotLibraryFile(activity, "folder/report.txt", BotLibraryContent("text/plain", "sample".toByteArray()))
+        val now = System.currentTimeMillis()
+        val directory = java.io.File(activity.cacheDir, "bot-library").apply { mkdirs() }
+        val old = java.io.File(directory, "old.txt").apply { writeText("old"); setLastModified(now - 25 * 60 * 60 * 1000L) }
+        val recent = java.io.File(directory, "recent.txt").apply { writeText("recent"); setLastModified(now - 1000) }
+        val boundary = java.io.File(directory, "boundary.txt").apply { writeText("boundary"); setLastModified(now - 24 * 60 * 60 * 1000L) }
+        shareBotLibraryFile(activity, "folder/report.txt", BotLibraryContent("text/plain", "sample".toByteArray())) { now }
+        assertTrue(!old.exists())
+        assertTrue(recent.exists())
+        assertTrue(boundary.exists())
         val chooser = shadowOf(activity).nextStartedActivity
         val send = chooser.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)!!
         val uri = send.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)!!
