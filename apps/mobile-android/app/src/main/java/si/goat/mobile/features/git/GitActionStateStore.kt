@@ -1,18 +1,19 @@
 package si.goat.mobile.features.git
 
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.GitBranchMutationOutcome
 import si.goat.mobile.core.GitHostCalls
@@ -26,6 +27,8 @@ import si.goat.mobile.core.GitStackedActionRequest
 import si.goat.mobile.core.GitThreadStatusSnapshot
 import si.goat.mobile.core.GitWorktreeMutationOutcome
 import si.goat.mobile.navigation.GoatThreadRef
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Mirrors RN `GitActionResultNotification` (`state/use-vcs-action-state.ts:15-20`).
@@ -55,6 +58,8 @@ object GitActionStateStore {
         val notifications: Map<GoatThreadRef, GitActionNotification> = emptyMap(),
         val statusRevisions: Map<GoatThreadRef, Long> = emptyMap(),
         val latestStatuses: Map<GoatThreadRef, GitThreadStatusSnapshot> = emptyMap(),
+        /** When each running operation started (RN `phaseStartedAtMs`), for "Running for Ns". */
+        val operationStartedAtMs: Map<GoatThreadRef, Long> = emptyMap(),
     )
 
     private val _state = MutableStateFlow(Snapshot())
@@ -63,6 +68,16 @@ object GitActionStateStore {
     private val runners = ConcurrentHashMap<GoatThreadRef, GitThreadActionRunner>()
     private val nextOperationToken = AtomicLong(1L)
     private val operationTokens = ConcurrentHashMap<GoatThreadRef, Long>()
+    private var timerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val dismissTimers = ConcurrentHashMap<GoatThreadRef, Job>()
+
+    /** RN `RESULT_DISMISS_MS` (state/use-vcs-action-state.ts:28): a success hides itself, a failure stays. */
+    const val RESULT_DISMISS_MS = 5_000L
+
+    internal var clock: () -> Long = System::currentTimeMillis
+
+    /** Tests that inspect a recorded success set this to Long.MAX_VALUE (a delay that never fires). */
+    internal var resultDismissMs: Long = RESULT_DISMISS_MS
 
     fun runnerFor(ref: GoatThreadRef): GitThreadActionRunner =
         runners.computeIfAbsent(ref) { GitThreadActionRunner(it, this) }
@@ -80,17 +95,23 @@ object GitActionStateStore {
     fun endOperation(ref: GoatThreadRef) {
         operationTokens.remove(ref)
         _state.update { current ->
-            current.copy(operationLabels = current.operationLabels - ref)
+            current.copy(
+                operationLabels = current.operationLabels - ref,
+                operationStartedAtMs = current.operationStartedAtMs - ref,
+            )
         }
     }
 
     internal fun beginTrackedOperation(ref: GoatThreadRef, label: String): Long {
         val token = nextOperationToken.getAndIncrement()
         operationTokens[ref] = token
+        dismissTimers.remove(ref)?.cancel()
+        val startedAt = clock()
         _state.update { current ->
             current.copy(
                 operationLabels = current.operationLabels + (ref to label),
                 notifications = current.notifications - ref,
+                operationStartedAtMs = current.operationStartedAtMs + (ref to startedAt),
             )
         }
         return token
@@ -106,13 +127,28 @@ object GitActionStateStore {
     internal fun endTrackedOperation(ref: GoatThreadRef, token: Long) {
         if (!operationTokens.remove(ref, token)) return
         _state.update { current ->
-            current.copy(operationLabels = current.operationLabels - ref)
+            current.copy(
+                operationLabels = current.operationLabels - ref,
+                operationStartedAtMs = current.operationStartedAtMs - ref,
+            )
         }
     }
 
     fun showResult(ref: GoatThreadRef, notification: GitActionNotification) {
+        dismissTimers.remove(ref)?.cancel()
         _state.update { current ->
             current.copy(notifications = current.notifications + (ref to notification))
+        }
+        if (notification.isError) return
+        dismissTimers[ref] = timerScope.launch {
+            delay(resultDismissMs)
+            _state.update { current ->
+                if (current.notifications[ref] === notification) {
+                    current.copy(notifications = current.notifications - ref)
+                } else {
+                    current
+                }
+            }
         }
     }
 
@@ -121,6 +157,7 @@ object GitActionStateStore {
     }
 
     fun dismissNotification(ref: GoatThreadRef) {
+        dismissTimers.remove(ref)?.cancel()
         _state.update { current ->
             current.copy(notifications = current.notifications - ref)
         }
@@ -144,6 +181,11 @@ object GitActionStateStore {
         runners.clear()
         existing.forEach { it.cancel() }
         operationTokens.clear()
+        timerScope.cancel()
+        timerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        dismissTimers.clear()
+        clock = System::currentTimeMillis
+        resultDismissMs = RESULT_DISMISS_MS
         _state.value = Snapshot()
     }
 }

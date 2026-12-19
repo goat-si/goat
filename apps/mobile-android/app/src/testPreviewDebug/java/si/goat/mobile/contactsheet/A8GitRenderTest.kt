@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -16,14 +17,15 @@ import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import java.io.File
 import org.junit.After
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowChoreographer
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.GitBranchPage
 import si.goat.mobile.core.GitRefKind
@@ -31,6 +33,8 @@ import si.goat.mobile.core.GitThreadStatusSnapshot
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.PreviewGitHostCalls
 import si.goat.mobile.core.PreviewGoatCoreClient
+import si.goat.mobile.features.git.GitActionNotification
+import si.goat.mobile.features.git.GitActionProgressOverlay
 import si.goat.mobile.features.git.GitActionStateStore
 import si.goat.mobile.features.git.GitBranchesDestination
 import si.goat.mobile.features.git.GitCommitDestination
@@ -45,6 +49,8 @@ import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.ui.theme.GoatNativeTheme
 import si.goat.mobile.ui.theme.GoatTheme
+import java.io.File
+import java.time.Duration
 
 /**
  * Headless Light and Dark render evidence for every Git sheet and state (lane A8, U5-22 / U5-23 / TICKET-38).
@@ -64,8 +70,17 @@ class A8GitRenderTest {
         ui.rootViews().filter { it !== keep }.forEach { remove.invoke(global, it, true) }
     }
 
+    // The running toast's spinner animates every frame; with Robolectric's unpaused Choreographer looper.idle() would
+    // spin until the heap runs out. Paused, frames advance only in ComposeWindowDriver.settle().
+    @Before
+    fun pauseChoreographer() {
+        ShadowChoreographer.setPaused(true)
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
+    }
+
     @After
     fun cleanup() {
+        ShadowChoreographer.reset()
         GitActionStateStore.clearAllForTest()
         removeWindowsExcept(keep = null)
     }
@@ -218,7 +233,31 @@ class A8GitRenderTest {
             GitConfirmDestination(GoatRoute.GitConfirm(defaultRef, confirmAction = "commit_push_pr"), preview)
         }
 
-        // 5. Interactive navigation & route-gating checks
+        // 5. Thread-screen progress toast after a sheet closed (RN GitActionProgressOverlay)
+        val toastRef = GoatThreadRef(env, "toast-thread")
+        renderPair(
+            "progress-running",
+            "Pushing…",
+            prepare = { GitActionStateStore.beginOperation(toastRef, "Pushing…") },
+        ) { GitActionProgressOverlay(toastRef, Modifier.padding(12.dp)) }
+        renderPair(
+            "progress-success-pr",
+            "Open PR",
+            prepare = {
+                GitActionStateStore.resultDismissMs = Long.MAX_VALUE
+                GitActionStateStore.showResult(
+                    toastRef,
+                    GitActionNotification(false, "Created PR #42", prUrl = "https://github.com/goat-si/goat/pull/42"),
+                )
+            },
+        ) { GitActionProgressOverlay(toastRef, Modifier.padding(12.dp)) }
+        renderPair(
+            "progress-error",
+            "Dismiss message",
+            prepare = { GitActionStateStore.showError(toastRef, "Push rejected: fetch first") },
+        ) { GitActionProgressOverlay(toastRef, Modifier.padding(12.dp)) }
+
+        // 6. Interactive navigation & route-gating checks
         verifyInteractiveNavigation(activity, preview, env)
 
         controller.pause().stop().destroy()

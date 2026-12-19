@@ -1,5 +1,6 @@
 package si.goat.mobile.features.media
 
+import si.goat.mobile.core.MediaByteStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
@@ -101,6 +102,24 @@ internal fun isDirectPlayableVideoUrl(url: String): Boolean {
  * Streams video bytes into a bounded temporary file under `[cacheRoot]/[MEDIA_VIDEO_CACHE_SUBDIR]`,
  * stopping immediately if [maxBytes] is exceeded and deleting any partial file on failure.
  */
+/**
+ * Copies an open host video body into the bounded cache file and always closes it. A declared length over
+ * [maxBytes] is refused before reading; an undeclared one stops one byte past the cap.
+ */
+internal fun cacheHostVideoStream(
+    cacheRoot: File,
+    fileName: String,
+    body: MediaByteStream,
+    maxBytes: Long = MAX_VIDEO_CACHE_BYTES,
+): Result<File> = body.stream.use { input ->
+    val declared = body.contentLength
+    if (declared != null && declared > maxBytes) {
+        Result.failure(IllegalStateException("Video exceeds cache size limit"))
+    } else {
+        writeBoundedVideoCacheFile(cacheRoot, fileName, input, maxBytes)
+    }
+}
+
 internal fun writeBoundedVideoCacheFile(
     cacheRoot: File,
     fileName: String,

@@ -93,6 +93,15 @@ interface MediaHostCalls {
         environmentId: String,
         urlPath: String,
     ): CoreValueResult<MediaBinaryPayload> = hostCallNotAttached()
+
+    /**
+     * Opens a host media path as a stream, for videos that must not be held whole in memory.
+     * RN: `useEnvironmentMediaUri` streams videos to a cache file (`lib/environmentMediaUri.ts:110`).
+     */
+    suspend fun openMediaStream(
+        environmentId: String,
+        urlPath: String,
+    ): CoreValueResult<MediaByteStream> = hostCallNotAttached()
 }
 
 /** Demo data for the preview and demo launch only. */
@@ -263,6 +272,16 @@ class PreviewMediaHostCalls(
     ): CoreValueResult<MediaBinaryPayload> {
         val bytes = pngCache.computeIfAbsent(urlPath) { renderDemoPng(urlPath) }
         return CoreValueResult.Success(MediaBinaryPayload(bytes = bytes, mimeType = "image/png"))
+    }
+
+    override suspend fun openMediaStream(
+        environmentId: String,
+        urlPath: String,
+    ): CoreValueResult<MediaByteStream> {
+        val bytes = pngCache.computeIfAbsent(urlPath) { renderDemoPng(urlPath) }
+        return CoreValueResult.Success(
+            MediaByteStream(java.io.ByteArrayInputStream(bytes), "image/png", bytes.size.toLong()),
+        )
     }
 
     private fun appendGeneratedItem(

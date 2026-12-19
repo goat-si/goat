@@ -47,6 +47,8 @@ class GitActionRunnerSurvivalTest {
     fun setUp() {
         Dispatchers.setMain(testDispatcher)
         GitActionStateStore.clearAllForTest()
+        // These tests read the success an action recorded; RN's 5 s auto-dismiss is pinned in GitActionProgressTest.
+        GitActionStateStore.resultDismissMs = Long.MAX_VALUE
     }
 
     @After

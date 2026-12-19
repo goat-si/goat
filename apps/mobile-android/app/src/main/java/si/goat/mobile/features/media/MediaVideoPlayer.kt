@@ -50,7 +50,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import java.io.ByteArrayInputStream
 import java.io.File
 import kotlin.math.roundToLong
 import kotlinx.coroutines.CancellationException
@@ -161,20 +160,14 @@ internal fun MediaVideoPlayerView(
             var createdFile: File? = null
             val fetched = try {
                 withContext(Dispatchers.IO) {
-                    when (val res = hostCalls.fetchMediaBytes(environmentId, url)) {
-                        is CoreValueResult.Success -> {
-                            if (res.value.bytes.size.toLong() > MAX_VIDEO_CACHE_BYTES) {
-                                Result.failure(IllegalStateException("Video exceeds cache size limit"))
-                            } else {
-                                writeBoundedVideoCacheFile(
-                                    cacheRoot = context.cacheDir,
-                                    fileName = item.fileName,
-                                    input = ByteArrayInputStream(res.value.bytes),
-                                    maxBytes = MAX_VIDEO_CACHE_BYTES,
-                                ).also { result ->
-                                    createdFile = result.getOrNull()
-                                }
-                            }
+                    when (val res = hostCalls.openMediaStream(environmentId, url)) {
+                        is CoreValueResult.Success -> cacheHostVideoStream(
+                            cacheRoot = context.cacheDir,
+                            fileName = item.fileName,
+                            body = res.value,
+                            maxBytes = MAX_VIDEO_CACHE_BYTES,
+                        ).also { result ->
+                            createdFile = result.getOrNull()
                         }
                         is CoreValueResult.Failure -> Result.failure(IllegalStateException(res.message))
                     }

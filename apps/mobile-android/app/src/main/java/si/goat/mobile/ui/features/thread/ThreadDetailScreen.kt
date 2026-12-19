@@ -71,6 +71,7 @@ import si.goat.mobile.features.composerattach.ComposerAttachmentMenuButton
 import si.goat.mobile.features.composerattach.ComposerAttachmentStrip
 import si.goat.mobile.features.diffviewer.DiffViewerScreen
 import si.goat.mobile.features.filesbrowser.FilesBrowserScreen
+import si.goat.mobile.features.git.GitActionProgressOverlay
 import si.goat.mobile.features.pullrequests.PullRequestsScreen
 import si.goat.mobile.features.terminal.TerminalScreen
 import si.goat.mobile.navigation.GoatRoute
@@ -306,6 +307,16 @@ fun ThreadDetailScreen(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(16.dp),
+                )
+            }
+
+            // RN ThreadRouteScreen.tsx:1220-1224 GitActionProgressOverlay: git actions report here after their sheet closes.
+            if (environmentId.isNotBlank()) {
+                GitActionProgressOverlay(
+                    ref = GoatThreadRef(environmentId, threadId),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                 )
             }
         }

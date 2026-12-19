@@ -197,6 +197,16 @@ data class MediaGenerationResult(
     val libraryItemId: String? = null,
 )
 
+/**
+ * An open host media body for large media (video). The receiver reads and closes [stream]; [contentLength] is the
+ * declared length when the host sends one, so an oversized body is refused before any read.
+ */
+class MediaByteStream(
+    val stream: java.io.InputStream,
+    val mimeType: String?,
+    val contentLength: Long?,
+)
+
 data class MediaBinaryPayload(
     val bytes: ByteArray,
     val mimeType: String,
