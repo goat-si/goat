@@ -186,7 +186,7 @@ final class ThreadWorkLogFoldingTests: XCTestCase {
     }
 
     func testDelegateSpawnIsDroppedWhenItsChildShowsAsSubagent() {
-        let child = ThreadFeedSubagent(id: "child-1", title: "Reviewer", status: .running, statusLabel: "Working")
+        let child = ThreadFeedSubagent(id: "child-1", title: "Reviewer", status: .running)
         let grouped = ThreadFeedGrouping.groupAdjacentActivities([
             tool("spawn", run: "r1", at: 1, kind: .dynamicTool, action: .other, delegatedChild: "child-1"),
             tool("sub", run: "r1", at: 2, kind: .subagent, action: .other, lifecycle: .inProgress, subagent: child),
@@ -195,7 +195,7 @@ final class ThreadWorkLogFoldingTests: XCTestCase {
     }
 
     func testADeclinedDelegateSpawnStaysBesideItsSubagent() {
-        let child = ThreadFeedSubagent(id: "child-1", title: "Reviewer", status: .running, statusLabel: "Working")
+        let child = ThreadFeedSubagent(id: "child-1", title: "Reviewer", status: .running)
         let grouped = ThreadFeedGrouping.groupAdjacentActivities([
             tool("spawn", run: "r1", at: 1, kind: .dynamicTool, action: .other, lifecycle: .declined, delegatedChild: "child-1"),
             tool("sub", run: "r1", at: 2, kind: .subagent, action: .other, lifecycle: .inProgress, subagent: child),
@@ -395,7 +395,7 @@ final class ThreadWorkLogFoldingTests: XCTestCase {
         let open = rows(entries, run: settled("r1", start: 0, end: 2), disclosure: ThreadFeedDisclosure(expandedRunIDs: ["r1"]))
         guard case .workLog(let lone) = open[2], let row = lone.rows.first else { return XCTFail("expected the lone row") }
         XCTAssertEqual(row.standInGroupID, "work-group:only")
-        XCTAssertEqual(row.standInLabel, "Ran only")
+        XCTAssertEqual(row.standInLabel, "Ran only --flag", "the row words its command (L8-08)")
 
         let state = await ThreadFeedState()
         await state.toggleWorkRow(row.id, standInGroupID: row.standInGroupID)
@@ -461,8 +461,8 @@ final class ThreadWorkLogFoldingTests: XCTestCase {
     }
 
     func testSubagentsShowAsOneGroupThatStaysVisibleWhileWorking() {
-        let working = ThreadFeedSubagent(id: "s1", title: "Reviewer", status: .running, statusLabel: "Working")
-        let done = ThreadFeedSubagent(id: "s2", title: "Writer", status: .completed, statusLabel: "Done")
+        let working = ThreadFeedSubagent(id: "s1", title: "Reviewer", status: .running)
+        let done = ThreadFeedSubagent(id: "s2", title: "Writer", status: .completed)
         let entries = [
             user("u1", run: "r1", at: 0),
             tool("sub1", run: "r1", at: 1, kind: .subagent, action: .other, lifecycle: .inProgress, subagent: working),

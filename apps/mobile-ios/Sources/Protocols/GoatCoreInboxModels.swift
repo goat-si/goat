@@ -61,11 +61,17 @@ public struct InboxApprovalRequest: Sendable, Equatable, Hashable, Codable {
 public struct InboxQuestionOption: Sendable, Equatable, Hashable, Codable {
     public let label: String
     public let description: String?
+    /// What choosing this option sends; nil sends the trimmed label (RN `option.value ?? option.label.trim()`).
+    public let value: String?
 
-    public init(label: String, description: String? = nil) {
+    public init(label: String, description: String? = nil, value: String? = nil) {
         self.label = label
         self.description = description
+        self.value = value
     }
+
+    /// The value sent for this option.
+    public var answerValue: String { value ?? label.trimmingCharacters(in: .whitespacesAndNewlines) }
 }
 
 /// RN `PendingUserInput` question (`PendingUserInputBody`).

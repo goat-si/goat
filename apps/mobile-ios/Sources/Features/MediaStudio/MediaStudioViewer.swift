@@ -408,12 +408,10 @@ public struct MediaStudioViewer: View {
     }
 
     private func confirmDelete(_ target: MediaLibraryItem) {
-        let index = items.firstIndex(where: { $0.id == target.id })
-        let nextItem = index.flatMap { idx in idx + 1 < items.count ? items[idx + 1] : (idx > 0 ? items[idx - 1] : nil) }
         onDelete(target)
         showingBefore = false
         gesture.resetZoom()
-        if let nextItem { selectedId = nextItem.id } else { onClose() }
+        onClose()
     }
 
     private func resolvedMediaURL(for item: MediaLibraryItem) -> URL? {

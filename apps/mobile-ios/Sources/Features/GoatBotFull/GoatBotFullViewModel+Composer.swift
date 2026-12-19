@@ -92,6 +92,11 @@ extension GoatBotFullViewModel {
 
     public func send() {
         let text = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if interceptsClear(text) {
+            composerText = ""
+            Task { await resetSession() }
+            return
+        }
         guard canSubmit, let bot, let chatID else { return }
         nextClientKey += 1
         let key = "local-\(nextClientKey)"

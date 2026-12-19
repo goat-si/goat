@@ -27,7 +27,12 @@ final class S1ShellEvidenceRenderTests: XCTestCase {
 
     private func workspace(snapshot: WorkspaceSnapshot = TestGoatCoreClient.sampleSnapshot) async -> WorkspaceViewModel {
         let navigator = GoatNavigator(registry: GoatDestinationRegistry(), effects: .none, onUnregisteredRoute: { _ in })
-        let workspace = WorkspaceViewModel(client: TestGoatCoreClient(snapshot: snapshot), identity: .preview, navigator: navigator)
+        let suite = "S1ShellEvidenceRenderTests.\(UUID().uuidString)"
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let workspace = WorkspaceViewModel(
+            client: TestGoatCoreClient(snapshot: snapshot), identity: .preview, navigator: navigator,
+            fleetUI: FleetUIStore(defaults: UserDefaults(suiteName: suite)!)
+        )
         await workspace.refresh()
         for item in AccountMenuItem.allCases {
             navigator.registry.register(item.routeName) { _ in EmptyView() }
@@ -121,6 +126,28 @@ final class S1ShellEvidenceRenderTests: XCTestCase {
             degradedMenu.presentAccountMenu()
             try render(WorkspaceShellView(viewModel: degradedMenu), palette: palette, scheme: scheme, size: phone,
                        to: directory.appendingPathComponent("s1_phone_account_menu_degraded_relay_\(slug).png"))
+
+            // Pass 7: a machine picked in Machines, then All machines: Media Studio lists machines again.
+            let allMachines = await workspace()
+            allMachines.fleetUI.recordPick("cc-linux-01", from: .threads)
+            allMachines.fleetUI.recordPick(nil, from: .threads)
+            allMachines.selectedTab = .threads
+            allMachines.presentAccountMenu()
+            allMachines.selectAccountMenuItem(.mediaStudio)
+            try render(WorkspaceShellView(viewModel: allMachines), palette: palette, scheme: scheme, size: phone,
+                       to: directory.appendingPathComponent("s1_phone_account_menu_media_after_all_machines_\(slug).png"))
+
+            // Pass 7: Pair a machine in the Machines sheet on Bots opens Add Environment under the Settings tab.
+            // The real Add Environment page; the Settings list stays a stand-in (its hub needs an app bundle).
+            let pairing = await workspace()
+            pairing.navigator.registry.register(.settings) { _ in EmptyView() }
+            GoatAppDestinations.registerAddEnvironment(into: pairing.navigator.registry, workspace: pairing)
+            pairing.selectedTab = .bots
+            pairing.presentPairing()
+            XCTAssertTrue(pairing.navigator.isSettingsOpen)
+            try render(WorkspaceShellView(viewModel: pairing).environment(pairing.navigator),
+                       palette: palette, scheme: scheme, size: phone,
+                       to: directory.appendingPathComponent("s1_phone_bots_pair_machine_add_environment_\(slug).png"))
         }
         XCTAssertEqual(written.count, 8)
     }

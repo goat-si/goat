@@ -22,50 +22,46 @@ public struct GitCommitSheetView: View {
     public var body: some View {
         @Bindable var bindableModel = viewModel
 
-        VStack(spacing: 0) {
-            GitSheetHeader(
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                ThreadGitActionFailureBanner(thread: viewModel.thread, store: viewModel.feedbackStore)
+
+                if viewModel.status == nil, let errorMessage = viewModel.loadErrorMessage {
+                    GitSheetLoadErrorCard(
+                        title: "Could not load changed files",
+                        message: errorMessage,
+                        isLoading: viewModel.isLoading,
+                        allowsRetry: viewModel.allowsLoadRetry
+                    ) {
+                        Task { await viewModel.load() }
+                    }
+                } else {
+                    if viewModel.isDefaultRef {
+                        Text("You’re on the default branch. You can create a new branch when committing.")
+                            .font(.subheadline)
+                            .foregroundStyle(palette.warning.color)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    commitMessageSection(message: $bindableModel.commitMessage)
+                    changedFilesSection
+                    actionButtonsSection
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 12)
+            .padding(.bottom, 32)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .background(palette.sheet.color.ignoresSafeArea())
+        .modifier(
+            GitNativeSheetHeaderModifier(
                 title: "Commit changes",
                 subtitle: viewModel.branchSubtitle,
                 closeAccessibilityLabel: "Cancel commit",
-                leadingCancelTitle: "Cancel",
                 onClose: closeSheet
             )
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    ThreadGitActionFailureBanner(thread: viewModel.thread, store: viewModel.feedbackStore)
-
-                    if viewModel.status == nil, let errorMessage = viewModel.loadErrorMessage {
-                        GitSheetLoadErrorCard(
-                            title: "Could not load changed files",
-                            message: errorMessage,
-                            isLoading: viewModel.isLoading
-                        ) {
-                            Task { await viewModel.load() }
-                        }
-                    } else {
-                        if viewModel.isDefaultRef {
-                            Text("You’re on the default branch. You can create a new branch when committing.")
-                                .font(.subheadline)
-                                .foregroundStyle(palette.warning.color)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-
-                        commitMessageSection(message: $bindableModel.commitMessage)
-                        changedFilesSection
-                        actionButtonsSection
-                    }
-                }
-                .padding(.horizontal, 20)
-                .padding(.top, 12)
-                .padding(.bottom, 32)
-            }
-            .scrollDismissesKeyboard(.interactively)
-        }
-        .background(palette.sheet.color.ignoresSafeArea())
-        #if os(iOS)
-        .toolbar(.hidden, for: .navigationBar)
-        #endif
+        )
         .task {
             if loadOnAppear {
                 await viewModel.load()

@@ -187,9 +187,11 @@ internal fun ThreadComposerBar(
     onSend: () -> Unit,
     onStop: () -> Unit,
     onOpenModelPicker: () -> Unit,
-    // Lane A9 hook: null hides attach (the new-thread draft, until a real import exists from lanes A8 and A6).
-    onOpenAttachPicker: (() -> Unit)?,
+    /** The legacy attach button; null hides it. A8 passes [attachButton] instead (pass-7 N8-506). */
+    onOpenAttachPicker: (() -> Unit)? = null,
     onRemoveAttachment: (String) -> Unit,
+    attachButton: (@Composable () -> Unit)? = null,
+    attachmentsStrip: (@Composable () -> Unit)? = null,
     // Lane A9 hook: the new-thread draft's own send guards (RN ThreadComposer canSend with draftMode.sendBlockedReason
     // and canOperateThread, ThreadComposer.tsx:433-444, 1081-1091). False or a reason disables Send; the reason is
     // the button's label.
@@ -209,18 +211,22 @@ internal fun ThreadComposerBar(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         if (state.attachments.isNotEmpty()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                state.attachments.forEach { attachment ->
-                    AttachmentChip(
-                        attachment = attachment,
-                        enabled = !state.isSending,
-                        onRemove = { onRemoveAttachment(attachment.id) },
-                    )
+            if (attachmentsStrip != null) {
+                attachmentsStrip()
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    state.attachments.forEach { attachment ->
+                        AttachmentChip(
+                            attachment = attachment,
+                            enabled = !state.isSending,
+                            onRemove = { onRemoveAttachment(attachment.id) },
+                        )
+                    }
                 }
             }
         }
@@ -252,7 +258,9 @@ internal fun ThreadComposerBar(
             verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (onOpenAttachPicker != null) {
+            if (attachButton != null) {
+                attachButton()
+            } else if (onOpenAttachPicker != null) {
                 IconButton(
                     onClick = onOpenAttachPicker,
                     enabled = state.hasSnapshot && !state.isSending,

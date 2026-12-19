@@ -54,9 +54,19 @@ final class ThreadReviewSnapshotTests: XCTestCase {
             _ = diffVM.tapLine(file: firstFile, lineIndex: 4)
         }
 
-        // 3. Changed files navigator
-        let changedFiles = diffVM.visibleFiles
-        let selectedFileID = changedFiles.first?.id
+        // 3. Regular-width split-view auxiliary Changed files pane (RN ReviewSheet.tsx:710)
+        let splitVM = ThreadReviewViewModel(
+            thread: thread,
+            client: diffClient,
+            preferences: prefs,
+            reviewSelection: ThreadReviewSelection(),
+            selectionStore: ThreadReviewSelectionStore(),
+            commentStore: ThreadReviewCommentSelectionStore(),
+            feedbackStore: ThreadGitActionFeedbackStore()
+        )
+        await splitVM.load()
+        splitVM.isChangedFilesPresented = true
+        splitVM.selectedFileID = splitVM.visibleFiles.first?.id
 
         // 4. Add Comment sheet with range selection
         let commentSheetStore = ThreadReviewCommentSelectionStore()
@@ -81,6 +91,7 @@ final class ThreadReviewSnapshotTests: XCTestCase {
         }
 
         let phoneSize = CGSize(width: 402, height: 874)
+        let padSize = CGSize(width: 960, height: 740)
         for scheme in [ColorScheme.light, .dark] {
             let palette = GoatColorPalette.resolved(for: scheme)
             let suffix = scheme == .dark ? "dark" : "light"
@@ -88,6 +99,7 @@ final class ThreadReviewSnapshotTests: XCTestCase {
             try render(
                 NavigationStack { ThreadReviewScreen(viewModel: emptyVM) }
                     .environment(\.goatPalette, palette)
+                    .environment(\.horizontalSizeClass, .compact)
                     .tint(palette.focus.color),
                 size: phoneSize,
                 scheme: scheme,
@@ -97,6 +109,7 @@ final class ThreadReviewSnapshotTests: XCTestCase {
             try render(
                 NavigationStack { ThreadReviewScreen(viewModel: diffVM) }
                     .environment(\.goatPalette, palette)
+                    .environment(\.horizontalSizeClass, .compact)
                     .tint(palette.focus.color),
                 size: phoneSize,
                 scheme: scheme,
@@ -104,17 +117,14 @@ final class ThreadReviewSnapshotTests: XCTestCase {
             )
 
             try render(
-                ThreadReviewFileNavigatorView(
-                    files: changedFiles,
-                    selectedFileID: selectedFileID,
-                    showsHeader: true,
-                    onSelectFile: { _ in }
-                )
-                .environment(\.goatPalette, palette)
-                .tint(palette.focus.color),
-                size: phoneSize,
+                NavigationStack { ThreadReviewScreen(viewModel: splitVM) }
+                    .environment(\.goatPalette, palette)
+                    .environment(\.horizontalSizeClass, .regular)
+                    .environment(\.threadHeaderLayout, .padSplit)
+                    .tint(palette.focus.color),
+                size: padSize,
                 scheme: scheme,
-                to: directory.appendingPathComponent("review-changed-files-\(suffix).png")
+                to: directory.appendingPathComponent("review-split-changed-files-\(suffix).png")
             )
 
             try render(

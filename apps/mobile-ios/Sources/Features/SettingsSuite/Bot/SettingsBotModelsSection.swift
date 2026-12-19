@@ -1,0 +1,93 @@
+import SwiftUI
+
+struct SettingsBotModelsHost: View {
+    @State private var model: SettingsBotModelsModel
+    init(makeModel: () -> SettingsBotModelsModel) { _model = State(initialValue: makeModel()) }
+    var body: some View { SettingsBotModelsSection(model: model).task { await model.refresh() } }
+}
+
+// RN: SettingsGoatBotRouteScreen.tsx:775-824; MobileBackupModelsSection.tsx:76-195.
+struct SettingsBotModelsSection: View {
+    @Bindable var model: SettingsBotModelsModel
+    @State private var pickerOpen = false
+    @State private var backupOpen = false
+    @State private var candidate: SettingsBotModelChoice?
+    @State private var consentFrom: SettingsBotModelChoice?
+    var body: some View {
+        if let snapshot = model.snapshot {
+            let allowed = snapshot.connected && snapshot.writable && !model.busy
+            let settingsAllowed = snapshot.connected && snapshot.settingsWritable && !model.busy
+            if !snapshot.connected {
+                Text("Last read from this computer, so these may be out of date. Changes need it connected.")
+            }
+            if let routing = snapshot.sessionRouting {
+                Section("Messages") {
+                    Toggle("Answer with the bot session", isOn: Binding(get: { routing == "session" },
+                        set: { value in Task { await model.setSessionRouting(value) } }))
+                        .disabled(!settingsAllowed)
+                    Text("Use the bot session to understand and answer messages. Turn off to use reception first.").font(.footnote)
+                }
+            }
+            if let placement = snapshot.autoPlacement {
+                Section("Workers") {
+                    Toggle("Automatically choose a worker computer", isOn: Binding(get: { placement },
+                        set: { value in Task { await model.setAutoPlacement(value) } }))
+                        .disabled(!settingsAllowed)
+                    Text("Use connected SSH computers with the same repository and model, based on quota and active work. Instructions, notes and named skills go to the selected computer.").font(.footnote)
+                }
+            }
+            Section {
+                DisclosureGroup("GOAT Bot model · \(snapshot.selected.label)", isExpanded: $pickerOpen) {
+                    ForEach(snapshot.choices) { choice in
+                        Button { Task { await model.select(choice) }; pickerOpen = false } label: {
+                            HStack { VStack(alignment: .leading) { Text(choice.label); Text(choice.providerLabel).font(.footnote) }
+                                Spacer(); if choice.sameSelection(as: snapshot.selected) { Image(systemName: "checkmark") } }
+                        }.disabled(!allowed)
+                    }
+                }.disabled(!allowed)
+            } header: { Text("Model") } footer: { Text("The model GOAT Bot uses when it looks into something itself.") }
+            Section {
+                if snapshot.fallbacks.isEmpty { Text("Ask before switching") }
+                ForEach(snapshot.fallbacks, id: \.selection.id) { fallback in
+                    Button("\(fallback.selection.label) · Remove") { Task { await model.removeBackup(fallback.selection) } }
+                        .disabled(!allowed || !snapshot.backupsSupported)
+                }
+                if snapshot.backupsSupported {
+                    DisclosureGroup("Add a backup model", isExpanded: $backupOpen) {
+                        ForEach(snapshot.choices.filter { choice in
+                            !choice.sameSelection(as: snapshot.selected) && !snapshot.fallbacks.contains { $0.selection.sameSelection(as: choice) }
+                        }) { choice in
+                            Button("\(choice.label) · \(choice.providerLabel)") {
+                                backupOpen = false
+                                if choice.instanceID == snapshot.selected.instanceID {
+                                    Task { await model.addBackup(choice, consented: false) }
+                                } else { consentFrom = snapshot.selected; candidate = choice }
+                            }.disabled(!allowed || snapshot.fallbacks.count >= 4)
+                        }
+                    }.disabled(!allowed || snapshot.fallbacks.count >= 4)
+                }
+            } header: { Text("Backup models") } footer: {
+                Text(snapshot.backupsSupported ? "Models GOAT Bot may use, in this order, when its own model can't run. Each reply says which model answered." : "This host can't keep backup models. Update GOAT on it to choose models GOAT Bot may use instead.")
+            }
+            .alert("Allow \(candidate?.providerLabel ?? "")?", isPresented: Binding(
+                get: { candidate != nil }, set: { if !$0 { candidate = nil } }
+            )) {
+                Button("Cancel", role: .cancel) { candidate = nil; consentFrom = nil }
+                Button("Allow") {
+                    if let choice = candidate, let from = consentFrom {
+                        Task { await model.addBackup(choice, consented: true, consentFrom: from) }
+                    }
+                    candidate = nil
+                    consentFrom = nil
+                }
+            } message: {
+                Text("When GOAT Bot's model can't run, this conversation would go to \(candidate?.providerLabel ?? "another provider") instead of \(consentFrom?.providerLabel ?? snapshot.selected.providerLabel), and its data terms would apply. Until this host supports cross-provider replies, GOAT asks you instead of switching.")
+            }
+            if let error = model.error { Section { Text(error) } }
+        } else if let error = model.error {
+            Section { Text(error); Button("Try again") { Task { await model.refresh() } } }
+        } else {
+            Section { ProgressView() }
+        }
+    }
+}
