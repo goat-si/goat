@@ -39,7 +39,7 @@ final class ThreadMcpAppRuntime: ObservableObject {
             return try await ThreadMediaSharePresenter.shareOutcome(file).downloadShared()
         }
         self.loadTimeout = loadTimeout
-        self.height = LiveHtmlWebViewPoolCoordinator.shared.cachedHeight(for: slotID) ?? 320
+        self.height = LiveHtmlWebViewPoolCoordinator.shared.cachedHeight(for: slotID) ?? 420
     }
 
     func start() async {
@@ -74,8 +74,8 @@ final class ThreadMcpAppRuntime: ObservableObject {
                     self.coordinator?.post(data)
                 },
                 context: { [weak self] in self?.context ?? [:] }, sizeChanged: { [weak self] _, value in
-                    guard let self, self.generation == current, let value else { return }
-                    let height = CGFloat(ThreadMcpAppViewState.height(value))
+                    guard let self, self.generation == current, let value, let value = ThreadMcpAppViewState.height(value) else { return }
+                    let height = CGFloat(value)
                     self.height = height; LiveHtmlWebViewPoolCoordinator.shared.recordHeight(height, for: self.slotID)
                 }, teardown: { [weak self] in Task { await self?.requestedTeardown(generation: current) } })
             let host = ThreadMcpAppHost(options: options)
@@ -243,7 +243,11 @@ final class ThreadMcpAppRuntime: ObservableObject {
         confirmContinuation = nil; confirmChoice = nil; confirmation = nil
         continuation?.resume(returning: accepted)
     }
-    func reload() async { crashState = ThreadMcpAppViewState(); await start() }
+    func reload() async {
+        crashState = ThreadMcpAppViewState(); height = 420
+        LiveHtmlWebViewPoolCoordinator.shared.recordHeight(height, for: slotID)
+        await start()
+    }
     /// The app asked to go away; only the document that asked is torn down.
     func requestedTeardown(generation requested: Int) async {
         guard generation == requested, let currentHost = host else { return }
