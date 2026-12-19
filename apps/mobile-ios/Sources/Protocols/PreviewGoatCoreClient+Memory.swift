@@ -21,6 +21,19 @@ enum PreviewMemoryFixture {
 }
 
 public extension PreviewGoatCoreClient {
+    func loadLegacyMemoryHubSettings(environmentID: String) async throws -> GoatCoreLegacyMemoryHubSettingsView {
+        try checkForcedError()
+        return try legacyMemoryAccess.withAuthorization(environmentID: environmentID, operation: .administer) {
+            try legacyMemoryHub.get(environmentID: environmentID)
+        }
+    }
+    func updateLegacyMemoryHubSettings(environmentID: String, input: GoatCoreLegacyMemoryHubUpdateInput) async throws -> GoatCoreLegacyMemoryHubUpdateResult {
+        try checkForcedError()
+        return try legacyMemoryAccess.withAuthorization(environmentID: environmentID, operation: .administer) {
+            try legacyMemoryHub.update(environmentID: environmentID, input: input)
+        }
+    }
+
     func importLegacyMemory(environmentID: String, input: GoatCoreLegacyMemoryImportInput) async throws -> GoatCoreLegacyMemoryImportResult {
         try checkForcedError()
         let operation: GoatCoreLegacyMemoryOperation
@@ -92,9 +105,11 @@ public extension PreviewGoatCoreClient {
     /// Changes only the synthetic Preview session; production grants come from the host.
     func setPreviewLegacyMemoryAccess(environmentID: String, snapshot: GoatCoreLegacyMemoryAccessSnapshot) throws {
         try legacyMemoryAccess.set(environmentID: environmentID, snapshot: snapshot)
-        if !snapshot.allows(.read) { legacyMemory.finishChangeSubscriptions() }
-        if !snapshot.allows(.importProvider) { legacyMemoryImport.invalidateSession() }
-        if !snapshot.allows(.read) && !snapshot.allows(.write) && !snapshot.allows(.administer) { legacyMemoryConversation.finish() }
+        if environmentID == "synthetic-selected-tunnel" {
+            if !snapshot.allows(.read) { legacyMemory.finishChangeSubscriptions() }
+            if !snapshot.allows(.importProvider) { legacyMemoryImport.invalidateSession() }
+            if !snapshot.allows(.read) && !snapshot.allows(.write) && !snapshot.allows(.administer) { legacyMemoryConversation.finish() }
+        }
     }
     func readLegacyMemorySource(environmentID: String, input: GoatCoreLegacyMemoryReadSourceInput) async throws -> GoatCoreLegacyMemorySourcePage {
         try checkForcedError()

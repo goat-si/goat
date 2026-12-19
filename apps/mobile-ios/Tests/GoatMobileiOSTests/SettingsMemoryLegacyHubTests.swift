@@ -46,5 +46,21 @@ struct SettingsMemoryLegacyHubTests {
             _ = try await client.loadLegacyMemoryHubSettings(environmentID: device)
             Issue.record("Sharing settings must require settings:write")
         } catch let error as GoatCoreLegacyMemoryAuthorizationError { #expect(error.requiredPermission == "settings:write") }
+        let hubAfterDeviceRevocation = try await client.loadLegacyMemoryHubSettings(environmentID: hub)
+        #expect(hubAfterDeviceRevocation.version == 1)
     }
+    @Test func supersededCredentialCannotBeReplayed() async throws {
+        let client = PreviewGoatCoreClient()
+        let first = GoatCoreLegacyMemoryHubUpdateInput(requestId: "00000000-0000-4000-8000-000000000075", expectedVersion: 1,
+            action: .provisionMember(environmentId: device))
+        let provisioned = try await client.updateLegacyMemoryHubSettings(environmentID: hub, input: first)
+        let rotate = GoatCoreLegacyMemoryHubUpdateInput(requestId: "00000000-0000-4000-8000-000000000076", expectedVersion: provisioned.view.version,
+            action: .rotateMemberCredential(environmentId: device))
+        _ = try await client.updateLegacyMemoryHubSettings(environmentID: hub, input: rotate)
+        do {
+            _ = try await client.updateLegacyMemoryHubSettings(environmentID: hub, input: first)
+            Issue.record("A superseded credential must not be replayed")
+        } catch let error as GoatCoreLegacyMemoryError { #expect(error.code == .identityMismatch) }
+    }
+
 }

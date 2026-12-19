@@ -22,6 +22,7 @@ public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sen
     let legacyMemoryConversation = PreviewLegacyMemoryConversationBacking()
     let legacyMemorySuggestions = PreviewLegacyMemorySuggestionBacking()
     let legacyMemoryImport = PreviewLegacyMemoryImportBacking()
+    let legacyMemoryHub = PreviewLegacyMemoryHubBacking()
     let legacyMemoryProjects = PreviewLegacyMemoryProjectBacking()
     let legacyMemoryOwner = PreviewLegacyMemoryOwnerBacking()
     let legacyMemoryAccess = PreviewLegacyMemoryAccessBacking()
