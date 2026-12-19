@@ -103,3 +103,4 @@ pub(crate) mod worktree {
     #[cfg(test)]
     mod host_mcp_tests;
 }
+mod chrome_authorizer;

@@ -281,7 +281,7 @@ pub(super) fn parse_machines(args: &[String], json: bool) -> Result<CliCommand, 
     let Some((sub, rest)) = args.split_first() else {
         return Err(ParseError::new(
             "invalid_arguments",
-            "machines requires a subcommand: status | connect | trust | forget | decommission | decommissions",
+            "machines requires a subcommand: status | connect | trust | forget | decommission | decommissions | voters",
             json,
         ));
     };
@@ -424,10 +424,13 @@ pub(super) fn parse_machines(args: &[String], json: bool) -> Result<CliCommand, 
                 json,
             )),
         },
+        "voters" => Ok(CliCommand::MachinesVoters(
+            crate::cli::domains::voters_cmd::parse(rest, json)?,
+        )),
         other => Err(ParseError::new(
             "invalid_arguments",
             format!(
-                "unknown machines subcommand '{other}'; expected status, connect, trust, forget, decommission, or decommissions"
+                "unknown machines subcommand '{other}'; expected status, connect, trust, forget, decommission, decommissions, or voters"
             ),
             json,
         )),

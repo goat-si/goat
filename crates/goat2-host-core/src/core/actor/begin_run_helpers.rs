@@ -314,15 +314,21 @@ impl Actor {
             sess.driver.driver_kind(),
             &live_settings,
         );
+        // B-14: the bot's skill limits hold for live capability changes too.
+        let scope = (self.host.inner.store.card(&self.id))
+            .map(|c| crate::bot::tools::skill_scope(&self.host, &c))
+            .unwrap_or_default();
+        let current_caps = current_caps.keep_to_scope(&scope);
         if current_caps != prev_caps {
             if current_caps.has_expansion_from(prev_caps) {
                 let data_dir = self.host.inner.opts.data_dir.clone();
                 let delta = tokio::task::spawn_blocking(move || {
-                    crate::skills::builtin::materialize_capability_delta(
+                    crate::skills::builtin::materialize_capability_delta_in_scope(
                         &data_dir,
                         prev_caps,
                         current_caps,
                         crate::mcp::listed,
+                        &scope,
                     )
                 })
                 .await
@@ -545,23 +551,24 @@ impl Actor {
         settings: &TurnSettings,
     ) -> (Option<ThreadCard>, Option<String>) {
         let current = self.host.inner.store.card(&self.id);
-        let refusal = if let Some(current) = current.as_ref() {
-            unsupported_plan_reason_now(&self.host, current).or_else(|| {
-                let current_plan = effective_card_plan(&self.host, current);
-                let sent_plan = matches!(
-                    settings.interaction_mode,
-                    goat2_contracts::ProviderInteractionMode::Plan
-                );
-                (current_plan != sent_plan
-                    || current.engine.provider_instance_id != card.engine.provider_instance_id
-                    || current.engine.runtime_mode != settings.runtime_mode)
-                    .then(|| {
-                        "thread configuration changed before turn start; retry the input".to_owned()
-                    })
-            })
-        } else {
-            None
-        };
+        let refusal = current.as_ref().and_then(|current| {
+            unsupported_plan_reason_now(&self.host, current)
+                .or_else(|| crate::bot::tools::refusal(&self.host, current))
+                .or_else(|| {
+                    let current_plan = effective_card_plan(&self.host, current);
+                    let sent_plan = matches!(
+                        settings.interaction_mode,
+                        goat2_contracts::ProviderInteractionMode::Plan
+                    );
+                    (current_plan != sent_plan
+                        || current.engine.provider_instance_id != card.engine.provider_instance_id
+                        || current.engine.runtime_mode != settings.runtime_mode)
+                        .then(|| {
+                            "thread configuration changed before turn start; retry the input"
+                                .to_owned()
+                        })
+                })
+        });
         (current, refusal)
     }
 

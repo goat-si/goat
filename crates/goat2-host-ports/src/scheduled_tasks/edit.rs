@@ -717,7 +717,6 @@ pub fn prepare_ws_update_authority(
 /// Validates pure WS `create_scheduled_task` inputs and converts the schedule to [StoredSchedule].
 #[allow(clippy::result_large_err)] // reason: wire command error envelope
 pub fn validate_ws_create_fields(
-    fresh_session: Option<bool>,
     prompt: &str,
     title: Option<&str>,
     project_id: Option<&str>,
@@ -728,12 +727,6 @@ pub fn validate_ws_create_fields(
     use crate::mcp::schedule::{
         MAX_ID_UTF16, validate_nonblank_bounded, validate_prompt, validate_title,
     };
-    if fresh_session == Some(true) {
-        return Err(command_error(
-            Reason::NotAvailable,
-            crate::unshipped::Unshipped::FreshSessionWsCreate.message(),
-        ));
-    }
     if let Err(msg) = validate_prompt(prompt) {
         return Err(command_error(Reason::InvalidRequest, msg));
     }
@@ -771,7 +764,6 @@ pub fn validate_ws_create_fields(
 #[allow(clippy::result_large_err)] // reason: wire command error envelope
 pub fn validate_ws_update_fields(
     scheduled_task_id: &str,
-    fresh_session: Option<bool>,
     prompt: Option<&str>,
     title: Option<&str>,
     schedule: Option<goat2_contracts::ScheduledTaskSchedule>,
@@ -783,12 +775,6 @@ pub fn validate_ws_update_fields(
     if let Err(msg) = validate_nonblank_bounded("scheduledTaskId", scheduled_task_id, MAX_ID_UTF16)
     {
         return Err(command_error(Reason::InvalidRequest, msg));
-    }
-    if fresh_session == Some(true) {
-        return Err(command_error(
-            Reason::NotAvailable,
-            crate::unshipped::Unshipped::FreshSessionWsUpdate.message(),
-        ));
     }
     if let Some(p) = prompt
         && let Err(msg) = validate_prompt(p)

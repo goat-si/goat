@@ -567,6 +567,9 @@ impl Actor {
                     let result = self.admit_with_ceiling(input, ceiling).await;
                     let _ = reply.send(result);
                 }
+                Msg::FreshSessionInput(input, reply) => {
+                    drop(reply.send(self.fresh_session_input(input).await))
+                }
                 Msg::BoardWake(input, urgent, reply) => {
                     drop(reply.send(self.board_wake(input, urgent).await))
                 }

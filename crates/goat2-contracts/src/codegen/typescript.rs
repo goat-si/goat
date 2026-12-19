@@ -355,6 +355,11 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<ChannelOAuthCompleteInput>(&cfg)?;
         export::<BotChannelOp>(&cfg)?;
         export::<BotChannelResult>(&cfg)?;
+        export::<crate::bot_api::BotApiOp>(&cfg)?;
+        export::<crate::bot_api::BotApiResult>(&cfg)?;
+        export::<crate::bot_api::BotApiPostRequest>(&cfg)?;
+        export::<crate::bot_api::BotApiMessageResponse>(&cfg)?;
+        export::<crate::bot_api::BotApiErrorBody>(&cfg)?;
         export::<OwnerProfile>(&cfg)?;
         export::<AccountState>(&cfg)?;
         export::<EntitlementSnapshot>(&cfg)?;

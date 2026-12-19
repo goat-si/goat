@@ -44,7 +44,6 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
         } => {
             let webhook_secret = crate::scheduled_tasks::ws_webhooks::secret(&schedule);
             let (stored_schedule, explicit_project_id, resolved_bound) = validate_ws_create_fields(
-                fresh_session,
                 &prompt,
                 title.as_deref(),
                 project_id.as_deref(),
@@ -112,6 +111,7 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
                 prompt,
                 enabled: enabled.unwrap_or(true),
                 bound_thread_id: resolved_bound,
+                fresh_session: fresh_session == Some(true),
                 schedule: stored_schedule,
                 notification_policy: notification_policy
                     .map(Into::into)
@@ -151,7 +151,6 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
                 wh::preserve_flags(schedule.as_ref());
             let stored_schedule = validate_ws_update_fields(
                 &scheduled_task_id,
-                fresh_session,
                 prompt.as_deref(),
                 title.as_deref(),
                 schedule,

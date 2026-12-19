@@ -173,20 +173,121 @@ export interface PhoneAlertCopy {
   readonly failed: string;
   /** The short status after a bot's name: "GOAT · Replied". */
   readonly replied: string;
+  /** Lock-screen-safe text for each kind: the only body a "safe_generic" alert shows. */
+  readonly generic: Readonly<Record<DoorbellKind, string>>;
 }
 
 // Alerts are posted outside React, so their headings cannot go through the GT catalogs; like the channel names
 // (pushChannels.ts), this table covers every locale in gt.config.json and is checked by phoneAlerts.test.ts.
 const COPY: Readonly<Record<string, PhoneAlertCopy>> = {
-  en: { needsYou: "Needs you", finished: "Finished", failed: "Failed", replied: "Replied" },
-  es: { needsYou: "Te necesita", finished: "Terminado", failed: "Con error", replied: "Respondió" },
-  zh: { needsYou: "需要你处理", finished: "已完成", failed: "失败", replied: "已回复" },
-  "pt-BR": { needsYou: "Precisa de você", finished: "Concluído", failed: "Falhou", replied: "Respondeu" },
-  fr: { needsYou: "Vous attend", finished: "Terminé", failed: "Échec", replied: "A répondu" },
-  de: { needsYou: "Braucht dich", finished: "Fertig", failed: "Fehlgeschlagen", replied: "Antwort" },
-  ja: { needsYou: "対応が必要", finished: "完了", failed: "失敗", replied: "返信" },
-  ko: { needsYou: "확인 필요", finished: "완료", failed: "실패", replied: "답장" },
-  ru: { needsYou: "Нужны вы", finished: "Готово", failed: "Ошибка", replied: "Ответ" },
+  en: {
+    needsYou: "Needs you",
+    finished: "Finished",
+    failed: "Failed",
+    replied: "Replied",
+    generic: {
+      bot_reply: "New bot reply",
+      needs_you: "Needs your attention",
+      turn_completed: "Turn finished",
+      turn_failed: "Turn failed",
+    },
+  },
+  es: {
+    needsYou: "Te necesita",
+    finished: "Terminado",
+    failed: "Con error",
+    replied: "Respondió",
+    generic: {
+      bot_reply: "Nueva respuesta del bot",
+      needs_you: "Requiere tu atención",
+      turn_completed: "Turno terminado",
+      turn_failed: "El turno falló",
+    },
+  },
+  zh: {
+    needsYou: "需要你处理",
+    finished: "已完成",
+    failed: "失败",
+    replied: "已回复",
+    generic: {
+      bot_reply: "机器人有新回复",
+      needs_you: "需要你处理",
+      turn_completed: "任务已完成",
+      turn_failed: "任务失败",
+    },
+  },
+  "pt-BR": {
+    needsYou: "Precisa de você",
+    finished: "Concluído",
+    failed: "Falhou",
+    replied: "Respondeu",
+    generic: {
+      bot_reply: "Nova resposta do bot",
+      needs_you: "Precisa da sua atenção",
+      turn_completed: "Turno concluído",
+      turn_failed: "O turno falhou",
+    },
+  },
+  fr: {
+    needsYou: "Vous attend",
+    finished: "Terminé",
+    failed: "Échec",
+    replied: "A répondu",
+    generic: {
+      bot_reply: "Nouvelle réponse du bot",
+      needs_you: "Requiert votre attention",
+      turn_completed: "Tour terminé",
+      turn_failed: "Le tour a échoué",
+    },
+  },
+  de: {
+    needsYou: "Braucht dich",
+    finished: "Fertig",
+    failed: "Fehlgeschlagen",
+    replied: "Antwort",
+    generic: {
+      bot_reply: "Neue Bot-Antwort",
+      needs_you: "Braucht deine Aufmerksamkeit",
+      turn_completed: "Durchlauf fertig",
+      turn_failed: "Durchlauf fehlgeschlagen",
+    },
+  },
+  ja: {
+    needsYou: "対応が必要",
+    finished: "完了",
+    failed: "失敗",
+    replied: "返信",
+    generic: {
+      bot_reply: "ボットから新しい返信",
+      needs_you: "対応が必要です",
+      turn_completed: "ターンが完了しました",
+      turn_failed: "ターンが失敗しました",
+    },
+  },
+  ko: {
+    needsYou: "확인 필요",
+    finished: "완료",
+    failed: "실패",
+    replied: "답장",
+    generic: {
+      bot_reply: "봇의 새 답장",
+      needs_you: "확인이 필요합니다",
+      turn_completed: "작업이 끝났습니다",
+      turn_failed: "작업이 실패했습니다",
+    },
+  },
+  ru: {
+    needsYou: "Нужны вы",
+    finished: "Готово",
+    failed: "Ошибка",
+    replied: "Ответ",
+    generic: {
+      bot_reply: "Новый ответ бота",
+      needs_you: "Требуется ваше внимание",
+      turn_completed: "Ход завершён",
+      turn_failed: "Ход завершился ошибкой",
+    },
+  },
 };
 
 export const PHONE_ALERT_LOCALES = Object.keys(COPY);
@@ -203,17 +304,38 @@ export function phoneAlertCopy(locale: string): PhoneAlertCopy {
 // The thread's name keeps room for its status on one line.
 const HEADING_TITLE_MAX_CHARS = 36;
 
+/** How much of an alert this device shows on the lock screen (Settings › Notifications). */
+export type LockScreenPreview = "safe_generic" | "full";
+
+/** The title every "safe_generic" alert carries: no thread, bot or message text. */
+export const PRIVATE_ALERT_TITLE = "GOAT";
+
 /**
- * The local notification. The heading is one line, "thread or bot · status" ("GOAT · Replied", "Fix the build ·
- * Finished"), or the status alone for an untitled thread; the text is the first line of the reply, answer or ask
- * (the computer's preview, else the answer this phone already holds for the thread), else empty: the heading alone
- * already says what happened. The data is a doorbell.
+ * The one place a local alert's visible text is decided, for the computer's alerts and the older bot attention feed
+ * alike. "safe_generic" (the default) shows only "GOAT" and a fixed text for the kind; "full", which a person turns on
+ * for this device, shows the heading and the computer's preview, which the computer redacts before it is sent. Nothing
+ * cached on the phone fills in for a missing preview.
+ */
+export function formatPrivateLocalTitleBody(
+  mode: LockScreenPreview,
+  payload: { readonly kind: DoorbellKind; readonly heading: string; readonly preview?: string | undefined },
+  copy: PhoneAlertCopy,
+): { readonly title: string; readonly body: string } {
+  if (mode !== "full") return { title: PRIVATE_ALERT_TITLE, body: copy.generic[payload.kind] };
+  return { title: payload.heading, body: payload.preview ?? "" };
+}
+
+/**
+ * The local notification, worded by formatPrivateLocalTitleBody. With "full" the heading is one line, "thread or bot ·
+ * status" ("GOAT · Replied", "Fix the build · Finished"), or the status alone for an untitled thread, and the text is
+ * the computer's preview of the reply, answer or ask, else empty. The data is a doorbell of opaque ids only.
  */
 export function phoneAlertNotification(
   environmentId: string,
   alert: PhoneAlert,
-  thread: { readonly title: string; readonly cachedAnswer?: string | null | undefined },
+  thread: { readonly title: string },
   copy: PhoneAlertCopy,
+  mode: LockScreenPreview = "safe_generic",
 ) {
   const status =
     alert.kind === "needs_you"
@@ -225,12 +347,15 @@ export function phoneAlertNotification(
           : copy.finished;
   const name = thread.title.replace(/\s+/gu, " ").trim();
   const heading = name.length === 0 ? status : bound(name, HEADING_TITLE_MAX_CHARS) + " · " + status;
-  // An ask's own words come only from the computer; a cached answer is about an earlier turn.
-  const cached = alert.kind === "needs_you" ? null : alertPreviewLine(thread.cachedAnswer);
+  const { title, body } = formatPrivateLocalTitleBody(
+    mode,
+    { kind: alert.kind, heading, preview: alert.preview },
+    copy,
+  );
   return {
     identifier: alertIdentifier(environmentId, alert),
-    title: heading,
-    body: alert.preview ?? cached ?? "",
+    title,
+    body,
     data: {
       v: 1,
       kind: alert.kind,

@@ -6,6 +6,7 @@ import { useState, type ReactNode } from "react";
 import type { BotProfile, RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
 import { BotWorkMachineCard } from "../settings/bot/BotWorkMachineCard.tsx";
+import { BotApiCard } from "../settings/bot/BotApiCard.tsx";
 import { NewBotDialog } from "../bot-home/NewBot.tsx";
 import { hasUnsavedDrafts, orderBots, resolveBot, updateBotDraft, type BotDrafts } from "../settings/bot/botSettingsModel.ts";
 import { BotPicker } from "../settings/bot/BotPicker.tsx";
@@ -157,6 +158,7 @@ function BotSettingsPage({ botId, onSelectBot, onOpenSettings, onBotDeleted }: B
                 <BotModelSection bot={bot} editable={editable} online={online} />
                 <BotWorkMachineCard botId={bot.botId} value={bot.defaultWorkMachineId} editable={editable} />
                 <BotRuntimeModeCard bot={bot} editable={editable} />
+                <BotApiCard botId={bot.botId} editable={editable} />
                 <InstructionsCard bot={bot} editable={editable} draft={drafts[bot.botId]?.instructions} setDraft={updateDraft(bot.botId, "instructions")}
                   sent={drafts[bot.botId]?.instructionsSent} setSent={updateDraft(bot.botId, "instructionsSent")} />
                 <ToolsCard bot={bot} editable={editable} />

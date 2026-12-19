@@ -420,6 +420,8 @@ impl ScheduleUpdateArgs {
         self.prompt.is_some()
             || self.schedule.is_some()
             || self.bind_to_current_thread.is_some()
+            // B-14: a fresh session per run changes how it runs, either way.
+            || self.fresh_session.is_some()
             || self.enabled == Some(true)
             || self.gate_script.is_some()
             || self.gate_timeout_ms.is_some()
