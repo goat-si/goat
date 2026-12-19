@@ -1,7 +1,7 @@
 //! Board actor wake (P0-01, P0-02, P0-06) on the fake engine: a routine child or launch result goes
 //! to a board_only parent's board without waking the parent (live, through a launch, and in restart
 //! recovery), an explicit legacy wake request still wakes, a board wake never releases a person's
-//! Stop or usage-limit hold (live and after a restart), only typed urgency steers a normal running
+//! Stop or usage-limit hold (live and after a restart), typed urgency and direct owner updates steer a normal
 //! turn (any wake steers into a goal run, at once or at its next item or usage report), routine wakes
 //! wait for a normal turn to end in one queued row per board, a parked board.wait wakes on a
 //! matching post and after a restart, and an upgrade with many historical threads creates no board
@@ -645,7 +645,7 @@ async fn a_board_wake_neither_starts_nor_clears_an_open_usage_limit() {
 }
 
 #[tokio::test]
-async fn only_typed_urgency_steers_a_running_member() {
+async fn progress_cannot_claim_the_emergency_fast_path() {
     let t = setup().await;
     let owner = start_user_thread(&t, "bw-urg-owner", None).await;
     create_board(&t, &owner, Wake::BoardOnly);

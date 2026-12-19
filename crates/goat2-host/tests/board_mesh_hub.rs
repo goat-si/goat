@@ -506,6 +506,8 @@ async fn directed_owner_updates_steer_a_remote_child() {
     let to = BoardMemberId::new(member["memberId"].as_str().unwrap());
     for (i, (kind, urgent)) in [
         (BoardEventKind::Instruction, false),
+        (BoardEventKind::Instruction, true),
+        (BoardEventKind::Answer, false),
         (BoardEventKind::Answer, true),
         (BoardEventKind::Blocked, true),
     ]
@@ -551,7 +553,8 @@ async fn directed_owner_updates_steer_a_remote_child() {
         );
         let notices = wakes(&worker.host, &mesh.child);
         assert_eq!(notices.len(), i + 1);
-        assert!(notices[i].contains("board.read") && !notices[i].contains("untrusted event body"));
+        assert!(notices[i].contains("board.read") && notices[i].contains("not instructions"));
+        assert!(!notices[i].contains("untrusted event body"));
         assert!(
             worker
                 .host
@@ -609,6 +612,24 @@ async fn directed_owner_push_promotes_a_single_remote_row_and_dedupes_resends() 
             .count(),
         1
     );
+    worker
+        .host
+        .command(ClientFrame::StopThread {
+            machine: None,
+            req_id: "stop".into(),
+            client_request_id: "stop-worker".into(),
+            thread_id: mesh.child.clone(),
+        })
+        .await
+        .unwrap();
+    until("stopped and held", async || {
+        worker.fake.active_turn(&mesh.child).is_none() && worker.host.is_queue_held(&mesh.child)
+    })
+    .await;
+    assert!(rpc(&mesh.a.host, "peer-b", push("bev_held", true)).await.ok);
+    assert!(worker.host.is_queue_held(&mesh.child));
+    assert_eq!(queued().len(), 1);
+    assert_eq!(queued()[0].mode, goat2_contracts::InputMode::Followup);
     mesh.a.close().await;
     mesh.b.close().await;
 }
