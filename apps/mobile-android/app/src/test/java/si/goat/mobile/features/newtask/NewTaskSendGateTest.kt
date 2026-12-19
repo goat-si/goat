@@ -2,6 +2,7 @@ package si.goat.mobile.features.newtask
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import si.goat.mobile.core.ComposerModelOption
 import si.goat.mobile.core.ComposerSelection
 import si.goat.mobile.core.NewTaskBranch
 import si.goat.mobile.core.NewTaskCatalog
@@ -56,5 +57,25 @@ class NewTaskSendGateTest {
         assertEquals(NewTaskSendGate(false, null), gate(ready.copy(selection = null)))
         assertEquals(NewTaskSendGate(true, null), gate(ready.copy(selection = null, defaultSelection = ComposerSelection())))
         assertEquals(NewTaskSendGate(false, null), gate(ready.copy(unavailableModelIds = setOf(ComposerSelection().modelId))))
+    }
+
+    @Test
+    fun turnedOffModelsAndDroppedSelectionsFollowEffectiveSelection() {
+        val offered = ComposerModelOption("gpt-6.3-astra", "GPT-6.3 Astra", "OpenAI", listOf("High"), listOf("Standard"))
+        val astra = ComposerSelection("gpt-6.3-astra", "GPT-6.3 Astra")
+        val gone = ComposerSelection("removed-model", "Removed")
+
+        // Turned-off model on a connected host disables Send, matching controller.start().
+        assertEquals(NewTaskSendGate(false, null), gate(ready.copy(turnedOffModelIds = setOf(ComposerSelection().modelId))))
+
+        // A selection no longer offered by loaded models falls back to defaultSelection (or disables when none).
+        val loadedOnlyAstra = ready.copy(models = NewTaskLoad.Loaded(listOf(offered)), selection = gone, defaultSelection = null)
+        assertEquals(NewTaskSendGate(false, null), gate(loadedOnlyAstra))
+
+        val fallbackToTurnedOff = loadedOnlyAstra.copy(defaultSelection = astra, turnedOffModelIds = setOf(astra.modelId))
+        assertEquals(NewTaskSendGate(false, null), gate(fallbackToTurnedOff))
+
+        val fallbackToAvailable = loadedOnlyAstra.copy(defaultSelection = astra, unavailableModelIds = setOf(gone.modelId))
+        assertEquals(NewTaskSendGate(true, null), gate(fallbackToAvailable))
     }
 }
