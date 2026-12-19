@@ -56,9 +56,19 @@ public enum KeychainCutoverMigrationState: Sendable, Equatable {
         switch self {
         case .waitingForDeviceUnlock, .postponed, .failed:
             return true
-        case .completed(let report):
-            return !report.migratedKeys.isEmpty
-        case .idle, .migrating:
+        case .idle, .migrating, .completed:
+            return false
+        }
+    }
+
+    /// U1-16: RN never blocks launch on a keychain screen. Only a cutover that cannot finish
+    /// (device locked, keys postponed, migration failed) replaces the shell; the happy path is silent.
+    /// Client calls stay gated by `CutoverGatedGoatCoreClient` in every state.
+    public var blocksShell: Bool {
+        switch self {
+        case .waitingForDeviceUnlock, .postponed, .failed:
+            return true
+        case .idle, .migrating, .completed:
             return false
         }
     }

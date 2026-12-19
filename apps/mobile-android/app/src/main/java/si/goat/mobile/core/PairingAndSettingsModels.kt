@@ -23,12 +23,6 @@ data class HostConnectionSummary(
     val activeThreadCount: Int = 0,
 )
 
-enum class PairingInputMode(val label: String) {
-    QR_SCAN("Scan QR"),
-    PAIRING_URL("Pairing URL"),
-    MANUAL_CODE("Manual Code"),
-}
-
 sealed interface PairingState {
     data class Unbound(val reason: String) : PairingState
 

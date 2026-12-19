@@ -14,23 +14,30 @@ public struct GoatAppRootView: View {
         migrator: LegacyExpoSecureStoreMigrator? = nil
     ) {
         let resolvedGate = cutoverGate ?? migrator.map { BootstrapCutoverGate(migrator: $0) }
-        _workspaceViewModel = State(
-            initialValue: WorkspaceViewModel(
-                client: client,
-                identity: identity,
-                protectedDataGate: protectedDataGate,
-                cutoverGate: resolvedGate
-            )
+        let workspace = WorkspaceViewModel(
+            client: client,
+            identity: identity,
+            protectedDataGate: protectedDataGate,
+            cutoverGate: resolvedGate
         )
+        GoatAppDestinations.register(into: workspace.navigator.registry, workspace: workspace)
+        _workspaceViewModel = State(initialValue: workspace)
     }
 
     public var body: some View {
-        let resolvedScheme = workspaceViewModel.appearancePreference.colorScheme ?? systemColorScheme
-        let palette = GoatColorPalette.resolved(for: resolvedScheme)
+        // Settings > Appearance (device preferences): color scheme and the theme per appearance.
+        let appearance = SettingsPreferences.app.document.appearance
+        let resolvedScheme = appearance.colorScheme ?? systemColorScheme
+        let palette = GoatColorPalette.resolved(theme: appearance.theme(for: resolvedScheme), for: resolvedScheme)
         WorkspaceShellView(viewModel: workspaceViewModel)
             .environment(\.goatPalette, palette)
-            .preferredColorScheme(workspaceViewModel.appearancePreference.colorScheme)
+            .preferredColorScheme(appearance.colorScheme)
+            .settingsTextSize(appearance.dynamicTypeSize)
             .tint(palette.focus.color)
+            // RN app links (`App.tsx:231-257`): goat2://inbox, goat2://threads/<machine>/<thread>, settings/...
+            .onOpenURL { url in
+                workspaceViewModel.navigator.open(url: url)
+            }
     }
 }
 

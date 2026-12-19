@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ChannelConnectionConfig } from "@goat2/contracts-rs";
+import type { ChannelConnectionConfig } from "@goat2/client/bot-channels";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { resolveWebOAuthCallbackOrigin, type BotChannelHostPort } from "./botChannelHostAdapter.ts";
 import { DiscordSettingsPage, buildDiscordInviteUrl } from "./DiscordSettingsPage.tsx";
@@ -65,6 +65,12 @@ function discordConn(overrides: Partial<ChannelConnectionConfig> = {}): ChannelC
 
 function makePort(overrides: Partial<BotChannelHostPort> = {}): BotChannelHostPort {
   return {
+    sidecarsAvailable: vi.fn(async () => false),
+    listSidecarSlots: vi.fn(async () => []),
+    upsertSidecarSlot: vi.fn(async () => Promise.reject(new Error("sidecar slots are not used here"))),
+    reconnectSidecarSlot: vi.fn(async () => Promise.reject(new Error("sidecar slots are not used here"))),
+    stopAndRestartSidecarSlot: vi.fn(async () => Promise.reject(new Error("sidecar slots are not used here"))),
+    removeSidecarSlot: vi.fn(async () => Promise.reject(new Error("sidecar slots are not used here"))),
     load: vi.fn(async () => ({ kind: "ready" as const, connections: [] })),
     listConnections: vi.fn(async () => []),
     getConnection: vi.fn(async () => ({

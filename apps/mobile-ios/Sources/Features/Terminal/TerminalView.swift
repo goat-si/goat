@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 public struct TerminalView: View {
     @Environment(\.goatPalette) private var palette
@@ -24,24 +27,26 @@ public struct TerminalView: View {
                     Button("Done") { dismiss() }
                         .foregroundStyle(palette.foreground.color)
                 }
-                if viewModel.activeSession != nil {
-                    ToolbarItemGroup(placement: .primaryAction) {
-                        Button {
-                            Task { await viewModel.clearScrollback() }
-                        } label: {
-                            Image(systemName: "eraser")
-                                .foregroundStyle(palette.icon.color)
-                        }
-                        .accessibilityLabel("Clear scrollback")
-
-                        Button {
-                            viewModel.requestKillActiveSession()
-                        } label: {
-                            Image(systemName: "xmark.octagon")
-                                .foregroundStyle(palette.danger.color)
-                        }
-                        .accessibilityLabel("Kill terminal session")
+                // PHIL-04: Keep toolbar actions in an invariant disabled silhouette rather than popping in/out.
+                ToolbarItemGroup(placement: .primaryAction) {
+                    let hasActiveSession = viewModel.activeSession != nil
+                    Button {
+                        Task { await viewModel.clearScrollback() }
+                    } label: {
+                        Image(systemName: "eraser")
+                            .foregroundStyle(hasActiveSession ? palette.icon.color : palette.iconMuted.color.opacity(0.45))
                     }
+                    .disabled(!hasActiveSession)
+                    .accessibilityLabel("Clear scrollback")
+
+                    Button {
+                        viewModel.requestKillActiveSession()
+                    } label: {
+                        Image(systemName: "xmark.octagon")
+                            .foregroundStyle(hasActiveSession ? palette.danger.color : palette.iconMuted.color.opacity(0.45))
+                    }
+                    .disabled(!hasActiveSession)
+                    .accessibilityLabel("Kill terminal session")
                 }
             }
             .confirmationDialog(
@@ -110,11 +115,28 @@ public struct TerminalView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     if let session = viewModel.activeSession {
-                        TerminalViewportView(session: session)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        TerminalViewportView(
+                            session: session,
+                            ansiCache: viewModel.ansiCache,
+                            isLineWrappingEnabled: viewModel.isLineWrappingEnabled,
+                            userInputSequence: viewModel.userInputSequence,
+                            onToggleLineWrapping: { viewModel.toggleLineWrapping() },
+                            onCopyAll: {
+                                if let plain = viewModel.copyScrollback() {
+                                    copyToPasteboard(plain)
+                                }
+                            },
+                            onCopyLine: { line in
+                                let plain = viewModel.copyLine(line)
+                                copyToPasteboard(plain)
+                            }
+                        )
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                     TerminalQuickKeysBar(
-                        isDisabled: !(viewModel.activeSession?.status.isInteractive ?? false) || viewModel.isSendingInput
+                        isDisabled: !(viewModel.activeSession?.status.isInteractive ?? false),
+                        isCtrlActive: viewModel.isCtrlModifierActive,
+                        onToggleCtrl: { viewModel.toggleCtrlModifier() }
                     ) { key in
                         Task { await viewModel.sendQuickKey(key) }
                     }
@@ -152,31 +174,53 @@ public struct TerminalView: View {
 
     private var commandInputBar: some View {
         let isInteractive = viewModel.activeSession?.status.isInteractive ?? false
+        let placeholder = viewModel.isCtrlModifierActive
+            ? "Ctrl+key (e.g. d, l, z)…"
+            : "Run shell command or press Return…"
         return HStack(spacing: 8) {
-            TextField("Run shell command…", text: $viewModel.commandInput)
-                .font(GoatTokens.Typography.mono)
-                .foregroundStyle(palette.foreground.color)
-                .textFieldStyle(.plain)
-                .disabled(!isInteractive)
-                .onSubmit {
-                    Task { await viewModel.submitCommand() }
-                }
+            shellCommandTextField(placeholder: placeholder, isInteractive: isInteractive)
                 .padding(.horizontal, 12)
                 .frame(minHeight: GoatTokens.Layout.minTouchTarget)
                 .background(palette.groupedCard.color)
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(palette.border.color, lineWidth: 1)
+                        .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
                 )
 
             GoatPrimaryButton(
                 "Run",
                 systemImage: "return",
-                isDisabled: !isInteractive || viewModel.commandInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || viewModel.isSendingInput
+                isDisabled: !isInteractive
             ) {
                 Task { await viewModel.submitCommand() }
             }
+            .accessibilityLabel("Run command or send Enter")
         }
+    }
+
+    private func shellCommandTextField(placeholder: String, isInteractive: Bool) -> some View {
+        let base = TextField(placeholder, text: $viewModel.commandInput)
+            .font(GoatTokens.Typography.mono)
+            .foregroundStyle(palette.foreground.color)
+            .textFieldStyle(.plain)
+            .autocorrectionDisabled(true)
+            .disabled(!isInteractive)
+            .onSubmit {
+                Task { await viewModel.submitCommand() }
+            }
+            .accessibilityLabel("Shell command input")
+
+        #if os(iOS)
+        return base.textInputAutocapitalization(.never)
+        #else
+        return base
+        #endif
+    }
+
+    private func copyToPasteboard(_ text: String) {
+        #if canImport(UIKit)
+        UIPasteboard.general.string = text
+        #endif
     }
 }

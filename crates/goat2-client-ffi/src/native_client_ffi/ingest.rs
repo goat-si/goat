@@ -6,14 +6,14 @@ use std::sync::atomic::Ordering;
 use goat2_client_core::contracts::DEFAULT_DRAIN_BATCH_BYTES;
 use goat2_client_core::pipeline::parse_pipeline_frame;
 
-use crate::cache::{CacheWriteClass, CacheWriteOp};
+use crate::cache::CacheWriteClass;
 use crate::cache_shell_ffi::FfiShellCard;
 use crate::markdown_ffi::StreamingMarkdownSession;
 use crate::rpc_ffi::FfiRpcInboundEvent;
 use crate::thread_session_ffi::DEFAULT_STREAM_COALESCE_MS;
 
 use super::convert::{meta_to_activity_input, meta_to_shell_card, meta_to_thread_summary};
-use super::pipeline::{ActiveMarkdownSlot, BufferedVisibleMeta, MegazordInner};
+use super::pipeline::{ActiveMarkdownSlot, MegazordInner};
 use super::types::{FfiNativeChangeBatch, FfiNativeClientError, FfiNativeIngestOutcome};
 
 impl MegazordInner {
@@ -87,11 +87,10 @@ impl MegazordInner {
             let flush_card_now = {
                 let mut guard = self.lock_runtime()?;
                 let key = (meta.environment_id.clone(), meta.thread_id.clone());
-                let prev = guard
-                    .known_shell_cards
-                    .insert(key.clone(), (meta.is_running, meta.needs_you));
+                let prev =
+                    guard.insert_known_shell_card(key.clone(), meta.is_running, meta.needs_you);
                 let state_changed = prev != Some((meta.is_running, meta.needs_you));
-                guard.dirty_shell_cards.insert(key, card);
+                guard.insert_dirty_shell_card(key, card);
                 state_changed || meta.is_final
             };
             if flush_card_now {
@@ -116,20 +115,30 @@ impl MegazordInner {
         }
 
         // Step 8: Persist active visible thread checkpoint into conversations.sqlite when Active.
+        // Offload blocking SQLite writes off Tokio worker threads (Pen's 2-thread runtime) while
+        // serializing sync/async baseline writes by scope & generation so stale writes never win.
         if decision.is_visible_thread
             && self.cache_writes_enabled.load(Ordering::Acquire)
             && let Some(ref persist) = decision.persist_delta_text
         {
             let conv_gen = self.conversation_cache.generation();
-            let _ = self.conversation_cache.write(
-                conv_gen,
-                CacheWriteClass::Optional,
-                CacheWriteOp::ReplaceBaseline {
-                    scope: persist.scope_key.clone(),
-                    seq: persist.seq,
-                    payload: persist.payload_json.as_bytes().to_vec(),
-                },
-            );
+            if tokio::runtime::Handle::try_current().is_ok() {
+                self.db_worker.enqueue_conversation_baseline(
+                    &self.self_weak,
+                    persist.scope_key.clone(),
+                    conv_gen,
+                    persist.seq,
+                    persist.payload_json.as_bytes().to_vec(),
+                );
+            } else {
+                self.db_worker.write_conversation_baseline_sync(
+                    self,
+                    persist.scope_key.clone(),
+                    conv_gen,
+                    persist.seq,
+                    persist.payload_json.as_bytes().to_vec(),
+                );
+            }
         }
 
         // Step 10: Single coalesced wake outside all locks.
@@ -164,7 +173,7 @@ impl MegazordInner {
             guard
                 .buffered_visible_meta
                 .get(&key)
-                .is_some_and(|meta| meta.item_id != vd.item_id)
+                .is_some_and(|(_, meta)| meta.item_id != vd.item_id)
         };
         if needs_item_switch_flush {
             self.flush_coalesced_internal(now_ms.saturating_add(DEFAULT_STREAM_COALESCE_MS))?;
@@ -191,7 +200,7 @@ impl MegazordInner {
             if vd.is_final {
                 let had_buffered = {
                     let mut guard = self.lock_runtime()?;
-                    if let Some(meta) = guard.buffered_visible_meta.get_mut(&key) {
+                    if let Some((_, meta)) = guard.buffered_visible_meta.get_mut(&key) {
                         meta.is_final = true;
                         true
                     } else {
@@ -224,15 +233,12 @@ impl MegazordInner {
         // Record the FIRST buffered chunk's exact `offset_utf16` and `item_id`.
         {
             let mut guard = self.lock_runtime()?;
-            let entry = guard
-                .buffered_visible_meta
-                .entry(key.clone())
-                .or_insert_with(|| BufferedVisibleMeta {
-                    item_id: vd.item_id.clone(),
-                    first_offset_utf16: vd.offset_utf16,
-                    is_final: vd.is_final,
-                });
-            entry.is_final |= vd.is_final;
+            guard.upsert_buffered_visible_meta(
+                key.clone(),
+                vd.item_id.clone(),
+                vd.offset_utf16,
+                vd.is_final,
+            );
         }
 
         if let Ok(coalesce) = self.thread_session.enqueue_session_delta(
@@ -244,7 +250,7 @@ impl MegazordInner {
         {
             let meta = {
                 let mut guard = self.lock_runtime()?;
-                guard.buffered_visible_meta.remove(&key)
+                guard.buffered_visible_meta.remove(&key).map(|(_, m)| m)
             };
             let (item_id, first_offset, is_final) = match meta {
                 Some(m) => (m.item_id, m.first_offset_utf16, m.is_final || vd.is_final),
@@ -426,7 +432,7 @@ impl MegazordInner {
                 let vis = guard
                     .runtime
                     .is_thread_visible(&pkt.environment_id, &pkt.thread_id);
-                let meta = guard.buffered_visible_meta.remove(&key);
+                let meta = guard.buffered_visible_meta.remove(&key).map(|(_, m)| m);
                 (vis, meta)
             };
             if is_visible {
@@ -463,6 +469,17 @@ impl MegazordInner {
         if !self.cache_writes_enabled.load(Ordering::Acquire) {
             return Ok(0);
         }
+        if tokio::runtime::Handle::try_current().is_ok() {
+            self.db_worker.enqueue_flush_dirty_cards(&self.self_weak);
+            return Ok(0);
+        }
+        self.flush_dirty_shell_cards_sync()
+    }
+
+    pub(crate) fn flush_dirty_shell_cards_sync(&self) -> Result<u64, FfiNativeClientError> {
+        if !self.cache_writes_enabled.load(Ordering::Acquire) {
+            return Ok(0);
+        }
         let batch: Vec<FfiShellCard> = {
             let mut guard = self.lock_runtime()?;
             if guard.dirty_shell_cards.is_empty() {
@@ -470,6 +487,7 @@ impl MegazordInner {
             }
             std::mem::take(&mut guard.dirty_shell_cards)
                 .into_values()
+                .map(|(_, card)| card)
                 .collect()
         };
         if batch.is_empty() {
@@ -484,10 +502,8 @@ impl MegazordInner {
         {
             let mut guard = self.lock_runtime()?;
             for card in batch {
-                guard
-                    .dirty_shell_cards
-                    .entry((card.environment_id.clone(), card.thread_id.clone()))
-                    .or_insert(card);
+                let key = (card.environment_id.clone(), card.thread_id.clone());
+                guard.requeue_dirty_shell_card_if_absent(key, card);
             }
             return Ok(0);
         }

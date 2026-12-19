@@ -1,5 +1,11 @@
 import { describe, expect, it } from "@effect/vitest";
-import { EnvironmentId, ScheduledTaskError, ScheduledTaskId, WS_METHODS } from "@goat2/contracts";
+import {
+  EnvironmentId,
+  ScheduledTaskError,
+  ScheduledTaskId,
+  ScheduledTaskWebhookDeliveryId,
+  WS_METHODS,
+} from "@goat2/contracts";
 import type { ScheduledTaskView } from "@goat2/contracts-rs";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -8,9 +14,14 @@ import { Goat2PenConnectionTarget, type PreparedConnection } from "../connection
 import {
   adaptGoat2ScheduledTaskView,
   listGoat2ScheduledTasks,
+  listGoat2WebhookDeliveries,
+  getGoat2WebhookDelivery,
+  replayGoat2WebhookDelivery,
+  rotateGoat2WebhookToken,
   runGoat2ScheduledTaskNow,
   setGoat2ScheduledTaskEnabled,
   subscribeGoat2ScheduledTasks,
+  testGoat2Webhook,
 } from "./scheduledTasksMethods.ts";
 import { makeGoat2RpcSession } from "./session.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
@@ -304,12 +315,7 @@ describe("GOAT 2 scheduled task methods", () => {
               id: ScheduledTaskId.make("task-morning"),
             }),
           );
-          const rotateErr = yield* Effect.flip(
-            session.client[WS_METHODS.scheduledTasksRotateWebhookToken]({
-              id: ScheduledTaskId.make("task-morning"),
-            }),
-          );
-          return { listed, live, paused, ran, upsertErr, deleteErr, rotateErr };
+          return { listed, live, paused, ran, upsertErr, deleteErr };
         }),
       ),
     );
@@ -319,7 +325,7 @@ describe("GOAT 2 scheduled task methods", () => {
     expect(outcome.paused.task.enabled).toBe(false);
     expect(outcome.ran.task.lastRunStatus).toBe("running");
 
-    for (const err of [outcome.upsertErr, outcome.deleteErr, outcome.rotateErr]) {
+    for (const err of [outcome.upsertErr, outcome.deleteErr]) {
       expect(err).toBeInstanceOf(ScheduledTaskError);
       expect(err.message).toContain("desktop");
     }
@@ -534,5 +540,301 @@ describe("GOAT 2 scheduled task methods", () => {
     expect(outcome.emissions[1]?.tasks[1]?.id).toBe("task-ci");
     expect(outcome.countAfterTeardown).toBeGreaterThanOrEqual(4);
     expect(outcome.countAfterWait).toBe(outcome.countAfterTeardown);
+  });
+
+  it("maps webhook auth, path, capture mode, and a signature scheme from the host view", () => {
+    const task = adaptGoat2ScheduledTaskView({
+      ...WEBHOOK_VIEW,
+      webhookAuth: "github",
+      webhookPath: "/v1/hooks/task-hook/token",
+      captureMode: true,
+      schedule: {
+        type: "webhook",
+        signature: {
+          header: "x-hub-signature-256",
+          encoding: "hex",
+          prefix: "sha256=",
+          secretSet: true,
+          scheme: "github",
+        },
+      },
+    });
+    expect(task.webhookAuth).toBe("github");
+    expect(task.webhookPath).toBe("/v1/hooks/task-hook/token");
+    expect(task.captureMode).toBe(true);
+    expect(task.schedule).toMatchObject({ type: "webhook", signature: { scheme: "github" } });
+
+    const fromSchedule = adaptGoat2ScheduledTaskView({
+      ...WEBHOOK_VIEW,
+      webhookAuth: "future-auth",
+      webhookPath: "  ",
+      schedule: {
+        type: "webhook",
+        signature: {
+          header: "x-signature",
+          prefix: "",
+          secretSet: false,
+          scheme: "hmac",
+        },
+        captureMode: true,
+      },
+    });
+    expect(fromSchedule.webhookAuth).toBe("future-auth");
+    expect(fromSchedule.webhookPath).toBeUndefined();
+    expect(fromSchedule.captureMode).toBe(true);
+    expect(fromSchedule.schedule).toMatchObject({
+      type: "webhook",
+      signature: { scheme: "hmac" },
+    });
+  });
+
+  const deliveryRow = {
+    id: "del-1",
+    taskId: "task-hook",
+    receivedAt: "2026-12-18T00:00:00.000Z",
+    method: "POST",
+    contentType: "application/json",
+    bodyBytes: 12,
+    outcome: "accepted",
+    signatureVerified: true,
+    pendingWindow: null,
+    firingAccepted: true,
+    missingFields: [] as string[],
+    error: null,
+  };
+
+  it("lists webhook deliveries, drops unknown outcomes unless asked, and sends the list frame", async () => {
+    const rows = [
+      deliveryRow,
+      { ...deliveryRow, id: "del-captured", outcome: "captured" },
+      { ...deliveryRow, id: "del-future", outcome: "pending" },
+    ];
+    const host = makeHostDouble({
+      command: (frame) =>
+        frame.type === "list_webhook_deliveries"
+          ? { type: "command_result", ok: true, value: { webhookDeliveries: rows } }
+          : { type: "command_result", ok: true },
+    });
+    const taskId = ScheduledTaskId.make("task-hook");
+    const outcome = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(host.socket);
+          const listed = yield* listGoat2WebhookDeliveries(wire, { id: taskId });
+          const optedIn = yield* listGoat2WebhookDeliveries(wire, {
+            id: taskId,
+            acceptAnyOutcome: true,
+          });
+          const closed = yield* listGoat2WebhookDeliveries(wire, {
+            id: taskId,
+            acceptAnyOutcome: false,
+          });
+          return { listed, optedIn, closed };
+        }),
+      ),
+    );
+    expect(outcome.listed.deliveries.map((row) => row.id)).toEqual(["del-1", "del-captured"]);
+    expect(outcome.closed.deliveries.map((row) => row.id)).toEqual(["del-1", "del-captured"]);
+    expect(outcome.optedIn.deliveries.map((row) => row.id)).toEqual([
+      "del-1",
+      "del-captured",
+      "del-future",
+    ]);
+    expect(outcome.listed.deliveries[0]?.pendingWindow).toBeUndefined();
+    expect(outcome.listed.deliveries[0]?.firingAccepted).toBe(true);
+    const frame = host.sent.find((entry) => entry.type === "list_webhook_deliveries");
+    expect(Object.keys(frame ?? {}).sort()).toEqual([
+      "clientRequestId",
+      "reqId",
+      "scheduledTaskId",
+      "type",
+    ]);
+    expect(frame).toMatchObject({ type: "list_webhook_deliveries", scheduledTaskId: "task-hook" });
+  });
+
+  it("loads one webhook delivery with request defaults and the delivery id on the frame", async () => {
+    const host = makeHostDouble({
+      command: (frame) =>
+        frame.type === "list_webhook_deliveries"
+          ? {
+              type: "command_result",
+              ok: true,
+              value: {
+                webhookDeliveries: [
+                  {
+                    ...deliveryRow,
+                    id: "del-bare",
+                    outcome: "captured",
+                    pendingWindow: null,
+                    firingAccepted: null,
+                  },
+                ],
+              },
+            }
+          : { type: "command_result", ok: true },
+    });
+    const delivery = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(host.socket);
+          return yield* getGoat2WebhookDelivery(wire, {
+            id: ScheduledTaskId.make("task-hook"),
+            deliveryId: ScheduledTaskWebhookDeliveryId.make("del-bare"),
+          });
+        }),
+      ),
+    );
+    expect(delivery.delivery).toMatchObject({
+      id: "del-bare",
+      outcome: "captured",
+      query: "",
+      headers: {},
+      body: "",
+      bodyTruncated: false,
+      renderedPrompt: null,
+    });
+    expect(delivery.delivery.pendingWindow).toBeUndefined();
+    const frame = host.sent.find((entry) => entry.type === "list_webhook_deliveries");
+    expect(Object.keys(frame ?? {}).sort()).toEqual([
+      "clientRequestId",
+      "deliveryId",
+      "reqId",
+      "scheduledTaskId",
+      "type",
+    ]);
+    expect(frame).toMatchObject({ deliveryId: "del-bare", scheduledTaskId: "task-hook" });
+  });
+
+  it("rotates the webhook token, publishes the updated routine, and sends only the rotate frame", async () => {
+    const rotated = {
+      ...WEBHOOK_VIEW,
+      webhookPath: "/v1/hooks/task-hook/next-token",
+      webhookAuth: "url_token",
+    };
+    const host = makeHostDouble({
+      command: (frame) => {
+        if (frame.type === "list_scheduled_tasks") {
+          return { type: "command_result", ok: true, value: { scheduledTasks: [WEBHOOK_VIEW] } };
+        }
+        if (frame.type === "rotate_webhook_token") {
+          return { type: "command_result", ok: true, value: { scheduledTask: rotated } };
+        }
+        return { type: "command_result", ok: true };
+      },
+    });
+    const outcome = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(host.socket);
+          const streamFiber = yield* Effect.forkChild(
+            Stream.runCollect(
+              subscribeGoat2ScheduledTasks(wire, {}, { pollIntervalMs: 0 }).pipe(Stream.take(2)),
+            ),
+          );
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          const rotatedTask = yield* rotateGoat2WebhookToken(wire, {
+            id: ScheduledTaskId.make("task-hook"),
+          });
+          const emissions = Array.from(yield* Fiber.join(streamFiber));
+          return { rotatedTask, emissions };
+        }),
+      ),
+    );
+    expect(outcome.rotatedTask.task.webhookPath).toBe("/v1/hooks/task-hook/next-token");
+    expect(outcome.rotatedTask.task.webhookAuth).toBe("url_token");
+    expect(outcome.emissions).toHaveLength(2);
+    expect(outcome.emissions[1]?.tasks[0]?.webhookPath).toBe("/v1/hooks/task-hook/next-token");
+    const frame = host.sent.find((entry) => entry.type === "rotate_webhook_token");
+    expect(Object.keys(frame ?? {}).sort()).toEqual([
+      "clientRequestId",
+      "reqId",
+      "scheduledTaskId",
+      "type",
+    ]);
+    expect(frame).toMatchObject({ scheduledTaskId: "task-hook" });
+  });
+
+  it("queues a webhook test and a replay and reports a missing delivery id", async () => {
+    let testBodies: Array<string | undefined> = [];
+    const host = makeHostDouble({
+      command: (frame) => {
+        if (frame.type === "test_webhook_task") {
+          testBodies = [...testBodies, frame.body];
+          return {
+            type: "command_result",
+            ok: true,
+            value: { webhookDeliveryId: frame.body === undefined ? "del-empty" : "del-body" },
+          };
+        }
+        if (frame.type === "replay_webhook_delivery") {
+          return { type: "command_result", ok: true, value: { webhookDeliveryId: "del-replay" } };
+        }
+        return { type: "command_result", ok: true };
+      },
+    });
+    const taskId = ScheduledTaskId.make("task-hook");
+    const outcome = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(host.socket);
+          const empty = yield* testGoat2Webhook(wire, { id: taskId });
+          const withBody = yield* testGoat2Webhook(wire, { id: taskId, body: '{\"ping\":true}' });
+          const replayed = yield* replayGoat2WebhookDelivery(wire, {
+            id: taskId,
+            deliveryId: ScheduledTaskWebhookDeliveryId.make("del-1"),
+          });
+          return { empty, withBody, replayed };
+        }),
+      ),
+    );
+    expect(outcome.empty.deliveryId).toBe("del-empty");
+    expect(outcome.withBody.deliveryId).toBe("del-body");
+    expect(outcome.replayed.deliveryId).toBe("del-replay");
+    expect(testBodies).toEqual([undefined, '{\"ping\":true}']);
+    const testFrame = host.sent.find(
+      (entry) => entry.type === "test_webhook_task" && entry.body === undefined,
+    );
+    expect(Object.keys(testFrame ?? {}).sort()).toEqual([
+      "clientRequestId",
+      "reqId",
+      "scheduledTaskId",
+      "type",
+    ]);
+    const bodyFrame = host.sent.find(
+      (entry) => entry.type === "test_webhook_task" && entry.body !== undefined,
+    );
+    expect(Object.keys(bodyFrame ?? {}).sort()).toEqual([
+      "body",
+      "clientRequestId",
+      "reqId",
+      "scheduledTaskId",
+      "type",
+    ]);
+    expect(bodyFrame).toMatchObject({ body: '{\"ping\":true}', scheduledTaskId: "task-hook" });
+    const replayFrame = host.sent.find((entry) => entry.type === "replay_webhook_delivery");
+    expect(Object.keys(replayFrame ?? {}).sort()).toEqual([
+      "clientRequestId",
+      "deliveryId",
+      "reqId",
+      "scheduledTaskId",
+      "type",
+    ]);
+    expect(replayFrame).toMatchObject({ deliveryId: "del-1", scheduledTaskId: "task-hook" });
+
+    const denied = makeHostDouble({
+      command: () => ({ type: "command_result", ok: true, value: {} }),
+    });
+    const err = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(denied.socket);
+          return yield* Effect.flip(testGoat2Webhook(wire, { id: taskId }));
+        }),
+      ),
+    );
+    expect(err).toBeInstanceOf(ScheduledTaskError);
+    expect(err.taskId).toBe(taskId);
+    expect(err.message).toContain("delivery id");
   });
 });

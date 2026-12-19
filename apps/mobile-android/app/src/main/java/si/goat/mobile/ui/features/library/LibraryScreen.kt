@@ -67,13 +67,6 @@ fun LibraryScreen(
         state.selectedSection
     }
 
-    if (state.confirmClearCacheVisible) {
-        ConfirmClearCacheDialog(
-            onConfirm = activeViewModel::confirmClearVolatileCache,
-            onDismiss = activeViewModel::dismissClearVolatileCache,
-        )
-    }
-
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
@@ -150,40 +143,6 @@ fun LibraryScreen(
                 onDisconnectHost = activeViewModel::disconnectHost,
                 onRemoveHost = activeViewModel::removeHost,
                 onOpenPairing = onOpenPairing,
-            )
-        }
-
-        item(key = "header-privacy", contentType = "section-header") {
-            LibrarySectionHeader("Notifications")
-        }
-        item(key = "card-privacy", contentType = "privacy-card") {
-            NotificationPrivacyCard(
-                selectedMode = state.preferences.notificationPrivacy,
-                onSelectMode = activeViewModel::setNotificationPrivacy,
-            )
-        }
-
-        item(key = "header-appearance", contentType = "section-header") {
-            LibrarySectionHeader("Appearance")
-        }
-        item(key = "card-appearance", contentType = "appearance-card") {
-            AppearanceCard(
-                themeMode = state.preferences.themeMode,
-                dynamicColorEnabled = state.preferences.dynamicColorEnabled,
-                onSelectTheme = activeViewModel::setThemeMode,
-                onToggleDynamicColor = activeViewModel::setDynamicColor,
-            )
-        }
-
-        item(key = "header-diagnostics", contentType = "section-header") {
-            LibrarySectionHeader("Storage & diagnostics")
-        }
-        item(key = "card-diagnostics", contentType = "diagnostics-card") {
-            StorageAndDiagnosticsCard(
-                state = state,
-                onRequestClearCache = activeViewModel::requestClearVolatileCache,
-                onRetryCutover = activeViewModel::retryCutover,
-                onTogglePreviewDemo = onTogglePreviewDemo,
             )
         }
     }

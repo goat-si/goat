@@ -83,40 +83,41 @@ public struct LiveViewControlBar: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            // Fixed single-line status rail preserves invariant silhouette (`PHIL-04`) across lease changes.
             HStack(spacing: 8) {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(leaseColor)
-                        .frame(width: 8, height: 8)
-                    Text("Control: \(session.controlLease.holder.displayLabel)")
-                        .font(GoatTokens.Typography.badge)
-                        .foregroundStyle(palette.foreground.color)
-                    if remainingSeconds > 0 {
-                        Text("· \(remainingSeconds)s")
+                if session.controlLease.holder != .none {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(leaseColor)
+                            .frame(width: 7, height: 7)
+                        Text("Control: \(session.controlLease.holder.displayLabel)")
                             .font(GoatTokens.Typography.badge)
-                            .foregroundStyle(palette.foregroundMuted.color)
-                            .goatTabularDigits()
+                            .foregroundStyle(palette.foreground.color)
+                        if remainingSeconds > 0 {
+                            Text("· \(remainingSeconds)s")
+                                .font(GoatTokens.Typography.badge)
+                                .foregroundStyle(palette.foregroundMuted.color)
+                                .goatTabularDigits()
+                        }
                     }
+                } else {
+                    Text(" ")
+                        .font(GoatTokens.Typography.badge)
+                        .accessibilityHidden(true)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(palette.groupedCard.color)
-                .clipShape(Capsule())
-                .overlay(
-                    Capsule()
-                        .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-                )
 
                 Spacer()
 
-                Text(session.accessMode.label)
-                    .font(GoatTokens.Typography.badge)
-                    .foregroundStyle(palette.foregroundMuted.color)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(palette.groupedCard.color)
-                    .clipShape(Capsule())
+                if session.accessMode != .control {
+                    Text(session.accessMode.label)
+                        .font(GoatTokens.Typography.badge)
+                        .foregroundStyle(
+                            session.accessMode == .off ? palette.danger.color : palette.foregroundMuted.color
+                        )
+                }
             }
+            .frame(minHeight: 18)
+            .padding(.horizontal, 2)
 
             HStack(spacing: 10) {
                 if hasLocalLease {
@@ -154,8 +155,7 @@ public struct LiveViewControlBar: View {
                 .accessibilityLabel("Emergency Stop: immediately revoke control and disable live access")
             }
         }
-        .padding(GoatTokens.Layout.cardPadding)
-        .goatCardStyle(palette)
+        .padding(.vertical, 4)
     }
 
     private var leaseColor: Color {
@@ -181,13 +181,16 @@ public struct LiveViewTelemetryStrip: View {
         HStack(spacing: 8) {
             metricCell("FPS", telemetry.formattedFps)
             metricCell("Dropped", "\(telemetry.framesDropped)", highlightWarning: telemetry.framesDropped > 0)
-            metricCell("Received", "\(telemetry.framesReceived)")
             metricCell("Age", "\(telemetry.lastFrameAgeMs)ms")
             metricCell("Viewport", telemetry.formattedViewport)
         }
-        .padding(10)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
         .frame(maxWidth: .infinity)
-        .goatCardStyle(palette)
+        .background(palette.groupedCard.color)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Stream telemetry: \(telemetry.formattedFps) FPS, \(telemetry.framesDropped) dropped, \(telemetry.lastFrameAgeMs) milliseconds age, viewport \(telemetry.formattedViewport)")
     }
 
     private func metricCell(_ title: String, _ value: String, highlightWarning: Bool = false) -> some View {
@@ -206,12 +209,14 @@ public struct LiveViewTelemetryStrip: View {
 }
 
 /// Interactive touch & scroll viewport covered by the fail-closed Privacy Curtain whenever unverified.
+/// Serves as the single raised hero surface (`PHIL-01`) and enforces local control lease gating before dispatching input.
 public struct LiveViewViewportSurface: View {
     @Environment(\.goatPalette) private var palette
     public let session: LiveViewSession
     public let isCurtainVisible: Bool
     public let curtainReason: PrivacyCurtainReason
     public let hasLocalLease: Bool
+    public let lastInteractionPoint: (x: Double, y: Double)?
     public let onTap: (Double, Double) -> Void
     public let onScroll: (Double, Double, Double, Double) -> Void
     public let onHistoryNavigate: (Bool) -> Void
@@ -221,6 +226,7 @@ public struct LiveViewViewportSurface: View {
         isCurtainVisible: Bool,
         curtainReason: PrivacyCurtainReason,
         hasLocalLease: Bool,
+        lastInteractionPoint: (x: Double, y: Double)? = nil,
         onTap: @escaping (Double, Double) -> Void,
         onScroll: @escaping (Double, Double, Double, Double) -> Void,
         onHistoryNavigate: @escaping (Bool) -> Void
@@ -229,35 +235,65 @@ public struct LiveViewViewportSurface: View {
         self.isCurtainVisible = isCurtainVisible
         self.curtainReason = curtainReason
         self.hasLocalLease = hasLocalLease
+        self.lastInteractionPoint = lastInteractionPoint
         self.onTap = onTap
         self.onScroll = onScroll
         self.onHistoryNavigate = onHistoryNavigate
     }
 
+    private var canDispatchInput: Bool {
+        !isCurtainVisible && hasLocalLease
+    }
+
+    private var normalizedAspectRatio: CGFloat {
+        guard session.telemetry.viewportWidth > 0, session.telemetry.viewportHeight > 0 else {
+            return 16.0 / 10.0
+        }
+        let raw = CGFloat(session.telemetry.viewportWidth) / CGFloat(session.telemetry.viewportHeight)
+        return min(max(raw, 0.55), 2.1)
+    }
+
     public var body: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 0) {
             if session.targetKind == .browserTab {
-                HStack(spacing: 8) {
-                    GoatSecondaryButton(
-                        "Back",
-                        systemImage: "chevron.left",
-                        isDisabled: !hasLocalLease || isCurtainVisible
-                    ) {
+                HStack(spacing: 4) {
+                    Button {
+                        guard canDispatchInput else { return }
                         onHistoryNavigate(true)
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(canDispatchInput ? palette.icon.color : palette.iconMuted.color.opacity(0.5))
+                            .goatMinTouchTarget()
                     }
-                    GoatSecondaryButton(
-                        "Forward",
-                        systemImage: "chevron.right",
-                        isDisabled: !hasLocalLease || isCurtainVisible
-                    ) {
+                    .buttonStyle(.plain)
+                    .disabled(!canDispatchInput)
+                    .accessibilityLabel("Navigate browser back")
+
+                    Button {
+                        guard canDispatchInput else { return }
                         onHistoryNavigate(false)
+                    } label: {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(canDispatchInput ? palette.icon.color : palette.iconMuted.color.opacity(0.5))
+                            .goatMinTouchTarget()
                     }
-                    Spacer()
+                    .buttonStyle(.plain)
+                    .disabled(!canDispatchInput)
+                    .accessibilityLabel("Navigate browser forward")
+
                     Text(session.targetId)
-                        .font(GoatTokens.Typography.caption)
+                        .font(GoatTokens.Typography.mono)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .padding(.horizontal, 8)
+                .background(palette.card.color)
+
+                Divider().overlay(palette.border.color)
             }
 
             ZStack {
@@ -267,24 +303,68 @@ public struct LiveViewViewportSurface: View {
                     let viewportW = Double(max(session.telemetry.viewportWidth, 1))
                     let viewportH = Double(max(session.telemetry.viewportHeight, 1))
 
-                    VStack(spacing: 8) {
-                        Image(systemName: session.targetKind.sfSymbol)
-                            .font(.system(size: 34, weight: .regular))
-                            .foregroundStyle(palette.iconMuted.color)
-                        Text(session.targetId)
-                            .font(GoatTokens.Typography.sectionTitle)
-                            .foregroundStyle(palette.foreground.color)
-                        Text(hasLocalLease ? "Tap or drag to send clamped input" : "Acquire control lease to interact")
+                    ZStack {
+                        palette.groupedCard.color
+
+                        // Calibrated subtle viewport reference grid for spatial pointer targeting.
+                        Canvas { context, size in
+                            let stepX = size.width / 4.0
+                            let stepY = size.height / 4.0
+                            var gridPath = Path()
+                            for idx in 1..<4 {
+                                let x = CGFloat(idx) * stepX
+                                gridPath.move(to: CGPoint(x: x, y: 0))
+                                gridPath.addLine(to: CGPoint(x: x, y: size.height))
+                                let y = CGFloat(idx) * stepY
+                                gridPath.move(to: CGPoint(x: 0, y: y))
+                                gridPath.addLine(to: CGPoint(x: size.width, y: y))
+                            }
+                            context.stroke(
+                                gridPath,
+                                with: .color(palette.border.color.opacity(0.45)),
+                                lineWidth: 0.5
+                            )
+                        }
+                        .allowsHitTesting(false)
+
+                        VStack(spacing: 6) {
+                            Image(systemName: session.targetKind.sfSymbol)
+                                .font(.system(size: 28, weight: .regular))
+                                .foregroundStyle(palette.iconMuted.color)
+                            Text(session.targetId)
+                                .font(GoatTokens.Typography.sectionTitle)
+                                .foregroundStyle(palette.foreground.color)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Text(
+                                hasLocalLease
+                                    ? "Interactive · \(session.telemetry.formattedViewport) · frame #\(session.telemetry.lastFrameSeq)"
+                                    : "View only · Take Control to interact"
+                            )
                             .font(GoatTokens.Typography.caption)
                             .foregroundStyle(palette.foregroundMuted.color)
+                            .goatTabularDigits()
+                        }
+                        .padding(.horizontal, 16)
+                        .allowsHitTesting(false)
+
+                        if let point = lastInteractionPoint, hasLocalLease {
+                            let indicatorX = min(max(CGFloat(point.x / viewportW) * surfaceWidth, 10), surfaceWidth - 10)
+                            let indicatorY = min(max(CGFloat(point.y / viewportH) * surfaceHeight, 10), surfaceHeight - 10)
+                            Circle()
+                                .strokeBorder(palette.primary.color, lineWidth: 1.5)
+                                .background(Circle().fill(palette.primary.color.opacity(0.18)))
+                                .frame(width: 20, height: 20)
+                                .position(x: indicatorX, y: indicatorY)
+                                .allowsHitTesting(false)
+                        }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(palette.groupedCard.color)
                     .contentShape(Rectangle())
                     .gesture(
                         SpatialTapGesture()
                             .onEnded { value in
-                                guard !isCurtainVisible else { return }
+                                guard canDispatchInput else { return }
                                 let mappedX = Double(value.location.x / surfaceWidth) * viewportW
                                 let mappedY = Double(value.location.y / surfaceHeight) * viewportH
                                 onTap(mappedX, mappedY)
@@ -293,7 +373,7 @@ public struct LiveViewViewportSurface: View {
                     .simultaneousGesture(
                         DragGesture(minimumDistance: 12)
                             .onEnded { value in
-                                guard !isCurtainVisible else { return }
+                                guard canDispatchInput else { return }
                                 let mappedX = Double(value.location.x / surfaceWidth) * viewportW
                                 let mappedY = Double(value.location.y / surfaceHeight) * viewportH
                                 onScroll(
@@ -304,7 +384,25 @@ public struct LiveViewViewportSurface: View {
                                 )
                             }
                     )
-                    .allowsHitTesting(!isCurtainVisible)
+                    .allowsHitTesting(canDispatchInput)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(
+                        hasLocalLease
+                            ? "Live viewport for \(session.targetId), interactive control active"
+                            : "Live viewport for \(session.targetId), view only"
+                    )
+                    .accessibilityAction(named: "Tap center") {
+                        guard canDispatchInput else { return }
+                        onTap(viewportW / 2.0, viewportH / 2.0)
+                    }
+                    .accessibilityAction(named: "Scroll down") {
+                        guard canDispatchInput else { return }
+                        onScroll(viewportW / 2.0, viewportH / 2.0, 0, -160)
+                    }
+                    .accessibilityAction(named: "Scroll up") {
+                        guard canDispatchInput else { return }
+                        onScroll(viewportW / 2.0, viewportH / 2.0, 0, 160)
+                    }
                 }
 
                 if isCurtainVisible {
@@ -312,12 +410,8 @@ public struct LiveViewViewportSurface: View {
                 }
             }
             .frame(height: 260)
-            .clipShape(RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous)
-                    .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-            )
         }
+        .goatCardStyle(palette)
     }
 }
 
@@ -373,6 +467,7 @@ public struct LiveViewRedactedKeystrokeDock: View {
                             .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
                     )
                     .disabled(!isEnabled)
+                    .accessibilityLabel("Redacted secure input field")
 
                 GoatPrimaryButton(
                     "Send",
@@ -387,11 +482,11 @@ public struct LiveViewRedactedKeystrokeDock: View {
                     GoatSecondaryButton(keyName, isDisabled: !isEnabled) {
                         onSendKey(keyName)
                     }
+                    .accessibilityLabel("Send \(keyName) key")
                 }
                 Spacer()
             }
         }
-        .padding(GoatTokens.Layout.cardPadding)
-        .goatCardStyle(palette)
+        .padding(.vertical, 4)
     }
 }

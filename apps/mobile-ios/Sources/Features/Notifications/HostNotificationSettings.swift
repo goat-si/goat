@@ -1,0 +1,93 @@
+import Foundation
+
+/// Quiet-hours window (crates/goat2-contracts QuietHoursSettings). Times are 24-hour HH:MM.
+public struct HostQuietHours: Equatable, Sendable {
+    public var enabled: Bool
+    public var start: String
+    public var end: String
+    public var timezone: String?
+
+    public init(enabled: Bool, start: String, end: String, timezone: String? = nil) {
+        self.enabled = enabled
+        self.start = start
+        self.end = end
+        self.timezone = timezone
+    }
+}
+
+/// Finished-turn policy (TurnCompleteNotificationMode). Raw values match the host wire names.
+public enum TurnCompleteNotificationMode: String, Equatable, Sendable, CaseIterable {
+    case off
+    case unfocused
+    case longOnly = "long_only"
+    case always
+
+    /// HostNotificationSettingsSection.tsx:129-137.
+    public var label: String {
+        switch self {
+        case .off: "Off"
+        case .unfocused: "When unfocused"
+        case .longOnly: "Long runs only (1m+)"
+        case .always: "Always"
+        }
+    }
+}
+
+/// Host notification settings the phone can read and, when canWrite, update.
+/// Defaults match DEFAULT_HOST_NOTIFICATION_SETTINGS (packages/goat2-client notifications.ts:17-23).
+public struct HostNotificationSettings: Equatable, Sendable {
+    public static let quietWindows: [(start: String, end: String)] = [
+        ("22:00", "08:00"), ("23:00", "07:00"), ("21:00", "07:00"), ("00:00", "08:00"),
+    ]
+    public static let graceSeconds = [0, 15, 30, 60]
+    public static let fallbackQuiet = HostQuietHours(enabled: false, start: "22:00", end: "08:00")
+
+    public var quietHours: HostQuietHours?
+    public var turnCompleteMode: TurnCompleteNotificationMode
+    public var phoneOnlyWhenAway: Bool
+    public var awayAfterSecs: Int
+    public var heldEscalationSecs: Int
+    public var muteExemptNeedsYou: Bool
+
+    public init(
+        quietHours: HostQuietHours? = nil,
+        turnCompleteMode: TurnCompleteNotificationMode = .unfocused,
+        phoneOnlyWhenAway: Bool = true,
+        awayAfterSecs: Int = 60,
+        heldEscalationSecs: Int = 30,
+        muteExemptNeedsYou: Bool = true
+    ) {
+        self.quietHours = quietHours
+        self.turnCompleteMode = turnCompleteMode
+        self.phoneOnlyWhenAway = phoneOnlyWhenAway
+        self.awayAfterSecs = awayAfterSecs
+        self.heldEscalationSecs = heldEscalationSecs
+        self.muteExemptNeedsYou = muteExemptNeedsYou
+    }
+
+    /// A missing window reads as off, 22:00-08:00 (HostNotificationSettingsSection.tsx:128).
+    public var resolvedQuietHours: HostQuietHours { quietHours ?? Self.fallbackQuiet }
+}
+
+public struct HostNotificationSettingsSnapshot: Equatable, Sendable {
+    public var settings: HostNotificationSettings
+    public var canWrite: Bool
+
+    public init(settings: HostNotificationSettings, canWrite: Bool) {
+        self.settings = settings
+        self.canWrite = canWrite
+    }
+}
+
+public enum HostNotificationSettingsUpdate: Equatable, Sendable {
+    case saved(HostNotificationSettings)
+    case failed(message: String?)
+}
+
+/// Host notification get/update. Nil read means the computer did not answer, which hides the sections
+/// (HostNotificationSettingsSection.tsx:98-100).
+@MainActor
+public protocol HostNotificationSettingsServing: AnyObject {
+    func read() async -> HostNotificationSettingsSnapshot?
+    func update(_ settings: HostNotificationSettings) async -> HostNotificationSettingsUpdate
+}

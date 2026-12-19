@@ -264,6 +264,30 @@ pub(super) fn migrate_webhook_secrets(
     Ok(())
 }
 
+pub(super) fn migrate_webhook_auth_mode(conn: &Connection) -> Result<(), GatewayStoreError> {
+    let has_auth_mode = {
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(webhook_endpoints)")
+            .map_err(|_| GatewayStoreError::Sqlite)?;
+        let columns = stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .map_err(|_| GatewayStoreError::Sqlite)?;
+        let mut found = false;
+        for column in columns {
+            found |= column.map_err(|_| GatewayStoreError::Sqlite)? == "auth_mode";
+        }
+        found
+    };
+    if !has_auth_mode {
+        conn.execute(
+            "ALTER TABLE webhook_endpoints ADD COLUMN auth_mode TEXT",
+            [],
+        )
+        .map_err(|_| GatewayStoreError::Sqlite)?;
+    }
+    Ok(())
+}
+
 fn ensure_not_symlink_or_special(path: &Path) -> Result<(), GatewayStoreError> {
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_file() => Ok(()),

@@ -23,6 +23,10 @@ use super::*;
 use crate::secrets::{BlockedActionKind, BlockedHostCategory, HostAccessDecision, evaluate_url};
 use url::{Host, Url};
 
+/// Warning attached to browser CAPTCHA / bot-challenge handoffs so agents stop retrying and avoid
+/// triggering challenge cascades across other devices sharing the same LAN or public IP.
+pub const BOT_CHALLENGE_LAN_CASCADE_WARNING: &str = "Warning: repeated automated retries before a person solves a CAPTCHA can trigger challenge cascades on other devices sharing this LAN or public IP. Stop retrying and ask the person to complete the challenge in this tab.";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum HumanOnlyPage {
     SignIn,
@@ -64,11 +68,18 @@ impl HumanOnlyPage {
                 "Ask the person to sign in in this tab, then observe it again. Never type credentials into it or try to get around it."
             }
             Self::BotChallenge => {
-                "Ask the person to complete the challenge in this tab, then observe it again. Never try to solve or get around it."
+                "Ask the person to complete the challenge in this tab, then observe it again. Never try to solve or get around it. Avoid automated retries, which can trigger CAPTCHA cascades on other devices sharing this LAN or public IP."
             }
             Self::Payment => {
                 "Ask the person to complete the payment step in this tab, then observe it again."
             }
+        }
+    }
+
+    fn warning(self) -> Option<&'static str> {
+        match self {
+            Self::BotChallenge => Some(BOT_CHALLENGE_LAN_CASCADE_WARNING),
+            Self::SignIn | Self::Payment => None,
         }
     }
 }
@@ -299,14 +310,18 @@ pub(super) fn refusal(method: TabMethod, page_url: Option<&str>) -> Option<Value
         return None;
     }
     let page = classify(page_url?)?;
-    Some(json!({"error":{
-        "code":page.code(),
-        "message":format!("{} Nothing was sent.", page.message()),
-        "nextStep":page.next_step(),
-        "effectStarted":false,
-        "nothingSent":true,
-        "needsHuman":true
-    }}))
+    let mut error = json!({
+        "code": page.code(),
+        "message": format!("{} Nothing was sent.", page.message()),
+        "nextStep": page.next_step(),
+        "effectStarted": false,
+        "nothingSent": true,
+        "needsHuman": true
+    });
+    if let (Some(warning), Some(obj)) = (page.warning(), error.as_object_mut()) {
+        obj.insert("warning".to_owned(), Value::String(warning.to_owned()));
+    }
+    Some(json!({ "error": error }))
 }
 
 /// Adds an `authWall` note to a reply whose tab page is person-only (a fetch reply names the fetched resource, not
@@ -319,169 +334,19 @@ pub(super) fn annotate(method: TabMethod, value: &mut Value) {
         return;
     };
     if let Some(obj) = value.as_object_mut() {
-        obj.insert(
-            "authWall".to_owned(),
-            json!({"kind":page.kind(),"needsHuman":true,"message":page.message(),"nextStep":page.next_step()}),
-        );
+        let mut wall = json!({
+            "kind": page.kind(),
+            "needsHuman": true,
+            "message": page.message(),
+            "nextStep": page.next_step()
+        });
+        if let (Some(warning), Some(wall_obj)) = (page.warning(), wall.as_object_mut()) {
+            wall_obj.insert("warning".to_owned(), Value::String(warning.to_owned()));
+        }
+        obj.insert("authWall".to_owned(), wall);
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn classifies_sign_in_challenge_and_payment_pages() {
-        use HumanOnlyPage::*;
-        for (url, want) in [
-            (
-                "https://accounts.google.com/v3/signin/identifier",
-                Some(SignIn),
-            ),
-            (
-                "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
-                Some(SignIn),
-            ),
-            ("https://acme.okta.com/app/x/sso/saml", Some(SignIn)),
-            ("https://github.com/login", Some(SignIn)),
-            (
-                "https://github.com/login/oauth/authorize?client_id=x",
-                Some(SignIn),
-            ),
-            ("https://github.com/example/repo", None),
-            (
-                "https://sso.example.com/authorize?response_type=code&client_id=abc&redirect_uri=x",
-                Some(SignIn),
-            ),
-            ("https://idp.example.com/sso?SAMLRequest=abc", Some(SignIn)),
-            (
-                "https://fs.example.com/adfs/ls/?wa=wsignin1.0",
-                Some(SignIn),
-            ),
-            ("https://example.com/search?response_type=list", None),
-            (
-                "https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b",
-                Some(BotChallenge),
-            ),
-            (
-                "https://shop.example.com/cdn-cgi/challenge-platform/h/g/orchestrate",
-                Some(BotChallenge),
-            ),
-            ("https://shop.example.com/?__cf_chl_rt_tk=abc", None),
-            (
-                "https://www.google.com/sorry/index?continue=x",
-                Some(BotChallenge),
-            ),
-            (
-                "https://www.google.com/recaptcha/api2/anchor?k=x",
-                Some(BotChallenge),
-            ),
-            ("https://www.google.com/recaptcha/admin", None),
-            ("https://www.google.com/search?q=sorry", None),
-            (
-                "https://newassets.hcaptcha.com/captcha/v1",
-                Some(BotChallenge),
-            ),
-            ("https://dashboard.hcaptcha.com/", None),
-            ("https://checkout.stripe.com/c/pay/cs_test", Some(Payment)),
-            ("https://www.paypal.com/checkoutnow", Some(Payment)),
-            ("https://docs.stripe.com/payments", None),
-            ("https://developer.paypal.com/api/rest/", None),
-            ("https://auth0.com/docs/get-started", None),
-            ("https://developer.okta.com/docs/", None),
-            ("https://example.com/", None),
-            ("http://localhost:3000/login", None),
-            (
-                "http://localhost:8080/realms/x/protocol/openid-connect/auth?response_type=code&client_id=dev",
-                None,
-            ),
-            (
-                "http://192.168.1.10:8080/authorize?response_type=code&client_id=dev",
-                None,
-            ),
-            ("http://app.test/cdn-cgi/challenge-platform/h/b", None),
-            ("about:blank", None),
-            ("not a url", None),
-        ] {
-            assert_eq!(classify(url), want, "{url}");
-        }
-    }
-
-    #[test]
-    fn refuses_calls_that_act_on_the_page_and_annotates_replies() {
-        let idp = Some("https://accounts.google.com/v3/signin/identifier");
-        for method in [
-            TabMethod::Click,
-            TabMethod::RightClick,
-            TabMethod::TypeText,
-            TabMethod::PressKey,
-            TabMethod::SetValue,
-            TabMethod::Select,
-            TabMethod::Drag,
-            TabMethod::Upload,
-            TabMethod::Dialog,
-            TabMethod::Evaluate,
-            TabMethod::WaitForFunction,
-            TabMethod::Route,
-            TabMethod::ClearStorage,
-        ] {
-            let refusal = refusal(method, idp).expect("acting on a sign-in page is refused");
-            assert_eq!(refusal["error"]["code"], "auth_wall", "{method:?}");
-            assert_eq!(refusal["error"]["nothingSent"], true);
-            assert_eq!(refusal["error"]["needsHuman"], true);
-            assert!(
-                needs_current_page(method, None),
-                "{method:?} checks the current page first"
-            );
-        }
-        for method in [
-            TabMethod::Observe,
-            TabMethod::Screenshot,
-            TabMethod::Status,
-            TabMethod::Navigate,
-            TabMethod::Back,
-            TabMethod::Close,
-            TabMethod::WaitFor,
-            TabMethod::Hover,
-            TabMethod::ReadPage,
-        ] {
-            assert_eq!(refusal(method, idp), None, "{method:?} stays allowed");
-            assert!(
-                !needs_current_page(method, idp),
-                "{method:?} needs no status first"
-            );
-        }
-        assert!(needs_current_page(
-            TabMethod::Observe,
-            Some("https://vault.bitwarden.com/")
-        ));
-        assert_eq!(
-            refusal(TabMethod::Click, Some("https://example.com/")),
-            None
-        );
-        assert_eq!(refusal(TabMethod::Click, None), None);
-        assert_eq!(
-            refusal(
-                TabMethod::Click,
-                Some("https://checkout.stripe.com/c/pay/x")
-            )
-            .unwrap()["error"]["code"],
-            "read_only_origin"
-        );
-
-        let mut reply =
-            json!({"url": "https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b"});
-        annotate(TabMethod::Observe, &mut reply);
-        assert_eq!(reply["authWall"]["kind"], "bot_challenge");
-        assert_eq!(reply["authWall"]["needsHuman"], true);
-        let mut fetched = json!({"url": "https://accounts.google.com/"});
-        annotate(TabMethod::Fetch, &mut fetched);
-        assert!(
-            fetched.get("authWall").is_none(),
-            "a fetch reply names the resource, not the tab"
-        );
-        let mut plain = json!({"url": "https://example.com/"});
-        annotate(TabMethod::Observe, &mut plain);
-        assert!(plain.get("authWall").is_none());
-    }
-}
+#[path = "auth_wall_tests.rs"]
+mod tests;

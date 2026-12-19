@@ -1,0 +1,7 @@
+{
+  "type": "test_webhook_task",
+  "reqId": "req-wh-test-1",
+  "clientRequestId": "creq-wh-test-1",
+  "scheduledTaskId": "sched_1",
+  "body": "{\"action\":\"opened\"}"
+}

@@ -1,5 +1,45 @@
 import SwiftUI
 
+struct DiffScopeSegmentedControl: View {
+    @Environment(\.goatPalette) private var palette
+    let selectedScope: DiffScope
+    let onSelect: (DiffScope) -> Void
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(DiffScope.allCases) { scope in
+                let isSelected = selectedScope == scope
+                Button {
+                    onSelect(scope)
+                } label: {
+                    Text(scope.rawValue)
+                        .font(GoatTokens.Typography.pill)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .foregroundStyle(isSelected ? palette.primaryForeground.color : palette.foreground.color)
+                        .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget - 6)
+                        .padding(.horizontal, 8)
+                        .background(isSelected ? palette.primary.color : Color.clear)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .padding(.vertical, 3)
+                        .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Diff scope \(scope.rawValue)")
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            }
+        }
+        .padding(.horizontal, 3)
+        .background(palette.groupedCard.color)
+        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+        )
+    }
+}
+
 struct DiffFileRowView: View {
     @Environment(\.goatPalette) private var palette
     let file: DiffFileSummaryItem
@@ -57,27 +97,23 @@ struct DiffFileRowView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("\(fileName), \(file.status.rawValue), +\(file.additions) -\(file.deletions)")
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
 
             Button(action: onToggleReviewed) {
                 Image(systemName: file.reviewed ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 18, weight: .medium))
-                    .foregroundStyle(file.reviewed ? palette.statusOnline.color : palette.iconMuted.color)
+                    .foregroundStyle(file.reviewed ? palette.foreground.color : palette.iconMuted.color)
                     .goatMinTouchTarget()
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(file.reviewed ? "Mark unreviewed" : "Mark reviewed")
+            .accessibilityLabel(file.reviewed ? "Mark \(fileName) unreviewed" : "Mark \(fileName) reviewed")
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(isSelected ? palette.groupedCard.color : palette.card.color)
-        .clipShape(RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous)
-                .strokeBorder(
-                    isSelected ? palette.primary.color : palette.border.color,
-                    lineWidth: isSelected ? 1.5 : GoatTokens.Layout.borderWidth
-                )
-        )
+        .padding(.leading, 12)
+        .padding(.trailing, 4)
+        .padding(.vertical, 4)
+        // PHIL-01: Single selection marker (subtle neutral fill only; no double outline border or card-per-row soup).
+        .background(isSelected ? palette.groupedCard.color : Color.clear)
     }
 
     private var fileName: String {
@@ -88,9 +124,7 @@ struct DiffFileRowView: View {
         switch file.status {
         case .added: return palette.diffAddForeground.color
         case .deleted: return palette.diffRemoveForeground.color
-        case .modified: return palette.focus.color
-        case .renamed: return palette.warning.color
-        case .binary: return palette.foregroundMuted.color
+        case .modified, .renamed, .binary: return palette.foregroundMuted.color
         }
     }
 
@@ -98,9 +132,7 @@ struct DiffFileRowView: View {
         switch file.status {
         case .added: return palette.diffAddSurface.color
         case .deleted: return palette.diffRemoveSurface.color
-        case .modified: return palette.diffHunkSurface.color
-        case .renamed: return palette.groupedCard.color
-        case .binary: return palette.groupedCard.color
+        case .modified, .renamed, .binary: return palette.groupedCard.color
         }
     }
 }
@@ -113,6 +145,8 @@ struct DiffHunkCardView: View {
     let onToggleCollapse: () -> Void
     let onCopyHunk: () -> Void
 
+    @State private var viewportWidth: CGFloat = 0
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
@@ -120,10 +154,10 @@ struct DiffHunkCardView: View {
                     HStack(spacing: 6) {
                         Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
                             .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(palette.diffHunkForeground.color)
+                            .foregroundStyle(palette.iconMuted.color)
                         Text(hunk.header)
                             .font(GoatTokens.Typography.mono)
-                            .foregroundStyle(palette.diffHunkForeground.color)
+                            .foregroundStyle(palette.foregroundMuted.color)
                             .lineLimit(1)
                             .truncationMode(.tail)
                     }
@@ -131,6 +165,7 @@ struct DiffHunkCardView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(isCollapsed ? "Expand hunk \(hunk.header)" : "Collapse hunk \(hunk.header)")
 
                 Button(action: onCopyHunk) {
                     Image(systemName: "doc.on.doc")
@@ -141,27 +176,43 @@ struct DiffHunkCardView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Copy hunk")
             }
-            .padding(.horizontal, 10)
-            .background(palette.diffHunkSurface.color)
+            .padding(.leading, 10)
+            .padding(.trailing, 4)
+            .background(palette.groupedCard.color)
 
             if !isCollapsed {
+                Divider().overlay(palette.border.color)
+
                 ScrollView(.horizontal, showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 0) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(hunk.lines) { line in
                             diffLineRow(line)
                         }
                     }
-                    .frame(minWidth: 320, alignment: .leading)
+                    .frame(minWidth: viewportWidth, alignment: .leading)
                 }
+                .background(
+                    GeometryReader { geo in
+                        Color.clear
+                            .onAppear { viewportWidth = geo.size.width }
+                            .onChange(of: geo.size.width) { _, newWidth in
+                                if viewportWidth != newWidth {
+                                    viewportWidth = newWidth
+                                }
+                            }
+                    }
+                )
 
                 if !comments.isEmpty {
                     Divider().overlay(palette.border.color)
-                    VStack(alignment: .leading, spacing: 8) {
-                        ForEach(comments) { comment in
-                            DiffReviewCommentPreviewCard(comment: comment)
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(comments.enumerated()), id: \.element.id) { index, comment in
+                            if index > 0 {
+                                Divider().overlay(palette.border.color)
+                            }
+                            DiffReviewCommentPreviewCard(comment: comment, isEmbedded: true)
                         }
                     }
-                    .padding(10)
                     .background(palette.groupedCard.color)
                 }
             }
@@ -218,13 +269,14 @@ struct DiffHunkCardView: View {
 struct DiffReviewCommentPreviewCard: View {
     @Environment(\.goatPalette) private var palette
     let comment: PrReviewCommentItem
+    var isEmbedded: Bool = true
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let content = VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 Image(systemName: "text.bubble")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(palette.focus.color)
+                    .foregroundStyle(palette.iconMuted.color)
                 Text(comment.author)
                     .font(GoatTokens.Typography.badge)
                     .foregroundStyle(palette.foreground.color)
@@ -235,20 +287,28 @@ struct DiffReviewCommentPreviewCard: View {
                         .goatTabularDigits()
                 }
                 Spacer()
-                Text(comment.resolved ? "Resolved" : "Open")
-                    .font(GoatTokens.Typography.badge)
-                    .foregroundStyle(comment.resolved ? palette.statusOnline.color : palette.attention.color)
+                if !comment.resolved {
+                    Text("Open")
+                        .font(GoatTokens.Typography.badge)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                }
             }
             Text(comment.body)
                 .font(GoatTokens.Typography.caption)
                 .foregroundStyle(palette.foreground.color)
         }
         .padding(10)
-        .background(palette.card.color)
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-        )
+
+        if isEmbedded {
+            content
+        } else {
+            content
+                .background(palette.card.color)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+                )
+        }
     }
 }

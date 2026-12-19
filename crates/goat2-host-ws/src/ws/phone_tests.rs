@@ -240,6 +240,11 @@ fn phone_bot_channel_ops_enforce_read_write_and_local_ui_only() {
             }),
             "settings:write",
         ),
+        (json!({ "op": "list_sidecar_slots" }), "orchestration:read"),
+        (
+            json!({ "op": "reconnect_sidecar_slot", "slotId": "relay-1" }),
+            "settings:write",
+        ),
     ];
     let every_scope: Vec<&str> = goat2_contracts::AUTH_STANDARD_CLIENT_SCOPES.to_vec();
     for (request, scope) in scoped {
@@ -266,10 +271,29 @@ fn phone_bot_channel_ops_enforce_read_write_and_local_ui_only() {
     for local_only in [
         json!({ "op": "disconnect", "platform": "telegram", "connectionId": "t1" }),
         json!({ "op": "remove_connection", "platform": "slack", "connectionId": "s1" }),
+        // Carries the write-only bearer token.
+        json!({
+            "op": "upsert_sidecar_slot",
+            "slot": {
+                "slotId": "relay-1",
+                "displayName": "Relay",
+                "baseUrl": "http://127.0.0.1:4100",
+                "enabled": true,
+                "bearerToken": "secret-sidecar-token"
+            }
+        }),
+        // Sends POST /shutdown to the sidecar.
+        json!({ "op": "stop_and_restart_sidecar_slot", "slotId": "relay-1" }),
+        json!({ "op": "remove_sidecar_slot", "slotId": "relay-1" }),
     ] {
         let denied = frame(local_only.clone(), None);
         assert_eq!(phone_frame_policy(&denied), PhoneFramePolicy::LocalUiOnly);
         assert!(!phone_frame_allowed_for_scopes(&denied, &every_scope));
+        let remote = frame(
+            local_only,
+            Some(json!({"nodeId": "peer-1", "name": "Peer"})),
+        );
+        assert_eq!(phone_frame_policy(&remote), PhoneFramePolicy::LocalUiOnly);
     }
 }
 

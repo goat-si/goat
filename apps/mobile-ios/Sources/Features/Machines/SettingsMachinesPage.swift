@@ -1,0 +1,301 @@
+import SwiftUI
+
+/// Machines (SettingsEnvironmentsRouteScreen.tsx:60-411). System inset-grouped list.
+/// The RN row stays collapsed (expanded is false at :390), so Remove is a trailing swipe with the same confirm.
+/// The diagnostics banner is omitted: MachineSummary has no connectionError string (:179-188). Try again stays for an auth-expired machine.
+public struct SettingsMachinesPage: View {
+    @Environment(\.goatPalette) private var palette
+    @Bindable private var model: SettingsMachinesViewModel
+
+    public init(model: SettingsMachinesViewModel) {
+        self.model = model
+    }
+
+    public var body: some View {
+        List {
+            if model.showsEmptyHeader {
+                Section {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(model.emptyTitle).font(.body).foregroundStyle(palette.foreground.color)
+                        Text(model.emptyDetail).font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
+                    }
+                    .listRowBackground(Color.clear)
+                }
+            }
+            Section {
+                Button(action: model.openPairing) {
+                    SettingsHostValueRow(title: model.pairingLabel, value: model.pairingHubLabel, showsChevron: true)
+                }
+                .buttonStyle(.plain)
+                .disabled(!model.pairingEnabled)
+                .listRowBackground(palette.groupedCard.color)
+                if model.retryMachineID != nil {
+                    Button(action: { Task { await model.reconnectRetry() } }) {
+                        Text(model.retryTitle).font(.body).foregroundStyle(palette.foreground.color)
+                    }
+                    .buttonStyle(.plain)
+                    .listRowBackground(palette.groupedCard.color)
+                }
+            }
+            if model.showsHubCard {
+                Section {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            Text(SettingsMachineCopy.hubBadge)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(palette.screen.color)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 2)
+                                .background(palette.foreground.color, in: Capsule())
+                            Text(model.hubLabel).font(.subheadline.weight(.semibold)).foregroundStyle(palette.foreground.color).lineLimit(1)
+                        }
+                        Text(model.hubCopy).font(.caption).foregroundStyle(palette.foregroundMuted.color)
+                    }
+                    .listRowBackground(palette.groupedCard.color)
+                }
+            }
+            if model.showsFleet {
+                Section {
+                    Button(action: model.openFleet) {
+                        HStack {
+                            Text(model.hubLabel).font(.body).foregroundStyle(palette.foreground.color)
+                            Spacer()
+                            Text(model.onlineSummary).font(.caption).foregroundStyle(palette.foregroundMuted.color)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(model.fleetAccessibilityLabel)
+                    .listRowBackground(palette.groupedCard.color)
+                }
+            }
+            if !model.rows.isEmpty {
+                Section {
+                    ForEach(model.rows) { row in
+                        Button { model.openDetail(row.id) } label: {
+                            SettingsMachineRowLabel(row: row)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(row.accessibilityLabel)
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button("Remove", role: .destructive) { model.requestRemove(row.id) }
+                                .accessibilityLabel("Remove environment")
+                        }
+                        .listRowBackground(palette.groupedCard.color)
+                    }
+                }
+            }
+            if model.showsAdvanced {
+                Section {
+                    Button(action: model.openAddAnother) {
+                        SettingsHostValueRow(title: model.pairAnotherTitle, value: nil, showsChevron: true)
+                    }
+                    .buttonStyle(.plain)
+                    .listRowBackground(palette.groupedCard.color)
+                } header: {
+                    Text(model.advancedTitle)
+                }
+            }
+            if let execution = model.hostExecution {
+                SettingsHostExecutionSection(execution: execution, select: { id in Task { await model.selectExecution(id) } }, reset: { Task { await model.resetExecutionToLastUsed() } })
+            }
+            if let routing = model.pullRequestRouting {
+                SettingsPullRequestRoutingSection(routing: routing, toggle: model.toggleRoutingExpanded) { id, permission in
+                    Task { await model.selectRouting(environmentID: id, permission: permission) }
+                }
+            }
+        }
+        #if os(iOS)
+        .listStyle(.insetGrouped)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .scrollContentBackground(.hidden)
+        .background(palette.screen.color)
+        .navigationTitle(SettingsRouteName.settingsEnvironments.title)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button(action: model.openPairing) {
+                    Image(systemName: "plus")
+                }
+                .disabled(!model.pairingEnabled)
+                .accessibilityLabel(model.pairingLabel)
+            }
+        }
+        .alert(model.removePrompt?.title ?? "", isPresented: promptPresented) {
+            Button(model.removePrompt?.cancelTitle ?? "Cancel", role: .cancel) { model.cancelRemove() }
+            Button(model.removePrompt?.confirmTitle ?? "Remove", role: .destructive) { Task { await model.confirmRemove() } }
+        } message: {
+            Text(model.removePrompt?.message ?? "")
+        }
+        .alert(model.routingSaveAlert?.title ?? "", isPresented: routingAlertPresented) {
+            Button("OK", role: .cancel) { model.dismissRoutingAlert() }
+        } message: {
+            Text(model.routingSaveAlert?.message ?? "")
+        }
+        .task { await model.load() }
+    }
+
+    private var promptPresented: Binding<Bool> {
+        Binding(get: { model.removePrompt != nil }, set: { if !$0 { model.cancelRemove() } })
+    }
+
+    private var routingAlertPresented: Binding<Bool> {
+        Binding(get: { model.routingSaveAlert != nil }, set: { if !$0 { model.dismissRoutingAlert() } })
+    }
+}
+
+struct SettingsHostValueRow: View {
+    @Environment(\.goatPalette) private var palette
+    let title: String
+    let value: String?
+    let showsChevron: Bool
+
+    var body: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.body).foregroundStyle(palette.foreground.color)
+                if let value, !value.isEmpty {
+                    Text(value).font(.subheadline).foregroundStyle(palette.foregroundMuted.color).lineLimit(1)
+                }
+            }
+            Spacer(minLength: 8)
+            if showsChevron {
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(palette.iconMuted.color)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+}
+
+struct SettingsMachineRowLabel: View {
+    @Environment(\.goatPalette) private var palette
+    let row: SettingsMachineRowModel
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Circle().fill((row.statusText == "Connected" ? palette.statusOnline : palette.iconMuted).color).frame(width: 8, height: 8).accessibilityHidden(true)
+                    Text(row.label).font(.body.weight(.semibold)).foregroundStyle(palette.foreground.color).lineLimit(1)
+                    if row.showsHubBadge {
+                        Text(SettingsMachineCopy.hubBadge)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(palette.screen.color)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2)
+                            .background(palette.foreground.color, in: Capsule())
+                    }
+                }
+                if !row.address.isEmpty {
+                    Text(row.address).font(.caption).foregroundStyle(palette.foregroundMuted.color).lineLimit(1)
+                }
+                Text(row.statusText).font(.caption).foregroundStyle(palette.foregroundMuted.color).lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            Image(systemName: "chevron.right")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(palette.iconMuted.color)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+struct SettingsHostExecutionSection: View {
+    @Environment(\.goatPalette) private var palette
+    let execution: SettingsHostExecutionPresentation
+    let select: (String) -> Void
+    let reset: () -> Void
+
+    var body: some View {
+        Section {
+            if let update = execution.updateMessage {
+                Text(update).font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
+                    .listRowBackground(palette.groupedCard.color)
+            }
+            ForEach(execution.choices) { choice in
+                Button { select(choice.id) } label: {
+                    HStack {
+                        Text(choice.label).font(.body).foregroundStyle(palette.foreground.color)
+                        Spacer()
+                        if execution.selectedID == choice.id {
+                            Image(systemName: "checkmark").foregroundStyle(palette.foreground.color).accessibilityHidden(true)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+                .disabled(execution.disabled)
+                .listRowBackground(palette.groupedCard.color)
+            }
+            if execution.showsReset {
+                Button(action: reset) {
+                    Text(execution.resetTitle).font(.body).foregroundStyle(palette.foreground.color)
+                }
+                .buttonStyle(.plain)
+                .disabled(execution.disabled)
+                .listRowBackground(palette.groupedCard.color)
+            }
+            if let failure = execution.failureMessage {
+                Text(failure).font(.subheadline).foregroundStyle(palette.danger.color)
+                    .accessibilityAddTraits(.isStaticText)
+                    .listRowBackground(palette.groupedCard.color)
+            }
+        } header: {
+            Text(execution.title)
+        }
+    }
+}
+
+struct SettingsPullRequestRoutingSection: View {
+    @Environment(\.goatPalette) private var palette
+    let routing: SettingsPullRequestRoutingPresentation
+    let toggle: (String) -> Void
+    let select: (String, SettingsPullRequestRoutingPermission) -> Void
+
+    var body: some View {
+        Section {
+            ForEach(routing.rows) { row in
+                Button { toggle(row.id) } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text(row.label).font(.body.weight(.semibold)).foregroundStyle(palette.foreground.color)
+                            Spacer()
+                            Text(row.valueLabel).font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
+                            Image(systemName: row.expanded ? "chevron.up" : "chevron.down")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(palette.iconMuted.color)
+                                .accessibilityHidden(true)
+                        }
+                        Text(row.subtitle).font(.caption).foregroundStyle(palette.foregroundMuted.color).lineLimit(1)
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(row.accessibilityLabel)
+                .listRowBackground(palette.groupedCard.color)
+                if row.expanded {
+                    ForEach(row.options) { option in
+                        Button { select(row.id, option.id) } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(option.label).font(.body).foregroundStyle(palette.foreground.color)
+                                    Text(option.detail).font(.caption).foregroundStyle(palette.foregroundMuted.color)
+                                }
+                                Spacer()
+                                if option.selected {
+                                    Image(systemName: "checkmark").foregroundStyle(palette.foreground.color).accessibilityHidden(true)
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!option.enabled)
+                        .listRowBackground(palette.groupedCard.color)
+                    }
+                }
+            }
+            Text(routing.footer).font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
+                .listRowBackground(Color.clear)
+        } header: {
+            Text(routing.title)
+        }
+    }
+}

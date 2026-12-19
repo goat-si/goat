@@ -20,9 +20,9 @@ class RecessedPrecisionTokensTest {
     fun darkSurfacesMatchRecessedPrecisionCanon() {
         val dark = GoatTokens.DarkColors
         assertHex(0xFF0B0B0D, dark.screen, "dark screen (obsidian well)")
-        assertHex(0xFF141418, dark.card, "dark card")
-        assertHex(0xFF1C1C22, dark.groupedCard, "dark subtle surface")
-        assertHex(0xFF26262E, dark.border, "dark hairline")
+        assertHex(0xFF24262C, dark.card, "dark card (iOS GoatTokens.swift:145)")
+        assertHex(0xFF2B2E35, dark.groupedCard, "dark grouped surface (iOS GoatTokens.swift:146)")
+        assertHex(0xFF2D3038, dark.border, "dark hairline (iOS GoatTokens.swift:147)")
         assertHex(0xFF0B0B0D, GoatTokens.DarkScreen, "DarkScreen constant")
         assertTrue("dark screen must never be pure black", dark.screen != Color.Black)
         assertTrue("dark terminal canvas must never be pure black", dark.terminalCanvas != Color.Black)
@@ -32,9 +32,9 @@ class RecessedPrecisionTokensTest {
     fun lightSurfacesMatchRecessedPrecisionCanon() {
         val light = GoatTokens.LightColors
         assertHex(0xFFF1F2F4, light.screen, "light screen (porcelain well)")
-        assertHex(0xFFFFFFFF, light.card, "light card")
-        assertHex(0xFFE8EAEE, light.groupedCard, "light subtle surface")
-        assertHex(0xFFD8DCE3, light.border, "light hairline")
+        assertHex(0xFFFDFDFE, light.card, "light card (iOS GoatTokens.swift:108)")
+        assertHex(0xFFEAECF0, light.groupedCard, "light grouped surface (iOS GoatTokens.swift:109)")
+        assertHex(0xFFDCDFE5, light.border, "light hairline (iOS GoatTokens.swift:110)")
     }
 
     @Test
