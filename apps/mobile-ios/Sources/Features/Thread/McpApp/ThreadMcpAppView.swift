@@ -39,8 +39,10 @@ struct ThreadMcpAppView: View {
                                 if !runtime.loaded { ProgressView().allowsHitTesting(false) }
                             }
                     }
+                case .closed:
+                    ThreadMcpAppClosedCard(server: reference.server) { Task { await runtime.reload() } }
                 case .navigated:
-                    ThreadMcpAppPlaceholder(message: "This app navigated away.", reload: { Task { await runtime.reload() } })
+                    ThreadMcpAppPlaceholder(message: "The \(reference.server) app left its page and was stopped", reload: { Task { await runtime.reload() } })
                 case .failed(let message):
                     ThreadMcpAppPlaceholder(message: message, reload: { Task { await runtime.reload() } })
                 } }
@@ -65,6 +67,21 @@ struct ThreadMcpAppView: View {
         .sheet(item: $runtime.confirmation, onDismiss: { runtime.sheetDismissed() }) { confirmation in
             ThreadMcpAppConfirmationView(confirmation: confirmation, answer: runtime.answer)
         }
+    }
+}
+
+struct ThreadMcpAppClosedCard: View {
+    @Environment(\.goatPalette) private var palette
+    let server: String
+    let reopen: () -> Void
+    var body: some View {
+        VStack(spacing: 8) {
+            Text("The \(server) app was closed").font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
+            Button("Show app", action: reopen).buttonStyle(.bordered)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(palette.card.color, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(palette.border.color))
     }
 }
 

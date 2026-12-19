@@ -4,7 +4,7 @@ import SwiftUI
 
 @MainActor
 final class ThreadMcpAppRuntime: ObservableObject {
-    enum Status: Equatable { case loading, ready, navigated, failed(String) }
+    enum Status: Equatable { case loading, ready, closed, navigated, failed(String) }
     @Published var status: Status = .loading
     /// The app's frame has loaded; until then the mounted web view shows the loading state (RN `loaded`, `McpAppWebView.tsx:755`).
     @Published private(set) var loaded = false
@@ -254,7 +254,7 @@ final class ThreadMcpAppRuntime: ObservableObject {
         let current = generation
         await currentHost.teardown()
         guard generation == current else { return }
-        navigateAway()
+        stop(sendTeardown: false); status = .closed
     }
     private func navigateAway() { stop(sendTeardown: false); status = .navigated }
     func stop(sendTeardown: Bool = true) {
