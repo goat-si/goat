@@ -194,15 +194,18 @@ final class M3IntiOSComposerConfigAndTitleSeedTests: XCTestCase {
             interactionMode: .build
         )
         let ref = try await client.enqueueNewThread(NewTaskEnqueueRequest(
+            threadId: "local-draft-1",
+            commandId: "cmd-1",
+            messageId: "msg-1",
+            createdAt: Date(),
             environmentId: "env-dev",
             projectId: "proj-1",
-            threadId: "local-draft-1",
-            messageId: "msg-1",
             cwd: "/tmp/repo",
             workspace: NewTaskWorkspaceSelection(mode: .local),
+            currentCheckoutBranch: nil,
             configuration: replayConfig,
             text: "  Check [App.swift](src/App.swift)   please  ",
-            uploadedAttachments: []
+            attachments: []
         ))
         XCTAssertEqual(ref, GoatThreadRef(environmentId: "env-dev", threadId: "thr-new-1"))
 
@@ -425,25 +428,43 @@ final class M3IntiOSComposerConfigAndTitleSeedTests: XCTestCase {
 
         // End-to-end start_thread with image-only attachment sends titleSeed = "Attached image".
         let (client, bridge, _) = try await makeConnectedLiveClient()
+        let tmpImg = FileManager.default.temporaryDirectory.appendingPathComponent("titleseed-\(UUID().uuidString).png")
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: tmpImg)
+        defer { try? FileManager.default.removeItem(at: tmpImg) }
+
         bridge.rpcResponder = { method, _ in
+            if method == "create_attachment_upload_url" {
+                return (true, #"{"url":"https://127.0.0.1/api/uploads/u1","token":"tok-1"}"#, nil)
+            }
             if method == "start_thread" { return (true, #"{"threadId":"thr-img-1"}"#, nil) }
             return (true, "{}", nil)
         }
+        bridge.penHttpUploadHandler = { _ in
+            PenHttpUploadResponse(
+                status: 200,
+                contentType: "application/json",
+                body: #"{"type":"image","id":"att-1","name":"screenshot.png","mimeType":"image/png","sizeBytes":4,"blob":{"path":".goat/uploads/att-1.png","sizeBytes":4}}"#
+            )
+        }
         _ = try await client.enqueueNewThread(NewTaskEnqueueRequest(
+            threadId: "local-img-1",
+            commandId: "cmd-img-1",
+            messageId: "msg-img-1",
+            createdAt: Date(),
             environmentId: "env-dev",
             projectId: "proj-1",
-            threadId: "local-img-1",
-            messageId: "msg-img-1",
             cwd: "/tmp/repo",
             workspace: NewTaskWorkspaceSelection(mode: .local),
+            currentCheckoutBranch: nil,
             configuration: ComposerConfiguration(),
             text: "",
-            uploadedAttachments: [
-                NewTaskUploadedAttachment(
-                    uploadedAttachmentId: "att-1",
+            attachments: [
+                ComposerAttachmentItem(
+                    id: "att-local-1",
                     fileName: "screenshot.png",
                     mimeType: "image/png",
-                    transportEnvironmentId: "env-dev"
+                    sizeLabel: "4 B",
+                    localURI: tmpImg.path
                 ),
             ]
         ))
