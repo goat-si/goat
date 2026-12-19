@@ -120,6 +120,11 @@ public enum ThreadFloatingControlLogic {
     /// RN `composerPopoverLift` (`ThreadDetailScreen.tsx:1180-1184`): an open '@' or '/' menu lifts the control by its
     /// height plus 8 pt, so the control never sits over the menu's rows; nothing while the composer slot is hidden.
     static func popoverLift(popoverHeight: CGFloat, composerHidden: Bool) -> CGFloat {
+        popoverLift(popoverHeight: popoverHeight, composerHidden: composerHidden, pendingSlotHeight: 0)
+    }
+
+    /// The same with the pending card slot between the composer and the band.
+    static func popoverLift(popoverHeight: CGFloat, composerHidden: Bool, pendingSlotHeight: CGFloat) -> CGFloat {
         !composerHidden && popoverHeight > 0 ? popoverHeight + 8 : 0
     }
 
