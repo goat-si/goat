@@ -37,11 +37,11 @@ enum GenUiFence {
 
     /// RN `parseLiveVisualFenceMeta(meta).title`: a quoted or bare `title=`, trimmed; blank is none.
     static func title(fromMeta meta: String) -> String? {
-        let trimmed = meta.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = GenUiValidator.jsTrimmed(meta)
         let source = trimmed as NSString
         guard let match = titleMeta.firstMatch(in: trimmed, range: NSRange(location: 0, length: source.length)) else { return nil }
         for group in 1...3 where match.range(at: group).location != NSNotFound {
-            let title = source.substring(with: match.range(at: group)).trimmingCharacters(in: .whitespacesAndNewlines)
+            let title = GenUiValidator.jsTrimmed(source.substring(with: match.range(at: group)))
             return title.isEmpty ? nil : title
         }
         return nil
@@ -78,17 +78,19 @@ enum GenUiFence {
             }
             let fence = currentNS.substring(with: open.range(at: 1))
             guard let fenceChar = fence.first else { cursor = next; continue }
-            let info = currentNS.substring(with: open.range(at: 2)).trimmingCharacters(in: .whitespacesAndNewlines)
+            // JavaScript trim and `\s`, as RN (liveVisualBlocks.ts:166-174).
+            let info = GenUiValidator.jsTrimmed(currentNS.substring(with: open.range(at: 2)))
             // By scalar: a backtick followed by a combining mark is one Character, but RN still sees the backtick.
             if fenceChar == "`", info.unicodeScalars.contains("`") { cursor = next; continue }
-            let firstSpace = info.firstIndex(where: { $0.isWhitespace })
-            let language = GenUiValidator.asciiLowercased(String(firstSpace.map { info[..<$0] } ?? Substring(info)))
+            let scalars = info.unicodeScalars
+            let firstSpace = scalars.firstIndex(where: GenUiValidator.isJavaScriptWhitespace)
+            let language = GenUiValidator.asciiLowercased(String(firstSpace.map { scalars[..<$0] } ?? scalars[...]))
             guard language == "genui" || language == "interactive-card" else {
                 outer = (fenceChar, fence.count)
                 cursor = next
                 continue
             }
-            let meta = firstSpace.map { String(info[info.index(after: $0)...]) } ?? ""
+            let meta = firstSpace.map { String(scalars[scalars.index(after: $0)...]) } ?? ""
             let bodyStart = next
             var bodyEnd = text.length, scan = bodyStart, closed = false
             while scan < text.length {

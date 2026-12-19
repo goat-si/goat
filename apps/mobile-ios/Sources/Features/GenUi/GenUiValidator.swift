@@ -32,7 +32,8 @@ enum GenUiValidator {
         if raw.utf8.count > maxCardBytes {
             return .failure(GenUiParseFailure(code: "payload_too_large", message: "card exceeds \(maxCardBytes) UTF-8 bytes"))
         }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        // JavaScript's trim (RN `raw.trim()`): Foundation's set also removes U+0085, which JSON.parse would refuse.
+        let trimmed = jsTrimmed(raw)
         if trimmed.isEmpty {
             return .failure(GenUiParseFailure(code: "empty", message: "empty card payload", incomplete: streaming))
         }
@@ -43,7 +44,7 @@ enum GenUiValidator {
             return .failure(GenUiParseFailure(code: "invalid_json", message: "invalid JSON", incomplete: streaming))
         }
         do {
-            return .success(try card(parsed))
+            return .success(try card(exactKeys(parsed, depth: 0)))
         } catch let failure as GenUiParseFailure {
             return .failure(failure)
         } catch {
@@ -52,6 +53,33 @@ enum GenUiValidator {
     }
 
     // MARK: Card
+
+    /// The parsed JSON with every object's keys exactly as sent. Swift String keys compare canonically, so a key spelled with
+    /// U+212A KELVIN SIGN would be found as `K`, and two such keys would merge; RN matches keys by code unit. Every schema key
+    /// and every valid identifier is ASCII, so a non-ASCII key becomes a unique placeholder that no lookup finds and that fails
+    /// identifier validation, as the original fails it in RN. Nothing valid is deeper than 64 levels (8 nodes of at most four
+    /// JSON levels each, plus the card); deeper values become null, which the node depth check or RN's unknown-key rule refuses
+    /// or ignores anyway, so this walk cannot run out of stack.
+    static func exactKeys(_ value: Any, depth: Int) -> Any {
+        guard depth < 64 else { return NSNull() }
+        if let dictionary = value as? NSDictionary {
+            var object: [String: Any] = [:]
+            var placeholder = 0
+            for case let (key as String, child) in dictionary {
+                let exact: String
+                if key.utf16.allSatisfy({ $0 < 0x80 }) {
+                    exact = key
+                } else {
+                    exact = "\u{0}\(placeholder)"
+                    placeholder += 1
+                }
+                object[exact] = exactKeys(child, depth: depth + 1)
+            }
+            return object
+        }
+        if let array = value as? NSArray { return array.map { exactKeys($0, depth: depth + 1) } }
+        return value
+    }
 
     private static func card(_ parsed: Any) throws -> GenUiCardSpec {
         guard let object = parsed as? [String: Any] else { throw reject("invalid_root", "card must be a JSON object") }
@@ -170,12 +198,21 @@ enum GenUiValidator {
         return string
     }
 
-    /// JavaScript's `\s` (ECMAScript WhiteSpace and LineTerminator), which RN's host pattern accepts before `//`.
-    private static func isJavaScriptWhitespace(_ scalar: Unicode.Scalar) -> Bool {
+    /// JavaScript's `\s` and `trim` set (ECMAScript WhiteSpace and LineTerminator). It differs from Foundation's
+    /// `whitespacesAndNewlines` and `Character.isWhitespace`, which include U+0085 and leave out U+FEFF.
+    static func isJavaScriptWhitespace(_ scalar: Unicode.Scalar) -> Bool {
         switch scalar.value {
         case 0x09...0x0D, 0x20, 0xA0, 0x1680, 0x2000...0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF: return true
         default: return false
         }
+    }
+
+    /// JavaScript `String.prototype.trim`.
+    static func jsTrimmed(_ text: String) -> String {
+        let scalars = text.unicodeScalars
+        guard let start = scalars.firstIndex(where: { !isJavaScriptWhitespace($0) }),
+              let end = scalars.lastIndex(where: { !isJavaScriptWhitespace($0) }) else { return "" }
+        return String(scalars[start...end])
     }
 
     /// The contract's `has_protocol_relative_url` (validate.rs:79-110) on ASCII-lowercased text: `//` with something after it,

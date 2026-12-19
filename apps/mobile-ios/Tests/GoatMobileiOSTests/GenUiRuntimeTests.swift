@@ -131,6 +131,11 @@ final class GenUiRuntimeTests: XCTestCase {
         XCTAssertTrue(GenUiRuntime.jsNumber("0xG").isNaN)
         XCTAssertTrue(GenUiRuntime.jsNumber("-0x10").isNaN)
         XCTAssertTrue(GenUiRuntime.jsNumber("0b102").isNaN)
+        // JavaScript trims its own whitespace set before reading a number and in `trim()`: U+FEFF yes, U+0085 no.
+        XCTAssertEqual(GenUiRuntime.jsNumber("\u{FEFF}7\u{3000}"), 7)
+        XCTAssertTrue(GenUiRuntime.jsNumber("\u{85}7").isNaN)
+        XCTAssertFalse(GenUiRuntime.isTruthy(.string("\u{FEFF}\u{2028}")))
+        XCTAssertTrue(GenUiRuntime.isTruthy(.string("\u{85}")))
         // Review round 2 P2: JavaScript reads only ASCII digits after a radix prefix.
         XCTAssertTrue(GenUiRuntime.jsNumber("0x\u{FF26}\u{FF26}").isNaN, "full-width F")
         XCTAssertTrue(GenUiRuntime.jsNumber("0b\u{FF11}").isNaN, "full-width 1")

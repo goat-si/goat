@@ -125,7 +125,7 @@ enum GenUiRuntime {
         switch value {
         case nil, .null?, .bool(false)?: return false
         case .number(let number)?: return number != 0 && number.isFinite
-        case .string(let string)?: return !string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .string(let string)?: return !GenUiValidator.jsTrimmed(string).isEmpty
         case .stringList(let list)?: return !list.isEmpty
         case .bool(true)?: return true
         }
@@ -166,7 +166,7 @@ enum GenUiRuntime {
     }
 
     static func jsNumber(_ text: String) -> Double {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = GenUiValidator.jsTrimmed(text)
         if trimmed.isEmpty { return 0 }
         switch trimmed {
         case "Infinity", "+Infinity": return .infinity
