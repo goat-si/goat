@@ -1,3 +1,5 @@
+import { isJsWhitespace, trailingRunStart, trimEndChars, type LinearScanMeter } from "./linearText.ts";
+
 export function isWindowsDrivePath(value: string): boolean {
   return /^[a-zA-Z]:([/\\]|$)/.test(value);
 }
@@ -312,5 +314,3 @@ export function resolveWorkspaceFilePath(path: string, workspaceRoot: string): s
   const base = trimEndChars(workspaceRoot, isWindows ? "/\\" : "/");
   return isWindows ? `${base}\\${path.replaceAll("/", "\\")}` : `${base}/${path}`;
 }
-import { isJsWhitespace, trailingRunStart, trimEndChars, type LinearScanMeter } from "./linearText.ts";
-
