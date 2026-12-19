@@ -3,6 +3,7 @@ package si.goat.mobile
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import androidx.activity.addCallback
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
@@ -54,6 +55,19 @@ class MainActivity : FragmentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         applyOrientation()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            // Register first so nested handlers and the workspace tab fallback take priority.
+            onBackPressedDispatcher.addCallback(this) {
+                if (!moveTaskToBack(true)) {
+                    isEnabled = false
+                    try {
+                        onBackPressedDispatcher.onBackPressed()
+                    } finally {
+                        isEnabled = true
+                    }
+                }
+            }
+        }
 
         val app = application as GoatNativeApplication
         // The demo client outlives activity recreation (rotation, dark mode) like the application's real client,
