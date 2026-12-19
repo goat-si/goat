@@ -4,7 +4,7 @@
 // uploads to this machine as a draft, and the send carries it to the thread's machine (the host forwards the bytes).
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { resetNewThreadWorkspace, setRemoteNewThreadOptions, targetNewThreadMachine } from "../surfaces.ts";
 import { selectCodexModel } from "./testSelectModel.ts";
 
@@ -26,6 +26,7 @@ import { memoryStorage } from "../host/outbox.ts";
 import type { ConnectionState, Transport } from "../host/transport.ts";
 import type { ClientFrame, HostFrame, ThreadCard } from "../host/wire.ts";
 import { ProvidersProvider } from "../providers/context.tsx";
+import { ModelPicker as DeferredModelPicker } from "../providers/deferredModelPicker.ts";
 import { hostProviderPort } from "../providers/hostProviderPort.ts";
 import type { ServerProviderEntry, ServerProviderModel } from "../providers/wire.ts";
 
@@ -47,6 +48,7 @@ const origRAF = globalThis.requestAnimationFrame;
 const origRO = globalThis.ResizeObserver;
 const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
 const origMatchMedia = window.matchMedia;
+beforeAll(() => DeferredModelPicker.preload()); // The picker panel is its own chunk: loaded first, as the idle preload does.
 beforeEach(() => {
   window.localStorage.clear();
   resetNewThreadWorkspace();
