@@ -19,12 +19,14 @@ struct ThreadReviewDiffContent: View {
                     ReviewDiffFileSection(
                         file: file,
                         isExpanded: viewModel.isFileExpanded(file.id),
+                        isViewed: viewModel.isFileViewed(file.id),
                         isLargeRevealed: viewModel.isLargeDiffRevealed(file.id),
                         isSelectedFile: viewModel.selectedFileID == file.id,
                         wordWrap: viewModel.wordWrap,
                         codeFontSize: viewModel.codeFontSize,
                         selectedLineIDs: viewModel.selectedLineIDs,
                         onToggleExpanded: { viewModel.toggleFileExpanded(file.id) },
+                        onToggleViewed: { viewModel.toggleFileViewed(file.id) },
                         onRevealLargeDiff: { viewModel.revealLargeDiff(file.id) },
                         onTapLine: { lineIndex in
                             if viewModel.tapLine(file: file, lineIndex: lineIndex) {
@@ -54,12 +56,14 @@ private struct ReviewDiffFileSection: View {
     @Environment(\.goatPalette) private var palette
     let file: ReviewRenderableFile
     let isExpanded: Bool
+    let isViewed: Bool
     let isLargeRevealed: Bool
     let isSelectedFile: Bool
     let wordWrap: Bool
     let codeFontSize: CGFloat
     let selectedLineIDs: Set<String>
     let onToggleExpanded: () -> Void
+    let onToggleViewed: () -> Void
     let onRevealLargeDiff: () -> Void
     let onTapLine: (Int) -> Void
     let onLongPressLine: (Int) -> Void
@@ -102,49 +106,67 @@ private struct ReviewDiffFileSection: View {
     }
 
     private var headerButton: some View {
-        Button(action: onToggleExpanded) {
-            HStack(spacing: 8) {
-                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(palette.iconMuted.color)
-                    .frame(width: 16)
+        HStack(spacing: 4) {
+            Button(action: onToggleExpanded) {
+                HStack(spacing: 8) {
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(palette.iconMuted.color)
+                        .frame(width: 16)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(file.path)
-                        .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(palette.foreground.color)
-                        .lineLimit(2)
-                        .truncationMode(.middle)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-
-                    if let previousPath = file.previousPath {
-                        Text("Renamed from \(previousPath)")
-                            .font(.system(size: 12, weight: .regular))
-                            .foregroundStyle(palette.foregroundMuted.color)
-                            .lineLimit(1)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(file.path)
+                            .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(isViewed ? palette.foregroundMuted.color : palette.foreground.color)
+                            .lineLimit(2)
                             .truncationMode(.middle)
-                    }
-                }
+                            .frame(maxWidth: .infinity, alignment: .leading)
 
-                HStack(spacing: 6) {
-                    Text("+\(ThreadGitActionsLogic.formatDiffCount(file.additions))")
-                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(palette.diffAddForeground.color)
-                        .goatTabularDigits()
-                    Text("-\(ThreadGitActionsLogic.formatDiffCount(file.deletions))")
-                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(palette.diffRemoveForeground.color)
-                        .goatTabularDigits()
+                        if let previousPath = file.previousPath {
+                            Text("Renamed from \(previousPath)")
+                                .font(.system(size: 12, weight: .regular))
+                                .foregroundStyle(palette.foregroundMuted.color)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    }
+
+                    HStack(spacing: 6) {
+                        Text("+\(ThreadGitActionsLogic.formatDiffCount(file.additions))")
+                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(palette.diffAddForeground.color)
+                            .goatTabularDigits()
+                        Text("-\(ThreadGitActionsLogic.formatDiffCount(file.deletions))")
+                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(palette.diffRemoveForeground.color)
+                            .goatTabularDigits()
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
                 }
-                .fixedSize(horizontal: true, vertical: false)
+                .padding(.leading, 12)
+                .padding(.vertical, 11)
+                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 11)
-            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-            .contentShape(Rectangle())
+            .buttonStyle(GoatPlainChromeButtonStyle())
+            .accessibilityLabel("\(file.path), +\(file.additions) -\(file.deletions)")
+
+            Button(action: onToggleViewed) {
+                HStack(spacing: 4) {
+                    Image(systemName: isViewed ? "checkmark.square.fill" : "square")
+                        .font(.system(size: 14, weight: .medium))
+                    Text("Viewed")
+                        .font(.system(size: 12, weight: .medium))
+                }
+                .foregroundStyle(isViewed ? palette.focus.color : palette.foregroundMuted.color)
+                .padding(.horizontal, 10)
+                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(GoatPlainChromeButtonStyle())
+            .accessibilityLabel(isViewed ? "Viewed, \(file.path)" : "Mark viewed, \(file.path)")
+            .accessibilityAddTraits(isViewed ? .isSelected : [])
         }
-        .buttonStyle(GoatPlainChromeButtonStyle())
-        .accessibilityLabel("\(file.path), +\(file.additions) -\(file.deletions)")
     }
 
     @ViewBuilder

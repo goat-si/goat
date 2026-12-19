@@ -52,10 +52,14 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import si.goat.mobile.core.CoreConnectionState
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.ThreadMessageKind
+import si.goat.mobile.features.composerattach.ComposerAttachmentMenuButton
+import si.goat.mobile.features.composerattach.ComposerAttachmentStrip
 import si.goat.mobile.features.conversationfind.ConversationFindBar
 import si.goat.mobile.features.conversationfind.ConversationFindEntry
+import si.goat.mobile.features.git.GitActionProgressOverlay
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.ui.adaptive.ThreadCopyTarget
 import si.goat.mobile.ui.adaptive.threadChipClipHtml
@@ -82,7 +86,8 @@ fun ThreadDetailScreen(
     draftStore: ThreadDraftStore? = null,
     isPreviewDemoActive: Boolean = false,
     modifier: Modifier = Modifier,
-    environmentId: String = "",
+    /** The thread route's environment (RN ThreadRouteScreen route params); null where no route carries one. */
+    routeEnvironmentId: String? = null,
     destinations: ThreadChromeDestinations = ThreadChromeDestinations.None,
 ) {
     val colors = GoatTheme.colors
@@ -104,6 +109,11 @@ fun ThreadDetailScreen(
         )
     }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val workspace by coreClient.workspace.collectAsStateWithLifecycle()
+    val environmentId = routeEnvironmentId?.takeIf { it.isNotBlank() }
+        ?: workspace.threads.firstOrNull { it.id == threadId }
+            ?.environmentId?.takeIf { it.isNotBlank() }
+        ?: (workspace.connectionState as? CoreConnectionState.Connected)?.environmentId.orEmpty()
     val chrome by remember(coreClient, threadId) {
         coreClient.observeThreadChrome(threadId)
     }.collectAsStateWithLifecycle()
@@ -172,14 +182,6 @@ fun ThreadDetailScreen(
         )
     }
 
-    if (state.showAttachPickerSheet) {
-        ComposerAttachPickerSheet(
-            isPreviewDemoActive = isPreviewDemoActive,
-            onAddAttachment = viewModel::addAttachment,
-            onDismiss = viewModel::dismissAttachPicker,
-        )
-    }
-
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -221,9 +223,11 @@ fun ThreadDetailScreen(
                             )
                             Text(
                                 text = if (state.hasSnapshot) {
-                                    "Send a message, mention a bot with @, or run a /slash command to start streaming output."
+                                    "Send a message, mention a bot with @, or run a /slash command to start " +
+                                        "streaming output."
                                 } else {
-                                    "Connect a GOAT 2 host or enter interactive preview mode to open a live thread session."
+                                    "Connect a GOAT 2 host or enter interactive preview mode to open a live " +
+                                        "thread session."
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.foregroundMuted,
@@ -272,21 +276,37 @@ fun ThreadDetailScreen(
                 )
             }
 
-            if (findOpen) {
-                ConversationFindBar(
-                    entries = findEntries,
-                    hasOlderHistory = false,
-                    onRevealMatch = { match ->
-                        state.items.indexOfFirst { it.id == match.entryId }
-                            .takeIf { it >= 0 }
-                            ?.let { index -> uiScope.launch { listState.animateScrollToItem(index) } }
-                    },
-                    onClose = { findOpen = false },
+            if (findOpen || resolvedEnvId.isNotBlank()) {
+                Column(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
+                        .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 8.dp),
-                    openId = findOpenId,
-                )
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (findOpen) {
+                        ConversationFindBar(
+                            entries = findEntries,
+                            hasOlderHistory = false,
+                            onRevealMatch = { match ->
+                                state.items.indexOfFirst { it.id == match.entryId }
+                                    .takeIf { it >= 0 }
+                                    ?.let { index -> uiScope.launch { listState.animateScrollToItem(index) } }
+                            },
+                            onClose = { findOpen = false },
+                            modifier = Modifier.fillMaxWidth(),
+                            openId = findOpenId,
+                        )
+                    }
+                    // RN ThreadRouteScreen.tsx:1220-1224 GitActionProgressOverlay:
+                    // git actions report here after their sheet closes.
+                    if (resolvedEnvId.isNotBlank()) {
+                        GitActionProgressOverlay(
+                            ref = GoatThreadRef(resolvedEnvId, threadId),
+                            prCalls = coreClient,
+                        )
+                    }
+                }
             }
         }
 
@@ -323,8 +343,24 @@ fun ThreadDetailScreen(
             onSend = viewModel::sendMessage,
             onStop = viewModel::stopRun,
             onOpenModelPicker = viewModel::openModelPicker,
-            onOpenAttachPicker = viewModel::openAttachPicker,
             onRemoveAttachment = viewModel::removeAttachment,
+            attachButton = {
+                ComposerAttachmentMenuButton(
+                    threadId = threadId,
+                    environmentId = resolvedEnvId,
+                    coreClient = coreClient,
+                    existingAttachmentCount = state.attachments.size,
+                    disabled = !state.hasSnapshot || state.isSending,
+                    isDraft = false,
+                    onAttachmentsAdded = viewModel::addAttachments,
+                )
+            },
+            attachmentsStrip = {
+                ComposerAttachmentStrip(
+                    attachments = state.attachments,
+                    onRemove = viewModel::removeAttachment,
+                )
+            },
         )
     }
 }

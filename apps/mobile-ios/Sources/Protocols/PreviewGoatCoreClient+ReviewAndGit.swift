@@ -6,6 +6,7 @@ final class PreviewReviewAndGitBacking: @unchecked Sendable {
     var branchesByThread: [String: [ThreadGitBranchEntry]] = [:]
     var reviewSectionsByThread: [String: [ThreadReviewSectionPayload]] = [:]
     var appendedReviewCommentsByThread: [String: [String]] = [:]
+    var appendedReviewCommentAttachmentsByThread: [String: [ThreadReviewCommentImageAttachment]] = [:]
 
     init() {
         let defaultStatus = Self.sampleDirtyGitStatus()
@@ -225,9 +226,27 @@ extension PreviewGoatCoreClient {
     }
 
     public func appendReviewCommentDraft(thread: GoatThreadRef, formattedComment: String) async throws {
+        try await appendReviewCommentDraft(thread: thread, formattedComment: formattedComment, attachments: [])
+    }
+
+    public func appendReviewCommentDraft(
+        thread: GoatThreadRef,
+        formattedComment: String,
+        attachments: [ThreadReviewCommentImageAttachment]
+    ) async throws {
         try checkForcedError()
         lock.withLock {
             reviewAndGit.appendedReviewCommentsByThread[thread.threadId, default: []].append(formattedComment)
+            if !attachments.isEmpty {
+                reviewAndGit.appendedReviewCommentAttachmentsByThread[thread.threadId, default: []]
+                    .append(contentsOf: attachments)
+            }
+        }
+    }
+
+    public func previewReviewDraftAttachments(for threadId: String) -> [ThreadReviewCommentImageAttachment] {
+        lock.withLock {
+            reviewAndGit.appendedReviewCommentAttachmentsByThread[threadId] ?? []
         }
     }
 
@@ -493,5 +512,88 @@ extension PreviewGoatCoreClient {
             reviewAndGit.statusByThread[thread.threadId] = updated
             return updated
         }
+    }
+
+    public func linkThreadPullRequest(thread: GoatThreadRef, reference: String) async throws -> ThreadGitStatusSnapshot {
+        try checkForcedError()
+        return lock.withLock {
+            let current = reviewAndGit.status(for: thread.threadId)
+            let repo = current.repository ?? "goat-si/goat"
+            let trimmed = reference.trimmingCharacters(in: .whitespacesAndNewlines)
+            let parsed = ThreadGitPullRequestRouting.parseChangeRequestURL(trimmed)
+            let numStr = trimmed.hasPrefix("#") ? String(trimmed.dropFirst()) : trimmed
+            let number = parsed?.number ?? Int(numStr) ?? 1
+            let resolvedRepo = parsed?.repository ?? repo
+            let url = parsed != nil ? trimmed : "https://github.com/\(resolvedRepo)/pull/\(number)"
+            var links = current.linkedPullRequests
+            if !links.contains(where: { $0.url == url }) {
+                links.insert(
+                    ThreadGitLinkedPullRequest(
+                        repository: resolvedRepo,
+                        number: number,
+                        url: url,
+                        title: "Linked pull request #\(number)",
+                        state: "open",
+                        source: "manual",
+                        projectId: current.projectId
+                    ),
+                    at: 0
+                )
+            }
+            let updated = Self.replacingLinkedPullRequests(links, in: current)
+            reviewAndGit.statusByThread[thread.threadId] = updated
+            return updated
+        }
+    }
+
+    public func unlinkThreadPullRequest(thread: GoatThreadRef, url: String) async throws -> ThreadGitStatusSnapshot {
+        try checkForcedError()
+        return lock.withLock {
+            let current = reviewAndGit.status(for: thread.threadId)
+            let links = current.linkedPullRequests.filter { $0.url != url }
+            let updated = Self.replacingLinkedPullRequests(links, in: current)
+            reviewAndGit.statusByThread[thread.threadId] = updated
+            return updated
+        }
+    }
+
+    public func setThreadPullRequestWatch(
+        thread: GoatThreadRef,
+        url: String,
+        watching: Bool
+    ) async throws -> ThreadGitStatusSnapshot {
+        try checkForcedError()
+        return lock.withLock {
+            let current = reviewAndGit.status(for: thread.threadId)
+            let links = current.linkedPullRequests.map { link -> ThreadGitLinkedPullRequest in
+                guard link.url == url else { return link }
+                return ThreadGitLinkedPullRequest(
+                    repository: link.repository, number: link.number, url: link.url,
+                    title: link.title, state: link.state, isDraft: link.isDraft,
+                    checksState: link.checksState, additions: link.additions, deletions: link.deletions,
+                    isWatching: watching, hasConflicts: link.hasConflicts, source: link.source,
+                    stackSize: link.stackSize, depth: link.depth, projectId: link.projectId
+                )
+            }
+            let updated = Self.replacingLinkedPullRequests(links, in: current)
+            reviewAndGit.statusByThread[thread.threadId] = updated
+            return updated
+        }
+    }
+
+    private static func replacingLinkedPullRequests(
+        _ links: [ThreadGitLinkedPullRequest],
+        in status: ThreadGitStatusSnapshot
+    ) -> ThreadGitStatusSnapshot {
+        ThreadGitStatusSnapshot(
+            isRepo: status.isRepo, refName: status.refName, isDefaultRef: status.isDefaultRef,
+            hasPrimaryRemote: status.hasPrimaryRemote, hasUpstream: status.hasUpstream,
+            hasWorkingTreeChanges: status.hasWorkingTreeChanges, workingTreeFiles: status.workingTreeFiles,
+            aheadCount: status.aheadCount, behindCount: status.behindCount,
+            aheadOfDefaultCount: status.aheadOfDefaultCount, pr: status.pr,
+            sourceControlProviderKind: status.sourceControlProviderKind, worktreePath: status.worktreePath,
+            projectId: status.projectId, repository: status.repository,
+            linkedPullRequests: links, capabilities: status.capabilities
+        )
     }
 }

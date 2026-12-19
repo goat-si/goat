@@ -84,3 +84,32 @@ host endpoints are wired (RN call sites on `origin/goat2`):
 - Headless Light & Dark PNG snapshots rendered from final head and uploaded to PR via `scripts/pr-evidence-upload.sh`.
 
 NOT RUN: paired live GOAT Dev host E2E walkthrough (live host media endpoints belong to M3-INT), live iOS Simulator `PhotosPicker` / `UIActivityViewController` / Korean IME keyboard interaction on a booted simulator, load and flake proofs.
+
+## Pass-7 Follow-Up (`goat2_nt_ios_s13b_media_pass7`, base `goat2_native_ios_trunk`)
+
+- **Closed rows owned by S13b (`#6597`)**:
+  - `P7T2a-12`: switched `MediaStudioPromptCapsule` from single-select `PhotosPickerItem?` to multi-select
+    `[PhotosPickerItem]` with `maxSelectionCount` matching RN `PROVIDER_SEND_TURN_MAX_ATTACHMENTS = 100`
+    (`composerImages.ts:987,1038`, `MobileMediaPromptCapsule.tsx:76-87`), routed through tracked/cancellable
+    slot-reserving `MediaStudioViewModel.enqueueReferenceUploads`, and replaced the separate stacked
+    `referencesRow` with `MediaStudioPromptInlineWrapLayout` matching RN `flex-row flex-wrap items-center gap-1`
+    + `min-w-[120px] flex-1` (`MobileMediaPromptCapsule.tsx:160-200`). Verifies Claim 2 (`U5-38`).
+  - `P7T2a-13`: added `MediaStudioViewModel.deleteFromViewer(_:)` and updated `MediaStudioViewer.confirmDelete(_:)`
+    so confirming Delete dismisses the viewer immediately (`viewerItemId = nil` / `onClose()`) even when >1 items
+    exist, matching RN `MobileMediaStudioScreen.tsx:357-360`.
+- **Rebutted / out-of-scope rows & Claim 4**:
+  - `P7T2a-10` (Composer `+` menu `"Media Studio"` row, `Features/Thread/ThreadComposerComponents.swift:524-539`
+    vs RN `ComposerAttachmentButton.tsx:34-56`): owned by Composer lane (PR `#6507`); hook stands
+    (`navigator.canOpen(.mediaStudio)` -> `navigator.navigate(.mediaStudio(environmentId: machineId))`).
+  - `P7T2a-11` (11 Media Studio host RPCs defaulting to `coreBindingNotAttached` in
+    `Protocols/GoatCoreClientProtocol.swift:288-336`): owned by M3-INT (`#6485`); screen fails closed to RN
+    `"Connect a host"` (`MediaStudioViewModel.swift:201-205,324-327`).
+- **Independent C-Gate review** (`antigravity / gemini-4-neon xhigh`, fresh reviewer):
+  - Round 1 FAIL on `1431af7e406dffe308d085ca005263bd3685e858` (3 P1, 5 P2): fixed `MediaStudioPromptInlineWrap.layout`
+    `isFinite` / `<= 0` / `.infinity` / `.nan` handling, tracked & cancelled batch photo uploads in `dispose()`,
+    and added in-flight `reservedReferenceSlots` + unified `enqueueReferenceUploads` (also eliminating duplicate loop
+    and premature `.prefix(slots)` drop) with regression tests in `MediaStudioPass7ParityTests.swift`.
+  - Round 2 FAIL on `ceabfabaf5a5d49978c0ab49cb17579161c82015` (all 3 R1 P1s closed; 1 new Swift 6 iOS P1):
+    marked `MediaStudioPromptCapsule.normalizeImageData` `nonisolated` and verified clean generic iOS Simulator
+    `xcodebuild` with `SWIFT_TREAT_WARNINGS_AS_ERRORS=YES`. No third round (2-round limit). Final verification
+    counts recorded in PR body.

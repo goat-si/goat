@@ -34,10 +34,9 @@ final class ThreadsTabSnapshotTests: XCTestCase {
     private func loadedWorkspace(_ client: PreviewGoatCoreClient, vm: ThreadsViewModel) async -> WorkspaceViewModel {
         let workspace = WorkspaceViewModel(client: client, identity: .preview)
         await workspace.refresh()
-        if let snapshot = workspace.snapshot {
-            await vm.loadOlderThreads(snapshot: snapshot, client: client)
-            await vm.loadLifecycle(threads: vm.allThreads(snapshot: snapshot), client: client)
-        }
+        await ThreadListFixtures.loadHostPage(vm, client)
+        await vm.loadLifecycle(threads: vm.listedThreads(snapshot: workspace.snapshot), client: client)
+        await vm.loadLinkedPullRequests(threads: vm.listedThreads(snapshot: workspace.snapshot), client: client)
         await vm.loadTerminals(client: client)
         return workspace
     }
@@ -52,7 +51,7 @@ final class ThreadsTabSnapshotTests: XCTestCase {
         #if canImport(UIKit)
         let size = CGSize(width: 390, height: 844)
         let destinations = ThreadsTabDestinations(newThread: {}, newTerminal: {}, openTerminal: { _ in },
-                                                  openMachines: {}, addConnection: {})
+                                                  openMachines: {}, addConnection: {}, canOpenRoute: { _ in true })
         var shots: [(String, AnyView)] = []
 
         let listVM = viewModel(expanded: true)
@@ -67,7 +66,26 @@ final class ThreadsTabSnapshotTests: XCTestCase {
         let searchWorkspace = await loadedWorkspace(PreviewGoatCoreClient(), vm: searchVM)
         searchVM.openSearch(entryOffset: nil)
         searchVM.searchQuery = "keychian"
+        await ThreadListFixtures.loadHostPage(searchVM, PreviewGoatCoreClient())
         shots.append(("search-open", AnyView(ThreadsTabView(workspace: searchWorkspace, destinations: destinations, viewModel: searchVM))))
+
+        // R7-08: the host says more matches wait, so search offers Show more.
+        let searchMoreVM = viewModel(expanded: false)
+        let searchMoreClient = PreviewGoatCoreClient()
+        let searchMoreWorkspace = await loadedWorkspace(searchMoreClient, vm: searchMoreVM)
+        searchMoreVM.openSearch(entryOffset: nil)
+        searchMoreVM.searchQuery = "keychain"
+        await searchMoreVM.loadPage(fetch: { query in
+            let page = try await searchMoreClient.searchThreads(query: query)
+            return ThreadPageResult(items: page.items, nextCursor: "more", hasMore: true, totalCount: page.items.count + 40)
+        })
+        shots.append(("search-show-more", AnyView(ThreadsTabView(workspace: searchMoreWorkspace, destinations: destinations, viewModel: searchMoreVM))))
+
+        // R7-07: a page the host could not answer reads Load failed · Retry, with no fallback list.
+        let failedVM = viewModel(expanded: false)
+        let failedWorkspace = await loadedWorkspace(PreviewGoatCoreClient(), vm: failedVM)
+        await failedVM.loadPage(fetch: { _ in throw GoatCoreError.rpcFailure(message: "offline") })
+        shots.append(("paging-load-failed", AnyView(ThreadsTabView(workspace: failedWorkspace, destinations: destinations, viewModel: failedVM))))
 
         let terminalsVM = viewModel(expanded: false)
         let terminalsWorkspace = await loadedWorkspace(PreviewGoatCoreClient(), vm: terminalsVM)
@@ -106,7 +124,7 @@ final class ThreadsTabSnapshotTests: XCTestCase {
             PreviewGoatCoreClient(snapshot: emptySnapshot(machines: []), page2Threads: [], messagesByThreadID: [:]), vm: trunkHubVM)
         shots.append(("empty-connect-hub-registered-routes-only", AnyView(ThreadsTabView(workspace: trunkHubWorkspace, viewModel: trunkHubVM))))
 
-        let rows = listVM.layout(threads: listVM.allThreads(snapshot: listWorkspace.snapshot), selectedThreadID: nil).rows
+        let rows = listVM.layout(threads: listVM.listedThreads(snapshot: listWorkspace.snapshot), selectedThreadID: nil).rows
         if let card = rows.first(where: { $0.id == "thr-page2-push" }), let slim = rows.first(where: { $0.id == "thr-pen-route" }) {
             shots.append(("swipe-revealed", AnyView(ThreadsSwipeEvidence(rows: [card, slim], lifecycle: listVM.lifecycle))))
             shots.append(("long-press-menu", AnyView(ThreadsMenuEvidence(row: card, lifecycle: listVM.lifecycle))))

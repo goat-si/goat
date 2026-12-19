@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Files lane A12 shares: one folder per share under one cache folder, removed after an hour or beyond the newest eight. -->
+<paths>
+    <cache-path name="rich_content_shares" path="rich-content-shares/" />
+</paths>

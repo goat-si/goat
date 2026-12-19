@@ -5,6 +5,13 @@ import SwiftUI
 enum InboxBodyPresentation: Sendable, Equatable {
     case row
     case focus
+    /// The Decisions route: laid out as Focus, with the paused line printed once by the screen above the card.
+    case decisions
+}
+
+/// P6G3-02: whether the card body prints "Checking this decision before you answer." itself.
+func inboxBodyShowsPausedLine(presentation: InboxBodyPresentation) -> Bool {
+    presentation != .decisions
 }
 
 /// Expanded row bodies for the five RN kinds (`InboxTabScreen.tsx` accordion).
@@ -20,7 +27,7 @@ struct InboxExpandedBody: View {
     var presentation: InboxBodyPresentation = .row
 
     var body: some View {
-        if presentation == .focus {
+        if presentation != .row {
             content
                 .padding(16)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -57,7 +64,7 @@ struct InboxExpandedBody: View {
                     .font(.system(size: 12))
                     .foregroundStyle(palette.foregroundMuted.color)
             }
-            if item.isPaused {
+            if item.isPaused, inboxBodyShowsPausedLine(presentation: presentation) {
                 // RN "Checking this decision before you answer." (InboxTabScreen.tsx:983-987).
                 Text("Checking this decision before you answer.")
                     .font(.system(size: 14))
@@ -67,7 +74,7 @@ struct InboxExpandedBody: View {
             case .approval:
                 approvalBody
             case .userInput:
-                if presentation == .focus {
+                if presentation != .row {
                     // RN Focus wraps the questions in an "Answer to continue" card (InboxTabScreen.tsx:1150-1154).
                     Text("Answer to continue")
                         .font(.system(size: 18, weight: .semibold))
@@ -107,7 +114,7 @@ struct InboxExpandedBody: View {
         // RN option disabled rule (InboxTabScreen.tsx:1407-1411): not live, cannot operate, paused or responding.
         let disabled = !request.isLive || !item.canOperate || item.isPaused || viewModel.inFlightItemIDs.contains(item.id)
         return VStack(alignment: .leading, spacing: 12) {
-            if presentation == .focus {
+            if presentation != .row {
                 // RN PendingApprovalCard header: badge + title (PendingApprovalCard.tsx:182-198, fallback branch :139-147).
                 HStack(spacing: 6) {
                     Image(systemName: "exclamationmark.shield")
@@ -147,7 +154,7 @@ struct InboxExpandedBody: View {
                 case .acceptForSession: .approveForSession
                 case .decline: .deny
                 }
-                if presentation == .focus {
+                if presentation != .row {
                     Task {
                         if await viewModel.respondApprovalNow(item: item, action: action, client: client) {
                             await onRefresh()
@@ -163,7 +170,7 @@ struct InboxExpandedBody: View {
                     )
                 }
             }
-            if presentation == .focus, viewModel.inFlightItemIDs.contains(item.id) {
+            if presentation != .row, viewModel.inFlightItemIDs.contains(item.id) {
                 Text("Waiting for thread update…")
                     .font(.system(size: 12))
                     .foregroundStyle(palette.foregroundMuted.color)
@@ -187,13 +194,13 @@ struct InboxExpandedBody: View {
                         .font(.system(size: 14))
                         .foregroundStyle(palette.foreground.color)
                     if canAnswer {
-                        ForEach(question.options, id: \.label) { option in
+                        ForEach(Array(question.options.enumerated()), id: \.offset) { _, option in
                             questionOption(question: question, option: option)
                         }
                         if question.allowsCustomAnswer {
                             InboxCustomAnswerField(
                                 placeholder: "Or type a custom answer",
-                                text: customBinding(question.id)
+                                text: customBinding(question)
                             )
                         }
                     }
@@ -365,38 +372,26 @@ struct InboxExpandedBody: View {
     }
 
     private var hasAnswer: Bool {
-        for question in item.questions {
-            let key = InboxViewModel.draftKey(itemID: item.id, questionID: question.id)
-            if !(viewModel.questionSelections[key] ?? []).isEmpty { return true }
-            let custom = viewModel.customAnswers[key] ?? ""
-            if !custom.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
-        }
-        return false
+        // RN keeps Submit answers off until every question has an answer (answers === null).
+        inboxAnswerPayload(for: item, selections: viewModel.questionSelections, customAnswers: viewModel.customAnswers) != nil
     }
 
     private func waitingTitle(idle: String, busy: String = "Waiting for thread update…") -> String {
         viewModel.inFlightItemIDs.contains(item.id) ? busy : idle
     }
 
-    private func customBinding(_ questionID: String) -> Binding<String> {
-        let key = InboxViewModel.draftKey(itemID: item.id, questionID: questionID)
+    private func customBinding(_ question: InboxQuestion) -> Binding<String> {
+        let key = InboxViewModel.draftKey(itemID: item.id, questionID: question.id)
         return Binding(
             get: { viewModel.customAnswers[key] ?? "" },
-            set: { viewModel.customAnswers[key] = $0 }
+            set: { viewModel.setCustomAnswer(itemID: item.id, question: question, text: $0) }
         )
     }
 
     private func questionOption(question: InboxQuestion, option: InboxQuestionOption) -> some View {
-        let key = InboxViewModel.draftKey(itemID: item.id, questionID: question.id)
-        let selected = viewModel.questionSelections[key]?.contains(option.label) == true
+        let selected = viewModel.isOptionSelected(itemID: item.id, question: question, option: option)
         return Button {
-            var current = viewModel.questionSelections[key] ?? []
-            if question.multiSelect {
-                if current.contains(option.label) { current.remove(option.label) } else { current.insert(option.label) }
-            } else {
-                current = selected ? [] : [option.label]
-            }
-            viewModel.questionSelections[key] = current
+            viewModel.toggleOption(itemID: item.id, question: question, option: option)
         } label: {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {

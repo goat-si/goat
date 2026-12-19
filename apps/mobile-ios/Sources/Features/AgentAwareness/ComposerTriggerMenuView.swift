@@ -7,19 +7,24 @@ public struct ComposerTriggerMenuView: View {
     private let emptyMessage: String
     private let onSelect: (ComposerTriggerRow) -> Void
     private let onDismiss: () -> Void
+    /// RN ComposerCommandPopover "Retry" (accessibility "Retry search", ComposerCommandPopover.tsx:403-418, 474-483),
+    /// shown under a search error; nil hides it.
+    private let onRetry: (() -> Void)?
 
     public init(
         kind: ComposerTriggerKind?,
         rows: [ComposerTriggerRow],
         emptyMessage: String,
         onSelect: @escaping (ComposerTriggerRow) -> Void,
-        onDismiss: @escaping () -> Void
+        onDismiss: @escaping () -> Void,
+        onRetry: (() -> Void)? = nil
     ) {
         self.kind = kind
         self.rows = rows
         self.emptyMessage = emptyMessage
         self.onSelect = onSelect
         self.onDismiss = onDismiss
+        self.onRetry = onRetry
     }
 
     public var body: some View {
@@ -116,7 +121,15 @@ public struct ComposerTriggerMenuView: View {
                 .foregroundStyle(palette.foregroundMuted.color)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 14)
-                .padding(.bottom, 12)
+                .padding(.bottom, onRetry == nil ? 12 : 6)
+            if let onRetry {
+                Button("Retry", action: onRetry)
+                    .agentText(size: 12, relativeTo: .caption)
+                    .foregroundStyle(palette.foreground.color)
+                    .accessibilityLabel("Retry search")
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 12)
+            }
         }
     }
 

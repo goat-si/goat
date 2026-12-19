@@ -7,31 +7,61 @@ actor ScriptedMemoryClient: GoatLibraryClientProtocol {
     private var listings: [CheckedContinuation<HostMemorySnapshot, any Error>] = []
     private(set) var reads: [String] = []
     var documents: [String: String] = [:]
+    /// How long a listing request takes to reach the script; a loaded machine delays it the same way.
+    private let enqueueDelay: Duration
+    /// How long `waitForListings` waits before it fails the test.
+    private let waitLimit: Duration
+    /// Set when a wait timed out: a request that arrives later fails at once, so nothing waits on it forever.
+    private var closed = false
+
+    init(enqueueDelay: Duration = .zero, waitLimit: Duration = .seconds(10)) {
+        self.enqueueDelay = enqueueDelay
+        self.waitLimit = waitLimit
+    }
 
     func listingCount() -> Int { listings.count }
 
     func answerListing(_ index: Int, with snapshot: HostMemorySnapshot) {
+        guard listings.indices.contains(index) else { return XCTFail("listing \(index) was never requested") }
         listings[index].resume(returning: snapshot)
     }
 
     func failListing(_ index: Int, with error: any Error) {
+        guard listings.indices.contains(index) else { return XCTFail("listing \(index) was never requested") }
         listings[index].resume(throwing: error)
     }
 
+    /// Waits until `count` listing requests have reached the script, for up to `waitLimit` of wall time (10 seconds). A
+    /// count of scheduler turns is not enough: on a loaded machine the request arrives after thousands of them. On timeout
+    /// the test fails and the script closes, so a caller awaiting a late request ends instead of hanging.
     func waitForListings(_ count: Int) async {
-        for _ in 0..<2_000 where listings.count < count { await Task.yield() }
+        let deadline = ContinuousClock.now + waitLimit
+        while listings.count < count, ContinuousClock.now < deadline {
+            // discipline-allow: test-fixed-sleep polls for the request with a deadline; it never reads a result after a fixed wait
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        if listings.count < count {
+            closed = true
+            XCTFail("only \(listings.count) of \(count) listing requests arrived")
+        }
     }
 
     nonisolated func loadLibraryProjects(machineID: String) async -> [LibraryProject] { [] }
     nonisolated func loadPhoneCapabilities(machineID: String) async throws -> [String]? { [goat2PhoneCapabilityHostMemory] }
 
     nonisolated func loadHostMemorySnapshot(machineID: String) async throws -> HostMemorySnapshot {
-        try await withCheckedThrowingContinuation { continuation in
-            Task { await self.enqueue(continuation) }
+        let delay = enqueueDelay
+        return try await withCheckedThrowingContinuation { continuation in
+            Task {
+                // discipline-allow: test-fixed-sleep simulates a request that reaches the script late; nothing is read after it
+                if delay > .zero { try? await Task.sleep(for: delay) }
+                await self.enqueue(continuation)
+            }
         }
     }
 
     private func enqueue(_ continuation: CheckedContinuation<HostMemorySnapshot, any Error>) {
+        guard !closed else { return continuation.resume(throwing: CancellationError()) }
         listings.append(continuation)
     }
 
@@ -129,6 +159,32 @@ final class HostMemoryReaderTests: XCTestCase {
 @MainActor
 final class HostMemoryBrowserModelTests: XCTestCase {
     private let files = [HostMemoryFileEntry(path: "me/profile.md", bytes: 12)]
+
+    /// A wait that times out fails the test and releases a request that arrives afterwards, so the caller never hangs.
+    func testATimedOutWaitReleasesALateRequest() async {
+        let client = ScriptedMemoryClient(enqueueDelay: .milliseconds(300), waitLimit: .milliseconds(20))
+        let request = Task { try await client.loadHostMemorySnapshot(machineID: "a") }
+        let expected = XCTExpectedFailure.Options()
+        expected.isStrict = true
+        XCTExpectFailure("the request arrives after the wait gives up", options: expected)
+        await client.waitForListings(1)
+        let result = await request.result
+        XCTAssertThrowsError(try result.get(), "the late request fails instead of waiting forever")
+    }
+
+    /// The script's wait must outlast a listing request that is slow to arrive. On a loaded machine the request reached the
+    /// script after the old wait (2,000 scheduler turns) had given up, and answering it indexed an empty list
+    /// ("Index out of range" in testADisconnectDuringAReconnectKeepsTheReaderPlace).
+    func testWaitingForAListingOutlastsASlowRequest() async throws {
+        let client = ScriptedMemoryClient(enqueueDelay: .milliseconds(300))
+        let request = Task { try await client.loadHostMemorySnapshot(machineID: "a") }
+        await client.waitForListings(1)
+        let arrived = await client.listingCount()
+        XCTAssertEqual(arrived, 1, "the wait outlasts a request that is slow to arrive")
+        guard arrived == 1 else { return }
+        await client.answerListing(0, with: HostMemorySnapshot(status: nil, files: files, available: true))
+        _ = try await request.value
+    }
 
     func testALateListingNeverReplacesANewerOne() async {
         let client = ScriptedMemoryClient()

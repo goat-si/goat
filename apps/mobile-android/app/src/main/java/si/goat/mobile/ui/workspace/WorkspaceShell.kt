@@ -30,6 +30,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -48,6 +49,7 @@ import si.goat.mobile.core.CoreActionResult
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.LibrarySectionId
 import si.goat.mobile.core.WorkspaceSnapshot
+import si.goat.mobile.features.artifacts.ArtifactNoticeOverlay
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationHost
 import si.goat.mobile.navigation.GoatNavigationState
@@ -202,7 +204,9 @@ fun GoatWorkspaceApp(
     val threadsState by tabViewModels.threads.uiState.collectAsStateWithLifecycle()
     val inboxState by tabViewModels.inbox.uiState.collectAsStateWithLifecycle()
 
-    GoatNavigationHost(navigator = navigator, modifier = modifier) {
+    // RN draws the artifact notice over the whole stack (Stack.tsx:587).
+    Box(modifier) {
+    GoatNavigationHost(navigator = navigator, modifier = Modifier) {
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
@@ -310,6 +314,8 @@ fun GoatWorkspaceApp(
                 )
             }
         }
+    }
+    ArtifactNoticeOverlay(Modifier.align(Alignment.BottomCenter))
     }
 }
 

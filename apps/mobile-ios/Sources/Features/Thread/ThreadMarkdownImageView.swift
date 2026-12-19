@@ -144,21 +144,31 @@ private struct ThreadMarkdownImageGalleryContent: View {
 
     private func thumbnail(_ item: ThreadMediaItem, image: ThreadMarkdownImage) -> some View {
         Button {
+            // RN MarkdownImage.tsx:213-226: a failed image retries on tap instead of opening the viewer.
+            if loader.hasFailed(item) {
+                Task { await loader.retry(item) }
+                return
+            }
             if let gallery = ThreadMediaItem.viewerGallery(selected: image, group: group, canLoadWorkspace: loader.loadWorkspace != nil) {
                 presented = ThreadMediaPresentation(items: gallery.items, index: gallery.index)
             }
         } label: {
             Group {
-                if let url = loader.url(for: item) {
+                if loader.hasFailed(item) {
+                    unavailable(retrying: false)
+                } else if let url = loader.url(for: item) {
+                    // The image keeps loading while "Retrying image…" shows, so the retry ends when it draws or fails.
                     AsyncImage(url: url) { phase in
                         switch phase {
-                        case .success(let loaded): loaded.resizable().scaledToFit()
-                        case .failure: unavailable
-                        default: ProgressView().padding(24)
+                        case .success(let drawn): drawn.resizable().scaledToFit().onAppear { loader.markLoaded(item) }
+                        case .failure: unavailable(retrying: false).onAppear { loader.markFailed(item) }
+                        default:
+                            if loader.isRetrying(item) { unavailable(retrying: true) } else { ProgressView().padding(24) }
                         }
                     }
-                } else if loader.hasFailed(item) {
-                    unavailable
+                    .id(loader.revision(for: item))
+                } else if loader.isRetrying(item) {
+                    unavailable(retrying: true)
                 } else {
                     ProgressView().padding(24)
                 }
@@ -167,16 +177,36 @@ private struct ThreadMarkdownImageGalleryContent: View {
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(.plain)
+        .disabled(loader.isRetrying(item))
         .contextMenu {
-            ThreadMediaActions(item: item, url: loader.url(for: item), context: ThreadMediaContext(workspaceRoot: workspaceRoot, openFile: openFile))
+            ThreadMediaActions(item: item, url: loader.actionURL(for: item), context: ThreadMediaContext(workspaceRoot: workspaceRoot, openFile: openFile))
         }
-        .accessibilityLabel(item.title.isEmpty ? "Markdown image" : item.title)
+        .accessibilityLabel(loader.hasFailed(item) ? "Retry image" : (item.title.isEmpty ? "Markdown image" : item.title))
         .accessibilityHint("Touch and hold for media actions")
-        .accessibilityAddTraits(.isImage)
+        .accessibilityAddTraits(loader.hasFailed(item) ? .isButton : .isImage)
         .task { await loader.load(item) }
     }
 
-    private var unavailable: some View {
-        Text("Image unavailable").font(.footnote).foregroundStyle(palette.foregroundMuted.color).padding(12)
+    private func unavailable(retrying: Bool) -> some View {
+        ThreadMarkdownImageUnavailableView(retrying: retrying)
+    }
+}
+
+/// A thumbnail that could not load: RN's "Image unavailable · Tap to retry" on the code-block well, "Retrying image…" meanwhile
+/// (`MarkdownImage.tsx:213-238`).
+struct ThreadMarkdownImageUnavailableView: View {
+    @Environment(\.goatPalette) private var palette
+    let retrying: Bool
+
+    var body: some View {
+        Text(ThreadMediaLoader.unavailableLabel(retrying: retrying))
+            .font(.footnote)
+            .foregroundStyle(palette.foregroundMuted.color)
+            .multilineTextAlignment(.center)
+            .padding(12)
+            .frame(maxWidth: .infinity, minHeight: 120)
+            .background(ThreadRNFeedStyle.mdCodeBg(for: palette).color)
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(palette.hairlineColor, lineWidth: GoatTokens.Layout.hairlineWidth))
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 }

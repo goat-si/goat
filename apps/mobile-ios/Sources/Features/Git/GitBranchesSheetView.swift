@@ -22,46 +22,43 @@ public struct GitBranchesSheetView: View {
     public var body: some View {
         @Bindable var bindableModel = viewModel
 
-        VStack(spacing: 0) {
-            GitSheetHeader(
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                ThreadGitActionFailureBanner(thread: viewModel.thread, store: viewModel.feedbackStore)
+
+                if viewModel.status == nil,
+                   viewModel.localBranches.isEmpty,
+                   let errorMessage = viewModel.loadErrorMessage {
+                    GitSheetLoadErrorCard(
+                        title: "Could not load branches",
+                        message: errorMessage,
+                        isLoading: viewModel.isLoadingBranches,
+                        allowsRetry: viewModel.allowsLoadRetry
+                    ) {
+                        Task { await viewModel.load() }
+                    }
+                } else {
+                    newBranchCard(branchName: $bindableModel.newBranchName)
+                    newWorktreeCard(
+                        baseBranch: $bindableModel.worktreeBaseBranch,
+                        branchName: $bindableModel.worktreeBranchName
+                    )
+                    existingBranchesSection
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 8)
+            .padding(.bottom, 32)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .background(palette.sheet.color.ignoresSafeArea())
+        .modifier(
+            GitNativeSheetHeaderModifier(
                 title: "Branches & worktrees",
                 closeAccessibilityLabel: "Close",
                 onClose: closeSheet
             )
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    ThreadGitActionFailureBanner(thread: viewModel.thread, store: viewModel.feedbackStore)
-
-                    if viewModel.status == nil,
-                       viewModel.localBranches.isEmpty,
-                       let errorMessage = viewModel.loadErrorMessage {
-                        GitSheetLoadErrorCard(
-                            title: "Could not load branches",
-                            message: errorMessage,
-                            isLoading: viewModel.isLoadingBranches
-                        ) {
-                            Task { await viewModel.load() }
-                        }
-                    } else {
-                        newBranchCard(branchName: $bindableModel.newBranchName)
-                        newWorktreeCard(
-                            baseBranch: $bindableModel.worktreeBaseBranch,
-                            branchName: $bindableModel.worktreeBranchName
-                        )
-                        existingBranchesSection
-                    }
-                }
-                .padding(.horizontal, 20)
-                .padding(.top, 8)
-                .padding(.bottom, 32)
-            }
-            .scrollDismissesKeyboard(.interactively)
-        }
-        .background(palette.sheet.color.ignoresSafeArea())
-        #if os(iOS)
-        .toolbar(.hidden, for: .navigationBar)
-        #endif
+        )
         .task {
             if loadOnAppear {
                 await viewModel.load()

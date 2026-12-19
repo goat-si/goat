@@ -10,8 +10,9 @@ struct ThreadsFilterRow: View {
     let terminalsCount: Int?
     let showsTerminalsChip: Bool
     let terminalsSelected: Bool
-    let projects: [String]
+    let projects: [ThreadProjectOption]
     let selectedProject: String?
+    let selectedProjectLabel: String?
     let showsReset: Bool
     let onMachines: () -> Void
     let onToggleTerminals: () -> Void
@@ -69,7 +70,7 @@ struct ThreadsFilterRow: View {
 
     @ViewBuilder
     private var projectControl: some View {
-        let label = selectedProject ?? "All projects"
+        let label = selectedProjectLabel ?? "All projects"
         if projects.count > Self.projectSheetThreshold {
             Button { projectSheetOpen = true } label: {
                 RNCompactChip(label: label, isSelected: selectedProject != nil, trailingSymbol: "chevron.down", isGlass: true)
@@ -84,7 +85,7 @@ struct ThreadsFilterRow: View {
                     set: { onSelectProject($0) }
                 )) {
                     Text("All projects").tag(String?.none)
-                    ForEach(projects, id: \.self) { Text($0).tag(String?.some($0)) }
+                    ForEach(projects, id: \.key) { Text($0.label).tag(String?.some($0.key)) }
                 }
                 .pickerStyle(.inline)
             } label: {
@@ -104,14 +105,14 @@ struct ThreadsFilterRow: View {
 struct ThreadsProjectPickerSheet: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.dismiss) private var dismiss
-    let projects: [String]
+    let projects: [ThreadProjectOption]
     let selected: String?
     let onSelect: (String?) -> Void
     @State private var query = ""
 
-    private var matches: [String] {
+    private var matches: [ThreadProjectOption] {
         let needle = query.trimmingCharacters(in: .whitespaces).lowercased()
-        return needle.isEmpty ? projects : projects.filter { $0.lowercased().contains(needle) }
+        return needle.isEmpty ? projects : projects.filter { $0.label.lowercased().contains(needle) }
     }
 
     var body: some View {
@@ -124,8 +125,8 @@ struct ThreadsProjectPickerSheet: View {
                         if query.trimmingCharacters(in: .whitespaces).isEmpty {
                             row("All projects", isSelected: selected == nil) { choose(nil) }
                         }
-                        ForEach(matches, id: \.self) { project in
-                            row(project, isSelected: selected == project) { choose(project) }
+                        ForEach(matches, id: \.key) { project in
+                            row(project.label, isSelected: selected == project.key) { choose(project.key) }
                         }
                     }
                     .listStyle(.plain)

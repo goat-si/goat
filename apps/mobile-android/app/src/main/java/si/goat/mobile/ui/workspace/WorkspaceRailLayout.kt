@@ -127,7 +127,7 @@ internal fun AdaptiveRailWorkspace(
                         onNavigateBack = null,
                         draftStore = draftStore,
                         isPreviewDemoActive = isPreviewDemoActive,
-                        environmentId = envId,
+                        routeEnvironmentId = envId,
                         destinations = ThreadChromeDestinations.routed(navigator, ref),
                     )
                 } else {

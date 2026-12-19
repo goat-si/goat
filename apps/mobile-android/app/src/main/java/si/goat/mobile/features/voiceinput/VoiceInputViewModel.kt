@@ -13,9 +13,15 @@ import kotlinx.coroutines.launch
 import si.goat.mobile.features.wave11f.Wave11FText
 
 /**
- * Dictation controller. Production Android has no transcriber
+ * Standalone / root-scoped dictation controller. Production Android has no transcriber
  * (apps/mobile/src/native/voiceTranscription.ts returns null), so start lands on NOT_AVAILABLE.
  * One process-wide session is held from a successful acquire until this VM enters IDLE or ERROR.
+ *
+ * Clearing this [ViewModel]'s store tears down its recorder (matching RN `VoiceInputProvider.tsx`
+ * app-root unmount). Per-thread composers must NOT allocate a per-thread [VoiceInputViewModel];
+ * they bind to [GlobalVoiceInputRegistry] via [VoiceComposerController] or the ownerKey overload
+ * of [VoiceInputBar] so active recording survives navigation and stays controllable in
+ * [EdgeDictationPill].
  */
 class VoiceInputViewModel(
     private val transcriber: VoiceTranscriber?,
@@ -26,9 +32,12 @@ class VoiceInputViewModel(
     private val onSend: (() -> Unit)? = null,
     private val label: String? = null,
     private val registry: GlobalVoiceInputRegistry = GlobalVoiceInputRegistry.Default,
-) : ViewModel() {
+) : ViewModel(), VoiceSessionHandle {
     private val _state = MutableStateFlow(VoiceInputState())
     val state: StateFlow<VoiceInputState> = _state.asStateFlow()
+
+    override val currentPhase: VoicePhase
+        get() = _state.value.phase
 
     val isAvailable: Boolean
         get() = resolveVoiceInputAvailability(
@@ -91,7 +100,7 @@ class VoiceInputViewModel(
         }
     }
 
-    fun stopAndCommit() {
+    override fun stopAndCommit() {
         if (_state.value.phase != VoicePhase.RECORDING) return
         clearPendingSend()
         finishRecording()
@@ -195,7 +204,7 @@ class VoiceInputViewModel(
         }
     }
 
-    fun cancel() {
+    override fun cancel() {
         clearPendingSend()
         when (_state.value.phase) {
             VoicePhase.IDLE -> return
@@ -215,7 +224,11 @@ class VoiceInputViewModel(
         }
     }
 
-    fun onAppBackground() {
+    override fun retry() {
+        start()
+    }
+
+    override fun onAppBackground() {
         clearPendingSend()
         when (_state.value.phase) {
             VoicePhase.PREPARING -> {
@@ -247,6 +260,10 @@ class VoiceInputViewModel(
     fun onMeter(db: Double?) {
         _state.update { it.copy(level = voiceMeterLevel(db)) }
         publishState()
+    }
+
+    override fun dispose() {
+        onCleared()
     }
 
     override fun onCleared() {
@@ -418,7 +435,7 @@ class VoiceInputViewModel(
 
     private fun acquireSession(initialState: VoiceInputState, ownerKey: String?): Boolean =
         registry.acquire(
-            vm = this,
+            handle = this,
             state = initialState,
             ownerKey = ownerKey,
             label = label,
@@ -427,7 +444,7 @@ class VoiceInputViewModel(
 
     private fun publishState() {
         registry.publish(
-            vm = this,
+            handle = this,
             state = _state.value,
             ownerKey = activeOwnerKey,
             label = label,

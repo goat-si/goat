@@ -57,9 +57,10 @@ data class ThreadChromeDestinations(
             cwd: String? = null,
             projectName: String? = null,
         ): ThreadChromeDestinations {
-            val filesOpen = navigator.canOpen(GoatRouteName.ThreadFiles)
-            val terminalOpen = navigator.canOpen(GoatRouteName.ThreadTerminal)
-            val gitOpen = navigator.canOpen(GoatRouteName.GitOverview)
+            val hasEnv = ref.environmentId.isNotBlank()
+            val filesOpen = hasEnv && navigator.canOpen(GoatRouteName.ThreadFiles)
+            val terminalOpen = hasEnv && navigator.canOpen(GoatRouteName.ThreadTerminal)
+            val gitOpen = hasEnv && navigator.canOpen(GoatRouteName.GitOverview)
             return ThreadChromeDestinations(
                 openFiles = if (filesOpen) {
                     {

@@ -10,6 +10,11 @@ final class ThreadMediaLoader: ObservableObject {
     let loadWorkspace: (@MainActor @Sendable (String) async throws -> URL)?
     @Published private(set) var urls: [String: URL] = [:]
     @Published private(set) var failed: Set<String> = []
+    @Published private(set) var retrying: Set<String> = []
+    @Published private(set) var revisions: [String: Int] = [:]
+    /// Web items whose image has drawn; their actions need the image, not just its URL.
+    @Published private(set) var loaded: Set<String> = []
+    private var retryStamps: [String: Int] = [:]
     private var inFlight: [String: Task<URL, any Error>] = [:]
 
     init(loadWorkspace: (@MainActor @Sendable (String) async throws -> URL)?) {
@@ -17,13 +22,78 @@ final class ThreadMediaLoader: ObservableObject {
     }
 
     func url(for item: ThreadMediaItem) -> URL? {
-        switch item.source {
+        let base: URL? = switch item.source {
         case .web(let url), .localExport(let url): url
         case .workspace: urls[item.sourceKey]
         }
+        guard let base, let revision = revisions[item.sourceKey], revision > 0 else { return base }
+        return Self.retryURL(base, revision: revision, stamp: retryStamps[item.sourceKey] ?? 0)
     }
 
     func hasFailed(_ item: ThreadMediaItem) -> Bool { failed.contains(item.sourceKey) }
+
+    /// The URL Copy image and Save or share may use: a web image once it has drawn, a web video at once (it never reports an
+    /// image load; sharing downloads it), a workspace file once the client delivered it, an exported file always (RN disables
+    /// these actions until the media can be read, `state/mediaActions.ts:217-232`).
+    func actionURL(for item: ThreadMediaItem) -> URL? {
+        if case .web = item.source, item.kind == .image, !loaded.contains(item.sourceKey) { return nil }
+        return url(for: item)
+    }
+
+    func isRetrying(_ item: ThreadMediaItem) -> Bool { retrying.contains(item.sourceKey) }
+
+    /// How many times the item was retried; the image view is keyed by it so a retry draws afresh.
+    func revision(for item: ThreadMediaItem) -> Int { revisions[item.sourceKey] ?? 0 }
+
+    /// The image could not be drawn (the decode failed after the URL loaded); a retry in progress ends.
+    func markFailed(_ item: ThreadMediaItem) {
+        failed.insert(item.sourceKey)
+        retrying.remove(item.sourceKey)
+        loaded.remove(item.sourceKey)
+    }
+
+    /// The image drew; a retry in progress ends.
+    func markLoaded(_ item: ThreadMediaItem) {
+        loaded.insert(item.sourceKey)
+        retrying.remove(item.sourceKey)
+        failed.remove(item.sourceKey)
+    }
+
+    /// RN `retryImage` (`MarkdownImage.tsx:152-193`): a workspace item is fetched again through the client; a web item gets a
+    /// cache-busting URL. One retry at a time per item; "Retrying" lasts until the image draws or fails (`markLoaded`,
+    /// `markFailed`).
+    func retry(_ item: ThreadMediaItem) async {
+        let key = item.sourceKey
+        guard !retrying.contains(key) else { return }
+        retrying.insert(key)
+        revisions[key, default: 0] += 1
+        retryStamps[key] = Int(Date().timeIntervalSince1970 * 1000)
+        failed.remove(key)
+        loaded.remove(key)
+        if case .workspace = item.source {
+            urls[key] = nil
+            await load(item)
+            // A fetch that failed ends the retry now; a fetched file still has to draw.
+            if failed.contains(key) { retrying.remove(key) }
+        }
+    }
+
+    /// RN's failed-image text (`MarkdownImage.tsx:233-237`).
+    static func unavailableLabel(retrying: Bool) -> String {
+        retrying ? "Retrying image…" : "Image unavailable · Tap to retry"
+    }
+
+    /// RN adds `retry=<time>-<revision>` to an http(s) URL, keeping its fragment, so the retry is not served from cache
+    /// (`MarkdownImage.tsx:169-177`); other URLs are used as they are.
+    static func retryURL(_ url: URL, revision: Int, stamp: Int) -> URL {
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              url.host?.lowercased() != "pen.invalid" else { return url }
+        let text = url.absoluteString
+        let hash = text.firstIndex(of: "#")
+        let base = hash.map { String(text[..<$0]) } ?? text
+        let fragment = hash.map { String(text[$0...]) } ?? ""
+        return URL(string: base + (base.contains("?") ? "&" : "?") + "retry=\(stamp)-\(revision)" + fragment) ?? url
+    }
 
     func load(_ item: ThreadMediaItem) async {
         let key = item.sourceKey
@@ -78,7 +148,7 @@ struct ThreadMediaViewer: View {
                     }
             )
             ThreadMediaViewerHeader(
-                items: items, index: index, url: current.flatMap { loader.url(for: $0) }, context: context, onClose: { dismiss() }
+                items: items, index: index, url: current.flatMap { loader.actionURL(for: $0) }, context: context, onClose: { dismiss() }
             )
         }
     }
@@ -93,7 +163,7 @@ struct ThreadMediaViewer: View {
                 ThreadVideoPage(url: url, title: item.title)
                 #endif
             } else if let url = loader.url(for: item) {
-                ThreadZoomableImage(url: url, title: item.title, zoomed: $zoomed)
+                ThreadZoomableImage(url: url, title: item.title, zoomed: $zoomed, onLoaded: { loader.markLoaded(item) })
             } else if loader.hasFailed(item) {
                 Text("Image unavailable").foregroundStyle(.white.opacity(0.7))
             } else {
@@ -186,6 +256,7 @@ private struct ThreadZoomableImage: View {
     let url: URL
     let title: String
     @Binding var zoomed: Bool
+    var onLoaded: () -> Void = {}
     @State private var scale: CGFloat = 1
     @GestureState private var pinch: CGFloat = 1
 
@@ -203,6 +274,7 @@ private struct ThreadZoomableImage: View {
                         withAnimation(.snappy) { scale = scale > 1 ? 1 : 2.5 }
                         zoomed = scale > 1
                     }
+                    .onAppear(perform: onLoaded)
                     .accessibilityLabel(title.isEmpty ? "Image" : title)
             } else if case .failure = phase {
                 Text("Image unavailable").foregroundStyle(.white.opacity(0.7))

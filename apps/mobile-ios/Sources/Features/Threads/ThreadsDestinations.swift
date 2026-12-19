@@ -17,6 +17,10 @@ public struct ThreadsTabDestinations {
     public var openMachines: @MainActor () -> Void
     /// RN `onAddConnection`: Settings › Add Environment ("Scan QR code", "Change hub").
     public var addConnection: (@MainActor () -> Void)?
+    /// Whether a registered screen draws a route (the shell navigator's `canOpen`), and opening it. The row's pull
+    /// request badge shows only when its route can open.
+    public var canOpenRoute: @MainActor (GoatRouteName) -> Bool
+    public var openRoute: @MainActor (GoatRoute) -> Void
 
     public init(
         newThread: (@MainActor () -> Void)? = nil,
@@ -25,7 +29,9 @@ public struct ThreadsTabDestinations {
         newThreadOnBranch: (@MainActor (ThreadSummary) -> Void)? = nil,
         arrangeThreads: (@MainActor () -> Void)? = nil,
         openMachines: @escaping @MainActor () -> Void,
-        addConnection: (@MainActor () -> Void)? = nil
+        addConnection: (@MainActor () -> Void)? = nil,
+        canOpenRoute: @escaping @MainActor (GoatRouteName) -> Bool = { _ in false },
+        openRoute: @escaping @MainActor (GoatRoute) -> Void = { _ in }
     ) {
         self.newThread = newThread
         self.newTerminal = newTerminal
@@ -34,6 +40,8 @@ public struct ThreadsTabDestinations {
         self.arrangeThreads = arrangeThreads
         self.openMachines = openMachines
         self.addConnection = addConnection
+        self.canOpenRoute = canOpenRoute
+        self.openRoute = openRoute
     }
 
     /// The workspace's navigator routes (RN `Stack.tsx`), each offered only once a registered screen draws it.
@@ -70,7 +78,9 @@ public struct ThreadsTabDestinations {
             newTerminal: workspace.newTerminalAction,
             openTerminal: openTerminal,
             openMachines: { workspace.isMachinePickerPresented = true },
-            addConnection: addConnection
+            addConnection: addConnection,
+            canOpenRoute: { navigator.canOpen($0) },
+            openRoute: { _ = navigator.navigate($0) }
         )
     }
 }
