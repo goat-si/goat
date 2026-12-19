@@ -250,9 +250,11 @@ pub(super) struct WriteGuard {
 }
 
 pub(super) async fn begin(host: &Host) -> Outcome<WriteGuard> {
-    // A local-owner reservation never reads `online`; every other one picks its receivers by it.
+    // Settle whenever `reserve_write` reads `online` (non-local owners, or a sole voting owner
+    // whose learners transiently lag behind a recent Raft commit and would otherwise trigger
+    // `unprotected_alone`).
     if let Ok(v) = View::read(host).await
-        && !local_owner(&v)
+        && (!local_owner(&v) || unprotected_alone(&v))
     {
         settle(&v).await;
     }
@@ -301,18 +303,22 @@ async fn reserve_write(host: &Host, g: &Gates, ordinary: bool) -> Outcome<()> {
     } else {
         false
     };
-    let local = ordinary && (local_owner(&v) || (sealed && sole_owner(&v)));
-    require(!sealed || local, "Hub copy awaiting acknowledgment")?;
-    if v.me == v.leader {
-        if local {
-            v.require_leader()?;
-            v.apply(HubCommand::Dirty {
-                dirty: local_reservation(&v, sealed)?,
-            })
-            .await?;
+    let unprotected = ordinary && unprotected_alone(&v);
+    let local = ordinary && !unprotected && (local_owner(&v) || (sealed && sole_owner(&v)));
+    require(
+        !sealed || local || unprotected,
+        "Hub copy awaiting acknowledgment",
+    )?;
+    if v.me == v.leader && (unprotected || local) {
+        v.require_leader()?;
+        let dirty = if unprotected {
+            unprotected_reservation(&v, v.fence.ok_or("Hub needs a live lease")?)
         } else {
-            reserve(host, &v, None).await?;
-        }
+            local_reservation(&v, sealed)?
+        };
+        v.apply(HubCommand::Dirty { dirty }).await?;
+    } else if v.me == v.leader {
+        reserve(host, &v, None).await?;
     } else {
         let reply = if local {
             reserve_follower(host, &v, sealed).await?

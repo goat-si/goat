@@ -975,3 +975,500 @@ async fn release_hid_on_a_tainted_session_moves_the_recovery_boundary() {
         .await
         .expect("an observation after the release clears it");
 }
+
+/// #6580 / #6602: Android mid-transition S3 `security_scan_incomplete` / S1 bracket-mismatch
+/// frames and `window_offscreen_transition` refusals must not abort `wait_until_stable`, while
+/// real FLAG_SECURE, keyguard/biometric, omitted password nodes, black frames, protected apps,
+/// and malformed/persistent curtains must still fail closed.
+#[tokio::test(start_paused = true)]
+async fn wait_until_stable_rides_out_android_s3_scan_and_offscreen_transition_but_blocks_hard_security()
+ {
+    use crate::wait::wait_until_stable;
+
+    let android_s3_transition = || {
+        let mut r = observation(json!([]));
+        r.detail["foregroundBundle"] = json!("com.android.settings");
+        r.detail["platform"] = json!("android_emulator");
+        r.detail["privacyCurtainActive"] = json!(true);
+        r.detail["secureScreenDetected"] = json!(true);
+        r.detail["surfaceAttested"] = json!(false);
+        r.detail["hasPasswordField"] = json!(false);
+        r.detail["banners"] = json!([
+            "secure_screen_detected",
+            "wait_auth_recommended",
+            "privacy_curtain_active"
+        ]);
+        r.detail["curtainSignals"] = json!({
+            "curtainTrigger": "secure_screen",
+            "customPinKeypad": false,
+            "locked": false,
+            "secureScreenDetected": true,
+            "tierBMaskUnresolvable": false,
+            "platform": {
+                "fired": ["S3"],
+                "locked": false,
+                "reason": "security_scan_incomplete",
+                "s1DexSecureWindowPackages": [],
+                "s1DexWindowSecure": false,
+                "s1ForegroundBracketMismatch": false,
+                "s1WindowManagerFlagSecure": false,
+                "s2KeyguardOrBiometric": false,
+                "s3AxRootMissingOrPassword": true,
+                "s3OmittedPasswordNode": false,
+                "s3SecurityScanIncomplete": true,
+                "s4BlackFrameWhileDisplayOn": false,
+                "secureScreenDetected": true,
+                "transientNullRoot": false,
+                "transientTransition": false
+            }
+        });
+        r
+    };
+
+    let offscreen_refusal = || CommandReceipt {
+        verdict: CommandVerdict::Refused,
+        effect: ActionEffect::NotSent,
+        snapshot_id: None,
+        error_code: Some("policy_denied".to_owned()),
+        nothing_sent: true,
+        detail: json!({
+            "error": "policy denied (window_offscreen_transition): active_window_bounds_exceed_viewport_tolerance",
+            "method": "phone.observe"
+        }),
+    };
+
+    // 1) S3 scan incomplete -> offscreen transition -> settled clear frames => Confirmed.
+    let gate = curtain();
+    let calls = AtomicUsize::new(0);
+    let out = wait_until_stable(
+        "phone.waitStable",
+        100,
+        3_000,
+        || {
+            let n = calls.fetch_add(1, Ordering::SeqCst);
+            let frame = match n {
+                0 => android_s3_transition(),
+                1 | 2 => offscreen_refusal(),
+                _ => {
+                    let mut c = observation(labelled("Screen timeout"));
+                    c.detail["surfaceAttested"] = json!(true);
+                    c
+                }
+            };
+            async move { frame }
+        },
+        || gate.snapshot("emulator-5690"),
+    )
+    .await;
+    assert_eq!(out.verdict, CommandVerdict::Confirmed, "{out:?}");
+    assert_eq!(out.detail["settled"], json!(true));
+    assert!(calls.load(Ordering::SeqCst) >= 5);
+
+    // 2) Persistent S3 transition until deadline => privacy_curtain_active (never settled/timeout).
+    let gate = curtain();
+    let out = wait_until_stable(
+        "phone.waitStable",
+        100,
+        400,
+        || {
+            let f = android_s3_transition();
+            async move { f }
+        },
+        || gate.snapshot("emulator-5690"),
+    )
+    .await;
+    assert_eq!(out.error_code.as_deref(), Some("privacy_curtain_active"));
+
+    // 3) Persistent offscreen transition until deadline => window_offscreen_transition (not policy_denied).
+    let gate = curtain();
+    let out = wait_until_stable(
+        "phone.waitStable",
+        100,
+        400,
+        || {
+            let f = offscreen_refusal();
+            async move { f }
+        },
+        || gate.snapshot("emulator-5690"),
+    )
+    .await;
+    assert_eq!(
+        out.error_code.as_deref(),
+        Some("window_offscreen_transition"),
+        "{out:?}"
+    );
+
+    // 4) Hard security signals MUST still abort on poll 1 with privacy_curtain_active.
+    let mut hard_cases: Vec<(&str, CommandReceipt)> = Vec::new();
+    for (name, key, val) in [
+        ("flag_secure", "s1WindowManagerFlagSecure", json!(true)),
+        ("dex_window_secure", "s1DexWindowSecure", json!(true)),
+        (
+            "dex_secure_pkgs",
+            "s1DexSecureWindowPackages",
+            json!(["com.bank.app"]),
+        ),
+        ("keyguard_biometric", "s2KeyguardOrBiometric", json!(true)),
+        ("omitted_password", "s3OmittedPasswordNode", json!(true)),
+        ("black_frame", "s4BlackFrameWhileDisplayOn", json!(true)),
+    ] {
+        let mut r = android_s3_transition();
+        r.detail["curtainSignals"]["platform"][key] = val;
+        hard_cases.push((name, r));
+    }
+    let mut missing_flag_secure = android_s3_transition();
+    missing_flag_secure.detail["curtainSignals"]["platform"]
+        .as_object_mut()
+        .unwrap()
+        .remove("s1WindowManagerFlagSecure");
+    hard_cases.push(("missing_flag_secure", missing_flag_secure));
+
+    let mut custom_keypad = android_s3_transition();
+    custom_keypad.detail["curtainSignals"]["customPinKeypad"] = json!(true);
+    hard_cases.push(("custom_pin_keypad", custom_keypad));
+
+    let mut unresolvable_mask = android_s3_transition();
+    unresolvable_mask.detail["curtainSignals"]["tierBMaskUnresolvable"] = json!(true);
+    hard_cases.push(("tier_b_mask_unresolvable", unresolvable_mask));
+
+    let mut locked = android_s3_transition();
+    locked.detail["locked"] = json!(true);
+    hard_cases.push(("locked", locked));
+
+    let mut has_pw = android_s3_transition();
+    has_pw.detail["hasPasswordField"] = json!(true);
+    hard_cases.push(("has_password_field", has_pw));
+
+    let mut media_failed = android_s3_transition();
+    media_failed.detail["banners"] = json!(["media_capture_failed_closed"]);
+    hard_cases.push(("media_capture_failed_closed", media_failed));
+
+    for (name, bad) in hard_cases {
+        let gate = curtain();
+        let n = AtomicUsize::new(0);
+        let out = wait_until_stable(
+            "phone.waitStable",
+            100,
+            2_000,
+            || {
+                n.fetch_add(1, Ordering::SeqCst);
+                let f = bad.clone();
+                async move { f }
+            },
+            || gate.snapshot("emulator-5690"),
+        )
+        .await;
+        assert_eq!(
+            out.error_code.as_deref(),
+            Some("privacy_curtain_active"),
+            "hard security case '{name}' must fail closed with privacy_curtain_active: {out:?}"
+        );
+        assert_eq!(
+            n.load(Ordering::SeqCst),
+            1,
+            "hard security case '{name}' must abort on poll 1"
+        );
+    }
+}
+
+/// #6602: `observe` transition-retry predicate allows bounded refresh ONLY for proven Android
+/// mid-transition frames (`s3SecurityScanIncomplete` / `s1ForegroundBracketMismatch` /
+/// `window_offscreen_transition`) and rejects unattested frames without transition proof,
+/// malformed metadata, secure overlays, FLAG_SECURE, and protected apps immediately.
+#[tokio::test]
+async fn sidecar_observe_transition_retry_allows_proven_transition_and_rejects_leaks_and_protected_apps()
+ {
+    let (adapter, _driver) = Goat2PhoneAdapter::with_mock_default();
+
+    let s1_bracket_transition = || {
+        let mut r = observation(json!([]));
+        r.detail["foregroundBundle"] = json!("com.google.android.apps.nexuslauncher");
+        r.detail["platform"] = json!("android_emulator");
+        r.detail["privacyCurtainActive"] = json!(true);
+        r.detail["secureScreenDetected"] = json!(true);
+        r.detail["surfaceAttested"] = json!(false);
+        r.detail["hasPasswordField"] = json!(false);
+        r.detail["curtainSignals"] = json!({
+            "customPinKeypad": false,
+            "locked": false,
+            "secureScreenDetected": true,
+            "tierBMaskUnresolvable": false,
+            "platform": {
+                "fired": ["S1", "S3"],
+                "locked": false,
+                "reason": "security_scan_incomplete",
+                "s1DexSecureWindowPackages": [],
+                "s1DexWindowSecure": false,
+                "s1ForegroundBracketMismatch": true,
+                "s1WindowManagerFlagSecure": false,
+                "s2KeyguardOrBiometric": false,
+                "s3OmittedPasswordNode": false,
+                "s3SecurityScanIncomplete": true,
+                "s4BlackFrameWhileDisplayOn": false,
+                "transientTransition": false
+            }
+        });
+        r
+    };
+
+    assert!(
+        adapter
+            .should_retry_sidecar_observe("emulator-5690", &s1_bracket_transition())
+            .await,
+        "S1/S3 transition with zero hard signals on allowed app should be retryable"
+    );
+
+    // Normalized window_offscreen_transition refusal is retryable; generic policy_denied is not.
+    let mut offscreen = CommandReceipt {
+        verdict: CommandVerdict::Refused,
+        effect: ActionEffect::NotSent,
+        snapshot_id: None,
+        error_code: Some("policy_denied".to_owned()),
+        nothing_sent: true,
+        detail: json!({
+            "error": "policy denied (window_offscreen_transition): active_window_bounds_exceed_viewport_tolerance"
+        }),
+    };
+    crate::refusal::normalize_policy_denied_receipt(&mut offscreen);
+    assert_eq!(
+        offscreen.error_code.as_deref(),
+        Some("window_offscreen_transition")
+    );
+    assert!(
+        adapter
+            .should_retry_sidecar_observe("emulator-5690", &offscreen)
+            .await
+    );
+
+    let generic_denied = CommandReceipt {
+        verdict: CommandVerdict::Refused,
+        effect: ActionEffect::NotSent,
+        snapshot_id: None,
+        error_code: Some("policy_denied".to_owned()),
+        nothing_sent: true,
+        detail: json!({ "error": "policy denied: blocked" }),
+    };
+    assert!(
+        !adapter
+            .should_retry_sidecar_observe("emulator-5690", &generic_denied)
+            .await
+    );
+
+    // Bare unattested frame without proven transition signals must NOT retry.
+    let mut bare_unattested = observation(labelled("Home"));
+    bare_unattested.detail["surfaceAttested"] = json!(false);
+    assert!(
+        !adapter
+            .should_retry_sidecar_observe("emulator-5690", &bare_unattested)
+            .await
+    );
+
+    // Protected app must NEVER retry even with transition signals.
+    let mut protected_app = s1_bracket_transition();
+    protected_app.detail["foregroundBundle"] = json!("com.1password.1password");
+    assert!(
+        !adapter
+            .should_retry_sidecar_observe("emulator-5690", &protected_app)
+            .await
+    );
+
+    // Malformed surface field must NEVER retry.
+    let mut malformed = s1_bracket_transition();
+    malformed.detail["secureOverlay"] = json!("malformed-string");
+    assert!(
+        !adapter
+            .should_retry_sidecar_observe("emulator-5690", &malformed)
+            .await
+    );
+
+    // Real secure overlay must NEVER retry.
+    let mut overlay = s1_bracket_transition();
+    overlay.detail["secureOverlay"] = json!(true);
+    assert!(
+        !adapter
+            .should_retry_sidecar_observe("emulator-5690", &overlay)
+            .await
+    );
+
+    // Real FLAG_SECURE must NEVER retry.
+    let mut flag_secure = s1_bracket_transition();
+    flag_secure.detail["curtainSignals"]["platform"]["s1WindowManagerFlagSecure"] = json!(true);
+    assert!(
+        !adapter
+            .should_retry_sidecar_observe("emulator-5690", &flag_secure)
+            .await
+    );
+
+    // Active host curtain must block retry immediately.
+    adapter
+        .privacy_curtain()
+        .set_device_curtain("emulator-5690", true);
+    assert!(
+        !adapter
+            .should_retry_sidecar_observe("emulator-5690", &s1_bracket_transition())
+            .await
+    );
+
+    // P2 defense-in-depth: authoritative detail.code prevents fallback into detail.error,
+    // and malformed delimiter after ')' is rejected.
+    assert_eq!(
+        crate::extract_embedded_policy_subcode(&json!({
+            "code": "hard_denied_app",
+            "error": "policy denied (window_offscreen_transition): active_window_bounds_exceed_viewport_tolerance"
+        })),
+        None
+    );
+    assert_eq!(
+        crate::extract_embedded_policy_subcode(&json!({
+            "error": "policy denied (window_offscreen_transition) trailing text"
+        })),
+        None
+    );
+    assert_eq!(
+        crate::extract_embedded_policy_subcode(&json!({
+            "error": "policy denied (window_offscreen_transition): active_window_bounds_exceed_viewport_tolerance"
+        })),
+        Some("window_offscreen_transition")
+    );
+
+    // P2 defense-in-depth: nested curtainSignals.locked: true must fail closed.
+    let mut nested_locked = s1_bracket_transition();
+    nested_locked.detail["curtainSignals"]["locked"] = json!(true);
+    adapter
+        .privacy_curtain()
+        .set_device_curtain("emulator-5690", false);
+    assert!(
+        !adapter
+            .should_retry_sidecar_observe("emulator-5690", &nested_locked)
+            .await
+    );
+}
+
+/// R1-P1 regression: host `PrivacyCurtainGate` activation or ABA toggle during
+/// `observe_sidecar_with_transition_retries` backoff must abort fail-closed without dispatching a
+/// second capture and must never return live AX elements.
+#[tokio::test(start_paused = true)]
+async fn sidecar_observe_retry_fails_closed_on_host_curtain_activation_and_aba_toggle() {
+    let transient = || {
+        let mut r = observation(json!([]));
+        r.detail["foregroundBundle"] = json!("com.android.settings");
+        r.detail["privacyCurtainActive"] = json!(true);
+        r.detail["secureScreenDetected"] = json!(true);
+        r.detail["surfaceAttested"] = json!(false);
+        r.detail["hasPasswordField"] = json!(false);
+        r.detail["curtainSignals"] = json!({
+            "customPinKeypad": false,
+            "locked": false,
+            "secureScreenDetected": true,
+            "tierBMaskUnresolvable": false,
+            "platform": {
+                "locked": false,
+                "reason": "security_scan_incomplete",
+                "s1DexSecureWindowPackages": [],
+                "s1DexWindowSecure": false,
+                "s1ForegroundBracketMismatch": false,
+                "s1WindowManagerFlagSecure": false,
+                "s2KeyguardOrBiometric": false,
+                "s3OmittedPasswordNode": false,
+                "s3SecurityScanIncomplete": true,
+                "s4BlackFrameWhileDisplayOn": false,
+                "transientTransition": false
+            }
+        });
+        r
+    };
+
+    // 1) Host EmergencyStop / hold raised during retry backoff -> aborts before 2nd capture.
+    let (adapter, _) = Goat2PhoneAdapter::with_mock_default();
+    let curtain = adapter.privacy_curtain();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_c = Arc::clone(&calls);
+    let curtain_c = Arc::clone(&curtain);
+    tokio::spawn(async move {
+        // discipline-allow: test-fixed-sleep virtual tokio clock (start_paused = true); orders curtain raise inside retry backoff
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        curtain_c.set_global_curtain(true);
+    });
+    let (receipt, _) = adapter
+        .observe_sidecar_with_transition_retries(
+            "emulator-5690",
+            4,
+            Duration::from_millis(200),
+            || {
+                calls_c.fetch_add(1, Ordering::SeqCst);
+                let f = transient();
+                async move { f }
+            },
+        )
+        .await;
+    assert_eq!(receipt.verdict, CommandVerdict::Refused);
+    assert_eq!(
+        receipt.error_code.as_deref(),
+        Some("privacy_curtain_active")
+    );
+    assert_eq!(receipt.detail["elements"], json!([]));
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "must not dispatch 2nd capture under curtain"
+    );
+
+    // 2) ABA toggle (false -> true -> false) during retry backoff -> aborts before 2nd capture.
+    let (adapter_aba, _) = Goat2PhoneAdapter::with_mock_default();
+    let curtain_aba = adapter_aba.privacy_curtain();
+    let calls_aba = Arc::new(AtomicUsize::new(0));
+    let calls_aba_c = Arc::clone(&calls_aba);
+    tokio::spawn(async move {
+        // discipline-allow: test-fixed-sleep virtual tokio clock (start_paused = true); orders ABA curtain toggle inside retry backoff
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        curtain_aba.set_device_curtain("emulator-5690", true);
+        curtain_aba.set_device_curtain("emulator-5690", false);
+    });
+    let (receipt_aba, _) = adapter_aba
+        .observe_sidecar_with_transition_retries(
+            "emulator-5690",
+            4,
+            Duration::from_millis(200),
+            || {
+                calls_aba_c.fetch_add(1, Ordering::SeqCst);
+                let f = transient();
+                async move { f }
+            },
+        )
+        .await;
+    assert_eq!(receipt_aba.verdict, CommandVerdict::Refused);
+    assert_eq!(
+        receipt_aba.error_code.as_deref(),
+        Some("privacy_curtain_active")
+    );
+    assert_eq!(
+        calls_aba.load(Ordering::SeqCst),
+        1,
+        "ABA toggle must abort before dispatching 2nd capture"
+    );
+
+    // 3) Clean recovery when no host curtain fires: attempt 0 transient -> attempt 1 clear.
+    let (adapter_ok, _) = Goat2PhoneAdapter::with_mock_default();
+    let calls_ok = Arc::new(AtomicUsize::new(0));
+    let calls_ok_c = Arc::clone(&calls_ok);
+    let (receipt_ok, _) = adapter_ok
+        .observe_sidecar_with_transition_retries(
+            "emulator-5690",
+            4,
+            Duration::from_millis(200),
+            || {
+                let n = calls_ok_c.fetch_add(1, Ordering::SeqCst);
+                let frame = if n == 0 {
+                    transient()
+                } else {
+                    let mut c = observation(labelled("Ready"));
+                    c.detail["surfaceAttested"] = json!(true);
+                    c
+                };
+                async move { frame }
+            },
+        )
+        .await;
+    assert_eq!(receipt_ok.verdict, CommandVerdict::Confirmed);
+    assert_eq!(calls_ok.load(Ordering::SeqCst), 2);
+}

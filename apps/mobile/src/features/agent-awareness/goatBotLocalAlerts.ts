@@ -6,6 +6,7 @@ import {
 } from "@goat2/client-runtime/goatBot";
 import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import { ThreadId, type EnvironmentId } from "@goat2/contracts";
+import type { ChannelAttentionEvent } from "@goat2/contracts/channel-bot-attention";
 import * as Notifications from "expo-notifications";
 import { AppState, Platform } from "react-native";
 import { Atom, AsyncResult, type AtomRegistry } from "effect/reactivity";
@@ -13,17 +14,19 @@ import { Atom, AsyncResult, type AtomRegistry } from "effect/reactivity";
 import { secureStore } from "../../persistence/namespaced-secure-store";
 import { serverEnvironment } from "../../state/server";
 import { channelEnvironment } from "../../state/channels";
-import { mobilePreferencesAtom } from "../../state/preferences";
+import { lockScreenPreviewOf, mobilePreferencesAtom } from "../../state/preferences";
 import { connectedEnvironmentIdsAtom, environmentPresentations } from "../../state/presentation";
 import { environmentThreadShells } from "../../state/threads";
 import { postAndroidLocalAlert } from "./androidNotifications";
 import { watchHostPhoneAlerts } from "./hostPhoneAlerts";
 import {
   claimAlertEvent,
+  formatPrivateLocalTitleBody,
   phoneAlertChannelId,
   phoneAlertCopy,
   phoneAlertNotification,
   phoneShowsAlert,
+  type LockScreenPreview,
   type PhoneAlert,
 } from "./phoneAlerts";
 import { promptForNotificationsOnce, type PromptOutcome } from "./notificationPermissionPrompt";
@@ -38,6 +41,45 @@ const localAlertsOn = (registry: AtomRegistry.AtomRegistry) => {
   const preferences = registry.get(mobilePreferencesAtom);
   return AsyncResult.isSuccess(preferences) && preferences.value.goatBotLocalAlerts !== false;
 };
+
+const lockScreenPreview = (registry: AtomRegistry.AtomRegistry): LockScreenPreview =>
+  lockScreenPreviewOf(registry.get(mobilePreferencesAtom));
+
+/** The older feed's kinds as the alert kinds the shared wording knows. */
+const attentionAlertKind = (kind: ChannelAttentionEvent["kind"]) =>
+  kind === "failed" ? "turn_failed" : kind === "finished" ? "turn_completed" : "needs_you";
+
+/**
+ * The older feed's local alert: its words come from formatPrivateLocalTitleBody like every other local alert, and its
+ * data keeps only the opaque ids that tap routing and cross-device dismissal read (notificationPayload.ts,
+ * notificationDismissSync.ts), never the request object the feed carries.
+ */
+export function botAttentionLocalAlert(
+  environmentId: EnvironmentId,
+  event: ChannelAttentionEvent,
+  mode: LockScreenPreview,
+  locale: string,
+) {
+  const requestId = event.requestId ?? event.request?.requestId;
+  const threadId = event.request?.threadId;
+  return {
+    identifier: environmentId + ":" + event.eventId,
+    ...formatPrivateLocalTitleBody(
+      mode,
+      { kind: attentionAlertKind(event.kind), heading: goatBotAttentionTitle(event) },
+      phoneAlertCopy(locale),
+    ),
+    data: {
+      kind: "goat-bot-attention",
+      environmentId,
+      botId: event.botId,
+      taskId: event.taskId,
+      generation: event.generation,
+      ...(requestId === undefined ? {} : { requestId }),
+      ...(threadId === undefined ? {} : { threadId }),
+    },
+  };
+}
 
 /**
  * While the person is in the app no alert drops over it (owner 2026-12-12): the app already shows replies, finished
@@ -96,15 +138,16 @@ function watchComputerAlerts(
     if (!phoneShowsAlert(alert, { appActive: inApp(), pushRegistered })) return;
     if (stopped || inApp() || !(await Notifications.getPermissionsAsync()).granted) return;
     if (!claimAlertEvent(alert.eventId)) return;
-    // One keyed read: the thread's title and the answer this phone already holds, without a request.
+    // One keyed read: the thread's title, without a request.
     const thread = registry.get(
       environmentThreadShells.quietThreadShellAtom(scopeThreadRef(environmentId, ThreadId.make(alert.threadId))),
     );
     const notification = phoneAlertNotification(
       environmentId,
       alert,
-      { title: thread?.title ?? "", cachedAnswer: thread?.source.latestAnswerExcerpt },
+      { title: thread?.title ?? "" },
       phoneAlertCopy(locale()),
+      lockScreenPreview(registry),
     );
     await Notifications.scheduleNotificationAsync({
       identifier: notification.identifier,
@@ -190,22 +233,19 @@ export function startMobileBotAttention(
                   )
                 )
                   return;
-                const data = {
-                  kind: "goat-bot-attention",
+                const { identifier, title, body, data } = botAttentionLocalAlert(
                   environmentId,
-                  taskId: event.taskId,
-                  botId: event.botId,
-                  generation: event.generation,
-                  ...(event.request === undefined ? {} : { request: event.request }),
-                  ...(event.requestId === undefined ? {} : { requestId: event.requestId }),
-                };
-                const identifier = environmentId + ":" + event.eventId;
-                const title = goatBotAttentionTitle(event);
-                if (Platform.OS === "android" && postAndroidLocalAlert(identifier, title, data))
+                  event,
+                  lockScreenPreview(registry),
+                  locale(),
+                );
+                // The native Android path has a title line only.
+                const line = body.length === 0 ? title : title + " · " + body;
+                if (Platform.OS === "android" && postAndroidLocalAlert(identifier, line, data))
                   return;
                 await Notifications.scheduleNotificationAsync({
                   identifier,
-                  content: { title, data },
+                  content: { title, ...(body.length === 0 ? {} : { body }), data },
                   trigger: null,
                 });
               },

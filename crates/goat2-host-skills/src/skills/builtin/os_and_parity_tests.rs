@@ -469,12 +469,22 @@ fn phone_use_skill_is_registered_loadable_and_covers_safety_and_recipes() {
         "semclipboard",
         "await phone.describe()",
         "portrait_upside_down",
+        "screen.emitImage",
+        "screenshotsDropped",
     ] {
         assert!(
             combined.contains(required),
             "phone-use skill/reference missing `{required}`"
         );
     }
+    assert!(
+        PHONE_USE_SKILL_MD.contains("screen.emitImage"),
+        "phone-use SKILL.md must document screen.emitImage for multi-screenshot cells"
+    );
+    assert!(
+        PHONE_USE_REFERENCE_MD.contains("screen.emitImage"),
+        "references/phone.md must document screen.emitImage for multi-screenshot cells"
+    );
     assert!(
         !combined.contains("agent-device"),
         "retired external agent-device CLI must not appear in phone-use skill/reference"

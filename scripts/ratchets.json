@@ -18,7 +18,7 @@
       "description": ".unwrap() and .expect( calls in production Rust under crates/*/src: test files, #[cfg(test)] code and modules, comments and strings excluded (scripts/lib/ratchet-source.ts)"
     },
     "unwired-stub-placeholders": {
-      "max": 27,
+      "max": 16,
       "description": "Unwired placeholder text and null snapshots"
     },
     "file-lines-over-1000": {

@@ -163,15 +163,6 @@ impl Service {
         }
         if path == "thread.send_attachments" {
             let decoded: api::ThreadSendAttachmentsArgs = decode_or_invalid!(args.clone(), e, Some);
-            // Only the caller's own thread (lane E: two thread locks are never taken), refused
-            // here before the host is asked or a key is reserved.
-            if decoded
-                .thread_id
-                .as_ref()
-                .is_some_and(|t| t != &caller.thread_id)
-            {
-                return Some(Unshipped::CrossThreadAttachment.surface());
-            }
             if let Err(error) = self
                 .host
                 .authorize_thread_send_attachments(caller, &decoded)

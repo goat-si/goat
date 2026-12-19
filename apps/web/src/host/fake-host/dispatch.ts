@@ -442,6 +442,12 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
       return;
     }
     // list_refs is a read like the real host's: answered afresh, never kept in the dedupe cache.
+    // Bot API reads and key issuance bypass the dedupe cache, as on the host. In particular the
+    // one-time plaintext key is never retained in the fake host's command results.
+    if (frame.type === "bot_api") {
+      this.emit({ ...this.run(frame), reqId: frame.reqId });
+      return;
+    }
     if (frame.type === "terminal_list" || frame.type === "terminal_close" || frame.type === "terminal_clear"
       || frame.type === "list_refs") {
       this.emit({ ...this.run(frame), reqId: frame.reqId });

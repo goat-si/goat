@@ -481,7 +481,7 @@ impl RemoteDispatchService {
             // old run ends are not replayed.
             let mut binding = binding;
             if binding.completion_seq.is_none()
-                && completion_wakes(binding.notify_on_completion, binding.report_delivery)
+                && completion_delivered(binding.notify_on_completion, binding.report_delivery)
             {
                 binding.completion_seq = legacy_resume_seq(host, &binding.thread_id);
             }
@@ -521,7 +521,8 @@ impl RemoteDispatchService {
                 }
             }
             if launcher_card.is_some() {
-                let wakes = completion_wakes(binding.notify_on_completion, binding.report_delivery);
+                let wakes =
+                    completion_delivered(binding.notify_on_completion, binding.report_delivery);
                 // As for a remote origin: an opted-out binding with no saved position starts at
                 // the log's end.
                 let resume = binding.completion_seq.or_else(|| {

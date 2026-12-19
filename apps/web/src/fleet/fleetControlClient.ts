@@ -315,9 +315,71 @@ export async function stepDownFleetHome(
   return parseHubMutationResult(body, targetNodeId ?? "");
 }
 
+export interface FleetVoterMutationOptions {
+  readonly confirmShrink?: boolean;
+}
+
+export interface FleetVoterMutationResult {
+  readonly voterNodeIds: ReadonlyArray<string>;
+  readonly learnerNodeIds: ReadonlyArray<string>;
+  readonly previousVoterNodeIds: ReadonlyArray<string>;
+  readonly changed: boolean;
+}
+
+function parseVoterMutationResult(body: unknown, fallbackVoterIds: ReadonlyArray<string>): FleetVoterMutationResult {
+  const obj = body !== null && typeof body === "object" ? (body as Record<string, unknown>) : {};
+  const payload =
+    obj.value !== undefined && obj.value !== null && typeof obj.value === "object"
+      ? (obj.value as Record<string, unknown>)
+      : obj;
+  const readIds = (raw: unknown): ReadonlyArray<string> =>
+    Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string" && x.trim().length > 0) : [];
+  const voterNodeIds = readIds(payload.voterNodeIds);
+  return {
+    voterNodeIds: voterNodeIds.length > 0 ? voterNodeIds : fallbackVoterIds,
+    learnerNodeIds: readIds(payload.learnerNodeIds),
+    previousVoterNodeIds: readIds(payload.previousVoterNodeIds),
+    changed: payload.changed === true,
+  };
+}
+
+/** Updates the Raft voter set (`1`, `3`, or `5` machines) via `POST /api/fleet/voters`. */
+export async function mutateFleetVoters(
+  config: FleetHostHttpConfig,
+  voterNodeIds: ReadonlyArray<string>,
+  options: FleetVoterMutationOptions = {},
+  fetchImpl: FetchLike = globalThis.fetch,
+): Promise<FleetVoterMutationResult> {
+  if (typeof fetchImpl !== "function") {
+    throw new Error("Host HTTP transport unavailable");
+  }
+  const res = await fetchImpl(`${config.baseUrl}/api/fleet/voters`, {
+    method: "POST",
+    headers: authHeaders(config.token, true),
+    body: JSON.stringify({
+      voterNodeIds,
+      ...(options.confirmShrink ? { confirmShrink: true } : {}),
+    }),
+  });
+  let body: unknown = null;
+  try {
+    body = await res.json();
+  } catch {
+    body = null;
+  }
+  if (!res.ok || (body !== null && typeof body === "object" && ["error", "needs_human"].includes(String((body as Record<string, unknown>).status)))) {
+    throw new Error(extractMutationError(body, res.status));
+  }
+  return parseVoterMutationResult(body, voterNodeIds);
+}
+
 export interface LiveFleetHubCallbacks {
   readonly onSetHome: (machine: FleetMachine, options?: FleetHubMutationOptions) => Promise<FleetHubMutationResult>;
   readonly onStepDown: (targetNodeId?: string) => Promise<FleetHubMutationResult>;
+  readonly onSetVoters: (
+    voterNodeIds: ReadonlyArray<string>,
+    options?: FleetVoterMutationOptions,
+  ) => Promise<FleetVoterMutationResult>;
 }
 
 /**
@@ -330,6 +392,7 @@ export function resolveLiveFleetHubCallbacks(): LiveFleetHubCallbacks | null {
   return {
     onSetHome: (machine, options) => mutateFleetHome(httpConfig, machine.status.machine.nodeId, options),
     onStepDown: (targetNodeId) => stepDownFleetHome(httpConfig, targetNodeId),
+    onSetVoters: (voterNodeIds, options) => mutateFleetVoters(httpConfig, voterNodeIds, options),
   };
 }
 
