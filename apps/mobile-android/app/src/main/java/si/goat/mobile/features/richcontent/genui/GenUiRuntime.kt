@@ -91,16 +91,27 @@ fun interpolateGenUiTemplate(
     template: String,
     values: Map<String, GenUiStateValue>,
 ): String {
-    val rendered = TEMPLATE_TOKEN_REGEX.replace(template) { match ->
-        val key = match.groupValues[1]
-        formatStateScalar(ownStateValue(values, key))
+    // Same output as RN (replace every token, strip control chars, keep the first 8,192 chars), built
+    // piece by piece so a template of many tokens never allocates more than the cap.
+    val out = StringBuilder()
+    var cursor = 0
+    for (match in TEMPLATE_TOKEN_REGEX.findAll(template)) {
+        if (out.length >= MAX_INTERPOLATED_CHARS) break
+        appendCapped(out, stripControlChars(template.substring(cursor, match.range.first)), MAX_INTERPOLATED_CHARS)
+        appendCapped(out, stripControlChars(formatStateScalar(ownStateValue(values, match.groupValues[1]))), MAX_INTERPOLATED_CHARS)
+        cursor = match.range.last + 1
     }
-    val sanitized = stripControlChars(rendered)
-    return if (sanitized.length > MAX_INTERPOLATED_CHARS) {
-        sanitized.substring(0, MAX_INTERPOLATED_CHARS)
-    } else {
-        sanitized
+    if (out.length < MAX_INTERPOLATED_CHARS) {
+        appendCapped(out, stripControlChars(template.substring(cursor)), MAX_INTERPOLATED_CHARS)
     }
+    return out.toString()
+}
+
+/** Appends [piece] to [out] without passing [cap] chars (RN's `slice(0, cap)` cuts by UTF-16 unit too). */
+private fun appendCapped(out: StringBuilder, piece: String, cap: Int) {
+    val room = cap - out.length
+    if (room <= 0) return
+    if (piece.length <= room) out.append(piece) else out.append(piece, 0, room)
 }
 
 private fun isTruthyValue(value: GenUiStateValue?): Boolean = when (value) {
@@ -181,11 +192,18 @@ private fun evalComputed(
         GenUiStateValue.Number(acc)
     }
     GenUiComputedOp.JOIN -> {
-        val joined = sourceValues
-            .map { formatStateScalar(it) }
-            .filter { it.isNotEmpty() }
-            .joinToString(separator ?: ", ")
-        GenUiStateValue.Str(joined)
+        val joiner = separator ?: ", "
+        val out = StringBuilder()
+        var first = true
+        for (value in sourceValues) {
+            if (out.length >= MAX_COMPUTED_STRING_CHARS) break
+            val text = formatStateScalar(value)
+            if (text.isEmpty()) continue
+            if (!first) appendCapped(out, joiner, MAX_COMPUTED_STRING_CHARS)
+            appendCapped(out, text, MAX_COMPUTED_STRING_CHARS)
+            first = false
+        }
+        GenUiStateValue.Str(out.toString())
     }
     GenUiComputedOp.NOT -> GenUiStateValue.Bool(!isTruthyValue(sourceValues.firstOrNull()))
     GenUiComputedOp.EQUALS -> GenUiStateValue.Bool(

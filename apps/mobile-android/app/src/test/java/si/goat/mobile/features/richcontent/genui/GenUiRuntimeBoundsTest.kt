@@ -27,4 +27,52 @@ class GenUiRuntimeBoundsTest {
         assertEquals(4_096, y.length)
         assertTrue(y.all { it == 'a' })
     }
+
+    // The reviewer's input: 12 chained 8-way joins on one key would need 8^12 chars uncapped.
+    @Test
+    fun chainedJoinsOnOneKeyStayBounded() {
+        val spec = card("a", List(12) { joinX("x") })
+        val x = (evaluateGenUiBindings(spec, createGenUiCardState(spec)).values["x"] as GenUiStateValue.Str).value
+        assertEquals(MAX_COMPUTED_STRING_CHARS, x.length)
+    }
+
+    @Test
+    fun aShortJoinIsUnchanged() {
+        val spec = card(
+            "b",
+            listOf("""{"kind":"computed","targetKey":"y","op":"join","sourceKeys":["x","missing","x"]}"""),
+        )
+        assertEquals(GenUiStateValue.Str("b, b"), evaluateGenUiBindings(spec, createGenUiCardState(spec)).values["y"])
+    }
+
+    /** RN runtime.ts:64-74 written the direct way, as the reference for the incremental Kotlin build. */
+    private fun rnInterpolate(template: String, values: Map<String, GenUiStateValue>): String {
+        val rendered = Regex("""\{\{\s*([A-Za-z0-9_.-]{1,64})\s*\}\}""").replace(template) { m ->
+            when (val v = values[m.groupValues[1]]) {
+                is GenUiStateValue.Str -> v.value
+                is GenUiStateValue.Number -> v.value.toLong().toString()
+                else -> ""
+            }
+        }
+        val sanitized = rendered.replace(Regex("[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]"), "")
+        return if (sanitized.length > MAX_INTERPOLATED_CHARS) sanitized.substring(0, MAX_INTERPOLATED_CHARS) else sanitized
+    }
+
+    @Test
+    fun interpolationMatchesRnAndNeverPassesTheCap() {
+        val long = "z".repeat(4_000) + "\u0001" + "q".repeat(96)
+        val values = mapOf("v" to GenUiStateValue.Str(long), "n" to GenUiStateValue.Number(7.0))
+        val templates = listOf(
+            "Hello {{ v }}!",
+            "{{n}} items, {{missing}} gone \u0007bell",
+            "{{v}}".repeat(800),
+            "a{{v}}b{{v}}c{{v}}d",
+            "x".repeat(8_191) + "{{n}}{{n}}",
+        )
+        for (template in templates) {
+            val got = interpolateGenUiTemplate(template, values)
+            assertEquals(rnInterpolate(template, values), got)
+            assertTrue(got.length <= MAX_INTERPOLATED_CHARS)
+        }
+    }
 }

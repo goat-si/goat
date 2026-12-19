@@ -30,6 +30,12 @@ const val MAX_HEADING_LEVEL: Int = 3
 const val MAX_JSON_DEPTH: Int = 64
 const val MAX_INTERPOLATED_CHARS: Int = 8_192
 
+/**
+ * Longest string a computed `join` binding stores. RN runtime.ts:129-133 has no cap, so chained joins on one
+ * key grow the value up to 16-fold per binding (128 bindings allowed); Kotlin stops at the state string bound.
+ */
+const val MAX_COMPUTED_STRING_CHARS: Int = MAX_STRING_CHARS
+
 const val GENUI_NODE_TYPE_COUNT: Int = 22
 const val GENUI_STATE_BINDING_COUNT: Int = 5
 const val GENUI_INTENT_KIND_COUNT: Int = 8
