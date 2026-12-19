@@ -26,7 +26,6 @@ import si.goat.mobile.core.GitBranchPage
 import si.goat.mobile.core.GitBranchRef
 import si.goat.mobile.core.GitChangedFile
 import si.goat.mobile.core.GitHostCalls
-import si.goat.mobile.core.GitLinkedPullRequest
 import si.goat.mobile.core.GitPullOutcome
 import si.goat.mobile.core.GitPullOutcomeStatus
 import si.goat.mobile.core.GitRefKind
@@ -36,7 +35,6 @@ import si.goat.mobile.core.GitStackedActionRequest
 import si.goat.mobile.core.GitThreadCapabilities
 import si.goat.mobile.core.GitThreadStatusSnapshot
 import si.goat.mobile.core.GitWorktreeMutationOutcome
-import si.goat.mobile.features.pullrequests.data.PullRequestCoreCalls
 import si.goat.mobile.navigation.GoatThreadRef
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -66,7 +64,7 @@ class GitActionRunnerSurvivalTest {
             stackedActionGate = pushGate,
         )
         val screenScope = CoroutineScope(SupervisorJob() + testDispatcher)
-        val controller = GitOverviewController(ref, host, screenScope, prCalls = host)
+        val controller = GitOverviewController(ref, host, screenScope)
         controller.load()
         advanceUntilIdle()
 
@@ -105,7 +103,7 @@ class GitActionRunnerSurvivalTest {
             stackedActionGate = prGate,
         )
         val screenScope = CoroutineScope(SupervisorJob() + testDispatcher)
-        val controller = GitOverviewController(ref, host, screenScope, prCalls = host)
+        val controller = GitOverviewController(ref, host, screenScope)
         controller.load()
         advanceUntilIdle()
 
@@ -134,7 +132,7 @@ class GitActionRunnerSurvivalTest {
             pullGate = pullGate,
         )
         val screenScope = CoroutineScope(SupervisorJob() + testDispatcher)
-        val controller = GitOverviewController(ref, host, screenScope, prCalls = host)
+        val controller = GitOverviewController(ref, host, screenScope)
         controller.load()
         advanceUntilIdle()
 
@@ -156,82 +154,6 @@ class GitActionRunnerSurvivalTest {
         assertNull(GitActionStateStore.operationLabelFor(ref))
         assertEquals("Pulled latest on feat/work", GitActionStateStore.notificationFor(ref)?.title?.resolveEnglish())
         assertTrue((GitActionStateStore.state.value.statusRevisions[ref] ?: 0L) >= 1L)
-    }
-
-    @Test
-    fun overviewPullRequestMutationsSurviveScreenScopeCancellation() = runTest(testDispatcher) {
-        val samplePr = GitLinkedPullRequest(
-            host = "github.com",
-            repository = "goat-si/goat",
-            number = 42,
-            url = "https://github.com/goat-si/goat/pull/42",
-            title = "Sample PR",
-            state = "open",
-            isWatching = false,
-        )
-
-        // Link failure survives screen cancellation and records failure in store without invoking dead alert.
-        val linkGate = CompletableDeferred<CoreValueResult<GitThreadStatusSnapshot>>()
-        val host = SuspendingGitHostCalls(
-            status = defaultReadyStatus().copy(linkedPullRequests = listOf(samplePr)),
-            linkPrGate = linkGate,
-        )
-        val linkScope = CoroutineScope(SupervisorJob() + testDispatcher)
-        val linkController = GitOverviewController(ref, host, linkScope, prCalls = host)
-        linkController.load()
-        advanceUntilIdle()
-
-        var alertCount = 0
-        linkController.linkPullRequest("#99") { _, _ -> alertCount += 1 }
-        runCurrent()
-        assertEquals(1, host.linkPrCallsStarted)
-        linkScope.cancel()
-        linkGate.complete(CoreValueResult.Failure("PR #99 not found"))
-        advanceUntilIdle()
-
-        assertEquals(1, host.linkPrCallsCompleted)
-        assertEquals(0, alertCount)
-        assertNull(GitActionStateStore.operationLabelFor(ref))
-        assertEquals("PR #99 not found", GitActionStateStore.notificationFor(ref)?.description?.resolveEnglish())
-        assertTrue(GitActionStateStore.notificationFor(ref)?.isError == true)
-
-        // Unlink success survives screen cancellation.
-        val unlinkGate = CompletableDeferred<CoreValueResult<GitThreadStatusSnapshot>>()
-        host.unlinkPrGate = unlinkGate
-        val unlinkScope = CoroutineScope(SupervisorJob() + testDispatcher)
-        val unlinkController = GitOverviewController(ref, host, unlinkScope, prCalls = host)
-        unlinkController.load()
-        advanceUntilIdle()
-
-        unlinkController.unlinkPullRequest(samplePr) { _, _ -> alertCount += 1 }
-        runCurrent()
-        assertEquals(1, host.unlinkPrCallsStarted)
-        unlinkScope.cancel()
-        unlinkGate.complete(CoreValueResult.Success(defaultReadyStatus().copy(linkedPullRequests = emptyList())))
-        advanceUntilIdle()
-
-        assertEquals(1, host.unlinkPrCallsCompleted)
-        assertNull(GitActionStateStore.operationLabelFor(ref))
-
-        // Watch toggle failure survives screen cancellation.
-        val watchGate = CompletableDeferred<CoreValueResult<GitThreadStatusSnapshot>>()
-        host.watchPrGate = watchGate
-        val watchScope = CoroutineScope(SupervisorJob() + testDispatcher)
-        val watchController = GitOverviewController(ref, host, watchScope, prCalls = host)
-        watchController.load()
-        advanceUntilIdle()
-
-        watchController.toggleWatchPullRequest(samplePr) { _, _ -> alertCount += 1 }
-        runCurrent()
-        assertEquals(1, host.watchPrCallsStarted)
-        watchScope.cancel()
-        watchGate.complete(CoreValueResult.Failure("Watch RPC unavailable"))
-        advanceUntilIdle()
-
-        assertEquals(1, host.watchPrCallsCompleted)
-        assertEquals(0, alertCount)
-        assertNull(GitActionStateStore.operationLabelFor(ref))
-        assertEquals("Watch RPC unavailable", GitActionStateStore.notificationFor(ref)?.description?.resolveEnglish())
     }
 
     @Test
@@ -436,8 +358,8 @@ class GitActionRunnerSurvivalTest {
 
         val scopeA = CoroutineScope(SupervisorJob() + testDispatcher)
         val scopeB = CoroutineScope(SupervisorJob() + testDispatcher)
-        val controllerA = GitOverviewController(refA, hostA, scopeA, prCalls = hostA)
-        val controllerB = GitOverviewController(refB, hostB, scopeB, prCalls = hostB)
+        val controllerA = GitOverviewController(refA, hostA, scopeA)
+        val controllerB = GitOverviewController(refB, hostB, scopeB)
         controllerA.load()
         controllerB.load()
         advanceUntilIdle()
@@ -495,19 +417,13 @@ private class SuspendingGitHostCalls(
     var createBranchGate: CompletableDeferred<CoreValueResult<GitBranchMutationOutcome>>? = null,
     var createWorktreeGate: CompletableDeferred<CoreValueResult<GitWorktreeMutationOutcome>>? = null,
     var switchBranchGate: CompletableDeferred<CoreValueResult<GitBranchMutationOutcome>>? = null,
-    var linkPrGate: CompletableDeferred<CoreValueResult<GitThreadStatusSnapshot>>? = null,
-    var unlinkPrGate: CompletableDeferred<CoreValueResult<GitThreadStatusSnapshot>>? = null,
-    var watchPrGate: CompletableDeferred<CoreValueResult<GitThreadStatusSnapshot>>? = null,
-) : GitHostCalls, PullRequestCoreCalls {
+) : GitHostCalls {
     var stackedCallsStarted = 0; var stackedCallsCompleted = 0
     var pullCallsStarted = 0; var pullCallsCompleted = 0
     var listBranchesCallsStarted = 0
     var createBranchCallsStarted = 0; var createBranchCallsCompleted = 0
     var createWorktreeCallsStarted = 0; var createWorktreeCallsCompleted = 0
     var switchBranchCallsStarted = 0; var switchBranchCallsCompleted = 0
-    var linkPrCallsStarted = 0; var linkPrCallsCompleted = 0
-    var unlinkPrCallsStarted = 0; var unlinkPrCallsCompleted = 0
-    var watchPrCallsStarted = 0; var watchPrCallsCompleted = 0
 
     override suspend fun loadGitStatus(environmentId: String, threadId: String, refresh: Boolean) =
         CoreValueResult.Success(status)
@@ -569,36 +485,6 @@ private class SuspendingGitHostCalls(
         val result = createWorktreeGate?.await()
             ?: CoreValueResult.Success(GitWorktreeMutationOutcome(newBranch, "/wt/$newBranch", status))
         createWorktreeCallsCompleted += 1
-        return result
-    }
-
-    /** A successful gate also becomes the status the follow-up refresh reads, as the host would report it. */
-    private suspend fun awaitPrGate(gate: CompletableDeferred<CoreValueResult<GitThreadStatusSnapshot>>?): CoreValueResult<Unit> =
-        when (val result = gate?.await() ?: CoreValueResult.Success(status)) {
-            is CoreValueResult.Success -> { status = result.value; CoreValueResult.Success(Unit) }
-            is CoreValueResult.Failure -> result
-        }
-
-    override suspend fun linkThreadPullRequest(environmentId: String, threadId: String, input: String): CoreValueResult<Unit> {
-        linkPrCallsStarted += 1
-        val result = awaitPrGate(linkPrGate)
-        linkPrCallsCompleted += 1
-        return result
-    }
-
-    override suspend fun unlinkThreadPullRequest(environmentId: String, threadId: String, url: String): CoreValueResult<Unit> {
-        unlinkPrCallsStarted += 1
-        val result = awaitPrGate(unlinkPrGate)
-        unlinkPrCallsCompleted += 1
-        return result
-    }
-
-    override suspend fun setThreadPullRequestWatch(
-        environmentId: String, threadId: String, url: String, watching: Boolean,
-    ): CoreValueResult<Unit> {
-        watchPrCallsStarted += 1
-        val result = awaitPrGate(watchPrGate)
-        watchPrCallsCompleted += 1
         return result
     }
 }

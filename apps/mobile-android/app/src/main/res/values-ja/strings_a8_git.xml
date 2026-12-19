@@ -39,8 +39,6 @@
     <string name="a8_git_dismiss_message">メッセージを閉じる</string>
     <string name="a8_git_dismiss">閉じる</string>
     <string name="a8_git_continue">続行</string>
-    <string name="a8_git_copy_link">リンクをコピー</string>
-    <string name="a8_git_open_in_browser">ブラウザで開く</string>
     <string name="a8_git_cancel">キャンセル</string>
     <!-- Copy RN does not wrap in gt(); stays English in every locale. -->
     <!-- RN untranslated (gitPullAvailability.ts:9) -->
@@ -217,44 +215,12 @@
     <string name="a8_git_op_creating_branch">Creating branch</string>
     <!-- RN untranslated (use-selected-thread-git-actions.ts) -->
     <string name="a8_git_op_creating_worktree">Creating worktree</string>
-    <!-- RN untranslated (useLinkedPullRequestActions.ts) -->
-    <string name="a8_git_op_linking_cr">Linking %1$s</string>
-    <!-- RN untranslated (useLinkedPullRequestActions.ts) -->
-    <string name="a8_git_op_unlinking_cr">Unlinking %1$s</string>
-    <!-- RN untranslated (useLinkedPullRequestActions.ts) -->
-    <string name="a8_git_op_watching_pr">Watching pull request</string>
-    <!-- RN untranslated (useLinkedPullRequestActions.ts) -->
-    <string name="a8_git_op_stopping_watch">Stopping watch</string>
-    <!-- RN untranslated (useLinkedPullRequestActions.ts) -->
-    <string name="a8_git_err_link_cr">Couldn\'t link this %1$s</string>
-    <!-- RN untranslated (useLinkedPullRequestActions.ts) -->
-    <string name="a8_git_err_unlink_cr">Couldn\'t unlink this %1$s</string>
-    <!-- RN untranslated (useLinkedPullRequestActions.ts) -->
-    <string name="a8_git_err_change_watching">Couldn\'t change watching</string>
     <!-- RN untranslated (use-vcs-action-state.ts:108) -->
     <string name="a8_git_progress_running_for">Running for %1$ds</string>
     <!-- RN untranslated (GitActionProgressOverlay.tsx) -->
     <string name="a8_git_progress_open_cr">Open %1$s</string>
     <!-- RN untranslated (GitOverviewSheet.tsx:355) -->
     <string name="a8_git_linked_crs">Linked %1$s</string>
-    <!-- RN untranslated (LinkedPullRequestList.tsx) -->
-    <string name="a8_git_pr_waiting_host_state">Waiting for host state</string>
-    <!-- RN untranslated (LinkedPullRequestList.tsx) -->
-    <string name="a8_git_pr_waiting_host_state_lower">waiting for host state</string>
-    <!-- RN untranslated (LinkedPullRequestList.tsx) -->
-    <string name="a8_git_pr_a11y_conflicts">conflicts</string>
-    <!-- RN untranslated (LinkedPullRequestList.tsx) -->
-    <string name="a8_git_pr_a11y_stack_of">stack of %1$d</string>
-    <!-- RN untranslated (LinkedPullRequestList.tsx) -->
-    <string name="a8_git_pr_a11y_watching">watching</string>
-    <!-- RN untranslated (LinkedPullRequestList.tsx) -->
-    <string name="a8_git_stop_watching">Stop watching</string>
-    <!-- RN untranslated (LinkedPullRequestList.tsx) -->
-    <string name="a8_git_watch_for_changes">Watch for changes</string>
-    <!-- RN untranslated (LinkedPullRequestList.tsx) -->
-    <string name="a8_git_dismiss_from_thread">Dismiss from thread</string>
-    <!-- RN untranslated (LinkedPullRequestList.tsx) -->
-    <string name="a8_git_unlink_from_thread">Unlink from thread</string>
     <!-- RN untranslated (useLinkedPullRequestActions.ts:91) -->
     <string name="a8_git_link_dialog_prompt">Paste a %1$s URL, or enter 123 / #123 for this thread\'s repository.</string>
     <!-- RN untranslated (useLinkedPullRequestActions.ts:94) -->

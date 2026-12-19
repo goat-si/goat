@@ -20,7 +20,6 @@ import si.goat.mobile.R
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.GitBranchMutationOutcome
 import si.goat.mobile.core.GitHostCalls
-import si.goat.mobile.core.GitLinkedPullRequest
 import si.goat.mobile.core.GitPullOutcome
 import si.goat.mobile.core.GitPullOutcomeStatus
 import si.goat.mobile.core.GitRefKind
@@ -29,7 +28,6 @@ import si.goat.mobile.core.GitStackedActionOutcome
 import si.goat.mobile.core.GitStackedActionRequest
 import si.goat.mobile.core.GitThreadStatusSnapshot
 import si.goat.mobile.core.GitWorktreeMutationOutcome
-import si.goat.mobile.features.pullrequests.data.PullRequestCoreCalls
 import si.goat.mobile.navigation.GoatThreadRef
 
 /**
@@ -403,71 +401,6 @@ class GitThreadActionRunner internal constructor(
             }
             store.updateTrackedOperation(ref, token, GitText.Res(R.string.a8_git_op_running_source_control))
             executeStackedAction(gitHostCalls, GitStackedActionRequest(action = action))
-        }
-    }
-
-    fun linkPullRequest(
-        prCalls: PullRequestCoreCalls,
-        gitHostCalls: GitHostCalls,
-        reference: String,
-        terminology: ChangeRequestTerminology,
-    ): Deferred<CoreValueResult<GitThreadStatusSnapshot?>> = runPrMutation(
-        gitHostCalls = gitHostCalls,
-        operationLabel = GitText.Res(R.string.a8_git_op_linking_cr, terminology.singular),
-        failureTitle = GitText.Res(R.string.a8_git_err_link_cr, terminology.singular),
-    ) {
-        prCalls.linkThreadPullRequest(ref.environmentId, ref.threadId, reference)
-    }
-
-    fun unlinkPullRequest(
-        prCalls: PullRequestCoreCalls,
-        gitHostCalls: GitHostCalls,
-        pr: GitLinkedPullRequest,
-        terminology: ChangeRequestTerminology,
-    ): Deferred<CoreValueResult<GitThreadStatusSnapshot?>> = runPrMutation(
-        gitHostCalls = gitHostCalls,
-        operationLabel = GitText.Res(R.string.a8_git_op_unlinking_cr, terminology.singular),
-        failureTitle = GitText.Res(R.string.a8_git_err_unlink_cr, terminology.singular),
-    ) {
-        prCalls.unlinkThreadPullRequest(ref.environmentId, ref.threadId, pr.url)
-    }
-
-    fun setPullRequestWatching(
-        prCalls: PullRequestCoreCalls,
-        gitHostCalls: GitHostCalls,
-        pr: GitLinkedPullRequest,
-        watching: Boolean,
-    ): Deferred<CoreValueResult<GitThreadStatusSnapshot?>> = runPrMutation(
-        gitHostCalls = gitHostCalls,
-        operationLabel = GitText.Res(
-            if (watching) R.string.a8_git_op_watching_pr else R.string.a8_git_op_stopping_watch,
-        ),
-        failureTitle = GitText.Res(R.string.a8_git_err_change_watching),
-    ) {
-        prCalls.setThreadPullRequestWatch(ref.environmentId, ref.threadId, pr.url, watching)
-    }
-
-    private fun runPrMutation(
-        gitHostCalls: GitHostCalls,
-        operationLabel: GitText,
-        failureTitle: GitText,
-        call: suspend () -> CoreValueResult<Unit>,
-    ): Deferred<CoreValueResult<GitThreadStatusSnapshot?>> = runTracked(
-        label = operationLabel,
-        failureTitle = failureTitle,
-    ) {
-        when (val result = call()) {
-            is CoreValueResult.Success -> {
-                val refreshed = gitHostCalls.loadGitStatus(ref.environmentId, ref.threadId, refresh = true)
-                val status = (refreshed as? CoreValueResult.Success)?.value
-                if (status != null) store.recordLatestStatus(ref, status)
-                store.bumpStatusRevision(ref)
-                CoreValueResult.Success(status)
-            }
-            is CoreValueResult.Failure -> {
-                store.showError(ref, result.message, title = failureTitle)
-                result
-            }
         }
     }
 

@@ -41,7 +41,6 @@ import kotlinx.coroutines.launch
 import si.goat.mobile.R
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.GitHostCalls
-import si.goat.mobile.core.GitLinkedPullRequest
 import si.goat.mobile.core.GitStackedAction
 import si.goat.mobile.core.GitStackedActionRequest
 import si.goat.mobile.core.GitThreadStatusSnapshot
@@ -51,7 +50,10 @@ import si.goat.mobile.features.domainkit.DomainHeaderIconButton
 import si.goat.mobile.features.domainkit.DomainListRow
 import si.goat.mobile.features.domainkit.DomainRowDivider
 import si.goat.mobile.features.domainkit.DomainSection
-import si.goat.mobile.features.pullrequests.data.PullRequestCoreCalls
+import si.goat.mobile.features.pullrequests.thread.LinkedPullRequestRow
+import si.goat.mobile.features.pullrequests.thread.ThreadPullRequestsStateHolder
+import si.goat.mobile.features.pullrequests.ui.rememberRetained
+import si.goat.mobile.features.pullrequests.ui.retainedKey
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
@@ -72,8 +74,6 @@ class GitOverviewController(
     private val ref: GoatThreadRef,
     private val gitHostCalls: GitHostCalls,
     private val scope: CoroutineScope,
-    /** Lane A7's linked-PR host calls (RN useLinkedPullRequestActions.ts:47-50). */
-    private val prCalls: PullRequestCoreCalls,
     private val actionStore: GitActionStateStore = GitActionStateStore,
 ) {
     private val _uiState = MutableStateFlow(GitOverviewUiState())
@@ -126,52 +126,6 @@ class GitOverviewController(
             }
         }
     }
-
-    fun linkPullRequest(reference: String, onAlert: (GitText, GitText) -> Unit) {
-        val term = changeRequestTerminologyFor(_uiState.value.status?.sourceControlProviderKind)
-        val deferred = actionStore.runnerFor(ref).linkPullRequest(prCalls, gitHostCalls, reference, term)
-        scope.launch {
-            when (val result = deferred.await()) {
-                is CoreValueResult.Success -> result.value?.let { fresh -> _uiState.update { it.copy(status = fresh) } }
-                is CoreValueResult.Failure -> onAlert(
-                    GitText.Res(R.string.a8_git_err_link_cr, term.singular),
-                    GitText.Raw(result.message),
-                )
-            }
-        }
-    }
-
-    fun unlinkPullRequest(pr: GitLinkedPullRequest, onAlert: (GitText, GitText) -> Unit) {
-        val term = changeRequestTerminologyFor(_uiState.value.status?.sourceControlProviderKind)
-        val deferred = actionStore.runnerFor(ref).unlinkPullRequest(prCalls, gitHostCalls, pr, term)
-        scope.launch {
-            when (val result = deferred.await()) {
-                is CoreValueResult.Success -> result.value?.let { fresh -> _uiState.update { it.copy(status = fresh) } }
-                is CoreValueResult.Failure -> onAlert(
-                    GitText.Res(R.string.a8_git_err_unlink_cr, term.singular),
-                    GitText.Raw(result.message),
-                )
-            }
-        }
-    }
-
-    fun toggleWatchPullRequest(pr: GitLinkedPullRequest, onAlert: (GitText, GitText) -> Unit) {
-        val deferred = actionStore.runnerFor(ref).setPullRequestWatching(
-            prCalls = prCalls,
-            gitHostCalls = gitHostCalls,
-            pr = pr,
-            watching = !pr.isWatching,
-        )
-        scope.launch {
-            when (val result = deferred.await()) {
-                is CoreValueResult.Success -> result.value?.let { fresh -> _uiState.update { it.copy(status = fresh) } }
-                is CoreValueResult.Failure -> onAlert(
-                    GitText.Res(R.string.a8_git_err_change_watching),
-                    GitText.Raw(result.message),
-                )
-            }
-        }
-    }
 }
 
 /**
@@ -191,9 +145,16 @@ fun GitOverviewDestination(
 
     val scope = rememberCoroutineScope()
     val controller = remember(route.ref, coreClient) {
-        GitOverviewController(route.ref, coreClient, scope, prCalls = coreClient)
+        GitOverviewController(route.ref, coreClient, scope)
     }
     val uiState by controller.uiState.collectAsState()
+    // RN useLinkedPullRequestLines + useLinkedPullRequestActions (GitOverviewSheet.tsx:122-127): the thread's linked
+    // pull requests come from lane A7's thread links, the same store the thread PR sheet shows (pass 7 N8-501).
+    val linkedPrs = rememberRetained(retainedKey("GitOverviewLinkedPullRequests", coreClient, route.ref)) { retainedScope ->
+        ThreadPullRequestsStateHolder(ref = route.ref, coreClient = coreClient, scope = retainedScope)
+    }
+    LaunchedEffect(linkedPrs) { linkedPrs.load() }
+    val linkedPrState by linkedPrs.uiState.collectAsState()
     val actionSnapshot by GitActionStateStore.state.collectAsState()
     val statusRevision = actionSnapshot.statusRevisions[route.ref] ?: 0L
 
@@ -446,23 +407,28 @@ fun GitOverviewDestination(
                 }
             }
 
-            if (status != null && status.linkedPullRequests.isNotEmpty()) {
-                GitLinkedPullRequestsSection(
-                    terminology = terminology,
-                    pullRequests = status.linkedPullRequests,
-                    canEdit = caps?.canLinkPullRequests == true,
-                    canWatch = caps?.canWatchPullRequests == true,
-                    canStartWatch = caps?.canStartWatchPullRequests == true,
-                    onOpen = { pr -> openPullRequest(pr.url, terminology.shortLabel, terminology.singular) },
-                    onCopyLink = { pr -> clipboard.setText(AnnotatedString(pr.url)) },
-                    onOpenInBrowser = { pr -> openExternalUrl(pr.url, terminology.shortLabel, terminology.singular) },
-                    onToggleWatch = { pr ->
-                        controller.toggleWatchPullRequest(pr) { title, msg -> alertDialog = title to msg }
-                    },
-                    onUnlink = { pr ->
-                        controller.unlinkPullRequest(pr) { title, msg -> alertDialog = title to msg }
-                    },
-                )
+            if (linkedPrState.lines.isNotEmpty()) {
+                // RN ListSection "Linked {plural}" with LinkedPullRequestRow (GitOverviewSheet.tsx:354-366).
+                DomainSection(title = stringResource(R.string.a8_git_linked_crs, linkedPrState.terminology.plural)) {
+                    linkedPrState.lines.forEachIndexed { index, line ->
+                        LinkedPullRequestRow(
+                            line = line,
+                            separator = index < linkedPrState.lines.lastIndex,
+                            canOpen = true,
+                            menuItems = linkedPrs.menuActionsFor(line.link),
+                            onOpen = { openPullRequest(line.link.url, terminology.shortLabel, terminology.singular) },
+                            onSelectMenu = { item ->
+                                when (item.id) {
+                                    ThreadPullRequestsStateHolder.ACTION_COPY -> clipboard.setText(AnnotatedString(line.link.url))
+                                    ThreadPullRequestsStateHolder.ACTION_BROWSER ->
+                                        openExternalUrl(line.link.url, terminology.shortLabel, terminology.singular)
+                                    ThreadPullRequestsStateHolder.ACTION_WATCH -> linkedPrs.toggleWatch(line.link)
+                                    ThreadPullRequestsStateHolder.ACTION_UNLINK -> linkedPrs.unlinkPullRequest(line.link)
+                                }
+                            },
+                        )
+                    }
+                }
             }
 
             if (!status?.worktreePath.isNullOrBlank()) {
@@ -486,9 +452,13 @@ fun GitOverviewDestination(
             onDismiss = { linkDialogOpen = false },
             onConfirm = { reference ->
                 linkDialogOpen = false
-                controller.linkPullRequest(reference) { title, msg -> alertDialog = title to msg }
+                linkedPrs.linkPullRequest(reference)
             },
         )
+    }
+
+    linkedPrState.alert?.let { alert ->
+        GitSimpleAlertDialog(title = alert.title, message = alert.message, onDismiss = linkedPrs::dismissAlert)
     }
 
     alertDialog?.let { (title, message) ->

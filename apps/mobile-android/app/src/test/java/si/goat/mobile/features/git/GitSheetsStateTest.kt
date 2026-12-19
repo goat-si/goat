@@ -31,7 +31,6 @@ import si.goat.mobile.core.GitThreadCapabilities
 import si.goat.mobile.core.GitThreadStatusSnapshot
 import si.goat.mobile.core.GitWorktreeMutationOutcome
 import si.goat.mobile.core.HOST_CALL_NOT_ATTACHED
-import si.goat.mobile.features.pullrequests.data.PullRequestCoreCalls
 import si.goat.mobile.navigation.GoatThreadRef
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -56,7 +55,7 @@ class GitSheetsStateTest {
     @Test
     fun defaultGitHostCallsFailHonestlyAsNotAttached() = runTest(testDispatcher) {
         val unattached = object : GitHostCalls {}
-        val controller = GitOverviewController(ref, unattached, this, prCalls = object : PullRequestCoreCalls {})
+        val controller = GitOverviewController(ref, unattached, this)
         controller.load()
         advanceUntilIdle()
 
@@ -77,7 +76,7 @@ class GitSheetsStateTest {
                 capabilities = GitThreadCapabilities(gitPullSupported = true),
             ),
         )
-        val controller = GitOverviewController(ref, fake, this, prCalls = object : PullRequestCoreCalls {})
+        val controller = GitOverviewController(ref, fake, this)
         controller.load()
         advanceUntilIdle()
         assertEquals(2, controller.uiState.value.status?.behindCount)
