@@ -6,10 +6,13 @@ public struct GoatCoreLegacyMemoryConversationSettings: Codable, Equatable, Send
     public let memoryEnabled: Bool
     public let enableAgentMemoryAccess: Bool
     public let supportsConversationMemoryControl: Bool
+    /// The host's resolved configured selection, absent when the partial config cannot supply it.
+    public let configuredModelSelection: GoatCoreLegacyMemoryModelSelection?
     public init(conversationMemoryEnabled: Bool, memoryEnabled: Bool, enableAgentMemoryAccess: Bool,
-                supportsConversationMemoryControl: Bool) {
+                supportsConversationMemoryControl: Bool, configuredModelSelection: GoatCoreLegacyMemoryModelSelection? = nil) {
         self.conversationMemoryEnabled = conversationMemoryEnabled; self.memoryEnabled = memoryEnabled
         self.enableAgentMemoryAccess = enableAgentMemoryAccess; self.supportsConversationMemoryControl = supportsConversationMemoryControl
+        self.configuredModelSelection = configuredModelSelection
     }
 }
 public struct GoatCoreLegacyMemoryConversationPatch: Codable, Equatable, Sendable {

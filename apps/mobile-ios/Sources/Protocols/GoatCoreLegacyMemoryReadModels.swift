@@ -66,6 +66,9 @@ public struct GoatCoreLegacyMemoryModelSelection: Codable, Equatable, Sendable {
     public let instanceId: String
     public let model: String
     public let options: [GoatCoreLegacyMemoryModelOption]?
+    public init(instanceId: String, model: String, options: [GoatCoreLegacyMemoryModelOption]? = nil) {
+        self.instanceId = instanceId; self.model = model; self.options = options
+    }
 }
 public struct GoatCoreLegacyMemorySourceKey: Codable, Equatable, Sendable {
     public let environmentId: String

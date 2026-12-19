@@ -21,6 +21,11 @@ enum PreviewMemoryFixture {
 }
 
 public extension PreviewGoatCoreClient {
+    /// Simulates a remote configuration change in Preview only.
+    func setPreviewLegacyMemoryConfiguredModel(environmentID: String, selection: GoatCoreLegacyMemoryModelSelection?) throws {
+        try legacyMemoryConversation.setConfiguredModel(environmentID: environmentID, selection: selection)
+    }
+
     func loadLegacyMemoryHubSettings(environmentID: String) async throws -> GoatCoreLegacyMemoryHubSettingsView {
         try checkForcedError()
         return try legacyMemoryAccess.withAuthorization(environmentID: environmentID, operation: .administer) {

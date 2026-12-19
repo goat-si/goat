@@ -28,7 +28,19 @@ final class PreviewLegacyMemoryConversationBacking: @unchecked Sendable {
             current = .init(conversationMemoryEnabled: patch.conversationMemoryEnabled ?? current.conversationMemoryEnabled,
                 memoryEnabled: patch.memoryEnabled ?? current.memoryEnabled,
                 enableAgentMemoryAccess: patch.enableAgentMemoryAccess ?? current.enableAgentMemoryAccess,
-                supportsConversationMemoryControl: current.supportsConversationMemoryControl)
+                supportsConversationMemoryControl: current.supportsConversationMemoryControl,
+                configuredModelSelection: current.configuredModelSelection)
+            return (current, Array(subscribers.values))
+        }
+        for listener in listeners { listener.yield(updated) }
+    }
+    /// Simulates a host config update; SettingsMemoryRouteScreen.tsx:560-565 uses this selection as a refresh key.
+    func setConfiguredModel(environmentID: String, selection: GoatCoreLegacyMemoryModelSelection?) throws {
+        try validate(environmentID)
+        let (updated, listeners) = lock.withLock { () -> (GoatCoreLegacyMemoryConversationSettings, [Continuation]) in
+            current = .init(conversationMemoryEnabled: current.conversationMemoryEnabled, memoryEnabled: current.memoryEnabled,
+                enableAgentMemoryAccess: current.enableAgentMemoryAccess,
+                supportsConversationMemoryControl: current.supportsConversationMemoryControl, configuredModelSelection: selection)
             return (current, Array(subscribers.values))
         }
         for listener in listeners { listener.yield(updated) }
