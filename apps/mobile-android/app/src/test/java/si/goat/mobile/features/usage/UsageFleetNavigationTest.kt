@@ -230,7 +230,8 @@ class UsageFleetNavigationTest {
 
         val liveLikeClient = object : GoatCoreClient by previewClient {
             override val supportsNewTaskCatalog: Boolean = false
-            override val newTaskCatalog: StateFlow<NewTaskCatalog> = NewTaskCatalog.notAttachedFlow
+            override val newTaskCatalog: StateFlow<NewTaskCatalog>
+                get() = error("Usage must not consult the catalog to decide capability")
         }
         val liveLikeNav = GoatNavigator(GoatNavigationState(), previewRegistry)
         val liveLikeActions = resolveUsageFleetNavigationActions(liveLikeNav, liveLikeClient)
@@ -238,5 +239,14 @@ class UsageFleetNavigationTest {
             "Connected client without newTaskCatalog support must hide Usage New thread instead of pushing NewTaskProject",
             liveLikeActions.onNewThread,
         )
+
+        val waitingClient = object : GoatCoreClient by previewClient {
+            override val newTaskCatalog: StateFlow<NewTaskCatalog> = NewTaskCatalog.notAttachedFlow
+        }
+        val waitingNav = GoatNavigator(GoatNavigationState(), previewRegistry)
+        val waitingActions = resolveUsageFleetNavigationActions(waitingNav, waitingClient)
+        assertNotNull("Missing data must not disable a supported action", waitingActions.onNewThread)
+        waitingActions.onNewThread!!.invoke()
+        assertEquals(GoatRoute.NewTaskProject(defaultMachine = true), waitingNav.topRoute)
     }
 }
