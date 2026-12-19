@@ -11,5 +11,27 @@ final class S8FollowupHeaderTitleTests: XCTestCase {
         XCTAssertEqual(ThreadHeaderLogic.title(snapshot: snapshot, threadTitle: "  \n"), "Thread")
         XCTAssertEqual(ThreadHeaderLogic.title(snapshot: snapshot, threadTitle: "Fix login"), "Fix login")
     }
+
+    /// Parity pass 17 P17D-01: until the host titles the thread (on live it reports the raw thread id), RN shows the
+    /// unsent title from the first message (pending-thread-creation.ts:224, projectThreadStartTurn.ts:91-108), with
+    /// 'Thread' only as the last fallback (ThreadRouteScreen.tsx:1196).
+    func testAnUntitledThreadShowsRNsUnsentTitleChain() {
+        let snapshot = ThreadChromeSnapshot(threadID: "mac-studio::thr-9f1c")
+        let scoped = "mac-studio::thr-9f1c"
+        func title(_ threadTitle: String, _ prompt: ThreadUnsentTitle.Prompt?) -> String {
+            ThreadHeaderLogic.title(snapshot: snapshot, threadTitle: threadTitle, threadID: scoped, firstPrompt: prompt)
+        }
+        let prompt = ThreadUnsentTitle.Prompt(text: "  Fix the   login\nflow ")
+        XCTAssertEqual(title("", prompt), "Fix the login flow", "no title yet: the prompt")
+        XCTAssertEqual(title("thr-9f1c", prompt), "Fix the login flow", "the raw thread id is not a title")
+        XCTAssertEqual(title(scoped, prompt), "Fix the login flow", "nor the scoped id")
+        XCTAssertEqual(title("", ThreadUnsentTitle.Prompt(text: " ", attachmentCount: 2)), "2 attachments")
+        XCTAssertEqual(title("", ThreadUnsentTitle.Prompt(text: "", attachmentCount: 1)), "1 attachment")
+        XCTAssertEqual(title("", ThreadUnsentTitle.Prompt(text: "")), "New thread")
+        let long = String(repeating: "word ", count: 30)
+        XCTAssertEqual(title("thr-9f1c", ThreadUnsentTitle.Prompt(text: long)).count, 72, "69 characters and ...")
+        XCTAssertEqual(title("thr-9f1c", nil), "Thread", "nothing to derive from: the last fallback")
+        XCTAssertEqual(title("Fix login", prompt), "Fix login", "a real title wins")
+    }
 }
 
