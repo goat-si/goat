@@ -231,6 +231,7 @@ internal fun MarkdownText(text: String, style: TextStyle, modifier: Modifier = M
             colors = InlineMarkdownColors(colors.link, colors.foreground, colors.groupedCard),
             allowFileLinks = allowFileLinks,
             canOpenAppLink = navigator::canOpenLink,
+            canOpenThreadLink = { threadId -> navigator.canOpenThreadLink(threadId, scope?.environmentId) },
         )
         withClickableLinks(parsed) { href -> openMarkdownLink(context, navigator, scope, href) }
     }
@@ -271,10 +272,24 @@ private fun openMarkdownLink(
         }
         return
     }
+    openInAppMarkdownLink(navigator, scope, href)
+}
+
+/**
+ * Opens a link that stays in the app: a thread link selects that thread in the scope's environment (RN
+ * goatBotMarkdownLinks.ts:33-41), an app link opens its route, a workspace file link opens the file viewer.
+ * False when nothing here can open [href].
+ */
+internal fun openInAppMarkdownLink(navigator: GoatNavigator, scope: RichContentScope?, href: String): Boolean {
+    val threadId = parseThreadLinkHref(href)
+    if (threadId != null) {
+        val environmentId = scope?.environmentId
+        if (environmentId == null || !navigator.canOpenThreadLink(threadId, environmentId)) return false
+        return navigator.selectDetail(threadLinkRoute(threadId, environmentId))
+    }
     val appLink = GoatDeepLink.parse(href)
     if (appLink != null) {
-        if (navigator.canOpenLink(appLink)) navigator.open(appLink)
-        return
+        return navigator.canOpenLink(appLink) && navigator.open(appLink)
     }
     if (canOpenMarkdownFileLinks(navigator, scope)) {
         val route = resolveMarkdownFileLinkRoute(
@@ -283,7 +298,8 @@ private fun openMarkdownLink(
             threadId = scope?.threadId,
         )
         if (route != null) {
-            navigator.navigate(route)
+            return navigator.navigate(route)
         }
     }
+    return false
 }

@@ -21,6 +21,7 @@ data class InlineImageMatch(val range: IntRange, val source: String, val alt: St
 
 private val IMAGE = Regex("""!\[([^\]]*)]\(\s*(<[^>]*>|[^)\s]+)(?:\s+"([^"]*)")?\s*\)""")
 private val AUTOLINK = Regex("""<(https?://[^>\s]+)>|(?<![\w/])(https?://[^\s<>()]+[^\s<>().,;:!?'"])""")
+private val BARE_THREAD_LINK = Regex("""(?<![\w/])(?:goat-thread|t3-thread)://v1/[^\s<>()\[\]'"`]*[^\s<>()\[\]'"`.,;:!?]""")
 
 /** Every inline image of a paragraph, in order. */
 fun findInlineImages(text: String): List<InlineImageMatch> = IMAGE.findAll(text).map { match ->
@@ -46,27 +47,35 @@ fun inlineMarkdown(
     colors: InlineMarkdownColors,
     allowFileLinks: Boolean = false,
     canOpenAppLink: (GoatDeepLink) -> Boolean = { false },
+    canOpenThreadLink: (threadId: String) -> Boolean = { false },
 ): AnnotatedString {
     val builder = AnnotatedString.Builder()
-    appendInline(builder, text, colors, LinkRules(allowFileLinks, canOpenAppLink))
+    appendInline(builder, text, colors, LinkRules(allowFileLinks, canOpenAppLink, canOpenThreadLink))
     return builder.toAnnotatedString()
 }
 
 const val LINK_TAG = "rich-link"
 
-private class LinkRules(val allowFileLinks: Boolean, val canOpenAppLink: (GoatDeepLink) -> Boolean)
+private class LinkRules(
+    val allowFileLinks: Boolean,
+    val canOpenAppLink: (GoatDeepLink) -> Boolean,
+    val canOpenThreadLink: (String) -> Boolean,
+)
 
 /**
  * Whether a Markdown link opens something here: a web page, an app link whose route [canOpenAppLink]
- * confirms, or — only when [allowFileLinks] is true — a workspace file link that opens `GoatRoute.ThreadFile`.
+ * confirms, a thread link (`goat-thread://v1/<id>`) [canOpenThreadLink] confirms, or — only when
+ * [allowFileLinks] is true — a workspace file link that opens `GoatRoute.ThreadFile`.
  */
 fun isOpenableMarkdownHref(
     href: String,
     allowFileLinks: Boolean = false,
     canOpenAppLink: (GoatDeepLink) -> Boolean = { false },
+    canOpenThreadLink: (String) -> Boolean = { false },
 ): Boolean =
     href.startsWith("http://", ignoreCase = true) ||
         href.startsWith("https://", ignoreCase = true) ||
+        parseThreadLinkHref(href)?.let(canOpenThreadLink) == true ||
         GoatDeepLink.parse(href)?.let(canOpenAppLink) == true ||
         (allowFileLinks && parseMarkdownFileLink(href)?.let { resolveFileLinkPath(it.path) } != null)
 
@@ -108,7 +117,7 @@ private fun appendInline(
             val link = matchLink(text, i)
             if (link != null) {
                 flush()
-                if (isOpenableMarkdownHref(link.href, rules.allowFileLinks, rules.canOpenAppLink)) {
+                if (isOpenableMarkdownHref(link.href, rules.allowFileLinks, rules.canOpenAppLink, rules.canOpenThreadLink)) {
                     builder.pushStringAnnotation(LINK_TAG, link.href)
                     builder.pushStyle(SpanStyle(color = colors.link))
                     appendInline(builder, link.label, colors, rules)
@@ -133,6 +142,20 @@ private fun appendInline(
                 builder.pop()
                 builder.pop()
                 i = auto.range.last + 1
+                continue
+            }
+        }
+        if (c == 'g' || c == 't') {
+            val bare = BARE_THREAD_LINK.matchAt(text, i)
+            val threadId = bare?.value?.let(::parseThreadLinkHref)
+            if (bare != null && threadId != null && rules.canOpenThreadLink(threadId)) {
+                flush()
+                builder.pushStringAnnotation(LINK_TAG, bare.value)
+                builder.pushStyle(SpanStyle(color = colors.link))
+                builder.append(bare.value)
+                builder.pop()
+                builder.pop()
+                i = bare.range.last + 1
                 continue
             }
         }
