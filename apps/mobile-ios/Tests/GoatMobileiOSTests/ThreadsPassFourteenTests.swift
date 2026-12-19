@@ -40,28 +40,28 @@ final class ThreadsPassFourteenTests: XCTestCase {
         XCTAssertTrue(visits(client).isEmpty)
     }
 
-    /// A new preview client never inherits a freed client's list state, even at the freed client's address.
+    /// A new preview client never inherits another client's list state: the state belongs to the client, so a new
+    /// client presented under a released client's key (what a reused address gives) gets a fresh, empty state.
     func testANewClientNeverInheritsAFreedClientsState() async throws {
-        var reused = false
-        // The allocator reuses a freed address often but not always; twenty rounds make a reuse near certain.
-        for _ in 0..<20 {
-            var freedID: ObjectIdentifier?
-            do {
-                let freed = PreviewGoatCoreClient()
-                freedID = ObjectIdentifier(freed)
-                try await freed.markThreadRead(threadID: "thr-ci-nightly", visitedAt: nil)
-            }
-            var kept: [PreviewGoatCoreClient] = []
-            for _ in 0..<64 {
-                let client = PreviewGoatCoreClient()
-                kept.append(client)
-                if ObjectIdentifier(client) == freedID {
-                    reused = true
-                    XCTAssertTrue(visits(client).isEmpty, "a reused address starts with no visits")
-                }
-            }
+        var freedKey: ObjectIdentifier?
+        weak var freedState: PreviewThreadListState?
+        var heldState: PreviewThreadListState?
+        do {
+            let freed = PreviewGoatCoreClient()
+            freedKey = ObjectIdentifier(freed)
+            try await freed.markThreadRead(threadID: "thr-ci-nightly", visitedAt: nil)
+            heldState = PreviewThreadListState.state(for: freed)
+            freedState = heldState
         }
-        try XCTSkipUnless(reused, "the allocator did not reuse the freed client's address in this run")
+        let key = try XCTUnwrap(freedKey)
+        let newClient = PreviewGoatCoreClient()
+        let state = PreviewThreadListState.state(forKey: key, client: newClient)
+        XCTAssertFalse(state === heldState, "a state still alive stays with its own client")
+        XCTAssertTrue(state.lock.withLock { state.visits.isEmpty })
+        heldState = nil
+        XCTAssertNil(freedState, "the released client's state goes with it")
+        let again = PreviewThreadListState.state(forKey: key, client: PreviewGoatCoreClient())
+        XCTAssertTrue(again.lock.withLock { again.visits.isEmpty })
     }
 
     /// RN `handleMarkRemoteRead` visits at the wake when it is still ahead of now, else now (`:570-581`).

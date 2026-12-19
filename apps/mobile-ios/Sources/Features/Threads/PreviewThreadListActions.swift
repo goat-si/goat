@@ -14,8 +14,12 @@ final class PreviewThreadListState: @unchecked Sendable {
     nonisolated(unsafe) private static var registry: [ObjectIdentifier: Entry] = [:]
 
     static func state(for client: PreviewGoatCoreClient) -> PreviewThreadListState {
+        state(forKey: ObjectIdentifier(client), client: client)
+    }
+
+    /// The lookup behind `state(for:)`, with the key apart so a test can present a client under a freed client's key.
+    static func state(forKey key: ObjectIdentifier, client: PreviewGoatCoreClient) -> PreviewThreadListState {
         registryLock.withLock {
-            let key = ObjectIdentifier(client)
             if let entry = registry[key], entry.client === client { return entry.state }
             registry = registry.filter { $0.value.client != nil }
             let created = PreviewThreadListState()

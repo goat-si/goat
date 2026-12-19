@@ -14,8 +14,11 @@ Lane S3, branch `goat2_nt_ios_s3i_threads_pass15`, stacked on #6728 (`fcff682322
   (now), which also read any later completion. The Woke label stays tappable, as RN's pressable does.
 - `PreviewThreadListState` was keyed by `ObjectIdentifier(client)`. A freed client's address is reused, and the P15C-01
   test first failed for that reason (it saw an earlier test's visit). Entries now hold their client weakly, a mismatch
-  makes a new state, and dead entries are pruned. The red test frees and allocates clients for twenty rounds; a
-  reuse showed up in 19 or 20 of them per run before the fix. It skips only if the allocator never reuses an address.
+  makes a new state, and dead entries are pruned. The test presents a new client under a released client's key
+  (`state(forKey:client:)`), which is what a reused address gives, and checks the state by identity: a fresh, empty
+  state, and the released state freed. With the old address-only lookup it fails on every run; it has no skip. The
+  first red test (c6a81251f8) looped over allocations and skipped when no address was reused; the coordinator asked
+  for this deterministic form instead.
 - P15C-02: the visit time is the latest wake still ahead of now over every row the Priority header shows, as RN's
   `run` loops over all `rows`, not only the marked ones.
 
