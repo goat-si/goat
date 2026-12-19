@@ -141,3 +141,7 @@ from the failed gate produced 18 in-shell PNGs; all nine states in Light and
 Dark were inspected. Approval, staged Undo, selected question, Focus and
 handoff were populated and readable. A full wrapper-driven rerun on the
 repaired head is still required.
+The question capture originally clipped the submit control behind the dock;
+the walk now selects both drafts and scrolls it into view. A direct headless
+rerun passed, and the updated question and handoff images were inspected in
+both themes. Final-head capture inspection remains pending after the full gate.
