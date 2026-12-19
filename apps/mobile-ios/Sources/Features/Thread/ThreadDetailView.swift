@@ -348,7 +348,12 @@ public struct ThreadDetailView: View {
 
     private var navigationTitle: String {
         if case .loaded(let detail) = viewModel.loadState {
-            return ThreadHeaderLogic.title(snapshot: chrome.snapshot, threadTitle: detail.summary.title)
+            return ThreadHeaderLogic.title(
+                snapshot: chrome.snapshot,
+                threadTitle: detail.summary.title,
+                threadID: viewModel.threadID,
+                firstPrompt: viewModel.messages.first { $0.role == .user }.map { ThreadUnsentTitle.Prompt(text: $0.body) }
+            )
         }
         return "Thread"
     }

@@ -384,7 +384,13 @@ public enum ThreadHeaderLogic {
     }
 
     /// RN title: "Side chat" for a side chat, else the thread title (`useSideChatHeader.ts:97-100`).
-    public static func title(snapshot: ThreadChromeSnapshot, threadTitle: String) -> String {
+    /// `threadID` and `firstPrompt` name a thread the host has not titled yet (RN shows the unsent title).
+    public static func title(
+        snapshot: ThreadChromeSnapshot,
+        threadTitle: String,
+        threadID: String? = nil,
+        firstPrompt: ThreadUnsentTitle.Prompt? = nil
+    ) -> String {
         if case .sideChat = snapshot.sideChat { return "Side chat" }
         // RN `selectedThread?.title ?? "Thread"` (ThreadRouteScreen.tsx:279, 1196): a thread the host has not titled yet.
         return threadTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Thread" : threadTitle
