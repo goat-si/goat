@@ -19,7 +19,7 @@ public struct GoatCoreLegacyMemoryChangeSignal: Codable, Equatable, Sendable {
         kind = try container.decode(String.self, forKey: .kind)
         memoryId = try container.decodeIfPresent(String.self, forKey: .memoryId)
         guard projectionWatermark >= 0,
-              (kind == "reset" && memoryId == nil) || (["upsert", "forget", "invalidate"].contains(kind) && memoryId != nil) else {
+              (kind == "reset" && !container.contains(.memoryId)) || (["upsert", "forget", "invalidate"].contains(kind) && memoryId != nil) else {
             throw DecodingError.dataCorruptedError(forKey: .kind, in: container, debugDescription: "Invalid memory change")
         }
     }

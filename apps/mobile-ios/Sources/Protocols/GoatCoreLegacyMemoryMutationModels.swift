@@ -56,6 +56,13 @@ public struct GoatCoreLegacyMemoryMutationReceipt: Codable, Equatable, Sendable 
     private enum CodingKeys: String, CodingKey {
         case operationId, memoryId, outcome, failureCode, capacity, forgetExpansion, forgetRetryOf, revisionId, pendingSync
     }
+    private var hasValidOutcome: Bool {
+        ["accepted", "noop", "conflicted", "deleted", "rejected"].contains(outcome) &&
+        ((outcome == "rejected") == (failureCode != nil)) &&
+        ((failureCode == "capacity_exceeded") == (capacity != nil)) &&
+        (capacity == nil || (capacity?.code == "capacity_exceeded" && (capacity?.current ?? -1) >= 0 &&
+            (capacity?.limit ?? 0) > 0 && (capacity?.reclaimable ?? -1) >= 0))
+    }
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         operationId = try container.decode(String.self, forKey: .operationId)
@@ -67,8 +74,14 @@ public struct GoatCoreLegacyMemoryMutationReceipt: Codable, Equatable, Sendable 
         forgetRetryOf = try container.decodeIfPresent(GoatCoreLegacyMemoryForgetRetry.self, forKey: .forgetRetryOf)
         revisionId = try container.decode(String?.self, forKey: .revisionId)
         pendingSync = try container.decode(Bool.self, forKey: .pendingSync)
+        guard hasValidOutcome else {
+            throw DecodingError.dataCorruptedError(forKey: .outcome, in: container, debugDescription: "Invalid memory mutation receipt")
+        }
     }
     public func encode(to encoder: any Encoder) throws {
+        guard hasValidOutcome else {
+            throw EncodingError.invalidValue(outcome, .init(codingPath: encoder.codingPath, debugDescription: "Invalid memory mutation receipt"))
+        }
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(operationId, forKey: .operationId)
         try container.encode(memoryId, forKey: .memoryId)

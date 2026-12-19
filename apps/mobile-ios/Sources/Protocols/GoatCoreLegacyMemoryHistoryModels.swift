@@ -182,6 +182,18 @@ public struct GoatCoreLegacyMemoryHistoryPage: Codable, Equatable, Sendable {
         }
     }
     public func encode(to encoder: any Encoder) throws {
+        guard revisions.allSatisfy({ $0.revision.memoryId == memoryId }),
+              resolutions.allSatisfy({ $0.resolution.memoryId == memoryId }),
+              (tombstone == nil || tombstone?.memoryId == memoryId),
+              revisions.count + resolutions.count + reports.count + revertResults.count + (tombstone == nil ? 0 : 1) <= 100,
+              (restorableRevisionIds ?? []).allSatisfy({ id in revisions.contains { $0.revision.revisionId == id } }) else {
+            throw EncodingError.invalidValue(memoryId, .init(codingPath: encoder.codingPath, debugDescription: "Mismatched memory history"))
+        }
+        guard localAvailability.exposure == "visible" || ((restorableRevisionIds ?? []).isEmpty &&
+            revisions.allSatisfy({ $0.payload == nil }) && resolutions.allSatisfy({ $0.payload == nil })) else {
+            throw EncodingError.invalidValue(localAvailability.exposure,
+                .init(codingPath: encoder.codingPath, debugDescription: "Unavailable memory contains history bodies"))
+        }
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(memoryId, forKey: .memoryId); try container.encode(revisions, forKey: .revisions)
         try container.encodeIfPresent(restorableRevisionIds, forKey: .restorableRevisionIds); try container.encode(resolutions, forKey: .resolutions)
