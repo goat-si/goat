@@ -1,0 +1,486 @@
+package si.goat.mobile.features.media
+
+import android.graphics.BitmapFactory
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.outlined.Photo
+import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import si.goat.mobile.core.CoreConnectionState
+import si.goat.mobile.core.CoreValueResult
+import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.core.MediaLibraryFilter
+import si.goat.mobile.features.domainkit.DomainHeader
+import si.goat.mobile.features.domainkit.DomainHeaderIconButton
+import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.ui.theme.GoatTheme
+
+/**
+ * Entry composable for `GoatRoute.MediaStudio` (`Stack.tsx:675-682`,
+ * `apps/mobile/src/features/media-gen/MobileMediaStudioScreen.tsx`).
+ */
+@Composable
+fun MediaStudioDestination(
+    route: GoatRoute.MediaStudio,
+    coreClient: GoatCoreClient,
+) {
+    val navigator = LocalGoatNavigator.current
+    val workspace by coreClient.workspace.collectAsState()
+    val connectedEnvId = (workspace.connectionState as? CoreConnectionState.Connected)?.environmentId
+    val hostKnown = route.environmentId.isNotBlank() && (
+        workspace.hosts.isEmpty() ||
+            workspace.hosts.any { it.id == route.environmentId } ||
+            connectedEnvId == route.environmentId
+        )
+
+    if (!hostKnown) {
+        MediaConnectHostEmpty(onBack = { navigator.goBack() })
+        return
+    }
+
+    val scope = rememberCoroutineScope()
+    val controller = remember(route.environmentId, coreClient) {
+        MediaStudioController(
+            environmentId = route.environmentId,
+            hostCalls = coreClient,
+            scope = scope,
+        )
+    }
+    DisposableEffect(controller) {
+        onDispose { controller.dispose() }
+    }
+
+    val bitmapCache = remember(route.environmentId, coreClient) {
+        ConcurrentHashMap<String, ImageBitmap>()
+    }
+    val loadBitmap: suspend (String) -> ImageBitmap? = remember(route.environmentId, coreClient, bitmapCache) {
+        { path ->
+            bitmapCache[path] ?: when (val fetched = coreClient.fetchMediaBytes(route.environmentId, path)) {
+                is CoreValueResult.Success -> withContext(Dispatchers.Default) {
+                    BitmapFactory.decodeByteArray(fetched.value.bytes, 0, fetched.value.bytes.size)
+                        ?.asImageBitmap()
+                        ?.also { bitmapCache[path] = it }
+                }
+                is CoreValueResult.Failure -> null
+            }
+        }
+    }
+
+    val canOpenProviderSettings = navigator.canOpen(GoatRouteName.SettingsProviderAccounts)
+    MediaStudioContent(
+        controller = controller,
+        coreClient = coreClient,
+        loadBitmap = loadBitmap,
+        canOpenProviderSettings = canOpenProviderSettings,
+        onOpenProviderSettings = {
+            val target = GoatRoute.settingsPageRoute(GoatRouteName.SettingsProviderAccounts)
+            if (target != null && navigator.canOpen(GoatRouteName.SettingsProviderAccounts)) {
+                navigator.openSettings(target)
+            }
+        },
+        onBack = { navigator.goBack() },
+    )
+}
+
+@Composable
+private fun MediaConnectHostEmpty(onBack: () -> Unit) {
+    val colors = GoatTheme.colors
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.screen)
+            .statusBarsPadding(),
+    ) {
+        DomainHeader(title = "Media", onBack = onBack)
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(colors.groupedCard)
+                    .border(1.dp, colors.border, RoundedCornerShape(16.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Photo,
+                    contentDescription = null,
+                    tint = colors.foregroundMuted,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+            Text("Connect a host", style = MaterialTheme.typography.titleMedium, color = colors.foreground)
+            Text(
+                text = "Connect to a GOAT host to browse your library and generate media.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.foregroundMuted,
+                textAlign = TextAlign.Center,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MediaStudioContent(
+    controller: MediaStudioController,
+    coreClient: GoatCoreClient,
+    loadBitmap: suspend (String) -> ImageBitmap?,
+    canOpenProviderSettings: Boolean,
+    onOpenProviderSettings: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val colors = GoatTheme.colors
+    val state by controller.state.collectAsState()
+    val capabilities by controller.capabilities.collectAsState()
+    val draft by controller.draft.collectAsState()
+
+    var viewerId by remember { mutableStateOf<String?>(null) }
+    var picking by remember { mutableStateOf(false) }
+    var providersOpen by remember { mutableStateOf(false) }
+    var activeOption by remember { mutableStateOf<MediaOptionKind?>(null) }
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    val hasRunning = state.pending.any { it.status == MediaPendingStatus.RUNNING }
+    LaunchedEffect(hasRunning) {
+        if (!hasRunning) return@LaunchedEffect
+        while (true) {
+            nowMs = System.currentTimeMillis()
+            delay(1_000L)
+        }
+    }
+
+    LaunchedEffect(controller) {
+        controller.loadCapabilities()
+        if (controller.state.value.status == MediaLibraryStatus.IDLE) {
+            controller.refresh()
+        } else {
+            controller.refreshIfStale()
+        }
+        while (true) {
+            delay(60_000L)
+            controller.refreshIfStale()
+        }
+    }
+
+    BackHandler(enabled = picking) { picking = false }
+
+    val columns = remember(state.items) {
+        balanceMasonryColumns(state.items, 2) { mediaAspect(it.aspectRatio, it.width, it.height) }
+    }
+    val hasProviders = (capabilities.data?.providers?.size ?: 0) > 0
+    val isFiltered = state.filter != MediaLibraryFilter.ALL
+    val scrollState = rememberScrollState()
+
+    LaunchedEffect(scrollState.value, scrollState.maxValue, state.nextCursor) {
+        if (scrollState.maxValue > 0 && scrollState.value >= scrollState.maxValue - 240) {
+            controller.loadMore()
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.screen),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding(),
+        ) {
+            DomainHeader(
+                title = if (picking) "Choose image" else "Media",
+                onBack = { if (picking) picking = false else onBack() },
+                trailing = {
+                    if (picking) {
+                        DomainHeaderIconButton(
+                            icon = Icons.Filled.Close,
+                            contentDescription = "Cancel",
+                            onClick = { picking = false },
+                        )
+                    } else if (hasProviders) {
+                        DomainHeaderIconButton(
+                            icon = Icons.Rounded.Tune,
+                            contentDescription = "Providers",
+                            onClick = { providersOpen = true },
+                        )
+                    }
+                },
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                MediaLibraryFilter.entries.forEach { filter ->
+                    val isSelected = state.filter == filter
+                    Surface(
+                        shape = CircleShape,
+                        color = if (isSelected) colors.groupedCard else colors.screen.copy(alpha = 0f),
+                        border = BorderStroke(1.dp, if (isSelected) colors.foreground else colors.screen.copy(alpha = 0f)),
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable(role = Role.Button) { controller.setFilter(filter) }
+                            .semantics { selected = isSelected },
+                    ) {
+                        Text(
+                            text = filter.label,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                            ),
+                            color = if (isSelected) colors.foreground else colors.foregroundMuted,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(scrollState)
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (state.pending.isNotEmpty()) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        maxItemsInEachRow = 2,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        state.pending.forEach { job ->
+                            PendingJobTile(
+                                job = job,
+                                nowMs = nowMs,
+                                onCancel = { controller.cancel(job.id) },
+                                onRetry = { controller.retry(job.id) },
+                                onDismiss = { controller.dismiss(job.id) },
+                                modifier = Modifier.fillMaxWidth(0.485f),
+                            )
+                        }
+                    }
+                }
+
+                if (state.status == MediaLibraryStatus.ERROR || state.error != null) {
+                    MediaLoadErrorCard(onRetry = { controller.refresh() })
+                }
+
+                if ((state.status == MediaLibraryStatus.LOADING || state.status == MediaLibraryStatus.IDLE) && state.items.isEmpty()) {
+                    StudioSkeletonGrid()
+                }
+
+                if (state.status == MediaLibraryStatus.READY && state.items.isEmpty() && state.pending.isEmpty()) {
+                    MediaLibraryEmptyView(
+                        isFiltered = isFiltered,
+                        onShowAll = { controller.setFilter(MediaLibraryFilter.ALL) },
+                        onSelectStarter = { prompt -> controller.setDraft { it.copy(prompt = prompt) } },
+                    )
+                }
+
+                if (state.items.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        columns.forEach { columnItems ->
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                columnItems.forEach { item ->
+                                    MediaMasonryTile(
+                                        item = item,
+                                        loadBitmap = loadBitmap,
+                                        onClick = {
+                                            if (picking) {
+                                                controller.setDraft { cur ->
+                                                    mediaStudioDraftFromItem(cur, item, MediaStudioItemIntent.REFERENCE)
+                                                }
+                                                picking = false
+                                            } else {
+                                                viewerId = item.id
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            MediaPromptCapsule(
+                draft = draft,
+                capabilities = capabilities.data,
+                canConnectKey = hasProviders || canOpenProviderSettings,
+                loadThumbnail = loadBitmap,
+                onUpdateDraft = controller::setDraft,
+                onGenerate = controller::generate,
+                onAddReferenceBytes = controller::addReferenceBytes,
+                onConnectKey = {
+                    if (hasProviders) providersOpen = true else onOpenProviderSettings()
+                },
+                onPickFromLibrary = {
+                    controller.setFilter(MediaLibraryFilter.IMAGES)
+                    picking = true
+                },
+                onOpenOption = { activeOption = it },
+            )
+        }
+
+        activeOption?.let { option ->
+            MediaOptionsSheet(
+                draft = draft,
+                capabilities = capabilities.data,
+                option = option,
+                onUpdateDraft = controller::setDraft,
+                onClose = { activeOption = null },
+            )
+        }
+
+        if (providersOpen) {
+            MediaProvidersSheet(
+                capabilities = capabilities.data,
+                onToggleProvider = controller::toggleProvider,
+                onSaveKey = controller::saveProviderKey,
+                onDeleteKey = controller::deleteProviderKey,
+                onClose = { providersOpen = false },
+            )
+        }
+
+        viewerId?.let { openId ->
+            MediaViewerOverlay(
+                environmentId = controller.environmentId,
+                items = state.items,
+                initialId = openId,
+                capabilities = capabilities.data,
+                hostCalls = coreClient,
+                findItem = { id -> controller.state.value.items.firstOrNull { it.id == id } },
+                loadMediaBitmap = loadBitmap,
+                onClose = { viewerId = null },
+                onToggleSaved = { item -> controller.setSaved(item.id, !item.saved) },
+                onDelete = { item -> controller.remove(item.id) },
+                onEdit = { item ->
+                    controller.setDraft { cur -> mediaStudioDraftFromItem(cur, item, MediaStudioItemIntent.EDIT) }
+                    viewerId = null
+                },
+                onReuse = { item ->
+                    controller.setDraft { cur -> mediaStudioDraftFromItem(cur, item, MediaStudioItemIntent.REUSE) }
+                    viewerId = null
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun MediaLoadErrorCard(onRetry: () -> Unit) {
+    val colors = GoatTheme.colors
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = colors.groupedCard,
+        border = BorderStroke(1.dp, colors.border),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.WarningAmber,
+                contentDescription = null,
+                tint = colors.foregroundMuted,
+                modifier = Modifier.size(22.dp),
+            )
+            Text("Load failed", style = MaterialTheme.typography.titleMedium, color = colors.foreground)
+            Text(
+                text = "Check your host connection and try again.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.foregroundMuted,
+                textAlign = TextAlign.Center,
+            )
+            Surface(
+                shape = CircleShape,
+                color = colors.card,
+                border = BorderStroke(1.dp, colors.border),
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button, onClick = onRetry),
+            ) {
+                Text(
+                    text = "Retry",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.foreground,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                )
+            }
+        }
+    }
+}
