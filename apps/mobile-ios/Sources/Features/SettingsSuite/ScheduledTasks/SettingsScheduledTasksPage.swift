@@ -35,7 +35,7 @@ public struct SettingsScheduledTasksPage: View {
         .listStyle(.insetGrouped)
         #endif
         .navigationTitle("Scheduled Tasks")
-        .task { for target in model.targets { await model.refresh(target) } }
+        .task(id: model.targets) { for target in model.targets { await model.refresh(target) } }
         .onAppear { visible = true; now = Date() }
         .onDisappear { visible = false }
         .onReceive(clock) { if visible && scenePhase == .active { now = $0 } }

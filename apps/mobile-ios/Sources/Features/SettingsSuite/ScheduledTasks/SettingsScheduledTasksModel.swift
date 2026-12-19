@@ -28,17 +28,31 @@ public final class SettingsScheduledTasksModel {
     public private(set) var actionErrors: [String: String] = [:]
     public var targets: [SettingsScheduledTasksTarget]
     public var hasAvailableTargets: Bool
-    @ObservationIgnored private let client: any GoatCoreClientProtocol
+    @ObservationIgnored private let load: @MainActor (String) async throws -> GoatScheduledTasksResult
+    @ObservationIgnored private let changeEnabled: @MainActor (String, String, Bool) async throws -> Void
+    @ObservationIgnored private let run: @MainActor (String, String) async throws -> Void
 
-    public init(client: any GoatCoreClientProtocol, targets: [SettingsScheduledTasksTarget], hasAvailableTargets: Bool) {
-        self.client = client
+    public convenience init(client: any GoatCoreClientProtocol, targets: [SettingsScheduledTasksTarget], hasAvailableTargets: Bool) {
+        self.init(targets: targets, hasAvailableTargets: hasAvailableTargets,
+                  load: { try await client.loadScheduledTasks(environmentID: $0) },
+                  setEnabled: { try await client.setScheduledTaskEnabled(environmentID: $0, taskID: $1, enabled: $2) },
+                  runNow: { try await client.runScheduledTaskNow(environmentID: $0, taskID: $1) })
+    }
+
+    init(targets: [SettingsScheduledTasksTarget], hasAvailableTargets: Bool,
+         load: @escaping @MainActor (String) async throws -> GoatScheduledTasksResult,
+         setEnabled: @escaping @MainActor (String, String, Bool) async throws -> Void,
+         runNow: @escaping @MainActor (String, String) async throws -> Void) {
+        self.load = load
+        self.changeEnabled = setEnabled
+        self.run = runNow
         self.targets = targets
         self.hasAvailableTargets = hasAvailableTargets
     }
 
     public func refresh(_ target: SettingsScheduledTasksTarget) async {
         states[target.id] = .loading
-        do { states[target.id] = .loaded(try await client.loadScheduledTasks(environmentID: target.id)) }
+        do { states[target.id] = .loaded(try await load(target.id)) }
         catch { states[target.id] = .failed(error.localizedDescription) }
     }
 
@@ -68,7 +82,7 @@ public final class SettingsScheduledTasksModel {
         actionErrors[id] = nil
         defer { toggling.remove(id) }
         do {
-            try await client.setScheduledTaskEnabled(environmentID: target.id, taskID: task.id, enabled: enabled)
+            try await changeEnabled(target.id, task.id, enabled)
             await refresh(target)
         } catch {
             let prefix = enabled ? "Could not resume routine" : "Could not pause routine"
@@ -84,7 +98,7 @@ public final class SettingsScheduledTasksModel {
         actionErrors[id] = nil
         defer { running.remove(id) }
         do {
-            try await client.runScheduledTaskNow(environmentID: target.id, taskID: task.id)
+            try await run(target.id, task.id)
             await refresh(target)
         } catch { actionErrors[id] = "Could not start routine: \(error.localizedDescription)" }
     }
