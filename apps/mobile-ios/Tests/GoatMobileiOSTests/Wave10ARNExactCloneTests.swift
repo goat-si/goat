@@ -247,6 +247,9 @@ final class Wave10ARNExactCloneTests: XCTestCase {
 
         let shellSource = try readSource("Features/Workspace/WorkspaceShellView.swift")
         XCTAssertFalse(shellSource.contains("WorkspaceSettingsView("), "Settings is RN's Settings tab, not a sheet")
+        let destinationsSource = try readSource("App/Navigation/GoatAppDestinations.swift")
+        XCTAssertTrue(destinationsSource.contains("register(.settings)"), "The Settings route is registered so the account menu shows Settings")
+        XCTAssertTrue(destinationsSource.contains("SettingsTabRootView("), "The Settings tab draws the RN Settings list")
         XCTAssertFalse(shellSource.contains("PullRequestsSheet("), "Pull requests is RN's pushed PullRequests route, not a sheet")
 
         // Saved device settings load with the shell, so a saved appearance applies without visiting Library.

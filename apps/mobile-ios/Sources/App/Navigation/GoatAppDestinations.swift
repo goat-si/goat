@@ -15,5 +15,29 @@ import SwiftUI
 /// Debug), and entry points that RN only shows for working screens stay hidden.
 @MainActor
 public enum GoatAppDestinations {
-    public static func register(into registry: GoatDestinationRegistry, workspace: WorkspaceViewModel) {}
+    public static func register(into registry: GoatDestinationRegistry, workspace: WorkspaceViewModel) {
+        // One app-wide preference document, created once with the registrations (RN keeps one settings store).
+        let settingsPreferences = SettingsPreferences(storage: UserDefaultsPreferenceStorage())
+        registry.register(.settings) { [weak workspace] _ in
+            if let workspace {
+                SettingsTabRootView(
+                    client: workspace.client,
+                    preferences: settingsPreferences,
+                    isOpen: workspace.navigator.isSettingsOpen,
+                    onExternalRoute: { request in openExternalSettingsRoute(request, in: workspace.navigator) }
+                )
+            }
+        }
+    }
+
+    /// Settings rows that open another lane's screen (Decision inbox, Add Environment) go through the navigator,
+    /// only once that screen is registered; until then the tap does nothing instead of tripping the navigator's
+    /// unregistered-route assertion.
+    static func openExternalSettingsRoute(_ request: SettingsRouteRequest, in navigator: GoatNavigator) {
+        guard let name = GoatRouteName(rawValue: request.name.rawValue),
+              navigator.canOpen(name),
+              let route = GoatRoute.settingsPageRoute(name, GoatRouteParams(request.params))
+        else { return }
+        navigator.navigate(route)
+    }
 }

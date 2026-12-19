@@ -1,5 +1,17 @@
 import Foundation
 
+/// Thrown when a redacted export cannot be proven clean (regex compilation failed or a credential survived).
+public enum DiagnosticsRedactionError: Error, Sendable, Equatable, LocalizedError {
+    case redactionFailed(reason: String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .redactionFailed(let reason):
+            return reason
+        }
+    }
+}
+
 /// Fail-closed secret redactor for Diagnostics telemetry and exported support bundles.
 ///
 /// Guarantees that raw Authorization headers (Bearer, Basic, Token, Digest, ApiKey, DPoP, custom),
@@ -315,13 +327,13 @@ public enum DiagnosticsRedactor {
     ) throws -> String {
         guard !rules.contains(where: { !$0.isCompiled }),
               !residualPatterns.contains(where: { !$0.isCompiled }) else {
-            throw M4CServiceError.redactionFailed(
+            throw DiagnosticsRedactionError.redactionFailed(
                 reason: "Diagnostics export blocked: redaction engine regex compilation failed (fail-closed)."
             )
         }
         let scrubbed = redact(rawText, using: rules)
         if scrubbed == failClosedRedactionMarker || containsResidualSecret(scrubbed, using: residualPatterns) {
-            throw M4CServiceError.redactionFailed(
+            throw DiagnosticsRedactionError.redactionFailed(
                 reason: "Diagnostics export blocked: residual credential pattern detected after redaction."
             )
         }
