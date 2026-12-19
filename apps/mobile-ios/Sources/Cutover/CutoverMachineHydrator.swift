@@ -51,9 +51,20 @@ public enum CutoverMachineHydrator {
     }
 
     public static func hydrateIfNeeded(
+        cutoverState: CutoverMigrationState,
         store: NativePairedMachineStore,
         localCatalogMetadataProvider: (any LocalCatalogMetadataProvider)?
     ) -> CutoverHydrationResult {
+        guard cutoverState.allowsClientStartup else {
+            GoatCoreLog.warning("Cutover machine hydration refused: cutover gate not completed")
+            return CutoverHydrationResult(
+                machines: [],
+                activeMachineID: nil,
+                skippedIncompleteCount: 0,
+                source: "cutover_not_completed",
+                didPersist: false
+            )
+        }
         switch store.persistedMachinesKeyLookup() {
         case .found:
             let existing = store.loadPairedMachines()

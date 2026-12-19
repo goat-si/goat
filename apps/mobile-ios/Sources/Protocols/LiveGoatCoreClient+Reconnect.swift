@@ -12,6 +12,7 @@ public protocol LiveReconnectLifecycleClient: AnyObject, Sendable {
 
 extension CutoverGatedGoatCoreClient: LiveReconnectLifecycleClient {
     public func handleSceneDidBecomeActive() {
+        guard cutoverGate.allowsClientStartupSync else { return }
         (underlying as? any LiveReconnectLifecycleClient)?.handleSceneDidBecomeActive()
     }
 }
