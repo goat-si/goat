@@ -96,6 +96,19 @@
 - Added combined VoiceOver label builders `PullRequestNumberFormatting.stackHeaderAccessibilityLabel(position:total:isFresh:)` and `stackLayerAccessibilityLabel(...)` matching RN `PullRequestStackCard.tsx:46-72`, wired onto both the Stack header and expanded layer row buttons.
 - **Tests:** Extended `S12PullRequestsPass14Tests` with `testStackCardAccessibilityLabelsExcludeDecorativeIconNames`.
 
+## PR Routing Trust Revocation, Native PR Routing Client & Pass-18 Accessibility (`goat2_nt_ios_s12_pr_routing`, cut from `37070b75aa`)
+
+- **Trust revocation (`PullRequestRoutingStore.swift:90`, `SettingsMachineDetailViewModel.swift:112`):**
+  - Added `DevicePullRequestRoutingStore(defaults:loadedMachines:)` distinguishing an unloaded workspace (`nil`, revokes nothing) from a loaded empty list (`[]`, last environment removed -> revokes all stored trust), plus `DevicePullRequestRoutingStore.forget(environmentID:defaults:)` and `routingSnapshot()`.
+  - Updated `GoatAppDestinations.connectionsModel` (`loadedMachines: { workspace?.snapshot?.machines }`), `ConnectionsSheetModel.refreshRouting()` (reconciles when `phase == .loaded` even if `records.isEmpty`), `SettingsMachineDetailViewModel.confirmRemove()` + `SettingsPageRegistry.machineDetailBuilder` (forgets trust immediately on removal so remove + re-pair between loads starts `.off`), and `PairingViewModel.completeHubPairing` hub-replacement removal.
+- **Native PR routing (`PullRequestRoutingClient.swift`, `PullRequestRoutingClient+Operations.swift`):**
+  - Wired `PullRequestCoordinatorStore` and `PullRequestsDestinations.register(...)` to wrap `workspace.client` with `PullRequestRoutingClient`, reading `DevicePullRequestRoutingStore` (`routingSnapshot()`) for every RN-routable PR read and write (`packages/client-runtime/src/state/pullRequestRouting.ts`), enforcing `.read`/`.readWrite` permissions, verified account identity (`PullRequestRoutingVerifying`, fail-closed when unverified/mismatched), local-first candidate ordering, pre-dispatch-only write failover, origin project/environment normalization, routed state reporting, and reader invalidation while keeping review guides and `goat2-remote:` threads unrouted.
+  - Conformed `PreviewGoatCoreClient` to `PullRequestRoutingVerifying` and flipped `PullRequestRoutingSwitch.showsSection = true` so the Pull request routing section mounts on the Environments sheet and Settings > Machines.
+- **Pass-18 Stack card VoiceOver rows (`P18C-04`, `P18C-05`):**
+  - `P18C-04`: Added `PullRequestNumberFormatting.stackHeaderAccessibilityValue(isExpanded:)` (`"Expanded"` / `"Collapsed"`) and attached `.accessibilityValue(...)` to the Stack card header button (`PullRequestOverviewContentView.swift`).
+  - `P18C-05`: Rendered the current Stack layer as a non-button row (`row.accessibilityElement(children: .ignore).accessibilityLabel(label)`) instead of a `.disabled(layer.isCurrent)` `Button`, so VoiceOver announces it as the current layer rather than a dimmed button.
+- **Tests:** Extended `PullRequestRoutingStoreTests`, added `S12PullRequestRoutingTests`, and extended `S12PullRequestsPass14Tests` for `P18C-04` and `P18C-05`.
+
 ## Verification & `NOT RUN:`
 
 - `node scripts/check-discipline.ts origin/goat2_native_ios_trunk HEAD`: 0 findings.
