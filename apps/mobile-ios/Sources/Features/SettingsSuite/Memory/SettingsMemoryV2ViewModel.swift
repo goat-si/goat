@@ -65,6 +65,7 @@ public final class SettingsMemoryV2ViewModel {
 
     let undoQueue: SettingsMemoryUndoQueue
     let onSelectTab: (@MainActor (SettingsMemoryRouteViewModel.Tab) -> Void)?
+    @ObservationIgnored private var unsubscribeUndoQueue: (@MainActor () -> Void)?
 
     public init(
         environmentID: String,
@@ -91,6 +92,22 @@ public final class SettingsMemoryV2ViewModel {
         if let queued = undoQueue.read(), queued.environmentID == environmentID, queued.deviceID == snapshot?.deviceID {
             self.undo = UndoState(path: queued.path, content: queued.content, failed: queued.failed, queued: true)
         }
+        // MemoryV2Screen.tsx:585-589: reflect background completion/failure if screen reopens during a write.
+        self.unsubscribeUndoQueue = undoQueue.subscribe { [weak self] in
+            guard let self, let current = self.undo, current.queued else { return }
+            guard let queued = self.undoQueue.read() else {
+                self.undo = nil
+                return
+            }
+            if queued.failed {
+                self.undo = UndoState(path: current.path, content: current.content, failed: true, queued: true)
+            }
+        }
+    }
+
+    public func detachUndoSubscription() {
+        unsubscribeUndoQueue?()
+        unsubscribeUndoQueue = nil
     }
 
     private static func hostConfigKey(_ s: SettingsMemoryV2Snapshot) -> String {
@@ -123,6 +140,15 @@ public final class SettingsMemoryV2ViewModel {
             self.snapshot = snapshot
             if selectedPath == nil || !snapshot.files.contains(where: { $0.path == selectedPath }) {
                 selectedPath = snapshot.files.first?.path
+            }
+            // MemoryV2Screen.tsx:579-582: adopt any queued restore once the matching snapshot deviceID arrives.
+            if let queued = undoQueue.read(),
+               queued.environmentID == environmentID,
+               let deviceID = snapshot.deviceID,
+               queued.deviceID == deviceID {
+                if undo == nil || undo?.queued == true {
+                    undo = UndoState(path: queued.path, content: queued.content, failed: queued.failed, queued: true)
+                }
             }
         }
         let nextFileKey = selectedFileKey

@@ -272,5 +272,41 @@ struct SettingsMemoryReviewFixesTests {
         defer { route.stop() }
 
         #expect(try store.getNoticeData(forKey: SettingsMemoryUndoQueue.storageKey) == nil)
+        #expect(route.interruptedUndoAlert == SettingsMemoryUndoAlert(
+            title: "Memory restore interrupted",
+            message: "GOAT closed before the restore of USER.md was confirmed. Check Studio and remove it again if needed."
+        ))
+        route.dismissInterruptedUndoAlert()
+        #expect(route.interruptedUndoAlert == nil)
+
+        // Corrupt persisted notice produces RN's unavailable alert (InterruptedMemoryUndoNotice.tsx:20).
+        let corruptStore = InMemorySettingsMemoryUndoStore()
+        try corruptStore.setNoticeData(Data("not-json".utf8), forKey: SettingsMemoryUndoQueue.storageKey)
+        let coordinator = SettingsMemoryUndoCoordinator(undoQueue: SettingsMemoryUndoQueue(store: corruptStore))
+        coordinator.checkInterrupted()
+        #expect(coordinator.alert == SettingsMemoryUndoAlert(
+            title: "Memory restore notice unavailable",
+            message: "Could not read the interrupted restore notice. Restart GOAT to try again."
+        ))
+
+        // Background restore runs while no screen is mounted, and skips while a screen is active.
+        let bgClient = ControlledMemoryTestClient()
+        let bgMachine = SettingsMachineRecord(id: "goat2-bg", label: "Studio", status: .online)
+        let original = try await bgClient.readMemoryFile(environmentID: bgMachine.id, path: "USER.md", includeHistory: false)
+        _ = try await bgClient.removeMemoryFile(environmentID: bgMachine.id, path: original.path, baseRevision: original.revision)
+        let bgQueue = SettingsMemoryUndoQueue(store: InMemorySettingsMemoryUndoStore())
+        try bgQueue.queue(SettingsMemoryQueuedUndo(
+            environmentID: bgMachine.id, path: "USER.md", content: original.content, deviceID: "device-1", machine: "Studio"
+        ))
+        let leave = bgQueue.enterScreen(environmentID: bgMachine.id)
+        let bgCoordinator = SettingsMemoryUndoCoordinator(undoQueue: bgQueue)
+        await bgCoordinator.runBackgroundRestoreIfNeeded(client: bgClient)
+        #expect(bgQueue.read() != nil) // skipped while screen is active
+        leave()
+        await bgCoordinator.runBackgroundRestoreIfNeeded(client: bgClient)
+        #expect(bgQueue.read() == nil)
+        #expect(bgCoordinator.alert == SettingsMemoryUndoAlert(title: "Memory", message: "Restored USER.md"))
+        let restored = try await bgClient.readMemoryFile(environmentID: bgMachine.id, path: "USER.md", includeHistory: false)
+        #expect(restored.content == original.content)
     }
 }

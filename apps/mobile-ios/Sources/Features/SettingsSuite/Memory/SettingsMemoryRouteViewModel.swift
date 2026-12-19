@@ -18,6 +18,10 @@ public final class SettingsMemoryRouteViewModel {
     public let params: [String: String]
     public let environmentID: String?
     public private(set) var v2: SettingsMemoryV2ViewModel!
+    public let undoCoordinator: SettingsMemoryUndoCoordinator
+    public private(set) var offlineQueuedUndo: SettingsMemoryQueuedUndo?
+    public private(set) var offlineUndoBusy: Bool = false
+    public private(set) var offlineUndoCancelError: Bool = false
 
     private let client: any GoatCoreClientProtocol
     private let undoQueue: SettingsMemoryUndoQueue
@@ -30,6 +34,8 @@ public final class SettingsMemoryRouteViewModel {
     @ObservationIgnored private var updatesTask: Task<Void, Never>?
     @ObservationIgnored private var settingsTask: Task<Void, Never>?
     @ObservationIgnored private var dreamProvidersTask: Task<Void, Never>?
+    @ObservationIgnored private var leaveUndoScreen: (@MainActor () -> Void)?
+    @ObservationIgnored private var unsubscribeOfflineUndo: (@MainActor () -> Void)?
 
     deinit {
         updatesTask?.cancel()
@@ -48,6 +54,7 @@ public final class SettingsMemoryRouteViewModel {
         self.environmentID = params["environmentId"]
         self.client = client
         self.undoQueue = undoQueue
+        self.undoCoordinator = SettingsMemoryUndoCoordinator(undoQueue: undoQueue)
         if !SettingsMemoryDestination.isValid(params) { state = .invalidLink }
         else if params["environmentId"] == nil { state = .chooser }
         else if !machines.contains(where: { $0.id == params["environmentId"] && $0.isOnline }) { state = .offline }
@@ -60,6 +67,41 @@ public final class SettingsMemoryRouteViewModel {
             undoQueue: undoQueue,
             onSelectTab: { [weak self] tab in self?.selectedTab = tab }
         )
+        self.refreshOfflineQueuedUndo()
+        self.unsubscribeOfflineUndo = undoQueue.subscribe { [weak self] in
+            self?.refreshOfflineQueuedUndo()
+        }
+    }
+
+    public var interruptedUndoAlert: SettingsMemoryUndoAlert? { undoCoordinator.alert }
+
+    public func dismissInterruptedUndoAlert() {
+        undoCoordinator.dismissAlert()
+    }
+
+    private func refreshOfflineQueuedUndo() {
+        guard let environmentID, let queued = undoQueue.read(), queued.environmentID == environmentID else {
+            offlineQueuedUndo = nil
+            return
+        }
+        offlineQueuedUndo = queued
+    }
+
+    /// SettingsMemoryRouteScreen.tsx:280-288: cancel a queued restore while offline before snapshot loads.
+    public func cancelOfflineQueuedUndo() {
+        guard undoQueue.claim() else { return }
+        offlineUndoBusy = true
+        offlineUndoCancelError = false
+        defer {
+            offlineUndoBusy = false
+            undoQueue.release()
+        }
+        do {
+            try undoQueue.clear()
+            offlineQueuedUndo = nil
+        } catch {
+            offlineUndoCancelError = true
+        }
     }
 
     public var deviceLabel: String {
@@ -72,6 +114,9 @@ public final class SettingsMemoryRouteViewModel {
     public var showsOfflineConnectionActions: Bool { state == .offline && snapshot == nil }
 
     public func load() async {
+        // InterruptedMemoryUndoNotice.tsx:16-22: consume any interrupted restore notice from a prior launch.
+        undoCoordinator.checkInterrupted()
+        refreshOfflineQueuedUndo()
         if state == .chooser {
             do {
                 let reachable = try await client.loadMemoryReachability()
@@ -83,6 +128,9 @@ public final class SettingsMemoryRouteViewModel {
             return
         }
         guard let environmentID, state == .loading || state == .failure else { return }
+        if leaveUndoScreen == nil {
+            leaveUndoScreen = undoQueue.enterScreen(environmentID: environmentID)
+        }
         updatesTask?.cancel()
         settingsTask?.cancel()
         dreamProvidersTask?.cancel()
@@ -415,6 +463,11 @@ public final class SettingsMemoryRouteViewModel {
         settingsTask = nil
         dreamProvidersTask?.cancel()
         dreamProvidersTask = nil
+        leaveUndoScreen?()
+        leaveUndoScreen = nil
+        unsubscribeOfflineUndo?()
+        unsubscribeOfflineUndo = nil
+        v2.detachUndoSubscription()
         if state == .connected { state = .loading }
     }
 }

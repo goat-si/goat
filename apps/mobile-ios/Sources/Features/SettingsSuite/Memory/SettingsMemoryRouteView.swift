@@ -53,6 +53,17 @@ public struct SettingsMemoryRouteView: View {
             forgetConfirmationSheet(target: target)
         }
         .alert(
+            model.interruptedUndoAlert?.title ?? "",
+            isPresented: Binding(
+                get: { model.interruptedUndoAlert != nil },
+                set: { if !$0 { model.dismissInterruptedUndoAlert() } }
+            )
+        ) {
+            Button("OK", role: .cancel) { model.dismissInterruptedUndoAlert() }
+        } message: {
+            Text(model.interruptedUndoAlert?.message ?? "")
+        }
+        .alert(
             "Reset \(model.v2.resetBotTarget ?? "")'s memory?",
             isPresented: Binding(
                 get: { model.v2.resetBotTarget != nil },
@@ -111,7 +122,32 @@ public struct SettingsMemoryRouteView: View {
                 }
             }
         }
-        undoSection
+        if model.v2.undo != nil {
+            undoSection
+        } else if let queued = model.offlineQueuedUndo {
+            let name = SettingsMemoryV2Helpers.fileDisplayName(for: queued.path)
+            Section {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 12) {
+                        Text("Will restore \(name) when reconnected")
+                            .font(.footnote)
+                            .foregroundStyle(palette.foreground.color)
+                        Spacer(minLength: 8)
+                        Button("Cancel") { model.cancelOfflineQueuedUndo() }
+                            .buttonStyle(.settingsRowAction)
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(palette.foreground.color)
+                            .disabled(model.offlineUndoBusy)
+                    }
+                    if model.offlineUndoCancelError {
+                        Text("Could not cancel the restore. Please try again.")
+                            .font(.footnote)
+                            .foregroundStyle(palette.foreground.color)
+                    }
+                }
+                .listRowBackground(palette.groupedCard.color)
+            }
+        }
     }
 
     private var failureContent: some View {

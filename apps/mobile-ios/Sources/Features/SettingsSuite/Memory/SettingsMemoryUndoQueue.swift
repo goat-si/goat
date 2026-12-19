@@ -94,6 +94,8 @@ public final class SettingsMemoryUndoQueue {
     private let store: any SettingsMemoryUndoStore
     private var queued: SettingsMemoryQueuedUndo?
     private var claimed = false
+    private var screenCounts: [String: Int] = [:]
+    private var listeners: [UUID: @MainActor () -> Void] = [:]
 
     public init(store: any SettingsMemoryUndoStore) {
         self.store = store
@@ -101,22 +103,63 @@ public final class SettingsMemoryUndoQueue {
 
     public func read() -> SettingsMemoryQueuedUndo? { queued }
 
+    public func hasScreen(environmentID: String) -> Bool {
+        (screenCounts[environmentID] ?? 0) > 0
+    }
+
+    /// memoryUndoQueue.ts:17 — tracks open Memory screens so background undo never races them.
+    @discardableResult
+    public func enterScreen(environmentID: String) -> @MainActor () -> Void {
+        screenCounts[environmentID, default: 0] += 1
+        notifyChanged()
+        var left = false
+        return { [weak self] in
+            guard !left, let self else { return }
+            left = true
+            let remaining = (self.screenCounts[environmentID] ?? 1) - 1
+            if remaining > 0 { self.screenCounts[environmentID] = remaining }
+            else { self.screenCounts.removeValue(forKey: environmentID) }
+            self.notifyChanged()
+        }
+    }
+
+    /// memoryUndoQueue.ts:14 — observes queue state transitions (e.g. background completion or failure).
+    @discardableResult
+    public func subscribe(_ listener: @escaping @MainActor () -> Void) -> @MainActor () -> Void {
+        let id = UUID()
+        listeners[id] = listener
+        return { [weak self] in
+            self?.listeners.removeValue(forKey: id)
+        }
+    }
+
+    private func notifyChanged() {
+        for listener in listeners.values {
+            listener()
+        }
+    }
+
     public func claim() -> Bool {
         guard !claimed else { return false }
         claimed = true
         return true
     }
 
-    public func release() { claimed = false }
+    public func release() {
+        claimed = false
+        notifyChanged()
+    }
 
     public func fail() {
         guard var current = queued else { return }
         current.failed = true
         queued = current
+        notifyChanged()
     }
 
     public func forget() {
         queued = nil
+        notifyChanged()
     }
 
     public func queue(_ value: SettingsMemoryQueuedUndo) throws {
@@ -129,11 +172,13 @@ public final class SettingsMemoryUndoQueue {
         let encoded = try JSONEncoder().encode(notice)
         try store.setNoticeData(encoded, forKey: Self.storageKey)
         queued = value
+        notifyChanged()
     }
 
     public func clear() throws {
         try store.removeNoticeData(forKey: Self.storageKey)
         queued = nil
+        notifyChanged()
     }
 
     public func takeInterrupted() throws -> SettingsMemoryUndoNotice? {
