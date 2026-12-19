@@ -256,7 +256,7 @@ public struct ThreadMessageItem: Identifiable, Sendable, Equatable, Hashable {
         self.diffPreview = diffPreview
         self.inlineApproval = inlineApproval
         self.askRequest = askRequest
-        self.attachments = []
+        self.attachments = attachments
         self.createdAt = createdAt
         self.updatedAt = updatedAt
         self.localTime = localTime
@@ -273,7 +273,8 @@ public struct ThreadMessageItem: Identifiable, Sendable, Equatable, Hashable {
             id: id, role: role, authorLabel: authorLabel, body: body ?? self.body, timestampLabel: timestampLabel,
             isStreaming: isStreaming ?? self.isStreaming, createdAt: createdAt, updatedAt: updatedAt, localTime: localTime,
             toolCalls: toolCalls, diffPreview: diffPreview,
-            inlineApproval: inlineApproval ?? self.inlineApproval, askRequest: askRequest ?? self.askRequest
+            inlineApproval: inlineApproval ?? self.inlineApproval, askRequest: askRequest ?? self.askRequest,
+            attachments: attachments
         )
     }
 }

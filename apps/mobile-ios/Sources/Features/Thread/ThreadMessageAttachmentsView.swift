@@ -1,4 +1,9 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
 private struct GoatActiveThreadRefEnvironmentKey: EnvironmentKey {
     static let defaultValue: GoatThreadRef? = nil
@@ -52,49 +57,422 @@ public struct ThreadMessageAttachmentEntry: Identifiable, Sendable, Equatable, H
     }
 }
 
-/// Renders a user message's attachments matching RN `renderMessageEntry.tsx:310-409`, `MessageImageCollage`,
-/// `MessageAttachmentImage`, `MessageAttachmentFile`, and `MessageAttachmentUnknown`.
+/// Renders a user message's attachments matching RN `renderMessageEntry.tsx:81, 262-265, 310-409`,
+/// `MessageImageCollage`, `MessageAttachmentImage`, `MessageAttachmentFile`, and `MessageAttachmentUnknown`.
+/// Never fetches from the network; images without `localPreviewData` render RN's `"Image unavailable"` placeholder.
 public struct ThreadMessageAttachmentsView: View {
+    @Environment(\.goatPalette) private var palette
+    @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
+    @Environment(\.goatActiveThreadRef) private var environmentThreadRef: GoatThreadRef?
+
     public let attachments: [ThreadMessageAttachment]
     public let threadRef: GoatThreadRef?
+
+    public static let imageUnavailableLabel = "Image unavailable"
+    private static let maxCollageWidth: CGFloat = 320
+    private static let singleImageCornerRadius: CGFloat = 18
+    private static let multiImageCornerRadius: CGFloat = 20
+    private static let multiImageRowHeight: CGFloat = 192
+    private static let gridImageRowHeight: CGFloat = 96
+    private static let minLoneAspectRatio: CGFloat = 0.6
+    private static let maxLoneAspectRatio: CGFloat = 2.0
+    private static let defaultLoneAspectRatio: CGFloat = 4.0 / 3.0
+    private static let fileCardMaxWidth: CGFloat = 280
 
     public init(attachments: [ThreadMessageAttachment], threadRef: GoatThreadRef? = nil) {
         self.attachments = attachments
         self.threadRef = threadRef
     }
 
-    public var body: some View {
-        EmptyView()
+    private var resolvedThreadRef: GoatThreadRef? {
+        threadRef ?? environmentThreadRef ?? Self.activeThreadRef(in: navigator)
     }
+
+    public var body: some View {
+        let resolvedEntries = Self.entries(for: attachments, navigator: navigator, threadRef: resolvedThreadRef)
+        let imageEntries = resolvedEntries.filter { $0.attachment.kind == .image }
+        let otherEntries = resolvedEntries.filter { $0.attachment.kind != .image }
+
+        if !resolvedEntries.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                if !imageEntries.isEmpty {
+                    imageCollage(imageEntries)
+                }
+                ForEach(otherEntries) { entry in
+                    switch entry.attachment.kind {
+                    case .file:
+                        fileCard(entry)
+                    case .unknown:
+                        unknownRow(entry)
+                    case .image:
+                        EmptyView()
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - RN Presentation & Routing Rules
 
     public static func collageMode(imageCount: Int) -> ThreadMessageAttachmentCollageMode {
-        .single
+        switch imageCount {
+        case ...1: .single
+        case 2: .pair
+        case 3: .triple
+        default: .grid
+        }
     }
 
+    /// RN `formatAttachmentSize` (`packages/client-runtime/src/state/attachments.ts:192-197`).
     public static func formatSize(_ sizeBytes: Int) -> String {
-        ""
+        let clamped = max(0, sizeBytes)
+        if clamped == 0 { return "0 bytes" }
+        let kilobytes = max(1, (clamped + 1_023) / 1_024)
+        if kilobytes >= 1_024 {
+            let megabytes = Double(clamped) / (1_024.0 * 1_024.0)
+            return String(format: "%.1f MB", locale: Locale(identifier: "en_US_POSIX"), megabytes)
+        }
+        return "\(kilobytes) KB"
     }
 
+    /// RN `isPdfFile` (`apps/mobile/src/lib/filePreview.ts:7-11`).
+    public static func isPDF(_ attachment: ThreadMessageAttachment) -> Bool {
+        let mime = attachment.mimeType
+            .split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false)
+            .first?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() ?? ""
+        if !mime.isEmpty, mime != "application/octet-stream" {
+            return mime == "application/pdf"
+        }
+        let stripped = attachment.name
+            .split(whereSeparator: { $0 == "?" || $0 == "#" })
+            .first
+            .map(String.init) ?? attachment.name
+        return stripped.lowercased().hasSuffix(".pdf")
+    }
+
+    /// RN `fileTypeLabel` (`apps/mobile/src/features/threads/thread-feed/MessageAttachments.tsx:46-48`).
     public static func fileTypeLabel(for attachment: ThreadMessageAttachment) -> String {
-        ""
+        if isPDF(attachment) { return "PDF" }
+        if let match = attachment.name.range(of: #"\.([A-Za-z0-9]{1,8})$"#, options: .regularExpression) {
+            return attachment.name[match].dropFirst().uppercased()
+        }
+        return "File"
     }
 
+    /// Active thread reference from the topmost thread-scoped route on `navigator`.
+    @MainActor
+    public static func activeThreadRef(in navigator: GoatNavigator?) -> GoatThreadRef? {
+        guard let navigator else { return nil }
+        for layer in navigator.presentations.reversed() {
+            if let ref = layer.path.reversed().compactMap(\.threadRef).first ?? layer.root.threadRef {
+                return ref
+            }
+        }
+        return navigator.path.reversed().compactMap(\.threadRef).first
+    }
+
+    /// Returns the attachment route only when `navigator.canOpen(.threadAttachment)` is true,
+    /// a thread reference is known, and the attachment kind is `.image` or `.file`.
     @MainActor
     public static func tapRoute(
         for attachment: ThreadMessageAttachment,
         navigator: GoatNavigator?,
         threadRef: GoatThreadRef? = nil
     ) -> GoatRoute? {
-        nil
+        guard attachment.kind == .image || attachment.kind == .file else { return nil }
+        guard let navigator, navigator.canOpen(.threadAttachment) else { return nil }
+        guard let resolvedRef = threadRef ?? activeThreadRef(in: navigator) else { return nil }
+        return .threadAttachment(resolvedRef, attachmentId: attachment.id)
     }
 
+    /// Resolves one presentation entry per attachment in RN's order: images first, then non-images.
     @MainActor
     public static func entries(
         for attachments: [ThreadMessageAttachment],
         navigator: GoatNavigator? = nil,
         threadRef: GoatThreadRef? = nil
     ) -> [ThreadMessageAttachmentEntry] {
-        []
+        let images = attachments.filter { $0.kind == .image }
+        let others = attachments.filter { $0.kind != .image }
+        return (images + others).map { attachment in
+            let route = tapRoute(for: attachment, navigator: navigator, threadRef: threadRef)
+            switch attachment.kind {
+            case .image:
+                let hasPreview = attachment.localPreviewData.flatMap(Self.decodeLocalImage) != nil
+                return ThreadMessageAttachmentEntry(
+                    id: attachment.id,
+                    attachment: attachment,
+                    title: attachment.name,
+                    subtitle: nil,
+                    placeholderLabel: hasPreview ? nil : imageUnavailableLabel,
+                    accessibilityLabel: route != nil ? "Open \(attachment.name)" : attachment.name,
+                    accessibilityValue: hasPreview ? nil : imageUnavailableLabel,
+                    tapRoute: route
+                )
+            case .file:
+                let typeLabel = fileTypeLabel(for: attachment)
+                let sizeLabel = formatSize(attachment.sizeBytes)
+                return ThreadMessageAttachmentEntry(
+                    id: attachment.id,
+                    attachment: attachment,
+                    title: attachment.name,
+                    subtitle: "\(typeLabel) · \(sizeLabel)",
+                    placeholderLabel: nil,
+                    accessibilityLabel: route != nil ? "Open \(attachment.name)" : attachment.name,
+                    accessibilityValue: "\(typeLabel), \(sizeLabel)",
+                    tapRoute: route
+                )
+            case .unknown:
+                return ThreadMessageAttachmentEntry(
+                    id: attachment.id,
+                    attachment: attachment,
+                    title: attachment.name,
+                    subtitle: nil,
+                    placeholderLabel: nil,
+                    accessibilityLabel: attachment.name,
+                    accessibilityValue: nil,
+                    tapRoute: nil
+                )
+            }
+        }
+    }
+
+    // MARK: - Image Collage
+
+    @ViewBuilder
+    private func imageCollage(_ images: [ThreadMessageAttachmentEntry]) -> some View {
+        let hairline = GoatTokens.Layout.hairlineWidth
+        switch Self.collageMode(imageCount: images.count) {
+        case .single:
+            if let first = images.first {
+                let decoded = first.attachment.localPreviewData.flatMap(Self.decodeLocalImage)
+                let ratio = Self.clampedAspectRatio(decoded?.aspectRatio)
+                imageTile(first, decoded: decoded, fillSlot: false)
+                    .aspectRatio(ratio, contentMode: .fit)
+                    .frame(maxWidth: Self.maxCollageWidth)
+                    .clipShape(RoundedRectangle(cornerRadius: Self.singleImageCornerRadius, style: .continuous))
+            }
+        case .pair:
+            HStack(spacing: hairline) {
+                ForEach(images) { entry in
+                    imageTile(entry, decoded: entry.attachment.localPreviewData.flatMap(Self.decodeLocalImage), fillSlot: true)
+                }
+            }
+            .frame(maxWidth: Self.maxCollageWidth)
+            .frame(height: Self.multiImageRowHeight)
+            .clipShape(RoundedRectangle(cornerRadius: Self.multiImageCornerRadius, style: .continuous))
+        case .triple:
+            let primary = images[0]
+            let rightColumn = Array(images.dropFirst().prefix(2))
+            TripleCollageSplitLayout(spacing: hairline) {
+                imageTile(primary, decoded: primary.attachment.localPreviewData.flatMap(Self.decodeLocalImage), fillSlot: true)
+                VStack(spacing: hairline) {
+                    ForEach(rightColumn) { entry in
+                        imageTile(entry, decoded: entry.attachment.localPreviewData.flatMap(Self.decodeLocalImage), fillSlot: true)
+                    }
+                }
+            }
+            .frame(maxWidth: Self.maxCollageWidth)
+            .frame(height: Self.multiImageRowHeight)
+            .clipShape(RoundedRectangle(cornerRadius: Self.multiImageCornerRadius, style: .continuous))
+        case .grid:
+            let rows = Self.partitionGridRows(images)
+            VStack(spacing: hairline) {
+                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                    HStack(spacing: hairline) {
+                        ForEach(row) { entry in
+                            imageTile(entry, decoded: entry.attachment.localPreviewData.flatMap(Self.decodeLocalImage), fillSlot: true)
+                        }
+                    }
+                    .frame(height: Self.gridImageRowHeight)
+                }
+            }
+            .frame(maxWidth: Self.maxCollageWidth)
+            .clipShape(RoundedRectangle(cornerRadius: Self.multiImageCornerRadius, style: .continuous))
+        }
+    }
+
+    @ViewBuilder
+    private func imageTile(
+        _ entry: ThreadMessageAttachmentEntry,
+        decoded: DecodedLocalImage?,
+        fillSlot: Bool
+    ) -> some View {
+        let tile = ZStack {
+            palette.foreground.color.opacity(0.15)
+            if let decoded {
+                decoded.image
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Text(entry.placeholderLabel ?? Self.imageUnavailableLabel)
+                    .font(.system(size: 12, weight: .regular))
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(1)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: fillSlot ? .infinity : nil)
+        .clipped()
+
+        if let route = entry.tapRoute, let navigator {
+            Button {
+                _ = navigator.navigate(route)
+            } label: {
+                tile
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(entry.accessibilityLabel)
+            .accessibilityValue(entry.accessibilityValue ?? "")
+            .accessibilityAddTraits(.isImage)
+        } else {
+            tile
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(entry.accessibilityLabel)
+                .accessibilityValue(entry.accessibilityValue ?? "")
+                .accessibilityAddTraits(.isImage)
+        }
+    }
+
+    // MARK: - File Card
+
+    @ViewBuilder
+    private func fileCard(_ entry: ThreadMessageAttachmentEntry) -> some View {
+        let card = HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(palette.groupedCard.color)
+                GoatFileEntryGlyph(path: entry.attachment.name, kind: .file, size: 26)
+            }
+            .frame(width: 40, height: 48)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(entry.title)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(palette.foreground.color)
+                    .multilineTextAlignment(.leading)
+                    .lineLimit(2)
+                if let subtitle = entry.subtitle {
+                    Text(subtitle)
+                        .font(.system(size: 12, weight: .regular))
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .goatTabularDigits()
+                        .lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if entry.tapRoute != nil {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(palette.iconMuted.color)
+                    .accessibilityHidden(true)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: Self.fileCardMaxWidth, alignment: .leading)
+        .background(palette.card.color)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+        )
+        .padding(.vertical, 4)
+
+        if let route = entry.tapRoute, let navigator {
+            Button {
+                _ = navigator.navigate(route)
+            } label: {
+                card
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(entry.accessibilityLabel)
+            .accessibilityValue(entry.accessibilityValue ?? "")
+        } else {
+            card
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(entry.accessibilityLabel)
+                .accessibilityValue(entry.accessibilityValue ?? "")
+        }
+    }
+
+    // MARK: - Unknown Attachment Row
+
+    private func unknownRow(_ entry: ThreadMessageAttachmentEntry) -> some View {
+        HStack(spacing: 8) {
+            GoatFileEntryGlyph(path: entry.attachment.name, kind: .file, size: 16)
+            Text(entry.title)
+                .font(.system(size: 14, weight: .regular))
+                .foregroundStyle(palette.foreground.color)
+                .lineLimit(1)
+        }
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(entry.accessibilityLabel)
+    }
+
+    // MARK: - Helpers
+
+    private struct DecodedLocalImage {
+        let image: Image
+        let aspectRatio: CGFloat
+    }
+
+    private static func decodeLocalImage(_ data: Data) -> DecodedLocalImage? {
+        #if canImport(UIKit)
+        guard let uiImage = UIImage(data: data), uiImage.size.width > 0, uiImage.size.height > 0 else {
+            return nil
+        }
+        return DecodedLocalImage(image: Image(uiImage: uiImage), aspectRatio: uiImage.size.width / uiImage.size.height)
+        #elseif canImport(AppKit)
+        guard let nsImage = NSImage(data: data), nsImage.size.width > 0, nsImage.size.height > 0 else {
+            return nil
+        }
+        return DecodedLocalImage(image: Image(nsImage: nsImage), aspectRatio: nsImage.size.width / nsImage.size.height)
+        #else
+        return nil
+        #endif
+    }
+
+    private static func clampedAspectRatio(_ ratio: CGFloat?) -> CGFloat {
+        guard let ratio, ratio.isFinite, ratio > 0 else { return defaultLoneAspectRatio }
+        return min(maxLoneAspectRatio, max(minLoneAspectRatio, ratio))
+    }
+
+    private static func partitionGridRows<T>(_ items: [T]) -> [[T]] {
+        stride(from: 0, to: items.count, by: 2).map { index in
+            Array(items[index..<min(index + 2, items.count)])
+        }
+    }
+}
+
+/// Single-pass 3:2 horizontal split layout for RN's 3-image collage (`flex: 3` + `flex: 2`, zero `GeometryReader`).
+private struct TripleCollageSplitLayout: Layout {
+    let spacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        CGSize(width: proposal.width ?? 320, height: proposal.height ?? 192)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 2 else { return }
+        let usableWidth = max(0, bounds.width - spacing)
+        let primaryWidth = floor(usableWidth * 0.6)
+        let secondaryWidth = max(0, usableWidth - primaryWidth)
+        subviews[0].place(
+            at: bounds.origin,
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: primaryWidth, height: bounds.height)
+        )
+        subviews[1].place(
+            at: CGPoint(x: bounds.minX + primaryWidth + spacing, y: bounds.minY),
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: secondaryWidth, height: bounds.height)
+        )
     }
 }
 
@@ -105,6 +483,13 @@ public extension View {
         _ attachments: [ThreadMessageAttachment],
         threadRef: GoatThreadRef? = nil
     ) -> some View {
-        self
+        if attachments.isEmpty {
+            self
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                ThreadMessageAttachmentsView(attachments: attachments, threadRef: threadRef)
+                self
+            }
+        }
     }
 }
