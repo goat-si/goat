@@ -71,12 +71,13 @@ internal class LiveGoatCoreClientRuntime(
         latestSeqByThread = latestSeqByThread,
         defaultThreadSnapshot = ::defaultThreadSnapshot,
         isConnected = ::isConnected,
+        onPhoneHelloConnected = ::handlePhoneHelloConnected,
         clockMs = clockMs,
     )
 
     init {
-        bridge.setInboundFrameListener { envId, _, rawJson ->
-            frames.handleInboundFrame(envId, rawJson)
+        bridge.setInboundFrameListener { envId, socketId, rawJson ->
+            frames.handleInboundFrame(envId, socketId, rawJson)
         }
         bridge.setSocketCloseDetailListener { envId, _, _, _, refusalReason ->
             if (!refusalReason.isNullOrBlank()) {
@@ -96,6 +97,9 @@ internal class LiveGoatCoreClientRuntime(
 
     fun inboxResolutionMeta(itemId: String): InboxResolutionMeta? =
         frames.inboxResolutionMeta(itemId)
+
+    fun threadRequestTarget(requestId: String): Pair<String, String>? =
+        frames.threadRequestTarget(requestId)
 
     fun isConnected(environmentId: String): Boolean = attachedSockets.containsKey(environmentId)
 
@@ -317,6 +321,7 @@ internal class LiveGoatCoreClientRuntime(
 
     fun onHostConnected(attached: AttachedSocket) {
         subscribeOnHost("ws:cards:${attached.environmentId}", attached.environmentId, LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS, null)
+        subscribeOnHost("ws:projects:${attached.environmentId}", attached.environmentId, LiveGoatCoreClient.TOPIC_SUBSCRIBE_PROJECTS, null)
         subscribeOnHost("ws:inbox:${attached.environmentId}", attached.environmentId, LiveGoatCoreClient.TOPIC_SUBSCRIBE_INBOX, null)
         subscribeOnHost("ws:fleet:${attached.environmentId}", attached.environmentId, LiveGoatCoreClient.TOPIC_SUBSCRIBE_FLEET, null)
         subscribeOnHost("ws:status:${attached.environmentId}", attached.environmentId, LiveGoatCoreClient.TOPIC_SUBSCRIBE_HOST_STATUS, null)
@@ -388,7 +393,29 @@ internal class LiveGoatCoreClientRuntime(
         refreshInboxItems()
     }
 
+    private fun handlePhoneHelloConnected(environmentId: String, socketId: String) {
+        if (attachedSockets.containsKey(environmentId) || socketId.isBlank()) return
+        val attached = AttachedSocket(environmentId, socketId, 1L)
+        attachedSockets[environmentId] = attached
+        if (activeEnvironmentId == null) activeEnvironmentId = environmentId
+        val host = hostLookup(environmentId)
+        val envName = host?.label ?: environmentId
+        val routeKind = host?.routeKind ?: ConnectionRouteKind.PEN_RELAY
+        if (activeEnvironmentId == environmentId) {
+            workspaceFlow.update {
+                it.copy(
+                    connectionState = CoreConnectionState.Connected(environmentId, envName, routeKind.label, routeKind),
+                    activeEnvironmentName = envName,
+                    isOffline = false,
+                )
+            }
+        }
+        rebuildHostList()
+        onHostConnected(attached)
+    }
+
     fun refreshInboxItems() {
+        if (frames.hasAuthoritativeInbox()) return
         val activity = bridge.listActivityItems(clockMs())
         if (activity.isEmpty()) return
         val hostsMap = workspaceFlow.value.hosts.associateBy { it.id }
@@ -459,6 +486,10 @@ internal class LiveGoatCoreClientRuntime(
         val res = performCanonicalRpc(scoped.environmentId.ifBlank { null }, LiveGoatCoreClient.METHOD_READ_PAGE, params, null)
         if (res is CoreValueResult.Success) {
             val page = LiveGoatCoreClientProjections.parseThreadPage(res.value)
+            for (item in page.items) {
+                item.approval?.approvalId?.let { frames.recordThreadRequestTarget(it, scoped.environmentId, scoped.threadId) }
+                item.ask?.askId?.let { frames.recordThreadRequestTarget(it, scoped.environmentId, scoped.threadId) }
+            }
             if (page.maxSeq > 0L) {
                 latestSeqByThread[scoped.compositeId] = page.maxSeq
             }

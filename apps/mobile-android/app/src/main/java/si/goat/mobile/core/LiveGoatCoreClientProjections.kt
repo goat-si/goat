@@ -31,7 +31,7 @@ internal object LiveGoatCoreClientProjections {
             ThreadSummary(
                 id = HostScopedThreadId.format(card.environmentId, card.threadId),
                 title = card.title.ifBlank { "Untitled thread" },
-                projectName = card.projectId.ifBlank { "default" },
+                projectName = card.projectId.takeIf { it.isNotBlank() && !looksLikeUuid(it) }.orEmpty(),
                 environmentName = envName,
                 updatedRelativeLabel = formatRelativeTime(card.sortTsMs, nowMs),
                 unreadCount = card.unreadCount.coerceAtLeast(0),
@@ -77,6 +77,15 @@ internal object LiveGoatCoreClientProjections {
             ?: root.optJSONObject("page")?.optJSONArray("items")
             ?: root.optJSONArray("messages")
             ?: return ParsedThreadPage(emptyList(), 0L)
+        val hostRequestIdByItemId = LinkedHashMap<String, String>()
+        for (i in 0 until array.length()) {
+            val obj = array.optJSONObject(i) ?: continue
+            if (obj.optString("type", "").lowercase() == "request.opened") {
+                val reqId = obj.optString("requestId", "").trim()
+                val itemId = obj.optString("itemId", "").trim()
+                if (reqId.isNotEmpty() && itemId.isNotEmpty()) hostRequestIdByItemId[itemId] = reqId
+            }
+        }
         val result = ArrayList<ThreadFeedItem>(array.length())
         var maxSeq = 0L
         for (i in 0 until array.length()) {
@@ -91,8 +100,8 @@ internal object LiveGoatCoreClientProjections {
                         val existing = result[j]
                         if (existing.approval?.approvalId == reqId) {
                             val decision = when (outcome) {
-                                "accept", "approved" -> InlineDecisionState.APPROVED
-                                "decline", "denied", "expired", "cancelled" -> InlineDecisionState.DENIED
+                                "accept", "acceptforsession", "acceptalways", "approved" -> InlineDecisionState.APPROVED
+                                "decline", "denied", "expired", "cancelled", "cancel" -> InlineDecisionState.DENIED
                                 else -> existing.approval.decisionState
                             }
                             result[j] = existing.copy(approval = existing.approval.copy(decisionState = decision))
@@ -101,12 +110,40 @@ internal object LiveGoatCoreClientProjections {
                 }
                 continue
             }
-            parseLogLine(obj, i)?.let(result::add)
+            parseLogLine(obj, i, hostRequestIdByItemId)?.let { appendOrDeduplicateDecisionItem(it, result) }
         }
         return ParsedThreadPage(items = result, maxSeq = maxSeq)
     }
 
-    fun parseLogLine(obj: JSONObject, index: Int): ThreadFeedItem? {
+    fun appendOrDeduplicateDecisionItem(item: ThreadFeedItem, target: MutableList<ThreadFeedItem>) {
+        val apprId = item.approval?.approvalId
+        if (apprId != null) {
+            val idx = target.indexOfFirst { it.approval?.approvalId == apprId }
+            if (idx >= 0) {
+                val existing = target[idx]
+                val nextAppr = item.approval
+                val existingAppr = existing.approval
+                val mergedAppr = InlineApprovalPayload(
+                    approvalId = apprId,
+                    title = existingAppr?.title?.takeIf { it.isNotBlank() && it != "Approval requested" } ?: nextAppr.title,
+                    command = if ((existingAppr?.command?.length ?: 0) >= nextAppr.command.length) existingAppr?.command ?: nextAppr.command else nextAppr.command,
+                    riskLabel = existingAppr?.riskLabel ?: nextAppr.riskLabel,
+                    decisionState = if (nextAppr.decisionState != InlineDecisionState.PENDING) nextAppr.decisionState else existingAppr?.decisionState ?: InlineDecisionState.PENDING,
+                )
+                target[idx] = existing.copy(body = if (existing.body.length >= item.body.length) existing.body else item.body, approval = mergedAppr)
+                return
+            }
+        }
+        val askId = item.ask?.askId
+        if (askId != null) {
+            val idx = target.indexOfFirst { it.ask?.askId == askId }
+            if (idx >= 0) { if (item.ask.options.size > (target[idx].ask?.options?.size ?: 0)) target[idx] = item; return }
+        }
+        val sameIdIdx = target.indexOfLast { it.id == item.id }
+        if (sameIdIdx >= 0) target[sameIdIdx] = item else target.add(item)
+    }
+
+    fun parseLogLine(obj: JSONObject, index: Int, hostRequestIdByItemId: Map<String, String> = emptyMap()): ThreadFeedItem? {
         val lineType = obj.optString("type", "").lowercase()
         // Skip pure thread/run lifecycle metadata lines so real GOAT 2 logs never render empty bubbles.
         if (lineType in IGNORED_LOG_LINE_TYPES) return null
@@ -120,7 +157,7 @@ internal object LiveGoatCoreClientProjections {
 
         if (lineType == "item.completed") {
             val itemObj = obj.optJSONObject("item") ?: return null
-            return parseCompletedTurnItem(itemObj, seq, index, timestampLabel)
+            return parseCompletedTurnItem(itemObj, seq, index, timestampLabel, hostRequestIdByItemId)
         }
 
         if (lineType == "request.opened") {
@@ -181,6 +218,7 @@ internal object LiveGoatCoreClientProjections {
         seq: Long,
         index: Int,
         timestampLabel: String,
+        hostRequestIdByItemId: Map<String, String>,
     ): ThreadFeedItem? {
         val id = item.optString("id", "").ifBlank { if (seq > 0L) "seq-$seq" else "item-$index" }
         val bodyType = item.optString("type", "").lowercase()
@@ -249,7 +287,7 @@ internal object LiveGoatCoreClientProjections {
                 )
             }
             "approval_request" -> {
-                val reqId = item.optString("requestId", id)
+                val reqId = hostRequestIdByItemId[id] ?: item.optString("requestId", "").ifBlank { id }
                 val prompt = item.optString("prompt", item.optString("reason", "Approval requested"))
                 ThreadFeedItem(
                     id = reqId,
@@ -267,7 +305,7 @@ internal object LiveGoatCoreClientProjections {
                 )
             }
             "user_input_request" -> {
-                val reqId = item.optString("requestId", id)
+                val reqId = hostRequestIdByItemId[id] ?: item.optString("requestId", "").ifBlank { id }
                 val q0 = item.optJSONArray("questions")?.optJSONObject(0)
                 val question = q0?.optString("question", "Input requested") ?: "Input requested"
                 val opts = buildList {
@@ -511,23 +549,22 @@ internal object LiveGoatCoreClientProjections {
         return null
     }
 
+    private val UUID_REGEX = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+    fun looksLikeUuid(value: String): Boolean = UUID_REGEX.matches(value.trim())
+
+    fun lastPathSegment(path: String?): String? {
+        val trimmed = path?.trim()?.trimEnd('/', '\\') ?: return null
+        if (trimmed.isEmpty()) return null
+        val idx = maxOf(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'))
+        return (if (idx >= 0) trimmed.substring(idx + 1) else trimmed).takeIf { it.isNotEmpty() }
+    }
+
     private val IGNORED_LOG_LINE_TYPES = setOf(
-        "thread.created",
-        "thread.changed",
-        "run.started",
-        "run.accepted",
-        "run.finished",
-        "input.delivered",
-        "input.changed",
-        "input.steering",
-        "input.steer_read",
-        "checkpoint",
-        "goal.updated",
-        "provider.switched",
-        "session.cleared",
-        "branch.switched",
-        "child.started",
-        "child.reported",
+        "thread.created", "thread.changed", "run.started", "run.accepted", "run.finished",
+        "input.delivered", "input.changed", "input.steering", "input.steer_read",
+        "checkpoint", "goal.updated", "provider.switched", "session.cleared",
+        "branch.switched", "child.started", "child.reported",
     )
 
     fun parseStringList(arr: JSONArray?): List<String> {

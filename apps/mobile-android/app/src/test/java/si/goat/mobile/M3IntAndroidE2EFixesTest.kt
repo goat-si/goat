@@ -18,6 +18,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.CoreActionResult
+import si.goat.mobile.core.CoreConnectionState
 import si.goat.mobile.core.CutoverGatedGoatCoreClient
 import si.goat.mobile.core.GoatCoreLog
 import si.goat.mobile.core.InboxItemKind
@@ -245,37 +246,25 @@ class M3IntAndroidE2EFixesTest {
                 )
             }.toString()
             bridge.emitInboundFrame("env-demo-mac", "pen-env-demo-mac-1", inboxFrame)
-            if (client.workspace.value.inboxItems.size != 2) {
-                throw AssertionError("inboxItems.size=${client.workspace.value.inboxItems.size}")
-            }
-            if (client.workspace.value.needsYouCount != 2) {
-                throw AssertionError("needsYouCount=${client.workspace.value.needsYouCount}")
-            }
-            if (client.workspace.value.inboxItems[0].kind != InboxItemKind.APPROVAL) {
-                throw AssertionError("item0.kind=${client.workspace.value.inboxItems[0].kind}")
-            }
-            if (client.workspace.value.inboxItems[1].kind != InboxItemKind.QUESTION) {
-                throw AssertionError("item1.kind=${client.workspace.value.inboxItems[1].kind}")
-            }
+            assertEquals("Expected 2 open inbox items from HostFrame::Inbox", 2, client.workspace.value.inboxItems.size)
+            assertEquals("Expected needsYouCount=2", 2, client.workspace.value.needsYouCount)
+            assertEquals("Expected first inbox item kind APPROVAL", InboxItemKind.APPROVAL, client.workspace.value.inboxItems[0].kind)
+            assertEquals("Expected second inbox item kind QUESTION", InboxItemKind.QUESTION, client.workspace.value.inboxItems[1].kind)
 
             val approveRes = client.respondToInboxItem("dec-approve-1", true)
-            if (approveRes != CoreActionResult.Accepted) {
-                throw AssertionError("respondToInboxItem=$approveRes")
-            }
+            assertEquals("Expected respondToInboxItem to succeed online (not QueuedOffline)", CoreActionResult.Accepted, approveRes)
             val approveParams = JSONObject(bridge.sentRpcs.last { it.method == "resolve_request" }.paramsJson)
-            assertEquals("thr-1", approveParams.getString("threadId"))
-            assertEquals("req-approve-1", approveParams.getString("requestId"))
-            assertEquals("accept", approveParams.getString("outcome"))
+            assertEquals("Expected resolve_request threadId", "thr-1", approveParams.getString("threadId"))
+            assertEquals("Expected resolve_request requestId", "req-approve-1", approveParams.getString("requestId"))
+            assertEquals("Expected resolve_request outcome", "accept", approveParams.getString("outcome"))
 
             val answerRes = client.answerInboxQuestion("dec-q-2", "Staging")
-            if (answerRes != CoreActionResult.Accepted) {
-                throw AssertionError("answerInboxQuestion=$answerRes")
-            }
+            assertEquals("Expected answerInboxQuestion to succeed online", CoreActionResult.Accepted, answerRes)
             val questionParams = JSONObject(bridge.sentRpcs.last { it.method == "resolve_request" }.paramsJson)
-            assertEquals("thr-2", questionParams.getString("threadId"))
-            assertEquals("req-q-2", questionParams.getString("requestId"))
-            assertEquals("answered", questionParams.getString("outcome"))
-            assertEquals("Staging", questionParams.getJSONObject("answers").getString("env_choice"))
+            assertEquals("Expected question threadId", "thr-2", questionParams.getString("threadId"))
+            assertEquals("Expected question requestId", "req-q-2", questionParams.getString("requestId"))
+            assertEquals("Expected question outcome", "answered", questionParams.getString("outcome"))
+            assertEquals("Expected question answer map", "Staging", questionParams.getJSONObject("answers").getString("env_choice"))
         }
 
     @Test
@@ -328,7 +317,63 @@ class M3IntAndroidE2EFixesTest {
             )
             advanceTimeBy(3_000L)
             runCurrent()
-            assertEquals(opensBefore + 1, bridge.openedManagedSockets.size)
+            assertEquals("Expected auto-reconnect socket open", opensBefore + 1, bridge.openedManagedSockets.size)
+        }
+
+    @Test
+    fun round2_projectsFrameResolvesUuidProjectAndNullNeedsYouStaysIdle() =
+        runTest(UnconfinedTestDispatcher()) {
+            val (bridge, client) = createPairedConnectedClient(UnconfinedTestDispatcher(testScheduler))
+            assertTrue(
+                "Expected subscribe_projects subscription on host connect",
+                bridge.sentSubscriptions.any { it.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_PROJECTS },
+            )
+            val cardFrame = """
+                {"type":"card_changed","subId":"sc","card":{"id":"thr-uuid","kind":"user","title":"Fix retry","projectId":"c3ef3780-1111-4444-8888-abcdef012345","effectiveCwd":"/tmp/goat-mobile-demo","status":"idle","needsYou":null,"openAsks":0,"updatedAt":"2026-12-19T02:48:30Z"}}
+            """.trimIndent()
+            bridge.emitInboundFrame("env-demo-mac", "pen-env-demo-mac-1", cardFrame)
+            val before = client.workspace.value.threads.first { it.id == "env-demo-mac::thr-uuid" }
+            assertFalse("Explicit JSON null needsYou must not set needsAttention", before.needsAttention)
+            assertEquals("Fallback from effectiveCwd must avoid raw project UUID", "goat-mobile-demo", before.projectName)
+
+            val projectsFrame = """
+                {"type":"projects","subId":"sp","projects":[{"id":"c3ef3780-1111-4444-8888-abcdef012345","title":"goat-mobile-demo-title","workspaceRoot":"/tmp/goat-mobile-demo"}]}
+            """.trimIndent()
+            bridge.emitInboundFrame("env-demo-mac", "pen-env-demo-mac-1", projectsFrame)
+            val after = client.workspace.value.threads.first { it.id == "env-demo-mac::thr-uuid" }
+            assertEquals("Projects frame must retroactively update thread projectName", "goat-mobile-demo-title", after.projectName)
+        }
+
+    @Test
+    fun round2_duplicateApprovalCollapsesToHostRequestIdResolvesAndClearsInbox() =
+        runTest(UnconfinedTestDispatcher()) {
+            val (bridge, client) = createPairedConnectedClient(UnconfinedTestDispatcher(testScheduler))
+            val threadFlow = client.observeThread("env-demo-mac::thr-900")
+            val batchFrame = """
+                {
+                  "type": "thread_event_batch",
+                  "subId": "sub-900",
+                  "threadId": "thr-900",
+                  "lines": [
+                    {"v":1,"seq":1,"at":"2026-12-19T02:48:01Z","type":"item.completed","item":{"id":"acp-turn-1:request:permission:1","type":"approval_request","requestId":"permission:1","prompt":"Run git status"}},
+                    {"v":1,"seq":2,"at":"2026-12-19T02:48:02Z","type":"request.opened","requestId":"req_host_900","itemId":"acp-turn-1:request:permission:1","kind":"approval","summary":"Run git status","context":"git status"}
+                  ]
+                }
+            """.trimIndent()
+            bridge.emitInboundFrame("env-demo-mac", "pen-env-demo-mac-1", batchFrame)
+            val approvals = threadFlow.value?.items.orEmpty().filter { it.approval != null }
+            assertEquals("item.completed(approval_request) + request.opened must collapse to 1 card", 1, approvals.size)
+            assertEquals("Collapsed card must use authoritative host requestId", "req_host_900", approvals[0].approval?.approvalId)
+
+            val res = client.respondToInboxItem("req_host_900", true)
+            assertEquals("Expected respondToInboxItem by raw host requestId to succeed", CoreActionResult.Accepted, res)
+            val rpcParams = JSONObject(bridge.sentRpcs.last { it.method == "resolve_request" }.paramsJson)
+            assertEquals("thr-900", rpcParams.getString("threadId"))
+            assertEquals("req_host_900", rpcParams.getString("requestId"))
+            assertEquals("accept", rpcParams.getString("outcome"))
+
+            bridge.emitInboundFrame("env-demo-mac", "pen-env-demo-mac-1", """{"type":"inbox","subId":"si","items":[]}""")
+            assertTrue("Empty authoritative HostFrame::Inbox must clear inboxItems", client.workspace.value.inboxItems.isEmpty())
         }
 
     private suspend fun createPairedConnectedClient(
@@ -356,7 +401,7 @@ class M3IntAndroidE2EFixesTest {
             ioDispatcher = dispatcher,
             clockMs = { nowSec * 1000L },
         )
-        assertEquals(CoreActionResult.Accepted, client.submitPairingLink(qrLink))
+        assertEquals("Expected submitPairingLink Accepted", CoreActionResult.Accepted, client.submitPairingLink(qrLink))
         bridge.emitChange(
             NativeClientChange(
                 kind = NativeChangeKind.SOCKET_STATE_CHANGED,
@@ -366,6 +411,10 @@ class M3IntAndroidE2EFixesTest {
                 attachmentEpoch = 1L,
                 revision = 1L,
             ),
+        )
+        assertTrue(
+            "Expected client to reach Connected after SOCKET_STATE_CHANGED, got ${client.workspace.value.connectionState}",
+            client.workspace.value.connectionState is CoreConnectionState.Connected,
         )
         return bridge to client
     }

@@ -1,5 +1,6 @@
 package si.goat.mobile.core
 
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -41,6 +42,7 @@ internal class LiveGoatCoreClientPairing(
     private val onPairingState: (PairingState) -> Unit,
     private val onHostPaired: (PersistedPairedHost) -> Unit,
     private val onOpenManagedSocket: (PersistedPairedHost, PenPhoneIdentityRecord) -> Unit,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
 ) {
     private val lock = Any()
@@ -163,7 +165,7 @@ internal class LiveGoatCoreClientPairing(
     }
 
     private suspend fun pairWithPenQr(qr: DecodedPenPairQr): CoreActionResult =
-        withContext(Dispatchers.IO) {
+        withContext(ioDispatcher) {
             val existingHost = synchronized(lock) {
                 if (pairedInviteByNode[qr.nodeId] == qr.inviteSecretB64) {
                     hostsByEnvId.values.firstOrNull { it.nodeId == qr.nodeId }

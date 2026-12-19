@@ -93,9 +93,8 @@ class LiveGoatCoreClient(
                 runtime.activeEnvironmentId = host.environmentId
                 runtime.rebuildHostList()
             },
-            onOpenManagedSocket = { host, identity ->
-                runtime.openManagedSocket(host, identity)
-            },
+            onOpenManagedSocket = { host, identity -> runtime.openManagedSocket(host, identity) },
+            ioDispatcher = ioDispatcher,
             clockMs = clockMs,
         )
         runCatching { bridge.subscribeWake { _, _ -> runtime.scheduleDrain() } }
@@ -243,18 +242,14 @@ class LiveGoatCoreClient(
 
     override suspend fun respondToInboxItem(itemId: String, approve: Boolean): CoreActionResult {
         val meta = runtime.inboxResolutionMeta(itemId)
-        val envId = meta?.environmentId?.ifBlank { null }
-            ?: _workspace.value.inboxItems.firstOrNull { it.id == itemId }?.threadId
-                ?.let(runtime::resolveScopedThreadId)?.environmentId?.ifBlank { null }
-        val rawThreadId = meta?.threadId?.takeIf { it.isNotEmpty() }
-            ?: _workspace.value.inboxItems.firstOrNull { it.id == itemId }?.threadId
-                ?.let(runtime::resolveScopedThreadId)?.threadId?.takeIf { it.isNotEmpty() }
+        val threadTarget = if (meta == null) runtime.threadRequestTarget(itemId) else null
+        val fallbackScoped = _workspace.value.inboxItems.firstOrNull { it.id == itemId }?.threadId?.let(runtime::resolveScopedThreadId)
+        val envId = meta?.environmentId?.ifBlank { null } ?: threadTarget?.first?.ifBlank { null } ?: fallbackScoped?.environmentId?.ifBlank { null }
+        val rawThreadId = meta?.threadId?.takeIf { it.isNotEmpty() } ?: threadTarget?.second?.takeIf { it.isNotEmpty() } ?: fallbackScoped?.threadId?.takeIf { it.isNotEmpty() }
             ?: return CoreActionResult.Rejected("Cannot resolve approval: thread context is unavailable.")
         val requestId = meta?.requestId?.takeIf { it.isNotEmpty() } ?: itemId
         val params = JSONObject().apply {
-            put("threadId", rawThreadId)
-            put("requestId", requestId)
-            put("outcome", if (approve) "accept" else "decline")
+            put("threadId", rawThreadId); put("requestId", requestId); put("outcome", if (approve) "accept" else "decline")
         }
         return resolveRequestOrQueue(envId, rawThreadId, params)
     }
@@ -263,12 +258,10 @@ class LiveGoatCoreClient(
         val trimmed = answer.trim()
         if (trimmed.isEmpty()) return CoreActionResult.Rejected("Enter an answer before submitting.")
         val meta = runtime.inboxResolutionMeta(itemId)
-        val envId = meta?.environmentId?.ifBlank { null }
-            ?: _workspace.value.inboxItems.firstOrNull { it.id == itemId }?.threadId
-                ?.let(runtime::resolveScopedThreadId)?.environmentId?.ifBlank { null }
-        val rawThreadId = meta?.threadId?.takeIf { it.isNotEmpty() }
-            ?: _workspace.value.inboxItems.firstOrNull { it.id == itemId }?.threadId
-                ?.let(runtime::resolveScopedThreadId)?.threadId?.takeIf { it.isNotEmpty() }
+        val threadTarget = if (meta == null) runtime.threadRequestTarget(itemId) else null
+        val fallbackScoped = _workspace.value.inboxItems.firstOrNull { it.id == itemId }?.threadId?.let(runtime::resolveScopedThreadId)
+        val envId = meta?.environmentId?.ifBlank { null } ?: threadTarget?.first?.ifBlank { null } ?: fallbackScoped?.environmentId?.ifBlank { null }
+        val rawThreadId = meta?.threadId?.takeIf { it.isNotEmpty() } ?: threadTarget?.second?.takeIf { it.isNotEmpty() } ?: fallbackScoped?.threadId?.takeIf { it.isNotEmpty() }
             ?: return CoreActionResult.Rejected("Cannot answer question: thread context is unavailable.")
         val requestId = meta?.requestId?.takeIf { it.isNotEmpty() } ?: itemId
         val matchedOptionId = meta?.options?.firstOrNull { (id, label) ->
@@ -573,6 +566,7 @@ class LiveGoatCoreClient(
 
     companion object {
         const val TOPIC_SUBSCRIBE_CARDS: String = "subscribe_cards"
+        const val TOPIC_SUBSCRIBE_PROJECTS: String = "subscribe_projects"
         const val TOPIC_SUBSCRIBE_INBOX: String = "subscribe_inbox"
         const val TOPIC_SUBSCRIBE_FLEET: String = "subscribe_fleet"
         const val TOPIC_SUBSCRIBE_HOST_STATUS: String = "subscribe_host_status"
