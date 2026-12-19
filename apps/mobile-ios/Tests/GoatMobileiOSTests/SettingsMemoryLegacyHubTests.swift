@@ -28,6 +28,9 @@ struct SettingsMemoryLegacyHubTests {
         let acknowledged = try await client.updateLegacyMemoryHubSettings(environmentID: hub, input: acknowledge)
         #expect(acknowledged.view.members.first?.status == .active)
         #expect(acknowledged.credential == nil)
+        let replayAfterAck = try await client.updateLegacyMemoryHubSettings(environmentID: hub, input: provision)
+        #expect(replayAfterAck.credential == nil)
+        #expect(replayAfterAck.view.members.first?.status == .active)
     }
     @Test func sharingRequiresSettingsWriteAndRejectsStaleUpdates() async throws {
         let client = PreviewGoatCoreClient()
