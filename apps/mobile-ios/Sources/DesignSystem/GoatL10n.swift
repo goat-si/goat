@@ -84,6 +84,16 @@ public enum GoatSupportedLocale: String, CaseIterable, Sendable, Hashable, Codab
 /// Strongly-typed localization keys synced 1:1 with `Resources/Localizable.xcstrings`
 /// and Android `res/values*/strings.xml`.
 public enum GoatL10nKey: String, CaseIterable, Sendable, Hashable {
+    // MARK: - GenUI
+    case genuiPreparing = "genui_preparing"
+    case genuiDismissed = "genui_dismissed"
+    case genuiRestore = "genui_restore"
+    case genuiDismiss = "genui_dismiss"
+    case genuiCopied = "genui_copied"
+    case genuiCopy = "genui_copy"
+    case genuiReset = "genui_reset"
+    case genuiShow = "genui_show"
+    case genuiHide = "genui_hide"
     // MARK: - Tabs & Baseline Actions
     case tabBots = "tab_bots"
     case tabThreads = "tab_threads"
