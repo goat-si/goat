@@ -198,14 +198,14 @@ final class LiveProjectsManagerClient: ProjectsManagerClient, @unchecked Sendabl
 
     func waitForProject(environmentID: String, projectID: String, timeoutMs: Int) async -> ManagedProjectGroup? {
         guard let core = client else { return nil }
-        let deadline = Date().addingTimeInterval(Double(max(timeoutMs, 0)) / 1000.0)
+        let deadline = Date().timeIntervalSinceReferenceDate + Double(max(timeoutMs, 0)) / 1000.0
         repeat {
             if let found = core.frames.catalog.liveProjects(environmentID: environmentID).first(where: { $0.id == projectID }) {
                 return Self.makeGroup(from: found, core: core)
             }
-            if Date() >= deadline { break }
+            if !(Date().timeIntervalSinceReferenceDate < deadline) { break }
             try? await Task.sleep(for: .milliseconds(50))
-        } while Date() < deadline
+        } while Date().timeIntervalSinceReferenceDate < deadline
         return nil
     }
 

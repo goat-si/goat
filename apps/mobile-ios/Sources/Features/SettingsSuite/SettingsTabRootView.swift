@@ -54,6 +54,7 @@ public struct SettingsTabRootView: View {
             permissionReader: SettingsTabRootView.permissionReader,
             probeBotHome: { try await client.loadBotSettingsHome().supported },
             loadProjectGroups: projectGroupsLoader,
+            probeMemoryReachability: { try await client.loadMemoryReachability() },
             canOpen: canOpenRoute ?? { resolved.canOpen($0) },
             scopeStore: scopeStore,
             onOpen: { router.open($0) }

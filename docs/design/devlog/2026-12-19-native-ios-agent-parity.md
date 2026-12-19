@@ -126,3 +126,15 @@ NOT RUN: iPad; live host; Dark "before" captures (the before set is Light only).
 Checks on the merged head (trunk `8938b40785`, with #6735): strict build passed; `swift test` 2311 XCTest, 69 skipped,
 0 failures, 401 Swift Testing passed; GOAT Dev iPhone `ThreadGitToastAccessibilityTests` and `ThreadBandReserveTests`
 7 tests, 0 failures; generic iOS Simulator build with `-warnings-as-errors` succeeded; `check-discipline` 0 findings.
+
+### Pass 18 (branch goat2_nt_ios_s6o_pass18)
+
+- P17B-08 landed with #6772: View PR from the header falls back to the browser through the Git bridge's
+  `openExternalURL` (RN `useOpenPullRequest.ts:31-36`).
+- P18B-06: the feed states without a scroll view (loading, failed, empty) clip to the feed's room
+  (`ThreadFeedNonScrollingContent`), the scroll-to-end circle alone keeps its room above a pending card, and the band's
+  room grows with the capsule under larger Dynamic Type sizes. S8's pending slot is a scroll view, which clips.
+- P18B-07: with an approval card, an open '@' or '/' menu lifts the band only past the card (RN takes the larger of the
+  card's coverage and the menu lift, `ThreadDetailScreen.tsx:1186-1197`). The slot is measured as the gap between the
+  feed's bottom and the composer's top.
+- P18B-08: the Find field selects its query when it takes focus (RN `selectTextOnFocus`, `ConversationFindBar.tsx:162`).

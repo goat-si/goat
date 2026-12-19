@@ -132,6 +132,11 @@ extension SettingsPageDestinations {
         }
         for (name, builder) in scheduledTasksBuilders(context) { builders[name] = builder }
         for (name, builder) in projectOverviewBuilders(context) { builders[name] = builder }
+        // Settings > Memory only on a client that serves its calls (P16M-02 rule; RN SettingsMemoryEntryPoints.tsx).
+        if context.client.canLoadMemory {
+            for (name, builder) in memoryBuilders(context) { builders[name] = builder }
+        }
+        for (name, builder) in providerAccountsBuilders(context) { builders[name] = builder }
         builders[.settingsEnvironments] = machinesBuilder(context)
         builders[.settingsEnvironmentDetail] = machineDetailBuilder(context)
         builders[.settingsProjectGrouping] = { _, open in AnyView(SettingsStatefulPage(SettingsProjectGroupingPageModel(preferences: preferences, onOpen: open)) {
