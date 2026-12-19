@@ -280,8 +280,11 @@ enum LiveThreadTitleSeed {
             let href = ns.substring(with: m.range(at: 1))
             if let comps = URLComponents(string: href),
                let items = comps.queryItems {
-                let comment = items.first(where: { $0.name == "comment" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines)
-                let quoted = items.first(where: { $0.name == "text" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let decodeForm: (String?) -> String? = { raw in
+                    raw?.replacingOccurrences(of: "+", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                let comment = decodeForm(items.first(where: { $0.name == "comment" })?.value)
+                let quoted = decodeForm(items.first(where: { $0.name == "text" })?.value)
                 out += (comment?.isEmpty == false ? comment : quoted) ?? ""
             }
             cursor = m.range.location + m.range.length

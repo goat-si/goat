@@ -434,7 +434,7 @@ final class M3IntiOSComposerConfigAndTitleSeedTests: XCTestCase {
 
         bridge.rpcResponder = { method, _ in
             if method == "create_attachment_upload_url" {
-                return (true, #"{"url":"https://127.0.0.1/api/uploads/u1","token":"tok-1"}"#, nil)
+                return (true, #"{"attachmentUpload":{"attachmentId":"att-1","relativeUrl":"/api/attachments/upload/tok-1","expiresAt":1900000000000}}"#, nil)
             }
             if method == "start_thread" { return (true, #"{"threadId":"thr-img-1"}"#, nil) }
             return (true, "{}", nil)
