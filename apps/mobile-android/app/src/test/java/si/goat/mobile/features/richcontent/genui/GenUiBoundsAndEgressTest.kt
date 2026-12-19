@@ -59,10 +59,9 @@ class GenUiBoundsAndEgressTest {
             }
         }
 
-        // N16-201 / N16-206: contract has_protocol_relative_url uses ASCII boundary only
-        // (' ', '\t', '\n', '\r', '(', '"', '\'', '='). Non-ASCII whitespace and U+001C..U+001F
-        // before //evil.example are accepted under the contract.
-        val acceptedNonAsciiAndControlBoundaries = listOf(
+        // Contract at goat2 6c9e189b4f (#6768): every Unicode White_Space scalar and U+FEFF is a boundary before //
+        // (GenUiContractTextVectorsTest checks all 25); U+001C..U+001F are not White_Space and stay accepted.
+        val blockedUnicodeBoundaries = listOf(
             "\\u00A0//evil.example/a",
             "\\uFEFF//evil.example/a",
             "\\u1680//evil.example/a",
@@ -70,6 +69,12 @@ class GenUiBoundsAndEgressTest {
             "\\u2028//evil.example/a",
             "\\u202F//evil.example/a",
             "\\u3000//evil.example/a",
+        )
+        for (escapedTitle in blockedUnicodeBoundaries) {
+            val res = parseGenUiCard("""{"version":1,"cardId":"eg","title":"$escapedTitle","root":{"type":"divider","id":"d"}}""")
+            assertEquals(escapedTitle, "egress_or_script_blocked", (res as GenUiParseResult.Failure).code)
+        }
+        val acceptedNonAsciiAndControlBoundaries = listOf(
             "\\u001C//evil.example/a",
             "\\u001D//evil.example/a",
             "\\u001E//evil.example/a",
