@@ -22,4 +22,5 @@
     <string name="decisions_route_thread">Zum Thread</string>
     <string name="decisions_route_attachments">Öffne den Thread, um mit Anhängen zu antworten.</string>
     <string name="decisions_route_error">Einige Entscheidungen konnten nicht geladen werden.</string>
+    <string name="decisions_route_fill">Offene Antworten ausfüllen</string>
 </resources>

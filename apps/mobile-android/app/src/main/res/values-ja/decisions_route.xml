@@ -22,4 +22,5 @@
     <string name="decisions_route_thread">スレッドへ移動</string>
     <string name="decisions_route_attachments">添付ファイル付きで回答するにはスレッドを開いてください。</string>
     <string name="decisions_route_error">一部の判断を読み込めませんでした。</string>
+    <string name="decisions_route_fill">未回答の項目を入力</string>
 </resources>

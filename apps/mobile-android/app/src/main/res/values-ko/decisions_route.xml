@@ -22,4 +22,5 @@
     <string name="decisions_route_thread">스레드로 이동</string>
     <string name="decisions_route_attachments">첨부 파일과 함께 답변하려면 스레드를 열어 주세요.</string>
     <string name="decisions_route_error">일부 결정을 불러오지 못했어요.</string>
+    <string name="decisions_route_fill">대기 중인 답변 입력</string>
 </resources>

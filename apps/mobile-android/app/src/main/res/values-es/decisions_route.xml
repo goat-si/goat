@@ -22,4 +22,5 @@
     <string name="decisions_route_thread">Ir al hilo</string>
     <string name="decisions_route_attachments">Para responder con archivos adjuntos, abre el hilo.</string>
     <string name="decisions_route_error">No se pudieron cargar algunas decisiones.</string>
+    <string name="decisions_route_fill">Completar las respuestas pendientes</string>
 </resources>

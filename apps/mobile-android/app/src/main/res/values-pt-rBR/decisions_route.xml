@@ -22,4 +22,5 @@
     <string name="decisions_route_thread">Ir para a conversa</string>
     <string name="decisions_route_attachments">Para responder com anexos, abra a thread.</string>
     <string name="decisions_route_error">Não foi possível carregar algumas decisões.</string>
+    <string name="decisions_route_fill">Preencher as respostas pendentes</string>
 </resources>

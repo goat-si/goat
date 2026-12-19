@@ -22,4 +22,5 @@
     <string name="decisions_route_thread">前往线程</string>
     <string name="decisions_route_attachments">如需附带附件回复，请打开对话。</string>
     <string name="decisions_route_error">部分决策无法加载。</string>
+    <string name="decisions_route_fill">填写待处理回答</string>
 </resources>

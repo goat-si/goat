@@ -200,3 +200,45 @@ contact sheets and assembly through the lane wrapper. Verify the clock in both
 registration states and inspect the Light/Dark renders.
 NOT RUN: part 3 regression red/green, final flavor gate, assembly, final-head
 screenshots and visual inspection.
+
+The initial three-flavor Gradle invocation failed during Kotlin compilation:
+all three flavor compilers reported `OutOfMemoryError` / insufficient compiler
+memory before tests ran. The project config gives the Kotlin daemon 4 GiB and
+Gradle launched three flavor compiles concurrently. A focused retry was rejected
+before execution because the wrapper already supplies `--max-workers`. A
+single-flavor run with parallel execution disabled and a 6 GiB Kotlin daemon
+is queued to obtain the red-first result. This is not evidence that the route
+or the final gate passed.
+The history-header regression first failed to compile on the missing component;
+the component is now wired, but the interaction test has not run. A Decisions
+contact-sheet test is written for both themes and has not run.
+
+The focused Preview Debug registry run then compiled production and tests and
+ran three tests; `decisionsRouteIsReachableFromHomeEntry` failed at its
+registration assertion before implementation. The route is now registered via
+`registerInboxDestinations`, and the uniqueness test includes that lane in both
+lists. Its focused screen reuses the existing queue request body, keeps drafts
+and skip state in a route-scoped ViewModel, and gates history and thread actions.
+The queue seam lacks targeted handoff and origin-task data, per-thread error
+references, overflow and unlisted-approval counts, and durable-decision,
+handoff and secret response calls (RN `DecisionsRouteScreen.tsx:75-86,116-130,
+165-194,254-280` and `useDecisionInbox.ts:426-435`). Those remain integration
+gaps; no preview response is presented as a live implementation. Route copy is
+drawn from the RN catalogs for all nine Android locales. NOT RUN: post-route
+registry test, history interaction, contact sheet, flavor gate and assembly.
+
+The first post-route Preview compile failed because the back-header button's
+callback is not its final argument; the call has been corrected to use a named
+argument. The full three-flavor gate is queued with parallel execution disabled
+and a 6 GiB Kotlin daemon. The error did not reach the tests.
+
+That combined gate exited 0: each of Dev, Preview and Production reported
+1,538 tests, 0 failures/errors and 6 existing opt-in headless skips. The separate
+contact-sheet task reported 47 tests, 0 failures/errors/skips, including the
+Decisions capture and Inbox interactions. Preview Debug assembly completed.
+The nine Inbox states and Decisions were inspected in both themes. Because a
+question-heading edit overlapped the start of the command and inspection found
+that the Decisions header needed system insets, these are diagnostic results,
+not final-head proof. The heading now follows `DecisionsRouteScreen.tsx:352-355`
+and the header/body apply system insets. NOT RUN: the stable-head gate and
+reinspection after those changes.

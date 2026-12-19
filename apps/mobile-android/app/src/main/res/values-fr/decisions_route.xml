@@ -22,4 +22,5 @@
     <string name="decisions_route_thread">Aller au fil</string>
     <string name="decisions_route_attachments">Pour répondre avec des pièces jointes, ouvrez le fil.</string>
     <string name="decisions_route_error">Certaines décisions n’ont pas pu être chargées.</string>
+    <string name="decisions_route_fill">Compléter les réponses en attente</string>
 </resources>

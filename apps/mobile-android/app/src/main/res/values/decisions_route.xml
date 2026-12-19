@@ -22,4 +22,5 @@
     <string name="decisions_route_thread">Go to thread</string>
     <string name="decisions_route_attachments">To answer with attachments, open the thread.</string>
     <string name="decisions_route_error">Some decisions could not be loaded.</string>
+    <string name="decisions_route_fill">Fill in the pending answers</string>
 </resources>

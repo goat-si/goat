@@ -30,6 +30,7 @@ fun InboxRequestBody(
     state: InboxActionState,
     onApprove: (String) -> Unit,
     onOpenThread: (() -> Unit)?,
+    decisionsRoute: Boolean = false,
 ) {
     val colors = GoatTheme.colors
     val busy = item.responding || item.id in state.busy
@@ -70,7 +71,7 @@ fun InboxRequestBody(
                     style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
             }
             InboxQueueKind.QUESTION -> {
-                if (focus) Text(stringResource(R.string.inbox_queue_answer_continue), style = MaterialTheme.typography.titleMedium, color = colors.foreground)
+                if (focus) Text(stringResource(if (decisionsRoute) R.string.decisions_route_fill else R.string.inbox_queue_answer_continue), style = MaterialTheme.typography.titleMedium, color = colors.foreground)
                 val canAnswer = enabled && item.responseCapability != InboxResponseCapability.NOT_RESUMABLE
                 if (item.responseCapability == InboxResponseCapability.NOT_RESUMABLE) Text(
                     stringResource(R.string.inbox_queue_not_resumable), style = MaterialTheme.typography.bodySmall,

@@ -22,4 +22,5 @@
     <string name="decisions_route_thread">Перейти в тред</string>
     <string name="decisions_route_attachments">Чтобы ответить с вложениями, откройте ветку.</string>
     <string name="decisions_route_error">Не удалось загрузить некоторые решения.</string>
+    <string name="decisions_route_fill">Заполнить ожидающие ответы</string>
 </resources>

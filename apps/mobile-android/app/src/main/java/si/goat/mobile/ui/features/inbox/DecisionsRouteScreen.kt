@@ -4,9 +4,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -75,12 +79,12 @@ internal fun DecisionsRouteScreen(coreClient: GoatCoreClient) {
         session.skipped.mapNotNull { id -> queue.items.find { it.id == id } }
     val item = queue.checkingItem?.takeUnless { it.id in session.skipped } ?: ordered.firstOrNull()
     val colors = GoatTheme.colors
-    Column(Modifier.fillMaxSize().background(colors.screen)) {
+    Column(Modifier.fillMaxSize().background(colors.screen).windowInsetsPadding(WindowInsets.statusBars)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            WorkspaceHeaderIconButton(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.action_back)) { navigator.goBack() }
+            WorkspaceHeaderIconButton(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.action_back), onClick = { navigator.goBack() })
             Text(stringResource(R.string.decisions_route_title), Modifier.padding(vertical = 12.dp), style = MaterialTheme.typography.titleLarge, color = colors.foreground)
         }
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars).verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text(stringResource(R.string.decisions_route_intro), color = colors.foregroundMuted)
             if (navigator.canOpen(GoatRouteName.Settings) && navigator.canOpen(GoatRouteName.SettingsDecisionInbox)) {
@@ -117,7 +121,7 @@ internal fun DecisionsRouteScreen(coreClient: GoatCoreClient) {
                     stringResource(R.string.decisions_route_handed_by, item.routing.escalationBy, item.routing.reason), color = colors.foregroundMuted)
                 GoatInboxActionCard {
                     InboxRequestBody(item.copy(paused = item.paused || item == queue.checkingItem), true, actions, actionState,
-                        onApprove = { actions.approve(item, it, grouped = false) }, onOpenThread = null)
+                        onApprove = { actions.approve(item, it, grouped = false) }, onOpenThread = null, decisionsRoute = true)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     GoatInboxActionPill(stringResource(R.string.decisions_route_skip), false, item.id !in actionState.busy && !item.responding) { session.skip(item) }
