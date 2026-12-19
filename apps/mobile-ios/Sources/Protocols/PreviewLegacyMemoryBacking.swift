@@ -5,6 +5,7 @@ import Foundation
 public enum PreviewLegacyMemoryFixture: Sendable {
     case userAuthored
     case threadEvidence
+    case resolutionHistory
 }
 
 // apps/mobile/src/testing/memoryNativeHarness.tsx:495-521 and
@@ -15,6 +16,7 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
         case forget(GoatCoreLegacyMemoryForgetInput, GoatCoreLegacyMemoryMutationReceipt)
         case upsert(GoatCoreLegacyMemoryUpsertInput, GoatCoreLegacyMemoryMutationReceipt)
         case move(GoatCoreLegacyMemoryMoveInput, GoatCoreLegacyMemoryMutationReceipt)
+        case revert(GoatCoreLegacyMemoryRevertInput, GoatCoreLegacyMemoryRevertResult)
     }
     private let lock = NSLock()
     private var forgotten = false
@@ -29,18 +31,52 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
     private var payload: GoatCoreLegacyMemoryPayload?
     private var completed: [String: Completed] = [:]
     private var historyRecords: [GoatCoreLegacyMemoryHistoryRevision] = []
+    private var resolutionRecords: [GoatCoreLegacyMemoryHistoryResolution] = []
+    private var revertRecords: [GoatCoreLegacyMemoryRevertResult] = []
+    private let now: @Sendable () -> Date
     private var changeSubscribers: [UUID: ChangeContinuation] = [:]
 
-    init(fixture: PreviewLegacyMemoryFixture) {
+    init(fixture: PreviewLegacyMemoryFixture, now: @escaping @Sendable () -> Date) {
+        self.now = now
         let evidence: GoatCoreLegacyMemoryEvidence
         switch fixture {
-        case .userAuthored:
+        case .userAuthored, .resolutionHistory:
             evidence = .init(origin: "user", messageIds: [])
         case .threadEvidence:
             evidence = .init(origin: "thread", sourceThread: .init(environmentId: "synthetic-selected-tunnel", threadId: "synthetic-source-thread"),
                 watermark: .init(fromEventId: "e1", toEventId: "e2", throughSequence: 2), messageIds: ["synthetic-message"])
         }
-        payload = .init(text: "Synthetic memory body", evidence: [evidence], derivedFromMemoryRevisions: [])
+        let seed = GoatCoreLegacyMemoryPayload(text: "Synthetic memory body", evidence: [evidence], derivedFromMemoryRevisions: [])
+        payload = seed
+        switch fixture {
+        case .resolutionHistory:
+            seedResolution(payload: seed)
+        case .userAuthored, .threadEvidence: break
+        }
+    }
+
+    // apps/mobile/src/features/settings/MemoryRouteFixtures.ts:37-73; Preview's clock controls the deadline.
+    private func seedResolution(payload: GoatCoreLegacyMemoryPayload) {
+        let space = "00000000-0000-4000-8000-000000000001"
+        let memory = "00000000-0000-4000-8000-000000000002"
+        let ids = ["00000000-0000-4000-8000-000000000003", "00000000-0000-4000-8000-000000000007"]
+        let provenance = GoatCoreLegacyMemoryProvenance(environmentId: "synthetic-selected-tunnel", unverified: nil,
+            originThreadId: nil, upsertRequestDigest: nil, providerInstanceId: nil, provider: nil, requestedModelSelection: nil,
+            effectiveModel: nil, sourceThread: nil, sourceWatermark: nil, importSource: nil)
+        historyRecords = ids.map { id in
+            let previous = GoatCoreLegacyMemoryRevision(memorySpaceId: space, memoryId: memory, revisionId: id,
+                operationId: revisionOperationId, parents: [], scope: .user, payloadRef: id, assertionKind: "fact",
+                provenance: provenance, createdAtUtc: "2026-10-15T00:00:00.000Z")
+            return GoatCoreLegacyMemoryHistoryRevision(revision: previous, payload: payload)
+        }
+        let resolutionId = "00000000-0000-4000-8000-000000000006"
+        let resolution = GoatCoreLegacyMemoryResolution(resolutionId: resolutionId, memorySpaceId: space, memoryId: memory,
+            inputRevisionIds: ids, inputPayloadRefs: ids, judgmentRef: resolutionId,
+            requestedModelSelection: .init(instanceId: "codex", model: "synthetic", options: []), effectiveProvider: "codex",
+            effectiveModel: "synthetic", resolvingEnvironmentId: "synthetic-selected-tunnel", fencingToken: 1,
+            resultRevisionId: revision, appliedAtUtc: "2000-01-01T00:00:00.000Z", revertDeadlineUtc: "2000-01-31T00:00:00.000Z",
+            revertsResolutionId: nil)
+        resolutionRecords = [.init(resolution: resolution, payload: .init(resolutionId: resolutionId, judgment: "Synthetic resolution"))]
     }
 
     func subscribe(environmentID: String, memorySpaceID: String) throws -> AsyncThrowingStream<GoatCoreLegacyMemoryChangeSignal, any Error> {
@@ -163,9 +199,11 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
             }
             let request = GoatCoreLegacyMemoryReadInput(memorySpaceId: input.memorySpaceId, memoryId: input.memoryId, includeMarks: input.includeMarks)
             let current = try readLocked(environmentID: environmentID, input: request)
-            guard historyRecords.count <= input.limit else { throw GoatCoreError.rpcFailure(message: "Preview memory history requires pagination") }
-            return GoatCoreLegacyMemoryHistoryPage(memoryId: input.memoryId, revisions: historyRecords, resolutions: [],
-                tombstone: current.tombstone, reports: [], revertResults: [], localAvailability: current.localAvailability, nextCursor: nil)
+            let results = input.includeRefusedReverts == true ? revertRecords : revertRecords.filter { $0.status != "refused" }
+            let count = historyRecords.count + resolutionRecords.count + results.count + (current.tombstone == nil ? 0 : 1)
+            guard count <= input.limit else { throw GoatCoreError.rpcFailure(message: "Preview memory history requires pagination") }
+            return GoatCoreLegacyMemoryHistoryPage(memoryId: input.memoryId, revisions: historyRecords, resolutions: resolutionRecords,
+                tombstone: current.tombstone, reports: [], revertResults: results, localAvailability: current.localAvailability, nextCursor: nil)
         }
     }
 
@@ -195,6 +233,7 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
             deleteOperationId = input.operationId
             payload = nil
             historyRecords = historyRecords.map { .init(revision: $0.revision, payload: nil, marks: $0.marks) }
+            resolutionRecords = resolutionRecords.map { .init(resolution: $0.resolution, payload: nil) }
             completed = completed.filter { _, entry in
                 if case .forget = entry { return true }
                 return false
@@ -270,6 +309,64 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
                 memoryId: input.memoryId, outcome: "accepted", revisionId: nil, pendingSync: false)
             completed[input.operationId] = .move(input, result)
             emit(kind: "invalidate", memorySpaceID: input.memorySpaceId, memoryID: input.memoryId)
+            return result
+        }
+    }
+
+    func revert(environmentID: String, input: GoatCoreLegacyMemoryRevertInput) throws -> GoatCoreLegacyMemoryRevertResult {
+        try lock.withLock {
+            guard environmentID == "synthetic-selected-tunnel", input.memorySpaceId == "00000000-0000-4000-8000-000000000001",
+                  input.memoryId == "00000000-0000-4000-8000-000000000002",
+                  input.expectedHeads.count == 1,
+                  let resolution = resolutionRecords.first(where: { $0.resolution.resolutionId == input.resolutionId })?.resolution,
+                  resolution.inputRevisionIds.contains(input.restoredRevisionId) else {
+                throw GoatCoreError.rpcFailure(message: "Unknown Preview memory resolution")
+            }
+            if let previous = completed[input.operationId] {
+                guard case .revert(let prior, let result) = previous, prior == input else { throw GoatCoreError.rpcFailure(message: "Memory operation ID reused") }
+                return result
+            }
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            guard let deadline = formatter.date(from: resolution.revertDeadlineUtc) else {
+                throw GoatCoreError.rpcFailure(message: "Preview memory revert deadline is invalid")
+            }
+            let status: String
+            if forgotten { status = "forgotten" }
+            else if now() >= deadline { status = "revert_expired" }
+            else if input.expectedHeads != [revision] { status = "revision_changed" }
+            else { status = "accepted" }
+            if status != "accepted" {
+                let result = GoatCoreLegacyMemoryRevertResult(operationId: input.operationId, memoryId: input.memoryId,
+                    resolutionId: input.resolutionId, revertDeadlineUtc: resolution.revertDeadlineUtc, status: status)
+                completed[input.operationId] = .revert(input, result)
+                revertRecords.append(result)
+                return result
+            }
+            guard !pendingSync, let restored = historyRecords.first(where: { $0.revision.revisionId == input.restoredRevisionId }),
+                  restored.revision.scope == scope, let restoredPayload = restored.payload else {
+                throw GoatCoreError.rpcFailure(message: "Preview memory original is unavailable")
+            }
+            let current = try readLocked(environmentID: environmentID,
+                input: .init(memorySpaceId: input.memorySpaceId, memoryId: input.memoryId))
+            guard let previousRevision = current.revision, let previousPayload = current.payload else {
+                throw GoatCoreError.rpcFailure(message: "Preview memory revision is unavailable")
+            }
+            historyRecords.append(.init(revision: previousRevision, payload: previousPayload))
+            revisionParents = input.expectedHeads
+            revisionOperationId = input.operationId
+            revision = UUID().uuidString.lowercased()
+            payload = restoredPayload
+            pendingSync = false
+            projectionWatermark += 1
+            let receipt = GoatCoreLegacyMemoryMutationReceipt(operationId: input.operationId, memoryId: input.memoryId,
+                outcome: "accepted", revisionId: revision, pendingSync: false)
+            let result = GoatCoreLegacyMemoryRevertResult(operationId: input.operationId, memoryId: input.memoryId,
+                resolutionId: input.resolutionId, revertDeadlineUtc: resolution.revertDeadlineUtc, status: "accepted",
+                receipt: receipt, localAvailability: current.localAvailability)
+            completed[input.operationId] = .revert(input, result)
+            revertRecords.append(result)
+            emit(kind: "upsert", memorySpaceID: input.memorySpaceId, memoryID: input.memoryId)
             return result
         }
     }

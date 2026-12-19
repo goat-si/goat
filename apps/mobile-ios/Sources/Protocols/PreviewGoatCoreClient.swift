@@ -44,9 +44,10 @@ public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sen
         snapshot: WorkspaceSnapshot = PreviewGoatCoreFixtures.sampleSnapshot,
         page2Threads: [ThreadSummary] = PreviewGoatCoreFixtures.samplePage2Threads,
         messagesByThreadID: [String: [ThreadMessageItem]] = PreviewGoatCoreFixtures.sampleMessagesByThreadID,
-        legacyMemoryFixture: PreviewLegacyMemoryFixture = .userAuthored
+        legacyMemoryFixture: PreviewLegacyMemoryFixture = .userAuthored,
+        legacyMemoryNow: @escaping @Sendable () -> Date = { Date() }
     ) {
-        self.legacyMemory = PreviewLegacyMemoryBacking(fixture: legacyMemoryFixture)
+        self.legacyMemory = PreviewLegacyMemoryBacking(fixture: legacyMemoryFixture, now: legacyMemoryNow)
         self.snapshot = snapshot
         self.page2Threads = page2Threads
         self.messagesByThreadID = messagesByThreadID

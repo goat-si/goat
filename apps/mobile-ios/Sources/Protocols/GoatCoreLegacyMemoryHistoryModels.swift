@@ -123,6 +123,21 @@ public struct GoatCoreLegacyMemoryRevertResult: Codable, Equatable, Sendable {
     public let receipt: GoatCoreLegacyMemoryMutationReceipt?
     public let localAvailability: GoatCoreLegacyMemoryAvailability?
     private enum CodingKeys: String, CodingKey { case operationId, memoryId, resolutionId, revertDeadlineUtc, status, failureCode, receipt, localAvailability }
+    public init(operationId: String, memoryId: String, resolutionId: String, revertDeadlineUtc: String, status: String,
+                failureCode: String? = nil, receipt: GoatCoreLegacyMemoryMutationReceipt? = nil,
+                localAvailability: GoatCoreLegacyMemoryAvailability? = nil) {
+        self.operationId = operationId; self.memoryId = memoryId; self.resolutionId = resolutionId
+        self.revertDeadlineUtc = revertDeadlineUtc; self.status = status; self.failureCode = failureCode
+        self.receipt = receipt; self.localAvailability = localAvailability
+    }
+    private var hasValidArm: Bool {
+        switch status {
+        case "refused": return failureCode != nil && receipt == nil && localAvailability == nil
+        case "accepted": return failureCode == nil && receipt?.operationId == operationId && receipt?.memoryId == memoryId && receipt?.revisionId != nil && receipt?.pendingSync == false && receipt?.outcome == "accepted" && localAvailability != nil
+        case "pending", "revision_changed", "forgotten", "revert_expired": return failureCode == nil && receipt == nil && localAvailability == nil
+        default: return false
+        }
+    }
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         operationId = try container.decode(String.self, forKey: .operationId); memoryId = try container.decode(String.self, forKey: .memoryId)
@@ -130,14 +145,15 @@ public struct GoatCoreLegacyMemoryRevertResult: Codable, Equatable, Sendable {
         status = try container.decode(String.self, forKey: .status); failureCode = try container.decodeIfPresent(String.self, forKey: .failureCode)
         receipt = try container.decodeIfPresent(GoatCoreLegacyMemoryMutationReceipt.self, forKey: .receipt)
         localAvailability = try container.decodeIfPresent(GoatCoreLegacyMemoryAvailability.self, forKey: .localAvailability)
-        let valid: Bool
-        switch status {
-        case "refused": valid = failureCode != nil && receipt == nil && localAvailability == nil
-        case "accepted": valid = failureCode == nil && receipt?.operationId == operationId && receipt?.memoryId == memoryId && receipt?.revisionId != nil && receipt?.pendingSync == false && receipt?.outcome == "accepted" && localAvailability != nil
-        case "pending", "revision_changed", "forgotten", "revert_expired": valid = failureCode == nil && receipt == nil && localAvailability == nil
-        default: valid = false
-        }
-        guard valid else { throw DecodingError.dataCorruptedError(forKey: .status, in: container, debugDescription: "Invalid revert result") }
+        guard hasValidArm else { throw DecodingError.dataCorruptedError(forKey: .status, in: container, debugDescription: "Invalid revert result") }
+    }
+    public func encode(to encoder: any Encoder) throws {
+        guard hasValidArm else { throw EncodingError.invalidValue(status, .init(codingPath: encoder.codingPath, debugDescription: "Invalid revert result")) }
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(operationId, forKey: .operationId); try container.encode(memoryId, forKey: .memoryId)
+        try container.encode(resolutionId, forKey: .resolutionId); try container.encode(revertDeadlineUtc, forKey: .revertDeadlineUtc)
+        try container.encode(status, forKey: .status); try container.encodeIfPresent(failureCode, forKey: .failureCode)
+        try container.encodeIfPresent(receipt, forKey: .receipt); try container.encodeIfPresent(localAvailability, forKey: .localAvailability)
     }
 }
 public struct GoatCoreLegacyMemoryHistoryPage: Codable, Equatable, Sendable {

@@ -1,6 +1,9 @@
 import Foundation
 
 public extension GoatCoreClientProtocol {
+    func revertLegacyMemoryResolution(environmentID: String, input: GoatCoreLegacyMemoryRevertInput) async throws -> GoatCoreLegacyMemoryRevertResult {
+        throw GoatCoreError.coreBindingNotAttached(operation: "revertLegacyMemoryResolution")
+    }
     func subscribeLegacyMemoryAccess(environmentID: String) async throws -> AsyncThrowingStream<GoatCoreLegacyMemoryAccessSnapshot, any Error> {
         throw GoatCoreError.coreBindingNotAttached(operation: "subscribeLegacyMemoryAccess")
     }
