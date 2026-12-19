@@ -386,6 +386,10 @@ final class CutoverGatePreCutoverSafetyTests: XCTestCase {
             }
             for cb in callbacks { cb() }
         }
+
+        func relock() {
+            lock.withLock { available = false }
+        }
     }
 
     /// Mixed `waitForUnlock: true` + `waitForUnlock: false` while locked: `waitForUnlock: false`
@@ -421,6 +425,65 @@ final class CutoverGatePreCutoverSafetyTests: XCTestCase {
         let finalState = await waitingTask.value
         XCTAssertTrue(finalState.allowsClientStartup)
         XCTAssertEqual(backend.writeCount, 5)
+    }
+
+    /// Relock after initial unlock (`ProtectedDataGate.hasBecomeAvailable == true`, `isCurrentlyUnlockedNow == false`):
+    /// `awaitCutoverMigration(waitForUnlock: true)` must return `.incomplete` immediately instead of spinning.
+    func testWaitForUnlockReturnsIncompleteWithoutSpinningAfterRelock() async {
+        let identity = GoatAppIdentity.dev
+        let backend = SpyKeychainBackend()
+        seedSampleLegacyMachine(in: backend, identity: identity)
+        let protectedData = SignalingProtectedDataProvider(initial: true)
+        let gate = ProtectedDataGate(provider: protectedData)
+        let catalogSpy = SpyCatalogProvider(envelopeJSON: nil)
+
+        let bootstrap = GoatAppBootstrap(
+            identity: identity,
+            protectedDataGate: gate,
+            taskRunner: NoOpBgTaskRunner(),
+            keychainBackend: backend,
+            localCatalogMetadataProvider: catalogSpy
+        )
+
+        // Device launched unlocked (latch tripped), then relocks before cutover runs.
+        protectedData.relock()
+        let state = await bootstrap.awaitCutoverMigration(waitForUnlock: true)
+        XCTAssertFalse(state.allowsClientStartup)
+        if case .incomplete = state {} else {
+            XCTFail("Expected .incomplete after relock, got \(state)")
+        }
+        XCTAssertEqual(backend.writeCount, 0)
+        XCTAssertEqual(backend.readCount, 0)
+    }
+
+    /// Keychain `errSecInteractionNotAllowed` while `isProtectedDataAvailableNow == true`:
+    /// `awaitCutoverMigration(waitForUnlock: true)` must return `.incomplete` after one pass instead of looping.
+    func testWaitForUnlockReturnsIncompleteAfterSingleAttemptOnInteractionNotAllowedWhileUnlocked() async {
+        let identity = GoatAppIdentity.dev
+        let backend = SpyKeychainBackend()
+        seedSampleLegacyMachine(in: backend, identity: identity)
+        backend.simulateInteractionNotAllowed = true
+        let protectedData = SignalingProtectedDataProvider(initial: true)
+        let gate = ProtectedDataGate(provider: protectedData)
+        let catalogSpy = SpyCatalogProvider(envelopeJSON: nil)
+
+        let bootstrap = GoatAppBootstrap(
+            identity: identity,
+            protectedDataGate: gate,
+            taskRunner: NoOpBgTaskRunner(),
+            keychainBackend: backend,
+            localCatalogMetadataProvider: catalogSpy
+        )
+
+        let state = await bootstrap.awaitCutoverMigration(waitForUnlock: true)
+        XCTAssertFalse(state.allowsClientStartup)
+        if case .incomplete(let report) = state {
+            XCTAssertFalse(report.protectedDataReady)
+        } else {
+            XCTFail("Expected .incomplete on errSecInteractionNotAllowed, got \(state)")
+        }
+        XCTAssertEqual(backend.writeCount, 0)
+        XCTAssertGreaterThan(backend.readCount, 0)
     }
 
     /// Positive check: after cutover completes, `projectsManagerClient` and live hydration work normally.

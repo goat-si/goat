@@ -107,40 +107,36 @@ public actor BootstrapCutoverGate {
             if state.allowsClientStartup {
                 return (state, uiState)
             }
-            if !migrator.isProtectedDataAvailableNow {
-                if !waitForUnlock {
-                    if let existing = inFlightMigration {
-                        return await existing.value
-                    }
-                    let outcome = KeychainCutoverMigrationState.waitingForDeviceUnlock
-                    let mapped = CutoverMigrationState(from: outcome)
-                    state = mapped
-                    uiState = outcome
-                    stateBox.set(mapped)
-                    Self.logOutcome(mapped: mapped, uiState: outcome)
-                    return (mapped, outcome)
+            if let existing = inFlightMigration {
+                let result = await existing.value
+                if waitForUnlock,
+                   !Task.isCancelled,
+                   case .incomplete(let report) = result.0,
+                   !report.protectedDataReady,
+                   !migrator.isProtectedDataAvailableNow {
+                    continue
                 }
+                return result
+            }
+            if !migrator.isProtectedDataAvailableNow {
                 let waitingOutcome = KeychainCutoverMigrationState.waitingForDeviceUnlock
                 let waitingMapped = CutoverMigrationState(from: waitingOutcome)
                 state = waitingMapped
                 uiState = waitingOutcome
                 stateBox.set(waitingMapped)
+                if !waitForUnlock {
+                    Self.logOutcome(mapped: waitingMapped, uiState: waitingOutcome)
+                    return (waitingMapped, waitingOutcome)
+                }
                 do {
                     try await migrator.protectedDataGate.waitUntilAvailable()
                 } catch {
                     return (state, uiState)
                 }
-                if Task.isCancelled {
+                guard !Task.isCancelled, migrator.isProtectedDataAvailableNow else {
                     return (state, uiState)
                 }
                 continue
-            }
-            if let existing = inFlightMigration {
-                let result = await existing.value
-                if waitForUnlock, case .incomplete(let report) = result.0, !report.protectedDataReady {
-                    continue
-                }
-                return result
             }
             state = .running
             uiState = .migrating
@@ -155,7 +151,11 @@ public actor BootstrapCutoverGate {
             }
             inFlightMigration = task
             let result = await task.value
-            if waitForUnlock, case .incomplete(let report) = result.0, !report.protectedDataReady {
+            if waitForUnlock,
+               !Task.isCancelled,
+               case .incomplete(let report) = result.0,
+               !report.protectedDataReady,
+               !migrator.isProtectedDataAvailableNow {
                 continue
             }
             return result
