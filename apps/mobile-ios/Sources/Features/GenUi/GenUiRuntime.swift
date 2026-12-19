@@ -82,7 +82,7 @@ enum GenUiRuntime {
         }
     }
 
-    private static func isStrippedControl(_ unit: UInt16) -> Bool {
+    fileprivate static func isStrippedControl(_ unit: UInt16) -> Bool {
         unit <= 0x08 || unit == 0x0b || unit == 0x0c || (0x0e...0x1f).contains(unit) || unit == 0x7f
     }
 
@@ -106,9 +106,11 @@ enum GenUiRuntime {
     static func interpolate(_ template: String, _ values: [String: GenUiStateValue]) -> String {
         let units = Array(template.utf16)
         let open: UInt16 = 0x7B, close: UInt16 = 0x7D
-        var rendered = ""
+        // Built under the 8,192-unit limit with controls dropped as it goes, so a template that repeats a large value never
+        // builds the whole text first (parity pass 18 P18G-10; RN builds it, runtime.ts:64-74).
+        var rendered = BoundedText(limit: maxInterpolatedChars)
         var cursor = 0, index = 0
-        while index + 1 < units.count {
+        while index + 1 < units.count, !rendered.isFull {
             guard units[index] == open, units[index + 1] == open else { index += 1; continue }
             var scan = index + 2
             while scan < units.count, isJavaScriptWhitespace(units[scan]) { scan += 1 }
@@ -119,13 +121,32 @@ enum GenUiRuntime {
             let keyEnd = scan
             while scan < units.count, isJavaScriptWhitespace(units[scan]) { scan += 1 }
             guard scan + 1 < units.count, units[scan] == close, units[scan + 1] == close else { index += 1; continue }
-            rendered += String(decoding: units[cursor..<index], as: UTF16.self)
-            rendered += scalarText(own(values, String(decoding: units[keyStart..<keyEnd], as: UTF16.self)))
+            rendered.append(String(decoding: units[cursor..<index], as: UTF16.self))
+            rendered.append(scalarText(own(values, String(decoding: units[keyStart..<keyEnd], as: UTF16.self))))
             cursor = scan + 2
             index = cursor
         }
-        rendered += String(decoding: units[cursor...], as: UTF16.self)
-        return prefix(stripControls(rendered), utf16Units: maxInterpolatedChars)
+        rendered.append(String(decoding: units[cursor...], as: UTF16.self))
+        return rendered.text
+    }
+
+    /// Text that keeps whole Unicode scalars up to a UTF-16 limit and drops ASCII controls (RN's sanitize, then `slice`).
+    private struct BoundedText {
+        let limit: Int
+        private var scalars = String.UnicodeScalarView()
+        private var units = 0
+        private(set) var isFull = false
+        init(limit: Int) { self.limit = limit }
+        var text: String { String(scalars) }
+        mutating func append(_ piece: String) {
+            guard !isFull else { return }
+            for scalar in piece.unicodeScalars where !(scalar.value < 0x80 && GenUiRuntime.isStrippedControl(UInt16(scalar.value))) {
+                let width = scalar.utf16.count
+                if units + width > limit { isFull = true; return }
+                scalars.append(scalar)
+                units += width
+            }
+        }
     }
 
     /// RN `text.slice(0, limit)` (runtime.ts:73) as close as a Swift String allows: every whole Unicode scalar that fits. Only a

@@ -103,12 +103,12 @@ extension GenUiValidator {
         }
         let type = object["type"] as? String
         switch type {
-        case "stack", "grid", "section", "divider", "spacer", "tabs":
-            return try layoutNode(type!, id: id, object, children: children)
-        case "heading", "text", "badge", "metric", "key_value", "table", "code", "progress", "callout", "list":
-            return try displayNode(type!, id: id, object)
-        case "button", "text_input", "select", "toggle", "slider", "radio_group":
-            return try interactiveNode(type!, id: id, object, intents: intents)
+        case let type? where ["stack", "grid", "section", "divider", "spacer", "tabs"].contains(type):
+            return try layoutNode(type, id: id, object, children: children)
+        case let type? where ["heading", "text", "badge", "metric", "key_value", "table", "code", "progress", "callout", "list"].contains(type):
+            return try displayNode(type, id: id, object)
+        case let type? where ["button", "text_input", "select", "toggle", "slider", "radio_group"].contains(type):
+            return try interactiveNode(type, id: id, object, intents: intents)
         default:
             throw reject("unknown_node_type", "unsupported node type: \(type ?? "undefined")")
         }

@@ -39,12 +39,13 @@ enum GenUiValidator {
         }
         let parsed: Any
         do {
-            parsed = try JSONSerialization.jsonObject(with: Data(trimmed.utf8), options: [.fragmentsAllowed])
+            // serde_json's reading of a card, not Foundation's (GenUiJSON): duplicate fields, integer literals, exact keys.
+            parsed = try GenUiJSON.parseCard(trimmed)
         } catch {
             return .failure(GenUiParseFailure(code: "invalid_json", message: "invalid JSON", incomplete: streaming))
         }
         do {
-            return .success(try card(exactKeys(parsed, depth: 0)))
+            return .success(try card(parsed))
         } catch let failure as GenUiParseFailure {
             return .failure(failure)
         } catch {
@@ -54,32 +55,6 @@ enum GenUiValidator {
 
     // MARK: Card
 
-    /// The parsed JSON with every object's keys exactly as sent. Swift String keys compare canonically, so a key spelled with
-    /// U+212A KELVIN SIGN would be found as `K`, and two such keys would merge; RN matches keys by code unit. Every schema key
-    /// and every valid identifier is ASCII, so a non-ASCII key becomes a unique placeholder that no lookup finds and that fails
-    /// identifier validation, as the original fails it in RN. Nothing valid is deeper than 64 levels (8 nodes of at most four
-    /// JSON levels each, plus the card); deeper values become null, which the node depth check or RN's unknown-key rule refuses
-    /// or ignores anyway, so this walk cannot run out of stack.
-    static func exactKeys(_ value: Any, depth: Int) -> Any {
-        guard depth < 64 else { return NSNull() }
-        if let dictionary = value as? NSDictionary {
-            var object: [String: Any] = [:]
-            var placeholder = 0
-            for case let (key as String, child) in dictionary {
-                let exact: String
-                if key.utf16.allSatisfy({ $0 < 0x80 }) {
-                    exact = key
-                } else {
-                    exact = "\u{0}\(placeholder)"
-                    placeholder += 1
-                }
-                object[exact] = exactKeys(child, depth: depth + 1)
-            }
-            return object
-        }
-        if let array = value as? NSArray { return array.map { exactKeys($0, depth: depth + 1) } }
-        return value
-    }
 
     private static func card(_ parsed: Any) throws -> GenUiCardSpec {
         guard let object = parsed as? [String: Any] else { throw reject("invalid_root", "card must be a JSON object") }
@@ -90,6 +65,10 @@ enum GenUiValidator {
         let title = try optionalSafeText("title", object["title"])
         let subtitle = try optionalSafeText("subtitle", object["subtitle"])
         let dismissible = try optionalBool("dismissible", object["dismissible"])
+        // serde `default` without `Option`: absent is empty, null is refused (parity pass 18 P18G-06).
+        for field in ["initialState", "bindings", "intents"] where object[field] is NSNull {
+            throw reject("invalid_\(field)", "\(field) cannot be null")
+        }
 
         var initialState: [String: GenUiStateValue] = [:]
         if let rawState = present(object["initialState"]) {
@@ -148,11 +127,12 @@ enum GenUiValidator {
         return number.doubleValue
     }
 
-    /// A JSON number with an integral value (`Number.isInteger`).
+    /// An integer literal (serde u8/u32): `1.0` and `1e0` are floats there, though RN's `Number.isInteger` takes them
+    /// (parity pass 18 P18G-05). `GenUiJSON` keeps an integer literal as an integer NSNumber.
     static func integer(_ value: Any?) -> Int? {
-        guard let double = number(value), double.isFinite, double.rounded() == double,
-              abs(double) < 9_007_199_254_740_992 else { return nil }
-        return Int(double)
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+              !CFNumberIsFloatType(number as CFNumber) else { return nil }
+        return number.intValue
     }
 
     static func isValidIdentifier(_ value: Any?) -> Bool {
@@ -244,7 +224,8 @@ enum GenUiValidator {
 
     static func safeText(_ field: String, _ value: Any?) throws -> String {
         guard let string = value as? String else { throw reject("invalid_string", "\(field) must be a string") }
-        if string.utf16.count > maxStringChars { throw reject("string_too_long", "\(field) exceeds \(maxStringChars) chars") }
+        // The contract counts Unicode scalars (validate.rs:115); RN counts UTF-16 units (parity pass 18 P18G-08).
+        if string.unicodeScalars.count > maxStringChars { throw reject("string_too_long", "\(field) exceeds \(maxStringChars) chars") }
         if string.utf8.contains(0) { throw reject("invalid_control_char", "\(field) contains NUL byte") }
         let lower = asciiLowercasedBytes(string)
         for marker in egressAndScriptMarkers where bytes(lower, contain: marker) {

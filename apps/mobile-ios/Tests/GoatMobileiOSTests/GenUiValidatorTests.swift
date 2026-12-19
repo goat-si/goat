@@ -102,10 +102,12 @@ final class GenUiValidatorTests: XCTestCase {
         XCTAssertTrue(failure.incomplete)
     }
 
-    /// "accepts null optional fields matching Rust serde and JSON schema"
+    /// "accepts null optional fields matching Rust serde and JSON schema". RN's case also sends `"initialState":null` and
+    /// `"bindings":null`, which serde refuses (`#[serde(default)]` on a BTreeMap and a Vec, mod.rs:64-69); native follows the
+    /// contract there (parity pass 18 P18G-06, `GenUiJSONTests.testNullCollectionsAreRefusedAndNullOptionalsAreAbsent`).
     func testAcceptsNullOptionalFields() {
         XCTAssertNotNil(spec(#"""
-        {"version":1,"cardId":"null_opts","title":null,"subtitle":null,"dismissible":null,"initialState":null,"bindings":null,
+        {"version":1,"cardId":"null_opts","title":null,"subtitle":null,"dismissible":null,
          "intents":{"open":{"kind":"open_file","relativePath":"src/index.ts","line":null}},
          "root":{"type":"stack","id":"root","direction":null,"gap":null,"children":[
            {"type":"heading","id":"h1","text":"Hello","level":null},

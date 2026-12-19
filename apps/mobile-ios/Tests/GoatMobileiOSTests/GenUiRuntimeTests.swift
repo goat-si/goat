@@ -68,6 +68,11 @@ final class GenUiRuntimeTests: XCTestCase {
         let longKey = "{{" + String(repeating: "a", count: 65) + "}}"
         XCTAssertEqual(GenUiRuntime.interpolate(longKey, [:]), longKey)
         XCTAssertEqual(GenUiRuntime.interpolate("{{{a}}}", ["a": .string("v")]), "{v}")
+        // Parity pass 18 P18G-10: a large value repeated by the template stops at the limit while it is built.
+        let large = GenUiStateValue.stringList(Array(repeating: String(repeating: "z", count: 600), count: 100))
+        let repeated = GenUiRuntime.interpolate(String(repeating: "{{x}}\u{7}", count: 819), ["x": large])
+        XCTAssertEqual(repeated.utf16.count, GenUiRuntime.maxInterpolatedChars)
+        XCTAssertFalse(repeated.unicodeScalars.contains("\u{7}"), "controls are dropped before the limit is counted")
     }
 
     /// Review P1: a valid number beyond Int64 formats as JavaScript's `String(number)` instead of crashing (RN runtime.ts:58).
