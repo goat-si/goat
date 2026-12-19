@@ -3,49 +3,6 @@ import SQLite3
 import XCTest
 @testable import GoatMobileiOSCore
 
-private final class PausableBiometricAuthorizer: BiometricApprovalAuthorizer, @unchecked Sendable {
-    private let lock = NSLock()
-    private var pausedWaiter: CheckedContinuation<Void, Never>?
-    private var resumeGate: CheckedContinuation<BiometricAuthorizationOutcome, Never>?
-    private var isPaused: Bool = false
-
-    func authorizeApproval(reason: String) async -> BiometricAuthorizationOutcome {
-        await withCheckedContinuation { continuation in
-            let waiter = lock.withLock { () -> CheckedContinuation<Void, Never>? in
-                isPaused = true
-                resumeGate = continuation
-                let w = pausedWaiter
-                pausedWaiter = nil
-                return w
-            }
-            waiter?.resume()
-        }
-    }
-
-    func waitUntilPromptShown() async {
-        await withCheckedContinuation { continuation in
-            let alreadyPaused = lock.withLock { () -> Bool in
-                if isPaused { return true }
-                pausedWaiter = continuation
-                return false
-            }
-            if alreadyPaused {
-                continuation.resume()
-            }
-        }
-    }
-
-    func finish(with outcome: BiometricAuthorizationOutcome) {
-        let gate = lock.withLock { () -> CheckedContinuation<BiometricAuthorizationOutcome, Never>? in
-            isPaused = false
-            let g = resumeGate
-            resumeGate = nil
-            return g
-        }
-        gate?.resume(returning: outcome)
-    }
-}
-
 private final class NoOpBackgroundTaskRunner: SuspensionBackgroundTaskRunner, @unchecked Sendable {
     func begin(name: String, expiration: @escaping @Sendable () -> Void) -> Int? {
         1
@@ -232,21 +189,6 @@ final class CutoverSQLiteAndRaceTests: XCTestCase {
     }
 
     @MainActor
-    /// Neither the thread approval path (RN use-selected-thread-requests.ts:335-362) nor the Workspace (Inbox) path asks
-    /// for biometric confirmation (audit U2-26, coordinator ruling 2026-12-19). The Workspace approval resolves at once
-    /// and the paused authorizer is never asked; a prompt would leave this call waiting on it.
-    func testWorkspaceApprovesWithoutBiometricPrompt() async {
-        let client2 = PreviewGoatCoreClient()
-        let authorizer2 = PausableBiometricAuthorizer()
-        let workspaceVM = WorkspaceViewModel(client: client2, identity: .preview, biometricAuthorizer: authorizer2)
-        await workspaceVM.refresh()
-        await workspaceVM.resolveDecision(id: "dec-1", action: .approve)
-
-        let afterWS = try? await client2.loadThreadDetail(threadID: "thr-keychain", machineID: "mac-studio")
-        XCTAssertEqual(afterWS?.messages.first?.inlineApproval?.resolutionLabel, "Approved")
-    }
-
-    @MainActor
     func testMonolithCatalogMigratesMalformedAndFutureV2FailAndSharedBootstrapGateBlocksWorkspaceLoad() async {
         let accessGroup = GoatAppIdentity.productionCutover.keychainAccessGroup
         let gate = ProtectedDataGate(provider: FakeProtectedDataProvider(available: true))
@@ -384,7 +326,7 @@ final class CutoverSQLiteAndRaceTests: XCTestCase {
         XCTAssertTrue(ws.isBlockedByCutover)
         XCTAssertNil(ws.snapshot)
         ws.presentPairing()
-        XCTAssertFalse(ws.isPairingSheetPresented)
+        XCTAssertNil(ws.activePairingViewModel)
 
         // Pairing, Library, and Threads all MUST fail closed through CutoverGatedGoatCoreClient!
         let pairingVM = PairingViewModel(client: GoatCorePairingClient(ws.client), identity: .productionCutover)
@@ -401,8 +343,8 @@ final class CutoverSQLiteAndRaceTests: XCTestCase {
         let threadsVM = ThreadListFixtures.viewModel()
         threadsVM.openSearch(entryOffset: nil)
         threadsVM.searchQuery = "keychain"
-        await threadsVM.runSearch(using: ws.client)
-        XCTAssertTrue(threadsVM.searchMatches.isEmpty)
+        await ThreadListFixtures.loadHostPage(threadsVM, ws.client)
+        XCTAssertTrue(threadsVM.pager.threads.isEmpty)
         XCTAssertTrue(threadsVM.searchFailed)
         await threadsVM.loadLifecycle(threads: [], client: ws.client)
         XCTAssertEqual(threadsVM.lifecycle, .empty)

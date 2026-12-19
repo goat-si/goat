@@ -138,7 +138,9 @@ public enum ThreadHeaderLogic {
         layout: ThreadHeaderLayout,
         available: Set<ThreadChromeActionKind>
     ) -> [ThreadHeaderItem] {
-        let git: ThreadHeaderItem? = snapshot.localWorkspaceAvailable ? .git : nil
+        let git: ThreadHeaderItem? = snapshot.localWorkspaceAvailable && gitMenuIsActionable(snapshot: snapshot, available: available)
+            ? .git
+            : nil
         let files: ThreadHeaderItem? = available.contains(.openFiles) ? .files(disabled: !snapshot.canOpenFiles) : nil
         let terminal: ThreadHeaderItem?
         if !available.contains(.openTerminal) {
@@ -154,6 +156,28 @@ public enum ThreadHeaderLogic {
             items.append(.threadActions)
         }
         return items
+    }
+
+    /// P7T1b-05: Git stays in the bar only while one of its menu rows can run; a menu of disabled rows is hidden
+    /// until its destinations register (the Git lane's `ThreadGitChromeBridge.hasActionableGitMenuEntry`).
+    public static func gitMenuIsActionable(snapshot: ThreadChromeSnapshot, available: Set<ThreadChromeActionKind>) -> Bool {
+        let quick = ThreadGitMenuLogic.quickAction(for: snapshot)
+        return ThreadGitChromeBridge.hasActionableGitMenuEntry(
+            isRepo: snapshot.gitStatus?.isRepo ?? true,
+            hasThread: snapshot.hasThread,
+            quickActionDisabled: quick.disabled,
+            canOpenQuickAction: available.contains(ThreadGitMenuLogic.quickIntentKind(for: snapshot)),
+            canOpenReview: available.contains(.openReview),
+            canOpenGitOverview: available.contains(.openGitOverview),
+            mergeBackAvailable: snapshot.mergeBackAvailable,
+            canMergeBack: available.contains(.mergeBack)
+        )
+    }
+
+    /// The composer's /board: RN passes `board?.open` (`ThreadComposer.tsx:373`), the same Board Thread actions
+    /// lists (`ThreadHeader.tsx:56`), so a draft or a thread without a board has none.
+    public static func composerOpensBoard(snapshot: ThreadChromeSnapshot, available: Set<ThreadChromeActionKind>) -> Bool {
+        !snapshot.isDraft && snapshot.board != nil && available.contains(.openBoard)
     }
 
     /// The split view's leading item: New task, unless the thread is a draft (`useThreadHeaderOptions.tsx:89-98`).

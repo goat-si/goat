@@ -203,4 +203,7 @@ extension GoatBotFullViewModel {
     }
 
     public func openChannels() { navigation.openChannels() }
+
+    /// P7T1a-05: the Channels action shows only while its destination can open.
+    public var showsChannelsAction: Bool { navigation.channelsAvailable() }
 }

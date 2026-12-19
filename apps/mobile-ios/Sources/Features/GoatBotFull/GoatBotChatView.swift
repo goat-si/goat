@@ -20,8 +20,10 @@ public struct GoatBotChatView: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            GoatBotChatHeader(viewModel: viewModel)
-            if viewModel.showsChatSwitcher {
+            if viewModel.showsChatChrome {
+                GoatBotChatHeader(viewModel: viewModel)
+            }
+            if viewModel.showsChatChrome, viewModel.showsChatSwitcher {
                 GoatBotChatTabs(viewModel: viewModel, staticLayout: staticLayout)
             }
             if let briefing = viewModel.briefing {
@@ -34,7 +36,11 @@ public struct GoatBotChatView: View {
             if !viewModel.approvals.isEmpty {
                 approvalsArea
             }
-            GoatBotComposerBar(viewModel: viewModel, staticLayout: staticLayout)
+            if viewModel.showsChatChrome {
+                GoatBotComposerBar(viewModel: viewModel, staticLayout: staticLayout)
+                    // The feed yields first, so the / and @ menu keeps its rows (up to its 220pt cap).
+                    .layoutPriority(1)
+            }
         }
         .background(palette.screen.color.ignoresSafeArea())
         .task {
@@ -74,6 +80,13 @@ public struct GoatBotChatView: View {
     @ViewBuilder
     private var feedArea: some View {
         switch viewModel.loadPhase {
+        case .loaded where viewModel.botUnavailable:
+            Text(GoatBotChatCopy.botUnavailable)
+                .font(.callout)
+                .foregroundStyle(palette.foregroundMuted.color)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .failed where viewModel.showsRosterRetry:
             // RN GoatBotRouteScreen.tsx:267-286: the syncing line and a Try again pill.
             VStack(spacing: 12) {

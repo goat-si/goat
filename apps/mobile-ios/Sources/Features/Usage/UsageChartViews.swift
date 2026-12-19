@@ -57,7 +57,10 @@ struct UsageChartCard: View {
                         Text(inspected.label)
                         Text(viewModel.metric == .cost ? UsageFormatting.formatUsd(inspected.total) : UsageFormatting.formatTokens(inspected.total))
                         ForEach(inspected.segments) { segment in
-                            Text("\(segment.provider.label): \(viewModel.metric == .cost ? UsageFormatting.formatUsd(segment.value) : UsageFormatting.formatTokens(segment.value))")
+                            HStack(spacing: 4) {
+                                Circle().fill(usageProviderInk(segment.provider, palette: palette)).frame(width: 6, height: 6)
+                                Text("\(segment.provider.label): \(viewModel.metric == .cost ? UsageFormatting.formatUsd(segment.value) : UsageFormatting.formatTokens(segment.value))")
+                            }
                         }
                     }
                     .font(GoatTokens.Typography.caption)
@@ -172,6 +175,9 @@ struct UsageColumnChart: View {
                     }
                 }
                 if let column = selection.inspected {
+                    RuleMark(x: .value("When", column.key))
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .lineStyle(StrokeStyle(lineWidth: 1))
                     PointMark(x: .value("When", column.key), y: .value(metric.label, column.total))
                         .foregroundStyle(palette.foreground.color)
                 }
@@ -215,7 +221,7 @@ struct UsageColumnChart: View {
 
 }
 
-private func usageProviderInk(_ provider: UsageProviderKind, palette: GoatColorPalette) -> Color {
+func usageProviderInk(_ provider: UsageProviderKind, palette: GoatColorPalette) -> Color {
         let index = UsageProviderKind.displayOrder.firstIndex(of: provider) ?? 0
         let inks = [
             palette.foreground.color,

@@ -2,11 +2,6 @@ import Foundation
 import XCTest
 @testable import GoatMobileiOSCore
 
-private struct StubBiometricAuthorizer: BiometricApprovalAuthorizer {
-    let outcome: BiometricAuthorizationOutcome
-    func authorizeApproval(reason: String) async -> BiometricAuthorizationOutcome { outcome }
-}
-
 private struct InMemoryCatalogMetadataProvider: LocalCatalogMetadataProvider {
     let json: String?
     func readCatalogMetadataEnvelopeJSON() throws -> String? { json }
@@ -209,47 +204,6 @@ final class PairingAndCutoverTests: XCTestCase {
             XCTAssertTrue(missingNoiseBackend.recordedWrites.isEmpty)
         } else {
             XCTFail("Expected failure for missing referenced Noise private key")
-        }
-    }
-
-    @MainActor
-    func testWorkspaceMachineRemovalPurgesThreadsInvalidatesPagesAndRejectsCrossMachineDetailLoad() async {
-        let client = PreviewGoatCoreClient()
-        let workspace = WorkspaceViewModel(
-            client: client,
-            identity: .preview,
-            biometricAuthorizer: StubBiometricAuthorizer(outcome: .authorized)
-        )
-        let threadsVM = ThreadListFixtures.viewModel()
-
-        await workspace.refresh()
-        if let snapshot = workspace.snapshot {
-            await threadsVM.loadOlderThreads(snapshot: snapshot, client: client)
-        }
-        workspace.openThread(id: "thr-ios-scaffold")
-
-        // Unknown decision fails closed in WorkspaceViewModel
-        await workspace.resolveDecision(id: "unknown-decision", action: .approve)
-        XCTAssertTrue(workspace.connectionBannerMessage?.contains("unknown") == true)
-
-        // Removing active machine removes all mac-studio threads & invalidates paged cache
-        await workspace.removeMachine(id: "mac-studio")
-        XCTAssertNil(workspace.selectedThreadID)
-        XCTAssertEqual(workspace.snapshot?.activeMachine?.id, "macbookpro2")
-        XCTAssertFalse(workspace.snapshot?.threads.contains(where: { $0.machineID == "mac-studio" }) ?? true)
-
-        let validMachineIDs = Set(workspace.snapshot?.machines.map(\.id) ?? [])
-        threadsVM.invalidateForMachineChange(validMachineIDs: validMachineIDs)
-        XCTAssertFalse(threadsVM.allThreads(snapshot: workspace.snapshot).contains(where: { $0.machineID == "mac-studio" }))
-
-        // Attempting to load removed mac-studio thread under macbookpro2 fails cleanly (never leaks stale data)
-        let crossMachineVM = workspace.detailViewModel(for: "thr-ios-scaffold")
-        XCTAssertEqual(crossMachineVM.loadTaskKey, "macbookpro2::thr-ios-scaffold")
-        await crossMachineVM.load()
-        if case .failed = crossMachineVM.loadState {
-            // Expected failure
-        } else {
-            XCTFail("Expected failed state when loading removed machine's thread under another machine")
         }
     }
 

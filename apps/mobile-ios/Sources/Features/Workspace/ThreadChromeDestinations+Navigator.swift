@@ -4,12 +4,18 @@ extension ThreadChromeDestinations {
     /// The thread chrome's destinations through the shell navigator. Each one exists only while its route has a
     /// registered screen, so a control appears the moment its lane registers the route (no dead buttons).
     ///
-    /// Not routed here: actions that run on the host (git run, pull, merge back, copy thread, side chat, follow,
-    /// computer-use history) and the Board, which wait on their client calls and lanes; `GitConfirm` carries no
-    /// `confirmAction` param yet (RN `ThreadGitControls.tsx:279-283`); opening a PR by URL needs the PR lane's
-    /// URL parser (RN `useOpenPullRequest`); Search history needs the `HistorySearchSheet` route.
+    /// Git's quick action, pull and default-branch confirmation come from the Git lane's `ThreadGitChromeBridge`
+    /// (RN `ThreadGitControls.tsx:236-303`); View PR opens the in-app `.pullRequest` route once the chrome names
+    /// the thread's project (`resolved(projectId:)`, RN `useOpenPullRequest`).
+    /// Not routed here: host actions still without a client call (merge back, copy thread, follow, computer-use
+    /// history), the Board service, and Search history (`HistorySearchSheet` route).
     @MainActor
-    static func routed(through navigator: GoatNavigator, thread ref: GoatThreadRef) -> ThreadChromeDestinations {
+    static func routed(
+        through navigator: GoatNavigator,
+        thread ref: GoatThreadRef,
+        client: (any GoatCoreClientProtocol)? = nil,
+        openFilesInspector: (() -> Void)? = nil
+    ) -> ThreadChromeDestinations {
         /// A control exists only while a screen draws its exact route (a partial registration may refuse it).
         func when(_ route: GoatRoute) -> (() -> Void)? {
             navigator.registry.canDraw(route) ? { navigator.navigate(route) } : nil
@@ -18,10 +24,19 @@ extension ThreadChromeDestinations {
         // `.new` is that id-less route. "Open new terminal" allocates the next id (ThreadRouteScreen.tsx:854-870).
         let terminalOpen = navigator.registry.canDraw(.threadTerminal(ref, terminal: .new))
         let draft = GoatRoute.thread(.draft(GoatThreadDraft()))
+        let git = client.map { ThreadGitChromeBridge.actions(for: ref, projectId: nil, navigator: navigator, client: $0) }
+        let openChangeRequestInProject: ((String, String) -> Bool)? = client.flatMap { client in
+            navigator.canOpen(.pullRequest) ? { url, projectId in
+                let actions = ThreadGitChromeBridge.actions(for: ref, projectId: projectId, navigator: navigator, client: client)
+                return actions.openChangeRequest?(url) ?? false
+            } : nil
+        }
         return ThreadChromeDestinations(
             openReview: when(.threadReview(ref)),
             openGitOverview: when(.gitOverview(ref)),
-            openFiles: when(.threadFiles(GoatFilesContext(ref))),
+            // RN `openFiles`: the files inspector when the layout has one (iPad split view), else push Files
+            // (`ThreadGitControls.tsx:305-313`). The shell passes `openFilesInspector` once it has that column.
+            openFiles: openFilesInspector ?? when(.threadFiles(GoatFilesContext(ref))),
             openTerminal: terminalOpen ? { terminalID in
                 navigator.navigate(.threadTerminal(ref, terminal: terminalID.map { .existing(terminalId: $0) } ?? .new))
             } : nil,
@@ -32,9 +47,18 @@ extension ThreadChromeDestinations {
             runProjectScript: terminalOpen ? { scriptID in
                 navigator.navigate(.threadTerminal(ref, terminal: .projectScript(scriptId: scriptID)))
             } : nil,
+            pullBranch: git?.pullBranch,
+            runGitAction: git?.runGitAction,
+            confirmGitAction: git?.confirmGitAction,
             startNewTask: navigator.registry.canDraw(draft)
                 ? { navigator.selectDetail(.thread(.draft(GoatThreadDraft()))) }
-                : nil
+                : nil,
+            openChangeRequestInProject: openChangeRequestInProject,
+            // RN pushes the linked thread on the same machine (`useOpenLinkedThread.ts:21-34`). Checked by name:
+            // drawing `.thread` builds the thread screen, which builds these destinations again.
+            openThread: navigator.canOpen(.thread) ? { threadId in
+                navigator.navigate(.thread(.existing(GoatThreadRef(environmentId: ref.environmentId, threadId: threadId))))
+            } : nil
         )
     }
 }
