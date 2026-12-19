@@ -34,7 +34,7 @@ public final class SettingsScheduledTaskEditorModel {
     @ObservationIgnored private let copyText: @MainActor (String) -> Bool
     @ObservationIgnored private let onDidMutate: (@MainActor (String) async -> Void)?
     @ObservationIgnored private var accessGeneration = 0
-    @ObservationIgnored private var connectionSnapshots: [String: ScheduledTaskConnectionSnapshot] = [:]
+    @ObservationIgnored private var syncedMachines: [String: SettingsMachineRecord] = [:]
     @ObservationIgnored private var isPageActive = true
     @ObservationIgnored private var rotationGeneration = 0
     @ObservationIgnored private var rotationTask: Task<Void, Never>?
@@ -278,19 +278,26 @@ public final class SettingsScheduledTaskEditorModel {
         await refreshAccess()
     }
 
+    /// Reconciles live machine updates and re-reads capability and write permission whenever the active
+    /// environment's machine record or workspace state updates, even when connection status is unchanged
+    /// (RN `SettingsScheduledTasksRouteScreen.tsx:383`, `state/hostRoutineCrud.ts:65`).
     public func syncConnectionStates(_ machines: [SettingsMachineRecord]) async {
         let envID = draft.environmentID
-        let current = machines.first(where: { $0.id == envID }).map(ScheduledTaskConnectionSnapshot.init(machine:))
-        let previous = connectionSnapshots[envID]
+        let current = machines.first(where: { $0.id == envID })
         if let current {
-            connectionSnapshots[envID] = current
-            if !current.isConnected {
+            syncedMachines[envID] = current
+            if !current.isOnline {
                 handleDisconnect(environmentID: envID)
-            } else if isEnvironmentDisconnected || (previous != nil && previous != current) {
-                await handleConnectionChange(environmentID: envID, isConnected: true)
+            } else {
+                if !current.label.isEmpty {
+                    environmentLabel = current.label
+                }
+                if loadTasks != nil || readRoutineCrud != nil {
+                    await handleConnectionChange(environmentID: envID, isConnected: true)
+                }
             }
         } else {
-            connectionSnapshots.removeValue(forKey: envID)
+            syncedMachines.removeValue(forKey: envID)
             handleDisconnect(environmentID: envID)
         }
     }

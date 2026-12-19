@@ -84,6 +84,9 @@ private struct SettingsScheduledTasksScopedPage: View {
             .onChange(of: currentMachines, initial: true) { _, next in
                 Task { await model.syncConnectionStates(next) }
             }
+            .onReceive(NotificationCenter.default.publisher(for: .goatLiveWorkspaceDidChange)) { _ in
+                Task { await model.syncConnectionStates(machines()) }
+            }
     }
 }
 
@@ -130,6 +133,10 @@ struct SettingsScheduledTaskEditorRouteHost: View {
         .onChange(of: currentMachines) { _, next in
             guard let model else { return }
             Task { await model.syncConnectionStates(next) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .goatLiveWorkspaceDidChange)) { _ in
+            guard let model else { return }
+            Task { await model.syncConnectionStates(machines()) }
         }
         .onDisappear {
             store.clear()

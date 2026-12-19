@@ -34,20 +34,6 @@ public struct SettingsScheduledTaskAlertError: Equatable {
     public let message: String
 }
 
-struct ScheduledTaskConnectionSnapshot: Equatable {
-    let status: MachineConnectionStatus
-    let routeKind: ConnectionRouteKind?
-
-    init(machine: SettingsMachineRecord) {
-        self.status = machine.status
-        self.routeKind = machine.routeKind
-    }
-
-    var isConnected: Bool {
-        status == .online || status == .degraded
-    }
-}
-
 @MainActor @Observable
 public final class SettingsScheduledTasksModel {
     public private(set) var states: [String: SettingsScheduledTasksState] = [:]
@@ -69,7 +55,7 @@ public final class SettingsScheduledTasksModel {
     @ObservationIgnored private let onOpen: @MainActor (SettingsRouteRequest) -> Void
     @ObservationIgnored private let editorStore: SettingsScheduledTaskEditorStore?
     @ObservationIgnored private var refreshGenerations: [String: Int] = [:]
-    @ObservationIgnored private var connectionSnapshots: [String: ScheduledTaskConnectionSnapshot] = [:]
+    @ObservationIgnored private var syncedMachines: [String: SettingsMachineRecord] = [:]
 
     public convenience init(
         client: any GoatCoreClientProtocol,
@@ -153,26 +139,29 @@ public final class SettingsScheduledTasksModel {
         await refresh(target)
     }
 
+    /// Reconciles live machine updates and re-reads capability and write permission whenever an online
+    /// machine's record or workspace state updates (RN `SettingsScheduledTasksRouteScreen.tsx:221`,
+    /// `state/hostRoutineCrud.ts:65`). Fails closed immediately while re-reading or on disconnect.
     public func syncConnectionStates(_ machines: [SettingsMachineRecord]) async {
-        let byID = Dictionary(uniqueKeysWithValues: machines.map { ($0.id, ScheduledTaskConnectionSnapshot(machine: $0)) })
-        let knownIDs = Set(connectionSnapshots.keys).union(states.keys).union(byID.keys)
-        var reconnectIDs: [String] = []
+        let byID = Dictionary(machines.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        let knownIDs = Set(syncedMachines.keys).union(states.keys).union(byID.keys)
+        var refreshIDs: [String] = []
         for id in knownIDs {
-            let previous = connectionSnapshots[id]
+            let previous = syncedMachines[id]
             let current = byID[id]
             if let current {
-                connectionSnapshots[id] = current
-                if !current.isConnected {
+                syncedMachines[id] = current
+                if !current.isOnline {
                     handleDisconnect(environmentID: id)
-                } else if let previous, previous != current {
-                    reconnectIDs.append(id)
+                } else if previous != nil || states[id] != nil {
+                    refreshIDs.append(id)
                 }
             } else {
-                connectionSnapshots.removeValue(forKey: id)
+                syncedMachines.removeValue(forKey: id)
                 handleDisconnect(environmentID: id)
             }
         }
-        for id in reconnectIDs {
+        for id in refreshIDs {
             await handleConnectionChange(environmentID: id, isConnected: true)
         }
     }
