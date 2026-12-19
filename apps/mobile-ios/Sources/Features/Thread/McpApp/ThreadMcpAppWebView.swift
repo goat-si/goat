@@ -113,7 +113,11 @@ final class ThreadMcpAppWebCoordinator: NSObject, WKNavigationDelegate, WKUIDele
     func detach() {
         guard let view = webView else { return }
         view.stopLoading()
-        view.configuration.userContentController.removeScriptMessageHandler(forName: "mcpRelay", contentWorld: .defaultClient)
+        let controller = view.configuration.userContentController
+        controller.removeScriptMessageHandler(forName: "mcpRelay", contentWorld: .defaultClient)
+        controller.removeAllUserScripts()
+        view.navigationDelegate = nil
+        view.uiDelegate = nil
         view.removeFromSuperview()
         webView = nil
     }
