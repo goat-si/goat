@@ -115,7 +115,9 @@ final class S1ShellAccessibilityTests: XCTestCase {
         let traits: UIAccessibilityTraits
     }
 
-    /// Every accessibility element inside the first tab-bar container, labelled or not.
+    /// Every accessibility element inside the first tab-bar container, labelled or not, and the elements nested in
+    /// them: an accessibility snapshot (Phone Use, XCTest) lists an element's children too, which is how the keeper saw
+    /// each tab's icon and text as tabs of their own.
     private func tabBarElements(_ node: Any, depth: Int = 0) -> [TabElement]? {
         guard depth < 80, let object = node as? NSObject else { return nil }
         if object.accessibilityElementsHidden { return nil }
@@ -138,9 +140,11 @@ final class S1ShellAccessibilityTests: XCTestCase {
         if let view = object as? UIView, view.isHidden || view.alpha < 0.01 { return }
         if object.isAccessibilityElement {
             elements.append(TabElement(label: object.accessibilityLabel ?? "", traits: object.accessibilityTraits))
-            return
         }
-        for child in accessibilityChildren(of: object) {
+        // UIKit's automation tree (`automationElements`) is what UI tests and Phone Use read; it also lists the text and
+        // image nodes inside an element.
+        let children = (object.automationElements as? [Any]).flatMap { $0.isEmpty ? nil : $0 } ?? accessibilityChildren(of: object)
+        for child in children {
             collectElements(child, into: &elements, depth: depth + 1)
         }
     }
