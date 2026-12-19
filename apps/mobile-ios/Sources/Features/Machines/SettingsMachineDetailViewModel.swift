@@ -16,6 +16,7 @@ public final class SettingsMachineDetailViewModel {
     @ObservationIgnored private let client: any SettingsMachinesClienting
     @ObservationIgnored private let canOpen: @MainActor (SettingsRouteName) -> Bool
     @ObservationIgnored private let onOpen: @MainActor (SettingsRouteRequest) -> Void
+    @ObservationIgnored private let onRemoved: @MainActor (String) -> Void
     private var loaded = false
     private var records: [SettingsMachineRecord] = []
 
@@ -23,12 +24,14 @@ public final class SettingsMachineDetailViewModel {
         environmentID: String,
         client: any SettingsMachinesClienting,
         canOpen: @escaping @MainActor (SettingsRouteName) -> Bool = { _ in false },
-        onOpen: @escaping @MainActor (SettingsRouteRequest) -> Void = { _ in }
+        onOpen: @escaping @MainActor (SettingsRouteRequest) -> Void = { _ in },
+        onRemoved: @escaping @MainActor (String) -> Void = { DevicePullRequestRoutingStore.forget(environmentID: $0) }
     ) {
         self.environmentID = environmentID
         self.client = client
         self.canOpen = canOpen
         self.onOpen = onOpen
+        self.onRemoved = onRemoved
     }
 
     public func load() async {
@@ -115,6 +118,7 @@ public final class SettingsMachineDetailViewModel {
         do {
             try await client.removeMachine(id: id)
             records.removeAll { $0.id == id }
+            onRemoved(id)
         } catch {
             actionError = SettingsHostErrorText.message(error)
         }

@@ -128,8 +128,9 @@ public final class ConnectionsSheetModel {
     // MARK: - Pull request routing (RN `PullRequestRoutingSettings.tsx:21-124`)
 
     /// Reloads the routing rows for the paired machines; the view calls it when they change.
+    /// Runs even when `records` is empty once loaded so removing the last environment revokes stored trust.
     public func refreshRouting() async {
-        guard let routing, !records.isEmpty else {
+        guard let routing, phase == .loaded else {
             routingMachines = []
             return
         }

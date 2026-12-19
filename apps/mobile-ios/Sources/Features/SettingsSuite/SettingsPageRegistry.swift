@@ -180,7 +180,8 @@ extension SettingsPageDestinations {
         { (request: SettingsRouteRequest, open: @escaping @MainActor (SettingsRouteRequest) -> Void) -> AnyView in
             AnyView(SettingsStatefulPage(SettingsMachineDetailViewModel(
                 environmentID: request.params["environmentId"] ?? "", client: GoatCoreMachinesClient(client: context.client),
-                canOpen: context.canOpenExternal, onOpen: open
+                canOpen: context.canOpenExternal, onOpen: open,
+                onRemoved: { DevicePullRequestRoutingStore.forget(environmentID: $0) }
             )) { SettingsMachineDetailPage(model: $0) })
         }
     }
