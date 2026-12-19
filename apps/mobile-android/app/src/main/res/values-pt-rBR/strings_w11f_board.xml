@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from RN apps/mobile/src/i18n/translations by w11f_strings.py; edit the spec, not this file. -->
+<resources>
+    <string name="w11f_board_title">Quadro</string>
+    <string name="w11f_board_close">Fechar quadro</string>
+    <string name="w11f_board_read_only">Somente leitura</string>
+    <string name="w11f_board_loading">Carregando</string>
+    <string name="w11f_board_try_again">Tentar novamente</string>
+    <string name="w11f_board_channel_all">Todos</string>
+    <string name="w11f_board_activity">Atividade</string>
+    <string name="w11f_board_no_updates_in_channel">Sem novidades em #%1$s. Selecione Todos para ver outros canais.</string>
+    <string name="w11f_board_needs_you">Precisa de você</string>
+    <string name="w11f_board_nothing_needs_attention">Nada precisa da sua atenção.</string>
+    <string name="w11f_board_left_or_finished_count">Saíram ou terminaram · %1$s</string>
+    <string name="w11f_board_resolving">Resolvendo…</string>
+    <string name="w11f_board_clear_all">Limpar tudo</string>
+    <string name="w11f_board_left_the_board">Saiu do quadro</string>
+    <string name="w11f_board_finished">Concluído</string>
+    <string name="w11f_board_update_unavailable">Esta atualização não está disponível.</string>
+    <string name="w11f_board_go_to_seq">Ir para #%1$s</string>
+    <string name="w11f_board_resolve">Resolver</string>
+    <string name="w11f_board_quick_steer">Orientação rápida</string>
+    <string name="w11f_board_resume">Retomar</string>
+    <string name="w11f_board_hold">Pausar</string>
+    <string name="w11f_board_steer_held">O envio está pausado. Seu rascunho foi salvo.</string>
+    <string name="w11f_board_send_guidance_to">Enviar orientação para %1$s</string>
+    <string name="w11f_board_steer_placeholder">O que deve mudar?</string>
+    <string name="w11f_board_sending">Enviando...</string>
+    <string name="w11f_board_send">Enviar</string>
+    <string name="w11f_board_goal">Objetivo</string>
+    <string name="w11f_board_outcomes">Resultados</string>
+    <string name="w11f_board_show_all_outcomes">Mostrar todos os resultados</string>
+    <string name="w11f_board_read_only_notice">Este quadro é somente leitura.</string>
+    <string name="w11f_board_add_outcome">Adicionar resultado</string>
+    <string name="w11f_board_members">Membros</string>
+    <string name="w11f_board_status_working">Trabalhando</string>
+    <string name="w11f_board_status_done">Feito</string>
+    <string name="w11f_board_status_waiting">Aguardando</string>
+    <string name="w11f_board_status_muted">Microfone desligado</string>
+    <string name="w11f_board_plan_conflict">O plano mudou. Revise-o antes de salvar.</string>
+    <string name="w11f_board_resolve_forbidden">Atualize o GOAT na máquina deste quadro para limpar itens daqui.</string>
+    <string name="w11f_board_resolve_failed">Não foi possível limpar este item. Tente de novo.</string>
+    <string name="w11f_board_steer_departed">%1$s não está mais neste quadro. Escolha quem deve receber esta mensagem.</string>
+    <string name="w11f_board_need_you_count">%1$s precisam de você</string>
+    <string name="w11f_board_active_count">%1$s ativos</string>
+    <string name="w11f_board_remote_outdated">Atualize o GOAT em %1$s</string>
+    <string name="w11f_board_remote_unavailable">%1$s está indisponível</string>
+    <string name="w11f_board_join_confirm_title">Participar do quadro de %1$s?</string>
+    <string name="w11f_board_cancel">Cancelar</string>
+    <string name="w11f_board_join">Participar do quadro</string>
+    <string name="w11f_board_handoff_details">Detalhes da transferência</string>
+    <string name="w11f_board_open_thread">Abrir thread</string>
+    <string name="w11f_board_back">Voltar</string>
+</resources>

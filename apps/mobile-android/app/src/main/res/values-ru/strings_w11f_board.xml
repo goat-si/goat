@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from RN apps/mobile/src/i18n/translations by w11f_strings.py; edit the spec, not this file. -->
+<resources>
+    <string name="w11f_board_title">Доска</string>
+    <string name="w11f_board_close">Закрыть доску</string>
+    <string name="w11f_board_read_only">Только чтение</string>
+    <string name="w11f_board_loading">Загрузка</string>
+    <string name="w11f_board_try_again">Попробовать снова</string>
+    <string name="w11f_board_channel_all">Все</string>
+    <string name="w11f_board_activity">Активность</string>
+    <string name="w11f_board_no_updates_in_channel">В #%1$s пока пусто. Выберите «Все», чтобы увидеть другие каналы.</string>
+    <string name="w11f_board_needs_you">Требуется ваше участие</string>
+    <string name="w11f_board_nothing_needs_attention">Нет задач, требующих вашего внимания.</string>
+    <string name="w11f_board_left_or_finished_count">Ушли или закончили · %1$s</string>
+    <string name="w11f_board_resolving">Сохраняем…</string>
+    <string name="w11f_board_clear_all">Очистить всё</string>
+    <string name="w11f_board_left_the_board">Покинул доску</string>
+    <string name="w11f_board_finished">Завершено</string>
+    <string name="w11f_board_update_unavailable">Это обновление недоступно.</string>
+    <string name="w11f_board_go_to_seq">Перейти к #%1$s</string>
+    <string name="w11f_board_resolve">Решено</string>
+    <string name="w11f_board_quick_steer">Быстрое указание</string>
+    <string name="w11f_board_resume">Продолжить</string>
+    <string name="w11f_board_hold">Приостановить</string>
+    <string name="w11f_board_steer_held">Отправка приостановлена. Черновик сохранён.</string>
+    <string name="w11f_board_send_guidance_to">Отправить указание участнику %1$s</string>
+    <string name="w11f_board_steer_placeholder">Что нужно изменить?</string>
+    <string name="w11f_board_sending">Отправка...</string>
+    <string name="w11f_board_send">Отправить</string>
+    <string name="w11f_board_goal">Цель</string>
+    <string name="w11f_board_outcomes">Результаты</string>
+    <string name="w11f_board_show_all_outcomes">Показать все результаты</string>
+    <string name="w11f_board_read_only_notice">Эта доска доступна только для чтения.</string>
+    <string name="w11f_board_add_outcome">Добавить результат</string>
+    <string name="w11f_board_members">Участники</string>
+    <string name="w11f_board_status_working">В работе</string>
+    <string name="w11f_board_status_done">Готово</string>
+    <string name="w11f_board_status_waiting">Ожидает</string>
+    <string name="w11f_board_status_muted">Без звука</string>
+    <string name="w11f_board_plan_conflict">План изменился. Проверьте его перед сохранением.</string>
+    <string name="w11f_board_resolve_forbidden">Обновите GOAT на машине с этой доской, чтобы убирать пункты отсюда.</string>
+    <string name="w11f_board_resolve_failed">Не удалось убрать этот пункт. Попробуйте ещё раз.</string>
+    <string name="w11f_board_steer_departed">%1$s больше нет на этой доске. Выберите, кому отправить это сообщение.</string>
+    <string name="w11f_board_need_you_count">Требуют внимания: %1$s</string>
+    <string name="w11f_board_active_count">Активных: %1$s</string>
+    <string name="w11f_board_remote_outdated">Обновите GOAT на %1$s</string>
+    <string name="w11f_board_remote_unavailable">%1$s недоступен</string>
+    <string name="w11f_board_join_confirm_title">Присоединиться к доске %1$s?</string>
+    <string name="w11f_board_cancel">Отмена</string>
+    <string name="w11f_board_join">Присоединиться к доске</string>
+    <string name="w11f_board_handoff_details">Подробности передачи</string>
+    <string name="w11f_board_open_thread">Открыть ветку</string>
+    <string name="w11f_board_back">Назад</string>
+</resources>

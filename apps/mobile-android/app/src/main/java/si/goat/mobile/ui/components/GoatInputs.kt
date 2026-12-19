@@ -139,7 +139,7 @@ fun GoatTextField(
                         text = placeholder,
                         style = baseStyle,
                         color = colors.iconMuted,
-                        maxLines = if (singleLine) 1 else minLines.coerceAtLeast(1),
+                        maxLines = if (singleLine) 1 else maxLines,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -258,12 +258,16 @@ fun GoatSwitchRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (leading != null) {
-            Box(modifier = Modifier.size(24.dp), contentAlignment = Alignment.Center) { leading() }
+            // Disabled rows dim their label and symbol too, like GoatListRow.
+            Box(
+                modifier = Modifier.size(24.dp).alpha(if (enabled) 1f else DisabledAlpha),
+                contentAlignment = Alignment.Center,
+            ) { leading() }
         }
         Column(modifier = Modifier.weight(1f)) {
-            Text(text = title, style = GoatType.RowTitle, color = colors.foreground)
+            Text(text = title, style = GoatType.RowTitle, color = if (enabled) colors.foreground else colors.iconMuted)
             if (subtitle != null) {
-                Text(text = subtitle, style = GoatType.Caption, color = colors.foregroundMuted)
+                Text(text = subtitle, style = GoatType.Caption, color = if (enabled) colors.foregroundMuted else colors.iconMuted)
             }
         }
         Box(modifier = Modifier.clearAndSetSemantics { }) {

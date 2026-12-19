@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -74,14 +75,17 @@ fun WorkspaceEmptyDetail(
                 )
                 if (onAddConnection != null) {
                     Spacer(Modifier.height(12.dp))
+                    // The content-slot form: its label merges into the button for TalkBack (the text/icon form's does not).
                     ExtendedFloatingActionButton(
                         onClick = onAddConnection,
-                        icon = { Icon(Icons.Outlined.QrCodeScanner, contentDescription = null) },
-                        text = { Text(stringResource(R.string.adaptive_scan_qr_code)) },
                         containerColor = colors.primary,
                         contentColor = colors.onPrimary,
                         elevation = FloatingActionButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp),
-                    )
+                    ) {
+                        Icon(Icons.Outlined.QrCodeScanner, contentDescription = null)
+                        Spacer(Modifier.width(12.dp))
+                        Text(stringResource(R.string.adaptive_scan_qr_code))
+                    }
                 }
             }
         } else {
@@ -124,14 +128,16 @@ fun WorkspaceEmptyDetail(
                 if (onStartNewTask != null && kind == EmptyDetailKind.THREADS) {
                     ExtendedFloatingActionButton(
                         onClick = onStartNewTask,
-                        icon = { Icon(painterResource(R.drawable.ic_goat_new_thread), contentDescription = null, modifier = Modifier.size(20.dp)) },
-                        text = { Text(stringResource(R.string.action_new_thread)) },
                         containerColor = colors.primary,
                         contentColor = colors.onPrimary,
                         shape = RoundedCornerShape(16.dp),
                         elevation = FloatingActionButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp),
                         modifier = Modifier.padding(top = 8.dp),
-                    )
+                    ) {
+                        Icon(painterResource(R.drawable.ic_goat_new_thread), contentDescription = null, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(12.dp))
+                        Text(stringResource(R.string.action_new_thread))
+                    }
                 }
             }
         }

@@ -187,6 +187,13 @@ interface GoatCoreClient {
         query: String,
     ): CoreValueResult<List<ThreadMessageSearchMatch>> = PALETTE_HOST_NOT_ATTACHED
 
+    /**
+     * RN Goat2HostMemoryProbe and isGoat2HostMemoryAvailable (features/settings/memoryReachability.logic.ts): whether
+     * the machine serves its memory (a GOAT 2 host advertising the host_memory phone capability), which shows the
+     * palette's "Open memory".
+     */
+    suspend fun hostMemoryAvailable(environmentId: String): CoreValueResult<Boolean> = PALETTE_HOST_NOT_ATTACHED
+
     // Usage, Subscription Limits & Fleet Telemetry (lane A13; live client wired by M3-INT)
     suspend fun loadUsageSummary(
         window: UsageWindowRequest,

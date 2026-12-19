@@ -507,6 +507,9 @@ class PreviewGoatCoreClient(
     ): CoreValueResult<List<ThreadMessageSearchMatch>> =
         CoreValueResult.Success(PreviewPaletteData.searchMessages(_workspace.value, environmentIds, query))
 
+    override suspend fun hostMemoryAvailable(environmentId: String): CoreValueResult<Boolean> =
+        CoreValueResult.Success(_workspace.value.hosts.any { it.id == environmentId })
+
     private fun resolveInboxDecision(itemId: String, threadId: String, resolvedLabel: String) {
         _workspace.update { current ->
             val updatedInbox = current.inboxItems.map { item ->
