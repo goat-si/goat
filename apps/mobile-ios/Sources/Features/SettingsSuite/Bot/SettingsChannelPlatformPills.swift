@@ -2,7 +2,7 @@ import SwiftUI
 
 /// RN's Channels platform filter (SettingsChannelsRouteScreen.tsx:148-180): a wrapping row of pill tabs, All first.
 /// The selected pill is filled with ink and labeled in the screen color; each pill is at least 44 pt and exposes its
-/// selected state. The pills are borderless buttons, so a tap on the list row's background selects nothing.
+/// selected state. Each pill has its own button style, so a tap on the list row background selects nothing.
 struct SettingsChannelPlatformPills: View {
     struct Option: Equatable {
         let platform: SettingsBotChannelPlatform?
@@ -29,18 +29,28 @@ struct SettingsChannelPlatformPills: View {
     }
 
     private func pill(_ option: Option, selected: Bool) -> some View {
-        Button { select(option.platform) } label: {
-            Text(option.label)
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(selected ? palette.screen.color : palette.foreground.color)
-                .padding(.horizontal, 16)
-                .frame(minWidth: 44, minHeight: 44)
-                .background(Capsule().fill(selected ? palette.foreground.color : palette.card.color))
-                .overlay(Capsule().strokeBorder(selected ? Color.clear : palette.border.color, lineWidth: 1))
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.borderless)
+        Button(option.label) { select(option.platform) }
+            .buttonStyle(SettingsChannelPillStyle(selected: selected, palette: palette))
+            .fixedSize()
         .accessibilityLabel(option.label)
         .accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+}
+
+/// One pill: label, fill, outline and hit shape share one frame.
+private struct SettingsChannelPillStyle: ButtonStyle {
+    let selected: Bool
+    let palette: GoatColorPalette
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(selected ? palette.screen.color : palette.foreground.color)
+            .padding(.horizontal, 16)
+            .frame(minWidth: 44, minHeight: 44)
+            .background(Capsule(style: .continuous).fill(selected ? palette.foreground.color : palette.card.color))
+            .overlay(Capsule(style: .continuous).strokeBorder(selected ? Color.clear : palette.border.color, lineWidth: 1))
+            .contentShape(Capsule(style: .continuous))
+            .opacity(configuration.isPressed ? 0.75 : 1)
     }
 }
