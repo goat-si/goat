@@ -1,0 +1,15 @@
+# Native iOS MCP follow-up
+
+- Base: `origin/goat2_nt_ios_s7_mcp_pool` at `70d2c6b556`; native iOS trunk merged at `a128c5df33`.
+- P18A-13: `61ef45fbb3` renders system message attachments through the existing modifier. Before the fix, `ThreadMessageAttachmentsTests/testSystemMessageRendersImageAndFileAttachments` failed four assertions: image and file rendered at the same 190px height as text alone in both themes. Afterward it passed. RN routes attachments to `InternalSystemMessageRow` in `apps/mobile/src/features/threads/thread-feed/renderMessageEntry.tsx:249-265` and renders them in `InternalSystemMessageRow.tsx:147-151`.
+- P17C-02: `e2ff3e1c3f` / `ff2f1cbdb2`, teardown test failed navigated versus closed before fix.
+- P17C-03: `fb03e3451d` / `fdfd854680`, presenter test failed before fix.
+- P17C-04: `a2209c2368` / `1bedfd0fbd`, extracted helper failed fallback and empty cases before fix. NOT RUN: real screen fail-before.
+- P17C-05: `e1592ae45a` / `1f04c4bedd`. Pre-fix source swap fails to compile because the render test references the new `ThreadMcpAppPausedCard`; no assertion failure established.
+- P17C-06: `ac9ddf9ffb` / `f594a56def`, fail-before checked trailing punctuation only; other failure paths not independently demonstrated before fix.
+- P17C-07: `a0fdd339e4` / `35261d854f`, NaN height was 320 before fix.
+- P17C-08: `4e2a326f4a` / `3437296e9b`, extracted helper failed on missing query before fix. NOT RUN: real frame fail-before.
+- P17C-10: `a7804e9885` / `6dd88dddfe`, extracted permission helpers failed before fix. NOT RUN: real frame fail-before.
+- P17C-12: `2753bc1d09` / `06a79c6dff`. Pre-fix source swap fails to compile because tests expect a three-argument share closure and the old runtime accepts two; no assertion failure established.
+- P17C-01 fullscreen and deep link is not in this PR; it waits for the shell lane to carry both producing thread and current conversation in the route.
+- MCP host and pool source scan found no `Date` comparisons with `<=` or `>=`.
