@@ -99,24 +99,45 @@ public final class GoatCorePenPairingService: PenPairingService {
     }
 
     private let client: any GoatCoreClientProtocol
+    /// Each attempt and each cancel moves this on, and only the current attempt reports a result to the screen. On the
+    /// preview/unbound path a superseded or cancelled attempt ends before `pairMachine`, so it adds no machine. On the
+    /// live path the cancel also closes the attempt's host handle (`PenPairingLiveClient.cancelActivePenPairing`).
     private let generationBox = GenerationBox()
     private var activeLivePairTask: Task<MachineSummary, any Error>?
     /// The client without live Pen pairing (preview, unbound) answers at once, where a real host waits for the 6-digit
     /// confirm. The attempt waits this long first, so the next edit of the Pen field (RN `handlePenLinkChange`,
     /// `ConnectionsNewRouteScreen.tsx:649-657`, starts an attempt per edit) supersedes it before anything pairs.
     private let previewSettle: Duration
+    private let live: (any PenPairingLiveClient)?
+    /// True once a live cancel went out and no live attempt has started since, so the next attempt's own supersede does
+    /// not close the live client again (#6755 review P2). An explicit cancel always goes out.
+    private var liveCancelSent = false
 
-    public init(client: any GoatCoreClientProtocol, previewSettle: Duration = .milliseconds(800)) {
+    public convenience init(client: any GoatCoreClientProtocol, previewSettle: Duration = .milliseconds(800)) {
+        self.init(client: client, live: nil, previewSettle: previewSettle)
+    }
+
+    /// `live` defaults to the client's own live Pen pairing, when it has one; tests pass a fake. Internal so production
+    /// code cannot swap the live path.
+    init(
+        client: any GoatCoreClientProtocol,
+        live: (any PenPairingLiveClient)?,
+        previewSettle: Duration = .milliseconds(800)
+    ) {
         self.client = client
+        self.live = live ?? (client as? any PenPairingLiveClient)
         self.previewSettle = previewSettle
     }
 
     @discardableResult
-    private func invalidateCurrentAttemptSynchronously() -> UInt64 {
+    private func invalidateCurrentAttemptSynchronously(forceLiveCancel: Bool = false) -> UInt64 {
         let next = generationBox.advance()
         activeLivePairTask?.cancel()
         activeLivePairTask = nil
-        (client as? any PenPairingLiveClient)?.cancelActivePenPairing()
+        if forceLiveCancel || !liveCancelSent {
+            live?.cancelActivePenPairing()
+            liveCancelSent = true
+        }
         return next
     }
 
@@ -130,7 +151,8 @@ public final class GoatCorePenPairingService: PenPairingService {
         onView(.requesting)
         do {
             let machine: MachineSummary
-            if let live = client as? any PenPairingLiveClient {
+            if let live {
+                liveCancelSent = false
                 let task = Task {
                     try await live.pairPenLink(
                         payload,
@@ -155,7 +177,8 @@ public final class GoatCorePenPairingService: PenPairingService {
                     task.cancel()
                 }
             } else {
-                try? await Task.sleep(for: previewSettle)
+                // A cancelled task ends the attempt here; it must not fall through to pairMachine.
+                do { try await Task.sleep(for: previewSettle) } catch { return nil }
                 guard box.isCurrent(attempt) else { return nil }
                 machine = try await client.pairMachine(input: .pairingURI(payload))
             }
@@ -199,7 +222,7 @@ public final class GoatCorePenPairingService: PenPairingService {
     }
 
     public func cancelActivePairing(discardPending: Bool) async {
-        _ = invalidateCurrentAttemptSynchronously()
+        _ = invalidateCurrentAttemptSynchronously(forceLiveCancel: true)
     }
 
     public func discardPending(nodeId: String?) async {}

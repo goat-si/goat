@@ -7,6 +7,7 @@ public struct ThreadDetailView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.threadHeaderLayout) private var headerLayoutOverride
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
+    @Environment(\.openURL) private var openURL
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
@@ -14,6 +15,10 @@ public struct ThreadDetailView: View {
     @State private var chrome: ThreadChromeViewModel
     @State private var floating = ThreadFloatingControlModel()
     @State private var floatingWidth: CGFloat = 0
+    /// The open find bar's height with its top inset, kept above the band when the feed is short (P16N-02).
+    @State private var findBarHeight: CGFloat = 0
+    /// The composer's open '@' or '/' menu height (ComposerPopoverHeightKey).
+    @State private var composerPopoverHeight: CGFloat = 0
     @State private var scrolledMessageID: String?
     @State private var windowMetrics: ThreadWindowMetrics?
     private let destinations: ThreadChromeDestinations
@@ -38,8 +43,16 @@ public struct ThreadDetailView: View {
         ))
     }
 
+    /// A screen whose header model is supplied (tests open Find on it before it is shown).
+    init(viewModel: ThreadDetailViewModel, destinations: ThreadChromeDestinations, chrome: ThreadChromeViewModel) {
+        self.viewModel = viewModel
+        self.destinations = destinations
+        self.liveSurfaces = .current
+        _chrome = State(initialValue: chrome)
+    }
+
     public var body: some View {
-        ThreadComposerColumn {
+        ThreadComposerColumn(pendingTopReserve: bandReserve) {
             feedBody
                 // RN handleFeedTouchStart/End and collapseComposer (ThreadDetailScreen.tsx:1368-1371, 1393-1425): a tap
                 // on the feed, not a scroll, blurs the composer editor and nothing else, so Find and a card's field keep
@@ -62,7 +75,10 @@ public struct ThreadDetailView: View {
                             availableWidth: Double(floatingWidth), control: floatingState, stopping: backgroundStopping
                         ),
                         onOpenStatus: openBackgroundWork,
-                        onWidth: { floatingWidth = ThreadFloatingControlLogic.availableWidth(measured: $0) }
+                        onWidth: { floatingWidth = ThreadFloatingControlLogic.availableWidth(measured: $0) },
+                        lift: ThreadFloatingControlLogic.popoverLift(
+                            popoverHeight: composerPopoverHeight, composerHidden: viewModel.isComposerSlotHidden
+                        )
                     )
                     .threadFeedTapExcluded()
                 }
@@ -113,6 +129,7 @@ public struct ThreadDetailView: View {
                 if hidden { viewModel.requestComposerBlur() }
             }
         }
+        .onPreferenceChange(ComposerPopoverHeightKey.self) { composerPopoverHeight = $0 }
         // RN mounts the Git action toast on the screen, before and outside the thread's content, under the header
         // (ThreadRouteScreen.tsx:1220-1224). Over the column, not the feed: an overlay on the feed's scroll view
         // left its text and buttons out of the accessibility tree.
@@ -196,17 +213,16 @@ public struct ThreadDetailView: View {
             chrome.updateFindEntries(messages)
         }
         .task(id: viewModel.loadTaskKey) {
-            // Uncovering this screen (Back from Files, a file, a sheet's push) runs the task again. A loaded thread
-            // refreshes in place, so the feed keeps its rows and scroll position; RN keeps the thread screen mounted
-            // under the pushed page and loads it once.
-            if viewModel.isDetailLoaded {
-                await viewModel.refreshSilently()
-                return
-            }
+            // Uncovering this screen (Back from Files, a file, a sheet's push) runs the task again. A loaded thread is not
+            // loaded again: RN keeps the thread screen mounted under the pushed page and loads it once. The focus effects
+            // refresh it in place on the return, so the feed keeps its rows and scroll position.
+            if viewModel.isDetailLoaded { return }
             await viewModel.load()
             scrolledMessageID = viewModel.messages.last?.id
             viewModel.markJumpedToBottom()
         }
+        // Shell hook (S1): visit, Pen active scope and return landing while the screen is focused (P14B-01, P14B-08).
+        .threadScreenFocusEffects(viewModel: viewModel, isDraft: chrome.snapshot.isDraft)
         .task(id: ThreadChromeReloadKey(threadID: viewModel.threadID, thread: gitActionThread, store: .shared)) {
             await chrome.load()
         }
@@ -279,6 +295,16 @@ public struct ThreadDetailView: View {
     }
 
     /// The background status (RN `ThreadDetailScreen.tsx:885-912`), shown only while its sheet can open.
+    /// The band's room above a pending card (P16N-02), from the same state and status the band draws.
+    private var bandReserve: CGFloat {
+        let background = backgroundStatus
+        let capsuleStatus = background.flatMap { $0.kind == .background && $0.placement == .capsule ? $0 : nil }
+        return ThreadFloatingControlLogic.pendingTopReserve(
+            ThreadFloatingControlLogic.withBackgroundStop(floatingState, status: background), hasStatus: capsuleStatus != nil,
+            findBarHeight: chrome.findViewModel == nil ? 0 : findBarHeight
+        )
+    }
+
     private var backgroundStatus: FloatingWorkingStatus? {
         let pending = !ThreadPendingRequests.approvals(in: viewModel.messages).isEmpty
             || !ThreadPendingRequests.questions(in: viewModel.messages).isEmpty
@@ -333,7 +359,19 @@ public struct ThreadDetailView: View {
     private var resolvedDestinations: ThreadChromeDestinations {
         let threadProjectID: String
         if case .loaded(let detail) = viewModel.loadState { threadProjectID = detail.summary.projectID } else { threadProjectID = "" }
-        return destinations.resolved(projectId: ThreadHeaderLogic.pullRequestProjectID(snapshot: chrome.snapshot, threadProjectID: threadProjectID))
+        return destinations.resolved(
+            projectId: ThreadHeaderLogic.pullRequestProjectID(snapshot: chrome.snapshot, threadProjectID: threadProjectID),
+            openExternalURL: openChangeRequestOutsideApp
+        )
+    }
+
+    /// View PR outside the app (RN `tryOpenWebLink`, `useOpenPullRequest.ts:31-36`); a URL the system refuses shows
+    /// RN's alert (`ThreadGitControls.tsx:248-252`).
+    private func openChangeRequestOutsideApp(_ url: URL) {
+        let terms = chrome.snapshot.gitStatus?.terminology ?? .pullRequest
+        openURL(url) { accepted in
+            if !accepted { chrome.alert = .unableToOpenChangeRequest(terms) }
+        }
     }
 
     /// RN `onOpenBoard: board?.open` (`ThreadComposer.tsx:373`): /board exists only while the thread has a board.
@@ -416,6 +454,7 @@ public struct ThreadDetailView: View {
             .threadFeedTapExcluded()
             .padding(.horizontal, 12)
             .padding(.top, 8)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { findBarHeight = $0 }
         }
     }
 

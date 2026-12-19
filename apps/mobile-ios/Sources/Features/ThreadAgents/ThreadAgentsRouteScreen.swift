@@ -5,6 +5,7 @@ public struct ThreadAgentsRouteScreen: View {
     @State private var model: ThreadAgentsViewModel
     private let navigator: GoatNavigator
     @Environment(\.goatPalette) private var palette
+    @Environment(\.colorScheme) private var colorScheme
     @State private var selectedPhases: [String: String] = [:]
 
     public init(ref: GoatThreadRef, client: any GoatCoreClientProtocol, navigator: GoatNavigator) {
@@ -132,7 +133,11 @@ public struct ThreadAgentsRouteScreen: View {
                     VStack(alignment: .leading, spacing: 0) {
                         row(member, now: now, allowStop: false)
                         if member.status == .failed, let raw = model.roster?.failureDetailsByAgentID[member.id], let error = subagentCardDetail(raw) {
-                            Text(error).font(.caption).foregroundStyle(palette.danger.color).padding(.leading, 20)
+                            // RN colors a failed member's error with the failed tone's adaptive rose, on one line
+                            // (ThreadWorkflowGroup.tsx:270-274, SUBAGENT_TONE_TEXT_CLASS.failed).
+                            Text(error).font(.caption).lineLimit(1)
+                                .foregroundStyle(agentToneHex(.failed, dark: colorScheme == .dark)?.color ?? palette.danger.color)
+                                .padding(.leading, 20)
                         }
                     }
                 }

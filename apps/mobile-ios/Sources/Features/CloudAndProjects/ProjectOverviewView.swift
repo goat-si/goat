@@ -18,7 +18,8 @@ public struct ProjectOverviewView: View {
         viewModel: ProjectsManagerViewModel,
         groupID: String?,
         threads: [ProjectRemovalThread] = [],
-        unloadedThreadCount: ProjectUnloadedThreadCount = .known(0)
+        // P15C-08: without real counts the removal confirm says "delete its threads?" (RN null count), never "none".
+        unloadedThreadCount: ProjectUnloadedThreadCount = .unknown
     ) {
         self.viewModel = viewModel
         self.groupID = groupID

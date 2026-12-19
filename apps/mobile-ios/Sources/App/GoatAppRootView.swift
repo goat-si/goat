@@ -124,7 +124,7 @@ public struct GoatAppRootView: View {
                 guard let activeOpenThreadID else { return }
                 let detailVM = workspaceViewModel.detailViewModel(for: activeOpenThreadID, machineID: envID)
                 threadRefreshCoalescer.schedule(debounceMs: 100) {
-                    await detailVM.refreshSilently()
+                    await detailVM.refreshSilently(afterSave: false)
                 }
             }
     }

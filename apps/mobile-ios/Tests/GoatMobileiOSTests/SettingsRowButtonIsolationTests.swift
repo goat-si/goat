@@ -272,4 +272,43 @@ extension SettingsRowButtonIsolationTests {
         }
         #endif
     }
+
+    // Device finding (cutover rerun on 436a59e9fe8b): on Machine detail a tap on the Remove row beside its label did
+    // nothing; only the label took taps. A row that is one button takes the tap on its whole cell, as RN's
+    // full-width pressable (SettingsActionRow).
+    private func assertRowTapRuns<Row: View>(_ name: String, @ViewBuilder row: (@escaping (String) -> Void) -> Row) {
+        #if canImport(UIKit)
+        let log = Log()
+        let (window, collection) = host(log) { row { log.entries.append($0) } }
+        defer { window.isHidden = true }
+        let ran = actionsAfterTapping(IndexPath(item: 0, section: 0), in: collection, log: log)
+        XCTAssertEqual(ran, [name], "a tap on the \(name) row ran \(ran)")
+        #endif
+    }
+
+    func testATapAnywhereOnASingleButtonMachineRowRunsIt() throws {
+        #if !canImport(UIKit)
+        throw XCTSkip("List row taps need UIKit")
+        #else
+        assertRowTapRuns("remove") { run in
+            Section { SettingsMachineActionRow(title: "Remove", systemImage: "trash", destructive: true,
+                                               accessibilityLabel: "Remove environment") { run("remove") } }
+        }
+        assertRowTapRuns("select:full") { run in
+            SettingsHostExecutionSection(
+                execution: SettingsHostExecutionPresentation(title: "Execution", updateMessage: nil, selectedID: nil,
+                    choices: [SettingsHostExecutionChoice(id: "full", label: "Full access")], showsReset: false,
+                    resetTitle: "Reset", failureMessage: nil, disabled: false),
+                select: { run("select:\($0)") }, reset: { run("reset") })
+        }
+        assertRowTapRuns("toggle:pr") { run in
+            SettingsPullRequestRoutingSection(
+                routing: SettingsPullRequestRoutingPresentation(title: "Pull requests", rows: [
+                    SettingsPullRequestRoutingRow(id: "pr", label: "GitHub", subtitle: "Off", valueLabel: "Off", expanded: false,
+                                                  accessibilityLabel: "GitHub", options: []),
+                ], footer: ""),
+                toggle: { run("toggle:\($0)") }, select: { _, _ in run("select") })
+        }
+        #endif
+    }
 }
