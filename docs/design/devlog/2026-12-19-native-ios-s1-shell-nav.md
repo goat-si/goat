@@ -215,3 +215,10 @@ navigator every other lane mounts its screens through. Truth is the React Native
   - P2: the return signature also follows the last message's tool calls and whether a run is working.
   - P2, not changed: a visit that only clears Woke leaves the Threads summaries equal, so a mounted list reloads its
     row data only when the thread screen pops (#6728). On the iPad split view the list stays mounted; for the Threads lane.
+
+## Discarded draft and the iPad Threads tab (trunk f6a8795b88, branch `goat2_nt_ios_s1_draft_memory`)
+
+- P16N-01: in columns, the Threads tab reopens its remembered page (RN `workspace-tab-navigation.ts:148-161`). A
+  discarded draft stayed remembered and came back on the next return to Threads. `GoatNavigator.forgetRemembered(where:)`
+  drops it; the New task lane's discard handler calls it (one line in `NewTaskDestinations.swift`). Sending a draft opens
+  its thread, which replaces the remembered page already. Test: `S1DraftMemoryTests` (red before the change).

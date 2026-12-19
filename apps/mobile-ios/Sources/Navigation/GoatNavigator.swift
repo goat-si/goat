@@ -311,6 +311,12 @@ public final class GoatNavigator {
         }
     }
 
+    /// Forgets a remembered workspace page that no longer exists, so its tab does not reopen it. RN reopens a draft only
+    /// while its draft store still holds it (`workspace-tab-navigation.ts:148-161`); a discarded draft is gone (P16N-01).
+    public func forgetRemembered(where matches: (GoatRoute) -> Bool) {
+        if let remembered = rememberedThreadsDetail, matches(remembered) { rememberedThreadsDetail = nil }
+    }
+
     private func rememberDetail() {
         guard let first = path.first else { return }
         if isSettingsOpen {
