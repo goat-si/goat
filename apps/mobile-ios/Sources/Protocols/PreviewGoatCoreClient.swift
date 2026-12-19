@@ -47,6 +47,16 @@ public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sen
     var appearancePreference: AppearancePreference = .system
     var storageBreakdown: StorageCacheBreakdown
     let devSurfaces = PreviewDevSurfaceBacking()
+    let memorySettings = PreviewMemorySettingsBacking()
+    let memoryFiles = PreviewMemoryFilesBacking()
+    let legacyMemoryConversation = PreviewLegacyMemoryConversationBacking()
+    let legacyMemorySuggestions = PreviewLegacyMemorySuggestionBacking()
+    let legacyMemoryImport = PreviewLegacyMemoryImportBacking()
+    let legacyMemoryHub = PreviewLegacyMemoryHubBacking()
+    let legacyMemoryProjects = PreviewLegacyMemoryProjectBacking()
+    let legacyMemoryOwner = PreviewLegacyMemoryOwnerBacking()
+    let legacyMemoryAccess = PreviewLegacyMemoryAccessBacking()
+    let legacyMemory: PreviewLegacyMemoryCollection
     let prV2State = PreviewPullRequestV2Backing()
     let reviewAndGit = PreviewReviewAndGitBacking()
     let mediaStudioBacking = PreviewMediaStudioClient()
@@ -93,8 +103,11 @@ public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sen
     public init(
         snapshot: WorkspaceSnapshot = PreviewGoatCoreFixtures.sampleSnapshot,
         page2Threads: [ThreadSummary] = PreviewGoatCoreFixtures.samplePage2Threads,
-        messagesByThreadID: [String: [ThreadMessageItem]] = PreviewGoatCoreFixtures.sampleMessagesByThreadID
+        messagesByThreadID: [String: [ThreadMessageItem]] = PreviewGoatCoreFixtures.sampleMessagesByThreadID,
+        legacyMemoryFixture: PreviewLegacyMemoryFixture = .userAuthored,
+        legacyMemoryNow: @escaping @Sendable () -> Date = { Date() }
     ) {
+        self.legacyMemory = PreviewLegacyMemoryCollection(fixture: legacyMemoryFixture, now: legacyMemoryNow)
         self.snapshot = snapshot
         self.page2Threads = page2Threads
         self.messagesByThreadID = messagesByThreadID
