@@ -40,6 +40,9 @@ hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging", "tls12"] }
 serde.workspace = true
 serde_json.workspace = true
+# The Windows logon task's name (pen/internal/cli/service_task.go taskName: SHA-256 of the account); already in
+# Cargo.lock through goat2-pen-node and goat2-host-mesh.
+sha2.workspace = true
 # The control socket is AF_UNIX on every OS; tokio has none on Windows (as crates/goat2-mesh/src/pen/control_windows.rs).
 socket2 = { version = "0.6", features = ["all"] }
 thiserror.workspace = true
@@ -55,7 +58,7 @@ libc.workspace = true
 # Console control, the inherited ready handle, the control socket's user DACL and the browser helper's session check
 # (ProcessIdToSessionId, pen/internal/cli/browser_windows.go).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Console", "Win32_System_RemoteDesktop", "Win32_System_Threading"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_RemoteDesktop", "Win32_System_Threading"] }
 
 [dev-dependencies]
 # The differential harness (D8): fresh scratch homes.

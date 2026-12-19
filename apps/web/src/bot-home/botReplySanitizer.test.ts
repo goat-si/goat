@@ -203,3 +203,61 @@ describe("botReplySanitizer (NO_REPLY + leaked prompt XML guard + Rust parity)",
     ).toEqual(["NO_REPLY\n실제 답변입니다."]);
   });
 });
+
+describe("botReplySanitizer: closed internal blocks before an answer (verifier findings on #6384)", () => {
+  it("strips a leading NO_REPLY and the closed watchdog block, keeping only the answer after it", () => {
+    const text = "NO_REPLY\n<USER_REQUEST>\n[GOAT watchdog: STALLED] internal\n</USER_REQUEST>\nThe result is ready.";
+    expect(sanitizeBotAssistantText(text)).toBe("The result is ready.");
+    expect(isSuppressedBotAssistantReply(text)).toBe(false);
+    expect(couldBeSuppressedBotAssistantReplyPrefix(text)).toBe(false);
+  });
+
+  it("hides a GOAT wake after a space behind the tag at every streamed length", () => {
+    const text = "NO_REPLY\n<USER_REQUEST> [GOAT watchdog: STALLED] internal</USER_REQUEST>";
+    expect(isSuppressedBotAssistantReply(text)).toBe(true);
+    for (let len = 1; len <= text.length; len++) {
+      expect(couldBeSuppressedBotAssistantReplyPrefix(text.slice(0, len)), `len=${len}`).toBe(true);
+    }
+  });
+
+  const FENCE = "\u0060".repeat(3);
+  // Second Web re-audit on #6384: the shared @goat2/client stripLeadingNoReplyEcho (host twin: stream_visible_start).
+  const answered: ReadonlyArray<readonly [string, string]> = [
+    [
+      `${FENCE}text\nNO_REPLY\n${FENCE}\n<USER_REQUEST>\n[GOAT watchdog: STALLED] internal\n</USER_REQUEST>\nThe result is ready.`,
+      "fenced marker",
+    ],
+    ["NO_REPLY\nuser\n<USER_REQUEST>\n[GOAT watchdog: STALLED] internal\n</USER_REQUEST> The result is ready.", "same-line answer"],
+    ["NO_REPLY\n<remote_reports>internal</remote_reports>\nThe result is ready.", "remote reports"],
+  ];
+  for (const [text, name] of answered) {
+    it(`shows only the answer after a placeholder and internal blocks: ${name}`, () => {
+      expect(sanitizeBotAssistantText(text)).toBe("The result is ready.");
+      expect(isSuppressedBotAssistantReply(text)).toBe(false);
+      expect(couldBeSuppressedBotAssistantReplyPrefix(text)).toBe(false);
+      for (let len = 1; len <= text.length; len++) {
+        const prefix = text.slice(0, len);
+        if (couldBeSuppressedBotAssistantReplyPrefix(prefix)) continue;
+        expect(sanitizeBotAssistantText(prefix), `len=${len}`).not.toContain("internal");
+      }
+    });
+  }
+
+  // v4 re-audit: a whole envelope with the answer after it on one line.
+  for (const text of [
+    "NO_REPLY\n<remote_reports>PrivateMarker</remote_reports> 정상 응답입니다.",
+    "NO_REPLY\nuser\n<USER_REQUEST>PrivateMarker</USER_REQUEST> 정상 응답입니다.",
+  ]) {
+    it(`shows only the answer after a one-line envelope: ${JSON.stringify(text)}`, () => {
+      expect(sanitizeBotAssistantText(text)).toBe("정상 응답입니다.");
+      expect(isSuppressedBotAssistantReply(text)).toBe(false);
+      for (let len = 1; len <= text.length; len++) {
+        const prefix = text.slice(0, len);
+        if (couldBeSuppressedBotAssistantReplyPrefix(prefix)) continue;
+        const shown = sanitizeBotAssistantText(prefix);
+        expect(shown, `len=${len}`).not.toContain("PrivateMarker");
+        expect(shown, `len=${len}`).not.toContain("NO_REPLY");
+      }
+    });
+  }
+});

@@ -170,7 +170,7 @@ function reviewedServiceGroups(platform: "android" | "ios"): Record<string, stri
   };
   for (const [name, why] of Object.entries(SLEEP_CALLS)) entries[`goat-pen-rs/${platform} async-own-queue ${name}`] = why;
   for (const name of PAIRING_CALLS) entries[`goat-pen-rs/${platform} async-shared-queue ${name}`] = PAIRING_HANDOFF;
-  for (const name of ["fetchToSink", "upload", "registerMediaProxyRoute"]) {
+  for (const name of ["fetchToSink", "upload", "uploadWithProgress", "uploadBytes", "registerMediaProxyRoute"]) {
     entries[`goat-pen-rs/${platform} async-shared-queue ${name}`] = HTTP_MEDIA_HANDOFF;
   }
   // L2-E: before a Go or listed Rust dial, the key's idle Rust HTTP sessions at the node give their phone slots back.
@@ -205,7 +205,11 @@ const REVIEWED_NATIVE_ENTRIES: Readonly<Record<string, string>> = {
   "goat-composer-editor/ios view-async-main blur": VIEW_MAIN,
   "goat-composer-editor/ios view-async-main setSelection": VIEW_MAIN,
   "goat-highlights/android sync tokenize": "the native lexer takes about 4 ms per MiB; what callers expand is bounded (HIGHLIGHT_CALLERS below)",
+  "goat-highlights/android sync trimMemory":
+    "releases the cached wasm2c lexer instance and its linear memory under HighlightsNative's serializer lock; constant-time free with zero I/O",
   "goat-highlights/ios sync tokenize": "the native lexer takes about 4 ms per MiB; what callers expand is bounded (HIGHLIGHT_CALLERS below)",
+  "goat-highlights/ios sync trimMemory":
+    "releases the cached wasm2c lexer instance and its linear memory under GoatHighlightsTokenizer's serializer lock; constant-time free with zero I/O",
   "goat-native-controls/android async-own-queue capture": "the module serial executor starts AudioRecord, a separate reader handles blocking reads and PCM buffers so stop can run",
   "goat-native-controls/android async-own-queue speak": "the audio executor owns TTS setup, engine calls and completion callbacks, never the UI looper",
   "goat-native-controls/android async-own-queue stop": "the audio executor stops the recorder and shuts down TTS without joining the reader",
@@ -294,6 +298,22 @@ const REVIEWED_NATIVE_ENTRIES: Readonly<Record<string, string>> = {
   "goat-pen-rs/android async-own-queue listScopes": `${CONVERSATION_CACHE}: one read transaction of the scope keys`,
   "goat-pen-rs/android async-own-queue clear": `${CONVERSATION_CACHE}: one write transaction per 512 scopes, or, when not started this launch, deletes the three database files without opening SQLite`,
   "goat-pen-rs/android async-own-queue status": `${CONVERSATION_CACHE}: reads the cache's counters under its state lock`,
+  "goat-pen-rs/android async-own-queue trimMemory": `${CONVERSATION_CACHE}: drops idle read connections and trims the WAL / SQLite page cache when opened; no-op when not started`,
+  "goat-pen-rs/android async-own-queue getKv": `${CONVERSATION_CACHE}: one read transaction of one KV entry (defers cleanly if locked/draining)`,
+  "goat-pen-rs/android async-own-queue getKvBatch": `${CONVERSATION_CACHE}: one read transaction for a bounded batch of KV keys (max 1024)`,
+  "goat-pen-rs/android async-own-queue listKvPrefix": `${CONVERSATION_CACHE}: one read transaction for a bounded page of KV keys (limit clamped to 1024)`,
+  "goat-pen-rs/android async-own-queue putKv": `${CONVERSATION_CACHE}: one bounded KV write transaction (skips identical rows for 0 WAL frames; defers on background drain)`,
+  "goat-pen-rs/android async-own-queue deleteKv": `${CONVERSATION_CACHE}: one KV delete transaction (defers on background drain)`,
+  "goat-pen-rs/android async-own-queue pruneExpiredKv": `${CONVERSATION_CACHE}: one indexed delete transaction of expired KV rows (defers on background drain)`,
+  "goat-pen-rs/android async-own-queue clearKvPrefix": `${CONVERSATION_CACHE}: one range delete transaction of KV rows under prefix (defers on background drain)`,
+  "goat-pen-rs/android async-own-queue clearAllKv": `${CONVERSATION_CACHE}: one delete transaction clearing kv_entries (defers on background drain)`,
+  "goat-pen-rs/android async-own-queue upsertShellCards": `${CONVERSATION_CACHE}: one bounded write transaction upserting shell_cards rows and updating FTS/counts (defers on background drain)`,
+  "goat-pen-rs/android async-own-queue deleteShellCards": `${CONVERSATION_CACHE}: one bounded write transaction deleting shell_cards keys and updating FTS/counts (defers on background drain)`,
+  "goat-pen-rs/android async-own-queue syncShellDelta": `${CONVERSATION_CACHE}: one atomic write transaction applying shell card upserts/deletes and KV mutations (defers on background drain)`,
+  "goat-pen-rs/android async-own-queue clearShellMachine": `${CONVERSATION_CACHE}: one write transaction deleting one machine's shell_cards rows and counts (defers on background drain)`,
+  "goat-pen-rs/android async-own-queue clearAllShellCards": `${CONVERSATION_CACHE}: one write transaction clearing shell_cards and counts (defers on background drain)`,
+  "goat-pen-rs/android async-own-queue queryShellCards": `${CONVERSATION_CACHE}: one read transaction running an indexed/FTS5 cursor-paged query (limit clamped to 256)`,
+  "goat-pen-rs/android async-own-queue shellSummary": `${CONVERSATION_CACHE}: one O(machines) read transaction over shell_machine_counts`,
   "goat-pen-rs/ios async-own-queue start": `${CONVERSATION_CACHE}: builds the host (directory and its protection class; no SQLite file is opened) and registers it with NativeSuspension`,
   "goat-pen-rs/ios async-own-queue loadBaseline": `${CONVERSATION_CACHE}: one read transaction of one scope`,
   "goat-pen-rs/ios async-own-queue saveBaseline": `${CONVERSATION_CACHE}: one bounded write transaction (8 MiB, p99 <= 20 ms; another process's lock waits at most the 2 s retry budget, and a background drain cancels it)`,
@@ -301,6 +321,22 @@ const REVIEWED_NATIVE_ENTRIES: Readonly<Record<string, string>> = {
   "goat-pen-rs/ios async-own-queue listScopes": `${CONVERSATION_CACHE}: one read transaction of the scope keys`,
   "goat-pen-rs/ios async-own-queue clear": `${CONVERSATION_CACHE}: one write transaction per 512 scopes, or, when not started this launch, deletes the three database files without opening SQLite`,
   "goat-pen-rs/ios async-own-queue status": `${CONVERSATION_CACHE}: reads the cache's counters under its state lock`,
+  "goat-pen-rs/ios async-own-queue trimMemory": `${CONVERSATION_CACHE}: drops idle read connections and trims the WAL / SQLite page cache when opened; no-op when not started`,
+  "goat-pen-rs/ios async-own-queue getKv": `${CONVERSATION_CACHE}: one read transaction of one KV entry (defers cleanly if locked/draining)`,
+  "goat-pen-rs/ios async-own-queue getKvBatch": `${CONVERSATION_CACHE}: one read transaction for a bounded batch of KV keys (max 1024)`,
+  "goat-pen-rs/ios async-own-queue listKvPrefix": `${CONVERSATION_CACHE}: one read transaction for a bounded page of KV keys (limit clamped to 1024)`,
+  "goat-pen-rs/ios async-own-queue putKv": `${CONVERSATION_CACHE}: one bounded KV write transaction (skips identical rows for 0 WAL frames; defers on background drain)`,
+  "goat-pen-rs/ios async-own-queue deleteKv": `${CONVERSATION_CACHE}: one KV delete transaction (defers on background drain)`,
+  "goat-pen-rs/ios async-own-queue pruneExpiredKv": `${CONVERSATION_CACHE}: one indexed delete transaction of expired KV rows (defers on background drain)`,
+  "goat-pen-rs/ios async-own-queue clearKvPrefix": `${CONVERSATION_CACHE}: one range delete transaction of KV rows under prefix (defers on background drain)`,
+  "goat-pen-rs/ios async-own-queue clearAllKv": `${CONVERSATION_CACHE}: one delete transaction clearing kv_entries (defers on background drain)`,
+  "goat-pen-rs/ios async-own-queue upsertShellCards": `${CONVERSATION_CACHE}: one bounded write transaction upserting shell_cards rows and updating FTS/counts (defers on background drain)`,
+  "goat-pen-rs/ios async-own-queue deleteShellCards": `${CONVERSATION_CACHE}: one bounded write transaction deleting shell_cards keys and updating FTS/counts (defers on background drain)`,
+  "goat-pen-rs/ios async-own-queue syncShellDelta": `${CONVERSATION_CACHE}: one atomic write transaction applying shell card upserts/deletes and KV mutations (defers on background drain)`,
+  "goat-pen-rs/ios async-own-queue clearShellMachine": `${CONVERSATION_CACHE}: one write transaction deleting one machine's shell_cards rows and counts (defers on background drain)`,
+  "goat-pen-rs/ios async-own-queue clearAllShellCards": `${CONVERSATION_CACHE}: one write transaction clearing shell_cards and counts (defers on background drain)`,
+  "goat-pen-rs/ios async-own-queue queryShellCards": `${CONVERSATION_CACHE}: one read transaction running an indexed/FTS5 cursor-paged query (limit clamped to 256)`,
+  "goat-pen-rs/ios async-own-queue shellSummary": `${CONVERSATION_CACHE}: one O(machines) read transaction over shell_machine_counts`,
   "goat-watch-bridge/ios async-own-queue getSessionState": "reads WCSession companion state on dedicated serial watchQueue",
   "goat-watch-bridge/ios async-own-queue updateApplicationContext": "enforces <=4096 byte cap and updates WCSession applicationContext on dedicated serial watchQueue",
   "goat-watch-bridge/ios async-own-queue acknowledgeApprovalReply": "settles pending WCSession sendMessage replyHandler on dedicated serial watchQueue",

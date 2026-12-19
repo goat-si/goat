@@ -1,0 +1,117 @@
+name: Native Android
+
+# Fast compile and unit-test check for the native Android app (apps/mobile-android; owner CI policy 2026-12-19).
+# It lives outside ci.yml because ci.yml runs only for pull requests into goat2/main, while native pull requests also
+# target native trunk branches (a pull request gets the job once its base branch contains this file, since
+# pull_request runs the workflow from the merge commit); the workflow-level paths filter starts no runner when the app
+# is untouched.
+# pull_request, never pull_request_target: the job builds pull request code, so it runs with the pull request's
+# read-only token and no secrets, and no pull request text reaches a shell. Drafts skip until ready_for_review or a
+# ci:run/ci:full label, like the ci.yml fast checks; no other label event runs or cancels a build.
+# Hosted ubuntu-latest only, never lidge. Caches (the repository shares one 10 GB Actions cache budget): pull requests
+# only restore; a push to goat2 that changes the app saves one warm Gradle and one Robolectric entry for them.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
+    paths:
+      - 'apps/mobile-android/**'
+      - '.github/workflows/native-android.yml'
+  push:
+    branches: [goat2]
+    paths:
+      - 'apps/mobile-android/**'
+      - '.github/workflows/native-android.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # Dispatched runs and label events are groups of their own, so a label change never cancels a running build.
+  group: ${{ github.workflow }}-${{ (github.event_name == 'workflow_dispatch' || github.event.action == 'labeled') && github.run_id || github.ref }}
+  # A newer goat2 push must not abort a cache save; pull requests cancel superseded runs.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  android:
+    name: Native Android build and tests
+    # Drafts and Dependabot PRs skip until a maintainer adds ci:run or ci:full (that label event starts the run; no other
+    # label event runs the job), and a Dependabot PR always skips while DEPENDABOT_PAUSED is 'true'.
+    if: ${{ github.event_name != 'pull_request' || ((github.event.action != 'labeled' || ((github.event.label.name == 'ci:run' || github.event.label.name == 'ci:full') && (github.event.pull_request.draft || github.event.pull_request.user.login == 'dependabot[bot]'))) && (!github.event.pull_request.draft || (contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full'))) && !(github.event.pull_request.user.login == 'dependabot[bot]' && (vars.DEPENDABOT_PAUSED == 'true' || !(contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full'))))) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: apps/mobile-android
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # compileOptions and jvmTarget are 17 (app/build.gradle.kts).
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Restore Gradle cache
+        id: gradle-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            !~/.gradle/caches/build-cache-*
+          key: native-android-gradle-${{ runner.os }}-${{ hashFiles('apps/mobile-android/**/*.gradle.kts', 'apps/mobile-android/gradle/libs.versions.toml', 'apps/mobile-android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: native-android-gradle-${{ runner.os }}-
+
+      # Robolectric fetches its android-all jars into ~/.m2 on first use.
+      - name: Restore Robolectric cache
+        id: robolectric-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: native-android-robolectric-${{ hashFiles('apps/mobile-android/gradle/libs.versions.toml') }}
+          restore-keys: native-android-robolectric-
+
+      # A debug compile of the default (preview) flavor and the unit and Robolectric tests of all three debug variants.
+      # The heap is raised here, not in gradle.properties: with its 2 GB the Kotlin compiler ran out of memory on the
+      # Android trunk (MemoryModels.kt, CI run 50416564585). ubuntu-latest has 16 GB.
+      - name: Build and test
+        run: >-
+          ./gradlew --no-daemon --stacktrace
+          '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8' '-Pkotlin.daemon.jvmargs=-Xmx4g'
+          :app:assemblePreviewDebug :app:testPreviewDebugUnitTest :app:testDevDebugUnitTest :app:testProductionDebugUnitTest
+      # Gradle prints no test counts; this sums the JUnit result files per variant so a run shows the tests it ran.
+      - name: Test counts
+        if: ${{ !cancelled() }}
+        run: |
+          for dir in app/build/test-results/test*UnitTest; do
+            set -- "$dir"/*.xml
+            [ -f "$1" ] || continue
+            awk -v variant="$(basename "$dir")" 'match($0, /<testsuite [^>]*>/) {
+                tag = substr($0, RSTART, RLENGTH)
+                for (n = split("tests skipped failures errors", keys, " "); n > 0; n--) {
+                  if (match(tag, keys[n] "=\"[0-9]+\"")) { value = substr(tag, RSTART, RLENGTH); gsub(/[^0-9]/, "", value); sum[keys[n]] += value }
+                }
+              }
+              END { printf "%s: %d tests, %d skipped, %d failures, %d errors\n", variant, sum["tests"], sum["skipped"], sum["failures"], sum["errors"] }' "$@" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+
+      - name: Save Gradle cache
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/goat2' && steps.gradle-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            !~/.gradle/caches/build-cache-*
+          key: ${{ steps.gradle-cache.outputs.cache-primary-key }}
+
+      - name: Save Robolectric cache
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/goat2' && steps.robolectric-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: ${{ steps.robolectric-cache.outputs.cache-primary-key }}

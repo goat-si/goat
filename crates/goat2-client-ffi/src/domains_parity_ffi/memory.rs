@@ -8,10 +8,8 @@ use goat2_client_core::domains::memory::{
     PendingMemoryMutation,
 };
 
-use super::wake::{
-    FfiParityDomain, FfiParityRpcRequest, FfiParityStoreError, ParityChangeListener,
-    ParityStoreCell,
-};
+use super::wake::{FfiParityDomain, FfiParityStoreError, ParityChangeListener, ParityStoreCell};
+use crate::rpc_ffi::FfiRpcRequestSpec;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum FfiMemoryScope {
@@ -231,7 +229,7 @@ pub struct FfiPendingMemoryMutation {
     pub expected_revision: String,
     pub kind: FfiMemoryMutationKind,
     pub status: FfiMemoryMutationStatus,
-    pub request: FfiParityRpcRequest,
+    pub request: FfiRpcRequestSpec,
     pub queued_at_ms: u64,
 }
 

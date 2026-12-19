@@ -7,6 +7,20 @@
     const rectOf = Element.prototype.getBoundingClientRect;
     const rangeRects = Range.prototype.getClientRects;
     const attr = Element.prototype.getAttribute;
+    const tracker = globalThis.__goat2_sensitive_tracker__ || null;
+    if (tracker && typeof tracker.ensureDocument === 'function') {
+      try { tracker.ensureDocument(topDocument); } catch (_) {}
+    }
+    const inputValDesc = typeof HTMLInputElement !== 'undefined' ? Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value') : null;
+    const textareaValDesc = typeof HTMLTextAreaElement !== 'undefined' ? Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value') : null;
+    function readNativeVal(el, tag) {
+      try {
+        if (tracker && typeof tracker.readInputValue === 'function' && (tag === 'INPUT' || tag === 'TEXTAREA')) return tracker.readInputValue(el);
+        if (tag === 'INPUT' && inputValDesc && typeof inputValDesc.get === 'function') return String(inputValDesc.get.call(el) || '');
+        if (tag === 'TEXTAREA' && textareaValDesc && typeof textareaValDesc.get === 'function') return String(textareaValDesc.get.call(el) || '');
+        return String(el.value || '');
+      } catch (_) { return ''; }
+    }
     function rectangles(list, x, y, clip) {
       const result = [];
       for (const r of list) {
@@ -54,10 +68,16 @@
           }
           const type = tag === 'INPUT' ? (n.type || 'text').toLowerCase() : (tag === 'TEXTAREA' ? 'textarea' : tag === 'SELECT' ? 'select' : 'contenteditable');
           const editable = n.isContentEditable && !(n.parentElement && n.parentElement.isContentEditable);
-          if (boxes.length && (tag === 'TEXTAREA' || tag === 'SELECT' || (tag === 'INPUT' && !/^(hidden|button|submit|reset|image|checkbox|radio|range|color|file)$/.test(type)) || editable)) {
-            const sec = (style.getPropertyValue('-webkit-text-security') || '').trim().toLowerCase();
-            const value = tag === 'SELECT' ? Array.from(n.multiple || n.size > 1 ? n.options : n.selectedOptions, o => o.text).join('\n') : editable ? (n.textContent || '') : n.value;
-            fields.push({index:fields.length,type,autocomplete:attr.call(n,'autocomplete'),name:attr.call(n,'name'),id:attr.call(n,'id'),ariaLabel:attr.call(n,'aria-label'),placeholder:attr.call(n,'placeholder'),title:attr.call(n,'title'),labelTexts:labels(n),value,maskedByCss:!!sec && sec !== 'none',rects:boxes});
+          const trackedSensitive = tracker && typeof tracker.isTrackedSensitive === 'function' ? Boolean(tracker.isTrackedSensitive(n)) : false;
+          if (boxes.length && (trackedSensitive || tag === 'TEXTAREA' || tag === 'SELECT' || (tag === 'INPUT' && !/^(hidden|button|submit|reset|image|checkbox|radio|range|color|file)$/.test(type)) || editable)) {
+            try {
+              const sec = (style.getPropertyValue('-webkit-text-security') || '').trim().toLowerCase();
+              const effectiveType = trackedSensitive ? 'password' : type;
+              const value = tag === 'SELECT' ? Array.from(n.multiple || n.size > 1 ? n.options : n.selectedOptions, o => o.text).join('\n') : editable ? (n.textContent || '') : readNativeVal(n, tag);
+              fields.push({index:fields.length,type:effectiveType,autocomplete:attr.call(n,'autocomplete'),name:attr.call(n,'name'),id:attr.call(n,'id'),ariaLabel:attr.call(n,'aria-label'),placeholder:attr.call(n,'placeholder'),title:attr.call(n,'title'),labelTexts:labels(n),value,maskedByCss:trackedSensitive || (!!sec && sec !== 'none'),rects:boxes});
+            } catch (_) {
+              fields.push({index:fields.length,type:'password',autocomplete:null,name:null,id:null,ariaLabel:null,placeholder:null,title:null,labelTexts:[],value:'',maskedByCss:true,rects:boxes});
+            }
           }
           if (n.shadowRoot) walk(n.shadowRoot, doc, x, y, clip);
         } else if (n.nodeType === 3 && n.parentElement && (n.nodeValue || '').trim()) {

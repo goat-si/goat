@@ -1,5 +1,79 @@
 import SwiftUI
 
+struct PrActionFeedbackBanner: View {
+    @Environment(\.goatPalette) private var palette
+    let message: String
+    let tone: PrActionMessageTone
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if let symbol {
+                Image(systemName: symbol)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(foregroundColor)
+            }
+            Text(message)
+                .font(GoatTokens.Typography.caption)
+                .foregroundStyle(foregroundColor)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var symbol: String? {
+        switch tone {
+        case .neutral: return nil
+        case .success: return "checkmark.circle"
+        case .warning: return "exclamationmark.triangle"
+        case .error: return "xmark.octagon"
+        }
+    }
+
+    private var foregroundColor: Color {
+        switch tone {
+        case .neutral: return palette.foregroundMuted.color
+        case .success: return palette.foreground.color
+        case .warning: return palette.warning.color
+        case .error: return palette.danger.color
+        }
+    }
+}
+
+struct PrMergeMethodSegmentedControl: View {
+    @Environment(\.goatPalette) private var palette
+    @Binding var selection: PrMergeMethod
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(PrMergeMethod.allCases) { method in
+                let isSelected = selection == method
+                Button {
+                    selection = method
+                } label: {
+                    Text(method.rawValue)
+                        .font(GoatTokens.Typography.pill)
+                        .foregroundStyle(isSelected ? palette.primaryForeground.color : palette.foreground.color)
+                        .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget - 6)
+                        .background(isSelected ? palette.primary.color : Color.clear)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .padding(.vertical, 3)
+                        .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Merge method \(method.rawValue)")
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            }
+        }
+        .padding(.horizontal, 3)
+        .background(palette.groupedCard.color)
+        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+        )
+    }
+}
+
 struct PrStatusBadgeView: View {
     @Environment(\.goatPalette) private var palette
     let state: PrState
@@ -14,7 +88,7 @@ struct PrStatusBadgeView: View {
         .foregroundStyle(tint)
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
-        .background(tint.opacity(0.14))
+        .background(tint.opacity(0.12))
         .clipShape(Capsule())
     }
 
@@ -86,27 +160,30 @@ struct PrListRowView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Pull request #\(summary.number), \(summary.state.rawValue), \(summary.title)")
 
             Button(action: onToggleWatch) {
                 Image(systemName: summary.watched ? "bell.fill" : "bell")
                     .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(summary.watched ? palette.focus.color : palette.iconMuted.color)
+                    // PHIL-03: Tactile monochrome ink for watch state instead of chromatic focus blue.
+                    .foregroundStyle(summary.watched ? palette.foreground.color : palette.iconMuted.color)
                     .goatMinTouchTarget()
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(summary.watched ? "Unwatch pull request" : "Watch pull request")
+            .accessibilityLabel(summary.watched ? "Unwatch pull request #\(summary.number)" : "Watch pull request #\(summary.number)")
         }
-        .padding(GoatTokens.Layout.cardPadding)
-        .goatCardStyle(palette)
+        .padding(.leading, GoatTokens.Layout.cardPadding)
+        .padding(.trailing, 4)
+        .padding(.vertical, 12)
     }
 
     private var checkRollupLabel: some View {
+        // PHIL-02: Healthy/passing checks stay calm monochrome; chromatic hue surfaces only failing/pending exceptions.
         let color: Color
         switch summary.checkRollup.state {
-        case .passing: color = palette.statusOnline.color
         case .failing: color = palette.danger.color
         case .pending: color = palette.warning.color
-        case .cancelled, .empty: color = palette.foregroundMuted.color
+        case .passing, .cancelled, .empty: color = palette.foregroundMuted.color
         }
         return Text("\(summary.checkRollup.passed)/\(summary.checkRollup.total) checks")
             .font(GoatTokens.Typography.badge)
@@ -187,9 +264,12 @@ struct PrDetailSheetView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 8) {
                         PrStatusBadgeView(state: s.state)
-                        Text(s.mergeable.label)
-                            .font(GoatTokens.Typography.badge)
-                            .foregroundStyle(s.mergeable == .mergeable ? palette.statusOnline.color : palette.warning.color)
+                        // PHIL-02: Default healthy mergeable state stays quiet; surface abnormal mergeability only.
+                        if s.state == .open && s.mergeable != .mergeable {
+                            Text(s.mergeable.label)
+                                .font(GoatTokens.Typography.badge)
+                                .foregroundStyle(s.mergeable == .conflicting ? palette.danger.color : palette.warning.color)
+                        }
                         Spacer()
                         Text(String(s.headSHA.prefix(7)))
                             .font(GoatTokens.Typography.mono)
@@ -218,10 +298,8 @@ struct PrDetailSheetView: View {
                 .padding(GoatTokens.Layout.cardPadding)
                 .goatCardStyle(palette)
 
-                if let msg = viewModel.actionMessage {
-                    Text(msg)
-                        .font(GoatTokens.Typography.caption)
-                        .foregroundStyle(palette.warning.color)
+                if let msg = viewModel.detailActionMessage {
+                    PrActionFeedbackBanner(message: msg, tone: viewModel.actionMessageTone)
                 }
 
                 checksCard(detail)
@@ -257,7 +335,7 @@ struct PrDetailSheetView: View {
                             .font(GoatTokens.Typography.body)
                             .foregroundStyle(palette.foreground.color)
                         Spacer()
-                        Text(check.conclusion.rawValue.capitalized)
+                        Text(check.conclusion.displayLabel)
                             .font(GoatTokens.Typography.caption)
                             .foregroundStyle(palette.foregroundMuted.color)
                     }
@@ -279,8 +357,14 @@ struct PrDetailSheetView: View {
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.foregroundMuted.color)
             } else {
-                ForEach(detail.reviewComments) { comment in
-                    DiffReviewCommentPreviewCard(comment: comment)
+                // PHIL-01: Flat embedded rows separated by hairlines inside reviewsCard (zero nested card-in-card).
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(detail.reviewComments.enumerated()), id: \.element.id) { index, comment in
+                        if index > 0 {
+                            Divider().overlay(palette.border.color)
+                        }
+                        DiffReviewCommentPreviewCard(comment: comment, isEmbedded: true)
+                    }
                 }
             }
         }
@@ -294,13 +378,8 @@ struct PrDetailSheetView: View {
                 .font(GoatTokens.Typography.sectionTitle)
                 .foregroundStyle(palette.foreground.color)
 
-            HStack(spacing: 8) {
-                ForEach(PrMergeMethod.allCases) { method in
-                    GoatFilterChip(method.rawValue, isSelected: viewModel.selectedMergeMethod == method) {
-                        viewModel.selectedMergeMethod = method
-                    }
-                }
-            }
+            // PHIL-05: Unified segmented control grammar for mutually exclusive merge methods.
+            PrMergeMethodSegmentedControl(selection: $viewModel.selectedMergeMethod)
 
             if let mergeBlockedReason {
                 Text(mergeBlockedReason)
@@ -329,20 +408,22 @@ struct PrDetailSheetView: View {
                     .frame(minHeight: GoatTokens.Layout.minTouchTarget)
                     .background(palette.groupedCard.color)
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .accessibilityLabel("Review feedback note")
                 GoatSecondaryButton("Request Changes", isDestructive: true, isDisabled: viewModel.isPerformingAction) {
                     viewModel.requestChangesConfirmation()
                 }
             }
 
-            if detail.summary.state != .merged {
-                GoatSecondaryButton(
-                    detail.summary.state == .closed ? "Reopen PR" : "Close PR",
-                    isDestructive: detail.summary.state != .closed,
-                    isFullWidth: true,
-                    isDisabled: viewModel.isPerformingAction
-                ) {
-                    viewModel.requestCloseOrReopenConfirmation()
-                }
+            // PHIL-04: Keep Close/Reopen button in invariant silhouette (dimmed when already merged).
+            let isMerged = detail.summary.state == .merged
+            let isClosed = detail.summary.state == .closed
+            GoatSecondaryButton(
+                isMerged ? "Merged" : (isClosed ? "Reopen PR" : "Close PR"),
+                isDestructive: !isMerged && !isClosed,
+                isFullWidth: true,
+                isDisabled: isMerged || viewModel.isPerformingAction
+            ) {
+                viewModel.requestCloseOrReopenConfirmation()
             }
         }
         .padding(GoatTokens.Layout.cardPadding)

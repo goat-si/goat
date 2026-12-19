@@ -235,3 +235,81 @@ fn shutdown_is_idempotent_and_refuses_new_requests() {
 fn the_compiled_relay_list_is_the_channels() {
     assert!(!pen_http_compiled_relays(PenChannel::Release).is_empty());
 }
+
+#[test]
+fn shutdown_stops_runtime_and_drop_inside_tokio_worker_does_not_panic() {
+    // 1. Explicit shutdown() must tear down the Tokio runtime so OS threads do not leak while
+    // the foreign module still holds an Arc<PenHttpMedia>.
+    let s = svc();
+    let (c, rx) = completion(false);
+    s.inner
+        .run(c, |once| s.inner.spawn(once, std::future::pending()));
+    assert!(
+        lock(&s.inner.runtime).is_some(),
+        "runtime must be started before shutdown"
+    );
+    s.shutdown();
+    assert!(
+        lock(&s.inner.runtime).is_none(),
+        "shutdown() must tear down the Tokio runtime instead of leaking worker threads"
+    );
+    let f = rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("pending task canceled on shutdown")
+        .unwrap_err();
+    assert_eq!(f.kind, PenHttpFailureKind::Canceled);
+
+    // 2. Dropping (or shutting down) PenHttpMedia from inside a Tokio worker thread must NEVER
+    // panic with "Cannot drop a runtime in a context where blocking is not allowed".
+    let outer = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("outer runtime");
+    let handle = outer.spawn(async {
+        let media = svc();
+        let (c, _rx) = completion(false);
+        media
+            .inner
+            .run(c, |once| media.inner.spawn(once, std::future::pending()));
+        assert!(lock(&media.inner.runtime).is_some());
+        drop(media);
+    });
+    outer
+        .block_on(handle)
+        .expect("dropping PenHttpMedia inside a Tokio worker must not panic");
+
+    let handle2 = outer.spawn(async {
+        let media = svc();
+        let (c, _rx) = completion(false);
+        media
+            .inner
+            .run(c, |once| media.inner.spawn(once, std::future::pending()));
+        media.shutdown();
+        assert!(lock(&media.inner.runtime).is_none());
+    });
+    outer
+        .block_on(handle2)
+        .expect("calling shutdown() inside a Tokio worker must not panic");
+}
+
+#[test]
+fn running_ops_table_enforces_hard_cap() {
+    let s = svc();
+    let mut guards = Vec::new();
+    for i in 0..MAX_RUNNING_OPS {
+        guards.push(
+            s.inner
+                .begin_op(&format!("op-{i}"))
+                .expect("within running ops cap"),
+        );
+    }
+    let err = s
+        .inner
+        .begin_op("op-overflow")
+        .err()
+        .expect("must reject once MAX_RUNNING_OPS are in flight");
+    assert_eq!(err.kind, PenHttpFailureKind::OwnerBusy);
+    drop(guards);
+    assert!(s.inner.begin_op("op-after-drain").is_ok());
+}

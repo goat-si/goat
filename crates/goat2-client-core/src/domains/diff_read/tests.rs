@@ -305,3 +305,22 @@ fn plain_unified_multi_file_and_post_truncation_hunk_totals_stay_accurate() {
     assert_eq!(h.summary.additions, 1);
     assert_eq!(h.summary.deletions, 1);
 }
+
+#[test]
+fn pending_change_queue_is_bounded_and_evicts_oldest() {
+    let mut store = DiffReadStore::default();
+    store
+        .load_unified_diff(DiffScope::WorkingTree, SAMPLE_MULTI_FILE_DIFF)
+        .expect("load");
+    let cap = super::store::MAX_PENDING_DIFF_CHANGES;
+    for _ in 0..(cap + 64) {
+        store
+            .toggle_reviewed(DiffScope::WorkingTree, "src/lib.rs")
+            .expect("toggle");
+    }
+    assert_eq!(store.pending_changes(), cap as u64);
+    let batch = store.drain_changes(u64::MAX);
+    assert_eq!(batch.changes.len(), cap);
+    assert_eq!(batch.revision, store.revision());
+    assert_eq!(store.pending_changes(), 0);
+}

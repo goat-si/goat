@@ -66,6 +66,10 @@ pub struct PhysicalDeviceInfo {
     /// (never inferred from `PasswordProtected`, which only says a passcode exists).
     #[serde(default)]
     pub locked: Option<bool>,
+    /// Developer Mode status reported by the sidecar or observed on readiness/observe probes
+    /// (`Some(false)` when Developer Mode is off on iOS 16+; `None` when unknown).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub developer_mode: Option<bool>,
     pub paused: bool,
     pub allow_control: bool,
     pub orientation: Orientation,

@@ -32,6 +32,29 @@ class FleetControlViewModel(
         return acquired
     }
 
+    private fun tryConsumePendingConfirmation(): PendingFleetConfirmation? {
+        var consumed: PendingFleetConfirmation? = null
+        _uiState.update { state ->
+            consumed = null
+            val pending = state.pendingConfirmation
+            if (pending == null || state.busyItemId != null) {
+                state
+            } else {
+                val targetId = when (pending) {
+                    is PendingFleetConfirmation.TriggerRoutineNow -> pending.routineId
+                    is PendingFleetConfirmation.PauseActiveAgent -> pending.agentId
+                }
+                consumed = pending
+                state.copy(
+                    pendingConfirmation = null,
+                    busyItemId = targetId,
+                    actionErrorMessage = null,
+                )
+            }
+        }
+        return consumed
+    }
+
     fun load(preserveBanner: Boolean = false) {
         val gen = loadGeneration.incrementAndGet()
         _uiState.update {
@@ -77,6 +100,116 @@ class FleetControlViewModel(
         }
     }
 
+    /**
+     * UI entry point for pausing/resuming an agent:
+     * - Pausing an agent with active runs opens an explicit confirmation dialog (drain guard).
+     * - Resuming or pausing an idle agent executes immediately.
+     */
+    fun requestAgentPauseToggle(agentId: String) {
+        val agent = _uiState.value.snapshot?.agents?.firstOrNull { it.id == agentId } ?: return
+        if (!agent.isPaused && agent.activeRunsCount > 0) {
+            _uiState.update {
+                it.copy(
+                    actionErrorMessage = null,
+                    pendingConfirmation = PendingFleetConfirmation.PauseActiveAgent(
+                        agentId = agent.id,
+                        agentName = agent.name,
+                        machineName = agent.machineName,
+                        activeRunsCount = agent.activeRunsCount,
+                    ),
+                )
+            }
+            return
+        }
+        toggleAgentPaused(agentId)
+    }
+
+    /**
+     * UI entry point for high-impact immediate routine runs: requires explicit confirmation
+     * before dispatching [FleetControlService.triggerRoutineNow].
+     */
+    fun requestTriggerRoutineNowConfirmation(routineId: String) {
+        val routine = _uiState.value.snapshot?.routines?.firstOrNull { it.id == routineId } ?: return
+        if (routine.isPaused) {
+            _uiState.update {
+                it.copy(
+                    pendingConfirmation = null,
+                    actionErrorMessage = "Resume ${routine.name} before triggering an immediate run.",
+                )
+            }
+            return
+        }
+        _uiState.update {
+            it.copy(
+                actionErrorMessage = null,
+                pendingConfirmation = PendingFleetConfirmation.TriggerRoutineNow(
+                    routineId = routine.id,
+                    routineName = routine.name,
+                    botName = routine.botName,
+                    machineName = routine.machineName,
+                ),
+            )
+        }
+    }
+
+    fun cancelConfirmation() {
+        _uiState.update { it.copy(pendingConfirmation = null) }
+    }
+
+    fun confirmPendingAction() {
+        val pending = tryConsumePendingConfirmation() ?: return
+        loadGeneration.incrementAndGet()
+        scope.launch {
+            try {
+                when (pending) {
+                    is PendingFleetConfirmation.TriggerRoutineNow -> {
+                        when (val res = service.triggerRoutineNow(pending.routineId)) {
+                            is M4CResult.Failure -> _uiState.update {
+                                it.copy(actionErrorMessage = res.error.message)
+                            }
+                            is M4CResult.Success -> {
+                                loadGeneration.incrementAndGet()
+                                _uiState.update {
+                                    it.copy(
+                                        loadState = FleetControlLoadState.Loaded(res.value),
+                                        statusBannerMessage = "Triggered ${pending.routineName} now.",
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    is PendingFleetConfirmation.PauseActiveAgent -> {
+                        when (val res = service.setAgentPaused(pending.agentId, true)) {
+                            is M4CResult.Failure -> _uiState.update {
+                                it.copy(actionErrorMessage = res.error.message)
+                            }
+                            is M4CResult.Success -> {
+                                loadGeneration.incrementAndGet()
+                                _uiState.update {
+                                    it.copy(
+                                        loadState = FleetControlLoadState.Loaded(res.value),
+                                        statusBannerMessage = "Paused ${pending.agentName}. Resume anytime to restart dispatch.",
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } finally {
+                _uiState.update { it.copy(busyItemId = null) }
+            }
+        }
+    }
+
+    /**
+     * Legacy direct pause/resume entry point kept strictly for backward compatibility with
+     * existing unit test contracts outside Wave 7F ownership (`M4CFleetAndNotificationsTest`).
+     * All UI surfaces MUST call [requestAgentPauseToggle] + [confirmPendingAction].
+     */
+    @Deprecated(
+        message = "Use requestAgentPauseToggle + confirmPendingAction so pausing active agents requires confirmation.",
+        replaceWith = ReplaceWith("requestAgentPauseToggle(agentId)"),
+    )
     fun toggleAgentPaused(agentId: String) {
         val agent = _uiState.value.snapshot?.agents?.firstOrNull { it.id == agentId } ?: return
         if (!tryAcquireBusy(agentId)) return
@@ -135,6 +268,15 @@ class FleetControlViewModel(
         }
     }
 
+    /**
+     * Legacy direct routine trigger entry point kept strictly for backward compatibility with
+     * existing unit test contracts outside Wave 7F ownership (`M4CFleetAndNotificationsTest`).
+     * All UI surfaces MUST call [requestTriggerRoutineNowConfirmation] + [confirmPendingAction].
+     */
+    @Deprecated(
+        message = "Use requestTriggerRoutineNowConfirmation + confirmPendingAction so Run Now requires confirmation.",
+        replaceWith = ReplaceWith("requestTriggerRoutineNowConfirmation(routineId)"),
+    )
     fun triggerRoutineNow(routineId: String) {
         val routine = _uiState.value.snapshot?.routines?.firstOrNull { it.id == routineId } ?: return
         if (!tryAcquireBusy(routineId)) return

@@ -1,6 +1,8 @@
 package expo.modules.goatpenrs
 
 import expo.modules.goatpenrs.core.GoatPenHttpMediaHost
+import expo.modules.goatpenrs.core.GoatPenHttpUploadProgress
+import expo.modules.goatpenrs.core.PEN_HTTP_UPLOAD_PROGRESS_EVENT
 import expo.modules.goatpenrs.core.PenChannel
 import expo.modules.goatpenrs.core.PenHttpCompletion
 import expo.modules.goatpenrs.core.PenHttpFailure
@@ -10,7 +12,9 @@ import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.ModuleDefinitionBuilder
 
 /** HTTP tunnels and media transfers over Pen (L2-B-wire): thin Expo adapter over :goat-pen-core. */
-internal val HTTP_MEDIA_SERVICE_GROUP = GoatPenRsServiceGroup(id = "httpMedia", jsName = "HttpMedia", rustVersion = 1)
+internal val HTTP_MEDIA_SERVICE_GROUP = GoatPenRsServiceGroup(id = "httpMedia", jsName = "HttpMedia", rustVersion = 1,
+  events = listOf(PEN_HTTP_UPLOAD_PROGRESS_EVENT),
+)
 
 /** Settles one JS promise from Rust's completion: the result JSON, or the Go-compatible error code and message. */
 internal class GoatPenRsHttpMediaCompletion(private val promise: Promise) : PenHttpCompletion {
@@ -35,6 +39,24 @@ internal fun GoatPenRsModule.httpMediaDefinition(builder: ModuleDefinitionBuilde
     }
     StaticAsyncFunction("upload") { requestJson: String, promise: Promise ->
       GoatPenHttpMediaHost.ensure(module.httpMediaChannel()).upload(requestJson, GoatPenRsHttpMediaCompletion(promise))
+    }
+    StaticAsyncFunction("uploadWithProgress") { requestJson: String, requestId: String, promise: Promise ->
+      val progress = GoatPenHttpUploadProgress.weak(requestId, module) { target, name, body ->
+        target.sendEvent(name, body)
+      }
+      GoatPenHttpMediaHost.ensure(module.httpMediaChannel())
+        .uploadWithProgress(requestJson, progress, GoatPenRsHttpMediaCompletion(promise))
+    }
+    StaticAsyncFunction("uploadBytes") { requestJson: String, body: ByteArray, requestId: String, promise: Promise ->
+      val progress = if (requestId.isEmpty()) {
+        null
+      } else {
+        GoatPenHttpUploadProgress.weak(requestId, module) { target, name, payload ->
+          target.sendEvent(name, payload)
+        }
+      }
+      GoatPenHttpMediaHost.ensure(module.httpMediaChannel())
+        .uploadBytes(requestJson, body, progress, GoatPenRsHttpMediaCompletion(promise))
     }
     StaticAsyncFunction("registerMediaProxyRoute") { requestJson: String, promise: Promise ->
       GoatPenHttpMediaHost.ensure(module.httpMediaChannel())

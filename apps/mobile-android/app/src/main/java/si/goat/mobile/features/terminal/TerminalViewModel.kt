@@ -1,10 +1,16 @@
 package si.goat.mobile.features.terminal
 
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.GoatCoreClient
@@ -13,139 +19,342 @@ import si.goat.mobile.core.TerminalSnapshot
 
 class TerminalViewModel(
     private val threadId: String? = null,
-    private val coreClient: GoatCoreClient,
-    private val scope: CoroutineScope,
-) {
+    coreClient: GoatCoreClient,
+    private val scope: CoroutineScope? = null,
+) : ViewModel() {
+
+    private sealed interface SessionOp {
+        val sessionId: String
+        val clientEpoch: Long
+
+        data class SendInput(
+            override val sessionId: String,
+            override val clientEpoch: Long,
+            val payload: String,
+            val restoreDraftOnFailure: String? = null,
+        ) : SessionOp
+
+        data class ClearScrollback(
+            override val sessionId: String,
+            override val clientEpoch: Long,
+        ) : SessionOp
+
+        data class Reconnect(
+            override val sessionId: String,
+            override val clientEpoch: Long,
+        ) : SessionOp
+    }
+
+    @Volatile
+    private var activeClient: GoatCoreClient = coreClient
+
+    private var clientEpoch = 1L
+
+    private val activeScope: CoroutineScope
+        get() = scope ?: viewModelScope
+
     private val _uiState = MutableStateFlow(TerminalUiState())
     val uiState: StateFlow<TerminalUiState> = _uiState.asStateFlow()
 
     private var loadGeneration = 0L
+    private val opQueue = ArrayDeque<SessionOp>()
+    private val pausedFailedBySession = mutableMapOf<String, MutableList<SessionOp.SendInput>>()
+    private val closedSessionIds = mutableSetOf<String>()
+    private var opDrainJob: Job? = null
+
+    /**
+     * Binds the active client. On a genuine client replacement (`client !== activeClient`),
+     * invalidates queued work belonging to the previous client so commands never cross client
+     * boundaries.
+     */
+    internal fun attachClient(client: GoatCoreClient) {
+        if (client === activeClient) return
+        activeClient = client
+        clientEpoch += 1L
+        opQueue.clear()
+        pausedFailedBySession.clear()
+        closedSessionIds.clear()
+        opDrainJob?.cancel()
+        opDrainJob = null
+        _uiState.update {
+            it.copy(
+                isSendingInput = false,
+                isReconnecting = false,
+                failedQueuedInputsBySession = emptyMap(),
+                failedQueueErrorBySession = emptyMap(),
+            )
+        }
+    }
 
     fun load() {
         val gen = ++loadGeneration
-        _uiState.update { it.copy(loadState = TerminalLoadState.Loading, bannerMessage = null) }
-        scope.launch {
-            when (val res = coreClient.loadTerminalSnapshot(threadId)) {
+        val epoch = clientEpoch
+        val client = activeClient
+        _uiState.update { it.copy(loadState = TerminalLoadState.Loading, bannerMessage = null, bannerIsError = false) }
+        activeScope.launch {
+            when (val res = client.loadTerminalSnapshot(threadId)) {
                 is CoreValueResult.Failure -> {
-                    if (gen != loadGeneration) return@launch
+                    if (gen != loadGeneration || epoch != clientEpoch) return@launch
                     _uiState.update { it.copy(loadState = TerminalLoadState.Failed(res.message)) }
                 }
                 is CoreValueResult.Success -> {
-                    if (gen != loadGeneration) return@launch
-                    _uiState.update { it.copy(loadState = TerminalLoadState.Loaded(clampedSnapshot(res.value))) }
+                    if (gen != loadGeneration || epoch != clientEpoch) return@launch
+                    val clamped = clampedSnapshot(res.value)
+                    closedSessionIds.removeAll(clamped.sessions.map { it.sessionId }.toSet())
+                    _uiState.update { current ->
+                        val activeId = clamped.activeSessionId ?: clamped.sessions.firstOrNull()?.sessionId
+                        val restoredDraft = activeId?.let { current.draftsBySession[it] } ?: current.commandInput
+                        current.copy(
+                            loadState = TerminalLoadState.Loaded(clamped),
+                            commandInput = restoredDraft,
+                        )
+                    }
                 }
             }
         }
     }
 
     fun selectSession(sessionId: String) {
-        _uiState.update { it.copy(bannerMessage = null) }
-        scope.launch {
-            when (val res = coreClient.selectTerminalSession(sessionId)) {
-                is CoreValueResult.Failure -> _uiState.update { it.copy(bannerMessage = res.message) }
-                is CoreValueResult.Success -> _uiState.update { it.copy(loadState = TerminalLoadState.Loaded(clampedSnapshot(res.value))) }
+        val gen = ++loadGeneration
+        val epoch = clientEpoch
+        val client = activeClient
+        _uiState.update { current ->
+            val prevId = current.activeSession?.sessionId
+            val updatedDrafts = if (prevId != null) {
+                current.draftsBySession + (prevId to current.commandInput)
+            } else {
+                current.draftsBySession
+            }
+            current.copy(
+                draftsBySession = updatedDrafts,
+                bannerMessage = null,
+                bannerIsError = false,
+                ctrlModifierActive = false,
+            )
+        }
+        activeScope.launch {
+            when (val res = client.selectTerminalSession(sessionId)) {
+                is CoreValueResult.Failure -> {
+                    if (gen != loadGeneration || epoch != clientEpoch) return@launch
+                    _uiState.update { it.copy(bannerMessage = res.message, bannerIsError = true) }
+                }
+                is CoreValueResult.Success -> {
+                    if (gen != loadGeneration || epoch != clientEpoch) return@launch
+                    val clamped = clampedSnapshot(res.value)
+                    _uiState.update { current ->
+                        val nextActiveId = clamped.activeSessionId ?: clamped.sessions.firstOrNull()?.sessionId
+                        val nextDraft = nextActiveId?.let { current.draftsBySession[it] }.orEmpty()
+                        current.copy(
+                            loadState = TerminalLoadState.Loaded(clamped),
+                            commandInput = nextDraft,
+                        )
+                    }
+                }
             }
         }
     }
 
     fun createSession(cwd: String? = null, title: String? = null) {
-        _uiState.update { it.copy(bannerMessage = null) }
-        scope.launch {
-            when (val created = coreClient.createTerminalSession(threadId, cwd, title)) {
-                is CoreValueResult.Failure -> _uiState.update { it.copy(bannerMessage = created.message) }
+        val gen = ++loadGeneration
+        val epoch = clientEpoch
+        val client = activeClient
+        _uiState.update { current ->
+            val prevId = current.activeSession?.sessionId
+            val updatedDrafts = if (prevId != null) {
+                current.draftsBySession + (prevId to current.commandInput)
+            } else {
+                current.draftsBySession
+            }
+            current.copy(
+                draftsBySession = updatedDrafts,
+                bannerMessage = null,
+                bannerIsError = false,
+            )
+        }
+        activeScope.launch {
+            when (val created = client.createTerminalSession(threadId, cwd, title)) {
+                is CoreValueResult.Failure -> {
+                    if (gen != loadGeneration || epoch != clientEpoch) return@launch
+                    _uiState.update { it.copy(bannerMessage = created.message, bannerIsError = true) }
+                }
                 is CoreValueResult.Success -> {
-                    when (val snap = coreClient.loadTerminalSnapshot(threadId)) {
-                        is CoreValueResult.Failure -> _uiState.update { it.copy(bannerMessage = snap.message) }
-                        is CoreValueResult.Success -> _uiState.update { it.copy(loadState = TerminalLoadState.Loaded(clampedSnapshot(snap.value))) }
+                    when (val snap = client.loadTerminalSnapshot(threadId)) {
+                        is CoreValueResult.Failure -> {
+                            if (gen != loadGeneration || epoch != clientEpoch) return@launch
+                            _uiState.update { it.copy(bannerMessage = snap.message, bannerIsError = true) }
+                        }
+                        is CoreValueResult.Success -> {
+                            if (gen != loadGeneration || epoch != clientEpoch) return@launch
+                            val clamped = clampedSnapshot(snap.value)
+                            _uiState.update { current ->
+                                val nextActiveId = clamped.activeSessionId ?: clamped.sessions.firstOrNull()?.sessionId
+                                current.copy(
+                                    loadState = TerminalLoadState.Loaded(clamped),
+                                    commandInput = nextActiveId?.let { current.draftsBySession[it] }.orEmpty(),
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
     }
 
+    fun toggleCtrlModifier() {
+        _uiState.update { it.copy(ctrlModifierActive = !it.ctrlModifierActive) }
+    }
+
+    fun toggleSoftWrap() {
+        _uiState.update { it.copy(softWrapEnabled = !it.softWrapEnabled) }
+    }
+
+    fun consumeScrollToBottom() {
+        _uiState.update { it.copy(pendingScrollToBottomSessionId = null) }
+    }
+
+    fun dismissBanner() {
+        _uiState.update { it.copy(bannerMessage = null, bannerIsError = false) }
+    }
+
     fun updateCommandInput(text: String) {
-        _uiState.update { it.copy(commandInput = text) }
+        val state = _uiState.value
+        val activeId = state.activeSession?.sessionId
+        if (state.ctrlModifierActive && state.commandInput.isEmpty() && text.length == 1) {
+            val encoded = TerminalControlSequence.encodeCtrl(text[0])
+            val session = state.activeSession
+            if (encoded != null && session != null && session.status.isInteractive) {
+                _uiState.update { current ->
+                    current.copy(
+                        commandInput = "",
+                        draftsBySession = current.draftsBySession + (session.sessionId to ""),
+                        ctrlModifierActive = false,
+                        pendingScrollToBottomSessionId = session.sessionId,
+                    )
+                }
+                enqueueSendInput(session.sessionId, encoded)
+                return
+            }
+            _uiState.update { current ->
+                current.copy(
+                    ctrlModifierActive = false,
+                    commandInput = text,
+                    draftsBySession = if (activeId != null) current.draftsBySession + (activeId to text) else current.draftsBySession,
+                )
+            }
+            return
+        }
+        _uiState.update { current ->
+            current.copy(
+                commandInput = text,
+                draftsBySession = if (activeId != null) current.draftsBySession + (activeId to text) else current.draftsBySession,
+            )
+        }
     }
 
     fun submitCommand() {
         val state = _uiState.value
-        val trimmed = state.commandInput.trim()
         val session = state.activeSession ?: return
-        if (trimmed.isEmpty() || state.isSendingInput) return
-        val draft = state.commandInput
-        _uiState.update { it.copy(commandInput = "", isSendingInput = true, bannerMessage = null) }
-        scope.launch {
-            when (val res = coreClient.sendTerminalInput(session.sessionId, trimmed)) {
-                is CoreValueResult.Failure -> {
-                    _uiState.update { current ->
-                        current.copy(
-                            commandInput = current.commandInput.ifEmpty { draft },
-                            isSendingInput = false,
-                            bannerMessage = res.message,
-                        )
-                    }
-                }
-                is CoreValueResult.Success -> {
-                    replaceSession(res.value)
-                    _uiState.update { it.copy(isSendingInput = false) }
-                }
+        if (!session.status.isInteractive) return
+
+        val raw = state.commandInput
+        val trimmed = raw.trim()
+        val payload = when {
+            state.ctrlModifierActive && trimmed.length == 1 -> {
+                TerminalControlSequence.encodeCtrl(trimmed[0]) ?: trimmed
             }
+            trimmed.isEmpty() -> "\r"
+            else -> trimmed
         }
+        val restoreDraft = if (trimmed.isEmpty()) null else raw
+
+        _uiState.update { current ->
+            current.copy(
+                commandInput = "",
+                draftsBySession = current.draftsBySession + (session.sessionId to ""),
+                ctrlModifierActive = false,
+                bannerMessage = null,
+                bannerIsError = false,
+                pendingScrollToBottomSessionId = session.sessionId,
+            )
+        }
+        enqueueSendInput(session.sessionId, payload, restoreDraftOnFailure = restoreDraft)
     }
 
     fun sendQuickKey(key: TerminalQuickKey) {
-        val state = _uiState.value
-        val session = state.activeSession ?: return
-        if (state.isSendingInput) return
-        _uiState.update { it.copy(isSendingInput = true, bannerMessage = null) }
-        scope.launch {
-            when (val res = coreClient.sendTerminalInput(session.sessionId, key.sequence)) {
-                is CoreValueResult.Failure -> _uiState.update {
-                    it.copy(isSendingInput = false, bannerMessage = res.message)
-                }
-                is CoreValueResult.Success -> {
-                    replaceSession(res.value)
-                    _uiState.update { it.copy(isSendingInput = false) }
-                }
-            }
+        val session = _uiState.value.activeSession ?: return
+        if (!session.status.isInteractive) return
+        _uiState.update {
+            it.copy(
+                ctrlModifierActive = false,
+                bannerMessage = null,
+                bannerIsError = false,
+                pendingScrollToBottomSessionId = session.sessionId,
+            )
         }
+        enqueueSendInput(session.sessionId, key.sequence)
+    }
+
+    /**
+     * Re-enqueues all preserved failed/paused inputs for the active session in exact FIFO order.
+     */
+    fun retryFailedInputs() {
+        val session = _uiState.value.activeSession ?: return
+        val paused = pausedFailedBySession.remove(session.sessionId) ?: return
+        if (paused.isEmpty()) return
+        val epoch = clientEpoch
+        for (item in paused) {
+            opQueue.addLast(item.copy(clientEpoch = epoch))
+        }
+        _uiState.update { current ->
+            current.copy(
+                failedQueuedInputsBySession = current.failedQueuedInputsBySession - session.sessionId,
+                failedQueueErrorBySession = current.failedQueueErrorBySession - session.sessionId,
+                pendingScrollToBottomSessionId = session.sessionId,
+            )
+        }
+        ensureDrainRunning()
+    }
+
+    /**
+     * Explicitly discards preserved failed/paused inputs for the active session.
+     */
+    fun discardFailedInputs() {
+        val session = _uiState.value.activeSession ?: return
+        pausedFailedBySession.remove(session.sessionId)
+        _uiState.update { current ->
+            current.copy(
+                failedQueuedInputsBySession = current.failedQueuedInputsBySession - session.sessionId,
+                failedQueueErrorBySession = current.failedQueueErrorBySession - session.sessionId,
+            )
+        }
+    }
+
+    fun copyActiveSessionOutput(): String? {
+        val session = _uiState.value.activeSession ?: return null
+        val plain = session.outputLines.joinToString("\n") { TerminalAnsiParser.stripAnsi(it.text) }
+        _uiState.update {
+            it.copy(
+                bannerMessage = "Copied ${session.outputLines.size} line(s) from ${session.metadata.title}.",
+                bannerIsError = false,
+            )
+        }
+        return plain
     }
 
     fun clearScrollback() {
         val session = _uiState.value.activeSession ?: return
-        _uiState.update { it.copy(bannerMessage = null) }
-        scope.launch {
-            when (val res = coreClient.clearTerminalScrollback(session.sessionId)) {
-                is CoreValueResult.Failure -> _uiState.update { it.copy(bannerMessage = res.message) }
-                is CoreValueResult.Success -> {
-                    replaceSession(res.value)
-                    _uiState.update { it.copy(bannerMessage = "Cleared scrollback for ${res.value.metadata.title}.") }
-                }
-            }
-        }
+        _uiState.update { it.copy(bannerMessage = null, bannerIsError = false) }
+        opQueue.addLast(SessionOp.ClearScrollback(session.sessionId, clientEpoch))
+        ensureDrainRunning()
     }
 
     fun reconnectActiveSession() {
         val state = _uiState.value
         val session = state.activeSession ?: return
         if (state.isReconnecting) return
-        _uiState.update { it.copy(isReconnecting = true, bannerMessage = null) }
-        scope.launch {
-            when (val res = coreClient.reconnectTerminalSession(session.sessionId)) {
-                is CoreValueResult.Failure -> _uiState.update {
-                    it.copy(isReconnecting = false, bannerMessage = res.message)
-                }
-                is CoreValueResult.Success -> {
-                    replaceSession(res.value)
-                    _uiState.update {
-                        it.copy(
-                            isReconnecting = false,
-                            bannerMessage = "Reconnected ${res.value.metadata.title} (gen ${res.value.reconnectGeneration}).",
-                        )
-                    }
-                }
-            }
-        }
+        _uiState.update { it.copy(isReconnecting = true, bannerMessage = null, bannerIsError = false) }
+        opQueue.addLast(SessionOp.Reconnect(session.sessionId, clientEpoch))
+        ensureDrainRunning()
     }
 
     fun requestKillActiveSession() {
@@ -158,24 +367,227 @@ class TerminalViewModel(
 
     fun confirmKillSession() {
         val targetId = _uiState.value.pendingKillSessionId ?: return
-        _uiState.update { it.copy(pendingKillSessionId = null, bannerMessage = null) }
-        scope.launch {
-            when (val res = coreClient.closeTerminalSession(targetId)) {
-                is CoreValueResult.Failure -> _uiState.update { it.copy(bannerMessage = res.message) }
-                is CoreValueResult.Success -> _uiState.update {
-                    it.copy(
-                        loadState = TerminalLoadState.Loaded(clampedSnapshot(res.value)),
-                        bannerMessage = "Closed terminal session.",
-                    )
+        val gen = ++loadGeneration
+        val epoch = clientEpoch
+        val client = activeClient
+        // Defer destructive cleanup of queued/paused inputs until the host confirms session closure.
+        _uiState.update { it.copy(pendingKillSessionId = null, bannerMessage = null, bannerIsError = false) }
+        activeScope.launch {
+            when (val res = client.closeTerminalSession(targetId)) {
+                is CoreValueResult.Failure -> {
+                    if (gen != loadGeneration || epoch != clientEpoch) return@launch
+                    _uiState.update { it.copy(bannerMessage = res.message, bannerIsError = true) }
+                }
+                is CoreValueResult.Success -> {
+                    if (gen != loadGeneration || epoch != clientEpoch) return@launch
+                    closedSessionIds.add(targetId)
+                    opQueue.removeAll { it.sessionId == targetId }
+                    pausedFailedBySession.remove(targetId)
+                    val clamped = clampedSnapshot(res.value)
+                    _uiState.update { current ->
+                        val nextActiveId = clamped.activeSessionId ?: clamped.sessions.firstOrNull()?.sessionId
+                        current.copy(
+                            loadState = TerminalLoadState.Loaded(clamped),
+                            commandInput = nextActiveId?.let { current.draftsBySession[it] }.orEmpty(),
+                            draftsBySession = current.draftsBySession - targetId,
+                            failedQueuedInputsBySession = current.failedQueuedInputsBySession - targetId,
+                            failedQueueErrorBySession = current.failedQueueErrorBySession - targetId,
+                            bannerMessage = "Closed terminal session.",
+                            bannerIsError = false,
+                        )
+                    }
                 }
             }
         }
     }
 
+    private fun enqueueSendInput(
+        sessionId: String,
+        payload: String,
+        restoreDraftOnFailure: String? = null,
+    ) {
+        val item = SessionOp.SendInput(
+            sessionId = sessionId,
+            clientEpoch = clientEpoch,
+            payload = payload,
+            restoreDraftOnFailure = restoreDraftOnFailure,
+        )
+        val existingPaused = pausedFailedBySession[sessionId]
+        if (existingPaused != null && existingPaused.isNotEmpty()) {
+            existingPaused.add(item)
+            _uiState.update { current ->
+                current.copy(
+                    failedQueuedInputsBySession = current.failedQueuedInputsBySession + (sessionId to existingPaused.size),
+                )
+            }
+            return
+        }
+        opQueue.addLast(item)
+        ensureDrainRunning()
+    }
+
+    /**
+     * Single serialized FIFO consumer for all per-session terminal mutations (SendInput,
+     * ClearScrollback, Reconnect), eliminating out-of-order send/clear overwrites and ensuring
+     * `isSendingInput` always settles to `false` when the drain exits.
+     */
+    private fun ensureDrainRunning() {
+        if (opDrainJob?.isActive == true) return
+        if (opQueue.isEmpty()) {
+            _uiState.update { it.copy(isSendingInput = false) }
+            return
+        }
+        val hasSend = opQueue.any { it is SessionOp.SendInput }
+        if (hasSend) {
+            _uiState.update { it.copy(isSendingInput = true) }
+        }
+        opDrainJob = activeScope.launch {
+            try {
+                while (opQueue.isNotEmpty()) {
+                    val op = opQueue.removeFirst()
+                    if (op.clientEpoch != clientEpoch || op.sessionId in closedSessionIds) {
+                        if (op is SessionOp.Reconnect) {
+                            _uiState.update { it.copy(isReconnecting = false) }
+                        }
+                        continue
+                    }
+                    val client = activeClient
+                    val opEpoch = op.clientEpoch
+                    when (op) {
+                        is SessionOp.SendInput -> {
+                            _uiState.update { it.copy(isSendingInput = true) }
+                            val result = executeSafeOp {
+                                client.sendTerminalInput(op.sessionId, op.payload)
+                            }
+                            if (opEpoch != clientEpoch || op.sessionId in closedSessionIds) continue
+                            when (result) {
+                                is CoreValueResult.Failure -> handleSendFailure(op, result.message)
+                                is CoreValueResult.Success -> replaceSession(result.value)
+                            }
+                        }
+                        is SessionOp.ClearScrollback -> {
+                            val result = executeSafeOp {
+                                client.clearTerminalScrollback(op.sessionId)
+                            }
+                            if (opEpoch != clientEpoch || op.sessionId in closedSessionIds) continue
+                            when (result) {
+                                is CoreValueResult.Failure -> _uiState.update {
+                                    it.copy(bannerMessage = result.message, bannerIsError = true)
+                                }
+                                is CoreValueResult.Success -> {
+                                    replaceSession(result.value)
+                                    _uiState.update {
+                                        it.copy(
+                                            bannerMessage = "Cleared scrollback for ${result.value.metadata.title}.",
+                                            bannerIsError = false,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        is SessionOp.Reconnect -> {
+                            val result = executeSafeOp {
+                                client.reconnectTerminalSession(op.sessionId)
+                            }
+                            if (opEpoch != clientEpoch || op.sessionId in closedSessionIds) {
+                                _uiState.update { it.copy(isReconnecting = false) }
+                                continue
+                            }
+                            when (result) {
+                                is CoreValueResult.Failure -> _uiState.update {
+                                    it.copy(isReconnecting = false, bannerMessage = result.message, bannerIsError = true)
+                                }
+                                is CoreValueResult.Success -> {
+                                    replaceSession(result.value)
+                                    _uiState.update {
+                                        it.copy(
+                                            isReconnecting = false,
+                                            bannerMessage = "Reconnected ${result.value.metadata.title} (gen ${result.value.reconnectGeneration}).",
+                                            bannerIsError = false,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } finally {
+                opDrainJob = null
+                _uiState.update { it.copy(isSendingInput = false) }
+            }
+        }
+    }
+
+    private suspend fun <T> executeSafeOp(block: suspend () -> CoreValueResult<T>): CoreValueResult<T> =
+        try {
+            block()
+        } catch (cancel: CancellationException) {
+            if (!activeScope.isActive) throw cancel
+            CoreValueResult.Failure(cancel.message ?: "Terminal operation cancelled.")
+        } catch (ex: Exception) {
+            CoreValueResult.Failure(ex.message ?: "Terminal operation failed.")
+        }
+
+    private fun handleSendFailure(failedItem: SessionOp.SendInput, errorMessage: String) {
+        if (failedItem.sessionId in closedSessionIds) return
+        val remainingInputs = mutableListOf(failedItem)
+        val iter = opQueue.iterator()
+        while (iter.hasNext()) {
+            val next = iter.next()
+            if (next is SessionOp.SendInput && next.sessionId == failedItem.sessionId) {
+                remainingInputs.add(next)
+                iter.remove()
+            }
+        }
+
+        val current = _uiState.value
+        val existingDraft = current.draftsBySession[failedItem.sessionId].orEmpty()
+        val isStillActive = current.activeSession?.sessionId == failedItem.sessionId
+        val activeDraftEmpty = !isStillActive || current.commandInput.isEmpty()
+        val canRestoreCleanlyToDraft = remainingInputs.size == 1 &&
+            failedItem.restoreDraftOnFailure != null &&
+            existingDraft.isEmpty() &&
+            activeDraftEmpty
+
+        if (canRestoreCleanlyToDraft) {
+            val draft = failedItem.restoreDraftOnFailure!!
+            _uiState.update { state ->
+                val stillActive = state.activeSession?.sessionId == failedItem.sessionId
+                state.copy(
+                    draftsBySession = state.draftsBySession + (failedItem.sessionId to draft),
+                    commandInput = if (stillActive) draft else state.commandInput,
+                    bannerMessage = errorMessage,
+                    bannerIsError = true,
+                )
+            }
+        } else {
+            // Preserve every unsent item in exact FIFO order even when a newer draft exists on the session.
+            val bucket = pausedFailedBySession.getOrPut(failedItem.sessionId) { mutableListOf() }
+            bucket.addAll(remainingInputs)
+            val count = bucket.size
+            _uiState.update { state ->
+                state.copy(
+                    failedQueuedInputsBySession = state.failedQueuedInputsBySession + (failedItem.sessionId to count),
+                    failedQueueErrorBySession = state.failedQueueErrorBySession + (failedItem.sessionId to errorMessage),
+                )
+            }
+        }
+    }
+
+    override fun onCleared() {
+        opQueue.clear()
+        pausedFailedBySession.clear()
+        opDrainJob?.cancel()
+        opDrainJob = null
+        super.onCleared()
+    }
+
     private fun replaceSession(updated: TerminalSessionItem) {
+        if (updated.sessionId in closedSessionIds) return
         val clamped = clampedSession(updated)
         _uiState.update { current ->
             val snap = current.snapshot ?: return@update current
+            if (snap.sessions.none { it.sessionId == clamped.sessionId }) return@update current
             val replaced = snap.sessions.map { if (it.sessionId == clamped.sessionId) clamped else it }
             current.copy(
                 loadState = TerminalLoadState.Loaded(
@@ -201,5 +613,20 @@ class TerminalViewModel(
             metadata = session.metadata.copy(scrollbackLines = bounded.size),
             outputLines = bounded,
         )
+    }
+
+    companion object {
+        fun factory(
+            threadId: String?,
+            coreClient: GoatCoreClient,
+        ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                require(modelClass.isAssignableFrom(TerminalViewModel::class.java)) {
+                    "Unsupported ViewModel class: ${modelClass.name}"
+                }
+                return TerminalViewModel(threadId = threadId, coreClient = coreClient) as T
+            }
+        }
     }
 }

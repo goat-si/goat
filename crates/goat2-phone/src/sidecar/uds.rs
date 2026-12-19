@@ -223,8 +223,7 @@ pub(super) async fn uds_roundtrip(
                 "UDS sidecar response exceeded 8 MiB line limit".to_owned(),
             ));
         }
-        let resp = serde_json::from_slice::<UdsResponse>(&line)
-            .map_err(|e| PhoneError::Transport(format!("malformed UDS JSON response: {e}")))?;
+        let resp = parse_uds_response(&line)?;
         Ok((resp, actual_peer))
     })
     .await
@@ -294,6 +293,14 @@ fn map_normalized_error(code: String, message: String) -> PhoneError {
             code,
             reason: message,
         },
+        "input_injector_busy" => PhoneError::Busy {
+            code,
+            reason: message,
+        },
+        "input_injector_unavailable" => PhoneError::PolicyDenied {
+            code,
+            reason: message,
+        },
         // Only a read can establish that accessibility contention had no side effects.
         "accessibility_busy" => PhoneError::Transport(format!("{code}: {message}")),
         "launch_rejected" => PhoneError::PolicyDenied {
@@ -330,6 +337,17 @@ pub(super) fn map_observe_uds_error(err: Option<super::UdsError>) -> PhoneError 
         return map_uds_error(None);
     };
     let code = err.code.trim().to_ascii_lowercase();
+    let base_message = err
+        .message
+        .split(" [diagnostics:")
+        .next()
+        .unwrap_or(&err.message);
+    if crate::ios_diagnostics::is_developer_mode_disabled_error(&code, base_message) {
+        return PhoneError::PolicyDenied {
+            code: crate::ios_diagnostics::DEVELOPER_MODE_DISABLED_CODE.to_owned(),
+            reason: crate::ios_diagnostics::DEVELOPER_MODE_REMEDIATION.to_owned(),
+        };
+    }
     match code.as_str() {
         "accessibility_busy"
         | "dex_not_bundled"
@@ -341,9 +359,20 @@ pub(super) fn map_observe_uds_error(err: Option<super::UdsError>) -> PhoneError 
         | "secure_element_blocked"
         | "coord_space_uncalibrated"
         | "window_offscreen_transition"
-        | "uiautomation_connect_failed" => PhoneError::PolicyDenied {
+        | "uiautomation_connect_failed"
+        | "app_unresponsive"
+        | "developer_mode_required"
+        | "device_locked"
+        | "hid_unavailable"
+        | "tunnel_unavailable"
+        | "accessibility_unavailable"
+        | "screen_capture_unavailable" => PhoneError::PolicyDenied {
             code,
             reason: err.message,
+        },
+        "stale_observation" => PhoneError::StaleSnapshot {
+            expected: "fresh".to_owned(),
+            got: err.message,
         },
         _ => map_normalized_error(code, err.message),
     }
@@ -426,7 +455,10 @@ pub(super) fn phone_err_to_lock_denied(
             }
         }
         PhoneError::ControlLocked(msg) => {
-            let lower = msg.to_ascii_lowercase();
+            // Inspect only the primary sidecar message, ignoring any appended `[diagnostics: ...]`
+            // JSON keys (such as `"curtainTrigger": null`) so lock denial reasons are not skewed.
+            let base = msg.split(" [diagnostics:").next().unwrap_or(&msg);
+            let lower = base.to_ascii_lowercase();
             if lower.contains("pause") || lower.contains("emergency") || lower.contains("curtain") {
                 ControlLockDenied::Paused {
                     device_id: device_id.to_owned(),
@@ -455,8 +487,12 @@ pub(super) fn phone_err_to_lock_denied(
 pub(super) async fn wait_for_sidecar_ready(
     child: &mut tokio::process::Child,
     socket_path: &Path,
+    stderr_drain: &mut Option<tokio::task::JoinHandle<()>>,
+    stderr_ring: &super::StderrRingBuffer,
 ) -> Result<(), PhoneError> {
-    use crate::sidecar_failure::{SidecarFailure, SidecarFailureKind::Launch};
+    use crate::sidecar_failure::{
+        SidecarFailure, SidecarFailureKind::Launch, classify_exit_before_ready,
+    };
     use tokio::io::{AsyncBufReadExt, BufReader};
     let Some(stdout) = child.stdout.take() else {
         return Err(PhoneError::Transport(
@@ -469,17 +505,30 @@ pub(super) async fn wait_for_sidecar_ready(
     // pre-dispatch sidecar marker (#5820).
     match tokio::time::timeout(super::SIDECAR_START_TIMEOUT, reader.read_line(&mut line)).await {
         Ok(Ok(0)) => {
-            // stdout closed: give the exiting child a moment to be reaped so the exit code is
-            // reported reliably.
+            // stdout closed: reap the exiting child and drain its stderr briefly so loader ABI
+            // diagnostics (e.g. missing GLIBC_2.39) are preserved as `HostAbi`.
             let waited = tokio::time::timeout(std::time::Duration::from_millis(500), child.wait());
-            let detail = match waited.await {
-                Ok(Ok(status)) => match status.code() {
-                    Some(code) => format!("exited_before_ready_{}", code.unsigned_abs()),
-                    None => "killed_before_ready".to_owned(),
-                },
-                _ => "exited_before_ready".to_owned(),
+            let exit_status = waited.await.ok().and_then(Result::ok);
+            if let Some(drain) = stderr_drain.as_mut()
+                && tokio::time::timeout(std::time::Duration::from_millis(100), drain)
+                    .await
+                    .is_ok()
+            {
+                *stderr_drain = None;
+            }
+            let tail = stderr_ring.snapshot();
+            let failure = match exit_status {
+                Some(status) => classify_exit_before_ready(&tail, status.code()),
+                None => {
+                    let classified = crate::sidecar_failure::classify_exit(&tail, None);
+                    if classified.kind == crate::sidecar_failure::SidecarFailureKind::HostAbi {
+                        classified
+                    } else {
+                        SidecarFailure::new(Launch, "exited_before_ready")
+                    }
+                }
             };
-            Err(SidecarFailure::new(Launch, &detail).into_phone_error())
+            Err(failure.into_phone_error())
         }
         Ok(Ok(_)) => {
             #[cfg(windows)]
@@ -501,103 +550,11 @@ pub(super) async fn wait_for_sidecar_ready(
     }
 }
 
+#[path = "uds_diagnostics.rs"]
+mod diagnostics;
+
+pub(super) use diagnostics::parse_uds_response;
+
 #[cfg(test)]
-mod tests {
-    use super::{map_observe_uds_error, map_uds_error};
-    use crate::protocol::PhoneError;
-    use crate::sidecar::UdsError;
-
-    #[test]
-    fn mixed_case_accessibility_busy_only_proves_nothing_sent_on_reads() {
-        let error = || {
-            Some(UdsError {
-                code: " Accessibility_Busy ".into(),
-                message: "occupied".into(),
-            })
-        };
-        let write = map_uds_error(error());
-        assert!(matches!(write, PhoneError::Transport(_)), "{write:?}");
-        assert_eq!(
-            crate::adapter_helpers::sidecar_error_receipt("act", &write, true).effect,
-            crate::ActionEffect::Unknown
-        );
-        let read = map_observe_uds_error(error());
-        assert!(
-            matches!(&read, PhoneError::PolicyDenied { code, .. } if code == "accessibility_busy")
-        );
-        assert_eq!(
-            crate::adapter_helpers::sidecar_error_receipt("observe", &read, false).effect,
-            crate::ActionEffect::NotSent
-        );
-    }
-
-    #[test]
-    fn android_observe_refusals_map_to_policy_denied_only_for_observe_rpcs() {
-        for (code, message) in [
-            ("accessibility_busy", "occupied"),
-            ("dex_not_bundled", "missing helper"),
-            ("screenshot_consent", "consent needed"),
-            ("window_not_ready", "waiting for window"),
-            ("foreground_app_unknown", "unknown app"),
-            ("foreground_changed", "new app"),
-            ("secure_screen_detected", "secure screen"),
-            ("secure_element_blocked", "secure field"),
-            ("coord_space_uncalibrated", "missing screenshot"),
-            ("window_offscreen_transition", "window animating offscreen"),
-            (
-                "uiautomation_connect_failed",
-                "UiAutomation failed to connect",
-            ),
-        ] {
-            let observe_err = map_observe_uds_error(Some(UdsError {
-                code: code.to_owned(),
-                message: message.to_owned(),
-            }));
-            assert!(
-                matches!(
-                    &observe_err,
-                    PhoneError::PolicyDenied {
-                        code: mapped_code,
-                        reason,
-                    } if mapped_code == code && reason == message
-                ),
-                "expected observe PolicyDenied for {code}, got {observe_err:?}"
-            );
-
-            let read =
-                crate::adapter_helpers::sidecar_error_receipt("observe", &observe_err, false);
-            assert_eq!(read.effect, crate::ActionEffect::NotSent);
-            assert!(read.nothing_sent);
-            assert_eq!(crate::refusal::policy_denied_code(code), code);
-            assert!(crate::recovery_next_step(code).is_some(), "{code}");
-
-            // Mutating RPCs use map_uds_error and MUST fail closed as Transport (tainted/Unknown).
-            let mutating_err = map_uds_error(Some(UdsError {
-                code: code.to_owned(),
-                message: message.to_owned(),
-            }));
-            let write = crate::adapter_helpers::sidecar_error_receipt("act", &mutating_err, true);
-            assert_eq!(write.effect, crate::ActionEffect::Unknown);
-            assert!(!write.nothing_sent);
-            assert!(
-                matches!(mutating_err, PhoneError::Transport(_)),
-                "mutating map_uds_error must keep {code} fail-closed as Transport, got {mutating_err:?}"
-            );
-        }
-
-        assert!(
-            crate::recovery_next_step("accessibility_busy")
-                .unwrap()
-                .contains("phone.observe()")
-        );
-
-        let unknown_observe = map_observe_uds_error(Some(UdsError {
-            code: "unexpected_driver_fault".to_owned(),
-            message: "socket reset".to_owned(),
-        }));
-        assert!(
-            matches!(unknown_observe, PhoneError::Transport(_)),
-            "unknown UDS error codes must remain Transport even on observe, got {unknown_observe:?}"
-        );
-    }
-}
+#[path = "uds_tests.rs"]
+mod tests;

@@ -18,6 +18,12 @@ export interface PenHttpMediaNative {
   ownerGeneration(owner: string): number;
   fetchToSink(requestJson: string): Promise<string>;
   upload(requestJson: string): Promise<string>;
+  /** Streams throttled upload progress events on `onPenHttpUploadProgress` keyed by `requestId`. */
+  uploadWithProgress?(requestJson: string, requestId: string): Promise<string>;
+  /** Uploads raw binary bytes directly across FFI without base64 JSON; emits progress when `requestId` is non-empty. */
+  uploadBytes?(requestJson: string, body: Uint8Array, requestId: string): Promise<string>;
+  /** Test hook or native event subscription for upload progress events. */
+  onUploadProgress?(listener: (event: PenModule.UploadProgressEvent) => void): { remove(): void };
   registerMediaProxyRoute(requestJson: string): Promise<string>;
   unregisterMediaProxyRoute(routeUrl: string): void;
   cancel(requestId: string): boolean;
@@ -36,7 +42,15 @@ export interface PenHttpMediaNative {
 export interface PenHttpBackend {
   readonly kind: "rust";
   fetchToSink(options: PenModule.FetchToSinkOptions): Promise<PenModule.FetchToSinkResult>;
-  upload(options: PenModule.UploadOptions): Promise<PenModule.UploadResult>;
+  upload(
+    options: PenModule.UploadOptions,
+    onProgress?: (event: PenModule.UploadProgressEvent) => void,
+  ): Promise<PenModule.UploadResult>;
+  uploadBytes?(
+    options: PenModule.UploadOptions,
+    body: Uint8Array,
+    onProgress?: (event: PenModule.UploadProgressEvent) => void,
+  ): Promise<PenModule.UploadResult>;
   registerMediaProxyRoute?(options: PenModule.MediaProxyRouteOptions): Promise<string>;
   isMediaProxyAvailable?(): boolean;
   cancelOpen(requestId: string): Promise<void>;
@@ -65,7 +79,15 @@ function isHttpMediaNative(value: unknown): value is PenHttpMediaNative {
   return METHODS.every((name) => typeof record[name] === "function");
 }
 
+type NativeEventModule = {
+  addListener?(
+    eventName: string,
+    listener: (event: PenModule.UploadProgressEvent) => void,
+  ): { remove(): void };
+};
+
 let resolved: PenHttpMediaNative | null | undefined;
+let resolvedEventModule: NativeEventModule | null = null;
 let override: { readonly native: PenHttpMediaNative | null } | null = null;
 
 /**
@@ -78,6 +100,7 @@ export async function resolvePenHttpMediaNative(): Promise<PenHttpMediaNative | 
   const { requireOptionalNativeModule } = await loadExpo();
   const mod = requireOptionalNativeModule<Record<string, unknown>>("GoatPenRs");
   const group = mod?.HttpMedia;
+  resolvedEventModule = mod as NativeEventModule | null;
   resolved = isHttpMediaNative(group) ? group : null;
   return resolved;
 }
@@ -85,6 +108,7 @@ export async function resolvePenHttpMediaNative(): Promise<PenHttpMediaNative | 
 export function setPenHttpMediaNativeForTests(native: PenHttpMediaNative | null | undefined): void {
   override = native === undefined ? null : { native };
   resolved = undefined;
+  resolvedEventModule = null;
 }
 
 /** What sign-out cleanup and eviction call on Rust. */
@@ -138,12 +162,93 @@ function parseJson<T>(text: string): T {
   return JSON.parse(text) as T;
 }
 
+const uploadProgressListeners = new Map<string, (event: PenModule.UploadProgressEvent) => void>();
+let nativeProgressSubscription: { remove(): void } | null = null;
+
+function dispatchUploadProgress(event: PenModule.UploadProgressEvent): void {
+  if (!event || typeof event.requestId !== "string") return;
+  const listener = uploadProgressListeners.get(event.requestId);
+  if (listener === undefined) return;
+  try {
+    listener(event);
+  } catch (error) {
+    console.warn("[pen-http] upload progress listener threw", error);
+  }
+}
+
+function subscribeUploadProgress(
+  native: PenHttpMediaNative,
+  requestId: string,
+  onProgress: (event: PenModule.UploadProgressEvent) => void,
+): () => void {
+  uploadProgressListeners.set(requestId, onProgress);
+  if (nativeProgressSubscription === null) {
+    try {
+      if (typeof native.onUploadProgress === "function") {
+        nativeProgressSubscription = native.onUploadProgress(dispatchUploadProgress);
+      } else if (typeof resolvedEventModule?.addListener === "function") {
+        nativeProgressSubscription = resolvedEventModule.addListener(
+          "onPenHttpUploadProgress",
+          dispatchUploadProgress,
+        );
+      }
+    } catch (error) {
+      // A failed registration must not leave this request's listener behind.
+      uploadProgressListeners.delete(requestId);
+      throw error;
+    }
+  }
+  return () => {
+    uploadProgressListeners.delete(requestId);
+    if (uploadProgressListeners.size === 0 && nativeProgressSubscription !== null) {
+      nativeProgressSubscription.remove();
+      nativeProgressSubscription = null;
+    }
+  };
+}
+
 /** Rust results in the shape the callers already read. */
 export function rustPenHttpBackend(native: PenHttpMediaNative): PenHttpBackend {
   return {
     kind: "rust",
     fetchToSink: async (options) => parseJson<PenModule.FetchToSinkResult>(await native.fetchToSink(JSON.stringify(options))),
-    upload: async (options) => parseJson<PenModule.UploadResult>(await native.upload(JSON.stringify(options))),
+    upload: async (options, onProgress) => {
+      if (onProgress && typeof native.uploadWithProgress === "function") {
+        const unsubscribe = subscribeUploadProgress(native, options.requestId, onProgress);
+        try {
+          return parseJson<PenModule.UploadResult>(
+            await native.uploadWithProgress(JSON.stringify(options), options.requestId),
+          );
+        } finally {
+          unsubscribe();
+        }
+      }
+      return parseJson<PenModule.UploadResult>(await native.upload(JSON.stringify(options)));
+    },
+    ...(typeof native.uploadBytes === "function"
+      ? {
+          uploadBytes: async (
+            options: PenModule.UploadOptions,
+            body: Uint8Array,
+            onProgress?: (event: PenModule.UploadProgressEvent) => void,
+          ) => {
+            const unsubscribe = onProgress
+              ? subscribeUploadProgress(native, options.requestId, onProgress)
+              : null;
+            try {
+              return parseJson<PenModule.UploadResult>(
+                await native.uploadBytes!(
+                  JSON.stringify(options),
+                  body,
+                  onProgress ? options.requestId : "",
+                ),
+              );
+            } finally {
+              unsubscribe?.();
+            }
+          },
+        }
+      : {}),
     registerMediaProxyRoute: async (options) =>
       parseJson<{ readonly url: string }>(await native.registerMediaProxyRoute(JSON.stringify(options))).url,
     isMediaProxyAvailable: () => true,

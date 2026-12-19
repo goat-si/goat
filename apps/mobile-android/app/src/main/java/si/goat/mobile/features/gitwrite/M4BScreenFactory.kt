@@ -4,7 +4,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.HelpOutline
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -90,7 +90,7 @@ object M4BScreenFactory {
                 contentAlignment = Alignment.Center,
             ) {
                 GoatStateCard(
-                    icon = Icons.Rounded.HelpOutline,
+                    icon = Icons.AutoMirrored.Rounded.HelpOutline,
                     headline = "Surface not found",
                     detail = "Route '$path' is not registered in M4BRouteRegistry.",
                     primaryLabel = if (onBack != null) "Back" else null,

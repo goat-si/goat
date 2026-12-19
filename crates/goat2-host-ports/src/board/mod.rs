@@ -10,6 +10,7 @@
 mod admission;
 mod dispatch;
 mod effects;
+mod outbound_alerts;
 mod runtime;
 mod store_service;
 
@@ -40,6 +41,7 @@ pub use goat2_board::{
     AuthenticatedPrincipal, BoardEffectiveWakePolicy, BoardError, BoardResult, Clock, FixedClock,
     SystemClock,
 };
+pub use outbound_alerts::OutboundBoardAlerts;
 pub use runtime::HostBoardRuntime;
 pub use store_service::{BoardEffects, StoreBoardService};
 

@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -14,8 +15,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -23,6 +27,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CheckBox
+import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -45,13 +51,22 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import si.goat.mobile.ui.components.GoatFilterPill
-import si.goat.mobile.ui.components.GoatSemanticBadge
+import si.goat.mobile.ui.theme.GoatColorTokens
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
@@ -71,7 +86,12 @@ private fun NotesPrimaryButton(
         onClick = onClick,
         enabled = enabled,
         shape = RoundedCornerShape(12.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = colors.primary,
+            contentColor = colors.onPrimary,
+            disabledContainerColor = colors.groupedCard,
+            disabledContentColor = colors.foregroundTertiary,
+        ),
         modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
     ) { Text(label) }
 }
@@ -102,7 +122,7 @@ private fun notesFieldColors() = OutlinedTextFieldDefaults.colors(
     unfocusedTextColor = GoatTheme.colors.foreground,
 )
 
-/** Fixed 52dp header for the Notes & Artifacts catalog surface. */
+/** Fixed 52dp header for the Notes & Artifacts catalog surface with borderless monochrome actions. */
 @Composable
 fun NotesHeaderBar(
     noteCount: Int,
@@ -126,34 +146,24 @@ fun NotesHeaderBar(
             }
         }
         Text("Notes", style = MaterialTheme.typography.titleLarge, color = colors.foreground, maxLines = 1)
-        Surface(shape = CircleShape, color = colors.groupedCard) {
-            Text(
-                text = noteCount.toString(),
-                style = GoatTokens.TabularNumericStyle,
-                color = colors.foregroundMuted,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-            )
-        }
+        Text(
+            text = noteCount.toString(),
+            style = GoatTokens.TabularNumericStyle,
+            color = colors.foregroundMuted,
+        )
         Spacer(modifier = Modifier.weight(1f))
         IconButton(onClick = onCreateNew, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
-            Surface(
-                shape = CircleShape,
-                color = colors.groupedCard,
-                border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-                modifier = Modifier.size(36.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Add,
-                    contentDescription = "New note",
-                    tint = colors.foreground,
-                    modifier = Modifier.padding(8.dp),
-                )
-            }
+            Icon(
+                imageVector = Icons.Rounded.Add,
+                contentDescription = "New note",
+                tint = colors.foreground,
+                modifier = Modifier.size(22.dp),
+            )
         }
     }
 }
 
-/** Flat neutral catalog card displaying note metadata, tags, pin state, and revision number. */
+/** Flat neutral catalog card displaying note metadata, tags, pin state, and revision number (`>= 12sp`, zero pill soup). */
 @Composable
 fun NoteCatalogRowCard(
     note: NoteRecord,
@@ -188,14 +198,11 @@ fun NoteCatalogRowCard(
                 if (note.pinned) {
                     Icon(Icons.Rounded.PushPin, "Pinned", tint = colors.foregroundMuted, modifier = Modifier.size(14.dp))
                 }
-                Surface(shape = CircleShape, color = colors.groupedCard) {
-                    Text(
-                        text = "v${note.version}",
-                        style = GoatTokens.TabularNumericStyle,
-                        color = colors.foregroundMuted,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                    )
-                }
+                Text(
+                    text = "v${note.version}",
+                    style = GoatTokens.TabularNumericStyle,
+                    color = colors.foregroundMuted,
+                )
             }
             if (note.body.isNotEmpty()) {
                 Text(
@@ -208,12 +215,20 @@ fun NoteCatalogRowCard(
             }
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                GoatSemanticBadge(note.kind.displayTitle, colors.groupedCard, colors.foregroundMuted)
+                Text(
+                    text = note.kind.displayTitle,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.foregroundMuted,
+                )
                 note.tags.take(4).forEach { tag ->
-                    GoatSemanticBadge("#$tag", colors.groupedCard, colors.foreground)
+                    Text(
+                        text = "#$tag",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.foreground,
+                    )
                 }
             }
         }
@@ -296,32 +311,36 @@ private fun ConflictComparisonColumn(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
-    Surface(shape = RoundedCornerShape(10.dp), color = colors.groupedCard, modifier = modifier) {
-        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(heading, style = GoatTokens.TabularNumericStyle, color = colors.foregroundMuted)
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(colors.groupedCard)
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(heading, style = GoatTokens.TabularNumericStyle, color = colors.foregroundMuted)
+        Text(
+            text = title.ifEmpty { "(Untitled)" },
+            style = MaterialTheme.typography.labelLarge,
+            color = colors.foreground,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = body.ifEmpty { "(Empty body)" },
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.foregroundMuted,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (tags.isNotEmpty()) {
             Text(
-                text = title.ifEmpty { "(Untitled)" },
-                style = MaterialTheme.typography.labelLarge,
-                color = colors.foreground,
+                text = tags.joinToString(" ") { "#$it" },
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.foregroundMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                text = body.ifEmpty { "(Empty body)" },
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.foregroundMuted,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (tags.isNotEmpty()) {
-                Text(
-                    text = tags.joinToString(" ") { "#$it" },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.foregroundMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
         }
     }
 }
@@ -344,17 +363,26 @@ fun NoteEditorPaneView(
     onRemoveTag: (String) -> Unit,
     onResolveConflict: (NoteConflictResolution) -> Unit,
     modifier: Modifier = Modifier,
+    isDeleting: Boolean = false,
 ) {
     val colors = GoatTheme.colors
     val fieldColors = notesFieldColors()
+    val isLocked = editorState.isSaving || isResolvingConflict || isDeleting
 
-    Column(modifier = modifier.fillMaxSize().background(colors.screen)) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.screen)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding(),
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = GoatTokens.HeaderEdgePadding, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            NotesSecondaryButton("Close", onClick = onClose)
+            NotesSecondaryButton("Close", enabled = !isLocked, onClick = onClose)
             Spacer(modifier = Modifier.weight(1f))
             if (!editorState.isNewNote) {
                 Text(
@@ -362,11 +390,15 @@ fun NoteEditorPaneView(
                     style = GoatTokens.TabularNumericStyle,
                     color = colors.foregroundMuted,
                 )
-                IconButton(onClick = onDelete, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
+                IconButton(
+                    onClick = onDelete,
+                    enabled = !isLocked,
+                    modifier = Modifier.size(GoatTokens.MinTouchTarget),
+                ) {
                     Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete note", tint = colors.danger)
                 }
             }
-            NotesPrimaryButton(if (editorState.isSaving) "Saving..." else "Save", !editorState.isSaving, onSave)
+            NotesPrimaryButton(if (editorState.isSaving) "Saving..." else "Save", !isLocked, onSave)
         }
 
         HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.border)
@@ -391,15 +423,21 @@ fun NoteEditorPaneView(
                 if (editorState.isNewNote) {
                     Spacer(modifier = Modifier.width(8.dp))
                     NoteItemKind.entries.forEach { kind ->
-                        GoatFilterPill(kind.displayTitle, editorState.kind == kind, onClick = { onKindChange(kind) })
+                        GoatFilterPill(
+                            kind.displayTitle,
+                            editorState.kind == kind,
+                            onClick = { if (!isLocked) onKindChange(kind) },
+                        )
                     }
                 }
             }
 
             if (editorState.mode == NoteEditorMode.WRITE) {
+                val editable = !isLocked
                 OutlinedTextField(
                     value = editorState.draft.title,
                     onValueChange = onTitleChange,
+                    enabled = editable,
                     placeholder = { Text("Note title", color = colors.foregroundTertiary) },
                     singleLine = true,
                     textStyle = MaterialTheme.typography.titleMedium,
@@ -415,13 +453,14 @@ fun NoteEditorPaneView(
                     OutlinedTextField(
                         value = editorState.tagInput,
                         onValueChange = onTagInputChange,
+                        enabled = editable,
                         placeholder = { Text("Add tag (e.g. ios)", color = colors.foregroundTertiary) },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
                         colors = fieldColors,
                         modifier = Modifier.weight(1f).heightIn(min = GoatTokens.MinTouchTarget),
                     )
-                    NotesSecondaryButton("Add Tag", onClick = onAddTag)
+                    NotesSecondaryButton("Add Tag", enabled = editable, onClick = onAddTag)
                 }
                 if (editorState.draft.tags.isNotEmpty()) {
                     Row(
@@ -435,7 +474,7 @@ fun NoteEditorPaneView(
                                 border = BorderStroke(GoatTokens.BorderWidth, colors.border),
                                 modifier = Modifier
                                     .heightIn(min = GoatTokens.MinTouchTarget)
-                                    .clickable(role = Role.Button) { onRemoveTag(tag) },
+                                    .clickable(enabled = editable, role = Role.Button) { onRemoveTag(tag) },
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -453,6 +492,7 @@ fun NoteEditorPaneView(
                 OutlinedTextField(
                     value = editorState.draft.body,
                     onValueChange = onBodyChange,
+                    enabled = editable,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                     shape = RoundedCornerShape(12.dp),
                     colors = fieldColors,
@@ -468,37 +508,219 @@ fun NoteEditorPaneView(
 @Composable
 private fun NoteMarkdownPreviewCard(draft: NoteDraft, modifier: Modifier = Modifier) {
     val colors = GoatTheme.colors
-    val lines = remember(draft.body) { draft.body.lines() }
+    val blocks = remember(draft.body) { NotesMarkdownParser.parse(draft.body) }
     Surface(
         shape = RoundedCornerShape(GoatTokens.CardRadius),
         color = colors.card,
         border = BorderStroke(GoatTokens.BorderWidth, colors.border),
         modifier = modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(draft.title.ifEmpty { "(Untitled)" }, style = MaterialTheme.typography.titleLarge, color = colors.foreground)
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                text = draft.title.ifEmpty { "(Untitled)" },
+                style = MaterialTheme.typography.headlineSmall,
+                color = colors.foreground,
+            )
             if (draft.tags.isNotEmpty()) {
-                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    draft.tags.forEach { tag -> GoatSemanticBadge("#$tag", colors.groupedCard, colors.foregroundMuted) }
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    draft.tags.forEach { tag ->
+                        Text(
+                            text = "#$tag",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.foregroundMuted,
+                        )
+                    }
                 }
             }
-            if (draft.body.trim().isEmpty()) {
+            if (blocks.isEmpty()) {
                 Text("Nothing to preview yet.", style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
             } else {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    var inFence = false
-                    lines.forEach { rawLine ->
-                        val trimmed = rawLine.trimStart()
-                        when {
-                            trimmed.startsWith("```") -> inFence = !inFence
-                            inFence -> Text(rawLine, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), color = colors.foreground)
-                            trimmed.startsWith("#") -> Text(trimmed.trimStart('#').trim(), style = MaterialTheme.typography.titleMedium, color = colors.foreground)
-                            trimmed.startsWith("- ") || trimmed.startsWith("* ") -> Text("• ${trimmed.drop(2)}", style = MaterialTheme.typography.bodyMedium, color = colors.foreground)
-                            trimmed.startsWith("> ") -> Text(trimmed.drop(2), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
-                            trimmed.isNotEmpty() -> Text(rawLine, style = MaterialTheme.typography.bodyMedium, color = colors.foreground)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    blocks.forEach { block ->
+                        when (block) {
+                            is NotesMarkdownBlock.Heading -> {
+                                val style = when (block.level) {
+                                    1 -> MaterialTheme.typography.headlineSmall
+                                    2 -> MaterialTheme.typography.titleLarge
+                                    3 -> MaterialTheme.typography.titleMedium
+                                    else -> MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                                }
+                                Text(
+                                    text = buildMarkdownAnnotatedString(block.inlines, colors),
+                                    style = style,
+                                    color = colors.foreground,
+                                )
+                            }
+
+                            is NotesMarkdownBlock.Paragraph -> {
+                                Text(
+                                    text = buildMarkdownAnnotatedString(block.inlines, colors),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.foreground,
+                                )
+                            }
+
+                            is NotesMarkdownBlock.BulletItem -> {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.Top,
+                                ) {
+                                    Text("•", style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+                                    Text(
+                                        text = buildMarkdownAnnotatedString(block.inlines, colors),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.foreground,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+
+                            is NotesMarkdownBlock.OrderedItem -> {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.Top,
+                                ) {
+                                    Text(
+                                        text = "${block.number}.",
+                                        style = GoatTokens.TabularNumericStyle,
+                                        color = colors.foregroundMuted,
+                                    )
+                                    Text(
+                                        text = buildMarkdownAnnotatedString(block.inlines, colors),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.foreground,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+
+                            is NotesMarkdownBlock.TaskItem -> {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.Top,
+                                ) {
+                                    Icon(
+                                        imageVector = if (block.checked) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
+                                        contentDescription = if (block.checked) "Completed task" else "Open task",
+                                        tint = if (block.checked) colors.foreground else colors.foregroundMuted,
+                                        modifier = Modifier.padding(top = 2.dp).size(16.dp),
+                                    )
+                                    Text(
+                                        text = buildMarkdownAnnotatedString(block.inlines, colors),
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            textDecoration = if (block.checked) TextDecoration.LineThrough else TextDecoration.None,
+                                        ),
+                                        color = if (block.checked) colors.foregroundMuted else colors.foreground,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+
+                            is NotesMarkdownBlock.BlockQuote -> {
+                                // Recessed Precision §9 / FE-SIDE-ACCENT-01: full 1dp border, zero side accent bar.
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = colors.groupedCard,
+                                    border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        block.lines.forEach { quoteInlines ->
+                                            Text(
+                                                text = buildMarkdownAnnotatedString(quoteInlines, colors),
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = colors.foregroundMuted,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            is NotesMarkdownBlock.CodeBlock -> {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = colors.groupedCard,
+                                    border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        if (!block.language.isNullOrEmpty()) {
+                                            Text(
+                                                text = block.language,
+                                                style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                                                color = colors.foregroundMuted,
+                                            )
+                                        }
+                                        Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                                            Text(
+                                                text = block.code,
+                                                style = GoatTokens.MonoStyle,
+                                                color = colors.foreground,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            NotesMarkdownBlock.HorizontalRule -> {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(vertical = 4.dp),
+                                    thickness = GoatTokens.BorderWidth,
+                                    color = colors.border,
+                                )
+                            }
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+private fun buildMarkdownAnnotatedString(
+    inlines: List<NotesMarkdownInline>,
+    colors: GoatColorTokens,
+): AnnotatedString = buildAnnotatedString {
+    inlines.forEach { inline ->
+        when (inline) {
+            is NotesMarkdownInline.Plain -> append(inline.text)
+            is NotesMarkdownInline.Bold -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+                append(inline.text)
+            }
+            is NotesMarkdownInline.Italic -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
+                append(inline.text)
+            }
+            is NotesMarkdownInline.Strikethrough -> withStyle(
+                SpanStyle(textDecoration = TextDecoration.LineThrough, color = colors.foregroundMuted),
+            ) {
+                append(inline.text)
+            }
+            is NotesMarkdownInline.InlineCode -> withStyle(
+                SpanStyle(
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 13.sp,
+                    background = colors.groupedCard,
+                    color = colors.foreground,
+                ),
+            ) {
+                append(" ${inline.code} ")
+            }
+            is NotesMarkdownInline.Link -> withStyle(
+                SpanStyle(
+                    color = colors.link,
+                    textDecoration = TextDecoration.Underline,
+                ),
+            ) {
+                append(inline.label)
             }
         }
     }

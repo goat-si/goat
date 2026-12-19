@@ -76,35 +76,69 @@ vi.mock("@react-navigation/native", () => ({
   useRoute: () => ({ name: "Thread", params: {} }),
   useFocusEffect: (callback: () => (() => void) | undefined) => useEffect(callback, [callback]),
 }));
-vi.mock("react-native", () => ({
-  Platform: { OS: "android", select: (values: { android?: unknown }) => values.android },
-  StyleSheet: { create: (styles: unknown) => styles },
-  useWindowDimensions: () => ({ width: 390, height: 844, fontScale: 1 }),
-  Text: ({ children }: { children?: ReactNode }) => createElement("span", null, children),
-  AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
-  AccessibilityInfo: {
-    isReduceMotionEnabled: async () => true,
-    addEventListener: () => ({ remove() {} }),
-  },
-  View: ({ children }: { children?: ReactNode }) => createElement("div", null, children),
-  Pressable: (props: {
-    children?: ReactNode;
-    onPress: () => void;
-    disabled?: boolean;
-    accessibilityLabel?: string;
-    accessibilityState?: { busy: boolean };
-  }) =>
-    createElement(
-      "button",
-      {
-        onClick: props.onPress,
-        disabled: props.disabled,
-        "aria-label": props.accessibilityLabel,
-        "aria-busy": props.accessibilityState?.busy,
-      },
-      props.children,
-    ),
-}));
+vi.mock("react-native", () => {
+  const View = ({ children }: { children?: ReactNode }) => createElement("div", null, children);
+  const Text = ({ children }: { children?: ReactNode }) => createElement("span", null, children);
+  class MockAnimatedValue {
+    value: number;
+    constructor(initial: number) {
+      this.value = initial;
+    }
+    setValue(next: number) {
+      this.value = next;
+    }
+    interpolate() {
+      return this;
+    }
+  }
+  return {
+    Platform: { OS: "android", select: (values: { android?: unknown }) => values.android },
+    StyleSheet: { create: (styles: unknown) => styles },
+    useWindowDimensions: () => ({ width: 390, height: 844, fontScale: 1 }),
+    Text,
+    AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
+    AccessibilityInfo: {
+      isReduceMotionEnabled: async () => true,
+      addEventListener: () => ({ remove() {} }),
+    },
+    View,
+    Animated: {
+      View,
+      Text,
+      Value: MockAnimatedValue,
+      timing: (value: MockAnimatedValue, config?: { toValue?: number }) => ({
+        start: (cb?: (result: { finished: boolean }) => void) => {
+          if (typeof config?.toValue === "number") value.setValue(config.toValue);
+          cb?.({ finished: true });
+        },
+        stop: () => {},
+      }),
+    },
+    Easing: {
+      linear: (t: number) => t,
+      ease: (t: number) => t,
+      out: (fn: (t: number) => number) => fn,
+      inOut: (fn: (t: number) => number) => fn,
+    },
+    Pressable: (props: {
+      children?: ReactNode;
+      onPress: () => void;
+      disabled?: boolean;
+      accessibilityLabel?: string;
+      accessibilityState?: { busy: boolean };
+    }) =>
+      createElement(
+        "button",
+        {
+          onClick: props.onPress,
+          disabled: props.disabled,
+          "aria-label": props.accessibilityLabel,
+          "aria-busy": props.accessibilityState?.busy,
+        },
+        props.children,
+      ),
+  };
+});
 vi.mock("../components/PierreEntryIcon", () => ({ PierreEntryIcon: () => null }));
 vi.mock("../components/ui/AppText", () => ({
   AppText: ({ children }: { children?: ReactNode }) => createElement("span", null, children),

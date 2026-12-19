@@ -487,7 +487,7 @@ impl Goat2PhoneEngine {
             PhoneMethod::PhoneBatch => {
                 self.require_readiness(&ctx.thread).await?;
                 let binding = self.require_binding(&ctx)?;
-                self.handle_batch(&ctx, binding, &args).await
+                Box::pin(self.handle_batch(&ctx, binding, &args)).await
             }
             PhoneMethod::PhoneEmergencyStop => {
                 let stop_all = match args.get("all") {

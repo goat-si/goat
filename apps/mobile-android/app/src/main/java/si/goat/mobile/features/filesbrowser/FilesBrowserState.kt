@@ -45,6 +45,7 @@ data class FilesBrowserUiState(
     val previewState: FilePreviewLoadState = FilePreviewLoadState.Idle,
     val searchResults: List<FileSearchMatchItem> = emptyList(),
     val isSearching: Boolean = false,
+    val pendingScrollToPreview: Boolean = false,
     val actionErrorMessage: String? = null,
 ) {
     val snapshot: FilesSnapshot?

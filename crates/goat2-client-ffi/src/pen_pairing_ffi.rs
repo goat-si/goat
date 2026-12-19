@@ -63,10 +63,18 @@ use errors::{
     room_key_failure, safe_room_event_message, timeout_of,
 };
 
+#[path = "pen_pairing_ffi_service.rs"]
+mod service;
+use service::{AdmitRequestGuard, Inner, RoomEvents, Tables, guard, take_dial_key};
+
 /// The longest bound a caller may give one call (the Go bridge's `checkTimeout`: 1..=120000 ms).
 pub const MAX_PEN_SERVICE_TIMEOUT_MS: u64 = 120_000;
 /// At most this many direct addresses per dial (the Go bridge's `checkNode`).
 pub const MAX_PEN_SERVICE_DIRECT: u32 = 16;
+/// Hard cap on simultaneously open pairing streams per `PenPairingService`.
+pub const MAX_OPEN_PAIRINGS: usize = 32;
+/// Hard cap on simultaneously subscribed account rooms per `PenPairingService`.
+pub const MAX_OPEN_ACCOUNT_ROOMS: usize = 32;
 const RUNTIME_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(500);
 const FIRST_FRAME_CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -129,54 +137,6 @@ pub fn pen_pairing_identity_from_noise_key(
     })
 }
 
-/// An admission request whose assertion is zeroized when it drops, a panic's unwinding included.
-struct AdmitRequestGuard(AccountAdmitRequest);
-
-impl Drop for AdmitRequestGuard {
-    fn drop(&mut self) {
-        self.0.assertion_json.zeroize();
-    }
-}
-
-fn guard<T>(
-    shutdown: Option<&AtomicBool>,
-    f: impl FnOnce() -> Result<T, PenServiceError>,
-) -> Result<T, PenServiceError> {
-    match std::panic::catch_unwind(AssertUnwindSafe(f)) {
-        Ok(res) => res,
-        // A panic while the runtime is being shut down is the shutdown, not a fault to latch on.
-        Err(_) if shutdown.is_some_and(|s| s.load(Ordering::Acquire)) => Err(shut_down()),
-        Err(_) => Err(fault("panic caught at the FFI boundary")),
-    }
-}
-
-// ---- The service ----
-
-#[derive(Default)]
-struct Tables {
-    runtime: Option<Runtime>,
-    shutdown: bool,
-    pairings: HashMap<String, Arc<ServicePair>>,
-    rooms: HashMap<String, Arc<AccountRoomSub>>,
-}
-
-struct Inner {
-    config: PenPairingConfig,
-    tables: Mutex<Tables>,
-    winners: Arc<RelayWinnerCache>,
-    /// Wakes every in-flight dial and blocking call at shutdown (with `canceled`).
-    cancel: Notify,
-    canceled: AtomicBool,
-    next_id: AtomicU64,
-}
-
-impl Inner {
-    fn tables(&self) -> MutexGuard<'_, Tables> {
-        // Nothing panics while holding the lock, and every table stays consistent at each step.
-        self.tables.lock().unwrap_or_else(|e| e.into_inner())
-    }
-}
-
 /// The pairing group's services for one native module instance.
 #[derive(uniffi::Object)]
 pub struct PenPairingService {
@@ -186,217 +146,6 @@ pub struct PenPairingService {
 impl Drop for PenPairingService {
     fn drop(&mut self) {
         self.close_all();
-    }
-}
-
-impl PenPairingService {
-    fn channel(&self) -> ChannelTag {
-        self.inner.config.channel.into()
-    }
-
-    fn login_policy(&self) -> LoginPolicy {
-        LoginPolicy {
-            allow_loopback_http: self.inner.config.allow_loopback,
-        }
-    }
-
-    fn credential_policy(&self) -> RelayCredentialPolicy {
-        RelayCredentialPolicy {
-            channel: self.channel(),
-            allow_loopback_http: self.inner.config.allow_loopback,
-        }
-    }
-
-    fn next_id(&self, prefix: &str) -> String {
-        format!(
-            "{prefix}-{}",
-            self.inner.next_id.fetch_add(1, Ordering::Relaxed) + 1
-        )
-    }
-
-    fn guarded<T>(
-        &self,
-        f: impl FnOnce() -> Result<T, PenServiceError>,
-    ) -> Result<T, PenServiceError> {
-        // After shutdown every call fails the same way, whatever its arguments name.
-        if self.inner.canceled.load(Ordering::Acquire) {
-            return Err(shut_down());
-        }
-        guard(Some(&self.inner.canceled), f)
-    }
-
-    /// The runtime handle, made on first use; refused after shutdown.
-    fn handle(&self) -> Result<Handle, PenServiceError> {
-        let mut t = self.inner.tables();
-        if t.shutdown {
-            return Err(shut_down());
-        }
-        if let Some(rt) = &t.runtime {
-            return Ok(rt.handle().clone());
-        }
-        let rt = RuntimeBuilder::new_multi_thread()
-            .worker_threads(2)
-            .thread_name("goat-pen-pairing")
-            .enable_all()
-            .build()
-            .map_err(|_| fault("the runtime could not start"))?;
-        let handle = rt.handle().clone();
-        t.runtime = Some(rt);
-        Ok(handle)
-    }
-
-    /// Run `fut` to its end on the service runtime from this (non-runtime) thread; shutdown ends it early.
-    fn block<T>(
-        &self,
-        fut: impl Future<Output = Result<T, PenServiceError>>,
-    ) -> Result<T, PenServiceError> {
-        if Handle::try_current().is_ok() {
-            return Err(fault("called from inside an async runtime"));
-        }
-        let handle = self.handle()?;
-        let inner = &self.inner;
-        handle.block_on(async {
-            let stop = inner.cancel.notified();
-            tokio::pin!(stop);
-            stop.as_mut().enable();
-            if inner.canceled.load(Ordering::Acquire) {
-                return Err(shut_down());
-            }
-            tokio::select! {
-                biased;
-                () = &mut stop => Err(shut_down()),
-                r = fut => r,
-            }
-        })
-    }
-
-    fn dial_options(
-        &self,
-        dial: &PenServiceDial,
-        key: &str,
-    ) -> Result<(PenDialOptions, PenIdentity), PenServiceError> {
-        if !one_line(&dial.node_id) {
-            return Err(invalid("node id"));
-        }
-        let remote = decode_key_32(&dial.remote_noise_pub_b64, "machine noise key")?;
-        let identity = identity_from_key(key)?;
-        if dial.relays.iter().any(|r| !one_line(r)) {
-            return Err(invalid("relay"));
-        }
-        if dial.direct.len() > MAX_PEN_SERVICE_DIRECT as usize
-            || dial.direct.iter().any(|d| !one_line(d))
-        {
-            return Err(invalid("direct address"));
-        }
-        if dial.relays.is_empty() && dial.direct.is_empty() {
-            return Err(invalid("route (a relay or a direct address is required)"));
-        }
-        let timeout = timeout_of(dial.timeout_ms)?;
-        let service = match dial.service.trim() {
-            "" => "goat2".to_owned(),
-            s if one_line(s) => s.to_owned(),
-            _ => return Err(invalid("service")),
-        };
-        let config = &self.inner.config;
-        Ok((
-            PenDialOptions {
-                channel: self.channel(),
-                node_id: dial.node_id.trim().to_owned(),
-                remote_noise_pub: *remote,
-                relays: dial.relays.iter().map(|r| r.trim().to_owned()).collect(),
-                direct: dial.direct.iter().map(|d| d.trim().to_owned()).collect(),
-                service,
-                ws_path: "/ws".to_owned(),
-                pq_mode: PqMode::from(config.pq_mode),
-                offer_rekey: true,
-                ask_refusal: true,
-                timeout,
-                allow_loopback_direct: config.allow_loopback,
-                enforce_relay_allowlist: config.enforce_relay_allowlist,
-                fallback_relays: Vec::new(),
-            },
-            identity,
-        ))
-    }
-
-    fn pairing(&self, id: &str) -> Result<Arc<ServicePair>, PenServiceError> {
-        self.inner
-            .tables()
-            .pairings
-            .get(id)
-            .cloned()
-            .ok_or_else(|| PenServiceError::new(codes::PAIR_REQUEST, "pairing: unknown pairing"))
-    }
-
-    fn room(&self, id: &str) -> Result<Arc<AccountRoomSub>, PenServiceError> {
-        self.inner
-            .tables()
-            .rooms
-            .get(id)
-            .cloned()
-            .ok_or_else(|| PenServiceError::new(codes::ACCOUNT_ROOM, "account room: unknown room"))
-    }
-
-    /// Release every stream and room and stop the runtime (idempotent). Nothing is called under the lock.
-    fn close_all(&self) {
-        let (runtime, pairings, rooms) = {
-            let mut t = self.inner.tables();
-            t.shutdown = true;
-            (
-                t.runtime.take(),
-                std::mem::take(&mut t.pairings),
-                std::mem::take(&mut t.rooms),
-            )
-        };
-        self.inner.canceled.store(true, Ordering::Release);
-        self.inner.cancel.notify_waiters();
-        for pair in pairings.into_values() {
-            pair.close();
-        }
-        for room in rooms.into_values() {
-            room.stop();
-        }
-        if let Some(rt) = runtime {
-            shutdown_runtime(rt);
-        }
-    }
-}
-
-/// Move the phone key out of a dial into a buffer zeroized on drop.
-fn take_dial_key(mut dial: PenServiceDial) -> (PenServiceDial, Zeroizing<String>) {
-    let key = Zeroizing::new(std::mem::take(&mut dial.local_noise_key_b64));
-    (dial, key)
-}
-
-fn shutdown_runtime(rt: Runtime) {
-    // Never shut a runtime down from one of its own workers (Tokio panics), and never make the caller wait on it.
-    let _ = std::thread::Builder::new()
-        .name("goat-pen-pairing-drop".into())
-        .spawn(move || rt.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT));
-}
-
-/// Forwards a room's events to the foreign sink under its room id; a failing or panicking sink is contained.
-struct RoomEvents {
-    room_id: String,
-    sink: Arc<dyn PenAccountRoomEvents>,
-}
-
-impl RoomEvents {
-    fn call(&self, f: impl FnOnce(&dyn PenAccountRoomEvents, String)) {
-        let _ = std::panic::catch_unwind(AssertUnwindSafe(|| f(&*self.sink, self.room_id.clone())));
-    }
-}
-
-impl AccountRoomListener for RoomEvents {
-    fn on_presence(&self, snapshot_json: String) {
-        self.call(|s, id| s.on_presence(id, snapshot_json));
-    }
-    fn on_state(&self, state: String) {
-        self.call(|s, id| s.on_state(id, state));
-    }
-    fn on_error(&self, message: String) {
-        let message = safe_room_event_message(&message);
-        self.call(|s, id| s.on_error(id, message));
     }
 }
 
@@ -430,6 +179,12 @@ impl PenPairingService {
         let (dial, dial_key) = take_dial_key(dial);
         let invite_secret_b64 = Zeroizing::new(invite_secret_b64);
         self.guarded(|| {
+            if self.inner.tables().pairings.len() >= MAX_OPEN_PAIRINGS {
+                return Err(PenServiceError::new(
+                    codes::PAIR_REQUEST,
+                    "pairing: too many open pairing streams",
+                ));
+            }
             let secret = decode_key_32(&invite_secret_b64, "invite secret")?;
             let (opts, identity) = self.dial_options(&dial, &dial_key)?;
             let inner = &self.inner;
@@ -459,6 +214,14 @@ impl PenPairingService {
                 drop(t);
                 pair.close();
                 return Err(shut_down());
+            }
+            if t.pairings.len() >= MAX_OPEN_PAIRINGS {
+                drop(t);
+                pair.close();
+                return Err(PenServiceError::new(
+                    codes::PAIR_REQUEST,
+                    "pairing: too many open pairing streams",
+                ));
             }
             t.pairings.insert(opened.pairing_id.clone(), pair);
             Ok(opened)
@@ -811,6 +574,12 @@ impl PenPairingService {
         let (room_key_b64, entitlement) =
             (Zeroizing::new(room_key_b64), Zeroizing::new(entitlement));
         self.guarded(|| {
+            if self.inner.tables().rooms.len() >= MAX_OPEN_ACCOUNT_ROOMS {
+                return Err(PenServiceError::new(
+                    codes::ACCOUNT_ROOM,
+                    "account room: too many open rooms",
+                ));
+            }
             let identity = identity_from_key(&noise_key_b64)?;
             let room_key = decode_room_key(&room_key_b64).map_err(|_| invalid("room key"))?;
             let handle = self.handle()?;
@@ -837,6 +606,14 @@ impl PenPairingService {
                 drop(t);
                 sub.stop();
                 return Err(shut_down());
+            }
+            if t.rooms.len() >= MAX_OPEN_ACCOUNT_ROOMS {
+                drop(t);
+                sub.stop();
+                return Err(PenServiceError::new(
+                    codes::ACCOUNT_ROOM,
+                    "account room: too many open rooms",
+                ));
             }
             t.rooms.insert(room_id.clone(), sub);
             Ok(room_id)
@@ -960,3 +737,7 @@ impl PenPairingService {
         });
     }
 }
+
+#[cfg(test)]
+#[path = "pen_pairing_ffi_tests.rs"]
+mod bounds_tests;

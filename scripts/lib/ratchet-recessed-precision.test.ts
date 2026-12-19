@@ -11,6 +11,8 @@ import {
   isRecessedPrecisionWebSource,
   listRecessedPrecisionWebFiles,
   measureRecessedPrecisionRatchet,
+  stripCssComments,
+  stripTsComments,
 } from "./ratchet-recessed-precision.ts";
 
 const repoRoot = NodePath.resolve(NodePath.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -119,6 +121,69 @@ test("recessed-precision ratchet flags INV-07 <12px numeric, string, Tailwind, a
     cssFindings.map((f) => f.line),
     [1],
   );
+});
+
+test("recessed-precision TS prefilter still flags comment-split tokens and keeps comment-only mentions ignored", () => {
+  const split = [
+    "const a = { fontSize /* ok */ : 10 };",
+    'const b = { borderLeft /* ok */ : "2px solid red" };',
+    'const c = { backdropFilter /* ok */ : "blur(4px)" };',
+    "const d = { fontSize // ok",
+    "  : 11 };",
+  ].join("\n");
+  assert.deepEqual(
+    analyzeRecessedPrecisionFile("apps/web/src/composer/Split.tsx", split).map((f) => [f.line, f.detail]),
+    [
+      [2, "INV-02 inline borderLeft 2-4px stripe: borderLeft : \"2px"],
+      [3, "INV-06 inline backdropFilter blur: backdropFilter : \"blur("],
+      [1, "INV-07 inline numeric fontSize < 12: fontSize : 10"],
+      [4, "INV-07 inline numeric fontSize < 12: fontSize : 11"],
+    ],
+  );
+
+  // One file per TS pattern, each holding a single prefilter anchor, so dropping any anchor fails here.
+  const isolated: ReadonlyArray<readonly [string, string]> = [
+    ["apps/web/src/a/A.tsx", 'const a = "border-l-2";'],
+    ["apps/web/src/a/A.tsx", 'const a = { borderLeft /* x */ : "2px solid red" };'],
+    ["apps/web/src/a/A.tsx", 'const a = "shadow-[inset_2px_0_0_red]";'],
+    ["apps/web/src/a/A.tsx", 'const a = "backdrop-blur-sm";'],
+    ["apps/web/src/a/A.tsx", 'const a = "[backdrop-filter:blur(2px)]";'],
+    ["apps/web/src/a/A.tsx", 'const a = { backdropFilter /* x */ : "blur(2px)" };'],
+    ["apps/web/src/a/A.tsx", 'const a = { WebkitBackdropFilter: "blur(2px)" };'],
+    ["apps/web/src/a/A.tsx", 'const a = "text-[10px]";'],
+    ["apps/web/src/a/A.tsx", "const a = { fontSize /* x */ : 10 };"],
+    ["apps/web/src/a/A.tsx", "const a = {\n  fontSize:\n    /* x */ 10,\n};"],
+    ["apps/web/src/a/A.tsx", "const a = { fontSize: 10 /* x */, b: 1 };"],
+    ["apps/web/src/a/A.tsx", "const a = { fontSize: 10 // x\n};"],
+    ["apps/web/src/a/A.tsx", "const a = { fontSize: '10px' };"],
+    ["apps/web/src/a/A.tsx", "const a = { fontSize /* x */ : '10px' };"],
+    ["apps/web/src/a/A.tsx", "const a = `.x { font-size: 9px }`;"],
+    ["apps/web/src/components/solar/index.tsx", 'import * as solar from "./solar.generated";\nexport const g = solar.ghost;'],
+    ["apps/web/src/components/ui/button.tsx", 'const c = "will-change-transform";'],
+    ["apps/web/src/components/ui/input.tsx", 'const c = "transition-shadow";'],
+    ["apps/web/src/components/ui/input.tsx", 'const c = "transition-[box-shadow]";'],
+  ];
+  for (const [file, source] of isolated) {
+    assert.equal(analyzeRecessedPrecisionFile(file, source).length, 1, source);
+  }
+
+  const commentOnly = [
+    "// border-l-2",
+    '/* borderLeft: "2px" fontSize: 10 text-[10px] backdrop-blur-sm will-change transition-shadow */',
+    "export const x = <p>{/* font-size: 9px */}ok</p>;",
+  ].join("\n");
+  assert.deepEqual(analyzeRecessedPrecisionFile("apps/web/src/components/ui/Comment.tsx", commentOnly), []);
+  assert.deepEqual(analyzeRecessedPrecisionFile("apps/web/src/sidebar/Plain.tsx", "export const y = <p>{value}</p>;\n"), []);
+});
+
+test("recessed-precision comment strippers return comment-free text unchanged and still blank empty JSX expression trivia", () => {
+  const plain = "export const a = <p>{ }</p>;\nconst b = 'x';\n";
+  assert.equal(stripTsComments(plain, "apps/web/src/a.tsx"), plain);
+  assert.equal(stripCssComments(".a { color: red; }\n"), ".a { color: red; }\n");
+  // An empty JsxExpression is blanked wholesale, so non-space trivia inside it changes even without comments.
+  assert.equal(stripTsComments("const a = <p>{\t}</p>;", "apps/web/src/a.tsx"), "const a = <p>{ }</p>;");
+  assert.equal(stripTsComments("const a = <p>{\r\n}</p>;", "apps/web/src/a.tsx"), "const a = <p>{ \n}</p>;");
+  assert.equal(stripTsComments("const a = 1; // c\nconst b = 2;", "apps/web/src/a.ts"), "const a = 1;     \nconst b = 2;");
 });
 
 test("recessed-precision ratchet flags INV-09 forbidden solar.* bindings (dot and bracket) in any solar.generated consumer", () => {

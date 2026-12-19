@@ -1,0 +1,359 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tab_bots">Боты</string>
+    <string name="tab_threads">Треды</string>
+    <string name="tab_inbox">Входящие</string>
+    <string name="tab_library">Библиотека</string>
+    <string name="action_new_thread">Новый тред</string>
+    <string name="action_pair_machine">Связать компьютер</string>
+    <string name="action_open_account">Аккаунт и подключения</string>
+    <string name="action_back">Назад</string>
+
+    <!-- Common Actions -->
+    <string name="action_send">Отправить</string>
+    <string name="action_cancel">Отмена</string>
+    <string name="action_save">Сохранить</string>
+    <string name="action_delete">Удалить</string>
+    <string name="action_retry">Повторить</string>
+    <string name="action_refresh">Обновить</string>
+    <string name="action_search">Поиск</string>
+    <string name="action_copy">Копировать</string>
+    <string name="action_share">Поделиться</string>
+    <string name="action_close">Закрыть</string>
+    <string name="action_done">Готово</string>
+    <string name="action_edit">Изменить</string>
+    <string name="action_add">Добавить</string>
+    <string name="action_remove">Удалить</string>
+    <string name="action_confirm">Подтвердить</string>
+    <string name="action_continue">Продолжить</string>
+    <string name="action_connect">Подключить</string>
+    <string name="action_disconnect">Отключить</string>
+    <string name="action_dismiss">Скрыть</string>
+    <string name="action_undo">Отменить</string>
+    <string name="action_open">Открыть</string>
+    <string name="action_apply">Применить</string>
+
+    <!-- Common States & Errors -->
+    <string name="common_loading">Загрузка</string>
+    <string name="common_offline">Оффлайн</string>
+    <string name="common_online">В сети</string>
+    <string name="common_error">Ошибка</string>
+    <string name="common_copied">Скопировано</string>
+    <string name="common_saved">Сохранённое</string>
+    <string name="common_all">Все</string>
+    <string name="common_none">Нет</string>
+    <string name="common_unknown">Неизвестно</string>
+    <string name="common_today">Сегодня</string>
+    <string name="common_yesterday">Вчера</string>
+    <string name="common_just_now">только что</string>
+    <string name="common_active">Активна</string>
+    <string name="common_current">Текущий</string>
+    <string name="error_generic">Произошла ошибка.</string>
+    <string name="error_with_message">Ошибка: %1$s</string>
+    <string name="error_access_denied">Доступ запрещён</string>
+    <string name="error_expired">Истекло</string>
+    <string name="error_failed">Сбой</string>
+    <string name="error_computer_offline">Компьютер не в сети</string>
+    <string name="error_host_unreachable">Компьютер недоступен или в режиме сна</string>
+    <string name="error_check_connection">Проверьте подключение к хосту и повторите попытку.</string>
+    <string name="error_request_timed_out">Время ожидания запроса истекло.</string>
+    <string name="error_not_found">Не найдено</string>
+
+    <!-- Threads -->
+    <string name="threads_title">Треды</string>
+    <string name="threads_search_placeholder">Поиск по тредам</string>
+    <string name="threads_all_hosts">Все хосты</string>
+    <string name="threads_pinned">Закреплённые</string>
+    <string name="threads_archived">В архиве</string>
+    <string name="threads_archived_title">Архивные треды</string>
+    <string name="threads_archived_count">В архиве (%1$d)</string>
+    <string name="threads_unread">Не прочитано</string>
+    <string name="threads_empty">Тредов пока нет</string>
+    <string name="threads_open">Открыть ветку</string>
+    <string name="threads_archive">Архив</string>
+    <string name="threads_unarchive">Разархивировать</string>
+    <string name="threads_pin">Закрепить</string>
+    <string name="threads_unpin">Открепить</string>
+    <string name="threads_load_more">Загрузить ещё</string>
+    <string name="threads_latest">Последняя</string>
+    <string name="threads_on_host">Тред на %1$s</string>
+    <string name="threads_streaming_response">Потоковая передача ответа</string>
+
+    <!-- Bots -->
+    <string name="bots_title">Боты</string>
+    <string name="bots_all">Все боты</string>
+    <string name="bots_shared">Общий</string>
+    <string name="bots_new">Новый бот</string>
+    <string name="bots_add_custom">Добавить своего бота</string>
+    <string name="bots_activity">Активность ботов</string>
+    <string name="bots_name_label">Бот: %1$s</string>
+    <string name="bots_bindings_count">Привязки ботов (%1$d)</string>
+    <string name="bots_alerts_on_host">Оповещения ботов на %1$s</string>
+    <string name="bots_quick_prompt">Быстрый запрос</string>
+    <string name="bots_quick_starters">Быстрый старт</string>
+    <string name="bots_status_idle">Простаивает</string>
+    <string name="bots_status_running">Выполняется</string>
+
+    <!-- Inbox -->
+    <string name="inbox_title">Входящие</string>
+    <string name="inbox_needs_you">Требуется ваше участие</string>
+    <string name="inbox_snoozed">Отложено</string>
+    <string name="inbox_approve">Одобрить</string>
+    <string name="inbox_deny">Отклонить</string>
+    <string name="inbox_answer">Ответить</string>
+    <string name="inbox_answer_to_continue">Ответьте, чтобы продолжить</string>
+    <string name="inbox_snooze">Отложить</string>
+    <string name="inbox_unsnooze">Отменить откладывание</string>
+    <string name="inbox_mark_read">Отметить прочитанным</string>
+    <string name="inbox_mark_all_read">Отметить все как прочитанные</string>
+    <string name="inbox_approval_needed">Требуется подтверждение</string>
+    <string name="inbox_approval_needed_on_host">Требуется подтверждение на %1$s.</string>
+    <string name="inbox_awaiting_approval">Ожидает одобрения</string>
+    <string name="inbox_write_answer_placeholder">Напишите ответ…</string>
+    <string name="inbox_inspect_live_run">Открыть активный запуск</string>
+    <string name="inbox_requires_biometric">Требуется Face ID</string>
+
+    <!-- Library -->
+    <string name="library_title">Библиотека</string>
+    <string name="library_workspace_title">Библиотека рабочей области</string>
+    <string name="library_connected_machines">Подключённые машины</string>
+    <string name="library_connected">Подключено</string>
+    <string name="library_clear_cache">Очистить кэш</string>
+    <string name="library_clear_caches">Очистить кэши</string>
+    <string name="library_clear_cached_data_size">Очистить %1$s кэшированных данных</string>
+    <string name="library_switch_manage">Переключить / Управлять</string>
+    <string name="library_no_paired_machines">Пока нет сопряжённых машин. Подключите компьютер, чтобы синхронизировать ботов и треды.</string>
+
+    <!-- Pairing -->
+    <string name="pairing_title">Сопряжение хоста GOAT 2</string>
+    <string name="pairing_add_host">Добавить хост</string>
+    <string name="pairing_scan_qr">Сканировать QR-код</string>
+    <string name="pairing_paste_link">Вставить ссылку сопряжения</string>
+    <string name="pairing_code_label">Код сопряжения</string>
+    <string name="pairing_code_value">Код: %1$s</string>
+    <string name="pairing_expired">Ссылка или код сопряжения истекли</string>
+    <string name="pairing_checking_status">Проверка статуса подключения…</string>
+    <string name="pairing_cancel">Отменить сопряжение</string>
+    <string name="pairing_connect_via_link">Подключить по ссылке</string>
+    <string name="pairing_connect_with_code">Подключить по коду</string>
+    <string name="pairing_remove_host">Удалить хост</string>
+    <string name="pairing_retry_migration">Повторить перенос</string>
+
+    <!-- Composer -->
+    <string name="composer_placeholder">Ответить, @упоминание или /команда</string>
+    <string name="composer_stop">Стоп</string>
+    <string name="composer_attachments">Вложения</string>
+    <string name="composer_attach_file">Прикрепить файл</string>
+    <string name="composer_settings_title">Настройки ввода</string>
+    <string name="composer_offline_outbox">Офлайн · Исходящие</string>
+    <string name="composer_cancel_queued">Отменить сообщение в очереди</string>
+    <string name="composer_copy_code_block">Копировать блок кода</string>
+    <string name="composer_queued_notice">Сообщение ждёт и выполняется после окончания текущего хода.</string>
+    <string name="composer_queue_failed">Не удалось поставить сообщение в очередь. Попробуйте снова.</string>
+
+    <!-- Model Picker -->
+    <string name="model_picker_model">Модель</string>
+    <string name="model_picker_choose_model">Выбрать модель</string>
+    <string name="model_picker_effort">Усилие</string>
+    <string name="model_picker_reasoning_effort">Уровень рассуждений</string>
+    <string name="model_picker_execution_mode">Режим выполнения</string>
+    <string name="model_picker_runtime_mode">Режим выполнения</string>
+    <string name="model_picker_provider">Провайдер</string>
+    <string name="model_picker_all_providers">Все провайдеры</string>
+    <string name="model_picker_default">По умолчанию</string>
+    <string name="model_picker_backup_models">Резервные модели</string>
+    <string name="model_picker_effort_low">Низкий</string>
+    <string name="model_picker_effort_medium">Средний</string>
+    <string name="model_picker_effort_high">Высокий</string>
+
+    <!-- Usage -->
+    <string name="usage_title">Использование</string>
+    <string name="usage_tokens">Токены</string>
+    <string name="usage_cached_input">Кэшированный ввод</string>
+    <string name="usage_cache_read">Чтение кэша</string>
+    <string name="usage_cache_write">Запись кэша</string>
+    <string name="usage_cache_savings">Экономия кэша</string>
+    <string name="usage_cost">Стоимость</string>
+    <string name="usage_session">Сессия</string>
+    <string name="usage_across_sessions">За %1$d сессий</string>
+    <string name="usage_cached_copy_time">Сохранённая копия · %1$s</string>
+    <string name="usage_resets_time">Сброс: %1$s</string>
+    <string name="usage_context_window">Контекстное окно</string>
+
+    <!-- Diff Viewer -->
+    <string name="diff_title">Просмотр изменений</string>
+    <string name="diff_copy_hunk">Копировать фрагмент</string>
+    <string name="diff_refresh">Обновить diff</string>
+    <string name="diff_no_changes">Без изменений</string>
+    <string name="diff_binary_badge">Бинарный</string>
+    <string name="diff_unified">Единый</string>
+    <string name="diff_split">Разделённый</string>
+    <string name="diff_files_changed_count">Изменено файлов: %1$d</string>
+
+    <!-- Files Browser -->
+    <string name="files_title">Файлы</string>
+    <string name="files_refresh">Обновить файлы</string>
+    <string name="files_search_placeholder">Поиск файлов</string>
+    <string name="files_copy_path">Копировать путь</string>
+    <string name="files_too_large_preview">Сохранённый оригинал слишком велик для предпросмотра.</string>
+    <string name="files_close_preview">Закрыть предпросмотр файла</string>
+    <string name="files_empty_directory">Пустой каталог</string>
+
+    <!-- Terminal -->
+    <string name="terminal_title">Терминал</string>
+    <string name="terminal_command">Команда</string>
+    <string name="terminal_new_session">Новая сессия терминала</string>
+    <string name="terminal_clear_scrollback">Очистить буфер вывода</string>
+    <string name="terminal_scrollback_cleared">Буфер очищен. Введите команду ниже.</string>
+    <string name="terminal_kill_session">Завершить сессию</string>
+    <string name="terminal_run_command_placeholder">Выполнить команду оболочки…</string>
+    <string name="terminal_run">Запустить</string>
+
+    <!-- Pull Requests -->
+    <string name="pr_title">Пул-реквесты</string>
+    <string name="pr_status_open">Открыть</string>
+    <string name="pr_status_merged">Слит</string>
+    <string name="pr_status_closed">Закрыт</string>
+    <string name="pr_status_draft">Черновик</string>
+    <string name="pr_checks_passed">Проверки пройдены</string>
+    <string name="pr_checks_failed">Проверки не пройдены</string>
+    <string name="pr_merge">Слить</string>
+    <string name="pr_actions">Действия</string>
+    <string name="pr_approve_and_send">Одобрить и отправить</string>
+    <string name="pr_refresh_before_merge">Обновите стек перед слиянием.</string>
+    <string name="pr_request_changes">Запросить изменения</string>
+    <string name="pr_no_checks">Проверки ещё не поступали.</string>
+    <string name="pr_no_comments">Комментариев к ревью пока нет.</string>
+
+    <!-- Git Write -->
+    <string name="gitwrite_title">Операции Git</string>
+    <string name="gitwrite_branch">Ветка</string>
+    <string name="gitwrite_worktree">Рабочее дерево</string>
+    <string name="gitwrite_create_worktree">Создать worktree</string>
+    <string name="gitwrite_commit">Фиксация</string>
+    <string name="gitwrite_commit_message">Сообщение коммита</string>
+    <string name="gitwrite_discard_changes">Отменить изменения</string>
+    <string name="gitwrite_branches_worktrees">Ветки и рабочие деревья</string>
+    <string name="gitwrite_switch_branch">Переключить ветку</string>
+    <string name="gitwrite_create_branch">Создать ветку</string>
+    <string name="gitwrite_amend_commit">Изменить предыдущий коммит</string>
+    <string name="gitwrite_staged_changes">Индексированные изменения</string>
+    <string name="gitwrite_working_tree">Рабочее дерево</string>
+    <string name="gitwrite_applying_change">Применение изменений Git…</string>
+
+    <!-- Notes -->
+    <string name="notes_title">Заметки</string>
+    <string name="notes_preview">Просмотр</string>
+    <string name="notes_delete">Удалить заметку</string>
+    <string name="notes_empty">Заметок пока нет</string>
+    <string name="notes_new">Новая заметка</string>
+    <string name="notes_title_placeholder">Заголовок заметки</string>
+    <string name="notes_body_placeholder">Текст в Markdown</string>
+    <string name="notes_add_tag">Добавить тег</string>
+    <string name="notes_revision_conflict">Обнаружен конфликт версий</string>
+    <string name="notes_nothing_to_preview">Пока нечего показывать в предпросмотре.</string>
+
+    <!-- Memory -->
+    <string name="memory_title">Память</string>
+    <string name="memory_plural">Воспоминания</string>
+    <string name="memory_refresh">Обновить память</string>
+    <string name="memory_read_only">Только чтение</string>
+    <string name="memory_edit">Редактировать память</string>
+    <string name="memory_field_title">Заголовок</string>
+    <string name="memory_search_placeholder">Поиск по памяти</string>
+    <string name="memory_incomplete_search">Неполный поиск по памяти</string>
+    <string name="memory_retry_scan">Повторить сканирование</string>
+    <string name="memory_tags_label">Теги</string>
+
+    <!-- Media Studio -->
+    <string name="media_studio_title">Медиастудия</string>
+    <string name="media_studio_prompt">Промпт</string>
+    <string name="media_studio_generate">Сгенерировать</string>
+    <string name="media_studio_kind_image">Изображение</string>
+    <string name="media_studio_kind_video">Видео</string>
+    <string name="media_studio_kind_audio">Аудио</string>
+    <string name="media_studio_aspect_ratio">Соотношение сторон</string>
+    <string name="media_studio_generating">Генерация…</string>
+    <string name="media_studio_gallery">Галерея</string>
+    <string name="media_studio_active_jobs">Активные задачи</string>
+    <string name="media_studio_asset_preview">Предпросмотр ресурса</string>
+    <string name="media_studio_delete_asset">Удалить ресурс</string>
+
+    <!-- Live View -->
+    <string name="live_view_title">Живой просмотр</string>
+    <string name="live_view_badge_live">В сети</string>
+    <string name="live_view_take_control">Перехватить управление</string>
+    <string name="live_view_emergency_stop">Экстренная остановка</string>
+    <string name="live_view_forward">Вперёд</string>
+    <string name="live_view_access_on_machine">Живой доступ к %1$s</string>
+    <string name="live_view_controlling_target">Управление: %1$s</string>
+    <string name="live_view_not_enabled">Управление в реальном времени не включено на этом хосте.</string>
+    <string name="live_view_release">Освободить</string>
+    <string name="live_view_redacted_input">Скрытый ввод</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Настройки</string>
+    <string name="settings_appearance">Оформление</string>
+    <string name="settings_theme_light">Светлая</string>
+    <string name="settings_theme_dark">Тёмная</string>
+    <string name="settings_theme_system">Системная</string>
+    <string name="settings_language">Язык</string>
+    <string name="settings_privacy">Конфиденциальность</string>
+    <string name="settings_account">Аккаунт</string>
+    <string name="settings_sign_out">Выйти</string>
+    <string name="settings_sign_in">Войти</string>
+    <string name="settings_interface">Интерфейс</string>
+    <string name="settings_options">Параметры</string>
+    <string name="settings_decisions">Решения</string>
+    <string name="settings_lock_screen_privacy">Приватность на экране блокировки</string>
+    <string name="settings_protected_apps">Защищённые приложения</string>
+    <string name="settings_privacy_and_security">Конфиденциальность и безопасность</string>
+
+    <!-- Machines -->
+    <string name="machines_title">Компьютеры</string>
+    <string name="machines_all">Все компьютеры</string>
+    <string name="machines_choose">Выберите компьютер</string>
+    <string name="machines_home">Домой</string>
+    <string name="machines_reconnect">Переподключить</string>
+    <string name="machines_forget">Забыть</string>
+    <string name="machines_connecting">Подключение…</string>
+    <string name="machines_connections_title">Машины и подключения</string>
+    <string name="machines_set_home">Сделать основной</string>
+    <string name="machines_re_add">Добавить снова</string>
+    <string name="machines_recently_forgotten">Недавно удалённые</string>
+
+    <!-- Fleet Control -->
+    <string name="fleet_title">Флот</string>
+    <string name="fleet_control_title">Управление ботами и флотом</string>
+    <string name="fleet_run_now">Запустить сейчас</string>
+    <string name="fleet_pause">Приостановить</string>
+    <string name="fleet_resume">Продолжить</string>
+    <string name="fleet_schedule">Расписание</string>
+    <string name="fleet_scheduled_tasks">Запланированные задачи</string>
+    <string name="fleet_load_tasks_failed">Не удалось загрузить запланированные задачи.</string>
+    <string name="fleet_last_run">Последний запуск</string>
+    <string name="fleet_active_bots">Активные боты</string>
+    <string name="fleet_scheduled_runs">Запланированные запуски</string>
+
+    <!-- Notifications -->
+    <string name="notifications_title">Уведомления</string>
+    <string name="notifications_allow">Разрешить уведомления</string>
+    <string name="notifications_enable">Включить уведомления</string>
+    <string name="notifications_system_settings_hint">Разрешите уведомления для GOAT в системных настройках.</string>
+    <string name="notifications_quiet_hours">Тихие часы</string>
+    <string name="notifications_bypass_quiet_hours">Срочные запросы обходят тихие часы</string>
+    <string name="notifications_delivery_quiet_hours">Доставка и тихие часы</string>
+    <string name="notifications_empty">Нет уведомлений</string>
+
+    <!-- Diagnostics -->
+    <string name="diagnostics_title">Диагностика</string>
+    <string name="diagnostics_copy">Копировать диагностику</string>
+    <string name="diagnostics_crash_log_unavailable">Журнал сбоев недоступен</string>
+    <string name="diagnostics_version">Версия</string>
+    <string name="diagnostics_delete_versions_confirm">Удалить %1$s и его версии (%2$d)?</string>
+    <string name="diagnostics_runtime_health">Состояние среды и подключения</string>
+    <string name="diagnostics_volatile_cache">Временный кэш и хранилище</string>
+    <string name="diagnostics_clear_volatile_cache">Очистить временный кэш</string>
+    <string name="diagnostics_export_bundle">Экспортировать пакет</string>
+    <string name="diagnostics_no_recent_logs">Нет недавних записей журнала диагностики.</string>
+</resources>

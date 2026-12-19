@@ -21,9 +21,9 @@ import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.PermMedia
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -50,22 +50,20 @@ internal fun LibrarySectionHeader(title: String) {
     )
 }
 
+/**
+ * Workspace library row. Only navigable destinations (`navigable == true`) are clickable and
+ * display a disclosure chevron (`Audit-N1 P0-7`, `PHIL-04`: non-navigable summary rows stay in
+ * place dimmed without misleading affordances).
+ */
 @Composable
 internal fun LibrarySectionCard(
     section: LibrarySectionSummary,
     selected: Boolean,
-    onClick: () -> Unit,
+    navigable: Boolean,
+    onClick: (() -> Unit)?,
 ) {
     val colors = GoatTheme.colors
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(GoatTokens.CardRadius),
-        color = if (selected) colors.groupedCard else colors.card,
-        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = GoatTokens.MinTouchTarget),
-    ) {
+    val rowContent: @Composable () -> Unit = {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -73,7 +71,10 @@ internal fun LibrarySectionCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            LibrarySectionIcon(sectionId = section.id)
+            LibrarySectionIcon(
+                sectionId = section.id,
+                tint = if (navigable) colors.foreground else colors.foregroundTertiary,
+            )
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -81,14 +82,14 @@ internal fun LibrarySectionCard(
                 Text(
                     text = section.title,
                     style = MaterialTheme.typography.titleMedium,
-                    color = colors.foreground,
+                    color = if (navigable) colors.foreground else colors.foregroundMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = section.subtitle,
                     style = MaterialTheme.typography.bodySmall,
-                    color = colors.foregroundMuted,
+                    color = if (navigable) colors.foregroundMuted else colors.foregroundTertiary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -97,16 +98,41 @@ internal fun LibrarySectionCard(
                 Text(
                     text = count.toString(),
                     style = GoatTokens.TabularNumericStyle,
-                    color = colors.foregroundMuted,
+                    color = if (navigable) colors.foregroundMuted else colors.foregroundTertiary,
                 )
             }
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                contentDescription = null,
-                tint = colors.foregroundTertiary,
-                modifier = Modifier.size(20.dp),
-            )
+            if (navigable) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = colors.foregroundTertiary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
         }
+    }
+
+    if (navigable && onClick != null) {
+        Surface(
+            onClick = onClick,
+            shape = RoundedCornerShape(GoatTokens.CardRadius),
+            color = if (selected) colors.groupedCard else colors.card,
+            border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = GoatTokens.MinTouchTarget),
+            content = rowContent,
+        )
+    } else {
+        Surface(
+            shape = RoundedCornerShape(GoatTokens.CardRadius),
+            color = colors.card,
+            border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = GoatTokens.MinTouchTarget),
+            content = rowContent,
+        )
     }
 }
 
@@ -127,7 +153,7 @@ internal fun ConnectedMachinesCard(
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (hosts.isEmpty()) {
                 Text(
@@ -136,7 +162,10 @@ internal fun ConnectedMachinesCard(
                     color = colors.foregroundMuted,
                 )
             } else {
-                hosts.forEach { host ->
+                hosts.forEachIndexed { index, host ->
+                    if (index > 0) {
+                        HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
+                    }
                     ConnectedMachineRow(
                         host = host,
                         onSwitchHost = { onSwitchHost(host.id) },
@@ -163,6 +192,10 @@ internal fun ConnectedMachinesCard(
     }
 }
 
+/**
+ * Flat divider-separated machine row inside [ConnectedMachinesCard] (`PHIL-01` zero card-in-card,
+ * `PHIL-02` silent healthy online state — badges appear only for exceptions or active designation).
+ */
 @Composable
 private fun ConnectedMachineRow(
     host: HostConnectionSummary,
@@ -171,90 +204,109 @@ private fun ConnectedMachineRow(
     onRemoveHost: () -> Unit,
 ) {
     val colors = GoatTheme.colors
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = if (host.isActive) colors.groupedCard else colors.screen,
-        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+    Column(
         modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Dns,
-                    contentDescription = null,
-                    tint = colors.foreground,
-                    modifier = Modifier.size(18.dp),
+            Icon(
+                imageVector = Icons.Outlined.Dns,
+                contentDescription = null,
+                tint = colors.foreground,
+                modifier = Modifier.size(18.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = host.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.foreground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = host.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = colors.foreground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = host.endpointSummary,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.foregroundMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                GoatSemanticBadge(
-                    label = if (host.isOnline) host.routeKind.label else "Offline",
-                    containerColor = if (host.isOnline) colors.statusOnlineSurface else colors.warningSurface,
-                    contentColor = if (host.isOnline) colors.statusOnline else colors.warning,
+                Text(
+                    text = host.endpointSummary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.foregroundMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (!host.isActive) {
-                    OutlinedButton(
-                        onClick = onSwitchHost,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-                        modifier = Modifier.height(GoatTokens.MinTouchTarget),
-                    ) {
-                        Text(text = "Set active", color = colors.foreground)
-                    }
-                }
-                if (host.isOnline) {
-                    OutlinedButton(
-                        onClick = onDisconnectHost,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-                        modifier = Modifier.height(GoatTokens.MinTouchTarget),
-                    ) {
-                        Text(text = "Disconnect", color = colors.foregroundMuted)
-                    }
-                }
-                OutlinedButton(
-                    onClick = onRemoveHost,
+            when {
+                host.authExpired -> GoatSemanticBadge(
+                    label = "Auth expired",
+                    containerColor = colors.dangerSurface,
+                    contentColor = colors.danger,
+                )
+                !host.isOnline -> GoatSemanticBadge(
+                    label = "Offline",
+                    containerColor = colors.warningSurface,
+                    contentColor = colors.warning,
+                )
+                host.isActive -> GoatSemanticBadge(
+                    label = "Active",
+                    containerColor = colors.groupedCard,
+                    contentColor = colors.foreground,
+                )
+            }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (!host.isActive) {
+                Button(
+                    onClick = onSwitchHost,
                     shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(GoatTokens.BorderWidth, colors.dangerBorder),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.secondarySurface,
+                        contentColor = colors.onSecondarySurface,
+                    ),
+                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
                     modifier = Modifier.height(GoatTokens.MinTouchTarget),
                 ) {
-                    Text(text = "Remove", color = colors.danger)
+                    Text(text = "Set active", color = colors.onSecondarySurface)
                 }
+            }
+            if (host.isOnline) {
+                Button(
+                    onClick = onDisconnectHost,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.secondarySurface,
+                        contentColor = colors.foregroundMuted,
+                    ),
+                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
+                    modifier = Modifier.height(GoatTokens.MinTouchTarget),
+                ) {
+                    Text(text = "Disconnect", color = colors.foregroundMuted)
+                }
+            }
+            Button(
+                onClick = onRemoveHost,
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.dangerSurface,
+                    contentColor = colors.danger,
+                ),
+                elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
+                modifier = Modifier.height(GoatTokens.MinTouchTarget),
+            ) {
+                Text(text = "Remove", color = colors.danger)
             }
         }
     }
 }
 
 @Composable
-private fun LibrarySectionIcon(sectionId: LibrarySectionId) {
-    val tint = GoatTheme.colors.foreground
+private fun LibrarySectionIcon(
+    sectionId: LibrarySectionId,
+    tint: androidx.compose.ui.graphics.Color,
+) {
     when (sectionId) {
         LibrarySectionId.PULL_REQUESTS -> Icon(
             painter = painterResource(R.drawable.ic_goat_pull_requests),

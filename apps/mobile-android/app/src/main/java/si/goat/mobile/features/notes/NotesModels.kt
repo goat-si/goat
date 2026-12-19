@@ -263,6 +263,12 @@ interface NotesClient {
 
     suspend fun upsertRemoteNote(record: NoteRecord): NoteRecord
 
+    /**
+     * Records a locally detected remote divergence conflict without mutating or overwriting the
+     * authoritative remote record. Implementations that do not track client-side conflicts may no-op.
+     */
+    suspend fun recordDetectedConflict(conflict: NoteConflict) {}
+
     suspend fun resolveConflict(
         noteId: String,
         strategy: NoteConflictResolution,
@@ -273,6 +279,24 @@ interface NotesClient {
     ): NoteConflictOutcome
 
     suspend fun deleteNote(noteId: String)
+
+    /**
+     * Revision-guarded delete matching GOAT 1 `baseRevision` semantics.
+     * Never silently degrades to unconditional deletion: default checks the current catalog
+     * version and throws [NotesDomainError.RevisionConflict] on mismatch.
+     */
+    suspend fun deleteNote(noteId: String, expectedVersion: Long) {
+        val current = loadCatalog().firstOrNull { it.noteId == noteId }
+            ?: throw NotesDomainError.NotFound(noteId = noteId)
+        if (current.version != expectedVersion) {
+            throw NotesDomainError.RevisionConflict(
+                noteId = noteId,
+                expectedVersion = expectedVersion,
+                actualVersion = current.version,
+            )
+        }
+        deleteNote(noteId)
+    }
 }
 
 /** Deterministic Mutex-guarded in-memory client implementing [NotesClient] with `expected_version` conflict detection. */
@@ -380,8 +404,18 @@ class PreviewNotesClient(
 
     override suspend fun upsertRemoteNote(record: NoteRecord): NoteRecord = mutex.withLock {
         val normalized = normalizedRecord(record)
+        val existing = recordsById[normalized.noteId]
+        if (existing != null && normalized.version < existing.version) {
+            return@withLock existing
+        }
         recordsById[normalized.noteId] = normalized
         normalized
+    }
+
+    override suspend fun recordDetectedConflict(conflict: NoteConflict) {
+        mutex.withLock {
+            conflictsById[conflict.noteId] = conflict
+        }
     }
 
     override suspend fun resolveConflict(
@@ -469,6 +503,22 @@ class PreviewNotesClient(
             if (recordsById.remove(noteId) == null) {
                 throw NotesDomainError.NotFound(noteId = noteId)
             }
+            conflictsById.remove(noteId)
+        }
+    }
+
+    override suspend fun deleteNote(noteId: String, expectedVersion: Long) {
+        mutex.withLock {
+            if (offline) throw NotesDomainError.Offline
+            val existing = recordsById[noteId] ?: throw NotesDomainError.NotFound(noteId = noteId)
+            if (existing.version != expectedVersion) {
+                throw NotesDomainError.RevisionConflict(
+                    noteId = noteId,
+                    expectedVersion = expectedVersion,
+                    actualVersion = existing.version,
+                )
+            }
+            recordsById.remove(noteId)
             conflictsById.remove(noteId)
         }
     }

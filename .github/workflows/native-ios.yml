@@ -1,0 +1,67 @@
+name: Native iOS
+
+# Fast compile and unit-test check for the native iOS app's SwiftPM package (apps/mobile-ios, no dependencies; every
+# source except the @main app shell in Sources/AppEntry, which Package.swift excludes; owner CI policy 2026-12-19).
+# It lives outside ci.yml because ci.yml runs only for pull requests into goat2/main, while native pull requests also
+# target native trunk branches (a pull request gets the job once its base branch contains this file, since
+# pull_request runs the workflow from the merge commit); the workflow-level paths filter starts no runner when the app
+# is untouched.
+# pull_request, never pull_request_target: the job builds pull request code, so it runs with the pull request's
+# read-only token and no secrets, and no pull request text reaches a shell. Drafts skip until ready_for_review or a
+# ci:run/ci:full label, like the ci.yml fast checks; no other label event runs or cancels a build.
+# Runner: GitHub-hosted xcode-27 (arm64, macOS 27) with Xcode pinned below; never lidge or mac-studio. No cache: the
+# package has no dependencies and a cold run fits the budget.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
+    paths:
+      - 'apps/mobile-ios/**'
+      - '.github/workflows/native-ios.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # Dispatched runs and label events are groups of their own, so a label change never cancels a running build.
+  group: ${{ github.workflow }}-${{ (github.event_name == 'workflow_dispatch' || github.event.action == 'labeled') && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  ios:
+    name: Native iOS build and tests
+    # Drafts and Dependabot PRs skip until a maintainer adds ci:run or ci:full (that label event starts the run; no other
+    # label event runs the job), and a Dependabot PR always skips while DEPENDABOT_PAUSED is 'true'.
+    if: ${{ github.event_name == 'workflow_dispatch' || ((github.event.action != 'labeled' || ((github.event.label.name == 'ci:run' || github.event.label.name == 'ci:full') && (github.event.pull_request.draft || github.event.pull_request.user.login == 'dependabot[bot]'))) && (!github.event.pull_request.draft || (contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full'))) && !(github.event.pull_request.user.login == 'dependabot[bot]' && (vars.DEPENDABOT_PAUSED == 'true' || !(contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full'))))) }}
+    runs-on: xcode-27
+    timeout-minutes: 20
+    env:
+      # Lanes build with Xcode 27.x; 27.2 is the newest release on the image (27.3 is a release candidate there).
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    defaults:
+      run:
+        working-directory: apps/mobile-ios
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+
+      # The package and its tests, warnings as errors. Snapshot tests stay off: they XCTSkip unless
+      # GOAT_*SNAPSHOT_DIR is set.
+      - name: swift build
+        run: swift build --build-tests -Xswiftc -warnings-as-errors
+
+      - name: swift test
+        run: swift test --skip-build
+
+      # swift test runs on the macOS host, which never compiles the canImport(UIKit) code; this builds it for iOS.
+      - name: iOS Simulator build
+        run: >-
+          xcodebuild build -quiet -scheme GoatMobileiOS -destination 'generic/platform=iOS Simulator'
+          -derivedDataPath "$RUNNER_TEMP/derived" SWIFT_TREAT_WARNINGS_AS_ERRORS=YES CODE_SIGNING_ALLOWED=NO

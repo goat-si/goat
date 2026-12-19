@@ -1,4 +1,5 @@
 import java.io.File
+import java.util.zip.ZipFile
 
 plugins {
     alias(libs.plugins.android.application)
@@ -192,3 +193,38 @@ tasks.matching { it.name == "assembleProductionRelease" || it.name == "bundlePro
             }
         }
     }
+
+// The debug-only demo launch (src/debug/java/si/goat/mobile/DemoLaunch.kt) must leave no trace in
+// release: neither the launch extra nor the preview fixtures it boots on may reach the minified APK.
+val demoOnlyReleaseStrings = listOf(
+    "si.goat.mobile.DEMO",
+    "@android-builder",
+    "Android Compose build & verification bot",
+)
+
+tasks.register("verifyPreviewReleaseExcludesDemoLaunch") {
+    group = "verification"
+    description = "Fails when the preview release APK carries the debug demo launch or its fixtures."
+    dependsOn("assemblePreviewRelease")
+    val apkDir = layout.buildDirectory.dir("outputs/apk/preview/release")
+    doLast {
+        val apks = apkDir.get().asFile.listFiles { file -> file.extension == "apk" }.orEmpty()
+        require(apks.isNotEmpty()) { "No preview release APK in ${apkDir.get().asFile}" }
+        apks.forEach { apk ->
+            ZipFile(apk).use { zip ->
+                val dexEntries = zip.entries().asSequence()
+                    .filter { Regex("classes\\d*\\.dex").matches(it.name) }
+                    .toList()
+                require(dexEntries.isNotEmpty()) { "${apk.name} has no classes.dex" }
+                dexEntries.forEach { entry ->
+                    val dexText = String(zip.getInputStream(entry).readBytes(), Charsets.ISO_8859_1)
+                    demoOnlyReleaseStrings.forEach { needle ->
+                        require(!dexText.contains(needle)) {
+                            "${apk.name}/${entry.name} contains the demo-only string '$needle'"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

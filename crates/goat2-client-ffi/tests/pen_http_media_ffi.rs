@@ -7,6 +7,7 @@ mod pen_go_support;
 
 use goat2_client_ffi::pen_http_media_ffi::{
     PenHttpCompletion, PenHttpFailure, PenHttpFailureKind, PenHttpMedia, PenHttpMediaConfig,
+    PenHttpUploadProgress,
 };
 use goat2_client_ffi::{PenChannel, PenPqMode};
 use goat2_mobile_transport::pen::identity::{PenIdentity, encode_b64url};
@@ -838,4 +839,101 @@ fn a_retirement_during_the_handshake_never_confirms_the_session() {
     );
     assert_eq!(w.service.deliveries.load(Ordering::Acquire), 0);
     assert_eq!(svc.live_dials(), 0);
+}
+
+#[test]
+fn upload_bytes_and_file_upload_report_throttled_progress_over_a_real_relay() {
+    struct ProgressRecorder {
+        events: Arc<Mutex<Vec<(u64, u64)>>>,
+        panics: bool,
+    }
+
+    impl PenHttpUploadProgress for ProgressRecorder {
+        fn on_progress(&self, bytes_sent: u64, total_bytes: u64) {
+            self.events.lock().unwrap().push((bytes_sent, total_bytes));
+            assert!(!self.panics, "foreign progress callback threw");
+        }
+    }
+
+    let w = world();
+    let svc = PenHttpMedia::new(config());
+
+    // 1. Raw Vec<u8> FFI upload > 64 KiB (zero base64 JSON) with progress.
+    let bin_len = 200 * 1024;
+    let payload: Vec<u8> = (0..bin_len).map(|i| (i * 17 % 251) as u8).collect();
+    let bin_events = Arc::new(Mutex::new(Vec::<(u64, u64)>::new()));
+    let (c, rx) = completion();
+    svc.upload_bytes(
+        merge(
+            w.node_fields(vec![w.relay.url()], None),
+            serde_json::json!({ "method": "POST", "path": "/upload" }),
+        )
+        .to_string(),
+        payload.clone(),
+        Some(Arc::new(ProgressRecorder {
+            events: Arc::clone(&bin_events),
+            panics: false,
+        })),
+        c,
+    );
+    let r = wait(&rx).expect("upload_bytes ok");
+    assert_eq!(r["status"], 201);
+    assert_eq!(r["body"], format!("got {bin_len} bytes"));
+    let recorded = bin_events.lock().unwrap().clone();
+    assert!(!recorded.is_empty(), "expected upload_bytes progress");
+    assert_eq!(
+        recorded.last().copied(),
+        Some((bin_len as u64, bin_len as u64))
+    );
+    assert!(recorded.windows(2).all(|w| w[0].0 < w[1].0));
+
+    // 2. Multi-chunk file upload with progress.
+    let file_len = 320 * 1024;
+    let src = w.sink("progress-upload.bin");
+    std::fs::write(&src, vec![0x5a; file_len]).unwrap();
+    let file_events = Arc::new(Mutex::new(Vec::<(u64, u64)>::new()));
+    let (c, rx) = completion();
+    svc.upload_with_progress(
+        merge(
+            w.node_fields(vec![w.relay.url()], None),
+            serde_json::json!({ "method": "PUT", "path": "/upload", "sourcePath": file_uri(&src) }),
+        )
+        .to_string(),
+        Some(Arc::new(ProgressRecorder {
+            events: Arc::clone(&file_events),
+            panics: false,
+        })),
+        c,
+    );
+    let r = wait(&rx).expect("file upload_with_progress ok");
+    assert_eq!(r["body"], format!("got {file_len} bytes"));
+    let recorded = file_events.lock().unwrap().clone();
+    assert!(!recorded.is_empty(), "expected file upload progress");
+    assert_eq!(
+        recorded.last().copied(),
+        Some((file_len as u64, file_len as u64))
+    );
+    assert!(recorded.windows(2).all(|w| w[0].0 < w[1].0));
+
+    // 3. A panicking foreign progress listener is caught and counted without failing the upload.
+    let fault_events = Arc::new(Mutex::new(Vec::<(u64, u64)>::new()));
+    let (c, rx) = completion();
+    svc.upload_bytes(
+        merge(
+            w.node_fields(vec![w.relay.url()], None),
+            serde_json::json!({ "method": "POST", "path": "/upload" }),
+        )
+        .to_string(),
+        vec![0x33; 16 * 1024],
+        Some(Arc::new(ProgressRecorder {
+            events: Arc::clone(&fault_events),
+            panics: true,
+        })),
+        c,
+    );
+    assert_eq!(
+        wait(&rx).expect("upload survives callback panic")["status"],
+        201
+    );
+    assert!(svc.fault_counts()[1] >= 1);
 }

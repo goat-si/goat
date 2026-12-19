@@ -3,12 +3,14 @@ package si.goat.mobile.ui.features.inbox
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -35,25 +37,21 @@ fun InboxScreen(
     coreClient: GoatCoreClient,
     onOpenPairing: () -> Unit,
     onOpenThread: (String) -> Unit,
+    viewModel: InboxViewModel? = null,
     modifier: Modifier = Modifier,
 ) {
-    val vmScope = remember(coreClient) {
-        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    }
-    DisposableEffect(vmScope) {
-        onDispose { vmScope.cancel() }
-    }
-    val viewModel = remember(coreClient, vmScope) {
-        InboxViewModel(coreClient = coreClient, scope = vmScope)
-    }
-    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val activeViewModel = viewModel ?: rememberLocalInboxViewModel(coreClient)
+    val state by activeViewModel.uiState.collectAsStateWithLifecycle()
     val colors = GoatTheme.colors
 
     if (state.allItems.isEmpty()) {
         InboxEmptyState(
             connectionState = state.connectionState,
             isLoading = state.isLoading,
+            feedbackMessage = state.feedbackMessage,
+            onDismissFeedback = activeViewModel::dismissFeedback,
             onOpenPairing = onOpenPairing,
+            onRetry = activeViewModel::refresh,
             modifier = modifier,
         )
         return
@@ -69,9 +67,21 @@ fun InboxScreen(
         item(key = "inbox-buckets", contentType = "bucket-bar") {
             InboxBucketBar(
                 state = state,
-                onSelectBucket = viewModel::selectBucketFilter,
-                onMarkAllRead = viewModel::markAllRead,
+                onSelectBucket = activeViewModel::selectBucketFilter,
             )
+        }
+
+        val connectionBanner = resolveInboxConnectionBanner(state.connectionState)
+        if (connectionBanner != null) {
+            item(key = "inbox-connection-banner", contentType = "connection-banner") {
+                GoatFeedbackBanner(
+                    message = connectionBanner.message,
+                    isWarning = connectionBanner.isWarning,
+                    isDanger = connectionBanner.isDanger,
+                    actionLabel = connectionBanner.actionLabel,
+                    onAction = activeViewModel::refresh,
+                )
+            }
         }
 
         if (state.feedbackMessage != null) {
@@ -79,7 +89,7 @@ fun InboxScreen(
                 GoatFeedbackBanner(
                     message = state.feedbackMessage.orEmpty(),
                     isWarning = true,
-                    onDismiss = viewModel::dismissFeedback,
+                    onDismiss = activeViewModel::dismissFeedback,
                 )
             }
         }
@@ -91,7 +101,7 @@ fun InboxScreen(
                     headline = "Nothing in ${state.selectedBucketFilter?.label ?: "this view"}",
                     detail = "Switch to All buckets to see running jobs, completed summaries, or snoozed items.",
                     primaryLabel = "Show all",
-                    onPrimaryClick = { viewModel.selectBucketFilter(null) },
+                    onPrimaryClick = { activeViewModel.selectBucketFilter(null) },
                 )
             }
         } else {
@@ -110,13 +120,14 @@ fun InboxScreen(
                     InboxItemCard(
                         item = item,
                         draftAnswer = state.draftAnswers[item.id].orEmpty(),
+                        isInFlight = item.id in state.inFlightItemIds,
                         onOpen = { onOpenThread(item.threadId) },
-                        onRespond = { approve -> viewModel.respondApproval(item.id, approve) },
-                        onDraftAnswerChange = { value -> viewModel.updateDraftAnswer(item.id, value) },
-                        onSubmitAnswer = { explicit -> viewModel.submitAnswer(item.id, explicit) },
-                        onSnooze = { viewModel.snooze(item.id, "1h") },
-                        onUnsnooze = { viewModel.unsnooze(item.id) },
-                        onMarkRead = { viewModel.markRead(item.id) },
+                        onRespond = { approve -> activeViewModel.respondApproval(item, approve) },
+                        onDraftAnswerChange = { value -> activeViewModel.updateDraftAnswer(item.id, value) },
+                        onSubmitAnswer = { explicit -> activeViewModel.submitAnswer(item.id, explicit) },
+                        onSnooze = { activeViewModel.snooze(item.id, "1h") },
+                        onUnsnooze = { activeViewModel.unsnooze(item.id) },
+                        onMarkRead = { activeViewModel.markRead(item.id) },
                     )
                 }
             }
@@ -125,23 +136,44 @@ fun InboxScreen(
 }
 
 @Composable
+private fun rememberLocalInboxViewModel(coreClient: GoatCoreClient): InboxViewModel {
+    val vmScope = remember(coreClient) {
+        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    }
+    DisposableEffect(vmScope) {
+        onDispose { vmScope.cancel() }
+    }
+    return remember(coreClient, vmScope) {
+        InboxViewModel(coreClient = coreClient, scope = vmScope)
+    }
+}
+
+@Composable
 private fun InboxEmptyState(
     connectionState: CoreConnectionState,
     isLoading: Boolean,
+    feedbackMessage: String?,
+    onDismissFeedback: () -> Unit,
     onOpenPairing: () -> Unit,
+    onRetry: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
-    val isUnbound = connectionState is CoreConnectionState.Unbound
-    val headline = when {
-        isLoading -> "Loading inbox"
-        isUnbound -> "Inbox awaiting connection"
-        else -> "All caught up"
-    }
-    val detail = when {
-        isLoading -> "Checking approvals, questions, and running threads."
-        isUnbound -> (connectionState as CoreConnectionState.Unbound).reason
-        else -> "Approvals, questions, failures, and completed handoffs appear here by priority."
+    val presentation = resolveInboxEmptyPresentation(
+        connectionState = connectionState,
+        isLoading = isLoading,
+    )
+    val pairLabel = stringResource(R.string.action_pair_machine)
+    val (primaryLabel, onPrimaryClick, secondaryLabel, onSecondaryClick) = when {
+        presentation.showRetry && presentation.showPairing && presentation.retryIsPrimary ->
+            Quad("Retry", onRetry, pairLabel, onOpenPairing)
+        presentation.showRetry && presentation.showPairing ->
+            Quad(pairLabel, onOpenPairing, "Retry", onRetry)
+        presentation.showRetry ->
+            Quad("Retry", onRetry, null, null)
+        presentation.showPairing ->
+            Quad(pairLabel, onOpenPairing, null, null)
+        else -> Quad(null, null, null, null)
     }
 
     Box(
@@ -151,13 +183,31 @@ private fun InboxEmptyState(
             .padding(24.dp),
         contentAlignment = Alignment.Center,
     ) {
-        GoatStateCard(
-            icon = Icons.Outlined.Inbox,
-            headline = headline,
-            detail = detail,
-            primaryLabel = if (isUnbound && !isLoading) stringResource(R.string.action_pair_machine) else null,
-            onPrimaryClick = if (isUnbound && !isLoading) onOpenPairing else null,
-            isLoading = isLoading,
-        )
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (feedbackMessage != null) {
+                GoatFeedbackBanner(
+                    message = feedbackMessage,
+                    isWarning = true,
+                    onDismiss = onDismissFeedback,
+                )
+            }
+            GoatStateCard(
+                icon = if (presentation.isError) Icons.Outlined.ErrorOutline else Icons.Outlined.Inbox,
+                headline = presentation.headline,
+                detail = presentation.detail,
+                primaryLabel = primaryLabel,
+                onPrimaryClick = onPrimaryClick,
+                secondaryLabel = secondaryLabel,
+                onSecondaryClick = onSecondaryClick,
+                isLoading = presentation.isLoading,
+            )
+        }
     }
 }
+
+private data class Quad(
+    val primaryLabel: String?,
+    val onPrimaryClick: (() -> Unit)?,
+    val secondaryLabel: String?,
+    val onSecondaryClick: (() -> Unit)?,
+)

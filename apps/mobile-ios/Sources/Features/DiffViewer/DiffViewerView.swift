@@ -49,38 +49,12 @@ public struct DiffViewerView: View {
 
     private var scopeAndFilterHeader: some View {
         VStack(alignment: .leading, spacing: 10) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(DiffScope.allCases) { scope in
-                        GoatFilterChip(scope.rawValue, isSelected: viewModel.selectedScope == scope) {
-                            Task { await viewModel.selectScope(scope) }
-                        }
-                    }
-                }
+            // PHIL-05: Primary scope choice uses one segmented track; secondary review filter uses a monochrome menu below.
+            DiffScopeSegmentedControl(selectedScope: viewModel.selectedScope) { scope in
+                Task { await viewModel.selectScope(scope) }
             }
 
             GoatSearchField("Filter changed files", text: $viewModel.searchQuery)
-
-            HStack(spacing: 8) {
-                ForEach(DiffReviewFilter.allCases) { filter in
-                    GoatFilterChip(filter.rawValue, isSelected: viewModel.reviewFilter == filter) {
-                        viewModel.reviewFilter = filter
-                    }
-                }
-                Spacer(minLength: 4)
-                if let snap = viewModel.snapshot {
-                    HStack(spacing: 6) {
-                        Text("+\(snap.totalAdditions)")
-                            .font(GoatTokens.Typography.badge)
-                            .foregroundStyle(palette.diffAddForeground.color)
-                            .goatTabularDigits()
-                        Text("-\(snap.totalDeletions)")
-                            .font(GoatTokens.Typography.badge)
-                            .foregroundStyle(palette.diffRemoveForeground.color)
-                            .goatTabularDigits()
-                    }
-                }
-            }
 
             if let banner = viewModel.actionBannerMessage {
                 Text(banner)
@@ -115,7 +89,7 @@ public struct DiffViewerView: View {
                 )
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: GoatTokens.Layout.sectionSpacing) {
+                    LazyVStack(alignment: .leading, spacing: GoatTokens.Layout.sectionSpacing) {
                         fileListSection(snap)
                         if viewModel.selectedFilePath != nil {
                             selectedFileHunksSection
@@ -129,12 +103,55 @@ public struct DiffViewerView: View {
 
     private func fileListSection(_ snap: DiffSnapshot) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Changed files (\(snap.reviewedFiles)/\(snap.totalFiles) reviewed)")
+            HStack(spacing: 8) {
+                Text("Changed files (\(snap.reviewedFiles)/\(snap.totalFiles))")
                     .font(GoatTokens.Typography.sectionTitle)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .goatTabularDigits()
-                Spacer()
+
+                HStack(spacing: 6) {
+                    Text("+\(snap.totalAdditions)")
+                        .font(GoatTokens.Typography.badge)
+                        .foregroundStyle(palette.diffAddForeground.color)
+                        .goatTabularDigits()
+                    Text("-\(snap.totalDeletions)")
+                        .font(GoatTokens.Typography.badge)
+                        .foregroundStyle(palette.diffRemoveForeground.color)
+                        .goatTabularDigits()
+                }
+
+                Spacer(minLength: 4)
+
+                Menu {
+                    ForEach(DiffReviewFilter.allCases) { filter in
+                        Button {
+                            viewModel.reviewFilter = filter
+                        } label: {
+                            if viewModel.reviewFilter == filter {
+                                Label(filter.rawValue, systemImage: "checkmark")
+                            } else {
+                                Text(filter.rawValue)
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(viewModel.reviewFilter.rawValue)
+                            .font(GoatTokens.Typography.pill)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .foregroundStyle(palette.foreground.color)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                    .background(palette.groupedCard.color)
+                    .clipShape(Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+                    )
+                }
+                .accessibilityLabel("Review filter, \(viewModel.reviewFilter.rawValue)")
             }
 
             if viewModel.filteredFiles.isEmpty {
@@ -146,14 +163,21 @@ public struct DiffViewerView: View {
                     onAction: { viewModel.resetFilters() }
                 )
             } else {
-                ForEach(viewModel.filteredFiles) { file in
-                    DiffFileRowView(
-                        file: file,
-                        isSelected: viewModel.selectedFilePath == file.path,
-                        onSelect: { Task { await viewModel.loadFile(path: file.path) } },
-                        onToggleReviewed: { Task { await viewModel.toggleReviewed(path: file.path) } }
-                    )
+                // PHIL-01: Single grouped container with hairline row dividers instead of bordered card-per-row soup.
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(viewModel.filteredFiles.enumerated()), id: \.element.id) { index, file in
+                        if index > 0 {
+                            Divider().overlay(palette.border.color)
+                        }
+                        DiffFileRowView(
+                            file: file,
+                            isSelected: viewModel.selectedFilePath == file.path,
+                            onSelect: { Task { await viewModel.loadFile(path: file.path) } },
+                            onToggleReviewed: { Task { await viewModel.toggleReviewed(path: file.path) } }
+                        )
+                    }
                 }
+                .goatCardStyle(palette)
             }
         }
     }
@@ -174,7 +198,8 @@ public struct DiffViewerView: View {
                 }
             )
         case .loaded(let detail):
-            VStack(alignment: .leading, spacing: 10) {
+            let canManipulateHunks = !detail.summary.isBinary && !detail.hunks.isEmpty
+            LazyVStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
                     Text(detail.summary.path)
                         .font(GoatTokens.Typography.sectionTitle)
@@ -182,19 +207,30 @@ public struct DiffViewerView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Spacer()
-                    if !detail.summary.isBinary && !detail.hunks.isEmpty {
-                        GoatSecondaryButton(
-                            viewModel.areAllHunksCollapsed ? "Expand" : "Collapse",
-                            systemImage: viewModel.areAllHunksCollapsed ? "chevron.down" : "chevron.up"
-                        ) {
-                            viewModel.setAllHunksExpanded(viewModel.areAllHunksCollapsed)
-                        }
-                        GoatSecondaryButton("Copy", systemImage: "doc.on.doc") {
-                            if let text = viewModel.copySelectedFileDiff() {
-                                copyToPasteboard(text)
-                            }
+                    // PHIL-04: Keep Expand/Collapse and Copy controls in invariant disabled silhouette.
+                    GoatSecondaryButton(
+                        viewModel.areAllHunksCollapsed ? "Expand" : "Collapse",
+                        systemImage: viewModel.areAllHunksCollapsed ? "chevron.down" : "chevron.up",
+                        isDisabled: !canManipulateHunks
+                    ) {
+                        viewModel.setAllHunksExpanded(viewModel.areAllHunksCollapsed)
+                    }
+                    GoatSecondaryButton("Copy", systemImage: "doc.on.doc", isDisabled: !canManipulateHunks) {
+                        if let text = viewModel.copySelectedFileDiff() {
+                            copyToPasteboard(text)
                         }
                     }
+                }
+
+                if let commentsWarning = viewModel.commentsWarningMessage {
+                    HStack(spacing: 8) {
+                        Image(systemName: "info.circle")
+                            .foregroundStyle(palette.iconMuted.color)
+                        Text(commentsWarning)
+                            .font(GoatTokens.Typography.caption)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                    }
+                    .padding(.vertical, 4)
                 }
 
                 if detail.summary.isBinary {

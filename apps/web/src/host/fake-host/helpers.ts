@@ -103,6 +103,9 @@ export function redactFrame(frame: ClientFrame): ClientFrame {
     return { ...frame, server };
   }
   if (frame.type === "create_secret" || frame.type === "rotate_secret") return { ...frame, value: "<redacted>" };
+  if (frame.type === "bot_channel" && frame.request.op === "upsert_sidecar_slot" && frame.request.slot.bearerToken !== undefined) {
+    return { ...frame, request: { ...frame.request, slot: { ...frame.request.slot, bearerToken: "<redacted>" } } };
+  }
   if (frame.type === "proactive_action" && frame.action.action === "update_discord_token" && frame.action.token !== undefined) {
     return { ...frame, action: { action: "update_discord_token", token: "<redacted>" } };
   }

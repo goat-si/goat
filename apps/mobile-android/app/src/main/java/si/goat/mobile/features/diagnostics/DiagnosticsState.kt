@@ -1,7 +1,9 @@
 package si.goat.mobile.features.diagnostics
 
+import androidx.compose.runtime.Immutable
 import java.util.Locale
 import si.goat.mobile.core.ConnectionRouteKind
+import si.goat.mobile.features.settings.M4CResult
 
 enum class DiagnosticsHealthLevel(val label: String) {
     HEALTHY("Healthy"),
@@ -9,6 +11,7 @@ enum class DiagnosticsHealthLevel(val label: String) {
     CRITICAL("Critical"),
 }
 
+@Immutable
 data class DiagnosticsRuntimeInfo(
     val appVersion: String,
     val buildNumber: String,
@@ -29,6 +32,7 @@ data class DiagnosticsRuntimeInfo(
     )
 }
 
+@Immutable
 data class DiagnosticsStorageBreakdown(
     val volatileRenderCacheBytes: Long,
     val volatileMediaThumbnailBytes: Long,
@@ -42,6 +46,10 @@ data class DiagnosticsStorageBreakdown(
 
     val formattedTotalVolatile: String
         get() = formatBytes(totalVolatileBytes)
+
+    fun sanitized(): DiagnosticsStorageBreakdown = copy(
+        lastClearedLabel = lastClearedLabel?.let(DiagnosticsRedactor::redact),
+    )
 
     companion object {
         fun formatBytes(bytes: Long): String {
@@ -59,6 +67,7 @@ data class DiagnosticsStorageBreakdown(
 /**
  * Always-redacted diagnostics log entry; callers cannot instantiate or copy an unredacted entry.
  */
+@Immutable
 class DiagnosticsLogEntry private constructor(
     val id: String,
     val timestampLabel: String,
@@ -86,7 +95,7 @@ class DiagnosticsLogEntry private constructor(
     }
 
     override fun toString(): String =
-        "DiagnosticsLogEntry(id=$id, timestampLabel=$timestampLabel, subsystem=$subsystem, level=$level, message=$message)"
+        "DiagnosticsLogEntry(timestampLabel=$timestampLabel, subsystem=$subsystem, level=$level, message=$message)"
 
     companion object {
         fun redacted(
@@ -96,7 +105,7 @@ class DiagnosticsLogEntry private constructor(
             level: DiagnosticsHealthLevel,
             rawMessage: String,
         ): DiagnosticsLogEntry = DiagnosticsLogEntry(
-            id = id,
+            id = DiagnosticsRedactor.redact(id),
             timestampLabel = DiagnosticsRedactor.redact(timestampLabel),
             subsystem = DiagnosticsRedactor.redact(subsystem),
             level = level,
@@ -105,6 +114,7 @@ class DiagnosticsLogEntry private constructor(
     }
 }
 
+@Immutable
 data class DiagnosticsBundleSnapshot(
     val runtime: DiagnosticsRuntimeInfo,
     val connectionHealth: DiagnosticsHealthLevel,
@@ -119,6 +129,7 @@ data class DiagnosticsBundleSnapshot(
     fun sanitized(): DiagnosticsBundleSnapshot = copy(
         runtime = runtime.sanitized(),
         cutoverPhaseLabel = DiagnosticsRedactor.redact(cutoverPhaseLabel),
+        storage = storage.sanitized(),
         recentLogs = recentLogs.map {
             DiagnosticsLogEntry.redacted(
                 id = it.id,
@@ -127,33 +138,79 @@ data class DiagnosticsBundleSnapshot(
                 level = it.level,
                 rawMessage = it.message,
             )
-        },
+        }.toList(),
         generatedAtLabel = DiagnosticsRedactor.redact(generatedAtLabel),
     )
 }
 
-data class RedactedDiagnosticsExport(
+/**
+ * Always-sanitized and always-redacted diagnostics export bundle.
+ * Neither [filename] nor [payload] can ever hold unsanitized paths or raw credentials.
+ */
+@Immutable
+class RedactedDiagnosticsExport private constructor(
     val filename: String,
     val payload: String,
 ) {
-    val safeFilename: String = DiagnosticsRedactor.sanitizeFilename(filename)
+    val safeFilename: String
+        get() = filename
 
     val lineCount: Int
         get() = payload.split('\n').size
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is RedactedDiagnosticsExport) return false
+        return filename == other.filename && payload == other.payload
+    }
+
+    override fun hashCode(): Int = 31 * filename.hashCode() + payload.hashCode()
+
+    override fun toString(): String =
+        "RedactedDiagnosticsExport(filename=$filename, lineCount=$lineCount)"
+
+    companion object {
+        operator fun invoke(
+            filename: String,
+            payload: String,
+        ): RedactedDiagnosticsExport = RedactedDiagnosticsExport(
+            filename = DiagnosticsRedactor.sanitizeFilename(filename),
+            payload = DiagnosticsRedactor.redact(payload),
+        )
+
+        fun createVerified(
+            filename: String,
+            rawPayload: String,
+        ): M4CResult<RedactedDiagnosticsExport> =
+            when (val safe = DiagnosticsRedactor.safeRedactedExport(rawPayload)) {
+                is M4CResult.Failure -> safe
+                is M4CResult.Success -> M4CResult.Success(
+                    RedactedDiagnosticsExport(
+                        filename = DiagnosticsRedactor.sanitizeFilename(filename),
+                        payload = safe.value,
+                    ),
+                )
+            }
+    }
 }
 
+@Immutable
 sealed interface DiagnosticsLoadState {
     data object Idle : DiagnosticsLoadState
     data object Loading : DiagnosticsLoadState
+    @Immutable
     data class Loaded(val snapshot: DiagnosticsBundleSnapshot) : DiagnosticsLoadState
+    @Immutable
     data class Failed(val message: String) : DiagnosticsLoadState
 }
 
+@Immutable
 sealed interface PendingDiagnosticsConfirmation {
     val title: String
     val message: String
     val confirmButtonTitle: String
 
+    @Immutable
     data class ClearVolatileCache(
         val volatileFormattedSize: String,
         val preservedCredentialsCount: Int,
@@ -165,6 +222,7 @@ sealed interface PendingDiagnosticsConfirmation {
     }
 }
 
+@Immutable
 data class DiagnosticsUiState(
     val loadState: DiagnosticsLoadState = DiagnosticsLoadState.Idle,
     val pendingConfirmation: PendingDiagnosticsConfirmation? = null,

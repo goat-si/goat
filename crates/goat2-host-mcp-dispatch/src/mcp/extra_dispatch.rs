@@ -463,3 +463,6 @@ mod pr_cwd_tests;
 #[cfg(test)]
 #[path = "extra_dispatch_pr_create_tests.rs"]
 mod pr_create_tests;
+
+#[cfg(test)]
+mod ssh_approval_tests;

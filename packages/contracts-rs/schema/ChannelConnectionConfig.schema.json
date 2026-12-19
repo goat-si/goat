@@ -83,11 +83,12 @@
       "type": "string"
     },
     "ChannelPlatform": {
-      "description": "Supported external messaging platforms for GOAT Bot channels.",
+      "description": "Supported external messaging platforms for GOAT Bot channels. `Sidecar` names a loopback\nHTTP+SSE sidecar slot; it owns no connection and is managed with the `*_sidecar_slot` ops.",
       "enum": [
         "slack",
         "discord",
-        "telegram"
+        "telegram",
+        "sidecar"
       ],
       "type": "string"
     },

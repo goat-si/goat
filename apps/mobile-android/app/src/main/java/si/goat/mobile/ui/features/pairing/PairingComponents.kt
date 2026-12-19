@@ -16,19 +16,20 @@ import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Lan
 import androidx.compose.material.icons.outlined.VpnLock
 import androidx.compose.material.icons.outlined.WifiOff
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.CutoverMigrationState
@@ -87,12 +88,10 @@ internal fun HostRouteStatusCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
-    val (badgeSurface, badgeText, badgeLabel) = when (state.connectionState) {
-        is CoreConnectionState.Connected -> Triple(
-            colors.statusOnlineSurface,
-            colors.statusOnline,
-            state.routeKind.label,
-        )
+    // PHIL-02 Default Is Silent: Connected route already appears in the headline; surface badges
+    // only on non-default/exception connection states (zero green online badge noise).
+    val exceptionBadge: Triple<Color, Color, String>? = when (state.connectionState) {
+        is CoreConnectionState.Connected -> null
         is CoreConnectionState.Connecting,
         is CoreConnectionState.Reconnecting,
         -> Triple(colors.attentionSurface, colors.attention, "Reconnecting")
@@ -145,12 +144,14 @@ internal fun HostRouteStatusCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                GoatSemanticBadge(
-                    label = badgeLabel,
-                    containerColor = badgeSurface,
-                    contentColor = badgeText,
-                    dotColor = badgeText,
-                )
+                if (exceptionBadge != null) {
+                    GoatSemanticBadge(
+                        label = exceptionBadge.third,
+                        containerColor = exceptionBadge.first,
+                        contentColor = exceptionBadge.second,
+                        dotColor = exceptionBadge.second,
+                    )
+                }
             }
 
             Row(
@@ -158,17 +159,21 @@ internal fun HostRouteStatusCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (state.hosts.isNotEmpty()) {
-                    OutlinedButton(
+                    Button(
                         onClick = onOpenHostSwitcher,
                         shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.secondarySurface,
+                            contentColor = colors.onSecondarySurface,
+                        ),
+                        elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
                         modifier = Modifier
                             .weight(1f)
                             .height(GoatTokens.MinTouchTarget),
                     ) {
                         Text(
                             text = "Switch host (${state.hosts.size})",
-                            color = colors.foreground,
+                            color = colors.onSecondarySurface,
                             style = MaterialTheme.typography.labelLarge,
                         )
                     }
@@ -214,12 +219,13 @@ internal fun HostSwitcherBottomSheet(
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
                 text = "Connected machines",
                 style = MaterialTheme.typography.titleLarge,
                 color = colors.foreground,
+                modifier = Modifier.padding(bottom = 4.dp),
             )
             hosts.forEach { host ->
                 HostSwitcherRow(
@@ -231,20 +237,28 @@ internal fun HostSwitcherBottomSheet(
     }
 }
 
+/**
+ * Single-marked picker row (`PHIL-01`): active host uses monochrome ink fill ONLY (zero nested
+ * card border, zero redundant trailing checkmark).
+ */
 @Composable
 private fun HostSwitcherRow(
     host: HostConnectionSummary,
     onClick: () -> Unit,
 ) {
     val colors = GoatTheme.colors
+    val container = if (host.isActive) colors.primary else Color.Transparent
+    val primaryInk = if (host.isActive) colors.onPrimary else colors.foreground
+    val secondaryInk = if (host.isActive) colors.onPrimary.copy(alpha = 0.85f) else colors.foregroundMuted
+
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(GoatTokens.CardRadius),
-        color = if (host.isActive) colors.groupedCard else colors.card,
-        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+        shape = RoundedCornerShape(12.dp),
+        color = container,
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = GoatTokens.MinTouchTarget),
+            .heightIn(min = GoatTokens.MinTouchTarget)
+            .semantics { selected = host.isActive },
     ) {
         Row(
             modifier = Modifier.padding(14.dp),
@@ -254,14 +268,14 @@ private fun HostSwitcherRow(
             Icon(
                 imageVector = Icons.Outlined.Dns,
                 contentDescription = null,
-                tint = colors.foreground,
+                tint = primaryInk,
                 modifier = Modifier.size(20.dp),
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = host.name,
                     style = MaterialTheme.typography.titleMedium,
-                    color = colors.foreground,
+                    color = primaryInk,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -269,7 +283,7 @@ private fun HostSwitcherRow(
                 Text(
                     text = "${host.routeKind.label}$latency · ${host.activeThreadCount} threads",
                     style = MaterialTheme.typography.bodySmall,
-                    color = colors.foregroundMuted,
+                    color = secondaryInk,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -285,13 +299,6 @@ private fun HostSwitcherRow(
                     label = "Offline",
                     containerColor = colors.warningSurface,
                     contentColor = colors.warning,
-                )
-            } else if (host.isActive) {
-                Icon(
-                    imageVector = Icons.Rounded.Check,
-                    contentDescription = "Active host",
-                    tint = colors.foreground,
-                    modifier = Modifier.size(20.dp),
                 )
             }
         }

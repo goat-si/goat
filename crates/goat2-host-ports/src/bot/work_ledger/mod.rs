@@ -160,6 +160,13 @@ pub struct WorkEntry {
     pub stall_waited: bool,
     #[serde(default)]
     pub silent_alerted: bool,
+    /// The worker's run ended to wait on purpose, and no silent death is reported for it before
+    /// this time: it handed work on that is still in flight (its children, threads it launched,
+    /// an active goal; refreshed while that lasts), or it sent a `progress` / `needs_input`
+    /// report. Such a run's result comes from a later run of the worker, which supersedes it
+    /// ([crate::bot::watchdog::scan]). None: an ordinary run end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_until_ms: Option<i64>,
     #[serde(default)]
     pub asks: BTreeMap<String, AskWatch>,
     /// The worker's card showed open asks but its fold could not be read: it may be waiting on a

@@ -11,6 +11,7 @@ mod adapter;
 mod adapter_helpers;
 #[cfg(all(test, unix))]
 mod adapter_input_tests;
+pub mod adb_addr;
 mod batch;
 pub mod chunked_typing;
 mod cover;
@@ -23,6 +24,7 @@ mod guards;
 #[cfg(all(test, unix))]
 mod home_escape_tests;
 mod input_budget;
+pub mod ios_diagnostics;
 #[cfg(all(test, unix))]
 mod open_app_tests;
 pub mod pin;
@@ -57,6 +59,7 @@ pub use adapter::{
     PlatformDiscoveryError, SwipeRequest, command_payload_fingerprint, idempotency_key,
     select_preferred_device_id,
 };
+pub use adb_addr::{resolve_adb_server_addr, resolve_adb_server_addr_from};
 pub use cover::CoverRecheck;
 pub use engine::{CommandEngine, MockPhoneDriver, default_sidecar_capabilities};
 pub use guards::{
@@ -69,6 +72,10 @@ pub use guards::{
     detect_sensitive_surface_leak,
 };
 pub use input_budget::{InputBudget, scope_input_budget};
+pub use ios_diagnostics::{
+    DEVELOPER_MODE_DISABLED_CODE, DEVELOPER_MODE_REMEDIATION, is_developer_mode_disabled_code,
+    is_developer_mode_disabled_error, is_developer_mode_disabled_text, parse_developer_mode_value,
+};
 pub use pin::{
     ANDROID_DEX, ArchiveDescriptor, DARWIN_ARM64, LINUX_ARM64, LINUX_X86_64,
     RELEASE_DOWNLOAD_BASE_URL, RELEASE_TAG, RELEASES_REPO, SIDECAR_VERSION, WINDOWS_ARM64,
@@ -104,5 +111,5 @@ pub use sidecar::{
     WIN32_ERROR_PIPE_BUSY, WINDOWS_PIPE_PREFIX, classify_windows_pipe_error,
     derive_windows_pipe_name, is_windows_pipe_busy,
 };
-pub use sidecar_failure::{SidecarFailure, SidecarFailureKind};
+pub use sidecar_failure::{SidecarFailure, SidecarFailureKind, classify_exit_before_ready};
 pub use wait::{wait_stable_receipt_is_clear, wait_stable_receipt_is_curtained};

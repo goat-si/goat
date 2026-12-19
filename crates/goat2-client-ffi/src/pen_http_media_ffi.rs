@@ -29,6 +29,7 @@ mod spill_progress;
 mod spill_sink;
 mod spill_source;
 mod spill_types;
+mod upload_body;
 
 #[cfg(test)]
 mod http_tests;
@@ -58,22 +59,19 @@ pub use spill_types::{
     MEDIA_SPILL_MAX_CHUNK_BYTES, MEDIA_SPILL_THRESHOLD_BYTES, MediaSpillError, MediaSpillReceipt,
     MediaSpillSinkConfig, MediaSpillState, default_media_spill_sink_config,
 };
+pub use upload_body::{MAX_INLINE_UPLOAD_BODY_BYTES, PenHttpUploadProgress};
 
 use crate::PenDirectHintCache;
-use base64::Engine as _;
 use dialer::{DialConfig, DialShared, PenPoolDialer, context_key};
 use futures_util::FutureExt as _;
 use goat2_mobile_transport::pen::identity::{PenIdentity, decode_key_32, valid_node_id};
 use goat2_mobile_transport::pen::wire::ChannelTag;
 use goat2_mobile_transport::svc::Cancel;
-use goat2_mobile_transport::svc::http_pool::{
-    FetchToSink, HttpPool, PoolConfig, Upload, UploadBody,
-};
+use goat2_mobile_transport::svc::http_pool::{FetchToSink, HttpPool, PoolConfig, Upload};
 use goat2_mobile_transport::svc::media_proxy::{
     MediaProxy, MediaProxyConfig, PoolUpstream, RouteContext,
 };
 use goat2_mobile_transport::svc::owner_gen::{OwnerRegistry, OwnerTag};
-use hyper::body::Bytes;
 use records::{Once, ended, from_owner, from_proxy, internal, invalid, lock, stopped};
 use requests::{
     CloseIdleFields, FetchFields, PinnedUpstream, Prepared, RouteFields, UploadFields, fetch_json,
@@ -85,11 +83,40 @@ use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::runtime::{Builder as RuntimeBuilder, Handle, Runtime};
+use upload_body::{resolve_upload_body, wrap_progress};
 use zeroize::Zeroize;
 
 /// Request ids cancelled before their request reached Rust (a cancel that overtook the queued start), kept so that
 /// start fails `canceled`. Ids are unique per JS runtime; the oldest are forgotten first.
 const MAX_EARLY_CANCELS: usize = 256;
+/// Hard ceiling on simultaneously tracked in-flight HTTP/media requests so runaway callers cannot OOM.
+const MAX_RUNNING_OPS: usize = 256;
+const RUNTIME_SHUTDOWN_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
+
+fn shutdown_runtime_safely(rt: Runtime) {
+    if Handle::try_current().is_ok() {
+        // Never drop or shut down a Tokio Runtime on a Tokio worker thread (Tokio panics).
+        // Offload teardown onto a dedicated OS thread with a bounded timeout.
+        let slot = Arc::new(Mutex::new(Some(rt)));
+        let worker_slot = Arc::clone(&slot);
+        if std::thread::Builder::new()
+            .name("goat-pen-http-drop".into())
+            .spawn(move || {
+                if let Some(rt) = lock(&worker_slot).take() {
+                    rt.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT);
+                }
+            })
+            .is_err()
+        {
+            // Safe non-blocking fallback when OS thread creation fails inside Tokio: never panics or leaks.
+            if let Some(rt) = lock(&slot).take() {
+                rt.shutdown_background();
+            }
+        }
+    } else {
+        rt.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT);
+    }
+}
 
 #[derive(Default)]
 struct OpTable {
@@ -127,7 +154,7 @@ struct Inner {
 impl Drop for Inner {
     fn drop(&mut self) {
         if let Some(rt) = lock(&self.runtime).take() {
-            rt.shutdown_background();
+            shutdown_runtime_safely(rt);
         }
     }
 }
@@ -138,6 +165,10 @@ impl Inner {
             return Err(stopped());
         }
         let mut rt = lock(&self.runtime);
+        // Re-check under the runtime lock so shutdown() cannot race past runtime creation and leak threads.
+        if self.shut.load(Ordering::Acquire) {
+            return Err(stopped());
+        }
         if let Some(rt) = rt.as_ref() {
             return Ok(rt.handle().clone());
         }
@@ -205,6 +236,13 @@ impl Inner {
         }
         if ops.running.contains_key(id) {
             return Err(invalid("duplicate requestId"));
+        }
+        if ops.running.len() >= MAX_RUNNING_OPS {
+            return Err(PenHttpFailure::new(
+                PenHttpFailureKind::OwnerBusy,
+                None,
+                "too many in-flight HTTP operations",
+            ));
         }
         let cancel = Cancel::new();
         ops.running.insert(id.to_owned(), cancel.clone());
@@ -285,6 +323,52 @@ impl PenHttpMedia {
         self.inner.dialer.tunnels.supported(relay_url)
     }
 
+    fn upload_inner(
+        &self,
+        request_json: String,
+        raw_body: Option<Vec<u8>>,
+        progress: Option<Arc<dyn PenHttpUploadProgress>>,
+        completion: Arc<dyn PenHttpCompletion>,
+    ) {
+        let inner = &self.inner;
+        inner.run(completion, |once| {
+            let req: UploadFields = parse(request_json)?;
+            let p = prepare(&req.node)?;
+            let body = resolve_upload_body(
+                req.source_path.as_deref(),
+                req.body_base64.as_deref(),
+                req.body_text.as_deref(),
+                raw_body,
+            )?;
+            let u = Upload {
+                method: method(req.method.as_deref().unwrap_or("POST"))?,
+                path: req.path.clone(),
+                headers_json: headers_json(&req.headers),
+                body,
+                timeout_ms: req.node.timeout_ms,
+            };
+            let tag = inner.tag(&p)?;
+            let op = inner.begin_op(&p.request_id)?;
+            inner.dialer.remember(
+                context_key(&p.target, p.owner.as_ref().map(|(n, g)| (n.as_str(), *g))),
+                &p.ctx,
+            );
+            let pool = inner.pool.clone();
+            let on_progress = wrap_progress(progress, Arc::clone(&inner.callback_faults));
+            inner.spawn(once, async move {
+                let fence = tag.as_ref().map(|t| t.fence().clone());
+                let out = pool
+                    .upload_with_progress(&p.target, tag, &u, on_progress, &op.cancel)
+                    .await;
+                let out = out
+                    .map(upload_json)
+                    .map_err(|e| ended(e, fence.as_ref(), &op.cancel));
+                drop((p, op));
+                out
+            })
+        });
+    }
+
     /// Idle pooled sessions right now (tests and diagnostics).
     #[doc(hidden)]
     pub fn idle_sessions(&self) -> usize {
@@ -343,59 +427,30 @@ impl PenHttpMedia {
         });
     }
 
-    /// A POST, PUT or PATCH of `sourcePath`, `bodyBase64` or `bodyText` (Go `UploadFile` / `UploadBytes`).
+    /// A POST, PUT or PATCH of `sourcePath`, `bodyBase64` (<= 64 KiB) or `bodyText` (<= 64 KiB).
     pub fn upload(&self, request_json: String, completion: Arc<dyn PenHttpCompletion>) {
-        let inner = &self.inner;
-        inner.run(completion, |once| {
-            let req: UploadFields = parse(request_json)?;
-            let p = prepare(&req.node)?;
-            let given = [
-                req.source_path.is_some(),
-                req.body_base64.is_some(),
-                req.body_text.is_some(),
-            ];
-            if given.iter().filter(|g| **g).count() > 1 {
-                return Err(invalid(
-                    "specify at most one of sourcePath, bodyBase64, or bodyText",
-                ));
-            }
-            let body = if let Some(src) = &req.source_path {
-                UploadBody::File(file_path(src, "sourcePath")?)
-            } else if let Some(b64) = &req.body_base64 {
-                UploadBody::Bytes(Bytes::from(
-                    base64::engine::general_purpose::STANDARD
-                        .decode(b64)
-                        .map_err(|_| invalid("bodyBase64 is not base64"))?,
-                ))
-            } else if let Some(text) = &req.body_text {
-                UploadBody::Bytes(Bytes::from(text.clone().into_bytes()))
-            } else {
-                UploadBody::Bytes(Bytes::new())
-            };
-            let u = Upload {
-                method: method(req.method.as_deref().unwrap_or("POST"))?,
-                path: req.path.clone(),
-                headers_json: headers_json(&req.headers),
-                body,
-                timeout_ms: req.node.timeout_ms,
-            };
-            let tag = inner.tag(&p)?;
-            let op = inner.begin_op(&p.request_id)?;
-            inner.dialer.remember(
-                context_key(&p.target, p.owner.as_ref().map(|(n, g)| (n.as_str(), *g))),
-                &p.ctx,
-            );
-            let pool = inner.pool.clone();
-            inner.spawn(once, async move {
-                let fence = tag.as_ref().map(|t| t.fence().clone());
-                let out = pool.upload(&p.target, tag, &u, &op.cancel).await;
-                let out = out
-                    .map(upload_json)
-                    .map_err(|e| ended(e, fence.as_ref(), &op.cancel));
-                drop((p, op));
-                out
-            })
-        });
+        self.upload_inner(request_json, None, None, completion);
+    }
+
+    /// Like [Self::upload], streaming throttled `(bytes_sent, total_bytes)` progress to `progress`.
+    pub fn upload_with_progress(
+        &self,
+        request_json: String,
+        progress: Option<Arc<dyn PenHttpUploadProgress>>,
+        completion: Arc<dyn PenHttpCompletion>,
+    ) {
+        self.upload_inner(request_json, None, progress, completion);
+    }
+
+    /// A POST, PUT or PATCH carrying raw binary `body` bytes directly over FFI without base64 JSON.
+    pub fn upload_bytes(
+        &self,
+        request_json: String,
+        body: Vec<u8>,
+        progress: Option<Arc<dyn PenHttpUploadProgress>>,
+        completion: Arc<dyn PenHttpCompletion>,
+    ) {
+        self.upload_inner(request_json, Some(body), progress, completion);
     }
 
     /// Registers (or refreshes) a loopback route for `path` and answers its capability URL (a secret).
@@ -549,11 +604,16 @@ impl PenHttpMedia {
 
     /// Cancels every request, stops the proxy and empties the pool; later requests fail `canceled`. Idempotent.
     pub fn shutdown(&self) {
+        // Also tears down the Tokio runtime safely (offloading off Tokio worker threads if called reentrantly).
         let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
             if self.inner.shut.swap(true, Ordering::AcqRel) {
                 return;
             }
-            let running: Vec<Cancel> = lock(&self.inner.ops).running.values().cloned().collect();
+            let running: Vec<Cancel> = {
+                let mut ops = lock(&self.inner.ops);
+                ops.early.clear();
+                ops.running.values().cloned().collect()
+            };
             for c in running {
                 c.cancel();
             }
@@ -561,6 +621,11 @@ impl PenHttpMedia {
                 proxy.shutdown();
             }
             self.inner.pool.evict();
+            self.inner.dialer.clear();
+            let runtime = lock(&self.inner.runtime).take();
+            if let Some(rt) = runtime {
+                shutdown_runtime_safely(rt);
+            }
         }));
     }
 

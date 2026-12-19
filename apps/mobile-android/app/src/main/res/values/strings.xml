@@ -8,4 +8,352 @@
     <string name="action_pair_machine">Pair machine</string>
     <string name="action_open_account">Account and connections</string>
     <string name="action_back">Back</string>
+
+    <!-- Common Actions -->
+    <string name="action_send">Send</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_save">Save</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_refresh">Refresh</string>
+    <string name="action_search">Search</string>
+    <string name="action_copy">Copy</string>
+    <string name="action_share">Share</string>
+    <string name="action_close">Close</string>
+    <string name="action_done">Done</string>
+    <string name="action_edit">Edit</string>
+    <string name="action_add">Add</string>
+    <string name="action_remove">Remove</string>
+    <string name="action_confirm">Confirm</string>
+    <string name="action_continue">Continue</string>
+    <string name="action_connect">Connect</string>
+    <string name="action_disconnect">Disconnect</string>
+    <string name="action_dismiss">Dismiss</string>
+    <string name="action_undo">Undo</string>
+    <string name="action_open">Open</string>
+    <string name="action_apply">Apply</string>
+
+    <!-- Common States & Errors -->
+    <string name="common_loading">Loading</string>
+    <string name="common_offline">Offline</string>
+    <string name="common_online">Online</string>
+    <string name="common_error">Error</string>
+    <string name="common_copied">Copied</string>
+    <string name="common_saved">Saved</string>
+    <string name="common_all">All</string>
+    <string name="common_none">None</string>
+    <string name="common_unknown">Unknown</string>
+    <string name="common_today">Today</string>
+    <string name="common_yesterday">Yesterday</string>
+    <string name="common_just_now">just now</string>
+    <string name="common_active">Active</string>
+    <string name="common_current">Current</string>
+    <string name="error_generic">An error occurred.</string>
+    <string name="error_with_message">Error: %1$s</string>
+    <string name="error_access_denied">Access denied</string>
+    <string name="error_expired">Expired</string>
+    <string name="error_failed">Failed</string>
+    <string name="error_computer_offline">Computer offline</string>
+    <string name="error_host_unreachable">Computer is unreachable or asleep</string>
+    <string name="error_check_connection">Check your host connection and try again.</string>
+    <string name="error_request_timed_out">Request timed out.</string>
+    <string name="error_not_found">Not found</string>
+
+    <!-- Threads -->
+    <string name="threads_title">Threads</string>
+    <string name="threads_search_placeholder">Search threads</string>
+    <string name="threads_all_hosts">All hosts</string>
+    <string name="threads_pinned">Pinned</string>
+    <string name="threads_archived">Archived</string>
+    <string name="threads_archived_title">Archived threads</string>
+    <string name="threads_archived_count">Archived (%1$d)</string>
+    <string name="threads_unread">Unread</string>
+    <string name="threads_empty">No threads yet</string>
+    <string name="threads_open">Open thread</string>
+    <string name="threads_archive">Archive</string>
+    <string name="threads_unarchive">Unarchive</string>
+    <string name="threads_pin">Pin</string>
+    <string name="threads_unpin">Unpin</string>
+    <string name="threads_load_more">Load more</string>
+    <string name="threads_latest">Latest</string>
+    <string name="threads_on_host">Thread on %1$s</string>
+    <string name="threads_streaming_response">Streaming response</string>
+
+    <!-- Bots -->
+    <string name="bots_title">Bots</string>
+    <string name="bots_all">All bots</string>
+    <string name="bots_shared">Shared</string>
+    <string name="bots_new">New bot</string>
+    <string name="bots_add_custom">Add custom bot</string>
+    <string name="bots_activity">Bot activity</string>
+    <string name="bots_name_label">Bot: %1$s</string>
+    <string name="bots_bindings_count">Bot bindings (%1$d)</string>
+    <string name="bots_alerts_on_host">Bot alerts on %1$s</string>
+    <string name="bots_quick_prompt">Quick prompt</string>
+    <string name="bots_quick_starters">Quick starters</string>
+    <string name="bots_status_idle">Idle</string>
+    <string name="bots_status_running">Running</string>
+
+    <!-- Inbox -->
+    <string name="inbox_title">Inbox</string>
+    <string name="inbox_needs_you">Needs you</string>
+    <string name="inbox_snoozed">Snoozed</string>
+    <string name="inbox_approve">Approve</string>
+    <string name="inbox_deny">Deny</string>
+    <string name="inbox_answer">Answer</string>
+    <string name="inbox_answer_to_continue">Answer to continue</string>
+    <string name="inbox_snooze">Snooze</string>
+    <string name="inbox_unsnooze">Unsnooze</string>
+    <string name="inbox_mark_read">Mark read</string>
+    <string name="inbox_mark_all_read">Mark all read</string>
+    <string name="inbox_approval_needed">Approval needed</string>
+    <string name="inbox_approval_needed_on_host">Approval needed on %1$s.</string>
+    <string name="inbox_awaiting_approval">Awaiting approval</string>
+    <string name="inbox_write_answer_placeholder">Write an answer…</string>
+    <string name="inbox_inspect_live_run">Inspect live run</string>
+    <string name="inbox_requires_biometric">Requires Face ID</string>
+
+    <!-- Library -->
+    <string name="library_title">Library</string>
+    <string name="library_workspace_title">Workspace library</string>
+    <string name="library_connected_machines">Connected machines</string>
+    <string name="library_connected">Connected</string>
+    <string name="library_clear_cache">Clear Cache</string>
+    <string name="library_clear_caches">Clear caches</string>
+    <string name="library_clear_cached_data_size">Clear %1$s of cached data</string>
+    <string name="library_switch_manage">Switch / Manage</string>
+    <string name="library_no_paired_machines">No paired machines yet. Pair a computer to sync bots and threads.</string>
+
+    <!-- Pairing -->
+    <string name="pairing_title">Pair a GOAT 2 host</string>
+    <string name="pairing_add_host">Add host</string>
+    <string name="pairing_scan_qr">Scan QR code</string>
+    <string name="pairing_paste_link">Paste pairing link</string>
+    <string name="pairing_code_label">Pairing code</string>
+    <string name="pairing_code_value">Code: %1$s</string>
+    <string name="pairing_expired">Pairing link or code expired</string>
+    <string name="pairing_checking_status">Checking pairing status…</string>
+    <string name="pairing_cancel">Cancel pairing</string>
+    <string name="pairing_connect_via_link">Connect via link</string>
+    <string name="pairing_connect_with_code">Connect with code</string>
+    <string name="pairing_remove_host">Remove host</string>
+    <string name="pairing_retry_migration">Retry migration</string>
+
+    <!-- Composer -->
+    <string name="composer_placeholder">Reply, @mention, or /command</string>
+    <string name="composer_stop">Stop</string>
+    <string name="composer_attachments">Attachments</string>
+    <string name="composer_attach_file">Attach file</string>
+    <string name="composer_settings_title">Composer Settings</string>
+    <string name="composer_offline_outbox">Offline · Outbox</string>
+    <string name="composer_cancel_queued">Cancel queued message</string>
+    <string name="composer_copy_code_block">Copy code block</string>
+    <string name="composer_queued_notice">Your message waits and runs after the current turn finishes.</string>
+    <string name="composer_queue_failed">Could not queue message. Try again.</string>
+
+    <!-- Model Picker -->
+    <string name="model_picker_model">Model</string>
+    <string name="model_picker_choose_model">Choose model</string>
+    <string name="model_picker_effort">Effort</string>
+    <string name="model_picker_reasoning_effort">Reasoning effort</string>
+    <string name="model_picker_execution_mode">Execution mode</string>
+    <string name="model_picker_runtime_mode">Runtime mode</string>
+    <string name="model_picker_provider">Provider</string>
+    <string name="model_picker_all_providers">All providers</string>
+    <string name="model_picker_default">Default</string>
+    <string name="model_picker_backup_models">Backup models</string>
+    <string name="model_picker_effort_low">Low</string>
+    <string name="model_picker_effort_medium">Medium</string>
+    <string name="model_picker_effort_high">High</string>
+
+    <!-- Usage -->
+    <string name="usage_title">Usage</string>
+    <string name="usage_tokens">Tokens</string>
+    <string name="usage_cached_input">Cached input</string>
+    <string name="usage_cache_read">Cache read</string>
+    <string name="usage_cache_write">Cache write</string>
+    <string name="usage_cache_savings">Cache savings</string>
+    <string name="usage_cost">Cost</string>
+    <string name="usage_session">Session</string>
+    <string name="usage_across_sessions">Across %1$d sessions</string>
+    <string name="usage_cached_copy_time">Cached copy · %1$s</string>
+    <string name="usage_resets_time">Resets %1$s</string>
+    <string name="usage_context_window">Context window</string>
+
+    <!-- Diff Viewer -->
+    <string name="diff_title">Diff Viewer</string>
+    <string name="diff_copy_hunk">Copy hunk</string>
+    <string name="diff_refresh">Refresh diff</string>
+    <string name="diff_no_changes">No changes</string>
+    <string name="diff_binary_badge">Binary</string>
+    <string name="diff_unified">Unified</string>
+    <string name="diff_split">Split</string>
+    <string name="diff_files_changed_count">Files changed: %1$d</string>
+
+    <!-- Files Browser -->
+    <string name="files_title">Files</string>
+    <string name="files_refresh">Refresh files</string>
+    <string name="files_search_placeholder">Search files</string>
+    <string name="files_copy_path">Copy path</string>
+    <string name="files_too_large_preview">Retained original is too large to preview.</string>
+    <string name="files_close_preview">Close file preview</string>
+    <string name="files_empty_directory">Empty directory</string>
+
+    <!-- Terminal -->
+    <string name="terminal_title">Terminal</string>
+    <string name="terminal_command">Command</string>
+    <string name="terminal_new_session">New terminal session</string>
+    <string name="terminal_clear_scrollback">Clear scrollback</string>
+    <string name="terminal_scrollback_cleared">Scrollback cleared. Enter a command below.</string>
+    <string name="terminal_kill_session">Kill Session</string>
+    <string name="terminal_run_command_placeholder">Run shell command…</string>
+    <string name="terminal_run">Run</string>
+
+    <!-- Pull Requests -->
+    <string name="pr_title">Pull requests</string>
+    <string name="pr_status_open">Open</string>
+    <string name="pr_status_merged">Merged</string>
+    <string name="pr_status_closed">Closed</string>
+    <string name="pr_status_draft">Draft</string>
+    <string name="pr_checks_passed">Checks passed</string>
+    <string name="pr_checks_failed">Checks failed</string>
+    <string name="pr_merge">Merge</string>
+    <string name="pr_actions">Actions</string>
+    <string name="pr_approve_and_send">Approve &amp; send</string>
+    <string name="pr_refresh_before_merge">Refresh the stack before merging.</string>
+    <string name="pr_request_changes">Request changes</string>
+    <string name="pr_no_checks">No check runs reported yet.</string>
+    <string name="pr_no_comments">No review comments yet.</string>
+
+    <!-- Git Write -->
+    <string name="gitwrite_title">Git Write</string>
+    <string name="gitwrite_branch">Branch</string>
+    <string name="gitwrite_worktree">Worktree</string>
+    <string name="gitwrite_create_worktree">Create worktree</string>
+    <string name="gitwrite_commit">Commit</string>
+    <string name="gitwrite_commit_message">Commit message</string>
+    <string name="gitwrite_discard_changes">Discard changes</string>
+    <string name="gitwrite_branches_worktrees">Branches &amp; Worktrees</string>
+    <string name="gitwrite_switch_branch">Switch branch</string>
+    <string name="gitwrite_create_branch">Create branch</string>
+    <string name="gitwrite_amend_commit">Amend previous commit</string>
+    <string name="gitwrite_staged_changes">Staged changes</string>
+    <string name="gitwrite_working_tree">Working tree</string>
+    <string name="gitwrite_applying_change">Applying Git change…</string>
+
+    <!-- Notes -->
+    <string name="notes_title">Notes</string>
+    <string name="notes_preview">Preview</string>
+    <string name="notes_delete">Delete note</string>
+    <string name="notes_empty">No notes yet</string>
+    <string name="notes_new">New note</string>
+    <string name="notes_title_placeholder">Note title</string>
+    <string name="notes_body_placeholder">Markdown body</string>
+    <string name="notes_add_tag">Add tag</string>
+    <string name="notes_revision_conflict">Revision conflict detected</string>
+    <string name="notes_nothing_to_preview">Nothing to preview yet.</string>
+
+    <!-- Memory -->
+    <string name="memory_title">Memory</string>
+    <string name="memory_plural">Memories</string>
+    <string name="memory_refresh">Refresh memory</string>
+    <string name="memory_read_only">Read-only</string>
+    <string name="memory_edit">Edit memory</string>
+    <string name="memory_field_title">Title</string>
+    <string name="memory_search_placeholder">Search memory</string>
+    <string name="memory_incomplete_search">Incomplete memory search</string>
+    <string name="memory_retry_scan">Retry scan</string>
+    <string name="memory_tags_label">Tags</string>
+
+    <!-- Media Studio -->
+    <string name="media_studio_title">Media Studio</string>
+    <string name="media_studio_prompt">Prompt</string>
+    <string name="media_studio_generate">Generate</string>
+    <string name="media_studio_kind_image">Image</string>
+    <string name="media_studio_kind_video">Video</string>
+    <string name="media_studio_kind_audio">Audio</string>
+    <string name="media_studio_aspect_ratio">Aspect ratio</string>
+    <string name="media_studio_generating">Generating…</string>
+    <string name="media_studio_gallery">Gallery</string>
+    <string name="media_studio_active_jobs">Active jobs</string>
+    <string name="media_studio_asset_preview">Asset Preview</string>
+    <string name="media_studio_delete_asset">Delete Asset</string>
+
+    <!-- Live View -->
+    <string name="live_view_title">Live View</string>
+    <string name="live_view_badge_live">Live</string>
+    <string name="live_view_take_control">Take control</string>
+    <string name="live_view_emergency_stop">Emergency stop</string>
+    <string name="live_view_forward">Forward</string>
+    <string name="live_view_access_on_machine">Live access on %1$s</string>
+    <string name="live_view_controlling_target">Controlling %1$s</string>
+    <string name="live_view_not_enabled">Live control is not enabled on this host.</string>
+    <string name="live_view_release">Release</string>
+    <string name="live_view_redacted_input">Redacted Input</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_appearance">Appearance</string>
+    <string name="settings_theme_light">Light</string>
+    <string name="settings_theme_dark">Dark</string>
+    <string name="settings_theme_system">System</string>
+    <string name="settings_language">Language</string>
+    <string name="settings_privacy">Privacy</string>
+    <string name="settings_account">Account</string>
+    <string name="settings_sign_out">Sign out</string>
+    <string name="settings_sign_in">Sign in</string>
+    <string name="settings_interface">Interface</string>
+    <string name="settings_options">Options</string>
+    <string name="settings_decisions">Decisions</string>
+    <string name="settings_lock_screen_privacy">Lock-screen privacy</string>
+    <string name="settings_protected_apps">Protected apps</string>
+    <string name="settings_privacy_and_security">Privacy &amp; Security</string>
+
+    <!-- Machines -->
+    <string name="machines_title">Machines</string>
+    <string name="machines_all">All machines</string>
+    <string name="machines_choose">Choose a machine</string>
+    <string name="machines_home">Home</string>
+    <string name="machines_reconnect">Reconnect</string>
+    <string name="machines_forget">Forget</string>
+    <string name="machines_connecting">Connecting…</string>
+    <string name="machines_connections_title">Machines &amp; Connections</string>
+    <string name="machines_set_home">Set Home</string>
+    <string name="machines_re_add">Re-add</string>
+    <string name="machines_recently_forgotten">Recently forgotten</string>
+
+    <!-- Fleet Control -->
+    <string name="fleet_title">Fleet</string>
+    <string name="fleet_control_title">Bot &amp; Fleet Control</string>
+    <string name="fleet_run_now">Run now</string>
+    <string name="fleet_pause">Pause</string>
+    <string name="fleet_resume">Resume</string>
+    <string name="fleet_schedule">Schedule</string>
+    <string name="fleet_scheduled_tasks">Scheduled tasks</string>
+    <string name="fleet_load_tasks_failed">Could not load scheduled tasks.</string>
+    <string name="fleet_last_run">Last run</string>
+    <string name="fleet_active_bots">Active Bots</string>
+    <string name="fleet_scheduled_runs">Scheduled Runs</string>
+
+    <!-- Notifications -->
+    <string name="notifications_title">Notifications</string>
+    <string name="notifications_allow">Allow notifications</string>
+    <string name="notifications_enable">Enable notifications</string>
+    <string name="notifications_system_settings_hint">Allow notifications for GOAT in system settings.</string>
+    <string name="notifications_quiet_hours">Quiet hours</string>
+    <string name="notifications_bypass_quiet_hours">Needs you bypasses quiet hours</string>
+    <string name="notifications_delivery_quiet_hours">Delivery &amp; quiet hours</string>
+    <string name="notifications_empty">No notifications</string>
+
+    <!-- Diagnostics -->
+    <string name="diagnostics_title">Diagnostics</string>
+    <string name="diagnostics_copy">Copy diagnostics</string>
+    <string name="diagnostics_crash_log_unavailable">Crash log unavailable</string>
+    <string name="diagnostics_version">Version</string>
+    <string name="diagnostics_delete_versions_confirm">Delete %1$s and its %2$d versions?</string>
+    <string name="diagnostics_runtime_health">Runtime &amp; Connection Health</string>
+    <string name="diagnostics_volatile_cache">Volatile Cache &amp; Storage</string>
+    <string name="diagnostics_clear_volatile_cache">Clear Volatile Cache</string>
+    <string name="diagnostics_export_bundle">Export Bundle</string>
+    <string name="diagnostics_no_recent_logs">No recent diagnostic log entries.</string>
 </resources>

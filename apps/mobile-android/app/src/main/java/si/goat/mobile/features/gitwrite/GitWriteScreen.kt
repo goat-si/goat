@@ -11,8 +11,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -36,11 +39,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,10 +49,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import si.goat.mobile.ui.components.GoatFeedbackBanner
-import si.goat.mobile.ui.components.GoatSemanticBadge
 import si.goat.mobile.ui.components.GoatStateCard
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
@@ -66,23 +68,55 @@ fun GitWriteScreen(
     onBack: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    val viewModel = remember(client) { GitWriteViewModel(client = client) }
-    val uiState by viewModel.uiState.collectAsState()
-    val scope = rememberCoroutineScope()
+    val owner = LocalViewModelStoreOwner.current
+    val viewModel = if (owner != null) {
+        val providerKey = "m4b_git_write_${client::class.java.name}_${System.identityHashCode(client)}"
+        remember(owner, client) {
+            ViewModelProvider(owner, GitWriteViewModel.factory(client))[
+                providerKey,
+                GitWriteViewModel::class.java,
+            ]
+        }
+    } else {
+        remember(client) { GitWriteViewModel(client = client) }
+    }
+    GitWriteScreen(
+        viewModel = viewModel,
+        onBack = onBack,
+        modifier = modifier,
+    )
+}
+
+@Composable
+fun GitWriteScreen(
+    viewModel: GitWriteViewModel,
+    onBack: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GoatTheme.colors
 
     LaunchedEffect(viewModel) {
-        if (uiState.loadState is GitWriteLoadState.Idle) viewModel.load()
+        if (viewModel.uiState.value.loadState is GitWriteLoadState.Idle) {
+            viewModel.launchLoad()
+        }
     }
 
-    Column(modifier = modifier.fillMaxSize().background(colors.screen)) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.screen)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding(),
+    ) {
         GitWriteHeaderBar(
             currentBranch = uiState.snapshot?.currentBranch.orEmpty(),
             repoPath = uiState.snapshot?.repoPath.orEmpty(),
             isBusy = uiState.isBusy,
             onBack = onBack,
             onOpenPicker = { viewModel.updatePickerState { it.copy(isPresented = true) } },
-            onRefresh = { scope.launch { viewModel.load() } },
+            onRefresh = { viewModel.launchLoad() },
         )
         HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.border)
 
@@ -104,7 +138,7 @@ fun GitWriteScreen(
                     headline = "Repository offline",
                     detail = loadState.message,
                     primaryLabel = "Reconnect",
-                    onPrimaryClick = { scope.launch { viewModel.load() } },
+                    onPrimaryClick = { viewModel.launchLoad() },
                 )
             }
 
@@ -114,7 +148,7 @@ fun GitWriteScreen(
                     headline = "Could not load repository",
                     detail = loadState.message,
                     primaryLabel = "Retry",
-                    onPrimaryClick = { scope.launch { viewModel.load() } },
+                    onPrimaryClick = { viewModel.launchLoad() },
                 )
             }
 
@@ -122,17 +156,15 @@ fun GitWriteScreen(
                 snapshot = loadState.snapshot,
                 uiState = uiState,
                 viewModel = viewModel,
-                onRefresh = { scope.launch { viewModel.load() } },
-                onStageSelected = { scope.launch { viewModel.stageSelected() } },
-                onUnstageSelected = { scope.launch { viewModel.unstageSelected() } },
-                onStageSingle = { path -> scope.launch { viewModel.stageSingleFile(path) } },
-                onUnstageSingle = { path -> scope.launch { viewModel.unstageSingleFile(path) } },
-                onCommit = { scope.launch { viewModel.commit() } },
-                onRequestDiscard = { paths -> scope.launch { viewModel.requestDiscardConfirmation(paths) } },
+                onRefresh = { viewModel.launchLoad() },
+                onStageSelected = { viewModel.launchStageSelected() },
+                onUnstageSelected = { viewModel.launchUnstageSelected() },
+                onStageSingle = { path -> viewModel.launchStageSingleFile(path) },
+                onUnstageSingle = { path -> viewModel.launchUnstageSingleFile(path) },
+                onCommit = { viewModel.launchCommit() },
+                onRequestDiscard = { paths -> viewModel.launchRequestDiscardConfirmation(paths) },
                 onRequestStash = {
-                    scope.launch {
-                        viewModel.requestStashConfirmation(uiState.stashMessage, uiState.stashIncludeUntracked)
-                    }
+                    viewModel.launchRequestStashConfirmation(uiState.stashMessage, uiState.stashIncludeUntracked)
                 },
             )
         }
@@ -142,17 +174,18 @@ fun GitWriteScreen(
         GitBranchWorktreePickerSheet(
             uiState = uiState,
             onUpdatePicker = viewModel::updatePickerState,
-            onCheckoutBranch = { branch -> scope.launch { viewModel.checkoutBranch(branch) } },
+            onCheckoutBranch = { branch -> viewModel.launchCheckoutBranch(branch) },
             onCreateBranch = {
                 val p = uiState.pickerState
-                scope.launch { viewModel.createBranch(p.newBranchName, p.newBranchBaseRef, p.checkoutNewBranch) }
+                viewModel.launchCreateBranch(p.newBranchName, p.newBranchBaseRef, p.checkoutNewBranch)
             },
-            onSwitchWorktree = { path -> scope.launch { viewModel.switchWorktree(path) } },
+            onSwitchWorktree = { path -> viewModel.launchSwitchWorktree(path) },
             onCreateWorktree = {
                 val p = uiState.pickerState
-                scope.launch { viewModel.createWorktree(p.newWorktreeBranch, p.newWorktreePath, p.newWorktreeBaseRef) }
+                viewModel.launchCreateWorktree(p.newWorktreeBranch, p.newWorktreePath, p.newWorktreeBaseRef)
             },
             onDismiss = { viewModel.updatePickerState { it.copy(isPresented = false) } },
+            onDismissError = viewModel::dismissPickerError,
         )
     }
 
@@ -174,7 +207,12 @@ fun GitWriteScreen(
             isBusy = uiState.isBusy,
             isArmed = uiState.isConfirmationArmed,
             onArmedChange = viewModel::setConfirmationArmed,
-            onConfirm = { scope.launch { viewModel.confirmPendingChallenge() } },
+            onConfirm = {
+                viewModel.launchConfirmPendingChallenge(
+                    expectedToken = confirmation.challenge.token,
+                    requireArmed = true,
+                )
+            },
             onCancel = viewModel::cancelPendingChallenge,
         )
     }
@@ -323,7 +361,11 @@ private fun GitFileListCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(title, style = MaterialTheme.typography.titleMedium, color = colors.foreground)
-            GoatSemanticBadge(files.size.toString(), colors.groupedCard, colors.foregroundMuted)
+            Text(
+                text = files.size.toString(),
+                style = GoatTokens.TabularNumericStyle,
+                color = colors.foregroundMuted,
+            )
             Spacer(modifier = Modifier.weight(1f))
             if (selectedPaths.isNotEmpty()) {
                 if (batchPrimary) {

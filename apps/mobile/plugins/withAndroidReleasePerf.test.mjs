@@ -12,17 +12,23 @@ const { applyReleasePerfToAppBuildGradle, copyArtProfiles } = require("./withAnd
 
 const MOBILE_ROOT = NodePath.resolve(import.meta.dirname, "..");
 
-/** Java classes named by the JNIEXPORT Java_<package>_<Class>_<method> symbols in the native sources under modules/. */
+/** Java classes named by the JNIEXPORT Java_<package>_<Class>_<method> symbols in modules/ and shared native/android/libs/. */
 function jniExportedClasses() {
-  const modulesRoot = NodePath.join(MOBILE_ROOT, "modules");
+  const roots = [
+    NodePath.join(MOBILE_ROOT, "modules"),
+    NodePath.resolve(MOBILE_ROOT, "../../native/android/libs"),
+  ];
   const classes = new Set();
-  for (const file of NodeFS.readdirSync(modulesRoot, { recursive: true })) {
-    if (!/\.(c|cc|cpp)$/.test(file) || /(^|\/)(node_modules|build|\.cxx)\//.test(file)) continue;
-    const source = NodeFS.readFileSync(NodePath.join(modulesRoot, file), "utf8");
-    for (const [, symbol] of source.matchAll(/\bJNIEXPORT\b[^;{(]*?\b(Java_\w+)\s*\(/g)) {
-      // JNI mangling: "_" separates names, "_1" is a literal underscore, "__" starts an overload signature.
-      const names = symbol.slice("Java_".length).split("__")[0].split(/_(?![0-9])/);
-      classes.add(names.slice(0, -1).join(".").replaceAll("_1", "_"));
+  for (const root of roots) {
+    if (!NodeFS.existsSync(root)) continue;
+    for (const file of NodeFS.readdirSync(root, { recursive: true })) {
+      if (!/\.(c|cc|cpp)$/.test(file) || /(^|\/)(node_modules|build|\.cxx)\//.test(file)) continue;
+      const source = NodeFS.readFileSync(NodePath.join(root, file), "utf8");
+      for (const [, symbol] of source.matchAll(/\bJNIEXPORT\b[^;{(]*?\b(Java_\w+)\s*\(/g)) {
+        // JNI mangling: "_" separates names, "_1" is a literal underscore, "__" starts an overload signature.
+        const names = symbol.slice("Java_".length).split("__")[0].split(/_(?![0-9])/);
+        classes.add(names.slice(0, -1).join(".").replaceAll("_1", "_"));
+      }
     }
   }
   return [...classes].sort();

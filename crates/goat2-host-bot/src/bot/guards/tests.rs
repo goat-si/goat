@@ -984,3 +984,54 @@ async fn stranded_input_does_not_get_queued_fallback() {
             .any(|line| line.contains("before it"))
     );
 }
+
+/// Bug report 2026-12-18 (bot-host-noreply-harden): the agent ended its turn with NO_REPLY and
+/// went on writing its template of the next prompt (GOAT's watchdog wake inside
+/// <USER_REQUEST>). That is no answer: it never reaches the person and the worker's own report
+/// still goes out.
+const LEAKED_NO_REPLY: &str = "NO_REPLY\nuser\n<USER_REQUEST>\n[GOAT watchdog: SILENT_DEATH] Your worker for \"x\" (thr_1) stopped at 2026-12-18T01:02:03Z without reporting a result. Treat that work as failed: read its log, then retry it or tell the person.\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-18T10:02:03+09:00.\n</ADDITIONAL_METADATA>";
+
+#[test]
+fn a_no_reply_with_a_leaked_prompt_echo_is_no_answer() {
+    let (_dir, host) = test_host();
+    let input = InputId::new("wake");
+    let run = RunId::new("run");
+    insert_test_report(&host, &input, &run);
+    run_finished(
+        &host,
+        &ThreadId::new("thread"),
+        &run,
+        &RunOutcome::Completed,
+        LEAKED_NO_REPLY,
+    );
+    assert!(
+        host.bot_services()
+            .guards
+            .lock()
+            .unwrap()
+            .child_reports
+            .contains_key(&input)
+    );
+}
+
+#[test]
+fn answer_text_never_carries_a_leaked_prompt_echo() {
+    assert_eq!(answer_text(None, LEAKED_NO_REPLY), "");
+    assert_eq!(
+        answer_text(Some("Checking."), "Checking. \u{60}NO_REPLY\u{60}"),
+        ""
+    );
+    assert_eq!(
+        answer_text(
+            None,
+            "The PR is open.\n\nuser\n<USER_REQUEST>\n[GOAT watchdog: SILENT_DEATH] x\n</USER_REQUEST>"
+        ),
+        "The PR is open."
+    );
+    for answer in [
+        "The user asked for a summary. Done.",
+        "NO_REPLY\nActually, the build passed.",
+    ] {
+        assert_eq!(answer_text(None, answer), answer);
+    }
+}

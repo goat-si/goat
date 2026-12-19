@@ -1,5 +1,6 @@
 package si.goat.mobile.ui.features.threads
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -81,6 +82,17 @@ class ThreadsViewModel(
         local.update { it.copy(groupingMode = mode) }
     }
 
+    fun toggleGroupingMode() {
+        local.update { current ->
+            val next = if (current.groupingMode == ThreadGroupingMode.BY_PROJECT) {
+                ThreadGroupingMode.FLAT
+            } else {
+                ThreadGroupingMode.BY_PROJECT
+            }
+            current.copy(groupingMode = next)
+        }
+    }
+
     fun setStatusFilter(filter: ThreadStatusFilter) {
         local.update { it.copy(statusFilter = filter) }
     }
@@ -91,6 +103,17 @@ class ThreadsViewModel(
 
     fun toggleOwnedAgentsOnly() {
         local.update { it.copy(ownedAgentsOnly = !it.ownedAgentsOnly) }
+    }
+
+    fun openArchivedView() {
+        local.update {
+            it.copy(
+                searchQuery = "",
+                statusFilter = ThreadStatusFilter.ARCHIVED,
+                selectedMachine = null,
+                ownedAgentsOnly = false,
+            )
+        }
     }
 
     fun resetFilters() {
@@ -175,6 +198,24 @@ class ThreadsViewModel(
                     it.copy(isLoadingMore = false, feedbackMessage = result.message)
                 }
                 is CoreActionResult.QueuedOffline -> local.update { it.copy(isLoadingMore = false) }
+            }
+        }
+    }
+
+    fun refresh() {
+        scope.launch {
+            try {
+                when (val result = coreClient.refreshWorkspace()) {
+                    CoreActionResult.Accepted -> local.update { it.copy(feedbackMessage = null) }
+                    is CoreActionResult.QueuedOffline -> local.update { it.copy(feedbackMessage = result.message) }
+                    is CoreActionResult.Unavailable -> local.update { it.copy(feedbackMessage = result.reason) }
+                    is CoreActionResult.Rejected -> local.update { it.copy(feedbackMessage = result.message) }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                val detail = t.message?.trim()?.takeIf { it.isNotEmpty() } ?: "Unable to refresh threads."
+                local.update { it.copy(feedbackMessage = detail) }
             }
         }
     }

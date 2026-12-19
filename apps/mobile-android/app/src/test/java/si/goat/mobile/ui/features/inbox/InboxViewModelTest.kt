@@ -19,7 +19,11 @@ class InboxViewModelTest {
     fun priorityBucketsApproveAnswerSnoozeUnsnoozeAndMarkReadSyncBadgeAndThreadCards() =
         runTest(UnconfinedTestDispatcher()) {
             val client = PreviewGoatCoreClient()
-            val vm = InboxViewModel(coreClient = client, scope = backgroundScope)
+            val vm = InboxViewModel(
+                coreClient = client,
+                scope = backgroundScope,
+                biometricAuthorizer = InboxBiometricAuthorizer { InboxBiometricOutcome.Authorized },
+            )
 
             // Initial buckets ordered NEEDS_YOU -> RUNNING -> UNREAD_DONE -> SNOOZED
             assertEquals(

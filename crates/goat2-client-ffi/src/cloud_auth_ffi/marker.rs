@@ -135,12 +135,39 @@ pub(crate) fn marker_path_for(state_dir: &Path, vault_namespace: &str) -> PathBu
     state_dir.join(format!("cloud-auth-state-{hex}.json"))
 }
 
+#[cfg(unix)]
+struct TrustedStateDirHandle(std::fs::File);
+
+#[cfg(not(unix))]
+struct TrustedStateDirHandle;
+
+#[cfg(unix)]
+fn open_trusted_state_dir(dir: &Path) -> Result<TrustedStateDirHandle, FfiCloudAuthError> {
+    open_trusted_state_dir_fd(dir).map(TrustedStateDirHandle)
+}
+
+#[cfg(not(unix))]
+fn open_trusted_state_dir(dir: &Path) -> Result<TrustedStateDirHandle, FfiCloudAuthError> {
+    open_trusted_state_dir_fd(dir)?;
+    Ok(TrustedStateDirHandle)
+}
+
+#[cfg(unix)]
+fn sync_trusted_state_dir(dir: &TrustedStateDirHandle) -> Result<(), FfiCloudAuthError> {
+    sync_dir_fd(&dir.0)
+}
+
+#[cfg(not(unix))]
+fn sync_trusted_state_dir(_dir: &TrustedStateDirHandle) -> Result<(), FfiCloudAuthError> {
+    sync_dir_fd(&())
+}
+
 /// Ensure the state directory exists, passes trust checks, and can be opened for durable sync
 /// BEFORE mutating `SecretStore`.
 pub(crate) fn preflight_trusted_state_dir(path: &Path) -> Result<(), FfiCloudAuthError> {
     let parent = require_parent_dir(path)?;
     ensure_trusted_state_dir(parent)?;
-    let _fd = open_trusted_state_dir_fd(parent)?;
+    let _dir = open_trusted_state_dir(parent)?;
     Ok(())
 }
 
@@ -156,14 +183,14 @@ pub(crate) fn publish_state_record(
 ) -> Result<(), FfiCloudAuthError> {
     let parent = require_parent_dir(path)?;
     ensure_trusted_state_dir(parent)?;
-    let parent_fd = open_trusted_state_dir_fd(parent)?;
+    let parent_dir = open_trusted_state_dir(parent)?;
     write_record_atomic_rename(parent, path, vault_namespace, record)?;
-    if let Err(sync_err) = sync_dir_fd(&parent_fd) {
+    if let Err(sync_err) = sync_trusted_state_dir(&parent_dir) {
         if matches!(record, StateRecord::Committed { .. }) {
             // Destroy un-synced positive commit evidence without allocating any disk blocks.
             match std::fs::remove_file(path) {
                 Ok(()) => {
-                    if sync_dir_fd(&parent_fd).is_err() {
+                    if sync_trusted_state_dir(&parent_dir).is_err() {
                         return Err(FfiCloudAuthError::SecretStoreFailed {
                             reason: "failed to durably sync revocation of unsynced commit record"
                                 .into(),
@@ -194,7 +221,7 @@ pub(crate) fn revoke_commit_record_without_alloc(
     if !check_dir_trust_if_exists(parent)? {
         return Ok(());
     }
-    let parent_fd = open_trusted_state_dir_fd(parent)?;
+    let parent_dir = open_trusted_state_dir(parent)?;
     if !matches!(
         read_record_file_only(path, expected_namespace)?,
         Some(StateRecord::Committed { .. })
@@ -202,9 +229,11 @@ pub(crate) fn revoke_commit_record_without_alloc(
         return Ok(());
     }
     match std::fs::remove_file(path) {
-        Ok(()) => sync_dir_fd(&parent_fd).map_err(|_| FfiCloudAuthError::SecretStoreFailed {
-            reason: "failed to durably sync commit record revocation".into(),
-        }),
+        Ok(()) => {
+            sync_trusted_state_dir(&parent_dir).map_err(|_| FfiCloudAuthError::SecretStoreFailed {
+                reason: "failed to durably sync commit record revocation".into(),
+            })
+        }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(_) => Err(FfiCloudAuthError::SecretStoreFailed {
             reason: "failed to revoke committed state record".into(),
@@ -235,12 +264,12 @@ pub(crate) fn clear_state_record(
     if !check_dir_trust_if_exists(parent)? {
         return Ok(());
     }
-    let parent_fd = open_trusted_state_dir_fd(parent)?;
+    let parent_dir = open_trusted_state_dir(parent)?;
     if read_record_file_only(path, expected_namespace)?.is_none() {
         return Ok(());
     }
     match std::fs::remove_file(path) {
-        Ok(()) => sync_dir_fd(&parent_fd),
+        Ok(()) => sync_trusted_state_dir(&parent_dir),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(_) => Err(FfiCloudAuthError::SecretStoreFailed {
             reason: "failed to remove cloud auth state record".into(),

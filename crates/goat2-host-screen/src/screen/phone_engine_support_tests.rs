@@ -355,3 +355,99 @@ fn transport_error_refusal_classifies_static_cause_without_echoing_secrets() {
         assert!(!debug.contains(SECRET));
     }
 }
+
+#[test]
+fn developer_mode_disabled_observe_refusal_replaces_opaque_transport_error() {
+    let raw_reason = "transport_error: Developer mode is not enabled on device \
+                      (kAMDMobileImageMounterDiskImageRestricted, CoreDeviceError 12040, \
+                      UDID 00008140-001A2B3C4D5E6F7A)";
+    let rec = receipt("transport_error", json!({ "reason": raw_reason }));
+    assert_eq!(classify_diagnostic_cause(&rec), "developer_mode_disabled");
+    let err = map_receipt(rec, false).unwrap_err();
+    assert_eq!(err.code(), "developer_mode_disabled");
+    assert_eq!(
+        err.raw_code().map(SafeRefusalCode::as_str),
+        Some("developer_mode_disabled")
+    );
+    assert_eq!(err.effect(), Effect::NotSent);
+    assert!(err.nothing_sent());
+    let next = err.next_step().unwrap_or("");
+    assert!(
+        next.contains("Settings") && next.contains("Developer Mode"),
+        "expected Developer Mode remediation in next_step, got {next:?}"
+    );
+    assert!(
+        !format!("{err:?}").contains("00008140-001A2B3C4D5E6F7A"),
+        "raw UDID must not leak into refusal: {err:?}"
+    );
+
+    // Mutating receipts with Effect::Unknown must remain unknown_outcome.
+    let mutating = CommandReceipt {
+        verdict: CommandVerdict::Unverifiable,
+        effect: ActionEffect::Unknown,
+        snapshot_id: None,
+        error_code: Some("transport_error".into()),
+        nothing_sent: false,
+        detail: json!({ "reason": raw_reason }),
+    };
+    let mut_err = map_receipt(mutating, true).unwrap_err();
+    assert_eq!(mut_err.code(), "unknown_outcome");
+    assert_eq!(mut_err.effect(), Effect::Unknown);
+}
+
+#[test]
+fn find_device_match_handles_android_prefix_and_adb_discovery_errors() {
+    let devices = vec![
+        DeviceDescriptor {
+            device_id: "emulator-5554".into(),
+            host_id: "local".into(),
+            platform: goat2_phone::Platform::AndroidEmulator,
+            name: "goat-dev".into(),
+            os_version: "15".into(),
+            transport: "adb".into(),
+            locked: Some(false),
+            orientation: goat2_phone::Orientation::Portrait,
+            scale_factor: 2.0,
+            scale_factor_estimated: false,
+        },
+        DeviceDescriptor {
+            device_id: "00008140-001A2B3C4D5E6F7A".into(),
+            host_id: "local".into(),
+            platform: goat2_phone::Platform::PhysicalIos,
+            name: "iPad Pro".into(),
+            os_version: "18.6.2".into(),
+            transport: "usb".into(),
+            locked: Some(false),
+            orientation: goat2_phone::Orientation::Portrait,
+            scale_factor: 2.0,
+            scale_factor_estimated: false,
+        },
+    ];
+    assert_eq!(
+        find_device_match(&devices, "android:emulator-5554").map(|d| d.device_id.as_str()),
+        Some("emulator-5554")
+    );
+    assert_eq!(
+        find_device_match(&devices, "adb:emulator-5554").map(|d| d.device_id.as_str()),
+        Some("emulator-5554")
+    );
+    assert_eq!(
+        find_device_match(&devices, "android:00008140-001A2B3C4D5E6F7A"),
+        None,
+        "android: prefix must never bind an iOS device"
+    );
+    let adb_err = map_discovery_error(
+        "transport error: ADB list_devices task failed: Connection refused (127.0.0.1:5037)",
+    );
+    assert_eq!(adb_err.effect(), Effect::NotSent);
+    assert_eq!(
+        adb_err.raw_code().map(SafeRefusalCode::as_str),
+        Some("adb_unavailable")
+    );
+    assert!(
+        adb_err
+            .next_step()
+            .unwrap_or("")
+            .contains("adb start-server")
+    );
+}

@@ -149,9 +149,48 @@ fn swift_and_kotlin_bindings_generate_deterministically() {
         "func queryCards(filter: FfiCardQueryFilter, cursor: FfiCardQueryCursor?, limit: UInt32) throws  -> FfiShellCardsPage",
         "func shellSummary() throws  -> FfiShellSummary",
         "func syncShellDelta(",
+        // M1-INT: Unified Megazord coordinator, all 10 M1 domains, consolidated DTOs, sync calls only.
+        "open class NativeClientHandle: NativeClientHandleProtocol, @unchecked Sendable",
+        "public protocol NativeClientWakeListener: AnyObject, Sendable",
+        "public struct FfiBoundaryMetrics",
+        "public enum FfiNativeClientChange",
+        "public struct FfiNativeQuiesceReport",
+        "public func canonicalHostWsMethod(",
+        "public func defaultNativeClientConfig(",
+        "open class SupervisorHandle: SupervisorHandleProtocol, @unchecked Sendable",
+        "open class HostRpcClientHandle: HostRpcClientHandleProtocol, @unchecked Sendable",
+        "open class CloudAuthManagerHandle: CloudAuthManagerHandleProtocol, @unchecked Sendable",
+        "open class CacheShellHandle: CacheShellHandleProtocol, @unchecked Sendable",
+        "open class WorkspaceHandle: WorkspaceHandleProtocol, @unchecked Sendable",
+        "open class ThreadSessionHandle: ThreadSessionHandleProtocol, @unchecked Sendable",
+        "open class ComposerOutboxHandle: ComposerOutboxHandleProtocol, @unchecked Sendable",
+        "open class StreamingMarkdownSession: StreamingMarkdownSessionProtocol, @unchecked Sendable",
+        "open class DiffReadStoreHandle: DiffReadStoreHandleProtocol, @unchecked Sendable",
+        "open class FilesStoreHandle: FilesStoreHandleProtocol, @unchecked Sendable",
+        "open class TerminalStoreHandle: TerminalStoreHandleProtocol, @unchecked Sendable",
+        "open class PrStoreHandle: PrStoreHandleProtocol, @unchecked Sendable",
+        "open class GitWriteStoreHandle: GitWriteStoreHandleProtocol, @unchecked Sendable",
+        "open class NotesStoreHandle: NotesStoreHandleProtocol, @unchecked Sendable",
+        "open class MemoryStoreHandle: MemoryStoreHandleProtocol, @unchecked Sendable",
+        "open class MediaStudioStoreHandle: MediaStudioStoreHandleProtocol, @unchecked Sendable",
+        "open class LiveViewStoreHandle: LiveViewStoreHandleProtocol, @unchecked Sendable",
+        "open class DeepLinkRouterHandle: DeepLinkRouterHandleProtocol, @unchecked Sendable",
+        "open class PreferencesStoreHandle: PreferencesStoreHandleProtocol, @unchecked Sendable",
+        "open class DiagnosticsCollectorHandle: DiagnosticsCollectorHandleProtocol, @unchecked Sendable",
+        "open class NotificationCoordinatorHandle: NotificationCoordinatorHandleProtocol, @unchecked Sendable",
+        "public enum FfiClientSurface",
+        "public struct FfiRpcRequestSpec",
     ] {
         assert!(swift.contains(symbol), "Swift bindings lack {symbol:?}");
     }
+    assert!(
+        !swift.contains("public enum FfiSupervisorSurface"),
+        "FfiSupervisorSurface must be consolidated into canonical FfiClientSurface"
+    );
+    assert!(
+        !swift.contains("public struct FfiParityRpcRequest"),
+        "FfiParityRpcRequest must be consolidated into canonical FfiRpcRequestSpec"
+    );
     assert!(
         !swift.contains(" async "),
         "the FFI exports sync calls only: an async export would need a Rust executor on the phone"
@@ -210,9 +249,48 @@ fn swift_and_kotlin_bindings_generate_deterministically() {
         "fun `queryCards`(`filter`: FfiCardQueryFilter, `cursor`: FfiCardQueryCursor?, `limit`: kotlin.UInt): FfiShellCardsPage",
         "fun `shellSummary`(): FfiShellSummary",
         "fun `syncShellDelta`(",
+        // M1-INT: Unified Megazord coordinator, all 10 M1 domains, consolidated DTOs, sync calls only.
+        "open class NativeClientHandle: Disposable, AutoCloseable, NativeClientHandleInterface",
+        "interface NativeClientWakeListener",
+        "data class FfiBoundaryMetrics",
+        "sealed class FfiNativeClientChange",
+        "data class FfiNativeQuiesceReport",
+        "fun `canonicalHostWsMethod`(",
+        "fun `defaultNativeClientConfig`(",
+        "open class SupervisorHandle: Disposable, AutoCloseable, SupervisorHandleInterface",
+        "open class HostRpcClientHandle: Disposable, AutoCloseable, HostRpcClientHandleInterface",
+        "open class CloudAuthManagerHandle: Disposable, AutoCloseable, CloudAuthManagerHandleInterface",
+        "open class CacheShellHandle: Disposable, AutoCloseable, CacheShellHandleInterface",
+        "open class WorkspaceHandle: Disposable, AutoCloseable, WorkspaceHandleInterface",
+        "open class ThreadSessionHandle: Disposable, AutoCloseable, ThreadSessionHandleInterface",
+        "open class ComposerOutboxHandle: Disposable, AutoCloseable, ComposerOutboxHandleInterface",
+        "open class StreamingMarkdownSession: Disposable, AutoCloseable, StreamingMarkdownSessionInterface",
+        "open class DiffReadStoreHandle: Disposable, AutoCloseable, DiffReadStoreHandleInterface",
+        "open class FilesStoreHandle: Disposable, AutoCloseable, FilesStoreHandleInterface",
+        "open class TerminalStoreHandle: Disposable, AutoCloseable, TerminalStoreHandleInterface",
+        "open class PrStoreHandle: Disposable, AutoCloseable, PrStoreHandleInterface",
+        "open class GitWriteStoreHandle: Disposable, AutoCloseable, GitWriteStoreHandleInterface",
+        "open class NotesStoreHandle: Disposable, AutoCloseable, NotesStoreHandleInterface",
+        "open class MemoryStoreHandle: Disposable, AutoCloseable, MemoryStoreHandleInterface",
+        "open class MediaStudioStoreHandle: Disposable, AutoCloseable, MediaStudioStoreHandleInterface",
+        "open class LiveViewStoreHandle: Disposable, AutoCloseable, LiveViewStoreHandleInterface",
+        "open class DeepLinkRouterHandle: Disposable, AutoCloseable, DeepLinkRouterHandleInterface",
+        "open class PreferencesStoreHandle: Disposable, AutoCloseable, PreferencesStoreHandleInterface",
+        "open class DiagnosticsCollectorHandle: Disposable, AutoCloseable, DiagnosticsCollectorHandleInterface",
+        "open class NotificationCoordinatorHandle: Disposable, AutoCloseable, NotificationCoordinatorHandleInterface",
+        "sealed class FfiClientSurface",
+        "data class FfiRpcRequestSpec",
     ] {
         assert!(kotlin.contains(symbol), "Kotlin bindings lack {symbol:?}");
     }
+    assert!(
+        !kotlin.contains("sealed class FfiSupervisorSurface"),
+        "FfiSupervisorSurface must be consolidated into canonical FfiClientSurface"
+    );
+    assert!(
+        !kotlin.contains("data class FfiParityRpcRequest"),
+        "FfiParityRpcRequest must be consolidated into canonical FfiRpcRequestSpec"
+    );
     assert!(
         !kotlin.contains("suspend fun"),
         "the FFI exports sync calls only"

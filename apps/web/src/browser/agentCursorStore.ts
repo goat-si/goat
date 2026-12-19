@@ -25,6 +25,7 @@ const hostCursorSubscriptions = new WeakMap<
  * cached cursors cleanly whenever the host connection closes.
  */
 export function subscribeHostAgentCursors(client: HostClient): () => void {
+  if (typeof client.subscribeAgentCursor !== "function") return () => undefined;
   let entry = hostCursorSubscriptions.get(client);
   if (!entry) {
     const unsubscribeFrames = client.subscribeAgentCursor((event) => {

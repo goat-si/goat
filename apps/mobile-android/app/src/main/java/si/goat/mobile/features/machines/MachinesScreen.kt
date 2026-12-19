@@ -33,18 +33,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import si.goat.mobile.features.settings.rememberM4CRetainedViewModel
 import si.goat.mobile.ui.components.GoatFeedbackBanner
 import si.goat.mobile.ui.components.GoatFilterPill
 import si.goat.mobile.ui.components.GoatSearchField
@@ -60,12 +57,11 @@ fun MachinesScreen(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
-    val vmScope = remember(service) {
-        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    }
-    DisposableEffect(vmScope) { onDispose { vmScope.cancel() } }
-    val viewModel = remember(service, vmScope) {
-        MachinesViewModel(service = service, scope = vmScope)
+    val viewModel = rememberM4CRetainedViewModel(
+        storeKey = "m4c:machines",
+        serviceKey = service,
+    ) { scope ->
+        MachinesViewModel(service = service, scope = scope)
     }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
 
@@ -84,6 +80,7 @@ fun MachinesScreen(
             confirmButton = {
                 TextButton(
                     onClick = viewModel::confirmForgetMachine,
+                    enabled = state.busyHostId == null,
                     modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                 ) {
                     Text(pending.confirmButtonTitle, color = colors.danger)
@@ -123,7 +120,10 @@ fun MachinesScreen(
                 text = "Machines & Connections",
                 style = MaterialTheme.typography.titleLarge,
                 color = colors.foreground,
-                modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 8.dp)
+                    .semantics { heading() },
             )
             if (onPairNewMachine != null) {
                 IconButton(onClick = onPairNewMachine, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
@@ -192,7 +192,7 @@ fun MachinesScreen(
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     if (snapshot.isOffline) {
-                        item(key = "offline") {
+                        item(key = "offline", contentType = "banner") {
                             GoatFeedbackBanner(
                                 message = "Device offline — showing last known host routes.",
                                 isWarning = true,
@@ -200,14 +200,19 @@ fun MachinesScreen(
                         }
                     }
                     state.actionErrorMessage?.let { err ->
-                        item(key = "error") { GoatFeedbackBanner(message = err, isDanger = true) }
+                        item(key = "error", contentType = "banner") { GoatFeedbackBanner(message = err, isDanger = true) }
                     } ?: state.statusBannerMessage?.let { msg ->
-                        item(key = "banner") { GoatFeedbackBanner(message = msg) }
+                        item(key = "banner", contentType = "banner") { GoatFeedbackBanner(message = msg) }
+                    }
+
+                    // PHIL-07: Data before lists — overview metrics appear above the machine list.
+                    item(key = "overview", contentType = "overview") {
+                        MachinesOverviewMetricsCard(snapshot = snapshot)
                     }
 
                     val hosts = state.filteredHosts
                     if (hosts.isEmpty()) {
-                        item(key = "empty") {
+                        item(key = "empty", contentType = "empty") {
                             GoatStateCard(
                                 icon = Icons.Rounded.Computer,
                                 headline = if (snapshot.hosts.isEmpty()) "No machines connected" else "No matching machines",
@@ -221,10 +226,10 @@ fun MachinesScreen(
                             )
                         }
                     } else {
-                        items(hosts, key = { it.id }) { host ->
+                        items(hosts, key = { it.id }, contentType = { "machine" }) { host ->
                             MachineHostCard(
                                 host = host,
-                                isBusy = state.busyHostId == host.id,
+                                isBusy = state.busyHostId != null,
                                 onSelect = { viewModel.selectMachine(host.id) },
                                 onSetHome = { viewModel.setHomeMachine(host.id) },
                                 onReconnect = { viewModel.reconnectMachine(host.id) },
@@ -234,18 +239,20 @@ fun MachinesScreen(
                     }
 
                     if (snapshot.forgottenHosts.isNotEmpty()) {
-                        item(key = "forgotten-header") {
+                        item(key = "forgotten-header", contentType = "header") {
                             Text(
                                 text = "Recently forgotten",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = colors.foregroundMuted,
-                                modifier = Modifier.padding(top = 6.dp),
+                                modifier = Modifier
+                                    .padding(top = 6.dp)
+                                    .semantics { heading() },
                             )
                         }
-                        items(snapshot.forgottenHosts, key = { "forgotten-${it.id}" }) { host ->
+                        items(snapshot.forgottenHosts, key = { "forgotten-${it.id}" }, contentType = { "forgotten" }) { host ->
                             ForgottenMachineRowCard(
                                 host = host,
-                                isBusy = state.busyHostId == host.id,
+                                isBusy = state.busyHostId != null,
                                 onReAdd = { viewModel.reAddMachine(host.id) },
                             )
                         }

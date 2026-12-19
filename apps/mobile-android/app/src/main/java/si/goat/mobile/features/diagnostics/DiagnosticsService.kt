@@ -127,15 +127,10 @@ class PreviewDiagnosticsService(
             is M4CResult.Failure -> loaded
             is M4CResult.Success -> {
                 val rawPayload = formatBundle(loaded.value)
-                when (val safe = DiagnosticsRedactor.safeRedactedExport(rawPayload)) {
-                    is M4CResult.Failure -> safe
-                    is M4CResult.Success -> M4CResult.Success(
-                        RedactedDiagnosticsExport(
-                            filename = "goat2-diagnostics-redacted-${loaded.value.runtime.buildNumber}.txt",
-                            payload = safe.value,
-                        ),
-                    )
-                }
+                RedactedDiagnosticsExport.createVerified(
+                    filename = "goat2-diagnostics-redacted-${loaded.value.runtime.buildNumber}.txt",
+                    rawPayload = rawPayload,
+                )
             }
         }
     }

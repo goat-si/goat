@@ -3,10 +3,15 @@ package si.goat.mobile.features.diffviewer
 import si.goat.mobile.core.DiffFileDetail
 import si.goat.mobile.core.DiffFileSummaryItem
 import si.goat.mobile.core.DiffHunkItem
+import si.goat.mobile.core.DiffLineItem
 import si.goat.mobile.core.DiffLineKind
 import si.goat.mobile.core.DiffScope
 import si.goat.mobile.core.DiffSnapshot
 import si.goat.mobile.core.PrReviewCommentItem
+
+const val MAX_DIFF_ROW_WIDTH_DP = 4096f
+const val MAX_DIFF_LINE_DISPLAY_COLUMNS = 240
+private const val TAB_STOP_SPACES = 4
 
 sealed interface DiffViewerLoadState {
     data object Idle : DiffViewerLoadState
@@ -26,6 +31,221 @@ enum class DiffReviewFilter(val label: String) {
     ALL("All"),
     UNREVIEWED("Unreviewed"),
     REVIEWED("Reviewed"),
+}
+
+/**
+ * Expands tab characters deterministically so width measurement and visual rendering agree 1:1.
+ */
+fun normalizeDiffLineText(raw: String): String {
+    if (!raw.contains('\t')) return raw
+    val out = StringBuilder(raw.length + 16)
+    var col = 0
+    for (ch in raw) {
+        if (ch == '\t') {
+            val spaces = TAB_STOP_SPACES - (col % TAB_STOP_SPACES)
+            repeat(spaces) { out.append(' ') }
+            col += spaces
+        } else {
+            out.append(ch)
+            col += 1
+        }
+    }
+    return out.toString()
+}
+
+/**
+ * Computes visual display column width for a single Unicode code point (combining marks = 0,
+ * East Asian / Emoji wide glyphs = 2, narrow ASCII/Latin = 1).
+ */
+private fun diffCodePointDisplayColumns(cp: Int): Int {
+    if (cp == 0x200D || cp in 0xFE00..0xFE0F || cp in 0xE0100..0xE01EF || cp in 0x1F3FB..0x1F3FF) return 0
+    val type = Character.getType(cp)
+    if (type == Character.NON_SPACING_MARK.toInt() || type == Character.ENCLOSING_MARK.toInt()) return 0
+    val isWide = cp in 0x1100..0x115F ||
+        cp in 0x2600..0x27BF ||
+        cp in 0x2E80..0x303E ||
+        cp in 0x3040..0x33FF ||
+        cp in 0x3400..0x4DBF ||
+        cp in 0x4E00..0xA4CF ||
+        cp in 0xAC00..0xD7A3 ||
+        cp in 0xF900..0xFAFF ||
+        cp in 0xFF00..0xFF60 ||
+        cp in 0x1F300..0x1FAFF ||
+        cp in 0x20000..0x3FFFD
+    return if (isWide) 2 else 1
+}
+
+/**
+ * Splits oversized single diff lines (including double-width Korean/CJK/emoji lines and minified
+ * bundles) by display-column budget so no chunk ever exceeds [MAX_DIFF_ROW_WIDTH_DP] or clips
+ * visually, while keeping combining marks attached to their base glyph.
+ */
+fun chunkNormalizedDiffText(
+    normalized: String,
+    maxDisplayColumns: Int = MAX_DIFF_LINE_DISPLAY_COLUMNS,
+): List<String> {
+    if (normalized.isEmpty()) return listOf("")
+    val chunks = mutableListOf<String>()
+    val current = StringBuilder()
+    var currentCols = 0
+    var i = 0
+    while (i < normalized.length) {
+        val cp = Character.codePointAt(normalized, i)
+        val charCount = Character.charCount(cp)
+        val cpCols = diffCodePointDisplayColumns(cp)
+        // Only start a new chunk on a non-combining base character once budget is reached.
+        if (cpCols > 0 && currentCols > 0 && currentCols + cpCols > maxDisplayColumns) {
+            chunks.add(current.toString())
+            current.clear()
+            currentCols = 0
+        }
+        current.append(normalized, i, i + charCount)
+        currentCols += cpCols
+        i += charCount
+    }
+    if (current.isNotEmpty() || chunks.isEmpty()) {
+        chunks.add(current.toString())
+    }
+    return chunks
+}
+
+/**
+ * Flattened virtual items for [LazyColumn] rendering so large expanded diff hunks virtualize
+ * line-by-line instead of eagerly composing every line in a single nested [Column].
+ */
+sealed interface DiffVirtualItem {
+    val stableKey: String
+
+    data class HunkHeader(
+        val hunk: DiffHunkItem,
+        val collapsed: Boolean,
+        val hasBody: Boolean,
+    ) : DiffVirtualItem {
+        override val stableKey: String = "hunk-header:${hunk.id}"
+    }
+
+    data class CodeLine(
+        val hunkId: String,
+        val line: DiffLineItem,
+        val renderedText: String,
+        val chunkIndex: Int = 0,
+        val isContinuationChunk: Boolean = false,
+        val isLastInHunk: Boolean,
+    ) : DiffVirtualItem {
+        override val stableKey: String = if (chunkIndex == 0) {
+            "hunk-line:$hunkId:${line.id}"
+        } else {
+            "hunk-line:$hunkId:${line.id}:c$chunkIndex"
+        }
+    }
+
+    data class ReviewComment(
+        val hunkId: String,
+        val comment: PrReviewCommentItem,
+        val isFirstInGroup: Boolean,
+        val isLastInHunk: Boolean,
+    ) : DiffVirtualItem {
+        override val stableKey: String = "hunk-comment:$hunkId:${comment.commentId}"
+    }
+}
+
+fun buildDiffVirtualItems(
+    detail: DiffFileDetail,
+    collapsedHunkIds: Set<String>,
+    commentsForHunk: (DiffHunkItem) -> List<PrReviewCommentItem>,
+): List<DiffVirtualItem> {
+    if (detail.summary.isBinary || detail.hunks.isEmpty()) return emptyList()
+    val items = mutableListOf<DiffVirtualItem>()
+    for (hunk in detail.hunks) {
+        val collapsed = hunk.id in collapsedHunkIds
+        val comments = if (collapsed) emptyList() else commentsForHunk(hunk)
+        val hasBody = !collapsed && (hunk.lines.isNotEmpty() || comments.isNotEmpty())
+        items.add(DiffVirtualItem.HunkHeader(hunk = hunk, collapsed = collapsed, hasBody = hasBody))
+        if (!collapsed) {
+            hunk.lines.forEachIndexed { lineIdx, line ->
+                val normalized = normalizeDiffLineText(line.content)
+                val chunks = chunkNormalizedDiffText(normalized)
+                chunks.forEachIndexed { chunkIdx, segment ->
+                    val isLastSegmentOfLastLine = lineIdx == hunk.lines.lastIndex &&
+                        chunkIdx == chunks.lastIndex &&
+                        comments.isEmpty()
+                    val prefix = when {
+                        chunkIdx > 0 -> "↳"
+                        line.kind == DiffLineKind.ADDITION -> "+"
+                        line.kind == DiffLineKind.DELETION -> "-"
+                        line.kind == DiffLineKind.CONTEXT -> " "
+                        else -> "\\"
+                    }
+                    items.add(
+                        DiffVirtualItem.CodeLine(
+                            hunkId = hunk.id,
+                            line = line,
+                            renderedText = "$prefix$segment",
+                            chunkIndex = chunkIdx,
+                            isContinuationChunk = chunkIdx > 0,
+                            isLastInHunk = isLastSegmentOfLastLine,
+                        ),
+                    )
+                }
+            }
+            comments.forEachIndexed { index, comment ->
+                items.add(
+                    DiffVirtualItem.ReviewComment(
+                        hunkId = hunk.id,
+                        comment = comment,
+                        isFirstInGroup = index == 0,
+                        isLastInHunk = index == comments.lastIndex,
+                    ),
+                )
+            }
+        }
+    }
+    return items
+}
+
+/**
+ * Computes a bounded shared full-width row width for every line in a hunk so `+`/`-` background
+ * tints span edge-to-edge without stair-step ragged bars and never exceed Compose constraints.
+ */
+fun computeDiffHunkRowWidthDp(
+    viewportWidthDp: Float,
+    maxCodeWidthDp: Float,
+    gutterAndPaddingDp: Float,
+    maxAllowedWidthDp: Float = MAX_DIFF_ROW_WIDTH_DP,
+): Float {
+    val ceiling = maxOf(viewportWidthDp, maxAllowedWidthDp)
+    return maxOf(viewportWidthDp, maxCodeWidthDp + gutterAndPaddingDp).coerceAtMost(ceiling)
+}
+
+/**
+ * Selects candidate normalized line texts to measure with Compose's [TextMeasurer] so tabs,
+ * combining marks, wide Unicode characters, and long ASCII lines are all accurately measured.
+ */
+fun selectDiffMeasurementCandidates(
+    hunkLines: List<DiffLineItem>,
+    maxCandidates: Int = 64,
+): List<String> {
+    if (hunkLines.isEmpty()) return emptyList()
+    val renderedSegments = hunkLines.flatMap { line ->
+        chunkNormalizedDiffText(normalizeDiffLineText(line.content)).map { "+$it" }
+    }
+    if (renderedSegments.size <= maxCandidates) return renderedSegments
+
+    val byDisplayCols = renderedSegments.sortedByDescending { estimateDiffLineColumns(it) }.take(maxCandidates / 2)
+    val byLength = renderedSegments.sortedByDescending { it.length }.take(maxCandidates / 2)
+    return (byDisplayCols + byLength).distinct()
+}
+
+/** Estimates visual column count (combining marks = 0, wide CJK/emoji = 2, narrow = 1). */
+fun estimateDiffLineColumns(content: String): Int {
+    var cols = 0
+    var i = 0
+    while (i < content.length) {
+        val cp = Character.codePointAt(content, i)
+        cols += if (cp == '\t'.code) TAB_STOP_SPACES else diffCodePointDisplayColumns(cp)
+        i += Character.charCount(cp)
+    }
+    return cols
 }
 
 data class DiffViewerUiState(

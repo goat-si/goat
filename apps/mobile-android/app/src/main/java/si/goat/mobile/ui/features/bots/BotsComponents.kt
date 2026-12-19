@@ -18,10 +18,10 @@ import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -30,7 +30,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
@@ -39,8 +42,97 @@ import si.goat.mobile.core.BotScheduleOutcome
 import si.goat.mobile.core.BotScheduleSummary
 import si.goat.mobile.core.BotSummary
 import si.goat.mobile.ui.components.GoatSemanticBadge
+import si.goat.mobile.ui.theme.GoatColorTokens
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
+
+internal data class BotBadgePresentation(
+    val label: String,
+    val containerColor: Color,
+    val contentColor: Color,
+    val dotColor: Color? = null,
+)
+
+/**
+ * Pure presentation mapping for bot run status (`PHIL-02` Default Is Silent, `PHIL-03` Tactile
+ * Monochrome):
+ * - Default/settled states (`ONLINE`, `IDLE`) stay silent (no badge or status dot).
+ * - `RUNNING` uses monochrome neutral ink (never chromatic green).
+ * - `NEEDS_ATTENTION` surfaces the live `attention` signal; `OFFLINE` surfaces a quiet monochrome exception.
+ */
+internal fun botStatusPresentation(
+    status: BotRunStatus,
+    colors: GoatColorTokens,
+): BotBadgePresentation? = when (status) {
+    BotRunStatus.ONLINE,
+    BotRunStatus.IDLE,
+    -> null
+    BotRunStatus.RUNNING -> BotBadgePresentation(
+        label = "Running",
+        containerColor = colors.groupedCard,
+        contentColor = colors.foregroundMuted,
+        dotColor = colors.foreground,
+    )
+    BotRunStatus.NEEDS_ATTENTION -> BotBadgePresentation(
+        label = "Needs you",
+        containerColor = colors.attentionSurface,
+        contentColor = colors.attention,
+        dotColor = colors.attention,
+    )
+    BotRunStatus.OFFLINE -> BotBadgePresentation(
+        label = "Offline",
+        containerColor = colors.groupedCard,
+        contentColor = colors.foregroundTertiary,
+    )
+}
+
+/**
+ * Pure presentation mapping for schedule outcomes (`PHIL-02` Default Is Silent, `PHIL-03`):
+ * - `SUCCESS` is silent (omits redundant success badge or green check).
+ * - `RUNNING` is monochrome neutral (no green tint).
+ * - `FAILED` surfaces `danger`; `PAUSED` surfaces quiet monochrome.
+ */
+internal fun botScheduleOutcomePresentation(
+    outcome: BotScheduleOutcome,
+    colors: GoatColorTokens,
+): BotBadgePresentation? = when (outcome) {
+    BotScheduleOutcome.SUCCESS -> null
+    BotScheduleOutcome.RUNNING -> BotBadgePresentation(
+        label = "Running",
+        containerColor = colors.groupedCard,
+        contentColor = colors.foregroundMuted,
+    )
+    BotScheduleOutcome.FAILED -> BotBadgePresentation(
+        label = "Failed",
+        containerColor = colors.dangerSurface,
+        contentColor = colors.danger,
+    )
+    BotScheduleOutcome.PAUSED -> BotBadgePresentation(
+        label = "Paused",
+        containerColor = colors.groupedCard,
+        contentColor = colors.foregroundTertiary,
+    )
+}
+
+/**
+ * Formats the secondary bot metadata line without repeating redundant default-state prefixes
+ * (e.g., strips a leading idle prefix from `statusDetail` per `PHIL-02` Default Is Silent).
+ */
+internal fun formatBotStatusSubtitle(bot: BotSummary): String {
+    val cleanedDetail = if (bot.status == BotRunStatus.IDLE) {
+        bot.statusDetail
+            .trim()
+            .replace(Regex("""^idle\s*[·:\-]?\s*""", RegexOption.IGNORE_CASE), "")
+            .trim()
+    } else {
+        bot.statusDetail.trim()
+    }
+    return if (cleanedDetail.isNotEmpty()) {
+        "${bot.environmentName} · $cleanedDetail"
+    } else {
+        bot.environmentName
+    }
+}
 
 @Composable
 internal fun BotRosterCard(
@@ -50,13 +142,7 @@ internal fun BotRosterCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
-    val (statusColor, statusSurface, statusLabel) = when (bot.status) {
-        BotRunStatus.RUNNING -> Triple(colors.statusOnline, colors.statusOnlineSurface, "Running")
-        BotRunStatus.ONLINE -> Triple(colors.statusOnline, colors.statusOnlineSurface, "Online")
-        BotRunStatus.NEEDS_ATTENTION -> Triple(colors.attention, colors.attentionSurface, "Needs you")
-        BotRunStatus.IDLE -> Triple(colors.foregroundMuted, colors.groupedCard, "Idle")
-        BotRunStatus.OFFLINE -> Triple(colors.foregroundTertiary, colors.groupedCard, "Offline")
-    }
+    val statusPresentation = botStatusPresentation(bot.status, colors)
 
     Surface(
         onClick = onOpenThread,
@@ -117,14 +203,20 @@ internal fun BotRosterCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(statusColor),
-                        )
+                        val dotColor = statusPresentation?.dotColor
+                        if (dotColor != null) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(dotColor)
+                                    .semantics {
+                                        contentDescription = statusPresentation.label
+                                    },
+                            )
+                        }
                         Text(
-                            text = "${bot.environmentName} · ${bot.statusDetail}",
+                            text = formatBotStatusSubtitle(bot),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.foregroundMuted,
                             maxLines = 1,
@@ -133,11 +225,13 @@ internal fun BotRosterCard(
                     }
                 }
 
-                GoatSemanticBadge(
-                    label = statusLabel,
-                    containerColor = statusSurface,
-                    contentColor = statusColor,
-                )
+                if (statusPresentation != null) {
+                    GoatSemanticBadge(
+                        label = statusPresentation.label,
+                        containerColor = statusPresentation.containerColor,
+                        contentColor = statusPresentation.contentColor,
+                    )
+                }
             }
 
             if (bot.roleSummary.isNotBlank()) {
@@ -152,7 +246,11 @@ internal fun BotRosterCard(
 
             if (bot.schedules.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    bot.schedules.forEach { schedule ->
+                    HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
+                    bot.schedules.forEachIndexed { index, schedule ->
+                        if (index > 0) {
+                            HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
+                        }
                         BotScheduleRow(schedule = schedule)
                     }
                 }
@@ -171,21 +269,25 @@ internal fun BotRosterCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                OutlinedButton(
+                Button(
                     onClick = onQuickPrompt,
                     shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.secondarySurface,
+                        contentColor = colors.onSecondarySurface,
+                    ),
+                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
                     modifier = Modifier.height(GoatTokens.MinTouchTarget),
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.PlayArrow,
                         contentDescription = null,
-                        tint = colors.foreground,
+                        tint = colors.onSecondarySurface,
                         modifier = Modifier.size(16.dp),
                     )
                     Text(
                         text = "Quick prompt",
-                        color = colors.foreground,
+                        color = colors.onSecondarySurface,
                         style = MaterialTheme.typography.labelMedium,
                         modifier = Modifier.padding(start = 4.dp),
                     )
@@ -198,49 +300,42 @@ internal fun BotRosterCard(
 @Composable
 private fun BotScheduleRow(schedule: BotScheduleSummary) {
     val colors = GoatTheme.colors
-    val (outcomeBg, outcomeFg, outcomeText) = when (schedule.lastOutcome) {
-        BotScheduleOutcome.SUCCESS -> Triple(colors.statusOnlineSurface, colors.statusOnline, "OK")
-        BotScheduleOutcome.RUNNING -> Triple(colors.statusOnlineSurface, colors.statusOnline, "Running")
-        BotScheduleOutcome.FAILED -> Triple(colors.dangerSurface, colors.danger, "Failed")
-        BotScheduleOutcome.PAUSED -> Triple(colors.groupedCard, colors.foregroundTertiary, "Paused")
-    }
+    val outcomePresentation = botScheduleOutcomePresentation(schedule.lastOutcome, colors)
 
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = colors.groupedCard,
-        modifier = Modifier.fillMaxWidth(),
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.Schedule,
-                contentDescription = null,
-                tint = colors.foregroundMuted,
-                modifier = Modifier.size(15.dp),
+        Icon(
+            imageVector = Icons.Outlined.Schedule,
+            contentDescription = null,
+            tint = colors.foregroundMuted,
+            modifier = Modifier.size(15.dp),
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = schedule.name,
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.foreground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = schedule.name,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.foreground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = "${schedule.cadenceLabel} · next ${schedule.nextRunLabel}",
-                    style = GoatTokens.TabularNumericStyle,
-                    color = colors.foregroundMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            Text(
+                text = "${schedule.cadenceLabel} · next ${schedule.nextRunLabel}",
+                style = GoatTokens.TabularNumericStyle,
+                color = colors.foregroundMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (outcomePresentation != null) {
             GoatSemanticBadge(
-                label = outcomeText,
-                containerColor = outcomeBg,
-                contentColor = outcomeFg,
+                label = outcomePresentation.label,
+                containerColor = outcomePresentation.containerColor,
+                contentColor = outcomePresentation.contentColor,
             )
         }
     }
@@ -306,15 +401,19 @@ internal fun BotQuickPromptSheet(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                OutlinedButton(
+                Button(
                     onClick = onDismiss,
                     shape = RoundedCornerShape(GoatTokens.CardRadius),
-                    border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.secondarySurface,
+                        contentColor = colors.onSecondarySurface,
+                    ),
+                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
                     modifier = Modifier
                         .weight(1f)
                         .height(GoatTokens.MinTouchTarget),
                 ) {
-                    Text(text = "Cancel", color = colors.foreground)
+                    Text(text = "Cancel", color = colors.onSecondarySurface)
                 }
                 Button(
                     onClick = onLaunch,

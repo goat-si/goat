@@ -29,23 +29,22 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import si.goat.mobile.core.AppThemeMode
 import si.goat.mobile.ui.components.GoatFeedbackBanner
 import si.goat.mobile.ui.components.GoatStateCard
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
+
+private const val BIOMETRIC_SLOT = "settings:biometricAuthorizer"
+private const val APPEARANCE_APPLIED_SLOT = "settings:onAppearanceApplied"
 
 @Composable
 fun SettingsScreen(
@@ -56,13 +55,23 @@ fun SettingsScreen(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
-    val vmScope = remember(service) {
-        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    val handle = rememberM4CRetainedViewModel(
+        storeKey = "m4c:settings",
+        serviceKey = service,
+    ) { scope, holder ->
+        val bioSlot = holder.slot<M4CBiometricAuthorizer>(BIOMETRIC_SLOT)
+        SettingsViewModel(
+            service = service,
+            scope = scope,
+            biometricAuthorizer = M4CBiometricAuthorizer { reason ->
+                val activeAuthorizer = bioSlot.get() ?: FailClosedM4CBiometricAuthorizer()
+                activeAuthorizer.authorize(reason)
+            },
+        )
     }
-    DisposableEffect(vmScope) { onDispose { vmScope.cancel() } }
-    val viewModel = remember(service, biometricAuthorizer, vmScope) {
-        SettingsViewModel(service = service, scope = vmScope, biometricAuthorizer = biometricAuthorizer)
-    }
+    BindM4CCallbackSlot(holder = handle.holder, slotName = BIOMETRIC_SLOT, value = biometricAuthorizer)
+    BindM4CCallbackSlot(holder = handle.holder, slotName = APPEARANCE_APPLIED_SLOT, value = onAppearanceApplied)
+    val viewModel = handle.viewModel
     val state by viewModel.uiState.collectAsStateWithLifecycle()
 
     LaunchedEffect(viewModel) {
@@ -79,7 +88,8 @@ fun SettingsScreen(
             containerColor = colors.card,
             confirmButton = {
                 TextButton(
-                    onClick = viewModel::confirmSignOut,
+                    onClick = viewModel::confirmPendingAction,
+                    enabled = !state.isMutating,
                     modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                 ) {
                     Text(pending.confirmButtonTitle, color = colors.danger)
@@ -119,10 +129,21 @@ fun SettingsScreen(
                 text = "Settings",
                 style = MaterialTheme.typography.titleLarge,
                 color = colors.foreground,
-                modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 8.dp)
+                    .semantics { heading() },
             )
-            IconButton(onClick = { viewModel.load() }, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
-                Icon(Icons.Rounded.Refresh, contentDescription = "Refresh settings", tint = colors.foreground)
+            IconButton(
+                onClick = { viewModel.load() },
+                enabled = !state.isMutating,
+                modifier = Modifier.size(GoatTokens.MinTouchTarget),
+            ) {
+                Icon(
+                    Icons.Rounded.Refresh,
+                    contentDescription = "Refresh settings",
+                    tint = if (state.isMutating) colors.foregroundMuted else colors.foreground,
+                )
             }
         }
         HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
@@ -153,7 +174,7 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     if (snapshot.isOffline) {
-                        item(key = "offline") {
+                        item(key = "offline", contentType = "banner") {
                             GoatFeedbackBanner(
                                 message = "Offline mode — changes apply locally and sync once a host reconnects.",
                                 isWarning = true,
@@ -161,38 +182,51 @@ fun SettingsScreen(
                         }
                     }
                     state.actionErrorMessage?.let { err ->
-                        item(key = "error") {
+                        item(key = "error", contentType = "banner") {
                             GoatFeedbackBanner(message = err, isDanger = true)
                         }
                     } ?: state.statusBannerMessage?.let { banner ->
-                        item(key = "banner") {
+                        item(key = "banner", contentType = "banner") {
                             GoatFeedbackBanner(message = banner)
                         }
                     }
-                    item(key = "appearance") {
+                    item(key = "appearance", contentType = "appearance") {
                         SettingsAppearanceCard(
                             selected = snapshot.appearance,
-                            onSelect = { pref -> viewModel.updateAppearance(pref, onAppearanceApplied) },
+                            isBusy = state.isMutating,
+                            onSelect = { pref ->
+                                val appearanceSlot = handle.holder?.slot<(AppThemeMode) -> Unit>(APPEARANCE_APPLIED_SLOT)
+                                viewModel.updateAppearance(pref) { applied ->
+                                    appearanceSlot?.get()?.invoke(applied)
+                                }
+                            },
                         )
                     }
-                    item(key = "notifications") {
+                    item(key = "notifications", contentType = "notifications") {
                         SettingsNotificationPrefsCard(
                             snapshot = snapshot,
+                            isBusy = state.isMutating,
                             onTogglePush = viewModel::setPushNotificationsEnabled,
                             onToggleQuietHours = viewModel::setQuietHoursEnabled,
+                        )
+                    }
+                    item(key = "lock-screen-privacy", contentType = "lock-screen-privacy") {
+                        SettingsLockScreenPrivacyCard(
+                            selected = snapshot.notificationPrivacy,
+                            isBusy = state.isMutating,
                             onSelectPrivacy = viewModel::updateNotificationPrivacy,
                         )
                     }
-                    item(key = "privacy") {
+                    item(key = "privacy", contentType = "privacy") {
                         SettingsPrivacySecurityCard(
                             snapshot = snapshot,
                             isBusy = state.isMutating,
                             onToggleAgentCursor = viewModel::setShowAgentCursor,
                             onToggleBiometricLock = viewModel::setRequireBiometricLock,
-                            onToggleProtectedApp = viewModel::toggleProtectedApp,
+                            onToggleProtectedApp = viewModel::requestProtectedAppToggle,
                         )
                     }
-                    item(key = "account") {
+                    item(key = "account", contentType = "account") {
                         SettingsAccountCard(
                             account = snapshot.account,
                             isBusy = state.isMutating,

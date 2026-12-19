@@ -7,10 +7,8 @@ use goat2_client_core::domains::git_write::{
     GitWorktreeSummary, GitWriteAction, GitWriteChange, GitWriteChangeBatch, GitWriteStore,
 };
 
-use super::wake::{
-    FfiParityDomain, FfiParityRpcRequest, FfiParityStoreError, ParityChangeListener,
-    ParityStoreCell,
-};
+use super::wake::{FfiParityDomain, FfiParityStoreError, ParityChangeListener, ParityStoreCell};
+use crate::rpc_ffi::FfiRpcRequestSpec;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum FfiGitWriteAction {
@@ -376,21 +374,21 @@ impl GitWriteStoreHandle {
         self.cell.read(|store| store.commit_draft().clone().into())
     }
 
-    pub fn build_stage_request(&self) -> Result<FfiParityRpcRequest, FfiParityStoreError> {
+    pub fn build_stage_request(&self) -> Result<FfiRpcRequestSpec, FfiParityStoreError> {
         self.cell
             .mutate(GitWriteStore::build_stage_request, meta)?
             .map(Into::into)
             .map_err(Into::into)
     }
 
-    pub fn build_unstage_request(&self) -> Result<FfiParityRpcRequest, FfiParityStoreError> {
+    pub fn build_unstage_request(&self) -> Result<FfiRpcRequestSpec, FfiParityStoreError> {
         self.cell
             .mutate(GitWriteStore::build_unstage_request, meta)?
             .map(Into::into)
             .map_err(Into::into)
     }
 
-    pub fn build_commit_request(&self) -> Result<FfiParityRpcRequest, FfiParityStoreError> {
+    pub fn build_commit_request(&self) -> Result<FfiRpcRequestSpec, FfiParityStoreError> {
         self.cell
             .mutate(GitWriteStore::build_commit_request, meta)?
             .map(Into::into)
@@ -402,7 +400,7 @@ impl GitWriteStoreHandle {
         branch: String,
         base_ref: Option<String>,
         checkout: bool,
-    ) -> Result<FfiParityRpcRequest, FfiParityStoreError> {
+    ) -> Result<FfiRpcRequestSpec, FfiParityStoreError> {
         self.cell
             .mutate(
                 |store| store.build_create_branch_request(&branch, base_ref.as_deref(), checkout),
@@ -415,7 +413,7 @@ impl GitWriteStoreHandle {
     pub fn build_checkout_branch_request(
         &self,
         branch: String,
-    ) -> Result<FfiParityRpcRequest, FfiParityStoreError> {
+    ) -> Result<FfiRpcRequestSpec, FfiParityStoreError> {
         self.cell
             .mutate(|store| store.build_checkout_branch_request(&branch), meta)?
             .map(Into::into)
@@ -427,7 +425,7 @@ impl GitWriteStoreHandle {
         branch: String,
         worktree_path: String,
         base_ref: Option<String>,
-    ) -> Result<FfiParityRpcRequest, FfiParityStoreError> {
+    ) -> Result<FfiRpcRequestSpec, FfiParityStoreError> {
         self.cell
             .mutate(
                 |store| {
@@ -446,7 +444,7 @@ impl GitWriteStoreHandle {
     pub fn build_switch_worktree_request(
         &self,
         worktree_path: String,
-    ) -> Result<FfiParityRpcRequest, FfiParityStoreError> {
+    ) -> Result<FfiRpcRequestSpec, FfiParityStoreError> {
         self.cell
             .mutate(
                 |store| store.build_switch_worktree_request(&worktree_path),
@@ -476,7 +474,7 @@ impl GitWriteStoreHandle {
         paths: Vec<String>,
         confirmation_token: Option<String>,
         now_ms: u64,
-    ) -> Result<FfiParityRpcRequest, FfiParityStoreError> {
+    ) -> Result<FfiRpcRequestSpec, FfiParityStoreError> {
         self.cell
             .mutate(
                 |store| store.build_discard_request(&paths, confirmation_token.as_deref(), now_ms),
@@ -492,7 +490,7 @@ impl GitWriteStoreHandle {
         include_untracked: bool,
         confirmation_token: Option<String>,
         now_ms: u64,
-    ) -> Result<FfiParityRpcRequest, FfiParityStoreError> {
+    ) -> Result<FfiRpcRequestSpec, FfiParityStoreError> {
         self.cell
             .mutate(
                 |store| {

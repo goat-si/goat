@@ -482,6 +482,7 @@ impl Host {
         };
         let (aborted_merges, (pending, stuck, retiring_left)) =
             tokio::join!(merge_shutdown, engine_shutdown);
+        self.outbound_webhooks().shutdown().await;
         let mut groups: Vec<i32> = pending.into_values().flatten().collect();
         // Aborted starts are waited on below too: a start task holds a Host clone.
         let mut aborted: Vec<tokio::task::AbortHandle> = aborted_merges;

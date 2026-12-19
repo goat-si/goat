@@ -29,24 +29,26 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.ClipboardManager
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import si.goat.mobile.features.settings.BindM4CCallbackSlot
+import si.goat.mobile.features.settings.rememberM4CRetainedViewModel
 import si.goat.mobile.ui.components.GoatFeedbackBanner
 import si.goat.mobile.ui.components.GoatStateCard
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
+
+private const val CLIPBOARD_SLOT = "diagnostics:clipboard"
+private const val EXPORT_READY_SLOT = "diagnostics:onExportReady"
 
 @Composable
 fun DiagnosticsScreen(
@@ -57,17 +59,24 @@ fun DiagnosticsScreen(
 ) {
     val colors = GoatTheme.colors
     val clipboard = LocalClipboardManager.current
-    val vmScope = remember(service) {
-        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    }
-    DisposableEffect(vmScope) { onDispose { vmScope.cancel() } }
-    val viewModel = remember(service, vmScope, clipboard) {
+    val handle = rememberM4CRetainedViewModel(
+        storeKey = "m4c:diagnostics",
+        serviceKey = service,
+    ) { scope, holder ->
+        val clipboardSlot = holder.slot<ClipboardManager>(CLIPBOARD_SLOT)
         DiagnosticsViewModel(
             service = service,
-            scope = vmScope,
-            copyToClipboard = { text -> clipboard.setText(AnnotatedString(text)) },
+            scope = scope,
+            copyToClipboard = { text ->
+                val activeClipboard = clipboardSlot.get()
+                    ?: throw IllegalStateException("Clipboard is unavailable while screen is detached.")
+                activeClipboard.setText(AnnotatedString(text))
+            },
         )
     }
+    BindM4CCallbackSlot(holder = handle.holder, slotName = CLIPBOARD_SLOT, value = clipboard)
+    BindM4CCallbackSlot(holder = handle.holder, slotName = EXPORT_READY_SLOT, value = onExportReady)
+    val viewModel = handle.viewModel
     val state by viewModel.uiState.collectAsStateWithLifecycle()
 
     LaunchedEffect(viewModel) {
@@ -85,6 +94,7 @@ fun DiagnosticsScreen(
             confirmButton = {
                 TextButton(
                     onClick = viewModel::confirmClearVolatileCache,
+                    enabled = !state.isPerformingAction,
                     modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                 ) {
                     Text(pending.confirmButtonTitle, color = colors.danger)
@@ -124,10 +134,21 @@ fun DiagnosticsScreen(
                 text = "Diagnostics",
                 style = MaterialTheme.typography.titleLarge,
                 color = colors.foreground,
-                modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 8.dp)
+                    .semantics { heading() },
             )
-            IconButton(onClick = { viewModel.load() }, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
-                Icon(Icons.Rounded.Refresh, contentDescription = "Refresh diagnostics", tint = colors.foreground)
+            IconButton(
+                onClick = { viewModel.load() },
+                enabled = !state.isPerformingAction,
+                modifier = Modifier.size(GoatTokens.MinTouchTarget),
+            ) {
+                Icon(
+                    Icons.Rounded.Refresh,
+                    contentDescription = "Refresh diagnostics",
+                    tint = if (state.isPerformingAction) colors.foregroundMuted else colors.foreground,
+                )
             }
         }
         HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
@@ -158,7 +179,7 @@ fun DiagnosticsScreen(
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     if (snapshot.isOffline) {
-                        item(key = "offline") {
+                        item(key = "offline", contentType = "banner") {
                             GoatFeedbackBanner(
                                 message = "Offline — diagnostics reflect local device health and cached telemetry.",
                                 isWarning = true,
@@ -166,27 +187,32 @@ fun DiagnosticsScreen(
                         }
                     }
                     state.actionErrorMessage?.let { err ->
-                        item(key = "error") { GoatFeedbackBanner(message = err, isDanger = true) }
+                        item(key = "error", contentType = "banner") { GoatFeedbackBanner(message = err, isDanger = true) }
                     } ?: state.statusBannerMessage?.let { msg ->
-                        item(key = "banner") { GoatFeedbackBanner(message = msg) }
+                        item(key = "banner", contentType = "banner") { GoatFeedbackBanner(message = msg) }
                     }
-                    item(key = "runtime") {
+                    item(key = "runtime", contentType = "runtime") {
                         DiagnosticsRuntimeCard(snapshot = snapshot)
                     }
-                    item(key = "cache") {
+                    item(key = "cache", contentType = "cache") {
                         DiagnosticsCacheHealthCard(
                             storage = snapshot.storage,
                             isBusy = state.isPerformingAction,
                             onRequestClearCache = viewModel::requestClearVolatileCacheConfirmation,
                         )
                     }
-                    item(key = "export") {
+                    item(key = "export", contentType = "export") {
                         DiagnosticsExportCard(
                             logs = snapshot.recentLogs,
                             lastExport = state.lastExportedBundle,
                             isBusy = state.isPerformingAction,
                             onCopyBundle = viewModel::copyRedactedBundle,
-                            onExportBundle = { viewModel.exportRedactedBundle(onExportReady) },
+                            onExportBundle = {
+                                val exportSlot = handle.holder?.slot<(RedactedDiagnosticsExport) -> Unit>(EXPORT_READY_SLOT)
+                                viewModel.exportRedactedBundle { bundle ->
+                                    exportSlot?.get()?.invoke(bundle)
+                                }
+                            },
                         )
                     }
                 }
