@@ -326,6 +326,38 @@ data class GoatBotFullSnapshot(
     val availability: GoatBotAvailability = if (isOnline) GoatBotAvailability.READY else GoatBotAvailability.OFFLINE,
     val refusedBy: String? = null,
     val isTaskView: Boolean = false,
+    /** The machine the bot runs on; artifact rows open ArtifactViewer on it (RN GoatBotNativeFeed.tsx:690-698). */
+    val environmentId: String? = null,
+    /** Whether this user may edit this member bot (`MobileNewBotNameRow.tsx:20`, `useMobileBotManage.ts:82`). */
+    val canEditBot: Boolean = false,
+    /** Member bot has been deleted (`MobileNewBotNameRow.tsx:20`). */
+    val memberDeleted: Boolean = false,
+    /** Host advertises `capabilities.goatBotHome` (`MobileBotWork.tsx:533`). */
+    val goatBotHomeSupported: Boolean = true,
+    /** Number of computers known for this bot; null while unknown (`MobileBotSuggested.tsx:45`). */
+    val computersCount: Int? = null,
+    /** Routines list loaded without error (`MobileBotWork.tsx:527`). */
+    val routinesKnown: Boolean = true,
+    /** Suggested actions hidden on this device; null until read (`MobileBotSuggested.tsx:40,50`). */
+    val hiddenSuggestions: Set<GoatBotSuggestionId>? = emptySet(),
+    /** Host advertises `capabilities.goatBotTaskThreads` (`goatBotHomeMode.ts:89`). */
+    val taskThreadsSupported: Boolean = true,
+    /** Host advertises `capabilities.goatBotMembers` (`goatBotHomeMode.ts:90`). */
+    val membersSupported: Boolean = true,
+    /** Host advertises `capabilities.goatBotThreadFollows` (`MobileBotWork.tsx:546`). */
+    val threadFollowsSupported: Boolean = false,
+    /** Host advertises `capabilities.goatBotTaskLookupSearch` (`MobileBotWork.tsx:550`). */
+    val taskSearchSupported: Boolean = false,
+    /** Threads followed by this bot (`MobileBotWork.tsx:546`). */
+    val followedThreads: List<GoatBotFollowedThread> = emptyList(),
+    /** Tasks listed in Home's Work section (`MobileBotWork.tsx:634`). */
+    val workTasks: List<GoatBotWorkTask> = emptyList(),
+    /** Turns asking a question in chat outside the work list (`MobileBotWork.tsx:566`). */
+    val turnsWaitingInChatCount: Int = 0,
+    /** Error message from listing work threads (`MobileBotWork.tsx:585-608`). */
+    val workErrorMessage: String? = null,
+    /** Access denied reading this bot's work (`MobileBotWork.tsx:589`). */
+    val workAccessDenied: Boolean = false,
 )
 
 /** Bot connection and chat readiness state matching RN `GoatBotEmptyChat.tsx:26,51-85`. */

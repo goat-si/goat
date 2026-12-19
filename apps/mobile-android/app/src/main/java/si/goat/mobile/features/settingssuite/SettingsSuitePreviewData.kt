@@ -1,7 +1,18 @@
 package si.goat.mobile.features.settingssuite
 
+import si.goat.mobile.core.PreviewFixtures
+import si.goat.mobile.core.pairing.PreviewPairingHost
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.M4CServiceError
+
+/**
+ * The Preview machines, from the same source as the shell and the pairing pages (PreviewPairingHost and
+ * PreviewFixtures), so the demo shows one fleet.
+ */
+internal val PREVIEW_STUDIO_LABEL: String
+    get() = PreviewPairingHost.DEMO_CONNECTIONS.environments.first { it.environmentId == "env-studio" }.label
+internal val PREVIEW_BUILDER_LABEL: String
+    get() = PreviewFixtures.initialHosts.first { it.id == "host-cc03-ts" }.name
 
 /** Preview mutation handlers and fixture data for PreviewSettingsSuiteService (split for the 600-line cap). */
 internal fun previewUnknown(id: String): M4CResult<SettingsSuiteSnapshot> =
@@ -191,8 +202,24 @@ internal fun previewApplyConfirmed(snapshot: SettingsSuiteSnapshot, confirmation
         }
         is SettingsConfirmation.ResetBotMemory -> snapshot
         is SettingsConfirmation.RemoveCheckout -> snapshot
+        is SettingsConfirmation.DeleteArchivedThread -> return previewDeleteArchivedThread(
+            snapshot,
+            confirmation.environmentId,
+            confirmation.threadId,
+        )
     }
     return M4CResult.Success(next)
+}
+
+internal fun previewDeleteArchivedThread(
+    snapshot: SettingsSuiteSnapshot,
+    environmentId: String,
+    threadId: String,
+): M4CResult<SettingsSuiteSnapshot> {
+    val target = snapshot.archived.firstOrNull {
+        it.id == threadId && (environmentId.isBlank() || it.environmentId.isBlank() || it.environmentId == environmentId)
+    } ?: return M4CResult.Failure(M4CServiceError.NotFound("Archived thread"))
+    return M4CResult.Success(snapshot.copy(archived = snapshot.archived.filterNot { it === target }))
 }
 
 object SettingsSuiteFixtures {
@@ -204,7 +231,7 @@ object SettingsSuiteFixtures {
         providerLabel = "Google",
         plan = SettingsAccountPlan.PRO,
         meshBound = true,
-        machineName = "Studio Mac",
+        machineName = PREVIEW_STUDIO_LABEL,
         deletionPending = false,
         activeRunsCount = 0,
     )
@@ -212,7 +239,7 @@ object SettingsSuiteFixtures {
     fun snapshot(): SettingsSuiteSnapshot {
         val studio = SettingsEnvironment(
             id = "env-studio",
-            label = "Studio Mac",
+            label = PREVIEW_STUDIO_LABEL,
             kind = SettingsEnvironmentKind.GOAT2,
             displayUrl = "studio.local",
             connected = true,
@@ -222,7 +249,7 @@ object SettingsSuiteFixtures {
         )
         val build = SettingsEnvironment(
             id = "env-build",
-            label = "Build Box",
+            label = PREVIEW_BUILDER_LABEL,
             kind = SettingsEnvironmentKind.GOAT2,
             connected = true,
             penTarget = "pen-build",
@@ -241,12 +268,12 @@ object SettingsSuiteFixtures {
                 ),
             ),
             machines = listOf(
-                SettingsMachine("env-studio", "Studio Mac", isHub = true, online = true, displayUrl = "studio.local"),
-                SettingsMachine("env-build", "Build Box", isHub = false, online = true),
+                SettingsMachine("env-studio", PREVIEW_STUDIO_LABEL, isHub = true, online = true, displayUrl = "studio.local"),
+                SettingsMachine("env-build", PREVIEW_BUILDER_LABEL, isHub = false, online = true),
             ),
             caches = listOf(
-                SettingsEnvironmentCache("env-studio", "Studio Mac", 5_242_880),
-                SettingsEnvironmentCache("env-build", "Build Box", 2048),
+                SettingsEnvironmentCache("env-studio", PREVIEW_STUDIO_LABEL, 5_242_880),
+                SettingsEnvironmentCache("env-build", PREVIEW_BUILDER_LABEL, 2048),
             ),
             hubInputs = SettingsHubInputs(pairedCount = 2, fleetCount = 2),
             memory = listOf(SettingsMemoryItem("mem-1", "Prefers concise diffs", "machine", environmentId = "env-studio", path = "USER.md")),
