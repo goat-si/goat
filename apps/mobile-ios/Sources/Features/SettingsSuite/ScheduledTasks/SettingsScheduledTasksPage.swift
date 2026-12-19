@@ -35,6 +35,8 @@ public struct SettingsScheduledTasksPage: View {
         .listStyle(.insetGrouped)
         #endif
         .navigationTitle("Scheduled Tasks")
+        // Neutral ink for buttons and switches, as the other Settings pages (RN ThemedSwitch, mobileTheme.ts:447).
+        .tint(palette.primary.color)
         .task(id: model.targets) { for target in model.targets { await model.refresh(target) } }
         .onAppear { visible = true; now = Date() }
         .onDisappear { visible = false }
