@@ -32,6 +32,10 @@ public struct AccountMenuPopover: View {
                     .padding(.horizontal, 16)
             }
         }
+        // One modal container holding the backdrop and the card (RN `accessibilityViewIsModal` on the wrapper,
+        // `AccountMenuPopover.tsx:231-232`). Without `.contain` the modal trait lands on the backdrop element
+        // alone, and VoiceOver then hides the card's rows as its siblings.
+        .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)
     }
 
