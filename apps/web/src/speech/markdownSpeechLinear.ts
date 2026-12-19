@@ -44,14 +44,23 @@ function asciiTokenAt(text: string, start: number, token: string, meter?: Linear
 
 /** Cached answers prevent each failed unanchored candidate from searching the same suffix again. */
 class NextTokenIndex {
+  private readonly text: string;
+  private readonly token: string;
+  private readonly meter: LinearScanMeter | undefined;
+  private readonly asciiInsensitive: boolean;
   private table: Int32Array | undefined;
 
   constructor(
-    private readonly text: string,
-    private readonly token: string,
-    private readonly meter: LinearScanMeter | undefined,
-    private readonly asciiInsensitive = false,
-  ) {}
+    text: string,
+    token: string,
+    meter: LinearScanMeter | undefined,
+    asciiInsensitive = false,
+  ) {
+    this.text = text;
+    this.token = token;
+    this.meter = meter;
+    this.asciiInsensitive = asciiInsensitive;
+  }
 
   next(from: number): number {
     if (from >= this.text.length) return -1;
@@ -71,12 +80,14 @@ class NextTokenIndex {
 }
 
 class NextWhitespaceIndex {
+  private readonly text: string;
+  private readonly meter: LinearScanMeter | undefined;
   private table: Int32Array | undefined;
 
-  constructor(
-    private readonly text: string,
-    private readonly meter: LinearScanMeter | undefined,
-  ) {}
+  constructor(text: string, meter: LinearScanMeter | undefined) {
+    this.text = text;
+    this.meter = meter;
+  }
 
   next(from: number): number {
     if (from >= this.text.length) return -1;
@@ -93,12 +104,14 @@ class NextWhitespaceIndex {
 }
 
 class NextLineTerminatorIndex {
+  private readonly text: string;
+  private readonly meter: LinearScanMeter | undefined;
   private table: Int32Array | undefined;
 
-  constructor(
-    private readonly text: string,
-    private readonly meter: LinearScanMeter | undefined,
-  ) {}
+  constructor(text: string, meter: LinearScanMeter | undefined) {
+    this.text = text;
+    this.meter = meter;
+  }
 
   next(from: number): number {
     if (from >= this.text.length) return -1;
