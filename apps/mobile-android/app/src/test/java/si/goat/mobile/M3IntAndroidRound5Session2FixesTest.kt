@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import android.os.Looper
 import androidx.fragment.app.FragmentActivity
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,6 +20,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.AttachmentKind
 import si.goat.mobile.core.ComposerAttachment
@@ -494,36 +496,43 @@ class M3IntAndroidRound5Session2FixesTest {
 
         // N11-203: MainActivity.applyDeepLinkToShell refuses unregistered routes without crashing,
         // handles goat2://settings, pushes Settings parent for settings pages, and uses selectDetail.
-        val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
-        assertFalse(
-            "Unregistered route ThreadBrowserPreview must be refused safely",
-            activity.applyDeepLinkToShell(
-                GoatDeepLink.Route(GoatRoute.ThreadBrowserPreview(GoatThreadRef("env-1", "thr-1"))),
-            ),
-        )
-        assertTrue(activity.navigationState.stack.isEmpty())
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            assertFalse(
+                "Unregistered route ThreadBrowserPreview must be refused safely",
+                activity.applyDeepLinkToShell(
+                    GoatDeepLink.Route(GoatRoute.ThreadBrowserPreview(GoatThreadRef("env-1", "thr-1"))),
+                ),
+            )
+            assertTrue(activity.navigationState.stack.isEmpty())
 
-        assertTrue(activity.applyDeepLinkToShell(GoatDeepLink.SettingsTab))
-        assertEquals(listOf(GoatRouteName.Settings), activity.navigationState.stack.map { it.route.name })
+            assertTrue(activity.applyDeepLinkToShell(GoatDeepLink.SettingsTab))
+            assertEquals(listOf(GoatRouteName.Settings), activity.navigationState.stack.map { it.route.name })
 
-        val usageLink = GoatDeepLink.parse("goat2://settings/usage")!!
-        assertTrue(activity.applyDeepLinkToShell(usageLink))
-        assertEquals(
-            listOf(GoatRouteName.Settings, GoatRouteName.SettingsUsage),
-            activity.navigationState.stack.map { it.route.name },
-        )
+            val usageLink = GoatDeepLink.parse("goat2://settings/usage")!!
+            assertTrue(activity.applyDeepLinkToShell(usageLink))
+            assertEquals(
+                listOf(GoatRouteName.Settings, GoatRouteName.SettingsUsage),
+                activity.navigationState.stack.map { it.route.name },
+            )
 
-        assertTrue(
-            activity.applyDeepLinkToShell(
-                GoatDeepLink.Detail(GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef("env-1", "thr-1")))),
-            ),
-        )
-        assertEquals(WorkspaceTab.THREADS, activity.navigationState.selectedTab)
-        assertEquals(listOf(GoatRouteName.Thread), activity.navigationState.stack.map { it.route.name })
+            assertTrue(
+                activity.applyDeepLinkToShell(
+                    GoatDeepLink.Detail(GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef("env-1", "thr-1")))),
+                ),
+            )
+            assertEquals(WorkspaceTab.THREADS, activity.navigationState.selectedTab)
+            assertEquals(listOf(GoatRouteName.Thread), activity.navigationState.stack.map { it.route.name })
 
-        assertTrue(activity.applyDeepLinkToShell(GoatDeepLink.Tab(WorkspaceTab.INBOX)))
-        assertEquals(WorkspaceTab.INBOX, activity.navigationState.selectedTab)
-        assertTrue(activity.navigationState.stack.isEmpty())
+            assertTrue(activity.applyDeepLinkToShell(GoatDeepLink.Tab(WorkspaceTab.INBOX)))
+            assertEquals(WorkspaceTab.INBOX, activity.navigationState.selectedTab)
+            assertTrue(activity.navigationState.stack.isEmpty())
+        } finally {
+            controller.pause().stop().destroy()
+            // Drain the disposed composition's pending frame so later Robolectric Compose tests still recompose.
+            shadowOf(Looper.getMainLooper()).idle()
+        }
     }
 
     private suspend fun createConnectedClient(
