@@ -1088,9 +1088,8 @@ pub struct HostStatusArgs {
     pub placement: Option<HostStatusPlacementArgs>,
 }
 
-/// `thread.send_attachments` (v1 tools.ts:73-93). `threadId` absent or the caller's own thread;
-/// any other thread answers not_available (lane E: moving an upload between threads would take two
-/// thread locks).
+/// `thread.send_attachments` (v1 tools.ts:73-93). An absent `threadId` targets the caller's own
+/// thread; another local thread is admitted under the same rules as `thread.send`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ThreadSendAttachmentsArgs {

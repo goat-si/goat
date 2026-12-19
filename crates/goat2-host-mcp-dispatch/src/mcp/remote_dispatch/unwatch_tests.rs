@@ -315,6 +315,7 @@ async fn run_end_report(
         OriginReportSource::Runtime,
         None,
         AgentFiles::default(),
+        true,
     )
     .await)
 }

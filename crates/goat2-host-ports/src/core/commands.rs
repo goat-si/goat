@@ -310,6 +310,7 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::RevokeSecret { .. }
         | Command::SlackChannel { .. }
         | Command::BotChannel { .. }
+        | Command::BotApi { .. }
         | Command::ProactiveAction { .. }
         | Command::McpAppRequest { .. }
         | Command::SubscribeCards { .. }

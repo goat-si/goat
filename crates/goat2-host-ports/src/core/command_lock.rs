@@ -130,6 +130,7 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::RevokeSecret { .. } => "RevokeSecret",
         crate::api::Command::SlackChannel { .. } => "SlackChannel",
         crate::api::Command::BotChannel { .. } => "BotChannel",
+        crate::api::Command::BotApi { .. } => "BotApi",
         crate::api::Command::UpdateBot { .. } => "UpdateBot",
         crate::api::Command::ArchiveBot { .. } => "ArchiveBot",
         crate::api::Command::RestoreBot { .. } => "RestoreBot",

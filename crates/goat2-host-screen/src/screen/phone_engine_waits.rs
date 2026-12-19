@@ -50,6 +50,22 @@ impl Goat2PhoneEngine {
                 PhoneCommand::PressKey { key },
             )
             .await;
+        if receipt.verdict == CommandVerdict::Refused
+            && receipt.effect == ActionEffect::NotSent
+            && receipt.error_code.as_deref() == Some("unsupported_key_chord")
+        {
+            let token = super::SafeRefusalCode::parse_or_unknown("unsupported_key_chord");
+            return Err(PhoneError::new(
+                "unsupported_key_chord",
+                "This iOS Simulator sidecar does not support modifier key chords in phone.pressKey(); refusing instead of typing the key name as literal text. Nothing was sent.",
+                Effect::NotSent,
+            )
+            .with_next_step(
+                "Use phone.type(target, text) to enter text into a field, or phone.clipboard(...) for clipboard operations.",
+            )
+            .with_raw_code(token.clone())
+            .with_detail(token));
+        }
         map_receipt(receipt, true)
     }
 

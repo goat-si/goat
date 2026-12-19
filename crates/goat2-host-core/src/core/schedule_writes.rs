@@ -252,6 +252,7 @@ impl Host {
             prompt: args.prompt,
             enabled: args.enabled.unwrap_or(true),
             bound_thread_id,
+            fresh_session: args.fresh_session == Some(true),
             schedule,
             notification_policy: policy,
             webhook_secret,
@@ -262,7 +263,6 @@ impl Host {
             gate_script: args.gate_script,
             gate_timeout_ms: args.gate_timeout_ms,
             webhook_routing,
-            ..Default::default()
         };
         let thread = req.bound_thread_id.as_deref().map(ThreadId::new);
         let _ticket = self.schedule_ticket(

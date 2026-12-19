@@ -5,6 +5,14 @@
       "pattern": "^(?:/|[A-Za-z]:[/\\\\]|\\\\\\\\)[^\\x00]*$",
       "type": "string"
     },
+    "AgentNotificationScope": {
+      "description": "Which agents may produce notifications.",
+      "enum": [
+        "all_agents",
+        "owned_agents_only"
+      ],
+      "type": "string"
+    },
     "AgentToolListing": {
       "description": "What `tools/list` shows agents (v1 `AgentToolListing`, `agentSurface/listing.ts:7-8`).",
       "enum": [
@@ -968,6 +976,115 @@
         }
       ]
     },
+    "BotApiOp": {
+      "description": "`ClientFrame::BotApi`: Settings > Bots > API. Reads may come from a paired phone; every write\nstays on this computer.",
+      "oneOf": [
+        {
+          "properties": {
+            "botId": {
+              "$ref": "#/$defs/BotId"
+            },
+            "op": {
+              "const": "status",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "botId"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "botId": {
+              "$ref": "#/$defs/BotId"
+            },
+            "op": {
+              "const": "list_attempts",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "botId"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Turn the API on with a new key (shown once). Owner grant off.",
+          "properties": {
+            "botId": {
+              "$ref": "#/$defs/BotId"
+            },
+            "op": {
+              "const": "enable",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "botId"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Replace the key (shown once); the old one stops at once. Owner grant off.",
+          "properties": {
+            "botId": {
+              "$ref": "#/$defs/BotId"
+            },
+            "op": {
+              "const": "rotate_key",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "botId"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Turn the API off; the key stops at once.",
+          "properties": {
+            "botId": {
+              "$ref": "#/$defs/BotId"
+            },
+            "op": {
+              "const": "disable",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "botId"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Let API turns run as the owner, or stop that.",
+          "properties": {
+            "actsAsOwner": {
+              "type": "boolean"
+            },
+            "botId": {
+              "$ref": "#/$defs/BotId"
+            },
+            "op": {
+              "const": "set_acts_as_owner",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "botId",
+            "actsAsOwner"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "BotCachePolicyConfig": {
       "description": "`BotProfile.cachePolicy`: the 1-hour prompt-cache policy of a bot's own chats. Absent (the\ndefault) = off. Applies only to subscription sign-ins with the 1-hour cache; a metered API key\nwith the 5-minute cache is never pinged.",
       "properties": {
@@ -1734,9 +1851,28 @@
             "type": "string"
           },
           "type": "array"
+        },
+        {
+          "$ref": "#/$defs/BotToolDenyList"
         }
       ],
-      "description": "v1 `BotToolAllowlist` (`packages/contracts/src/botProfile.ts:34` @ 916b5ccc1b2): every tool of\na kind, or only the named ones (each a trimmed, non-empty name of at most 256 characters, at\nmost 256 names; the host checks both)."
+      "description": "v1 `BotToolAllowlist` (`packages/contracts/src/botProfile.ts:34` @ 916b5ccc1b2): every tool of\na kind, or only the named ones (each a trimmed, non-empty name of at most 256 characters, at\nmost 256 names; the host checks both). GOAT 2 adds every one except the named ones\n(`{\"except\": [...]}`, skills only; B-14), which neither of v1's shapes can be read as. A host\nthat keeps it says `botSkillsDenylist` in `host_status`."
+    },
+    "BotToolDenyList": {
+      "additionalProperties": false,
+      "description": "The names a [BotToolAllowlist::Except] keeps out: `{\"except\": [\"name\", ...]}` (B-14).",
+      "properties": {
+        "except": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "except"
+      ],
+      "type": "object"
     },
     "BotTools": {
       "description": "v1 `BotTools` (`botProfile.ts:35-38`): which MCP servers and skills a bot may use.",
@@ -3303,6 +3439,17 @@
     "HostNotificationSettings": {
       "description": "Host-owned cross-surface notification policy persisted in `<dataDir>/settings.json`.",
       "properties": {
+        "agentScope": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentNotificationScope"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Scope of agent notifications; absent keeps the existing all-agents behavior."
+        },
         "awayAfterSecs": {
           "default": 60,
           "description": "Seconds of desktop HID inactivity before treating the person as away (`5..=3600`).",
@@ -11967,6 +12114,36 @@
         },
         "type": {
           "const": "bot_channel",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "request"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "B-08 external bot HTTP API settings (`gbak_` keys, owner grant, call audit).",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "request": {
+          "$ref": "#/$defs/BotApiOp",
+          "description": "B-08 Settings > Bots > API: this computer's bots only. `enable` and\n`rotate_key` answer the new key once: never log, cache or persist the answer."
+        },
+        "type": {
+          "const": "bot_api",
           "type": "string"
         }
       },

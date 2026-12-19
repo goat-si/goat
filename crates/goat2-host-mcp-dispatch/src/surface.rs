@@ -33,6 +33,7 @@ pub struct McpDispatch;
 
 impl PeerToolSurface for McpDispatch {
     fn tools(&self, host: &Host) -> Arc<dyn McpHost> {
+        crate::chrome_authorizer::install(host);
         Arc::new(McpSurface(host.clone()))
     }
 }

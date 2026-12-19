@@ -17,7 +17,9 @@ import si.goat.mobile.cutover.AndroidEncryptedSecretStore
 import si.goat.mobile.cutover.AndroidKeyStoreLookup
 import si.goat.mobile.cutover.KeyStoreLookup
 import si.goat.mobile.cutover.LegacyExpoSecureStoreMigrator
+import si.goat.mobile.cutover.LocalCatalogMetadataProvider
 import si.goat.mobile.cutover.MigrationReport
+import si.goat.mobile.cutover.SQLiteCatalogMetadataProvider
 import si.goat.mobile.cutover.SecureSecretStore
 import si.goat.mobile.lifecycle.GoatAndroidLifecycleDriver
 import java.util.concurrent.atomic.AtomicBoolean
@@ -93,11 +95,13 @@ class GoatNativeApplication : Application() {
         dispatcher: CoroutineDispatcher = Dispatchers.IO,
         secretStoreFactory: () -> SecureSecretStore = { AndroidEncryptedSecretStore.open(this) },
         keyStoreLookup: KeyStoreLookup = AndroidKeyStoreLookup(),
+        localCatalogMetadataProvider: LocalCatalogMetadataProvider = SQLiteCatalogMetadataProvider.forContext(this),
     ) {
         scheduleLegacySecureStoreMigration(
             dispatcher = dispatcher,
             secretStoreFactory = secretStoreFactory,
             keyStoreLookup = keyStoreLookup,
+            localCatalogMetadataProvider = localCatalogMetadataProvider,
         )
     }
 
@@ -105,18 +109,21 @@ class GoatNativeApplication : Application() {
         dispatcher: CoroutineDispatcher = Dispatchers.IO,
         secretStoreFactory: () -> SecureSecretStore = { AndroidEncryptedSecretStore.open(this) },
         keyStoreLookup: KeyStoreLookup = AndroidKeyStoreLookup(),
+        localCatalogMetadataProvider: LocalCatalogMetadataProvider = SQLiteCatalogMetadataProvider.forContext(this),
     ) {
         if (!migrationRunning.compareAndSet(false, true)) return
         _cutoverMigrationState.value = CutoverMigrationState.Running
 
         appScope.launch(dispatcher) {
             try {
-                // All SharedPreferences and KeyStore disk IO runs strictly off the main thread.
+                // All SharedPreferences, SQLite, and KeyStore disk IO runs strictly off the main thread.
                 val legacyPrefs = getSharedPreferences(
                     LegacyExpoSecureStoreMigrator.LEGACY_PREFS_NAME,
                     MODE_PRIVATE,
                 )
-                if (legacyPrefs.all.isEmpty()) {
+                val hasLegacyCatalogMetadata =
+                    localCatalogMetadataProvider.readCatalogMetadataEnvelopeJson() != null
+                if (legacyPrefs.all.isEmpty() && !hasLegacyCatalogMetadata) {
                     _cutoverMigrationState.value = CutoverMigrationState.NoLegacyData
                     return@launch
                 }
@@ -126,6 +133,7 @@ class GoatNativeApplication : Application() {
                     legacyPrefs = legacyPrefs,
                     targetStore = targetStore,
                     keyStore = keyStoreLookup,
+                    localCatalogMetadataProvider = localCatalogMetadataProvider,
                 )
                 val report = migrator.migrateIfNeeded()
                 _cutoverMigrationState.value = if (report.isCleanSuccess) {

@@ -27,8 +27,14 @@ pub fn check_bot_tools(tools: &BotTools) -> Result<(), String> {
         ("mcpServers", &tools.mcp_servers),
         ("skills", &tools.skills),
     ] {
-        let BotToolAllowlist::Only(names) = list else {
-            continue;
+        let names = match list {
+            BotToolAllowlist::All(_) => continue,
+            BotToolAllowlist::Only(names) => names,
+            // B-14: every skill but some; MCP servers stay all or a list.
+            BotToolAllowlist::Except(deny) if kind == "skills" => &deny.except,
+            BotToolAllowlist::Except(_) => {
+                return Err(format!("tools.{kind} takes \"all\" or a list of names"));
+            }
         };
         if names.len() > BOT_TOOLS_MAX_NAMES {
             return Err(format!(
@@ -137,12 +143,21 @@ impl BotScopeEvaluator {
         tools: Option<&BotTools>,
         bindings: Option<&BotConnectorBindings>,
     ) -> bool {
-        if let Some(BotToolAllowlist::Only(names)) = tools.map(|t| &t.mcp_servers)
-            && !names
-                .iter()
-                .any(|n| n == connector_id || n == provider_alias)
-        {
-            return false;
+        match tools.map(|t| &t.mcp_servers) {
+            Some(BotToolAllowlist::Only(names))
+                if !names
+                    .iter()
+                    .any(|n| n == connector_id || n == provider_alias) =>
+            {
+                return false;
+            }
+            // Kept out under either of its names.
+            Some(list @ BotToolAllowlist::Except(_))
+                if !(list.allows(connector_id) && list.allows(provider_alias)) =>
+            {
+                return false;
+            }
+            _ => {}
         }
         if let Some(b) = bindings {
             let effective = b
@@ -197,8 +212,9 @@ impl BotScopeEvaluator {
         connectors: Option<&BotConnectorBindings>,
         oauth_present: bool,
         corrupt_manifests: Option<bool>,
+        skills_enforced: bool,
     ) -> bool {
-        let skills_narrowed = tools.is_some_and(|t| !matches!(t.skills, BotToolAllowlist::All(_)));
+        let skills_narrowed = tools.is_some_and(|t| !t.skills.is_all()) && !skills_enforced;
         let mcp_narrowed = connectors.is_some()
             || tools.is_some_and(|t| !matches!(t.mcp_servers, BotToolAllowlist::All(_)));
         let mcp_mediated = oauth_present && corrupt_manifests == Some(false);

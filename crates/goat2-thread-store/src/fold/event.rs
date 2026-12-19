@@ -196,6 +196,15 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
             if let Some(value) = &e.kind {
                 card.kind = value.clone();
             }
+            // B-08: the fence only goes up (an unknown value counts as fenced).
+            if let Some(fence) = &e.execution_fence
+                && card.execution_fence.is_none()
+            {
+                card.execution_fence = fence.clone();
+            }
+            if let Some(stamp) = &e.bot_api_origin {
+                card.bot_api_origin = Some(stamp.clone());
+            }
         }
         LogEvent::InputAccepted(e) => {
             card.persistence_paused_run_id = None;

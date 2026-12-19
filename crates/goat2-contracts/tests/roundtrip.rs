@@ -335,6 +335,12 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "channel_oauth_complete_input" => roundtrip::<ChannelOAuthCompleteInput>(value),
         "bot_channel_op" => roundtrip::<BotChannelOp>(value),
         "bot_channel_result" => roundtrip::<BotChannelResult>(value),
+        "bot_api_op" => roundtrip::<goat2_contracts::bot_api::BotApiOp>(value),
+        "bot_api_result" => roundtrip::<goat2_contracts::bot_api::BotApiResult>(value),
+        "bot_api_post_request" => roundtrip::<goat2_contracts::bot_api::BotApiPostRequest>(value),
+        "bot_api_message_response" => {
+            roundtrip::<goat2_contracts::bot_api::BotApiMessageResponse>(value)
+        }
         "owner_profile" => roundtrip::<OwnerProfile>(value),
         "account_state" => roundtrip::<AccountState>(value),
         "entitlement_snapshot" => roundtrip::<EntitlementSnapshot>(value),
@@ -762,6 +768,10 @@ fn schema(root: &str) -> Value {
         "channel_oauth_complete_input" => s!(ChannelOAuthCompleteInput),
         "bot_channel_op" => s!(BotChannelOp),
         "bot_channel_result" => s!(BotChannelResult),
+        "bot_api_op" => s!(goat2_contracts::bot_api::BotApiOp),
+        "bot_api_result" => s!(goat2_contracts::bot_api::BotApiResult),
+        "bot_api_post_request" => s!(goat2_contracts::bot_api::BotApiPostRequest),
+        "bot_api_message_response" => s!(goat2_contracts::bot_api::BotApiMessageResponse),
         "owner_profile" => s!(OwnerProfile),
         "account_state" => s!(AccountState),
         "entitlement_snapshot" => s!(EntitlementSnapshot),

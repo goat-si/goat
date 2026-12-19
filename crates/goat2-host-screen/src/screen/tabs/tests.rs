@@ -5531,6 +5531,23 @@ async fn transient_frame_navigation_refusal_is_retryable_and_distinct_from_redac
 }
 
 #[test]
+fn chrome_access_refusal_says_nothing_was_sent() {
+    use goat2_contracts::screen_relay::ScreenTabRefusalReason;
+    let outcome = ScreenTabOutcome::Refused {
+        reason: ScreenTabRefusalReason::Unknown("chrome_access_refused".into()),
+        receipt: None,
+    };
+    let Err((body, landed)) = super::relay_send::unwrap_tab_outcome(outcome, true) else {
+        panic!("expected refusal");
+    };
+    assert!(!landed);
+    assert_eq!(body["error"]["code"], "chrome_access_refused");
+    assert_eq!(body["error"]["effectStarted"], false);
+    assert_eq!(body["error"]["nothingSent"], true);
+    assert!(body["error"]["nextStep"].as_str().is_some());
+}
+
+#[test]
 fn emergency_stop_refusal_step_directs_explicit_resume() {
     let step = super::refusal_step("computer_use_emergency_stopped");
     assert!(

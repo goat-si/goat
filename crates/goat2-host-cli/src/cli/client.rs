@@ -759,6 +759,7 @@ pub async fn execute(data_dir: &Path, command: &CliCommand) -> CliOutcome {
         CliCommand::MachinesDecommissions { node_id } => {
             super::domains::decommission_cmd::execute_status(data_dir, node_id.as_deref()).await
         }
+        CliCommand::MachinesVoters(cmd) => super::domains::voters_cmd::execute(data_dir, cmd).await,
         CliCommand::ComputerUse { enabled } => execute_computer_use(data_dir, *enabled).await,
         CliCommand::ComputerUseInstallDriver => {
             super::computer_use_cmd::execute_install_driver(data_dir).await
