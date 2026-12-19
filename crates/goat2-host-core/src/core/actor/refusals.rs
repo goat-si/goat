@@ -55,6 +55,8 @@ pub(super) fn refuse(msg: Msg, gone: &dyn Fn() -> Refusal) {
         | Msg::ApprovedInput(_, reply)
         | Msg::UiInput(_, reply, ..)
         | Msg::TracedInput(_, reply, _) => drop(reply.send(Err(gone()))),
+        Msg::ChatApproval(_, reply) => drop(reply.send(Err(gone()))),
+        Msg::FreshSessionInput(_, reply) => drop(reply.send(Err(gone()))),
         Msg::Interrupt { reply, .. } | Msg::InterruptWithCeiling { reply, .. } => {
             drop(reply.send(Err(gone())))
         }

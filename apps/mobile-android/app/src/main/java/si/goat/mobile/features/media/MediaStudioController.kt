@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import si.goat.mobile.R
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.MediaCapabilitiesResponse
 import si.goat.mobile.core.MediaHostCalls
@@ -54,14 +55,14 @@ data class MediaPendingJob(
     val aspectRatio: String?,
     val startedAtMs: Long,
     val status: MediaPendingStatus,
-    val error: String? = null,
+    val error: MediaText? = null,
 )
 
 data class MediaStudioState(
     val filter: MediaLibraryFilter = MediaLibraryFilter.ALL,
     val items: List<MediaLibraryItem> = emptyList(),
     val status: MediaLibraryStatus = MediaLibraryStatus.IDLE,
-    val error: String? = null,
+    val error: MediaText? = null,
     val nextCursor: String? = null,
     val total: Int = 0,
     val loadingMore: Boolean = false,
@@ -72,7 +73,7 @@ data class MediaStudioState(
 data class MediaCapabilitiesState(
     val status: MediaCapabilitiesStatus = MediaCapabilitiesStatus.IDLE,
     val data: MediaCapabilitiesResponse? = null,
-    val error: String? = null,
+    val error: MediaText? = null,
 )
 
 sealed interface MediaGenerateOutcome {
@@ -200,7 +201,8 @@ class MediaStudioController(
                     _state.update {
                         it.copy(
                             status = MediaLibraryStatus.ERROR,
-                            error = res.message.ifBlank { "Could not load the library." },
+                            error = res.message.takeIf { it.isNotBlank() }?.let(MediaText::Raw)
+                                ?: MediaText.Res(R.string.a8_media_err_load_library),
                             loadingMore = false,
                         )
                     }
@@ -236,7 +238,8 @@ class MediaStudioController(
                     _state.update {
                         it.copy(
                             loadingMore = false,
-                            error = res.message.ifBlank { "Could not load more." },
+                            error = res.message.takeIf { it.isNotBlank() }?.let(MediaText::Raw)
+                                ?: MediaText.Res(R.string.a8_media_err_load_more),
                         )
                     }
                 }
@@ -280,7 +283,8 @@ class MediaStudioController(
                         MediaCapabilitiesState(
                             status = MediaCapabilitiesStatus.ERROR,
                             data = null,
-                            error = res.message.ifBlank { "Failed to load media capabilities." },
+                            error = res.message.takeIf { it.isNotBlank() }?.let(MediaText::Raw)
+                                ?: MediaText.Res(R.string.a8_media_err_load_capabilities),
                         ),
                     )
                 }
@@ -312,7 +316,8 @@ class MediaStudioController(
                         after.copy(
                             items = mergeMediaLibraryItems(after.items.filterNot { it.id == id }, listOf(before)),
                             total = if (wasRemoved) after.total + 1 else after.total,
-                            error = res.message.ifBlank { "Could not update the item." },
+                            error = res.message.takeIf { it.isNotBlank() }?.let(MediaText::Raw)
+                                ?: MediaText.Res(R.string.a8_media_err_update_item),
                         )
                     }
                 }
@@ -332,7 +337,8 @@ class MediaStudioController(
                         after.copy(
                             items = mergeMediaLibraryItems(after.items, listOf(before)),
                             total = after.total + 1,
-                            error = res.message.ifBlank { "Could not delete the item." },
+                            error = res.message.takeIf { it.isNotBlank() }?.let(MediaText::Raw)
+                                ?: MediaText.Res(R.string.a8_media_err_delete_item),
                         )
                     }
                 }
@@ -479,7 +485,8 @@ class MediaStudioController(
                                     if (p.id == id) {
                                         p.copy(
                                             status = MediaPendingStatus.FAILED,
-                                            error = res.message.ifBlank { "Generation failed." },
+                                            error = res.message.takeIf { it.isNotBlank() }?.let(MediaText::Raw)
+                                                ?: MediaText.Res(R.string.a8_media_err_generation_failed_period),
                                         )
                                     } else {
                                         p

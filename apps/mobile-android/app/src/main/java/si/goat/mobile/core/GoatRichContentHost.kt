@@ -138,6 +138,14 @@ interface GoatRichContentHost {
      */
     fun observeAwaitingUser(environmentId: String, threadId: String): StateFlow<Boolean> = NOT_AWAITING
 
+    /**
+     * Every thread whose shell the phone holds, on every environment and machine (RN
+     * `environmentThreadShells.threadRefsAtom`). Thread links resolve against them, so a link to a thread another
+     * machine relays opens it under its machine-scoped id (mobileThreadLinks.ts). A host without thread shells
+     * holds none, and links then open the id in the link's environment.
+     */
+    fun heldThreadRefs(): List<HeldThreadRef> = emptyList()
+
     companion object {
         private val DISCONNECTED_LINK: StateFlow<EnvironmentLinkPhase> =
             MutableStateFlow(EnvironmentLinkPhase.DISCONNECTED).asStateFlow()

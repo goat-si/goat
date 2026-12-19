@@ -26,6 +26,8 @@ pub mod remote_dispatch {
     #[cfg(test)]
     mod cancel_pending_start_tests;
     #[cfg(test)]
+    mod inbox_tests;
+    #[cfg(test)]
     mod launch_recovery_tests;
     #[cfg(test)]
     mod repo_map_surface_tests;

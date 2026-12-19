@@ -26,20 +26,16 @@ class SettingsSuiteViewModel(
     private val memoryUndoStore: MemoryUndoNoticeStore = InMemoryUndoNoticeStore(),
     /** The app's theme preferences; when set, Appearance's theme controls read and write them (N6-302). */
     private val appThemeStore: SettingsAppThemeStore? = null,
+    /** The app's per-app locale store; when set, Language reads and writes it (N8-205). */
+    private val appLocaleStore: SettingsAppLocaleStore? = null,
 ) : ViewModel() {
-    private val state = MutableStateFlow(SettingsSuiteUiState())
+    private val state = MutableStateFlow(SettingsSuiteUiState(appLocale = appLocaleStore?.locale?.value))
     val uiState: StateFlow<SettingsSuiteUiState> = state.asStateFlow()
     private var loadGeneration = 0
     private val writeMutex = Mutex()
 
     init {
-        appThemeStore?.let { store ->
-            viewModelScope.launch {
-                store.preferences.collect { prefs ->
-                    state.update { it.copy(appTheme = SettingsAppTheme(prefs, store.dynamicColorAvailable)) }
-                }
-            }
-        }
+        observeSettingsSources(viewModelScope, state, appThemeStore, appLocaleStore)
     }
 
     fun load(preserveStatus: Boolean = false) {
@@ -61,7 +57,7 @@ class SettingsSuiteViewModel(
                             loadState = SettingsSuiteLoadState.Loaded(result.value),
                             actionErrorMessage = if (preserveStatus) current.actionErrorMessage else null,
                             interruptedMemoryUndo = interrupted ?: current.interruptedMemoryUndo,
-                        )
+                        ).withReconciledScope()
                     }
                     reconcileQueuedMemoryUndo(result.value)
                 }
@@ -255,10 +251,21 @@ class SettingsSuiteViewModel(
             runMemoryUndoOp { current -> MemoryUndoRunner.forgetWithUndo(service, current, confirmation.memoryId) }
             return
         }
+        if (confirmation is SettingsConfirmation.DeleteArchivedThread) {
+            runSnapshotOp(call = { service.deleteArchivedThread(confirmation.environmentId, confirmation.threadId) })
+            return
+        }
         apply(SettingsMutation.RunConfirmed(confirmation))
     }
 
     fun apply(mutation: SettingsMutation) {
+        val localeStore = appLocaleStore
+        val localeWrite = localeStore?.let { appLocaleWriteFor(mutation) }
+        if (localeStore != null && localeWrite != null) {
+            val error = localeStore.setLocale(localeWrite)
+            state.update { it.copy(appLocale = localeStore.locale.value, actionErrorMessage = error) }
+            return
+        }
         val themeStore = appThemeStore
         val themeWrite = themeStore?.let { appThemeWriteFor(mutation, it.dynamicColorAvailable) }
         if (themeStore != null && themeWrite != null) {
@@ -361,7 +368,7 @@ class SettingsSuiteViewModel(
                                 it.copy(
                                     loadState = SettingsSuiteLoadState.Loaded(result.value),
                                     deviceRevokeNotice = if (revokingDevice != null) "Revoked ${revokingDevice.name}." else it.deviceRevokeNotice,
-                                )
+                                ).withReconciledScope()
                             }
                         }
                         is M4CResult.Failure -> state.update { it.copy(actionErrorMessage = result.error.message) }
@@ -466,27 +473,7 @@ class SettingsSuiteViewModel(
     }
 
     private fun updateDeletionSnapshot(snapshot: SettingsSuiteSnapshot) {
-        state.update { latest ->
-            when {
-                snapshot.account.deleted -> latest.copy(
-                    loadState = SettingsSuiteLoadState.Loaded(snapshot),
-                    actionErrorMessage = null,
-                    statusBannerMessage = "Account deleted.",
-                    deletionForm = SettingsDeletionForm(),
-                    deletionCompletions = latest.deletionCompletions + 1,
-                )
-                snapshot.account.deletionInFlight -> latest.copy(
-                    loadState = SettingsSuiteLoadState.Loaded(snapshot),
-                    actionErrorMessage = "Account deletion is still finishing. Checking live status…",
-                    statusBannerMessage = null,
-                )
-                else -> latest.copy(
-                    loadState = SettingsSuiteLoadState.Loaded(snapshot),
-                    actionErrorMessage = "Could not finish deleting your account. Please try again.",
-                    statusBannerMessage = null,
-                )
-            }
-        }
+        state.update { latest -> applyDeletionSnapshot(latest, snapshot) }
     }
 
     /** Refreshes account status through the service (RN SettingsAccountRouteScreen.tsx:139-163). */
@@ -555,7 +542,7 @@ class SettingsSuiteViewModel(
                     when (val result = call()) {
                         is M4CResult.Success -> {
                             ++loadGeneration
-                            state.update { onSuccess(it, result.value) }
+                            state.update { onSuccess(it, result.value).withReconciledScope() }
                         }
                         is M4CResult.Failure -> state.update { onFailure(it, result.error.message) }
                     }

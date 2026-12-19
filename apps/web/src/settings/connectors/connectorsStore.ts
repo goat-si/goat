@@ -2,8 +2,11 @@
 // Zero useEffect hooks: initial snapshot fetch runs from the useSyncExternalStore subscribe
 // callback and cancels stale requests automatically when the selected machine scope changes.
 import type {
+  BotReadOnlyAllowRecord,
   ConnectorApprovalDecisionRequest,
+  ConnectorToolTierUpdateRequest,
   ConnectorsSnapshot,
+  ToolApprovalTier,
 } from "@goat2/contracts-rs";
 import { useSyncExternalStore } from "react";
 import { hasDesktopOpener, openInDesktopBrowser } from "../../auth/browserTab.ts";
@@ -307,6 +310,48 @@ export function decideConnectorApproval(
       approvalId: req.approvalId,
       approvalHash: req.approvalHash,
       approve: req.approve,
+      ...(req.scope ? { scope: req.scope } : {}),
+    },
+  );
+}
+
+export function setConnectorToolTier(
+  remoteMachineId: string | null,
+  req: ConnectorToolTierUpdateRequest,
+): Promise<ConnectorMutationOutcome> {
+  return runConnectorPost(
+    remoteMachineId,
+    `tool-tier:${req.connectorId}:${req.toolName}`,
+    "/api/connectors/tool-tiers",
+    { connectorId: req.connectorId, toolName: req.toolName, tier: req.tier },
+  );
+}
+
+export function setConnectorDefaultWriteTier(
+  remoteMachineId: string | null,
+  tier: Extract<ToolApprovalTier, "needs_approval" | "auto_review"> | null,
+): Promise<ConnectorMutationOutcome> {
+  return runConnectorPost(
+    remoteMachineId,
+    "default-write-tier",
+    "/api/connectors/default-write-tier",
+    { tier },
+  );
+}
+
+export function revokeBotReadOnlyAllow(
+  remoteMachineId: string | null,
+  record: BotReadOnlyAllowRecord,
+): Promise<ConnectorMutationOutcome> {
+  return runConnectorPost(
+    remoteMachineId,
+    `bot-readonly-allow:${record.botId}:${record.connectorId}:${record.accountId}:${record.toolName}`,
+    "/api/connectors/bot-readonly-allows/revoke",
+    {
+      botId: record.botId,
+      connectorId: record.connectorId,
+      accountId: record.accountId,
+      toolName: record.toolName,
     },
   );
 }

@@ -11,6 +11,8 @@ enum class ThreadMessageKind(val wireName: String) {
     ASSISTANT("assistant"),
     TOOL("tool"),
     SYSTEM("system"),
+    APPROVAL("approval"),
+    ASK("ask"),
     DIFF("diff"),
 }
 
@@ -34,6 +36,33 @@ data class DiffPayload(
     val additions: Int,
     val deletions: Int,
     val hunkLines: List<String>,
+)
+
+enum class InlineDecisionState {
+    PENDING,
+    APPROVED,
+    DENIED,
+}
+
+data class InlineApprovalPayload(
+    val approvalId: String,
+    val title: String,
+    val command: String,
+    val riskLabel: String,
+    val decisionState: InlineDecisionState = InlineDecisionState.PENDING,
+    val request: PendingApproval? = null,
+)
+
+data class InlineAskPayload(
+    val askId: String,
+    val question: String,
+    val options: List<String>,
+    val selectedAnswer: String? = null,
+    val questionId: String = askId,
+    val allowCustomAnswer: Boolean = true,
+    val dismissible: Boolean = false,
+    val questions: List<UserInputQuestion> = emptyList(),
+    val capability: RequestResponseCapability = RequestResponseCapability.LIVE,
 )
 
 enum class AttachmentKind(val label: String) {
@@ -100,6 +129,12 @@ data class OutboxMessageItem(
     val isCreation: Boolean = false,
 )
 
+data class ThreadRunBoundary(
+    val runId: String,
+    val startedAtEpochMs: Long? = null,
+    val finishedAtEpochMs: Long? = null,
+)
+
 data class ThreadFeedItem(
     val id: String,
     val kind: ThreadMessageKind,
@@ -109,7 +144,12 @@ data class ThreadFeedItem(
     val isStreaming: Boolean = false,
     val toolCall: ToolCallPayload? = null,
     val diff: DiffPayload? = null,
+    val approval: InlineApprovalPayload? = null,
+    val ask: InlineAskPayload? = null,
     val attachments: List<ComposerAttachment> = emptyList(),
+    val runId: String? = null,
+    val createdAtEpochMs: Long? = null,
+    val isReasoning: Boolean = false,
 ) {
     /** Stable composite key for 120Hz LazyColumn reuse without ID collisions across item kinds. */
     val compositeKey: String get() = "${kind.wireName}:$id"
@@ -133,4 +173,11 @@ data class ThreadDetailSnapshot(
     val pendingUserInputs: List<PendingUserInput> = emptyList(),
     val canOperateThread: Boolean = true,
     val hasMoreHistory: Boolean = false,
+    /**
+     * RN ThreadRouteScreen `localWorkspaceAvailable`: a remote thread, or a cloud thread whose state shows the local
+     * workspace. Git controls need it (ThreadHeader.tsx:171-177). The live client fills it; demo threads are local.
+     */
+    val localWorkspaceAvailable: Boolean = true,
+    val projectName: String = "",
+    val runBoundaries: List<ThreadRunBoundary> = emptyList(),
 )

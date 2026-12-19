@@ -107,7 +107,8 @@ pub(super) fn solo(v: &View) -> bool {
 }
 
 pub(super) fn unprotected_alone(v: &View) -> bool {
-    sole_owner(v)
+    !solo(v)
+        && sole_owner(v)
         && v.me == v.leader
         && v.hub.ready()
         && v.hub.grant.is_none()
@@ -115,7 +116,7 @@ pub(super) fn unprotected_alone(v: &View) -> bool {
 }
 
 pub(super) fn sole_owner(v: &View) -> bool {
-    v.me == v.hub.owner && v.voters.len() == 1 && v.voters.contains(&v.me) && v.member_count == 2
+    v.me == v.hub.owner && v.voters.len() == 1 && v.voters.contains(&v.me) && v.member_count >= 2
 }
 
 pub(super) async fn reachable(
@@ -261,6 +262,13 @@ pub(super) async fn reserve(host: &Host, v: &View, target: Option<&str>) -> Outc
     })
     .await
     .map(Some)
+}
+
+/// Builds an unprotected empty-replica dirty reservation for a sole voting owner whose standby
+/// learners are all offline. When a prior `OUT` archive was sealed to non-empty `dirty.replicas`,
+/// committing empty `replicas` advances `hub.revision` and fences the stale `OUT` copy (#6394).
+pub(super) fn unprotected_reservation(v: &View, fence: u64) -> HubDirty {
+    reservation(v, fence, BTreeSet::new())
 }
 
 fn reservation(v: &View, fence: u64, replicas: BTreeSet<String>) -> HubDirty {

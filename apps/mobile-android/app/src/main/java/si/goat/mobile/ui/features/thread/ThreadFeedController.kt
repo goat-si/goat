@@ -19,10 +19,16 @@ import si.goat.mobile.core.ProviderApprovalDecision
 import si.goat.mobile.core.ThreadDetailSnapshot
 import si.goat.mobile.core.UserInputQuestion
 import si.goat.mobile.core.resolveApprovalPresentation
+import si.goat.mobile.core.openQuestions
+import si.goat.mobile.core.openApprovals
+import si.goat.mobile.core.ComposerAttachment
+import si.goat.mobile.features.composerattach.ComposerAttachText
+import si.goat.mobile.features.composerattach.providerAttachmentLimitError
 
 /** What the feed and the pending cards draw (RN `ThreadFeed.tsx`, `ThreadDetailScreen.tsx:1785-1860`). */
 data class ThreadFeedUiState(
     val rows: List<ThreadFeedRow> = emptyList(),
+    val hasMoreHistory: Boolean = false,
     val presentation: ThreadContentPresentation = ThreadContentPresentation.Loading,
     val canOperateThread: Boolean = true,
     val approval: PendingApproval? = null,
@@ -61,6 +67,7 @@ class ThreadFeedController(
     private val threadId: String,
     private val coreClient: GoatCoreClient,
     private val scope: CoroutineScope,
+    private val resolveComposerText: (ComposerAttachText) -> String = { "Attachment limit exceeded." },
 ) {
     val feedState = ThreadFeedState()
     private val requests = ThreadPendingRequestsState()
@@ -86,17 +93,18 @@ class ThreadFeedController(
             connectionState = connection.toThreadConnectionPhase(),
         )
         if (snapshot == null) return ThreadFeedUiState(presentation = presentation, errorMessage = state.errorMessage)
-        val source = ThreadFeedSourceResolver.resolve(snapshot.feed, snapshot.items, snapshot.isStreaming).copy(outbox = snapshot.outbox)
+        val source = ThreadFeedSourceResolver.resolve(snapshot)
         feedState.observeLatestRun(source.latestRun)
         val rows = feedState.rows(source)
-        val approvals = snapshot.pendingApprovals
+        val approvals = snapshot.openApprovals()
         val approvalIndex = state.approvalIndex.coerceIn(0, (approvals.size - 1).coerceAtLeast(0))
         val approval = approvals.getOrNull(approvalIndex)
-        val questions = snapshot.pendingUserInputs
+        val questions = snapshot.openQuestions()
         val questionIndex = state.questionIndex.coerceIn(0, (questions.size - 1).coerceAtLeast(0))
         val question = questions.getOrNull(questionIndex)
         return ThreadFeedUiState(
             rows = rows,
+            hasMoreHistory = snapshot.hasMoreHistory,
             presentation = presentation,
             canOperateThread = snapshot.canOperateThread,
             approval = approval,
@@ -118,7 +126,12 @@ class ThreadFeedController(
     private fun bump(change: (FeedLocalState) -> FeedLocalState = { it }) =
         local.update { change(it).copy(revision = it.revision + 1) }
 
-    fun toggleRunFold(runId: String) = bump { feedState.toggleRunFold(runId); it }
+    fun toggleRunFold(runId: String) {
+        val fold = uiState.value.rows.filterIsInstance<ThreadFeedRow.RunFold>().find { it.fold.runId == runId }
+        feedState.toggleRunFold(runId)
+        bump()
+        if (fold != null && !fold.expanded && fold.fold.deferredWork) loadOlderHistory()
+    }
 
     fun toggleWorkGroup(groupId: String) = bump { feedState.toggleWorkGroup(groupId); it }
 
@@ -130,7 +143,8 @@ class ThreadFeedController(
     fun selectedValues(requestId: String, questionId: String): List<String> =
         requests.selectedValues(requestId, questionId)
 
-    fun customAnswer(requestId: String, questionId: String): String = requests.customAnswer(requestId, questionId)
+    fun customAnswer(requestId: String, questionId: String, initialAnswer: String? = null): String =
+        requests.customAnswer(requestId, questionId, initialAnswer)
 
     /** An option tap only edits the draft (RN `use-selected-thread-requests.ts:300-314`). */
     fun selectUserInputOption(requestId: String, question: UserInputQuestion, value: String) = bump {
@@ -140,6 +154,27 @@ class ThreadFeedController(
 
     fun changeUserInputCustomAnswer(requestId: String, questionId: String, text: String) = bump {
         requests.changeUserInputCustomAnswer(requestId, questionId, text)
+        it
+    }
+
+    fun questionAttachments(requestId: String, questionId: String): List<ComposerAttachment> = requests.attachments(requestId, questionId)
+
+    fun otherQuestionAttachmentCount(requestId: String, questionId: String): Int {
+        val request = coreClient.observeThread(threadId).value?.openQuestions()?.firstOrNull { it.requestId == requestId } ?: return 0
+        return requests.attachmentsFor(request).filterKeys { it != questionId }.values.sumOf { it.size }
+    }
+
+    fun addQuestionAttachments(requestId: String, questionId: String, added: List<ComposerAttachment>): Int {
+        val snapshot = coreClient.observeThread(threadId).value ?: return added.size
+        val request = snapshot.openQuestions().firstOrNull { it.requestId == requestId } ?: return added.size
+        if (!snapshot.canOperateThread || request.responseCapability != si.goat.mobile.core.RequestResponseCapability.LIVE) return added.size
+        val rejected = requests.addAttachments(request, questionId, added)
+        bump()
+        return rejected
+    }
+
+    fun removeQuestionAttachment(requestId: String, questionId: String, attachmentId: String) = bump {
+        requests.removeAttachment(requestId, questionId, attachmentId)
         it
     }
 
@@ -159,7 +194,7 @@ class ThreadFeedController(
         val ui = uiState.value
         if (ui.approval?.requestId != requestId) return
         val snapshot = coreClient.observeThread(threadId).value ?: return
-        val approval = snapshot.pendingApprovals.firstOrNull { it.requestId == requestId } ?: return
+        val approval = snapshot.openApprovals().firstOrNull { it.requestId == requestId } ?: return
         if (!canRespondToApproval(approval, snapshot.canOperateThread, local.value.respondingRequestId != null,
                 ui.approvalClosed, setOf(requestId))) return
         respond(requestId) { coreClient.respondToApproval(threadId, requestId, decision) }
@@ -170,10 +205,17 @@ class ThreadFeedController(
         val ui = uiState.value
         val selectedId = ui.question?.requestId ?: return
         val snapshot = coreClient.observeThread(threadId).value ?: return
-        val request = snapshot.pendingUserInputs.firstOrNull { it.requestId == selectedId } ?: return
+        val request = snapshot.openQuestions().firstOrNull { it.requestId == selectedId } ?: return
         val answers = requests.answersOrNull(request) ?: return
         if (!canRespondToUserInput(request, snapshot.canOperateThread, local.value.respondingRequestId != null, false, setOf(selectedId))) return
-        respond(request.requestId) { coreClient.submitUserInput(threadId, request.requestId, answers) }
+        val attachments = requests.attachmentsFor(request)
+        val error = providerAttachmentLimitError(attachments.values.flatten())
+        if (error != null) { bump { it.copy(errorMessage = resolveComposerText(error)) }; return }
+        val version = requests.version(request.requestId)
+        respond(request.requestId, onAccepted = { requests.clearIfUnchanged(request.requestId, version) }) {
+            if (attachments.isEmpty()) coreClient.submitUserInput(threadId, request.requestId, answers)
+            else coreClient.submitUserInputWithAttachments(threadId, request.requestId, answers, attachments)
+        }
     }
 
     /** "Dismiss without answering", only for dismissible requests (RN `PendingUserInputCard.tsx:237-244`). */
@@ -181,9 +223,10 @@ class ThreadFeedController(
         val ui = uiState.value
         val selectedId = ui.question?.requestId ?: return
         val snapshot = coreClient.observeThread(threadId).value ?: return
-        val request = snapshot.pendingUserInputs.firstOrNull { it.requestId == selectedId && it.dismissible } ?: return
-        if (!canRespondToUserInput(request, snapshot.canOperateThread, local.value.respondingRequestId != null, false, setOf(selectedId))) return
-        respond(request.requestId) { coreClient.dismissUserInput(threadId, request.requestId) }
+        val request = snapshot.openQuestions().firstOrNull { it.requestId == selectedId && it.dismissible } ?: return
+        if (!snapshot.canOperateThread || local.value.respondingRequestId != null) return
+        val version = requests.version(request.requestId)
+        respond(request.requestId, onAccepted = { requests.clearIfUnchanged(request.requestId, version) }) { coreClient.dismissUserInput(threadId, request.requestId) }
     }
 
     fun fork(messageId: String, onForked: (String) -> Unit) {
@@ -197,7 +240,7 @@ class ThreadFeedController(
         scope.launch { report(coreClient.loadOlderThreadHistory(threadId)) }
     }
 
-    private fun respond(requestId: String, call: suspend () -> CoreActionResult) {
+    private fun respond(requestId: String, onAccepted: () -> Unit = {}, call: suspend () -> CoreActionResult) {
         bump { it.copy(respondingRequestId = requestId, errorMessage = null) }
         scope.launch {
             val result = try {
@@ -207,6 +250,7 @@ class ThreadFeedController(
             } catch (error: Throwable) {
                 CoreActionResult.Rejected("Could not send the response (${error::class.simpleName}).")
             }
+            if (result == CoreActionResult.Accepted) onAccepted()
             bump { state ->
                 val closed = result is CoreActionResult.Rejected && result.reason == REQUEST_NOT_FOUND_REASON
                 state.copy(

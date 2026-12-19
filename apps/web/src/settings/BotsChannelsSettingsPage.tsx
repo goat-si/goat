@@ -4,6 +4,7 @@ import { useState, type ReactNode } from "react";
 import type { BotProfile, ChannelPlatform, MachineRef } from "@goat2/contracts-rs";
 import { Face } from "../bot-home/Face.tsx";
 import { displayBotPurpose } from "../bot-home/copy.ts";
+import { BotApiCard } from "./bot/BotApiCard.tsx";
 import { BotWorkMachineCard } from "./bot/BotWorkMachineCard.tsx";
 import { NewBotDialog } from "../bot-home/NewBot.tsx";
 import { useWelcomeBotModel } from "../bot-home/useWelcomeBotModel.ts";
@@ -214,6 +215,7 @@ function BotsChannelsInner({
             <BotModelSection bot={bot} editable={editable} online={online} remoteMachine={remote?.machine ?? null} />
             <BotWorkMachineCard botId={bot.botId} value={bot.defaultWorkMachineId} editable={editable} machineName={remoteLabel} />
             <BotRuntimeModeCard bot={bot} editable={editable} />
+            {remote ? null : <BotApiCard botId={bot.botId} editable={editable} />}
             <InstructionsCard
               bot={bot}
               editable={editable}

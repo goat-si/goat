@@ -13,7 +13,19 @@ internal val WALK: List<WalkStep> = listOf(
     { ui, shot, _ -> ui.assertShows("Load older threads"); shot("01-threads") },
     { ui, shot, _ -> ui.click("M3-B Android 4-screen interactive MVP"); ui.assertShows("Open Files"); shot("09-thread"); ui.click("Dismiss without answering") },
     { ui, shot, _ -> ui.click(MODEL_CHIP); ui.assertShows("Effort"); shot("12-model-picker") },
-    { ui, shot, _ -> ui.dismissTopmost(); ui.click("Add attachment"); ui.assertShows("Photo Library"); shot("13-attachment-picker") },
+    // The + menu's popup is in semantics at once but draws transparent until its enter animation has run frames;
+    // a shot taken right away equalled 09-thread. Settling first captures the open menu.
+    { ui, shot, _ ->
+        // The composer's + is the lower of the two "Add attachment" buttons (the question card has the other).
+        ui.dismissTopmost(); ui.click("Add attachment", occurrence = 1); ui.assertShows("Persistence mode"); ui.settle(3_000)
+        shot("13-attachment-picker")
+    },
+    { ui, shot, _ ->
+        // RN QuestionAttachments: the open question card's + menu (Photo Library, Take Photo, Choose Files).
+        ui.dismissTopmost(); ui.settle(); ui.click("Add attachment", occurrence = 0); ui.assertShows("Choose Files")
+        ui.settle(3_000)
+        shot("13-question-attachment-picker")
+    },
     { ui, shot, _ -> ui.dismissTopmost(); ui.click("Open Files"); ui.assertShows("Search workspace files"); shot("10-thread-files") },
     { ui, shot, _ -> ui.click("Back"); ui.click("Open Terminal"); ui.assertShows("Command or Enter"); shot("11-thread-terminal") },
     { ui, _, back -> ui.click("Back"); back(); ui.assertShows("Load older threads") },
@@ -31,3 +43,5 @@ internal val WALK: List<WalkStep> = listOf(
     { ui, shot, back -> back(); ui.assertShows("Search settings"); shot("15-settings") },
     { ui, _, back -> back(); ui.assertShows("Load older threads") },
 )
+
+

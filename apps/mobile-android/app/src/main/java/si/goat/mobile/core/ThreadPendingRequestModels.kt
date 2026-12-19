@@ -22,7 +22,7 @@ data class PendingApproval(
 )
 
 /** RN `features/threads/PendingUserInputBody.tsx:110-161`. */
-data class UserInputOption(val label: String, val value: String? = null, val description: String? = null)
+data class UserInputOption(val label: String, val value: String? = null, val description: String? = null, val preview: String? = null)
 data class UserInputQuestion(
     val id: String,
     val header: String,

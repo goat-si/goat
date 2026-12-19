@@ -500,6 +500,38 @@ class UsageViewModelTest {
         assertFalse(vm.uiState.value.isRefreshing)
     }
 
+    @Test
+    fun notAttachedUsageConnectedDisablesPullToRefreshWhileTransientFailureAllowsRetry() = runTest(testDispatcher) {
+        val unboundVm = UsageViewModel(
+            coreClient = UnboundGoatCoreClient(),
+            initialTabParam = "usage",
+            clock = { fixedMorningMs },
+            zoneId = utc,
+            autoLoad = true,
+        )
+        assertEquals(UsageTab.USAGE, unboundVm.uiState.value.tab)
+        assertEquals(UsageScope.Connected, unboundVm.uiState.value.scope)
+        assertTrue(unboundVm.uiState.value.isNotAttached)
+        assertNull(unboundVm.uiState.value.snapshot)
+        assertFalse(unboundVm.uiState.value.canPullToRefresh)
+
+        unboundVm.selectTab(UsageTab.LIMITS)
+        assertFalse(unboundVm.uiState.value.canPullToRefresh)
+
+        val transientVm = UsageViewModel(
+            coreClient = RecordingUsageCoreClient(
+                onLoadSummary = { _, _ -> CoreValueResult.Failure("Temporary timeout", isUnavailable = false) },
+            ),
+            initialTabParam = "usage",
+            clock = { fixedMorningMs },
+            zoneId = utc,
+            autoLoad = true,
+        )
+        assertFalse(transientVm.uiState.value.isNotAttached)
+        assertNull(transientVm.uiState.value.snapshot)
+        assertTrue(transientVm.uiState.value.canPullToRefresh)
+    }
+
     private class RecordingUsageCoreClient(
         private val delegate: GoatCoreClient = PreviewGoatCoreClient(),
         private val onLoadSummary: suspend (UsageWindowRequest, Boolean) -> CoreValueResult<UsageSnapshotData>,

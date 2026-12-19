@@ -16,6 +16,7 @@ import si.goat.mobile.features.settingssuite.UnconfiguredSettingsSuiteService
  * UniFFI handles with zero screen rewrites.
  */
 interface GoatCoreClient :
+    ThreadRequestCalls,
     GoatRichContentHost,
     PullRequestCoreCalls,
     GitHostCalls,
@@ -93,12 +94,10 @@ interface GoatCoreClient :
         selection: ComposerSelection,
     ): CoreActionResult
 
-    /** RN `apps/mobile/src/state/use-selected-thread-requests.ts:335-525`; history: `features/threads/ThreadFeed.tsx:714-716,773-779`. */
-    suspend fun respondToApproval(threadId: String, requestId: String, decision: ProviderApprovalDecision): CoreActionResult
-    suspend fun submitUserInput(threadId: String, requestId: String, answers: Map<String, List<String>>): CoreActionResult
-    suspend fun dismissUserInput(threadId: String, requestId: String): CoreActionResult
-    suspend fun forkThreadFromMessage(threadId: String, messageId: String): Pair<CoreActionResult, String?>
-    suspend fun loadOlderThreadHistory(threadId: String): CoreActionResult
+    suspend fun forkThreadFromMessage(threadId: String, messageId: String): Pair<CoreActionResult, String?> =
+        CoreActionResult.Unavailable(HOST_CALL_NOT_ATTACHED) to null
+    suspend fun loadOlderThreadHistory(threadId: String): CoreActionResult =
+        CoreActionResult.Unavailable(HOST_CALL_NOT_ATTACHED)
 
     suspend fun retryOutboxItem(threadId: String, outboxId: String): CoreActionResult
 
@@ -109,6 +108,10 @@ interface GoatCoreClient :
     // Library / Settings & Volatile Cache
     suspend fun updateAppTheme(mode: AppThemeMode): CoreActionResult
 
+    @Deprecated(
+        message = "Routes only to the active appearance; use setThemeIdForAppearance(darkTheme, themeId) so Light and Dark themes are updated independently.",
+        replaceWith = ReplaceWith("setThemeIdForAppearance(darkTheme, themeId)"),
+    )
     suspend fun setThemeId(themeId: String): CoreActionResult =
         CoreActionResult.Unavailable("Theme preferences are not attached to this runtime yet.")
 

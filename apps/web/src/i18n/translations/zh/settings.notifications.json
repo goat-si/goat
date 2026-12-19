@@ -1,4 +1,8 @@
 {
+  "settings.notifications.agentsAll": "所有智能体",
+  "settings.notifications.agentsDescription": "仅我的智能体：只接收您自己的会话和机器人的通知。",
+  "settings.notifications.agentsOwned": "仅我的智能体",
+  "settings.notifications.agentsTitle": "智能体",
   "settings.notifications.allowAction": "允许通知",
   "settings.notifications.allowDescription": "只有在你允许 GOAT 发送通知后，才会显示横幅。",
   "settings.notifications.allowTitle": "允许通知",

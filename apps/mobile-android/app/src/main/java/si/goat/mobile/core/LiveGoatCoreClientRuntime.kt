@@ -1,0 +1,573 @@
+package si.goat.mobile.core
+
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Internal Megazord runtime engine for [LiveGoatCoreClient]:
+ * - Single coalesced pull-drain loop (bounded batches + `wakePending` re-arm, zero lost wakes)
+ * - Per-environment socket map (`attachedSockets` + `pendingSockets`) with stale-socket filtering
+ * - Continuous exponential-backoff reconnect (`#6715` parity) via [LiveGoatCoreClientReconnect]
+ * - Host-isolated `PendingRpc` multiplexer & monotonic epoch-2 outbox generation tracking
+ * - Delegates thread-page loading, outbox flush, and cache paint to [LiveGoatCoreClientOutboxSync]
+ */
+internal class LiveGoatCoreClientRuntime(
+    private val penChannel: PenChannel,
+    val bridge: NativeClientBridge,
+    val workspaceFlow: MutableStateFlow<WorkspaceSnapshot>,
+    val pairingFlow: MutableStateFlow<PairingState>,
+    val threadFlows: ConcurrentHashMap<String, MutableStateFlow<ThreadDetailSnapshot?>>,
+    val streamingDeltaFlows: ConcurrentHashMap<String, MutableStateFlow<String>>,
+    private val hostLookup: (String) -> PersistedPairedHost?,
+    private val allHostsProvider: () -> List<PersistedPairedHost>,
+    private val reconnectHostCallback: ((PersistedPairedHost) -> Unit)? = null,
+    ioDispatcher: CoroutineDispatcher,
+    val clockMs: () -> Long,
+    reconnectBaseDelayMs: Long = LiveGoatCoreClientReconnect.DEFAULT_BASE_DELAY_MS,
+) {
+    internal data class AttachedSocket(
+        val environmentId: String,
+        val socketId: String,
+        val attachmentEpoch: Long,
+    )
+
+    val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
+    private val drainRunning = AtomicBoolean(false)
+    private val wakePending = AtomicBoolean(false)
+    private val socketGenerationCounter = AtomicLong(1L)
+
+    @Volatile
+    var activeEnvironmentId: String? = null
+
+    private val attachedSockets = ConcurrentHashMap<String, AttachedSocket>()
+    private val pendingSockets = ConcurrentHashMap<String, String>()
+    private val latestEpochByEnv = ConcurrentHashMap<String, Long>()
+    private val connectedSocketIdsByEnv = ConcurrentHashMap<String, String>()
+    private val subscribedThreads = ConcurrentHashMap.newKeySet<String>()
+    private val latestSeqByThread = ConcurrentHashMap<String, Long>()
+    private val lastRefusalReasonByEnv = ConcurrentHashMap<String, String>()
+
+    internal val reconnect = LiveGoatCoreClientReconnect(
+        scope = scope,
+        hostLookup = hostLookup,
+        allHostsProvider = allHostsProvider,
+        isConnected = ::isConnected,
+        hasPendingSocket = { envId -> pendingSockets.containsKey(envId) },
+        reconnectHost = { host -> reconnectHostCallback?.invoke(host) },
+        baseDelayMs = reconnectBaseDelayMs,
+    )
+
+    private val rpc = LiveGoatCoreClientRpc(
+        bridge = bridge,
+        resolveAttachedSocket = ::resolveAttachedSocket,
+        clockMs = clockMs,
+    )
+
+    val frames = LiveGoatCoreClientFrames(
+        workspaceFlow = workspaceFlow,
+        threadFlows = threadFlows,
+        streamingDeltaFlows = streamingDeltaFlows,
+        latestSeqByThread = latestSeqByThread,
+        defaultThreadSnapshot = ::defaultThreadSnapshot,
+        isConnected = ::isConnected,
+        onPhoneHelloConnected = ::handlePhoneHelloConnected,
+        onFleetUpdated = ::rebuildHostList,
+        clockMs = clockMs,
+    )
+
+    private val outboxSync = LiveGoatCoreClientOutboxSync(
+        bridge = bridge,
+        workspaceFlow = workspaceFlow,
+        threadFlows = threadFlows,
+        streamingDeltaFlows = streamingDeltaFlows,
+        latestSeqByThread = latestSeqByThread,
+        frames = frames,
+        hostLookup = hostLookup,
+        isConnected = ::isConnected,
+        activeEnvironmentIdProvider = { activeEnvironmentId },
+        monotonicOutboxGeneration = ::monotonicOutboxGeneration,
+        performCanonicalRpc = { envId, method, params, cid -> performCanonicalRpc(envId, method, params, cid) },
+        clockMs = clockMs,
+    )
+
+    init {
+        bridge.setInboundFrameListener { envId, socketId, rawJson ->
+            if (isCurrentOrPendingSocket(envId, socketId)) {
+                frames.handleInboundFrame(envId, socketId, rawJson)
+            }
+        }
+        bridge.setSocketCloseDetailListener { envId, socketId, code, _, refusalReason ->
+            if (!refusalReason.isNullOrBlank() && isCurrentOrPendingSocket(envId, socketId)) {
+                lastRefusalReasonByEnv[envId] = refusalReason
+            }
+            if (socketId.isNotBlank() && pendingSockets.remove(envId, socketId)) {
+                handleTerminalSocketClose(
+                    envId = envId,
+                    socketId = socketId,
+                    attachmentEpoch = 0L,
+                    closeCode = code,
+                    explicitRefusalReason = refusalReason,
+                    alreadyRemovedPending = true,
+                )
+            }
+        }
+    }
+
+    fun isCurrentOrPendingSocket(environmentId: String, socketId: String): Boolean {
+        if (socketId.isBlank()) return true
+        val active = attachedSockets[environmentId]
+        val pending = pendingSockets[environmentId]
+        if (active == null && pending == null) return true
+        return active?.socketId == socketId || pending == socketId
+    }
+
+    fun markUserDisconnected(environmentId: String) {
+        reconnect.markUserDisconnected(environmentId)
+        pendingSockets.remove(environmentId)
+    }
+
+    fun clearUserDisconnected(environmentId: String) = reconnect.clearUserDisconnected(environmentId)
+
+    fun retryOfflineHostsImmediately(reason: String) = reconnect.retryOfflineHostsImmediately(reason)
+
+    fun inboxResolutionMeta(itemId: String): InboxResolutionMeta? = frames.inboxResolutionMeta(itemId)
+
+    fun threadRequestTarget(requestId: String): Pair<String, String>? = frames.threadRequestTarget(requestId)
+
+    fun isConnected(environmentId: String): Boolean = attachedSockets.containsKey(environmentId)
+
+    fun latestSeqForThread(scopedThreadId: String): Long =
+        latestSeqByThread[scopedThreadId]?.coerceAtLeast(1L) ?: 1L
+
+    fun ensureThreadSubscribed(scoped: HostScopedThreadId) {
+        if (scoped.environmentId.isEmpty() || scoped.threadId.isEmpty()) return
+        if (!attachedSockets.containsKey(scoped.environmentId)) return
+        if (subscribedThreads.add(scoped.compositeId)) {
+            subscribeOnHost(
+                scopeId = "thread:${scoped.compositeId}",
+                environmentId = scoped.environmentId,
+                topic = LiveGoatCoreClient.TOPIC_SUBSCRIBE_THREAD,
+                params = JSONObject().apply { put("threadId", scoped.threadId) },
+            )
+            scope.launch { outboxSync.loadThreadPage(scoped.compositeId) }
+        }
+    }
+
+    fun sendFireAndForgetFrame(explicitEnvironmentId: String?, frame: JSONObject): Boolean {
+        val attached = resolveAttachedSocket(explicitEnvironmentId) ?: return false
+        return runCatching {
+            bridge.sendRawTextFrame(attached.socketId, frame.toString())
+            true
+        }.getOrDefault(false)
+    }
+
+    fun resolveAttachedSocket(explicitEnvironmentId: String?): AttachedSocket? {
+        if (!explicitEnvironmentId.isNullOrBlank()) return attachedSockets[explicitEnvironmentId]
+        val active = activeEnvironmentId
+        if (!active.isNullOrBlank()) return attachedSockets[active]
+        return attachedSockets.values.firstOrNull()
+    }
+
+    fun removeAttachedSocket(environmentId: String): AttachedSocket? {
+        pendingSockets.remove(environmentId)
+        connectedSocketIdsByEnv.remove(environmentId)
+        return attachedSockets.remove(environmentId)
+    }
+
+    fun openManagedSocket(host: PersistedPairedHost, identity: PenPhoneIdentityRecord) {
+        reconnect.cancelPendingTimer(host.environmentId)
+        val gen = socketGenerationCounter.getAndIncrement()
+        val socketId = "pen-${host.environmentId}-$gen"
+        val previousPending = pendingSockets.put(host.environmentId, socketId)
+        if (previousPending != null && previousPending != socketId) {
+            bridge.closePenSocket(previousPending, 1000, "superseded_pending")
+        }
+        val fallbackRelays = runCatching { bridge.compiledRelays() }
+            .getOrDefault(penChannel.compiledDefaultRelays())
+        // Only the active machine drives the header; dialing another paired machine must not relabel it.
+        val active = activeEnvironmentId
+        if (active == null || active == host.environmentId) {
+            workspaceFlow.update {
+                it.copy(
+                    connectionState = CoreConnectionState.Connecting(host.label),
+                    activeEnvironmentName = host.label,
+                )
+            }
+        }
+        try {
+            bridge.openManagedSocket(
+                environmentId = host.environmentId,
+                options = PenOpenSocketRequest(
+                    socketId = socketId,
+                    generation = gen,
+                    nodeId = host.nodeId,
+                    remoteNoisePubB64 = host.remoteNoisePubB64,
+                    localNoiseKeyB64 = identity.noiseKeyB64,
+                    localSignKeyB64 = "",
+                    relays = host.relays.ifEmpty { fallbackRelays },
+                    fallbackRelays = fallbackRelays,
+                    direct = host.direct,
+                    service = LiveGoatCoreClientPairing.PEN_SERVICE_NAME,
+                    wsPath = LiveGoatCoreClientPairing.PEN_WS_PATH,
+                    timeoutMs = 30_000L,
+                ),
+                nowMs = clockMs(),
+            )
+        } catch (error: Throwable) {
+            pendingSockets.remove(host.environmentId, socketId)
+            if (activeEnvironmentId == host.environmentId) {
+                workspaceFlow.update {
+                    it.copy(connectionState = CoreConnectionState.Disconnected, isOffline = true)
+                }
+            }
+            rebuildHostList()
+            reconnect.scheduleBackoffIfEligible(host.environmentId)
+            throw error
+        }
+    }
+
+    fun scheduleDrain() {
+        wakePending.set(true)
+        if (!drainRunning.compareAndSet(false, true)) return
+        scope.launch {
+            try {
+                while (wakePending.getAndSet(false)) {
+                    var batches = 0
+                    var hasMore = true
+                    while (hasMore && batches < MAX_DRAIN_BATCHES_PER_PASS) {
+                        val batch = runCatching { bridge.drainChanges(0L) }.getOrNull() ?: break
+                        for (change in batch.changes) handleNativeChange(change)
+                        hasMore = batch.hasMore
+                        batches += 1
+                    }
+                    if (hasMore) wakePending.set(true)
+                }
+            } finally {
+                drainRunning.set(false)
+                if (wakePending.get()) scheduleDrain()
+            }
+        }
+    }
+
+    private fun handleNativeChange(change: NativeClientChange) {
+        when (change.kind) {
+            NativeChangeKind.SOCKET_STATE_CHANGED -> handleSocketStateChanged(change)
+            NativeChangeKind.RPC_RESPONSE_RECEIVED -> rpc.handleRpcResponse(change)
+            NativeChangeKind.VISIBLE_THREAD_DELTA -> handleVisibleThreadDelta(change)
+            NativeChangeKind.INBOX_SUMMARY_UPDATED -> {
+                workspaceFlow.update { it.copy(needsYouCount = change.needsYouCount) }
+                outboxSync.refreshInboxItems()
+            }
+            NativeChangeKind.WORKSPACE_INVALIDATED -> {
+                outboxSync.paintHotShellFromCache()
+                outboxSync.refreshInboxItems()
+            }
+            NativeChangeKind.OUTBOX_DELIVERED -> {
+                if (change.clientRequestId.isNotBlank()) {
+                    bridge.ackOutboxDelivered(change.clientRequestId, clockMs())
+                    outboxSync.refreshOutboxSnapshots()
+                }
+            }
+            NativeChangeKind.RESYNC_REQUESTED -> {
+                if (change.threadId.isNotEmpty()) {
+                    val scoped = HostScopedThreadId.format(change.environmentId, change.threadId)
+                    scope.launch { outboxSync.loadThreadPage(scoped) }
+                }
+            }
+            NativeChangeKind.RPC_PROGRESS_RECEIVED, NativeChangeKind.UNKNOWN -> Unit
+        }
+    }
+
+    private fun handleSocketStateChanged(change: NativeClientChange) {
+        if (change.connected) {
+            markSocketConnected(change.environmentId, change.socketId, change.attachmentEpoch)
+        } else {
+            handleTerminalSocketClose(
+                envId = change.environmentId,
+                socketId = change.socketId,
+                attachmentEpoch = change.attachmentEpoch,
+                closeCode = change.closeCode,
+                explicitRefusalReason = null,
+                alreadyRemovedPending = false,
+            )
+        }
+    }
+
+    private fun markSocketConnected(envId: String, socketId: String, incomingEpoch: Long) {
+        if (envId.isBlank() || socketId.isBlank()) return
+        val existing = attachedSockets[envId]
+        val prevEpoch = latestEpochByEnv[envId] ?: 0L
+        val resolvedEpoch = when {
+            existing != null && existing.socketId == socketId -> maxOf(incomingEpoch, existing.attachmentEpoch, prevEpoch, 1L)
+            else -> maxOf(incomingEpoch, prevEpoch + 1L, 1L)
+        }
+        latestEpochByEnv[envId] = resolvedEpoch
+        pendingSockets.remove(envId, socketId)
+        lastRefusalReasonByEnv.remove(envId)
+        reconnect.onConnected(envId)
+
+        val attached = AttachedSocket(envId, socketId, resolvedEpoch)
+        attachedSockets[envId] = attached
+        if (activeEnvironmentId == null) activeEnvironmentId = envId
+        val host = hostLookup(envId)
+        val envName = host?.label ?: envId
+        val routeKind = host?.routeKind ?: ConnectionRouteKind.PEN_RELAY
+        if (activeEnvironmentId == envId) {
+            workspaceFlow.update {
+                it.copy(
+                    connectionState = CoreConnectionState.Connected(
+                        environmentId = envId,
+                        environmentName = envName,
+                        transportLabel = routeKind.label,
+                        routeKind = routeKind,
+                    ),
+                    activeEnvironmentName = envName,
+                    isOffline = false,
+                )
+            }
+        }
+        rebuildHostList()
+        if (connectedSocketIdsByEnv.put(envId, socketId) != socketId) {
+            onHostConnected(attached)
+        }
+    }
+
+    private fun handleTerminalSocketClose(
+        envId: String,
+        socketId: String,
+        attachmentEpoch: Long,
+        closeCode: Int?,
+        explicitRefusalReason: String?,
+        alreadyRemovedPending: Boolean,
+    ) {
+        val active = attachedSockets[envId]
+        val pendingId = pendingSockets[envId]
+        val matchesActive = active != null && if (socketId.isNotBlank()) {
+            active.socketId == socketId
+        } else {
+            attachmentEpoch == 0L || active.attachmentEpoch <= attachmentEpoch
+        }
+        val matchesPending = alreadyRemovedPending || (pendingId != null && (socketId.isBlank() || pendingId == socketId))
+        if (!matchesActive && !matchesPending) return
+        // If a pending dial failed while an older socket is still actively connected, leave the active socket intact.
+        if (!matchesActive && active != null) {
+            if (pendingId != null && (socketId.isBlank() || pendingId == socketId)) {
+                pendingSockets.remove(envId, pendingId)
+            }
+            return
+        }
+        if (matchesActive && active != null) {
+            attachedSockets.remove(envId, active)
+            connectedSocketIdsByEnv.remove(envId, active.socketId)
+        }
+        if (pendingId != null && (socketId.isBlank() || pendingId == socketId)) {
+            pendingSockets.remove(envId, pendingId)
+        }
+        subscribedThreads.removeAll { key ->
+            HostScopedThreadId.parse(key, activeEnvironmentId.orEmpty()).environmentId == envId
+        }
+        for ((scopedKey, flow) in threadFlows) {
+            if (HostScopedThreadId.parse(scopedKey, activeEnvironmentId.orEmpty()).environmentId == envId) {
+                streamingDeltaFlows[scopedKey]?.value = ""
+                flow.update { current -> current?.copy(isStreaming = false, isOffline = true) }
+            }
+        }
+        rpc.failPendingRpcsForEnvironment(envId, "Host connection closed (${closeCode ?: 1006}).")
+        frames.fleetState.markHubDisconnected(envId)
+
+        val refusal = explicitRefusalReason ?: lastRefusalReasonByEnv.remove(envId)
+        val isUnlisted = closeCode == WS_CLOSE_REVOKED && (refusal == null || refusal == "unlisted")
+        if (isUnlisted) {
+            reconnect.markRevoked(envId)
+            val envName = hostLookup(envId)?.label ?: envId
+            pairingFlow.value = PairingState.AuthExpired(envName, "Host revoked this device. Pair again.")
+            if (activeEnvironmentId == envId) {
+                workspaceFlow.update {
+                    it.copy(
+                        connectionState = CoreConnectionState.AuthExpired(envName, "Host revoked this device. Pair again."),
+                        isOffline = true,
+                    )
+                }
+            }
+        } else {
+            if (activeEnvironmentId == envId) {
+                workspaceFlow.update {
+                    it.copy(connectionState = CoreConnectionState.Disconnected, isOffline = true)
+                }
+            }
+            reconnect.scheduleBackoffIfEligible(envId)
+        }
+        rebuildHostList()
+    }
+
+    fun onHostConnected(attached: AttachedSocket) {
+        subscribeOnHost("ws:cards:${attached.environmentId}", attached.environmentId, LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS, null)
+        subscribeOnHost("ws:projects:${attached.environmentId}", attached.environmentId, LiveGoatCoreClient.TOPIC_SUBSCRIBE_PROJECTS, null)
+        subscribeOnHost("ws:providers:${attached.environmentId}", attached.environmentId, LiveGoatCoreClient.TOPIC_SUBSCRIBE_PROVIDERS, null)
+        subscribeOnHost("ws:usage:${attached.environmentId}", attached.environmentId, LiveGoatCoreClient.TOPIC_SUBSCRIBE_USAGE, null)
+        subscribeOnHost("ws:inbox:${attached.environmentId}", attached.environmentId, LiveGoatCoreClient.TOPIC_SUBSCRIBE_INBOX, null)
+        subscribeOnHost("ws:fleet:${attached.environmentId}", attached.environmentId, LiveGoatCoreClient.TOPIC_SUBSCRIBE_FLEET, null)
+        subscribeOnHost("ws:status:${attached.environmentId}", attached.environmentId, LiveGoatCoreClient.TOPIC_SUBSCRIBE_HOST_STATUS, null)
+        for (scopedKey in threadFlows.keys) {
+            val parsed = HostScopedThreadId.parse(scopedKey, activeEnvironmentId.orEmpty())
+            if (parsed.environmentId == attached.environmentId && parsed.threadId.isNotEmpty()) {
+                ensureThreadSubscribed(parsed)
+            }
+        }
+        val outboxGen = monotonicOutboxGeneration(attached.environmentId, attached.attachmentEpoch)
+        scope.launch {
+            outboxSync.refreshBotsForEnvironment(attached.environmentId)
+            outboxSync.refreshInboxItems()
+            bridge.onOutboxSocketReconnected(attached.environmentId, outboxGen, clockMs())
+            outboxSync.dispatchReadyOutbox(attached, targetClientRequestId = null, targetEntryId = null)
+        }
+    }
+
+    private fun monotonicOutboxGeneration(environmentId: String, attachmentEpoch: Long): Long {
+        val current = maxOf(attachmentEpoch, latestEpochByEnv[environmentId] ?: 0L, 1L)
+        latestEpochByEnv[environmentId] = current
+        return current
+    }
+
+    private fun handleVisibleThreadDelta(change: NativeClientChange) {
+        val scopedId = HostScopedThreadId.format(change.environmentId, change.threadId)
+        val deltaFlow = streamingDeltaFlows.getOrPut(scopedId) { MutableStateFlow("") }
+        if (change.isFinal) {
+            val assembled = runCatching { bridge.activeMarkdownText() }.getOrNull()?.takeIf { it.isNotBlank() }
+                ?: (deltaFlow.value + change.text)
+            deltaFlow.value = ""
+            if (assembled.isNotBlank()) {
+                val flow = threadFlows.getOrPut(scopedId) { MutableStateFlow(defaultThreadSnapshot(scopedId)) }
+                flow.update { current ->
+                    val base = current ?: defaultThreadSnapshot(scopedId)
+                    val itemId = change.itemId.ifBlank { "stream-${change.revision}" }
+                    val existingIdx = base.items.indexOfLast { it.id == itemId }
+                    val updatedItem = ThreadFeedItem(
+                        id = itemId,
+                        kind = ThreadMessageKind.ASSISTANT,
+                        authorLabel = base.modelLabel,
+                        body = assembled,
+                        timestampLabel = "now",
+                        isStreaming = false,
+                        createdAtEpochMs = clockMs(),
+                    )
+                    val nextItems = if (existingIdx >= 0) {
+                        base.items.toMutableList().apply { set(existingIdx, updatedItem) }
+                    } else {
+                        listOf(updatedItem) + base.items
+                    }
+                    base.copy(isStreaming = false, items = nextItems)
+                }
+            } else {
+                threadFlows[scopedId]?.update { current -> current?.copy(isStreaming = false) }
+            }
+        } else {
+            deltaFlow.update { it + change.text }
+            threadFlows[scopedId]?.update { current -> current?.copy(isStreaming = true) }
+        }
+    }
+
+    private fun handlePhoneHelloConnected(environmentId: String, socketId: String) {
+        if (attachedSockets[environmentId]?.socketId == socketId || socketId.isBlank()) return
+        markSocketConnected(environmentId, socketId, incomingEpoch = 0L)
+    }
+
+    fun paintHotShellFromCache() = outboxSync.paintHotShellFromCache()
+
+    fun refreshInboxItems() = outboxSync.refreshInboxItems()
+
+    fun rebuildHostList() {
+        val activeId = activeEnvironmentId
+        val localHosts = allHostsProvider()
+        val fleetMachines = frames.fleetState.allMachines()
+        val localFleetByHub = fleetMachines.filter { it.isLocalHub }.associateBy { it.hubEnvironmentId }
+        val knownIds = HashSet<String>(localHosts.size * 2)
+        val summaries = ArrayList<HostConnectionSummary>(localHosts.size + fleetMachines.size)
+
+        for (host in localHosts) {
+            knownIds.add(host.environmentId)
+            knownIds.add(host.nodeId)
+            val online = attachedSockets.containsKey(host.environmentId)
+            val localFleet = localFleetByHub[host.environmentId]
+            summaries.add(
+                HostConnectionSummary(
+                    id = host.environmentId,
+                    name = host.label,
+                    routeKind = if (online) host.routeKind else ConnectionRouteKind.OFFLINE,
+                    endpointSummary = host.direct.firstOrNull() ?: host.relays.firstOrNull().orEmpty(),
+                    isActive = host.environmentId == activeId,
+                    isOnline = online,
+                    authExpired = reconnect.isRevoked(host.environmentId),
+                    activeThreadCount = localFleet?.activeThreadCount ?: 0,
+                ),
+            )
+        }
+        for (peer in fleetMachines) {
+            if (peer.isLocalHub || peer.nodeId in knownIds) continue
+            knownIds.add(peer.nodeId)
+            summaries.add(
+                HostConnectionSummary(
+                    id = peer.nodeId,
+                    name = peer.name,
+                    routeKind = peer.routeKind,
+                    endpointSummary = peer.endpointSummary,
+                    isActive = peer.nodeId == activeId,
+                    isOnline = peer.isOnline,
+                    activeThreadCount = peer.activeThreadCount,
+                ),
+            )
+        }
+        workspaceFlow.update { it.copy(hosts = summaries) }
+    }
+
+    fun subscribeOnHost(scopeId: String, environmentId: String?, topic: String, params: JSONObject?): Boolean {
+        val attached = resolveAttachedSocket(environmentId) ?: return false
+        return runCatching {
+            bridge.subscribeStream(
+                scopeId = scopeId,
+                environmentId = attached.environmentId,
+                socketId = attached.socketId,
+                attachmentEpoch = attached.attachmentEpoch,
+                topic = topic,
+                paramsJson = params?.toString(),
+                cursor = null,
+                sendViaPen = true,
+            )
+            true
+        }.getOrDefault(false)
+    }
+
+    suspend fun performCanonicalRpc(
+        explicitEnvironmentId: String?,
+        method: String,
+        params: JSONObject,
+        clientRequestId: String?,
+        timeoutMs: Long = LiveGoatCoreClientRpc.DEFAULT_RPC_TIMEOUT_MS,
+    ): CoreValueResult<String> =
+        rpc.performCanonicalRpc(explicitEnvironmentId, method, params, clientRequestId, timeoutMs)
+
+    suspend fun dispatchReadyOutbox(
+        attached: AttachedSocket,
+        targetClientRequestId: String?,
+        targetEntryId: String?,
+    ): CoreActionResult = outboxSync.dispatchReadyOutbox(attached, targetClientRequestId, targetEntryId)
+
+    fun refreshOutboxSnapshots() = outboxSync.refreshOutboxSnapshots()
+
+    fun resolveScopedThreadId(rawThreadId: String): HostScopedThreadId = outboxSync.resolveScopedThreadId(rawThreadId)
+
+    fun defaultThreadSnapshot(scopedThreadId: String): ThreadDetailSnapshot = outboxSync.defaultThreadSnapshot(scopedThreadId)
+
+    companion object {
+        private const val WS_CLOSE_REVOKED: Int = 4401
+        private const val MAX_DRAIN_BATCHES_PER_PASS: Int = 64
+    }
+}

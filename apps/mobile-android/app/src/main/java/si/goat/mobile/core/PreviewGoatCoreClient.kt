@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.util.concurrent.atomic.AtomicInteger
 import si.goat.mobile.features.pullrequests.data.PreviewPullRequestCalls
+import si.goat.mobile.features.pullrequests.data.PreviewPullRequestHosts
 import si.goat.mobile.features.pullrequests.data.PullRequestCoreCalls
 import si.goat.mobile.features.goatbotfull.GoatBotFullFixtures
 import si.goat.mobile.features.goatbotfull.GoatBotFullService
@@ -19,15 +20,18 @@ import si.goat.mobile.features.settingssuite.SettingsSuiteService
  *
  * Default application launch remains [UnboundGoatCoreClient] until `M3-INT` links live UniFFI.
  */
-class PreviewGoatCoreClient(
-    override val penChannel: PenChannel = PenChannel.RELEASE,
+class PreviewGoatCoreClient private constructor(
+    override val penChannel: PenChannel,
+    private val pullRequestHosts: PreviewPullRequestHosts,
 ) : GoatCoreClient,
     GoatRichContentHost by PreviewRichContentHost(),
-    PullRequestCoreCalls by PreviewPullRequestCalls(),
+    PullRequestCoreCalls by PreviewPullRequestCalls(pullRequestHosts),
     GitHostCalls by PreviewGitHostCalls(),
     NotesHostCalls by PreviewNotesHostCalls(),
     MediaHostCalls by PreviewMediaHostCalls(),
     ComposerAttachHostCalls by PreviewComposerAttachHostCalls() {
+
+    constructor(penChannel: PenChannel = PenChannel.RELEASE) : this(penChannel, PreviewPullRequestHosts())
 
     override val pairingHost: si.goat.mobile.core.pairing.PairingHost = si.goat.mobile.core.pairing.PreviewPairingHost()
 
@@ -61,7 +65,12 @@ class PreviewGoatCoreClient(
     private val _workspace = MutableStateFlow(buildPreviewInitialWorkspace())
     override val workspace: StateFlow<WorkspaceSnapshot> = _workspace.asStateFlow()
 
-    private val threadStore = PreviewThreadStore(
+    init {
+        // Pull request calls answer for this workspace's machines, online as the workspace says.
+        pullRequestHosts.attach { _workspace.value.hosts }
+    }
+
+    internal val threadStore = PreviewThreadStore(
         sequence = sequence,
         activeEnvironmentProvider = { _workspace.value.activeEnvironmentName.orEmpty() },
         isOfflineProvider = { _workspace.value.isOffline },
@@ -384,41 +393,26 @@ class PreviewGoatCoreClient(
         selection: ComposerSelection,
     ): CoreActionResult = threadStore.updateComposerSelection(threadId, selection)
 
-    override suspend fun respondToApproval(threadId: String, requestId: String, decision: ProviderApprovalDecision): CoreActionResult {
-        val result = threadStore.respondToApproval(threadId, requestId, decision)
-        if (result is CoreActionResult.Accepted) resolveInboxDecision(requestId, threadId, if (decision == ProviderApprovalDecision.ACCEPT || decision == ProviderApprovalDecision.ACCEPT_FOR_SESSION) "Approved" else "Denied")
-        return result
-    }
-
-    override suspend fun submitUserInput(threadId: String, requestId: String, answers: Map<String, List<String>>): CoreActionResult {
-        val result = threadStore.submitUserInput(threadId, requestId, answers, false)
-        if (result is CoreActionResult.Accepted) resolveInboxDecision(requestId, threadId, "Answered")
-        return result
-    }
-
-    override suspend fun dismissUserInput(threadId: String, requestId: String): CoreActionResult {
-        val result = threadStore.submitUserInput(threadId, requestId, null, true)
-        if (result is CoreActionResult.Accepted) resolveInboxDecision(requestId, threadId, "Dismissed")
-        return result
-    }
-
-    override suspend fun forkThreadFromMessage(threadId: String, messageId: String): Pair<CoreActionResult, String?> {
-        val source = observeThread(threadId).value ?: return CoreActionResult.Rejected("Thread not found.") to null
-        val index = source.items.indexOfFirst { it.id == messageId }
-        if (index < 0) return CoreActionResult.Rejected("Message not found.") to null
-        val sourceFeed = source.feed
-        val forkFeed = sourceFeed?.let { feed ->
-            val feedIndex = feed.entries.indexOfFirst { entry -> entry is ThreadFeedSourceEntry.Message && entry.message.item.id == messageId }
-            if (feedIndex < 0) return CoreActionResult.Rejected("Message not found in feed.") to null
-            feed.copy(entries = feed.entries.take(feedIndex + 1), latestRun = null, activeWorkStartedAt = null, runlessWorkActive = false)
-        }
-        val (result, id) = createThread(source.title, null)
-        if (result !is CoreActionResult.Accepted || id == null) return result to id
-        threadStore.putThread(id, source.copy(threadId = id, items = source.items.drop(index), feed = forkFeed, pendingApprovals = emptyList(), pendingUserInputs = emptyList(), outbox = emptyList(), isStreaming = false, hasMoreHistory = false))
-        return result to id
-    }
-
-    override suspend fun loadOlderThreadHistory(threadId: String): CoreActionResult = threadStore.loadOlderThreadHistory(threadId)
+    private val decisions = PreviewThreadRequests(threadStore, ::resolveInboxDecision)
+    override suspend fun respondToApproval(threadId: String, requestId: String, decision: ProviderApprovalDecision) =
+        decisions.respondToApproval(threadId, requestId, decision)
+    override suspend fun submitUserInput(threadId: String, requestId: String, answers: Map<String, List<String>>) =
+        decisions.submitUserInput(threadId, requestId, answers)
+    override suspend fun submitUserInputWithAttachments(
+        threadId: String, requestId: String, answers: Map<String, List<String>>,
+        attachmentsByQuestionId: Map<String, List<ComposerAttachment>>,
+    ) = decisions.submitUserInputWithAttachments(threadId, requestId, answers, attachmentsByQuestionId)
+    override suspend fun dismissUserInput(threadId: String, requestId: String) =
+        decisions.dismissUserInput(threadId, requestId)
+    override suspend fun respondToInlineApproval(threadId: String, approvalId: String, approve: Boolean) =
+        decisions.respondToInlineApproval(threadId, approvalId, approve)
+    override suspend fun answerInlineAsk(
+        threadId: String, askId: String, answer: String, attachments: List<ComposerAttachment>,
+    ) = decisions.answerInlineAsk(threadId, askId, answer, attachments)
+    override suspend fun dismissInlineAsk(threadId: String, askId: String) = decisions.dismissInlineAsk(threadId, askId)
+    override suspend fun forkThreadFromMessage(threadId: String, messageId: String) =
+        forkPreviewMessage(threadId, messageId)
+    override suspend fun loadOlderThreadHistory(threadId: String) = threadStore.loadOlderThreadHistory(threadId)
 
     override suspend fun retryOutboxItem(threadId: String, outboxId: String): CoreActionResult =
         threadStore.retryOutboxItem(threadId, outboxId)

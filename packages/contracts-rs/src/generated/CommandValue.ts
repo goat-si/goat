@@ -15,6 +15,7 @@ import type { AssetUrl } from "./AssetUrl.ts";
 import type { AttachmentUploadUrl } from "./AttachmentUploadUrl.ts";
 import type { BoardSubscription } from "./BoardSubscription.ts";
 import type { BoardWsActionResult } from "./BoardWsActionResult.ts";
+import type { BotApiResult } from "./BotApiResult.ts";
 import type { BotChannelResult } from "./BotChannelResult.ts";
 import type { BotId } from "./BotId.ts";
 import type { BotMemoryResetResult } from "./BotMemoryResetResult.ts";
@@ -624,6 +625,11 @@ slackChannel?: SlackChannelResult,
  * (never carries stored credentials).
  */
 botChannel?: BotChannelResult,
+/**
+ * Result of `bot_api` (B-08). Carries a plaintext key only after `enable` and
+ * `rotate_key`.
+ */
+botApi?: BotApiResult,
 /**
  * Result of `proactive_action`: status, briefings, drafts, audit entries, or run outcome.
  */

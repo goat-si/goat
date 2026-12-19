@@ -152,6 +152,23 @@ class UnboundGoatCoreClient(
     override suspend fun dismissUserInput(threadId: String, requestId: String): CoreActionResult = CoreActionResult.Unavailable(unboundReason)
     override suspend fun forkThreadFromMessage(threadId: String, messageId: String): Pair<CoreActionResult, String?> = CoreActionResult.Unavailable(unboundReason) to null
     override suspend fun loadOlderThreadHistory(threadId: String): CoreActionResult = CoreActionResult.Unavailable(unboundReason)
+    override suspend fun respondToInlineApproval(
+        threadId: String,
+        approvalId: String,
+        approve: Boolean,
+    ): CoreActionResult = CoreActionResult.Unavailable(unboundReason)
+
+    override suspend fun answerInlineAsk(
+        threadId: String,
+        askId: String,
+        answer: String,
+        attachments: List<ComposerAttachment>,
+    ): CoreActionResult {
+        if (answer.isBlank() && attachments.isEmpty()) {
+            return CoreActionResult.Rejected("Select or type an answer first.")
+        }
+        return CoreActionResult.Unavailable(unboundReason)
+    }
 
     override suspend fun retryOutboxItem(threadId: String, outboxId: String): CoreActionResult =
         CoreActionResult.Unavailable(unboundReason)
@@ -167,8 +184,14 @@ class UnboundGoatCoreClient(
         return CoreActionResult.Accepted
     }
 
+    @Deprecated(
+        message = "Routes only to the active appearance; use setThemeIdForAppearance(darkTheme, themeId) so Light and Dark themes are updated independently.",
+        replaceWith = ReplaceWith("setThemeIdForAppearance(darkTheme, themeId)"),
+    )
+    @Suppress("DEPRECATION")
     override suspend fun setThemeId(themeId: String): CoreActionResult {
-        updatePreferences { it.withThemeId(themeId) }
+        val systemDark = preferencesStore?.isSystemDarkTheme() == true
+        updatePreferences { it.withThemeId(themeId, systemDarkTheme = systemDark) }
         return CoreActionResult.Accepted
     }
 

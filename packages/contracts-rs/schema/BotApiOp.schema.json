@@ -1,0 +1,117 @@
+{
+  "$defs": {
+    "BotId": {
+      "description": "A bot. Each bot owns one `bot` thread.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`ClientFrame::BotApi`: Settings > Bots > API. Reads may come from a paired phone; every write\nstays on this computer.",
+  "oneOf": [
+    {
+      "properties": {
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "op": {
+          "const": "status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "botId"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "op": {
+          "const": "list_attempts",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "botId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Turn the API on with a new key (shown once). Owner grant off.",
+      "properties": {
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "op": {
+          "const": "enable",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "botId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Replace the key (shown once); the old one stops at once. Owner grant off.",
+      "properties": {
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "op": {
+          "const": "rotate_key",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "botId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Turn the API off; the key stops at once.",
+      "properties": {
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "op": {
+          "const": "disable",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "botId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Let API turns run as the owner, or stop that.",
+      "properties": {
+        "actsAsOwner": {
+          "type": "boolean"
+        },
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "op": {
+          "const": "set_acts_as_owner",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "botId",
+        "actsAsOwner"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "BotApiOp"
+}

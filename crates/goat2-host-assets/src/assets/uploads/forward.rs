@@ -26,16 +26,16 @@ pub struct KeyedUploads {
     pub stored_other: bool,
 }
 
-/// One draft upload's bytes as a send to another machine reads them.
+/// One upload's bytes as a cross-thread or cross-machine send reads them.
 #[derive(Debug, Clone)]
 pub struct ForwardSource {
-    /// The draft as this host recorded it (this host's id).
+    /// The upload as this host recorded it (this host's id).
     pub attachment: ChatAttachment,
-    /// What the draft was made for (name, type, MIME type, size).
+    /// What the upload was made for (name, type, MIME type, size).
     pub request: AttachmentUploadRequest,
     /// SHA-256 of the bytes, lower-case hex.
     pub sha256: String,
-    /// The draft's blob file.
+    /// The upload's blob file.
     pub path: PathBuf,
 }
 
@@ -66,6 +66,57 @@ impl AttachmentUploads {
                 // Bound or binding since the check above: another thread's now.
                 if upload.bound_to.is_some() || upload.binding.is_some() {
                     return Err(ResolveError::OtherThread);
+                }
+                let sha256 = upload.sha256.clone().ok_or(ResolveError::NotUploaded)?;
+                let name = attachment
+                    .blob
+                    .as_ref()
+                    .and_then(|b| b.path.strip_prefix("blobs/"))
+                    .filter(|n| valid_blob_file(n))
+                    .ok_or(ResolveError::NotUploaded)?;
+                Ok(ForwardSource {
+                    path: dir.join(BLOB_DIR).join(name),
+                    request: upload.request.clone(),
+                    sha256,
+                    attachment,
+                })
+            })
+            .collect()
+    }
+
+    /// A caller's own uploads read for a send to another local thread. Every attachment must be a
+    /// finished, unsent upload this caller prepared, with metadata matching its record. A keyed
+    /// replay may read uploads marked by that same request key. Only this thread's record lock is
+    /// held; the returned paths are admitted and copied into the target afterwards.
+    pub fn cross_thread_sources(
+        &self,
+        thread_id: &ThreadId,
+        caller: &ThreadId,
+        sent: &[ChatAttachment],
+        request_key: &str,
+    ) -> Result<Vec<ForwardSource>, ResolveError> {
+        let resolved = self.resolve_for_send(Some(thread_id), sent, false, None)?;
+        let lock = self.thread_lock(thread_id);
+        let _guard = lock.lock().map_err(|_| ResolveError::Storage)?;
+        let dir = self
+            .thread_dir(thread_id)
+            .ok_or(ResolveError::NotUploaded)?;
+        let record = Self::read_record(&dir).map_err(|_| ResolveError::Storage)?;
+        resolved
+            .attachments
+            .into_iter()
+            .map(|attachment| {
+                let upload = record
+                    .uploads
+                    .get(&attachment.id)
+                    .ok_or(ResolveError::NotUploaded)?;
+                let replay = upload.sent_at.is_some()
+                    && upload.sent_by_request.as_deref() == Some(request_key);
+                if upload.made_by.as_ref() != Some(caller)
+                    || (upload.sent_at.is_some() && !replay)
+                    || upload.attachment(&attachment.id).as_ref() != Some(&attachment)
+                {
+                    return Err(ResolveError::NotUploaded);
                 }
                 let sha256 = upload.sha256.clone().ok_or(ResolveError::NotUploaded)?;
                 let name = attachment

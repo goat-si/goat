@@ -2,11 +2,15 @@ package si.goat.mobile.features.richcontent.markdown
 
 import androidx.compose.ui.graphics.Color
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import si.goat.mobile.core.GoatRichContentHost
+import si.goat.mobile.core.HeldThreadRef
 import si.goat.mobile.core.PreviewGoatCoreClient
 import si.goat.mobile.features.richcontent.RichContentScope
+import si.goat.mobile.features.threadboard.encodeRemoteMachineThreadId
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
@@ -71,10 +75,38 @@ class MarkdownThreadLinkTest {
     @Test
     fun openingAThreadLinkSelectsThatThreadInTheScopesEnvironment() {
         val nav = navigator(GoatRouteName.Thread)
-        assertTrue(openInAppMarkdownLink(nav, scope(), "t3-thread://v1/thr_9"))
+        assertTrue(openInAppMarkdownLink(nav, scope(), "t3-thread://v1/thr_9") { error("not unavailable: \$it") })
         assertEquals(
             GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef("env-1", "thr_9"))),
             nav.stack.last().route,
         )
+    }
+
+    @Test
+    fun aLinkHeldUnderAMachineScopedIdOpensThatThread() {
+        val nav = navigator(GoatRouteName.Thread)
+        val relayed = encodeRemoteMachineThreadId("node-cc-03", "thr_9")
+        val host = object : GoatRichContentHost {
+            override fun heldThreadRefs() = listOf(HeldThreadRef("env-1", relayed))
+        }
+        val scope = RichContentScope(host = host, environmentId = "env-1", threadId = "thr-here", machineLabel = "Mac")
+        assertTrue(openInAppMarkdownLink(nav, scope, "goat-thread://v1/thr_9") { error("not unavailable: \$it") })
+        assertEquals(GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef("env-1", relayed))), nav.stack.last().route)
+    }
+
+    @Test
+    fun anAmbiguousLinkOpensNothingAndSaysWhy() {
+        val nav = navigator(GoatRouteName.Thread)
+        val host = object : GoatRichContentHost {
+            override fun heldThreadRefs() = listOf(
+                HeldThreadRef("env-1", encodeRemoteMachineThreadId("node-a", "thr_9")),
+                HeldThreadRef("env-1", encodeRemoteMachineThreadId("node-b", "thr_9")),
+            )
+        }
+        val scope = RichContentScope(host = host, environmentId = "env-1", threadId = "thr-here", machineLabel = "Mac")
+        val reported = mutableListOf<ThreadLinkTarget>()
+        assertFalse(openInAppMarkdownLink(nav, scope, "goat-thread://v1/thr_9") { reported += it })
+        assertEquals(listOf<ThreadLinkTarget>(ThreadLinkTarget.Ambiguous), reported)
+        assertTrue(nav.stack.isEmpty())
     }
 }

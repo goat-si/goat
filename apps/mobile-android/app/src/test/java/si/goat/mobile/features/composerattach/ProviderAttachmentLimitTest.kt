@@ -33,7 +33,7 @@ class ProviderAttachmentLimitTest {
         assertEquals(PROVIDER_TOTAL_IMAGE_LIMIT_MESSAGE, providerAttachmentLimitError(over))
         assertEquals(
             "Images can total up to 80 MiB per message or question response. Use smaller images or send fewer at once.",
-            PROVIDER_TOTAL_IMAGE_LIMIT_MESSAGE,
+            PROVIDER_TOTAL_IMAGE_LIMIT_MESSAGE.resolveEnglish(),
         )
     }
 
@@ -51,7 +51,7 @@ class ProviderAttachmentLimitTest {
         val many = (1..101).map { image(it, 1L, mime = "text/plain", kind = AttachmentKind.FILE) }
         assertEquals(
             "You can attach up to 100 files per message or question response.",
-            providerAttachmentLimitError(many),
+            providerAttachmentLimitError(many)?.resolveEnglish(),
         )
     }
 
@@ -59,12 +59,17 @@ class ProviderAttachmentLimitTest {
     @Test
     fun sendKeepsTheDraftAndShowsTheContractErrorWhenImagesAreOverTheTotal() =
         runTest(UnconfinedTestDispatcher()) {
-            val vm = ThreadViewModel(threadId = "thread-m3b", coreClient = PreviewGoatCoreClient(), scope = backgroundScope)
+            val vm = ThreadViewModel(
+                threadId = "thread-m3b",
+                coreClient = PreviewGoatCoreClient(),
+                scope = backgroundScope,
+                resolveComposerText = ComposerAttachText::resolveEnglish,
+            )
             val tenMib = 10L * 1024 * 1024
             vm.updateDraftText("ship it")
             vm.addAttachments((1..9).map { image(it, tenMib) })
             vm.sendMessage()
-            assertEquals(PROVIDER_TOTAL_IMAGE_LIMIT_MESSAGE, vm.uiState.value.feedbackMessage)
+            assertEquals(PROVIDER_TOTAL_IMAGE_LIMIT_MESSAGE.resolveEnglish(), vm.uiState.value.feedbackMessage)
             assertEquals(9, vm.uiState.value.attachments.size)
             assertEquals("ship it", vm.uiState.value.draftText)
         }

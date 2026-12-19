@@ -680,4 +680,9 @@
     <string name="adaptive_copy_pr_failure">Failed to copy PR link</string>
     <string name="adaptive_copy_try_again">Try again.</string>
     <string name="rich_badge_live">ライブ</string>
+    <string name="files_add_to_chat">チャットに追加</string>
+    <string name="files_add_to_chat_failed_title">チャットにファイルを追加できませんでした</string>
+    <string name="rich_thread_link_unavailable_title">スレッドを利用できません</string>
+    <string name="rich_thread_link_ambiguous">このIDのスレッドを持つマシンが複数あります。</string>
+    <string name="rich_thread_link_unplaced">このスレッドがどのマシンで動いているか、このアプリでは判断できません。</string>
 </resources>

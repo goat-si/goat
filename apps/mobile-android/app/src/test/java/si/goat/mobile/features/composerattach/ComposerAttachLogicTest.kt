@@ -9,6 +9,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import si.goat.mobile.A8TestStringResolver
 import si.goat.mobile.core.AttachmentKind
 import si.goat.mobile.core.ComposerAttachHostCalls
 import si.goat.mobile.core.ComposerAttachment
@@ -19,6 +20,24 @@ import si.goat.mobile.core.PreviewGoatCoreClient
 import si.goat.mobile.core.ThreadPersistenceState
 import si.goat.mobile.core.UnboundGoatCoreClient
 import si.goat.mobile.ui.features.thread.ThreadViewModel
+
+internal fun ComposerAttachText.resolveEnglish(): String = when (this) {
+    is ComposerAttachText.Res -> {
+        if (args.isEmpty()) {
+            A8TestStringResolver.getString(id)
+        } else {
+            val resolvedArgs = Array<Any>(args.size) { i ->
+                when (val arg = args[i]) {
+                    is ComposerAttachText -> arg.resolveEnglish()
+                    else -> arg
+                }
+            }
+            A8TestStringResolver.getString(id, *resolvedArgs)
+        }
+    }
+    is ComposerAttachText.Raw -> text
+    is ComposerAttachText.Joined -> parts.joinToString(separator) { it.resolveEnglish() }
+}
 
 class ComposerAttachLogicTest {
 
@@ -43,14 +62,14 @@ class ComposerAttachLogicTest {
             ),
             items.map { it.id },
         )
-        assertEquals("Photo Library", items[0].title)
-        assertEquals("Take Photo", items[1].title)
-        assertEquals("Choose Files", items[2].title)
-        assertEquals("Media Studio", items[3].title)
-        assertEquals("Persistence mode", items[4].title)
+        assertEquals("Photo Library", items[0].title.resolveEnglish())
+        assertEquals("Take Photo", items[1].title.resolveEnglish())
+        assertEquals("Choose Files", items[2].title.resolveEnglish())
+        assertEquals("Media Studio", items[3].title.resolveEnglish())
+        assertEquals("Persistence mode", items[4].title.resolveEnglish())
         assertEquals(
             "Keeps working on longer tasks in this thread. May use more time and tokens.",
-            items[4].subtitle,
+            items[4].subtitle?.resolveEnglish(),
         )
         assertEquals(true, items[4].checked)
         assertTrue(items[4].enabled)
@@ -159,19 +178,19 @@ class ComposerAttachLogicTest {
 
         assertEquals(
             "'report.pdf' exceeds the 50 MB attachment limit.",
-            fileAttachmentTooLargeMessage("report.pdf", COMPOSER_MAX_FILE_BYTES),
+            fileAttachmentTooLargeMessage("report.pdf", COMPOSER_MAX_FILE_BYTES).resolveEnglish(),
         )
         assertEquals(
             "'photo.png' exceeds the 10 MB attachment limit.",
-            fileAttachmentTooLargeMessage("photo.png", COMPOSER_MAX_IMAGE_BYTES),
+            fileAttachmentTooLargeMessage("photo.png", COMPOSER_MAX_IMAGE_BYTES).resolveEnglish(),
         )
         assertEquals(
             "'tiny.txt' exceeds the 512 KB attachment limit.",
-            fileAttachmentTooLargeMessage("tiny.txt", 512L * 1024L),
+            fileAttachmentTooLargeMessage("tiny.txt", 512L * 1024L).resolveEnglish(),
         )
         assertEquals(
             "'one.bin' exceeds the 1 byte attachment limit.",
-            fileAttachmentTooLargeMessage("one.bin", 1L),
+            fileAttachmentTooLargeMessage("one.bin", 1L).resolveEnglish(),
         )
         assertEquals("0 bytes", formatComposerAttachmentSize(0L))
         assertEquals("1 KB", formatComposerAttachmentSize(10L))
@@ -186,7 +205,7 @@ class ComposerAttachLogicTest {
             candidates = emptyList(),
         )
         assertTrue(atCap.accepted.isEmpty())
-        assertEquals("You can attach up to 100 attachments per message.", atCap.error)
+        assertEquals("You can attach up to 100 attachments per message.", atCap.error?.resolveEnglish())
 
         val overImageLimit = validatePickedMediaCandidates(
             existingCount = 0,
@@ -203,7 +222,7 @@ class ComposerAttachLogicTest {
             ),
         )
         assertTrue(overImageLimit.accepted.isEmpty())
-        assertEquals("'huge.jpg' exceeds the 10 MB attachment limit.", overImageLimit.error)
+        assertEquals("'huge.jpg' exceeds the 10 MB attachment limit.", overImageLimit.error?.resolveEnglish())
 
         val videoWithoutSupport = validatePickedMediaCandidates(
             existingCount = 0,
@@ -220,7 +239,7 @@ class ComposerAttachLogicTest {
             ),
         )
         assertTrue(videoWithoutSupport.accepted.isEmpty())
-        assertEquals("Video attachments are unavailable here.", videoWithoutSupport.error)
+        assertEquals("Video attachments are unavailable here.", videoWithoutSupport.error?.resolveEnglish())
 
         val overflow = validatePickedMediaCandidates(
             existingCount = COMPOSER_MAX_ATTACHMENTS - 1,
@@ -249,7 +268,7 @@ class ComposerAttachLogicTest {
         assertEquals("content://media/3", overflow.accepted.first().uriString)
         assertEquals("image/png", overflow.accepted.first().mimeType)
         assertEquals(2048L, overflow.accepted.first().sizeBytes)
-        assertEquals("You can attach up to 100 attachments per message.", overflow.error)
+        assertEquals("You can attach up to 100 attachments per message.", overflow.error?.resolveEnglish())
     }
 
     @Test
@@ -260,7 +279,7 @@ class ComposerAttachLogicTest {
             candidates = emptyList(),
         )
         assertTrue(unsupported.accepted.isEmpty())
-        assertEquals("This server does not support file attachments.", unsupported.error)
+        assertEquals("This server does not support file attachments.", unsupported.error?.resolveEnglish())
 
         val emptyAndLarge = validatePickedFileCandidates(
             existingCount = 0,
@@ -292,7 +311,7 @@ class ComposerAttachLogicTest {
         assertEquals(1, emptyAndLarge.accepted.size)
         assertEquals("design.pdf", emptyAndLarge.accepted.first().name)
         assertEquals(AttachmentKind.FILE, emptyAndLarge.accepted.first().kind)
-        assertEquals("'archive.zip' exceeds the 5 MB attachment limit.", emptyAndLarge.error)
+        assertEquals("'archive.zip' exceeds the 5 MB attachment limit.", emptyAndLarge.error?.resolveEnglish())
 
         val imageFilePromoted = validatePickedFileCandidates(
             existingCount = 0,
@@ -314,36 +333,37 @@ class ComposerAttachLogicTest {
     @Test
     fun cameraRefusalAndFailureDialogsMatchRnVerbatim() {
         val denied = cameraRefusalDialog(ComposerCameraRefusal.PERMISSION_DENIED)
-        assertEquals("Camera access needed", denied.title)
-        assertEquals("Camera access was denied for this app. Open Settings to enable it.", denied.message)
-        assertEquals("Open Settings", denied.primaryActionLabel)
-        assertEquals("Cancel", denied.secondaryActionLabel)
+        assertEquals("Camera access needed", denied.title.resolveEnglish())
+        assertEquals("Camera access was denied for this app. Open Settings to enable it.", denied.message.resolveEnglish())
+        assertEquals("Open Settings", denied.primaryActionLabel.resolveEnglish())
+        assertEquals("Cancel", denied.secondaryActionLabel?.resolveEnglish())
         assertTrue(denied.opensAppSettings)
 
         val dismissed = cameraRefusalDialog(ComposerCameraRefusal.PERMISSION_DISMISSED)
-        assertEquals("Camera access needed", dismissed.title)
-        assertEquals("Camera access is off. Tap Take Photo again to allow it.", dismissed.message)
+        assertEquals("Camera access needed", dismissed.title.resolveEnglish())
+        assertEquals("Camera access is off. Tap Take Photo again to allow it.", dismissed.message.resolveEnglish())
+        assertEquals("OK", dismissed.primaryActionLabel.resolveEnglish())
         assertFalse(dismissed.opensAppSettings)
 
         val unavailable = cameraRefusalDialog(ComposerCameraRefusal.CAMERA_UNAVAILABLE)
-        assertEquals("Camera unavailable", unavailable.title)
+        assertEquals("Camera unavailable", unavailable.title.resolveEnglish())
         assertEquals(
             "This device has no camera to take a photo with. Choose one from your Photo Library instead.",
-            unavailable.message,
+            unavailable.message.resolveEnglish(),
         )
 
         val combined = attachmentFailureDialog(
-            title = "Could not attach photo or video",
-            error = "'big.jpg' exceeds the 10 MB attachment limit.",
+            title = ALERT_TITLE_ATTACH_MEDIA,
+            error = ComposerAttachText.Raw("'big.jpg' exceeds the 10 MB attachment limit."),
             rejectedCount = 2,
         )
         assertNotNull(combined)
-        assertEquals("Could not attach photo or video", combined!!.title)
+        assertEquals("Could not attach photo or video", combined!!.title.resolveEnglish())
         assertEquals(
             "'big.jpg' exceeds the 10 MB attachment limit.\n\nYou can attach up to 100 attachments per message.",
-            combined.message,
+            combined.message.resolveEnglish(),
         )
-        assertNull(attachmentFailureDialog("Could not attach file", error = null, rejectedCount = 0))
+        assertNull(attachmentFailureDialog(ALERT_TITLE_ATTACH_FILE, error = null, rejectedCount = 0))
     }
 
     @Test
@@ -375,7 +395,7 @@ class ComposerAttachLogicTest {
     fun validateCapturedPhotoHandlesCapUnreadableOversizedAndSuccess() {
         val atCap = validateCapturedPhotoCandidate(existingCount = COMPOSER_MAX_ATTACHMENTS, candidate = null)
         assertTrue(atCap.accepted.isEmpty())
-        assertEquals("You can attach up to 100 attachments per message.", atCap.error)
+        assertEquals("You can attach up to 100 attachments per message.", atCap.error?.resolveEnglish())
 
         val cancelled = validateCapturedPhotoCandidate(existingCount = 0, candidate = null)
         assertTrue(cancelled.accepted.isEmpty())
@@ -393,7 +413,7 @@ class ComposerAttachLogicTest {
                 unreadable = true,
             ),
         )
-        assertEquals("Failed to read 'shot.jpg'.", unreadable.error)
+        assertEquals("Failed to read 'shot.jpg'.", unreadable.error?.resolveEnglish())
 
         val tooLarge = validateCapturedPhotoCandidate(
             existingCount = 0,
@@ -406,7 +426,7 @@ class ComposerAttachLogicTest {
                 isImage = true,
             ),
         )
-        assertEquals("'raw.jpg' exceeds the 10 MB attachment limit.", tooLarge.error)
+        assertEquals("'raw.jpg' exceeds the 10 MB attachment limit.", tooLarge.error?.resolveEnglish())
 
         val ok = validateCapturedPhotoCandidate(
             existingCount = 0,

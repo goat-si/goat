@@ -249,15 +249,22 @@ internal class PreviewThreadStore(
         return CoreActionResult.Accepted
     }
 
-    fun submitUserInput(threadId: String, requestId: String, answers: Map<String, List<String>>?, dismiss: Boolean): CoreActionResult {
+    fun submitUserInput(threadId: String, requestId: String, answers: Map<String, List<String>>?, dismiss: Boolean,
+        files: Map<String, List<ComposerAttachment>> = emptyMap(),
+    ): CoreActionResult {
         val flow = threadFlows[threadId] ?: return CoreActionResult.Rejected("Thread not found.")
         synchronized(flow) {
             val current = flow.value ?: return CoreActionResult.Rejected("Thread not found.")
             val request = current.pendingUserInputs.find { it.requestId == requestId } ?: return CoreActionResult.Rejected("Question no longer open.")
-            if (request.responseCapability != RequestResponseCapability.LIVE || !current.canOperateThread || !isConnectedProvider()) return CoreActionResult.Unavailable("This connection cannot submit answers.")
+            if ((!dismiss && request.responseCapability != RequestResponseCapability.LIVE) ||
+                !current.canOperateThread || !isConnectedProvider()
+            ) return CoreActionResult.Unavailable("This connection cannot submit answers.")
             if (dismiss && !request.dismissible) return CoreActionResult.Rejected("Question cannot be dismissed.")
-            if (!dismiss && (answers == null || request.questions.any { it.required && answers[it.id].isNullOrEmpty() })) return CoreActionResult.Rejected("Fill in the pending answers.")
+            if (!dismiss && (answers == null || request.questions.any { it.required && answers[it.id].isNullOrEmpty() && files[it.id].isNullOrEmpty() })) return CoreActionResult.Rejected("Fill in the pending answers.")
             if (!dismiss && answers != null) {
+                if (files.any { (id, values) ->
+                    values.isNotEmpty() && request.questions.none { it.id == id && it.allowCustomAnswer }
+                }) return CoreActionResult.Rejected("Invalid question attachment.")
                 if (answers.keys.any { key -> request.questions.none { it.id == key } }) return CoreActionResult.Rejected("Unknown question.")
                 if (request.questions.any { question ->
                     val values = answers[question.id].orEmpty()

@@ -38,6 +38,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.features.richcontent.markdown.RichMarkdownDocument
 import si.goat.mobile.core.PendingUserInput
 import si.goat.mobile.core.RequestResponseCapability
 import si.goat.mobile.core.UserInputQuestion
@@ -72,7 +73,7 @@ internal fun ThreadPendingQuestionCard(
     onSubmit: () -> Unit,
     onDismiss: () -> Unit,
     onStop: (() -> Unit)?,
-    attachmentControl: (@Composable (questionId: String) -> Unit)? = null,
+    attachmentControl: (@Composable (questionId: String, enabled: Boolean, content: @Composable () -> Unit) -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     val count = request.questions.size
@@ -104,28 +105,33 @@ internal fun ThreadPendingQuestionCard(
         return
     }
     val canRespond = request.responseCapability != RequestResponseCapability.NOT_RESUMABLE
-    val disabled = responding || !canRespond
+    val disabled = responding || !canRespond || !canOperateThread
     GoatCard(radius = PendingCardRadius, modifier = Modifier.fillMaxWidth().heightIn(max = maxHeight)) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.Top) {
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
+                // PendingUserInputCard.tsx:164-195 has one collapse target, including the chevron.
+                Row(
+                    modifier = Modifier.weight(1f)
                         .workLogPressable(onTap = onToggleCollapsed, onLongPress = null)
                         .semantics { contentDescription = "Collapse user input" },
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Icon(Icons.Outlined.HelpOutline, null, tint = colors.foregroundMuted, modifier = Modifier.size(13.dp))
-                        Text("User input needed", style = PendingBadgeStyle, color = colors.foregroundMuted)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(Icons.Outlined.HelpOutline, null, Modifier.size(13.dp), colors.foregroundMuted)
+                            Text("User input needed", style = PendingBadgeStyle, color = colors.foregroundMuted)
+                        }
+                        Text("Fill in the pending answers", style = PendingTitleStyle, color = colors.foreground)
                     }
-                    Text("Fill in the pending answers", style = PendingTitleStyle, color = colors.foreground)
-                }
-                Box(
-                    Modifier.padding(start = 8.dp).size(32.dp).background(colors.groupedCard, CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.Rounded.KeyboardArrowDown, null, tint = colors.foregroundTertiary, modifier = Modifier.size(16.dp))
+                    Box(
+                        Modifier.size(32.dp).background(colors.groupedCard, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.KeyboardArrowDown, null, Modifier.size(16.dp), colors.foregroundTertiary)
+                    }
                 }
                 onStop?.let { StopPill(enabled = canOperateThread, onClick = it) }
             }
@@ -152,7 +158,7 @@ internal fun ThreadPendingQuestionCard(
                 fullWidth = true,
             )
             if (request.dismissible) {
-                TextButton(onClick = onDismiss, enabled = !responding, modifier = Modifier.fillMaxWidth()) {
+                TextButton(onClick = onDismiss, enabled = canOperateThread && !responding, modifier = Modifier.fillMaxWidth()) {
                     Text("Dismiss without answering", color = colors.foreground)
                 }
             }
@@ -170,13 +176,13 @@ private fun QuestionBlock(
     disabled: Boolean,
     onSelectOption: (UserInputQuestion, String) -> Unit,
     onChangeCustomAnswer: (String, String) -> Unit,
-    attachmentControl: (@Composable (String) -> Unit)?,
+    attachmentControl: (@Composable (String, Boolean, @Composable () -> Unit) -> Unit)?,
 ) {
     val colors = GoatTheme.colors
     val selected = drafts.selectedValues(question.id)
     Column(Modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (question.header.isNotBlank()) Text(question.header, style = PendingBadgeStyle, color = colors.foregroundMuted)
-        Text(question.question, style = PendingBodyStyle, color = colors.foreground)
+        RichMarkdownDocument(markdown = question.question)
         question.options.forEach { option ->
             val value = option.value ?: option.label.trim()
             val isSelected = value in selected
@@ -204,6 +210,7 @@ private fun QuestionBlock(
                         style = PendingBodyStyle.copy(fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium),
                         color = if (isSelected) colors.foreground else colors.foregroundMuted,
                     )
+                    option.preview?.takeIf { it.isNotBlank() }?.let { RichMarkdownDocument(markdown = it) }
                     option.description?.takeIf { it != option.label }?.let {
                         Text(it, style = PendingBodyStyle, color = colors.foregroundMuted)
                     }
@@ -212,12 +219,14 @@ private fun QuestionBlock(
             }
         }
         if (question.allowCustomAnswer) {
-            CustomAnswerField(
-                value = drafts.customAnswer(question.id),
-                enabled = !disabled,
-                onValueChange = { onChangeCustomAnswer(question.id, it) },
-            )
-            attachmentControl?.invoke(question.id)
+            val content: @Composable () -> Unit = {
+                CustomAnswerField(
+                    value = drafts.customAnswer(question.id),
+                    enabled = !disabled,
+                    onValueChange = { onChangeCustomAnswer(question.id, it) },
+                )
+            }
+            if (attachmentControl != null) attachmentControl(question.id, !disabled, content) else content()
         }
     }
 }

@@ -1,4 +1,8 @@
 {
+  "settings.notifications.agentsAll": "Todos los agentes",
+  "settings.notifications.agentsDescription": "Solo mis agentes: alertas solo de tus propios hilos y bots.",
+  "settings.notifications.agentsOwned": "Solo mis agentes",
+  "settings.notifications.agentsTitle": "Agentes",
   "settings.notifications.allowAction": "Permitir notificaciones",
   "settings.notifications.allowDescription": "Los banners solo aparecen después de que permitas las notificaciones de GOAT.",
   "settings.notifications.allowTitle": "Permitir notificaciones",

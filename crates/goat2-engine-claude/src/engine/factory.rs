@@ -232,7 +232,38 @@ impl EngineFactory for ClaudeEngineFactory {
             Arc::clone(&self.usage_cache),
             Arc::clone(&self.model_routes),
             None,
-            Some(allowed_goat_mcp_tools),
+            allowed_goat_mcp_tools,
+        )
+        .await
+    }
+
+    fn supports_bot_api_confinement(&self) -> bool {
+        // `--strict-mcp-config` does not apply when a managed MCP file is present, so this
+        // driver cannot prove zero MCP servers and answers false. Same rule as strict sessions.
+        !crate::text_generation::has_managed_mcp_config()
+    }
+
+    async fn start_bot_api_confined(
+        &self,
+        mut spec: SessionSpec,
+    ) -> Result<EngineHandle, EngineError> {
+        if crate::text_generation::has_managed_mcp_config() {
+            return Err(EngineError::Unsupported(
+                "managed-mcp.json prevents --strict-mcp-config".into(),
+            ));
+        }
+        spec.external_mcp_servers.clear();
+        spec.skills = goat2_engine_api::SessionSkills::default();
+        spec.native_subagent_limit = Some(0);
+        spec.prompt_suggestions = false;
+        spec.engine.runtime_mode = goat2_contracts::RuntimeMode::ApprovalRequired;
+        spec.engine.interaction_mode = None;
+        start_session_bot_api(
+            self.options.clone(),
+            spec,
+            Arc::clone(&self.usage_cache),
+            Arc::clone(&self.model_routes),
+            None,
         )
         .await
     }

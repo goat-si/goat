@@ -21,6 +21,7 @@ import si.goat.mobile.core.CoreActionResult
 import si.goat.mobile.core.CoreConnectionState
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.ThreadDetailSnapshot
+import si.goat.mobile.features.composerattach.ComposerAttachText
 import si.goat.mobile.features.composerattach.providerAttachmentLimitError
 
 class ThreadViewModel(
@@ -28,6 +29,17 @@ class ThreadViewModel(
     private val coreClient: GoatCoreClient,
     private val scope: CoroutineScope,
     draftStore: ThreadDraftStore? = null,
+    private val resolveComposerText: (ComposerAttachText) -> String = { text ->
+        when (text) {
+            is ComposerAttachText.Raw -> text.text
+            is ComposerAttachText.Res -> error(
+                "ThreadViewModel requires resolveComposerText to format resource ${text.id}",
+            )
+            is ComposerAttachText.Joined -> error(
+                "ThreadViewModel requires resolveComposerText to format joined resource text",
+            )
+        }
+    },
 ) {
     private val store: ThreadDraftStore = draftStore ?: ThreadDraftStore()
 
@@ -109,6 +121,7 @@ class ThreadViewModel(
             showAttachPickerSheet = chromeState.showAttachPickerSheet,
             feedbackMessage = chromeState.feedbackMessage,
             hasSnapshot = effectiveSnapshot != null,
+            localWorkspaceAvailable = threadLocalWorkspaceAvailable(effectiveSnapshot),
             inFlightActionIds = draft.inFlightActionIds,
             actionErrors = draft.actionErrors,
             feedLoadState = feedLoadState,
@@ -202,19 +215,7 @@ class ThreadViewModel(
     fun addAttachment(name: String, kind: AttachmentKind, sizeLabel: String) {
         if (!uiState.value.hasSnapshot) return
         chrome.update { it.copy(showAttachPickerSheet = false) }
-        store.mutate(threadId) { current ->
-            val seq = current.nextAttachmentSeq
-            current.copy(
-                attachments = current.attachments + ComposerAttachment(
-                    id = "att-$seq",
-                    name = name,
-                    kind = kind,
-                    sizeLabel = sizeLabel,
-                ),
-                nextAttachmentSeq = seq + 1,
-                draftRevision = current.draftRevision + 1L,
-            )
-        }
+        addAttachments(listOf(ComposerAttachment("", name, kind, sizeLabel)))
     }
 
     /** Appends validated real attachments up to the 100-item contract cap; returns rejected overflow count. */
@@ -226,22 +227,7 @@ class ThreadViewModel(
             val accepted = newAttachments.take(remaining)
             rejected = (newAttachments.size - accepted.size).coerceAtLeast(0)
             if (accepted.isEmpty()) return@mutate current
-            val existingIds = current.attachments.mapTo(HashSet()) { it.id }
-            var seq = current.nextAttachmentSeq
-            val normalized = accepted.map { item ->
-                val uniqueId = if (item.id.isBlank() || item.id in existingIds) {
-                    "att-${seq++}"
-                } else {
-                    item.id
-                }
-                existingIds += uniqueId
-                item.copy(id = uniqueId)
-            }
-            current.copy(
-                attachments = current.attachments + normalized,
-                nextAttachmentSeq = seq,
-                draftRevision = current.draftRevision + 1L,
-            )
+            current.appendDraftFiles(accepted)
         }
         return rejected
     }
@@ -322,7 +308,7 @@ class ThreadViewModel(
         if (!scope.isActive) return
         // The contract rejects the turn otherwise (chatAttachment.ts:208-225); the draft and attachments stay.
         providerAttachmentLimitError(uiState.value.attachments)?.let { limitError ->
-            chrome.update { it.copy(feedbackMessage = limitError) }
+            chrome.update { it.copy(feedbackMessage = resolveComposerText(limitError)) }
             return
         }
         val reservation = store.tryReserveSend(threadId) ?: return
@@ -465,12 +451,12 @@ class ThreadViewModel(
                         current.draftText
                     else -> "${current.draftText}\n\n${item.text}"
                 }
-                val attachments = (current.attachments + item.attachments).distinctBy { it.id }
-                if (attachments.size > 100) {
+                val attachments = item.attachments.filterNot { it in current.attachments }
+                if (current.attachments.size + attachments.size > MAX_COMPOSER_ATTACHMENTS) {
                     tooManyAttachments = true
                     current
                 } else {
-                    current.copy(draftText = text, attachments = attachments, draftRevision = current.draftRevision + 1)
+                    current.appendDraftFiles(attachments).copy(draftText = text)
                 }
             }
             if (tooManyAttachments) {

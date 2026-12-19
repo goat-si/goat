@@ -11,6 +11,7 @@ import type { AttachmentUploadRequest } from "./AttachmentUploadRequest.ts";
 import type { BoardEpoch } from "./BoardEpoch.ts";
 import type { BoardId } from "./BoardId.ts";
 import type { BoardWsAction } from "./BoardWsAction.ts";
+import type { BotApiOp } from "./BotApiOp.ts";
 import type { BotCachePolicyConfig } from "./BotCachePolicyConfig.ts";
 import type { BotChannelOp } from "./BotChannelOp.ts";
 import type { BotChatTabAction } from "./BotChatTabAction.ts";
@@ -22,6 +23,7 @@ import type { BotSessionCapabilities } from "./BotSessionCapabilities.ts";
 import type { BotTools } from "./BotTools.ts";
 import type { CardCursor } from "./CardCursor.ts";
 import type { CardsOptions } from "./CardsOptions.ts";
+import type { ChatApprovalTargetBinding } from "./ChatApprovalTargetBinding.ts";
 import type { ChatAttachment } from "./ChatAttachment.ts";
 import type { ChatAttachmentInput } from "./ChatAttachmentInput.ts";
 import type { CleanupPreviewId } from "./CleanupPreviewId.ts";
@@ -657,7 +659,12 @@ machine?: MachineRef, } | { "type": "bot_channel", reqId: string, clientRequestI
  * Settings > Bots & Channels for another Pen-linked machine (only sent when
  * `host_status.remoteBots` and `host_status.botChannels` are true).
  */
-machine?: MachineRef, } | { "type": "proactive_action", reqId: string, clientRequestId: string, action: ProactiveAction, } | { "type": "update_bot", reqId: string, clientRequestId: string, botId: BotId, name?: string, purpose?: string, face?: BotFace, defaultModelSelection?: ModelSelection,
+machine?: MachineRef, } | { "type": "bot_api", reqId: string, clientRequestId: string,
+/**
+ * B-08 Settings > Bots > API: this computer's bots only. `enable` and
+ * `rotate_key` answer the new key once: never log, cache or persist the answer.
+ */
+request: BotApiOp, } | { "type": "proactive_action", reqId: string, clientRequestId: string, action: ProactiveAction, } | { "type": "update_bot", reqId: string, clientRequestId: string, botId: BotId, name?: string, purpose?: string, face?: BotFace, defaultModelSelection?: ModelSelection,
 /**
  * v1 `BotInstructions`: at most 16384 characters (as `BotProfile.instructions`).
  */
@@ -1266,7 +1273,7 @@ expectedQueueRevision?: number, } | { "type": "resolve_request", reqId: string, 
  * Kind `decision`: the chosen option id (with outcome `decided`). A typed answer is
  * outcome `answered` with `text` and no `optionId` (host status `decisionFreeText`).
  */
-optionId?: string, } | { "type": "retry_thread", reqId: string, clientRequestId: string, threadId: ThreadId,
+optionId?: string, } | { "type": "send_chat_approval", reqId: string, clientRequestId: string, threadId: ThreadId, text: string, chatApprovalBinding: ChatApprovalTargetBinding, } | { "type": "retry_thread", reqId: string, clientRequestId: string, threadId: ThreadId,
 /**
  * The thread's machine when it runs on another one: this host forwards the command there
  * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).

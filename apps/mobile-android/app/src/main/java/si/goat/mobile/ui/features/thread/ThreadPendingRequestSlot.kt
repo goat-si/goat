@@ -9,6 +9,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.core.ComposerAttachHostCalls
+import si.goat.mobile.features.composerattach.QuestionAttachments
 import si.goat.mobile.ui.adaptive.goatChatColumn
 import si.goat.mobile.ui.theme.GoatTheme
 
@@ -18,7 +20,7 @@ import si.goat.mobile.ui.theme.GoatTheme
  * question is up the composer slot is hidden (`:944-947`), so the question card owns that space.
  */
 @Composable
-internal fun ThreadPendingRequestSlot(feed: ThreadFeedUiState, controller: ThreadFeedController, onStop: () -> Unit) {
+internal fun ThreadPendingRequestSlot(feed: ThreadFeedUiState, controller: ThreadFeedController, environmentId: String, hostCalls: ComposerAttachHostCalls, onStop: () -> Unit) {
     val approval = feed.approval
     val question = feed.question
     if (approval == null && question == null) return
@@ -60,7 +62,7 @@ internal fun ThreadPendingRequestSlot(feed: ThreadFeedUiState, controller: Threa
                     request = question,
                     drafts = ThreadQuestionDraftView(
                         selectedValues = { questionId -> controller.selectedValues(question.requestId, questionId) },
-                        customAnswer = { questionId -> controller.customAnswer(question.requestId, questionId) },
+                        customAnswer = { questionId -> controller.customAnswer(question.requestId, questionId, question.questions.firstOrNull { it.id == questionId }?.initialAnswer) },
                     ),
                     canSubmit = feed.questionAnswers != null,
                     canOperateThread = feed.canOperateThread,
@@ -75,6 +77,21 @@ internal fun ThreadPendingRequestSlot(feed: ThreadFeedUiState, controller: Threa
                     onSubmit = controller::submitUserInput,
                     onDismiss = controller::dismissUserInput,
                     onStop = onStop,
+                    attachmentControl = { questionId, enabled, content ->
+                        QuestionAttachments(
+                            askId = question.requestId,
+                            questionId = questionId,
+                            allowCustomAnswer = true,
+                            environmentId = environmentId,
+                            attachments = controller.questionAttachments(question.requestId, questionId),
+                            otherQuestionsAttachmentCount = controller.otherQuestionAttachmentCount(question.requestId, questionId),
+                            disabled = !enabled || !feed.canOperateThread,
+                            hostCalls = hostCalls,
+                            onAttachmentsAdded = { controller.addQuestionAttachments(question.requestId, questionId, it) },
+                            onRemoveAttachment = { controller.removeQuestionAttachment(question.requestId, questionId, it) },
+                            customAnswerContent = { content() },
+                        )
+                    },
                 )
             }
         }

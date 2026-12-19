@@ -38,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -51,6 +52,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import si.goat.mobile.R
 import si.goat.mobile.core.HostConnectionSummary
 import si.goat.mobile.core.NoteThreadLink
 import si.goat.mobile.core.ThreadSummary
@@ -88,7 +90,7 @@ internal fun NoteMarkdownReader(
         ) {
             if (blocks.isEmpty()) {
                 Text(
-                    text = "Empty note",
+                    text = stringResource(R.string.a8_notes_empty_note),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.foregroundTertiary,
                 )
@@ -131,11 +133,14 @@ internal fun NoteMarkdownReader(
                                     } else {
                                         Icons.Filled.CheckBoxOutlineBlank
                                     },
-                                    contentDescription = if (block.slot.checked) {
-                                        "Checked: ${block.slot.label}"
-                                    } else {
-                                        "Unchecked: ${block.slot.label}"
-                                    },
+                                    contentDescription = stringResource(
+                                        if (block.slot.checked) {
+                                            R.string.a8_notes_checkbox_checked
+                                        } else {
+                                            R.string.a8_notes_checkbox_unchecked
+                                        },
+                                        block.slot.label,
+                                    ),
                                     tint = if (block.slot.checked) colors.primary else colors.foregroundMuted,
                                     modifier = Modifier.padding(top = 1.dp).size(20.dp),
                                 )
@@ -233,6 +238,8 @@ internal fun NoteMarkdownEditor(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
+    val editorA11y = stringResource(R.string.a8_notes_markdown_a11y)
+    val editorPlaceholder = stringResource(R.string.a8_notes_editor_placeholder)
     BasicTextField(
         value = value,
         onValueChange = onValueChange,
@@ -244,7 +251,7 @@ internal fun NoteMarkdownEditor(
         cursorBrush = SolidColor(colors.focus),
         modifier = modifier
             .fillMaxWidth()
-            .semantics { contentDescription = "Note markdown" },
+            .semantics { contentDescription = editorA11y },
         decorationBox = { inner ->
             Box(
                 modifier = Modifier
@@ -258,7 +265,7 @@ internal fun NoteMarkdownEditor(
             ) {
                 if (value.text.isEmpty()) {
                     Text(
-                        text = "Write markdown…",
+                        text = editorPlaceholder,
                         style = MaterialTheme.typography.bodyLarge,
                         color = colors.foregroundTertiary,
                     )
@@ -302,26 +309,26 @@ internal fun NoteEditorToolbar(
                     .horizontalScroll(rememberScrollState()),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                ToolbarGlyphButton("B", "Bold", disabled, FontWeight.Bold, FontStyle.Normal) {
+                ToolbarGlyphButton("B", stringResource(R.string.a8_notes_toolbar_bold), disabled, FontWeight.Bold, FontStyle.Normal) {
                     onFormat(NoteFormatCommand.BOLD)
                 }
-                ToolbarGlyphButton("I", "Italic", disabled, FontWeight.Normal, FontStyle.Italic) {
+                ToolbarGlyphButton("I", stringResource(R.string.a8_notes_toolbar_italic), disabled, FontWeight.Normal, FontStyle.Italic) {
                     onFormat(NoteFormatCommand.ITALIC)
                 }
-                ToolbarGlyphButton("H", "Heading", disabled, FontWeight.Bold, FontStyle.Normal) {
+                ToolbarGlyphButton("H", stringResource(R.string.a8_notes_toolbar_heading), disabled, FontWeight.Bold, FontStyle.Normal) {
                     onFormat(NoteFormatCommand.HEADING)
                 }
-                ToolbarGlyphButton("•", "Bulleted list", disabled, FontWeight.Normal, FontStyle.Normal) {
+                ToolbarGlyphButton("•", stringResource(R.string.a8_notes_toolbar_bullet), disabled, FontWeight.Normal, FontStyle.Normal) {
                     onFormat(NoteFormatCommand.BULLET)
                 }
-                ToolbarGlyphButton("☐", "Checklist", disabled, FontWeight.Normal, FontStyle.Normal) {
+                ToolbarGlyphButton("☐", stringResource(R.string.a8_notes_toolbar_checklist), disabled, FontWeight.Normal, FontStyle.Normal) {
                     onFormat(NoteFormatCommand.TASK)
                 }
-                ToolbarIconButton(Icons.AutoMirrored.Filled.Undo, "Undo", enabled = !disabled && canUndo, onClick = onUndo)
-                ToolbarIconButton(Icons.AutoMirrored.Filled.Redo, "Redo", enabled = !disabled && canRedo, onClick = onRedo)
+                ToolbarIconButton(Icons.AutoMirrored.Filled.Undo, stringResource(R.string.a8_notes_toolbar_undo), enabled = !disabled && canUndo, onClick = onUndo)
+                ToolbarIconButton(Icons.AutoMirrored.Filled.Redo, stringResource(R.string.a8_notes_toolbar_redo), enabled = !disabled && canRedo, onClick = onRedo)
                 ToolbarIconButton(
                     icon = Icons.Filled.Code,
-                    contentDescription = "Show markdown",
+                    contentDescription = stringResource(R.string.a8_notes_toolbar_show_markdown),
                     enabled = true,
                     selected = showSource,
                     onClick = onToggleSource,
@@ -347,7 +354,7 @@ internal fun NoteEditorToolbar(
             }
             ToolbarIconButton(
                 icon = Icons.Filled.KeyboardArrowDown,
-                contentDescription = "Hide keyboard",
+                contentDescription = stringResource(R.string.a8_notes_toolbar_hide_keyboard),
                 enabled = true,
                 onClick = onHideKeyboard,
             )
@@ -457,12 +464,12 @@ internal fun NoteLinkedThreadCard(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = presentation.label,
+                text = presentation.label.resolve(),
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = colors.foreground,
             )
             Text(
-                text = presentation.status,
+                text = presentation.status.resolve(),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.foregroundMuted,
             )
@@ -476,7 +483,7 @@ internal fun NoteLinkedThreadCard(
             }
             if (destination != null && navigator.canOpen(GoatRouteName.Thread)) {
                 DomainButton(
-                    label = "Open thread",
+                    label = stringResource(R.string.a8_notes_open_thread),
                     tone = DomainButtonTone.Secondary,
                     onClick = {
                         navigator.selectDetail(

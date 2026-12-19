@@ -12,12 +12,12 @@ use std::time::{Duration, Instant};
 
 use goat2_contracts::{
     BlobRef, CardCursor, ClientFrame, EngineConfig, Epoch, Fold, FollowUpMode, InputSource, ItemId,
-    LogEvent, LogLine, ModelSelection, ParentRef, RunId, ThreadCard, ThreadCreated, ThreadCursor,
-    ThreadId, ThreadKind,
+    LogEvent, LogLine, ModelSelection, ParentRef, RunId, ThreadCard, ThreadChanged, ThreadCreated,
+    ThreadCursor, ThreadId, ThreadKind,
 };
 use goat2_host::api::{
     AttachmentDiscardArgs, AttachmentPendingListArgs, AttachmentPrepareUploadArgs, Caller, McpHost,
-    SurfaceResult, ThreadSendAttachmentsArgs, WsHost,
+    SurfaceResult, ThreadSendArgs, ThreadSendAttachmentsArgs, WsHost,
 };
 use goat2_host::assets::uploads::DiscardError;
 use goat2_host::core::{Host, HostOptions};
@@ -306,6 +306,40 @@ impl T {
             .await
     }
 
+    fn child(&self, parent: &ThreadId, key: &str) -> ThreadId {
+        let engine: EngineConfig = serde_json::from_value(json!({"providerInstanceId":"codex","modelSelection":{"instanceId":"codex","model":"test"},"runtimeMode":"full-access","cwd":"/tmp"})).unwrap();
+        let child = ThreadId::from(key);
+        self.host
+            .store()
+            .create(
+                &child,
+                ThreadCreated {
+                    capability_ceiling: None,
+                    kind: ThreadKind::Worker,
+                    title: key.into(),
+                    project_id: None,
+                    bot_id: None,
+                    parent: Some(ParentRef {
+                        thread_id: parent.clone(),
+                        by_item_id: ItemId::from("item"),
+                        wake_policy: Default::default(),
+                    }),
+                    launched_by: None,
+                    side_chat_of: None,
+                    forked_from: None,
+                    engine_ref: None,
+                    workspace: None,
+                    client_request_id: None,
+                    request_hash: None,
+                    engine,
+                    follow_up_mode: FollowUpMode::Steer,
+                    bot_work_kind: None,
+                },
+            )
+            .unwrap();
+        child
+    }
+
     async fn pending(&self, caller: &Caller) -> Vec<Value> {
         let listed = ok(self
             .host
@@ -489,13 +523,13 @@ async fn an_upload_prepared_over_mcp_reaches_the_engine() {
         reason(t.discard(&stranger, &id).await),
         "attachment_not_found"
     );
-    // Nor send it (MCP-ATT-TARGET): not into the owner's thread, not into its own; nothing is
-    // written anywhere and the upload stays the owner's, unsent.
+    // Nor send it: neither into the owner's thread nor into its own. Nothing is written anywhere
+    // and the upload stays the owner's, unsent.
     let (owner_inputs, stranger_inputs) =
         (t.inputs(&thread).len(), t.inputs(&stranger_thread).len());
     assert_eq!(
         reason(t.send(&stranger, Some(&thread), &id, "x1").await),
-        "not_available"
+        "attachment_not_uploaded"
     );
     assert_eq!(
         reason(t.send(&stranger, None, &id, "x2").await),
@@ -572,66 +606,107 @@ async fn a_discarded_upload_keeps_its_key() {
     t.host.shutdown().await;
 }
 
-/// A child target is not_available with no effect; once the caller's run ended, every write
-/// answers no_active_run and changes nothing.
+/// A parent can copy its uploaded bytes to its own child. Missing and unfinished uploads are
+/// refused, and the keyed retry replays the first input without delivering it twice.
 #[tokio::test]
-async fn other_targets_and_ended_runs_change_nothing() {
+async fn a_parent_sends_an_upload_to_its_child_once() {
     let t = setup().await;
     let (thread, caller) = t.running("a").await;
-    let engine: EngineConfig = serde_json::from_value(json!({"providerInstanceId":"codex","modelSelection":{"instanceId":"codex","model":"test"},"runtimeMode":"full-access","cwd":"/tmp"})).unwrap();
-    let child = ThreadId::from("child");
-    t.host
-        .store()
-        .create(
-            &child,
-            ThreadCreated {
-                capability_ceiling: None,
-                kind: ThreadKind::Worker,
-                title: "child".into(),
-                project_id: None,
-                bot_id: None,
-                parent: Some(ParentRef {
-                    thread_id: thread.clone(),
-                    by_item_id: ItemId::from("item"),
-                    wake_policy: Default::default(),
-                }),
-                launched_by: None,
-                side_chat_of: None,
-                forked_from: None,
-                engine_ref: None,
-                workspace: None,
-                client_request_id: None,
-                request_hash: None,
-                engine,
-                follow_up_mode: FollowUpMode::Steer,
-                bot_work_kind: None,
-            },
-        )
-        .unwrap();
+    let child = t.child(&thread, "child");
+    assert_eq!(
+        reason(
+            t.send(&caller, Some(&child), "att_missing", "missing")
+                .await
+        ),
+        "attachment_not_uploaded"
+    );
+    let unfinished = ok(t.prepare(&caller, "unfinished", PNG.len()).await);
+    let unfinished_id = unfinished["attachmentId"].as_str().unwrap().to_string();
+    assert_eq!(
+        reason(
+            t.send(&caller, Some(&child), &unfinished_id, "unfinished-send")
+                .await
+        ),
+        "attachment_not_uploaded"
+    );
     let up = ok(t.prepare(&caller, "k3", PNG.len()).await);
     let id = up["attachmentId"].as_str().unwrap().to_string();
     assert_eq!(t.put(up["relativeUrl"].as_str().unwrap(), PNG).await, 200);
-    let args: ThreadSendAttachmentsArgs = serde_json::from_value(json!({
+    let sent = ok(t.send(&caller, Some(&child), &id, "c1").await);
+    let inputs = t.inputs(&child);
+    assert_eq!(inputs.len(), 1);
+    let input = &inputs[0];
+    assert_eq!(json!(input.input_id), sent["inputId"]);
+    assert_eq!(input.text, "see attached");
+    assert_eq!(input.attachments.len(), 1);
+    let copied = &input.attachments[0];
+    assert_eq!(copied.name, "shot.png");
+    assert_eq!(copied.mime_type, "image/png");
+    assert_eq!(copied.size_bytes, PNG.len() as u64);
+    let copied_bytes = t
+        .host
+        .store()
+        .read_blob(&child, copied.blob.as_ref().unwrap())
+        .unwrap();
+    assert_eq!(copied_bytes, PNG);
+    assert!(
+        t.pending(&caller)
+            .await
+            .iter()
+            .all(|upload| upload["attachmentId"] != json!(id))
+    );
+    assert_eq!(reason(t.discard(&caller, &id).await), "already_sent");
+    let replayed = ok(t.send(&caller, Some(&child), &id, "c1").await);
+    assert_eq!(replayed["inputId"], sent["inputId"]);
+    assert_eq!(t.inputs(&child).len(), 1, "the retry delivered once");
+    t.host.shutdown().await;
+}
+
+/// A target thread.send cannot reach gives its exact refusal and leaves the source upload pending.
+#[tokio::test]
+async fn a_cross_thread_send_uses_thread_send_authorization() {
+    let t = setup().await;
+    let (thread, caller) = t.running("a").await;
+    let child = t.child(&thread, "archived-child");
+    t.host
+        .store()
+        .append(
+            &child,
+            vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
+                archived_at: Some(Some("2026-12-18T00:00:00.000Z".into())),
+                ..Default::default()
+            }))],
+        )
+        .unwrap();
+    let id = t.uploaded(&caller, "archived-upload").await;
+    let send_args: ThreadSendArgs = serde_json::from_value(json!({
         "threadId": child,
-        "attachments": [{"type":"image","id":id,"name":"shot.png","mimeType":"image/png","sizeBytes":PNG.len()}],
-        "clientRequestId": "c1",
+        "text": "see attached",
+        "clientRequestId": "plain-send",
     }))
     .unwrap();
-    assert_eq!(
-        t.host
-            .mcp()
-            .authorize_thread_send_attachments(&caller, &args)
-            .await
-            .unwrap_err()
-            .reason,
-        "not_available"
-    );
-    assert_eq!(
-        reason(t.host.mcp().thread_send_attachments(&caller, args).await),
-        "not_available"
-    );
+    let expected = t.host.mcp().thread_send(&caller, send_args).await;
+    let actual = t.send(&caller, Some(&child), &id, "attachment-send").await;
+    match (expected, actual) {
+        (SurfaceResult::Error { error: expected }, SurfaceResult::Error { error: actual }) => {
+            assert_eq!(actual.code, expected.code);
+            assert_eq!(actual.reason, expected.reason);
+            assert_eq!(actual.message, expected.message);
+            assert_eq!(actual.retryable, expected.retryable);
+        }
+        (expected, actual) => panic!("expected matching refusals: {expected:?} / {actual:?}"),
+    }
     assert!(t.inputs(&child).is_empty());
     assert_eq!(t.pending(&caller).await.len(), 1, "still pending");
+    t.host.shutdown().await;
+}
+
+/// Once the caller's run ended, every write answers no_active_run and changes nothing.
+#[tokio::test]
+async fn ended_runs_change_nothing() {
+    let t = setup().await;
+    let (thread, caller) = t.running("a").await;
+    let id = t.uploaded(&caller, "k3").await;
     let inputs = t.inputs(&thread).len();
     // A caller the fence still takes for live (its run id is the active one) but of another
     // process generation: the send's pre-check refuses it before anything is marked sent, so the

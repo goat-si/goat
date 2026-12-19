@@ -211,6 +211,25 @@ pub fn redact_live_values(text: &str, replacement: &str) -> String {
     redact_live(text, replacement.as_bytes()).unwrap_or_else(|| text.to_owned())
 }
 
+/// Returns the 0-based byte offset of the first registered live secret appearing in `bytes`,
+/// without exposing the matched secret value. Returns `None` when nothing is registered or found.
+pub fn find_first_live_secret_offset(bytes: &[u8]) -> Option<usize> {
+    if LIVE_COUNT.load(Ordering::SeqCst) == 0 || bytes.is_empty() {
+        return None;
+    }
+    let live = LIVE.read().unwrap_or_else(|p| p.into_inner());
+    if live.is_empty() {
+        return None;
+    }
+    for at in 0..bytes.len() {
+        let rest = &bytes[at..];
+        if live.iter().any(|entry| rest.starts_with(&entry.value)) {
+            return Some(at);
+        }
+    }
+    None
+}
+
 /// `text` with every registered value replaced by `replacement`; `None` when nothing is registered
 /// or nothing matched. Registered values are valid UTF-8 and start on a character boundary, so a match
 /// never splits a character and the result stays UTF-8.

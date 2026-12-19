@@ -145,7 +145,7 @@ class Wave12FSettingsSuiteTest {
 
     @Test
     fun s2GatesScopeFilterMemoryAndDisabledServerRows() {
-        val goat = env("studio", "Studio Mac", SettingsEnvironmentKind.GOAT2, connected = true, penTarget = "pen")
+        val goat = env("studio", "Mac Studio (Office)", SettingsEnvironmentKind.GOAT2, connected = true, penTarget = "pen")
         val offlineV1 = env("legacy", "Legacy", SettingsEnvironmentKind.V1, connected = false)
         val mixed = SettingsSurface.resolve(
             listOf(goat, offlineV1),
@@ -166,7 +166,7 @@ class Wave12FSettingsSuiteTest {
             "SettingsEnvironmentMaintenance",
         ).forEach { assertTrue(row(disabled, it).disabled) }
 
-        val home = env("home", "Studio Mac", SettingsEnvironmentKind.GOAT2, supportsHome = true, connected = true)
+        val home = env("home", "Mac Studio (Office)", SettingsEnvironmentKind.GOAT2, supportsHome = true, connected = true)
         val withBot = SettingsSurface.resolve(listOf(home), SettingsScope())
         assertTrue(withBot.goatBotHomeSupported)
         assertEquals(
@@ -195,7 +195,7 @@ class Wave12FSettingsSuiteTest {
         val memoryVisibility = SettingsSurface.resolve(listOf(goat.copy(memoryReachable = true), blank, hidden, v1), SettingsScope())
         val memoryHub = SettingsHub.build(memoryVisibility, SettingsHubInputs())
         val projectLabels = labels(memoryHub, SettingsHubSection.PROJECTS_AND_THREADS)
-        assertTrue(projectLabels.contains("Memory · Studio Mac"))
+        assertTrue(projectLabels.contains("Memory · Mac Studio (Office)"))
         assertTrue(projectLabels.contains("Memory · Unknown device"))
         assertFalse(projectLabels.any { it.contains("Hidden") })
         assertEquals("memory-studio", row(memoryHub, "memory-studio").id)
@@ -314,7 +314,7 @@ class Wave12FSettingsSuiteTest {
         assertFalse(SettingsAccountDeletion.canSubmit(account, ready, true, true, true))
         assertFalse(SettingsAccountDeletion.canSubmit(account, ready, false, false, false))
         assertFalse(SettingsAccountDeletion.canSubmit(account, ready, true, false, false))
-        val disconnected = env("g", "Studio Mac", SettingsEnvironmentKind.GOAT2, connected = false, penTarget = "pen-studio")
+        val disconnected = env("g", "Mac Studio (Office)", SettingsEnvironmentKind.GOAT2, connected = false, penTarget = "pen-studio")
         val primary = SettingsAccountDeletion.primaryEnvironment(listOf(disconnected))
         assertEquals("g", primary?.id)
         assertTrue(
@@ -329,7 +329,7 @@ class Wave12FSettingsSuiteTest {
         val preferred = SettingsAccountDeletion.primaryEnvironment(
             listOf(
                 disconnected,
-                env("live", "Build Box", SettingsEnvironmentKind.GOAT2, connected = true, penTarget = "pen-live"),
+                env("live", "cc-03 (Linux Builder)", SettingsEnvironmentKind.GOAT2, connected = true, penTarget = "pen-live"),
             ),
         )
         assertEquals("live", preferred?.id)
@@ -375,7 +375,7 @@ class Wave12FSettingsSuiteTest {
         providerLabel = "Google",
         plan = si.goat.mobile.features.settingssuite.SettingsAccountPlan.PRO,
         meshBound = true,
-        machineName = "Studio Mac",
+        machineName = "Mac Studio (Office)",
         deletionPending = false,
         activeRunsCount = 0,
     )

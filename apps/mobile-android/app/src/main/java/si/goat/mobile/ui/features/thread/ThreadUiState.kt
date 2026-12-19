@@ -9,6 +9,7 @@ import si.goat.mobile.core.ComposerSelection
 import si.goat.mobile.core.ComposerSuggestion
 import si.goat.mobile.core.OutboxMessageItem
 import si.goat.mobile.core.SuggestionTrigger
+import si.goat.mobile.core.ThreadDetailSnapshot
 import si.goat.mobile.core.ThreadFeedItem
 import java.util.concurrent.atomic.AtomicLong
 
@@ -258,6 +259,7 @@ data class ThreadUiState(
     val showAttachPickerSheet: Boolean = false,
     val feedbackMessage: String? = null,
     val hasSnapshot: Boolean = false,
+    val localWorkspaceAvailable: Boolean = false,
     val inFlightActionIds: Set<String> = emptySet(),
     val actionErrors: Map<String, String> = emptyMap(),
     val feedLoadState: ThreadFeedLoadState =
@@ -265,6 +267,7 @@ data class ThreadUiState(
 ) {
     val canSend: Boolean
         get() = hasSnapshot && !isSending && (draftText.isNotBlank() || attachments.isNotEmpty())
+
 }
 
 private val HEADING_PREFIX_REGEX = Regex("""^(#{1,6})\s+(.+)$""")
@@ -364,4 +367,22 @@ internal fun filterComposerSuggestions(
                 item.title.lowercase().contains(activeTrigger.query) ||
                 item.subtitle.lowercase().contains(activeTrigger.query))
     }
+}
+
+/** Git controls show only once the thread is known to have a local workspace (pass 7 N8-304). */
+internal fun threadLocalWorkspaceAvailable(snapshot: ThreadDetailSnapshot?): Boolean =
+    snapshot?.localWorkspaceAvailable == true
+
+/** Restoring an outbox from a previous draft store can reuse an id already assigned in this draft. */
+internal fun ThreadDraftEntry.appendDraftFiles(files: List<ComposerAttachment>): ThreadDraftEntry {
+    val ids = attachments.mapTo(hashSetOf()) { it.id }
+    var next = nextAttachmentSeq
+    val added = files.map { file ->
+        if (file.id.isNotBlank() && ids.add(file.id)) file else {
+            var id: String
+            do { id = "att-" + next++ } while (!ids.add(id))
+            file.copy(id = id)
+        }
+    }
+    return copy(attachments = attachments + added, nextAttachmentSeq = next, draftRevision = draftRevision + 1)
 }
