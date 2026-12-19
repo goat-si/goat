@@ -11,6 +11,10 @@ enum ConnectionsSheetLayout {
     /// the native client has no config, so every row shows the fallback until it does.
     static let machineSymbol = "server.rack"
     static let machineSymbolLabel = "Server"
+    /// RN `ConnectionStatusDot` at size 8 in the row (`ConnectionEnvironmentRow.tsx:136-145`).
+    static let dotSize: CGFloat = 8
+    static let haloSize: CGFloat = 8
+    static let dotBox: CGFloat = 8
 }
 
 /// RN `Connections` sheet "Environments" (`ConnectionsRouteScreen.tsx:17-84`): + opens Pair a machine over it, the
@@ -148,6 +152,9 @@ struct ConnectionsSheetRow: View {
         case .offline, .authExpired: .danger
         }
     }
+
+    /// RN `pulse={isRetrying}` (`ConnectionEnvironmentRow.tsx:102-105, 144`).
+    static func showsHalo(_ status: MachineConnectionStatus) -> Bool { false }
 
     private func color(_ tone: DotTone) -> Color {
         switch tone {

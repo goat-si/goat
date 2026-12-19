@@ -231,4 +231,16 @@ final class ConnectionsSheetTests: XCTestCase {
         XCTAssertEqual(ConnectionsSheetLayout.machineSymbol, "server.rack")
         XCTAssertEqual(ConnectionsSheetLayout.machineSymbolLabel, "Server")
     }
+
+    /// P16N-05, RN `ConnectionStatusDot.tsx:50-75` at size 8 (`ConnectionEnvironmentRow.tsx:136-145`): an 8 pt dot in a
+    /// 16 pt box, with a 12 pt halo behind it only while the machine is connecting (`isRetrying`, :102-105).
+    func testAConnectingDotHasRNsHalo() {
+        XCTAssertTrue(ConnectionsSheetRow.showsHalo(.connecting))
+        for status: MachineConnectionStatus in [.online, .degraded, .offline, .authExpired] {
+            XCTAssertFalse(ConnectionsSheetRow.showsHalo(status), "\(status)")
+        }
+        XCTAssertEqual(ConnectionsSheetLayout.dotSize, 8)
+        XCTAssertEqual(ConnectionsSheetLayout.haloSize, 12)
+        XCTAssertEqual(ConnectionsSheetLayout.dotBox, 16)
+    }
 }
