@@ -38,5 +38,15 @@ final class ThreadMcpAppRuntimeTests: XCTestCase {
         current.onMessage(size, false)
         XCTAssertEqual(runtime.height, 111, "the current document still reaches the host")
     }
+
+    func testLoadFailureNamesTheServer() async throws {
+        let runtime = try await runtime()
+        await runtime.start()
+        let coordinator = try XCTUnwrap(runtime.coordinator)
+        coordinator.onFailed()
+        guard case .failed(let message) = runtime.status else { return XCTFail("Expected a load failure") }
+        XCTAssertTrue(message.hasPrefix("Unable to load the "))
+        XCTAssertTrue(message.hasSuffix(" app"))
+    }
 }
 #endif
