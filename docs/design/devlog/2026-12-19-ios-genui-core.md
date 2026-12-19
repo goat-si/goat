@@ -32,12 +32,40 @@ parser lives. Every non-GenUI fence (live-html, chart-json, code) is skipped who
   hangs or exhausts memory on the main thread. Every visible use of a value is cut to 8,192 units by interpolation anyway, so a
   card only sees the difference when it compares or submits a joined value longer than that.
 
-## Tests (31)
-- `GenUiValidatorTests` (14): every validator case in `genui.test.ts` (6) and every case in `tests.rs` (5, without the serde round
-  trip), plus the boolean trap, the full path refusal list, and the node and depth limits.
+## Where RN's TypeScript and the Rust contract differ
+
+Coordinator ruling: compare with ASCII-only lowercasing, never a Unicode or locale-aware fold, and the contract wins where the two
+differ. Native applies that as "refuse what either refuses", except where RN's refusal comes only from its Unicode fold.
+
+| Check | RN `validate.ts` | Contract `validate.rs` | Native |
+|---|---|---|---|
+| Case folding for markers, hosts, schemes, forbidden keys, fence tags | `toLowerCase()` (:130,137) | `to_ascii_lowercase` (:125) | ASCII only (`GenUiValidator.asciiLowercased`) |
+| Protocol-relative host | regex: host then `:`, `/` or end (:137) | ASCII host scan after the boundary (:79-110) | contract scan; it refuses everything the regex refuses plus `//a.b c`, `//.x`, `//[::1]x`, `//a..b`, and `//localhost` followed by U+0130 or U+212A |
+| `open_file` path length | 512 UTF-16 units (:168) | 512 UTF-8 bytes (:153) | both (UTF-8 is never shorter) |
+| `open_file` URI scheme | any `scheme:` refused (:180) | only `file:` | RN's refusal kept, on ASCII-lowercased text, so `\u{212A}:x` (refused by RN only through its fold) is accepted, as by the contract |
+| String length | 4,096 UTF-16 units | 4,096 Unicode scalars (:115) | UTF-16, the stricter count |
+
+Conformance: `GenUiContractGoldenTests` reads the four contract fixtures (`crates/goat2-contracts/tests/fixtures/genui_*/basic.json`)
+from the repository, parses each, encodes the model back with a test-only wire encoder and compares it with the golden JSON, then
+parses the encoding again (the serde round trip of `validates_and_roundtrips_all_22_nodes_5_bindings_8_intents`), for both
+all-features cards as well.
+
+## No input traps
+
+Three SIGTRAP reports on this Mac came from the round-1 red runs: `numberText`'s Int64 conversion and the CRLF `removeLast`, both
+real traps on card input, both fixed above. `GenUiHostileInputTests` feeds empty, every truncated prefix of both all-features cards
+(settled and streaming), 60,000-deep arrays, a 1,000-level node tree, huge and fractional numbers in every integer field, invalid
+UTF-8, extreme state values through every intent, and 8,000 generated fence and card strings from a fixed seed; each answers with a
+rejection or a fallback. The remaining force unwraps on input paths were removed; the only `try!` left build constant regexes.
+
+## Tests (45)
+- `GenUiValidatorTests` (18): every validator case in `genui.test.ts` (6) and every case in `tests.rs` (5), the boolean trap, the
+  full path refusal list, the node and depth limits, and the four RN-versus-contract cases above.
 - `GenUiRuntimeTests` (9): `genui.test.ts` "evaluates all 5 bindings and resolves all 8 typed intents deterministically", the reducer,
   interpolation and the computed operations, plus the five review cases below.
-- `GenUiFenceTests` (8): every GenUI case in `liveVisualBlocks.test.ts` (6), title meta and tilde fences, and CRLF fences.
+- `GenUiFenceTests` (9): every GenUI case in `liveVisualBlocks.test.ts` (6), title meta and tilde fences, CRLF fences, and ASCII-only
+  fence tags (Turkish dotted and dotless i).
+- `GenUiContractGoldenTests` (3) and `GenUiHostileInputTests` (6), described above.
 
 Red first: the test-only commit `fd146b5c5b6` failed to build on the missing `GenUiValidator`. The full case set was written after the
 validator, so it was not seen failing against a wrong implementation.
