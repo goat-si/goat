@@ -4,7 +4,7 @@ import si.goat.mobile.features.wave11f.Wave11FAutomationStripSlot
 import si.goat.mobile.features.wave11f.Wave11FBoardSheetHost
 import si.goat.mobile.features.wave11f.Wave11FDictationControl
 import si.goat.mobile.features.wave11f.Wave11FFeedOverlays
-import si.goat.mobile.features.wave11f.Wave11FPreviewChips
+import si.goat.mobile.features.wave11f.wave11fDictationActive
 import si.goat.mobile.features.wave11f.Wave11FThreadActionsButton
 import si.goat.mobile.features.wave11f.rememberWave11FThreadSurfaces
 import androidx.activity.compose.BackHandler
@@ -360,9 +360,6 @@ fun ThreadDetailScreen(
             }
         }
 
-        Wave11FPreviewChips(wave11f) // Hook for Wave 11F (N5-201): RN floating-working-control.tsx:237-241
-        Wave11FDictationControl(wave11f, draftStore, state.title, !state.hasSnapshot || state.isSending, state.draftText, viewModel::updateDraftText, viewModel::sendMessage) // Hook for Wave 11F (N5-201)
-
         HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
 
         ThreadComposerBar(
@@ -389,6 +386,8 @@ fun ThreadDetailScreen(
                     onRemove = viewModel::removeAttachment,
                 )
             },
+            dictation = if (wave11f.dictationTranscriber == null) null else { m -> Wave11FDictationControl(wave11f, draftStore, state.title, !state.hasSnapshot || state.isSending, state.draftText, viewModel::updateDraftText, viewModel::sendMessage, m) }, // Hook for Wave 11F (N5-201)
+            dictationActive = wave11fDictationActive(wave11f), // Hook for Wave 11F (N5-201)
         )
     }
     Wave11FBoardSheetHost(wave11f) // Hook for Wave 11F (N5-201): RN MobileBoardHost.tsx

@@ -32,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -78,6 +79,9 @@ private val EMPTY_DEVICES: StateFlow<List<DevicePreview>?> = MutableStateFlow(nu
 
 /** RN ThreadBrowserFloat.tsx:31 (`PLAYER_LONG_SIDE = 184`). */
 private val BROWSER_FLOAT_WIDTH = 184.dp
+
+/** Room at the end of the floating preview buttons for the feed's jump-to-latest button. */
+private val PREVIEW_CHIPS_END_CLEARANCE = 112.dp
 
 /**
  * Thread-scoped state holder connecting `ThreadDetailScreen` to the Wave 11F surfaces (automation
@@ -342,6 +346,8 @@ fun BoxScope.Wave11FFeedOverlays(
                 .padding(horizontal = 12.dp, vertical = 8.dp),
         )
     }
+
+    Wave11FPreviewChips(surfaces)
 }
 
 @Composable
@@ -423,11 +429,13 @@ private fun Wave11FBrowserFloatCard(
 }
 
 /**
- * Preview chips replacing RN's FloatingWorkingControl preview buttons until lane A3 lands
- * FloatingWorkingControl (RN floating-working-control.tsx:237-241, device/browser-preview-button.tsx:15).
+ * The device and browser preview buttons of RN's FloatingWorkingControl (floating-working-control.tsx:237-241,
+ * device/browser-preview-button.tsx:15, ThreadDetailScreen.tsx:1638-1647): a floating control over the feed's bottom
+ * edge with no layout height, so it never takes rows from the feed. The end stays clear for the feed's jump-to-latest
+ * button, which RN draws in the same control.
  */
 @Composable
-fun Wave11FPreviewChips(surfaces: Wave11FThreadSurfaces) {
+private fun BoxScope.Wave11FPreviewChips(surfaces: Wave11FThreadSurfaces) {
     val navigator = LocalGoatNavigator.current
     val devices by surfaces.devicePreviewDevices.collectAsStateWithLifecycle()
     val browserTabs by surfaces.browserTabs.collectAsStateWithLifecycle()
@@ -445,9 +453,9 @@ fun Wave11FPreviewChips(surfaces: Wave11FThreadSurfaces) {
     val colors = GoatTheme.colors
     Row(
         modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 4.dp),
+            .align(Alignment.BottomStart)
+            .padding(start = 12.dp, end = PREVIEW_CHIPS_END_CLEARANCE, bottom = 8.dp)
+            .horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -459,8 +467,9 @@ fun Wave11FPreviewChips(surfaces: Wave11FThreadSurfaces) {
             Surface(
                 onClick = { navigator.navigate(chip.route) },
                 shape = CircleShape,
-                color = colors.groupedCard,
+                color = colors.card,
                 border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+                shadowElevation = 2.dp,
                 modifier = Modifier.defaultMinSize(
                     minWidth = GoatTokens.MinTouchTarget,
                     minHeight = GoatTokens.MinTouchTarget,
@@ -491,9 +500,9 @@ fun Wave11FPreviewChips(surfaces: Wave11FThreadSurfaces) {
 }
 
 /**
- * Hoisted dictation control backed by [LocalGlobalVoiceInputRegistry] (RN
- * ComposerDictationControl.tsx, ThreadComposer.tsx:1152-1178); emits nothing when the host offers
- * no speech transcriber.
+ * Hoisted dictation control backed by [LocalGlobalVoiceInputRegistry], drawn inside the composer's toolbar row (RN
+ * ComposerDictationPrimaryAction and ComposerDictationToolbar, ThreadComposer.tsx:1150-1197); emits nothing without a
+ * transcriber ([wave11fDictationTranscriber]).
  */
 @Composable
 fun Wave11FDictationControl(
@@ -504,6 +513,7 @@ fun Wave11FDictationControl(
     draftText: String,
     onDraftChange: (String) -> Unit,
     onSend: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val transcriber = surfaces.dictationTranscriber ?: return
     val ownerKey = wave11fDictationOwnerKey(surfaces.environmentId, surfaces.threadId)
@@ -523,7 +533,8 @@ fun Wave11FDictationControl(
             disabled = disabled,
             isFocused = focused,
             registry = LocalGlobalVoiceInputRegistry.current,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+            embedded = true,
+            modifier = modifier,
         )
     } else {
         // No store: the draft dies with this screen, so finishing after leaving follows RN's gone-composer rules.
@@ -540,9 +551,19 @@ fun Wave11FDictationControl(
             isFocused = focused,
             unregisterDraftOnDispose = true,
             registry = LocalGlobalVoiceInputRegistry.current,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+            embedded = true,
+            modifier = modifier,
         )
     }
+}
+
+/** True while this thread's dictation is active, so it takes over the composer's toolbar row (RN ComposerDictationToolbar). */
+@Composable
+fun wave11fDictationActive(surfaces: Wave11FThreadSurfaces): Boolean {
+    if (surfaces.dictationTranscriber == null) return false
+    val snapshot by LocalGlobalVoiceInputRegistry.current.snapshot.collectAsState()
+    return snapshot.ownerKey == wave11fDictationOwnerKey(surfaces.environmentId, surfaces.threadId) &&
+        snapshot.state.phase != si.goat.mobile.features.voiceinput.VoicePhase.IDLE
 }
 
 /**
