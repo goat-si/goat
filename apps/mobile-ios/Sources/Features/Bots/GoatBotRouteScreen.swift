@@ -129,7 +129,14 @@ public struct GoatBotRouteScreen: View {
                       let route = GoatRoute.settingsPageRoute(.settingsChannels) else { return }
                 _ = navigator.openSettings(route)
             },
-            channelsAvailable: { [weak workspace] in workspace?.navigator.canOpen(.settingsChannels) ?? false }
+            channelsAvailable: { [weak workspace] in workspace?.navigator.canOpen(.settingsChannels) ?? false },
+            // R16-15: Edit closes Home and pushes Scheduled tasks over the chat (GoatBotScreen.tsx:1042-1049).
+            openScheduledTasks: { [weak workspace, weak state] in
+                guard let workspace, let state, workspace.navigator.canOpen(.settingsScheduledTasks),
+                      let page = GoatRoute.settingsPageRoute(.settingsScheduledTasks) else { return }
+                state.openSettingsOverChat(page)
+            },
+            scheduledTasksAvailable: { [weak workspace] in workspace?.navigator.canOpen(.settingsScheduledTasks) ?? false }
         )
     }
 
@@ -174,7 +181,9 @@ public struct GoatBotRouteScreen: View {
             .onChange(of: workspace.snapshot) { _, snapshot in
                 viewModel.triggerSources = Self.triggerSources(snapshot)
             }
-            .sheet(isPresented: $state.isHomePresented) {
+            .sheet(isPresented: $state.isHomePresented, onDismiss: { [weak workspace] in
+                state.homeDismissed(navigator: workspace?.navigator)
+            }) {
                 NavigationStack {
                     GoatBotRoutinesAndApprovalsView(viewModel: viewModel)
                         .navigationTitle(viewModel.bot?.name ?? "")
