@@ -55,10 +55,14 @@ final class SettingsProviderAccountViewModel {
     func watch() async {
         do {
             let stream = try await auth.watch(environmentID: environmentID, instanceID: instanceID)
-            for try await next in stream { update(next) }
+            for try await next in stream {
+                let becameSignedIn = next.phase == "succeeded" && state?.phase != "succeeded"
+                update(next)
+                if becameSignedIn { await onChange() }
+            }
         } catch {
-            guard !Task.isCancelled else { return }
-            authError = SettingsHostErrorText.message(error)
+            guard !Task.isCancelled, !(error is CancellationError) else { return }
+            authError = SettingsProviderErrorText.message(error, fallback: "Could not check provider sign-in.")
         }
     }
     private func update(_ next: SettingsProviderAuthState) {
@@ -70,11 +74,17 @@ final class SettingsProviderAccountViewModel {
         guard !pending, permitted else { return false }
         pending = true; errorMessage = nil
         defer { pending = false }
-        do { update(try await operation()); await onChange(); return true }
-        catch { errorMessage = SettingsHostErrorText.message(error); return false }
+        do {
+            let next = try await operation(); update(next)
+            if next.phase == "succeeded" { await onChange() }
+            return true
+        } catch {
+            guard !Task.isCancelled, !(error is CancellationError) else { return false }
+            errorMessage = SettingsProviderErrorText.message(error, fallback: "Could not update provider sign-in."); return false
+        }
     }
     func chooseSignIn() async {
-        guard !pending, canManage(), state != nil else { return }
+        guard !pending, permitted, state != nil else { return }
         if (state?.methods?.count ?? 0) > 1 { choosingMethod = true; return }
         await start(methodID: nil)
     }
@@ -114,6 +124,6 @@ final class SettingsProviderAccountViewModel {
         signOutConfirmationPresented = false; pending = true; errorMessage = nil
         defer { pending = false }
         do { try await auth.logout(environmentID: environmentID, instanceID: instanceID); await onChange() }
-        catch { errorMessage = SettingsHostErrorText.message(error) }
+        catch { errorMessage = SettingsProviderErrorText.message(error, fallback: "Could not update provider sign-in.") }
     }
 }

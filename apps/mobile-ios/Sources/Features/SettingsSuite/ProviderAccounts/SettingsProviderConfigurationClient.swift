@@ -16,6 +16,6 @@ struct SettingsProviderConfigurationClient: SettingsProviderConfigurationServing
         try await client.mutateProviderInstance(environmentID: environmentID, mutation: mutation)
     }
     func refresh(environmentID: String, instanceID: String) async throws -> SettingsProviderEnvironment {
-        try await client.refreshProviderStatus(environmentID: environmentID, instanceID: instanceID)
+        try await client.refreshProviderStatus(environmentID: environmentID, instanceID: instanceID, fresh: true, refreshModels: true)
     }
 }

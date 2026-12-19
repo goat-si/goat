@@ -1,14 +1,44 @@
 import SwiftUI
 
+/// The lead can supply the existing shared Settings scope and its menu when registering this page.
+public struct SettingsProviderAccountsScope {
+    let selectedEnvironmentIDs: @MainActor () -> Set<String>?
+    let menu: @MainActor () -> AnyView
+    public init(selectedEnvironmentIDs: @escaping @MainActor () -> Set<String>?, menu: @escaping @MainActor () -> AnyView) {
+        self.selectedEnvironmentIDs = selectedEnvironmentIDs; self.menu = menu
+    }
+}
+
+private struct ProviderTargetState: Equatable {
+    let available: [String]
+    let selected: [String]
+}
+
 /// RN apps/mobile/src/features/settings/SettingsProviderAccountsRouteScreen.tsx:57-207, origin/goat2.
 struct SettingsProviderAccountsPage: View {
     @Environment(\.goatPalette) private var palette
     @Bindable var model: SettingsProviderAccountsPageModel
+    @State private var scrolledToken: String?
     let driver: String?
     let instanceID: String?
     let client: any GoatCoreClientProtocol
     let canOpen: @MainActor (SettingsRouteName) -> Bool
     let onOpen: @MainActor (SettingsRouteRequest) -> Void
+    var targetSource: (@MainActor () -> [String])? = nil
+    var scope: SettingsProviderAccountsScope? = nil
+    @MainActor init(model: SettingsProviderAccountsPageModel, driver: String?, instanceID: String?,
+                    client: any GoatCoreClientProtocol, canOpen: @escaping @MainActor (SettingsRouteName) -> Bool,
+                    onOpen: @escaping @MainActor (SettingsRouteRequest) -> Void,
+                    targetSource: (@MainActor () -> [String])? = nil, scope: SettingsProviderAccountsScope? = nil) {
+        self.model = model; self.driver = driver; self.instanceID = instanceID; self.client = client
+        self.canOpen = canOpen; self.onOpen = onOpen; self.targetSource = targetSource; self.scope = scope
+    }
+    private var targetState: ProviderTargetState {
+        let available = targetSource?() ?? model.available
+        guard let scope else { return ProviderTargetState(available: available, selected: available) }
+        let selected = scope.selectedEnvironmentIDs()
+        return ProviderTargetState(available: available, selected: available.filter { selected?.contains($0) ?? true })
+    }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -23,7 +53,7 @@ struct SettingsProviderAccountsPage: View {
                 if let error = model.errorMessage {
                     Section { Text(error).foregroundStyle(palette.danger.color); Button("Try again") { Task { await model.load() } } }
                 }
-                ForEach(model.environments) { environment in
+                ForEach(model.orderedIDs.compactMap { id in model.environments.first { $0.id == id } }) { environment in
                     Section(environment.label) {
                         if !environment.canManageProviders {
                             VStack(alignment: .leading) {
@@ -45,10 +75,29 @@ struct SettingsProviderAccountsPage: View {
             .background(palette.screen.color)
             .navigationTitle(SettingsRouteName.settingsProviderAccounts.title)
             .refreshable { await model.load() }
+            .toolbar {
+                if let scope { ToolbarItem(placement: .primaryAction) { scope.menu() } }
+            }
+            .onChange(of: targetState) { _, targets in
+                model.updateTargets(available: targets.available, selected: targets.selected)
+                Task {
+                    await model.load()
+                    await Task.yield()
+                    if let requested = model.requested, scrolledToken != [requested, driver ?? "", instanceID ?? ""].joined(separator: ":"),
+                       model.environments.contains(where: { $0.id == requested }) {
+                        proxy.scrollTo(requested, anchor: .top); scrolledToken = [requested, driver ?? "", instanceID ?? ""].joined(separator: ":")
+                    }
+                }
+            }
             .task {
+                let targets = targetState
+                model.updateTargets(available: targets.available, selected: targets.selected)
                 await model.load()
                 await Task.yield()
-                if let requested = model.requested { proxy.scrollTo(requested, anchor: .top) }
+                if let requested = model.requested, scrolledToken != [requested, driver ?? "", instanceID ?? ""].joined(separator: ":"),
+                   model.environments.contains(where: { $0.id == requested }) {
+                    proxy.scrollTo(requested, anchor: .top); scrolledToken = [requested, driver ?? "", instanceID ?? ""].joined(separator: ":")
+                }
             }
         }
     }
@@ -99,14 +148,20 @@ struct SettingsProviderAccountsPage: View {
 
 extension SettingsPageDestinations {
     @MainActor public static func providerAccountsBuilders(_ context: SettingsPageContext) -> [SettingsRouteName: Builder] {
+        providerAccountsBuilders(context, scope: nil)
+    }
+    @MainActor public static func providerAccountsBuilders(_ context: SettingsPageContext, scope: SettingsProviderAccountsScope?) -> [SettingsRouteName: Builder] {
         [.settingsProviderAccounts: { request, open in
-            let available = context.machines().filter(\.isOnline).map(\.id)
+            let targetSource: @MainActor () -> [String] = { context.machines().filter(\.isOnline).map(\.id) }
+            let available = targetSource()
+            let ids = scope?.selectedEnvironmentIDs()
+            let selected = available.filter { ids?.contains($0) ?? true }
             return AnyView(SettingsStatefulPage(SettingsProviderAccountsPageModel(
-                available: available, selected: available, requested: request.params["environmentId"],
+                available: available, selected: selected, requested: request.params["environmentId"],
                 source: SettingsProviderEnvironmentClient(client: context.client)
             )) { model in
                 SettingsProviderAccountsPage(model: model, driver: request.params["driver"], instanceID: request.params["instanceId"],
-                                             client: context.client, canOpen: context.canOpenExternal, onOpen: open)
+                    client: context.client, canOpen: context.canOpenExternal, onOpen: open, targetSource: targetSource, scope: scope)
             })
         }]
     }

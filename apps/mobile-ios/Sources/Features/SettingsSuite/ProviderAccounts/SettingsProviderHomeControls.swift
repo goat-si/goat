@@ -61,7 +61,7 @@ struct SettingsProviderHomeControls: View {
                     }
                 }
                 if SettingsProviderHomeRoutePlan.showHubDevices(usesHome: usesHome, needsSetup: needsSetup, canOpen: canOpen(.settingsHubNodes)) {
-                    Button { onOpen(SettingsRouteRequest(.settingsHubNodes)) } label: {
+                    Button { if canOpen(.settingsHubNodes) { onOpen(SettingsRouteRequest(.settingsHubNodes)) } } label: {
                         Label { VStack(alignment: .leading) {
                             Text("Open Hub devices")
                             Text("Open Hub devices on your Home and add \(environment.label). GOAT installs OpenCodex there, links it, and verifies one request through Home.")

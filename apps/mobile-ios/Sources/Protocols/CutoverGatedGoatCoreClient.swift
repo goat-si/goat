@@ -588,6 +588,6 @@ public final class CutoverGatedGoatCoreClient: GoatCoreClientProtocol, Sendable 
         try await ensureCutoverAllowed(operation: "removing provider sign-in"); return try await underlying.removeProviderAuthMethod(environmentID: environmentID, instanceID: instanceID, methodID: methodID) }
     public func mutateProviderInstance(environmentID: String, mutation: SettingsProviderInstanceMutation) async throws -> SettingsProviderEnvironment {
         try await ensureCutoverAllowed(operation: "updating provider account"); return try await underlying.mutateProviderInstance(environmentID: environmentID, mutation: mutation) }
-    public func refreshProviderStatus(environmentID: String, instanceID: String) async throws -> SettingsProviderEnvironment {
-        try await ensureCutoverAllowed(operation: "refreshing provider status"); return try await underlying.refreshProviderStatus(environmentID: environmentID, instanceID: instanceID) }
+    public func refreshProviderStatus(environmentID: String, instanceID: String, fresh: Bool, refreshModels: Bool) async throws -> SettingsProviderEnvironment {
+        try await ensureCutoverAllowed(operation: "refreshing provider status"); return try await underlying.refreshProviderStatus(environmentID: environmentID, instanceID: instanceID, fresh: fresh, refreshModels: refreshModels) }
 }

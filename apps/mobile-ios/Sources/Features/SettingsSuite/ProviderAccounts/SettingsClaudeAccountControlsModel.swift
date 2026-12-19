@@ -68,7 +68,7 @@ final class SettingsClaudeAccountControlsModel {
             }
             _ = try await source.mutate(environmentID: environment.id, mutation: mutation)
             opened = nil; await onChange()
-        } catch { errorMessage = SettingsHostErrorText.message(error) }
+        } catch { errorMessage = SettingsProviderErrorText.message(error, fallback: "Could not update the Claude account.") }
     }
 }
 
@@ -105,6 +105,6 @@ final class SettingsAddClaudeAccountModel {
                 _ = try await source.mutate(environmentID: environment.id, mutation: .create(instanceID: id, instance: instance))
                 adding = false; self.name = ""; self.directory = ""; await onChange()
             }
-        } catch { errorMessage = SettingsHostErrorText.message(error) }
+        } catch { errorMessage = SettingsProviderErrorText.message(error, fallback: "Could not add the Claude account.") }
     }
 }

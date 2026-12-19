@@ -237,7 +237,7 @@ public protocol GoatCoreClientProtocol: Sendable, GoatCoreNewTaskClient, GoatCor
     func logoutProviderAuth(environmentID: String, instanceID: String) async throws -> SettingsProviderAuthState
     func removeProviderAuthMethod(environmentID: String, instanceID: String, methodID: String) async throws -> SettingsProviderAuthState
     func mutateProviderInstance(environmentID: String, mutation: SettingsProviderInstanceMutation) async throws -> SettingsProviderEnvironment
-    func refreshProviderStatus(environmentID: String, instanceID: String) async throws -> SettingsProviderEnvironment
+    func refreshProviderStatus(environmentID: String, instanceID: String, fresh: Bool, refreshModels: Bool) async throws -> SettingsProviderEnvironment
 }
 
 public extension GoatCoreClientProtocol {

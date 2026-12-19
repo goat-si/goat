@@ -90,11 +90,11 @@ struct SettingsProviderAccountAuthView: View {
                 }
                     .disabled(disabled || model.state == nil)
             }
-            if !model.active && environment.canRemoveAuthMethod {
-                ForEach((model.state?.methods ?? []).filter(\.canRemove)) { method in
+            if !model.active {
+                ForEach((model.state?.methods ?? []).filter { SettingsProviderAuthPresentation.showsRemoveMethod(active: model.active, removable: $0.canRemove) }) { method in
                     Button("Remove incomplete connection · \(method.name)", role: .destructive) {
                         Task { await model.removeMethod(method.id) }
-                    }.disabled(disabled)
+                    }.disabled(SettingsProviderAuthPresentation.removeMethodDisabled(disabled: disabled, canRemove: environment.canRemoveAuthMethod))
                 }
             }
         }

@@ -29,7 +29,7 @@ public extension GoatCoreClientProtocol {
     func mutateProviderInstance(environmentID: String, mutation: SettingsProviderInstanceMutation) async throws -> SettingsProviderEnvironment {
         throw GoatCoreError.coreBindingNotAttached(operation: "mutateProviderInstance")
     }
-    func refreshProviderStatus(environmentID: String, instanceID: String) async throws -> SettingsProviderEnvironment {
+    func refreshProviderStatus(environmentID: String, instanceID: String, fresh: Bool, refreshModels: Bool) async throws -> SettingsProviderEnvironment {
         throw GoatCoreError.coreBindingNotAttached(operation: "refreshProviderStatus")
     }
 }

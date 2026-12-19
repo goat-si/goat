@@ -12,6 +12,7 @@ final class PreviewProviderAccountsBacking: @unchecked Sendable {
                                            canLogout: true, canAuthenticate: true, documentationURL: nil, modelRoute: "default")]
     )
     var states: [String: SettingsProviderAuthState] = [:]
+    var lastRefresh: (fresh: Bool, refreshModels: Bool)?
     func check(_ environmentID: String, _ instanceID: String? = nil) throws {
         guard environmentID == environment.id else { throw GoatCoreError.environmentOffline(environmentID: environmentID) }
         if let instanceID, !environment.providers.contains(where: { $0.instanceID == instanceID }) {
@@ -130,8 +131,12 @@ extension PreviewGoatCoreClient {
             return providerAccounts.environment
         }
     }
-    public func refreshProviderStatus(environmentID: String, instanceID: String) async throws -> SettingsProviderEnvironment {
+    public func refreshProviderStatus(environmentID: String, instanceID: String, fresh: Bool, refreshModels: Bool) async throws -> SettingsProviderEnvironment {
         try checkForcedError()
-        return try providerAccounts.lock.withLock { try providerAccounts.check(environmentID, instanceID); return providerAccounts.environment }
+        return try providerAccounts.lock.withLock {
+            try providerAccounts.check(environmentID, instanceID)
+            providerAccounts.lastRefresh = (fresh: fresh, refreshModels: refreshModels)
+            return providerAccounts.environment
+        }
     }
 }

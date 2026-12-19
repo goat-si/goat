@@ -47,14 +47,14 @@ final class SettingsProviderHomeControlsModel {
             }
             _ = try await source.refresh(environmentID: environment.id, instanceID: instanceID)
             await onChange()
-        } catch { errorMessage = SettingsHostErrorText.message(error) }
+        } catch { errorMessage = SettingsProviderErrorText.message(error, fallback: "Could not update OpenCodex Home settings.") }
     }
     func refresh() async {
         guard !pending, environment.canRefreshProviders else { return }
         pending = true; errorMessage = nil; notice = nil
         defer { pending = false }
         do { _ = try await source.refresh(environmentID: environment.id, instanceID: instanceID); await onChange() }
-        catch { errorMessage = SettingsHostErrorText.message(error) }
+        catch { errorMessage = SettingsProviderErrorText.message(error, fallback: "Could not check OpenCodex Home status.") }
     }
     private static func config(_ instance: SettingsProviderJSONValue?) -> [String: SettingsProviderJSONValue]? {
         guard case let .object(fields)? = instance else { return nil }

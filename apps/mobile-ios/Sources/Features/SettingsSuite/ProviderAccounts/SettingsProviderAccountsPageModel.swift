@@ -18,12 +18,13 @@ struct SettingsProviderEnvironmentClient: SettingsProviderEnvironmentServing {
 @Observable
 @MainActor
 final class SettingsProviderAccountsPageModel {
-    let available: [String]
-    let selected: [String]
+    private(set) var available: [String]
+    private(set) var selected: [String]
     let requested: String?
     private(set) var environments: [SettingsProviderEnvironment] = []
     private(set) var errorMessage: String?
     private(set) var loading = false
+    private var reloadRequested = false
     @ObservationIgnored private let source: any SettingsProviderEnvironmentServing
     init(available: [String], selected: [String], requested: String?, source: any SettingsProviderEnvironmentServing) {
         self.available = available; self.selected = selected; self.requested = requested; self.source = source
@@ -34,19 +35,28 @@ final class SettingsProviderAccountsPageModel {
         if let requested, available.contains(requested), !ids.contains(requested) { ids.insert(requested, at: 0) }
         return SettingsProviderAccountsSelection.orderEnvironments(ids, requested: requested)
     }
+    func updateTargets(available: [String], selected: [String]) {
+        self.available = available; self.selected = selected
+    }
     func canManage(environmentID: String) -> Bool {
         environments.first { $0.id == environmentID }?.canManageProviders == true
     }
     func load() async {
-        guard !loading else { return }
+        if loading { reloadRequested = true; return }
         loading = true
-        errorMessage = nil
         defer { loading = false }
-        var loaded: [SettingsProviderEnvironment] = []
-        for id in orderedIDs {
-            do { loaded.append(try await source.load(environmentID: id)) }
-            catch { errorMessage = SettingsHostErrorText.message(error) }
-        }
-        environments = loaded
+        repeat {
+            reloadRequested = false
+            let requestedIDs = orderedIDs
+            var loaded: [SettingsProviderEnvironment] = []
+            var failure: String?
+            for id in requestedIDs {
+                do { loaded.append(try await source.load(environmentID: id)) }
+                catch { failure = SettingsProviderErrorText.message(error, fallback: "Could not load provider accounts.") }
+            }
+            if requestedIDs == orderedIDs && !reloadRequested {
+                environments = loaded; errorMessage = failure
+            } else { reloadRequested = true }
+        } while reloadRequested
     }
 }
