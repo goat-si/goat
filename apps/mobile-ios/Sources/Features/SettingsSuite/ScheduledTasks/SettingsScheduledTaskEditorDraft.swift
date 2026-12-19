@@ -73,7 +73,11 @@ public struct SettingsScheduledTaskEditorDraft: Equatable {
         case let .interval(ms):
             mode = .interval
             let minutes = Double(ms) / 60_000.0
-            intervalMinutes = minutes.rounded() == minutes ? String(Int(minutes)) : String(minutes)
+            if minutes.rounded() == minutes, let whole = Int(exactly: minutes) {
+                intervalMinutes = String(whole)
+            } else {
+                intervalMinutes = String(minutes)
+            }
         case .webhook:
             mode = .webhook
         }
@@ -106,6 +110,10 @@ public struct SettingsScheduledTaskEditorDraft: Equatable {
             && lhs.intervalMinutes == rhs.intervalMinutes
     }
 
+    /// Upper bound matching JS `Number.MAX_SAFE_INTEGER` (2^53 - 1) used by RN `scheduledTaskDraft.ts:176`,
+    /// clamped to `Int.max` so Double-to-Int conversion can never trap on huge finite intervals.
+    public static let maxSafeIntervalMilliseconds: Int = min(Int.max, 9_007_199_254_740_991)
+
     public static func parseIntervalMinutes(_ value: String) -> Double {
         let cleaned = value.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: ".")
         return Double(cleaned) ?? .nan
@@ -119,8 +127,15 @@ public struct SettingsScheduledTaskEditorDraft: Equatable {
         case .interval:
             let minutes = Self.parseIntervalMinutes(intervalMinutes)
             guard minutes.isFinite, minutes >= 1 else { return nil }
-            let everyMs = Int((minutes * 60_000.0).rounded())
-            guard everyMs >= 60_000 else { return nil }
+            let rawMs = (minutes * 60_000.0).rounded()
+            guard rawMs.isFinite,
+                  rawMs >= 60_000,
+                  rawMs <= Double(Self.maxSafeIntervalMilliseconds),
+                  let everyMs = Int(exactly: rawMs),
+                  everyMs >= 60_000,
+                  everyMs <= Self.maxSafeIntervalMilliseconds else {
+                return nil
+            }
             return .interval(everyMilliseconds: everyMs)
         case .fixedTime:
             let sortedDays = Array(Set(weekdays)).sorted()

@@ -184,8 +184,7 @@ public final class SettingsScheduledTaskEditorModel {
 
     public var isIntervalInvalid: Bool {
         guard draft.scheduleMode == .interval, !isPreservingLegacySubMinuteInterval else { return false }
-        let minutes = SettingsScheduledTaskEditorDraft.parseIntervalMinutes(draft.intervalMinutes)
-        return !(minutes.isFinite && minutes >= 1)
+        return draft.buildSchedule() == nil
     }
 
     public var showsLegacySubMinuteIntervalNote: Bool {

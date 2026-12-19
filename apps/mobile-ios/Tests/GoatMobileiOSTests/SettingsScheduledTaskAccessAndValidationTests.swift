@@ -454,8 +454,21 @@ struct SettingsScheduledTaskAccessAndValidationTests {
         #expect(model.alertError?.title == "Incomplete task")
         #expect(model.alertError?.message == "Add a name, prompt, project, and valid schedule.")
 
-        // Huge finite Double that overflows Int must also be flagged invalid.
-        model.draft.intervalMinutes = "1e20"
-        #expect(model.isIntervalInvalid)
+        // Huge finite Doubles that would overflow Int must return nil without crashing and show RN's validation alert.
+        for huge in ["1e20", "1e308", "99999999999999999999", "Infinity", "2,5,0", "0,5", ""] {
+            model.alertError = nil
+            model.draft.intervalMinutes = huge
+            #expect(model.draft.buildSchedule() == nil)
+            #expect(model.isIntervalInvalid)
+            await model.save {}
+            #expect(counter.count == 0)
+            #expect(model.alertError?.title == "Incomplete task")
+        }
+
+        // Largest whole-minute value whose milliseconds stay within Number.MAX_SAFE_INTEGER is accepted.
+        model.alertError = nil
+        model.draft.intervalMinutes = "150119987579"
+        #expect(!model.isIntervalInvalid)
+        #expect(model.draft.buildSchedule() == .interval(everyMilliseconds: 9_007_199_254_740_000))
     }
 }
