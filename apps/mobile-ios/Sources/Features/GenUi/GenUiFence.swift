@@ -104,8 +104,14 @@ enum GenUiFence {
                 segments.append(.markdown(text.substring(with: NSRange(location: markdownStart, length: lineStart - markdownStart)),
                                           sourceOffset: markdownStart))
             }
-            var body = text.substring(with: NSRange(location: bodyStart, length: bodyEnd - bodyStart))
-            if body.hasSuffix("\r\n") { body.removeLast(2) } else if body.hasSuffix("\n") { body.removeLast() }
+            // RN removes one trailing \r\n or \n (liveVisualBlocks.ts:214). Counted in UTF-16 units: in a Swift String \r\n is a
+            // single Character, so removing two Characters would eat a body character.
+            var bodyLength = bodyEnd - bodyStart
+            if bodyLength > 0, text.character(at: bodyStart + bodyLength - 1) == 0x0A {
+                bodyLength -= 1
+                if bodyLength > 0, text.character(at: bodyStart + bodyLength - 1) == 0x0D { bodyLength -= 1 }
+            }
+            let body = text.substring(with: NSRange(location: bodyStart, length: bodyLength))
             let size = body.utf8.count
             if cards >= budget.cards || bytes + size > budget.bytes {
                 segments.append(.markdown(text.substring(with: NSRange(location: lineStart, length: scan - lineStart)), sourceOffset: lineStart))
@@ -143,7 +149,8 @@ enum GenUiFence {
             longest = max(longest, run)
         }
         let fence = String(repeating: "`", count: max(3, longest + 1))
-        let info = language.filter { $0 != "`" && $0 != "\r" && $0 != "\n" }
+        // Unicode scalars, not Characters: \r\n is one Character and would pass a Character filter (RN liveVisualBlocks.ts:86).
+        let info = String(String.UnicodeScalarView(language.unicodeScalars.filter { $0 != "`" && $0 != "\r" && $0 != "\n" }))
         return "\(fence)\(info)\n\(code)\n\(fence)"
     }
 }
