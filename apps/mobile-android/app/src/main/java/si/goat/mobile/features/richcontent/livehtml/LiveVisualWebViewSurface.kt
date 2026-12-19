@@ -1,0 +1,507 @@
+package si.goat.mobile.features.richcontent.livehtml
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
+import android.graphics.Color as AndroidColor
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.os.Message
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import android.webkit.CookieManager
+import android.webkit.GeolocationPermissions
+import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import java.io.ByteArrayInputStream
+import kotlin.math.abs
+import si.goat.mobile.R
+import si.goat.mobile.ui.theme.GoatTheme
+
+private const val CHART_RUNTIME_ASSET_PATH = "live_visual/chart_runtime.js"
+
+@Volatile
+private var cachedChartRuntimeAsset: String? = null
+
+internal fun loadOfflineChartRuntimeAsset(context: Context): String {
+    cachedChartRuntimeAsset?.let { return it }
+    val loaded = runCatching {
+        context.applicationContext.assets.open(CHART_RUNTIME_ASSET_PATH).bufferedReader(Charsets.UTF_8).use {
+            it.readText()
+        }
+    }.getOrDefault("")
+    if (loaded.isNotEmpty()) {
+        cachedChartRuntimeAsset = loaded
+    }
+    return loaded
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+internal fun configureLiveVisualWebViewSettings(
+    webView: WebView,
+    fullscreen: Boolean,
+    overflowX: Boolean = false,
+) {
+    webView.settings.apply {
+        javaScriptEnabled = true
+        allowFileAccess = false
+        allowContentAccess = false
+        @Suppress("DEPRECATION")
+        allowFileAccessFromFileURLs = false
+        @Suppress("DEPRECATION")
+        allowUniversalAccessFromFileURLs = false
+        domStorageEnabled = false
+        @Suppress("DEPRECATION")
+        databaseEnabled = false
+        cacheMode = WebSettings.LOAD_NO_CACHE
+        mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+        javaScriptCanOpenWindowsAutomatically = false
+        setSupportMultipleWindows(false)
+        mediaPlaybackRequiresUserGesture = true
+    }
+    runCatching {
+        val cookieManager = CookieManager.getInstance()
+        cookieManager.setAcceptCookie(false)
+        cookieManager.setAcceptThirdPartyCookies(webView, false)
+    }
+    webView.setBackgroundColor(AndroidColor.TRANSPARENT)
+    webView.overScrollMode = if (fullscreen) View.OVER_SCROLL_ALWAYS else View.OVER_SCROLL_NEVER
+    webView.isVerticalScrollBarEnabled = fullscreen
+    webView.isHorizontalScrollBarEnabled = fullscreen || overflowX
+}
+
+internal fun openExternalHttpLink(context: Context, url: String): Boolean {
+    if (!isAllowedExternalHttpUrl(url)) return false
+    return runCatching {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            addCategory(Intent.CATEGORY_BROWSABLE)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+        true
+    }.getOrDefault(false)
+}
+
+/**
+ * Custom [WebView] enforcing inline vertical scroll lock (so the parent chat feed scrolls) while
+ * allowing horizontal drags for overflowing tables/charts, fullscreen scrolling, and native touch
+ * recency tracking for `goat/open-link` and `goat/follow-up`.
+ */
+@SuppressLint("ViewConstructor")
+private class LiveVisualPlatformWebView(
+    context: Context,
+    var fullscreenMode: Boolean,
+) : WebView(context) {
+    var overflowX: Boolean = false
+    var lastTouchEndAtMs: Long = 0L
+
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private var downX = 0f
+    private var downY = 0f
+
+    override fun scrollTo(x: Int, y: Int) {
+        if (!fullscreenMode) {
+            super.scrollTo(x, 0)
+        } else {
+            super.scrollTo(x, y)
+        }
+    }
+
+    override fun overScrollBy(
+        deltaX: Int,
+        deltaY: Int,
+        scrollX: Int,
+        scrollY: Int,
+        scrollRangeX: Int,
+        scrollRangeY: Int,
+        maxOverScrollX: Int,
+        maxOverScrollY: Int,
+        isTouchEvent: Boolean,
+    ): Boolean {
+        val clampedDeltaY = if (fullscreenMode) deltaY else 0
+        val clampedMaxOverScrollY = if (fullscreenMode) maxOverScrollY else 0
+        return super.overScrollBy(
+            deltaX,
+            clampedDeltaY,
+            scrollX,
+            if (fullscreenMode) scrollY else 0,
+            scrollRangeX,
+            if (fullscreenMode) scrollRangeY else 0,
+            maxOverScrollX,
+            clampedMaxOverScrollY,
+            isTouchEvent,
+        )
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_UP) {
+            lastTouchEndAtMs = System.currentTimeMillis()
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = event.x
+                downY = event.y
+                if (fullscreenMode) {
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                }
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                if (fullscreenMode) {
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                } else {
+                    val dx = abs(event.x - downX)
+                    val dy = abs(event.y - downY)
+                    if (overflowX && dx > touchSlop && dx > dy) {
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                    } else if (dy > touchSlop && dy >= dx) {
+                        parent?.requestDisallowInterceptTouchEvent(false)
+                    }
+                }
+            }
+
+            MotionEvent.ACTION_UP,
+            MotionEvent.ACTION_CANCEL,
+            -> {
+                if (!fullscreenMode) {
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                }
+            }
+        }
+        return super.onTouchEvent(event)
+    }
+}
+
+private class LiveVisualJsBridge(
+    private val mainHandler: Handler,
+    private val onRawMessage: (String) -> Unit,
+) {
+    @JavascriptInterface
+    fun postMessage(raw: String) {
+        mainHandler.post { onRawMessage(raw) }
+    }
+}
+
+@Composable
+internal fun LiveVisualWebViewSurface(
+    html: String,
+    isFinal: Boolean,
+    title: String,
+    theme: MobileHtmlRenderTheme,
+    fullscreen: Boolean,
+    compact: Boolean,
+    visible: Boolean,
+    onReady: ((Int) -> Unit)? = null,
+    onHeightChange: ((Int, Boolean) -> Unit)? = null,
+    onError: ((LiveVisualRuntimeError) -> Unit)? = null,
+    onFollowUp: ((String, String?) -> Unit)? = null,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+
+    val latestOnReady by rememberUpdatedState(onReady)
+    val latestOnHeightChange by rememberUpdatedState(onHeightChange)
+    val latestOnError by rememberUpdatedState(onError)
+    val latestOnFollowUp by rememberUpdatedState(onFollowUp)
+
+    val bridgeSecret = remember { generateBridgeSecret() }
+    val initialTheme = remember { createGoatVizThemePayload(theme) }
+    val themeScript = remember(theme) { buildGoatVizThemeInjectScript(theme) }
+    val visibilityScript = remember(visible) { buildLiveVisualVisibilityScript(visible) }
+    val latestThemeScript by rememberUpdatedState(themeScript)
+    val latestVisibilityScript by rememberUpdatedState(visibilityScript)
+
+    var generation by remember { mutableIntStateOf(0) }
+    var ready by remember { mutableStateOf(false) }
+    var overflowX by remember { mutableStateOf(false) }
+    val webViewHolder = remember { arrayOfNulls<LiveVisualPlatformWebView>(1) }
+
+    val patchController = remember(scope, context) {
+        LiveVisualPatchController(
+            scope = scope,
+            chartRuntimeLoader = { loadOfflineChartRuntimeAsset(context) },
+            processTerminatedMessage = context.getString(R.string.rich_live_visual_process_terminated),
+            onEvaluateScript = { script ->
+                webViewHolder[0]?.evaluateJavascript(script, null)
+            },
+        )
+    }
+
+    val shellHtml = remember(bridgeSecret, initialTheme, fullscreen, compact, generation) {
+        buildLiveVisualBootstrapShell(
+            bridgeSecret = bridgeSecret,
+            initialTheme = initialTheme,
+            fullscreen = fullscreen,
+            options = MobileLiveVisualShellOptions(compact = compact),
+        )
+    }
+
+    LaunchedEffect(html, isFinal) {
+        patchController.updateContent(html = html, isFinal = isFinal)
+    }
+
+    LaunchedEffect(themeScript) {
+        patchController.updateThemeScript(themeScript)
+    }
+
+    LaunchedEffect(visibilityScript) {
+        patchController.updateVisibilityScript(visibilityScript)
+    }
+
+    DisposableEffect(patchController) {
+        onDispose {
+            patchController.dispose()
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        key(generation) {
+            var pendingRevealCancelled = remember(generation) { false }
+
+            DisposableEffect(generation) {
+                onDispose {
+                    pendingRevealCancelled = true
+                    val existing = webViewHolder[0]
+                    webViewHolder[0] = null
+                    if (existing != null) {
+                        runCatching {
+                            existing.removeJavascriptInterface(LIVE_VISUAL_ANDROID_BRIDGE_NAME)
+                            existing.stopLoading()
+                            existing.loadUrl(LIVE_VISUAL_BASE_URL)
+                            existing.clearHistory()
+                            existing.removeAllViews()
+                            existing.destroy()
+                        }
+                    }
+                }
+            }
+
+            AndroidView(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .alpha(if (ready) 1f else 0f)
+                    .semantics { contentDescription = title },
+                factory = { viewContext ->
+                    val webView = LiveVisualPlatformWebView(viewContext, fullscreenMode = fullscreen)
+                    webView.contentDescription = title
+                    configureLiveVisualWebViewSettings(webView, fullscreen = fullscreen, overflowX = false)
+
+                    fun scheduleDoubleFrameReveal() {
+                        if (ready || pendingRevealCancelled) return
+                        webView.postOnAnimation {
+                            if (pendingRevealCancelled) return@postOnAnimation
+                            webView.postOnAnimation {
+                                if (!pendingRevealCancelled) {
+                                    ready = true
+                                }
+                            }
+                        }
+                    }
+
+                    val defaultErrorMessage = viewContext.getString(R.string.rich_live_visual_render_error)
+                    val bridge = LiveVisualJsBridge(mainHandler) { raw ->
+                        val message = parseLiveVisualBridgeMessage(raw, bridgeSecret, defaultErrorMessage)
+                            ?: return@LiveVisualJsBridge
+                        when (message) {
+                            is LiveVisualBridgeMessage.Ready -> {
+                                scheduleDoubleFrameReveal()
+                                latestOnReady?.invoke(message.height)
+                            }
+
+                            is LiveVisualBridgeMessage.Size -> {
+                                scheduleDoubleFrameReveal()
+                                latestOnHeightChange?.invoke(message.height, message.isFinal)
+                            }
+
+                            is LiveVisualBridgeMessage.Overflow -> {
+                                overflowX = message.x
+                                webView.overflowX = message.x
+                                webView.isHorizontalScrollBarEnabled = fullscreen || message.x
+                            }
+
+                            is LiveVisualBridgeMessage.Error -> {
+                                latestOnError?.invoke(
+                                    LiveVisualRuntimeError(
+                                        kind = message.kind,
+                                        message = message.message,
+                                        line = message.line,
+                                    ),
+                                )
+                            }
+
+                            is LiveVisualBridgeMessage.OpenLink -> {
+                                if (isRecentNativeTouch(webView.lastTouchEndAtMs)) {
+                                    openExternalHttpLink(viewContext, message.href)
+                                }
+                            }
+
+                            is LiveVisualBridgeMessage.FollowUp -> {
+                                if (isRecentNativeTouch(webView.lastTouchEndAtMs)) {
+                                    latestOnFollowUp?.invoke(message.prompt, message.title)
+                                }
+                            }
+                        }
+                    }
+                    webView.addJavascriptInterface(bridge, LIVE_VISUAL_ANDROID_BRIDGE_NAME)
+
+                    webView.webChromeClient = object : WebChromeClient() {
+                        override fun onPermissionRequest(request: PermissionRequest) {
+                            request.deny()
+                        }
+
+                        override fun onGeolocationPermissionsShowPrompt(
+                            origin: String,
+                            callback: GeolocationPermissions.Callback,
+                        ) {
+                            callback.invoke(origin, false, false)
+                        }
+
+                        override fun onCreateWindow(
+                            view: WebView,
+                            isDialog: Boolean,
+                            isUserGesture: Boolean,
+                            resultMsg: Message?,
+                        ): Boolean {
+                            val extraUrl = view.hitTestResult.extra
+                            if (isUserGesture &&
+                                isRecentNativeTouch(webView.lastTouchEndAtMs) &&
+                                extraUrl != null &&
+                                isAllowedExternalHttpUrl(extraUrl)
+                            ) {
+                                openExternalHttpLink(viewContext, extraUrl)
+                            }
+                            return false
+                        }
+                    }
+
+                    webView.webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(
+                            view: WebView,
+                            request: WebResourceRequest,
+                        ): Boolean {
+                            val targetUrl = request.url?.toString().orEmpty()
+                            if (shouldAllowLiveVisualNavigation(targetUrl, isTopFrame = request.isForMainFrame)) {
+                                return false
+                            }
+                            if (request.isForMainFrame &&
+                                request.hasGesture() &&
+                                isRecentNativeTouch(webView.lastTouchEndAtMs) &&
+                                isAllowedExternalHttpUrl(targetUrl)
+                            ) {
+                                openExternalHttpLink(viewContext, targetUrl)
+                            }
+                            return true
+                        }
+
+                        override fun shouldInterceptRequest(
+                            view: WebView,
+                            request: WebResourceRequest,
+                        ): WebResourceResponse? {
+                            val targetUrl = request.url?.toString().orEmpty()
+                            if (isBlockedSandboxEgressUrl(targetUrl)) {
+                                return WebResourceResponse(
+                                    "text/plain",
+                                    "utf-8",
+                                    403,
+                                    "Blocked",
+                                    emptyMap(),
+                                    ByteArrayInputStream(ByteArray(0)),
+                                )
+                            }
+                            return null
+                        }
+
+                        override fun onPageFinished(view: WebView, url: String?) {
+                            patchController.onShellLoaded(
+                                themeScript = latestThemeScript,
+                                visibilityScript = latestVisibilityScript,
+                            )
+                        }
+
+                        override fun onRenderProcessGone(
+                            view: WebView,
+                            detail: RenderProcessGoneDetail,
+                        ): Boolean {
+                            val fatalError = patchController.onRenderProcessGone()
+                            if (fatalError != null) {
+                                latestOnError?.invoke(fatalError)
+                            } else {
+                                pendingRevealCancelled = true
+                                ready = false
+                                overflowX = false
+                                generation = patchController.generation
+                            }
+                            return true
+                        }
+                    }
+
+                    webViewHolder[0] = webView
+                    webView.loadDataWithBaseURL(
+                        LIVE_VISUAL_BASE_URL,
+                        shellHtml,
+                        "text/html",
+                        "utf-8",
+                        null,
+                    )
+                    webView
+                },
+                update = { view ->
+                    view.fullscreenMode = fullscreen
+                    view.overflowX = overflowX
+                    view.isHorizontalScrollBarEnabled = fullscreen || overflowX
+                },
+            )
+        }
+
+        if (!ready) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(24.dp),
+                    strokeWidth = 2.dp,
+                    color = GoatTheme.colors.foregroundMuted,
+                )
+            }
+        }
+    }
+}
