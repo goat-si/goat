@@ -115,3 +115,214 @@ Independent plan audit, Codex `gpt-6.1-terra` (xhigh), round 1 on the plan above
   unchanged (the Go node is unsigned under the same off switch).
 - P2 Intel macOS standalone: documented as not supported. P2 bash 3.2 empty array: fixed in `build-pen-rust.sh`. P2
   explicit negatives and supply-chain criteria: added above (no new actions, pinned tools only, no expressions in `run:`).
+
+## Decisions
+
+1. **One builder, its own cargo invocation.** `scripts/release/build-pen-rust.sh` is the only way a release builds
+   goat2-pen-rust: `GOAT2_PEN_VERSION=<version> cargo [build|zigbuild|xwin build] --release --locked -p goat2-pen-cli --bin
+   goat2-pen-rust`, then a `pen <version>` check wherever the binary runs. Building it apart from the host binaries keeps
+   their feature resolution, so the host bytes do not change with this lane. `GOAT2_PEN_BIN` and the Go build are untouched.
+2. **Required in bundles, optional for installers.** Packagers and the release verifier check
+   `releaseServerArchiveEntries` (= `requiredServerArchiveEntries` + goat2-pen-rust) and the desktop trees. The installer
+   and host-updater contract (`requiredServerArchiveEntries`, `install-goat2-server.{sh,ps1}`, `server_archive.rs`) stays,
+   so an archive from before this lane still installs and rolls back; both installers and the macOS stable copy take the
+   whole archive folder, so goat2-pen-rust lands beside goat2-host.
+3. **Where the host finds it.** `pen_binary_for` looks beside `current_exe()` first: `Contents/Resources/bin` (macOS app),
+   `resources/bin` (Linux tarball, Windows NSIS), the version folder (server installs, and the macOS service's stable copy
+   of it). Every bundle now puts goat2-pen-rust there. No resolution change was needed.
+4. **Missing or not running is said, not hidden** (host gap found by the trace). `host_status.penImpl.blocked` is
+   `binaryMissing` (no executable: Pen stays off, as before) or `notRunning` (no healthy Rust daemon yet: starting, failed,
+   or waiting on a Go daemon or service); the Labs row says so instead of "This machine runs the Rust version of Pen".
+   Health comes from the supervisor's `publish` (Healthy only after the checked probe passed for a Rust daemon), and a
+   watch in `goat2-mesh` makes the `host_status` feed resend on a change.
+5. **Windows updater.** `resources\bin\goat2-pen-rust.exe` joins the owned sidecars the update helper ends, or a running
+   Rust daemon would block an update.
+6. **Standalone installers** packaging the release's own binaries (glibc 2.28, signed), with `SHA256SUMS-rust` and
+   `NOTICE-rust` beside the untouched Go files. Install and `--up` only; `--join`/`--login` are refused (4a-1 open gap 2).
+7. **Dry-run gate unchanged.** `prepare` keeps refusing a commit that is not on `goat2` or lacks a green `lane=full` run,
+   dry runs included (owner decision 2026-12-03). The dry run therefore runs after the merge, on the merged commit.
+
+## Changes per caller
+
+| Caller | goat2-pen-rust |
+|---|---|
+| `goat2-release.yml` `desktop_mac` | built natively (`MACOSX_DEPLOYMENT_TARGET=13.0`), `GOAT2_PEN_RUST_BIN` to `build-dev-app.sh`, which signs it with the app (Developer ID, hardened runtime, timestamp), checks team, runtime and `pen <version>`; `package-mac-release.ts` refuses an app without it signed and hardened before notarizing and copies it into the server archive; `verify-release-artifacts.ts mac` codesign and Mach-O checks it in the DMG, ZIP and archive |
+| `goat2-release.yml` `host_xbuild` | built in part `all` (linux-arm64, zigbuild glibc 2.28) and `aux` (Windows, cargo-xwin, static CRT, same CC); checked for build paths and dynamic CRT, shipped in the part tarball |
+| `goat2-release.yml` `desktop_other` | native build when not prebuilt (zigbuild on Linux); unpack requires it; packaged into `resources/bin` and the server archive; verified (ELF/PE arch, mode, `pen <version>`, forbidden imports, Linux glibc floor audit); installed Windows smoke runs both nodes' `version` |
+| `goat2-release.yml` `verify_linux_old_distro` | both nodes print `pen <version>` on Ubuntu 22.04 in the archive and the tarball; goat2-pen-rust needs no `GLIBC_` newer than 2.28 |
+| `goat2-windows-release.yml` | same as `host_xbuild` (`aux`) and `desktop_other` (Windows); SignPath signs it with the first-party set |
+| `ci.yml` `warm-windows-xbuild-cache` | the Build step stays byte-identical to the release cross-build's (`VERSION: 0.0.0-warm-xbuild-cache`), so the cache also covers goat2-pen-cli's dependencies |
+| `scripts/build-dev-app.sh` | Nightly/Stable: `GOAT2_PEN_RUST_BIN` or a build through the script; Dev bundles neither node, as before |
+| `scripts/build-goat2-server-archive.sh` | built for this machine into `target/release` |
+
+## Dry-run checklist
+
+Preconditions (owner): the branch merged to `goat2`, a green `lane=full` CI run on that commit (`scripts/ci-full.sh <sha>`),
+then `node scripts/goat2-release.ts --sha <sha> --channel nightly --dry-run --push`. With `GOAT2_SIGNPATH_ENABLED` on,
+`goat2-pen-rust.exe` must first be in SignPath's live `windows-binaries` configuration. Nothing else is manual. What to
+look for, per job:
+
+- `prepare`: passes (ancestry and full CI). A refusal here is the gate, not this lane.
+- `desktop_mac`: step "Build Rust Pen 2 node (goat2-pen-rust darwin arm64)" ends with
+  `build-pen-rust.sh: built .../target/release/goat2-pen-rust (host, pen <version>, release channel, <N> bytes, version
+  checked)`. "Build signed macOS application" prints `==> goat2-pen-rust` only when `GOAT2_PEN_RUST_BIN` is missing (it must
+  not appear) and passes its codesign, team, hardened-runtime and `pen <version>` checks. "Package, sign, and notarize"
+  passes (it refuses an app without a signed, hardened goat2-pen-rust before notarizing). Report
+  `reports/verify-mac-arm64.json` lists `Contents/Resources/bin/goat2-pen-rust Mach-O arm64` and its codesign for the DMG and
+  the ZIP, `goat2-host-darwin-arm64.tar.gz: goat2-pen-rust` codesign, and `goat2-pen-rust version (pen <version>)`.
+- `host_xbuild` (lidge on): parts `linux-arm64 (all)`, `win-x64 (aux)`, `win-arm64 (aux)` print
+  `build-pen-rust.sh: built .../goat2-pen-rust[.exe] (<triple>, pen <version>, ..., cross build, version checked by the bundle
+  verifiers)`; "Check and bundle the host binaries" prints `goat2-pen-rust.exe imports: ...` with no dynamic CRT, and the
+  part's `SHA256SUMS` lists goat2-pen-rust.
+- `desktop_other` (each leg): "Build Rust Pen 2 node (goat2-pen-rust)" (native legs) or "Unpack the cross-built host
+  binaries" passing its goat2-pen-rust check; "Verify platform desktop and server release" passes; report
+  `reports/verify-<key>.json` lists `resources/bin/goat2-pen-rust` (ELF/PE arch), `goat2-pen-rust version (pen <version>)`
+  for the server archive (and the Linux tarball), and on Windows the forbidden-import audit of
+  `resources/bin/goat2-pen-rust.exe` and `goat2-pen-rust.exe`. Windows legs print `installed goat2-pen.exe: pen <version>`
+  and `installed goat2-pen-rust.exe: pen <version>`.
+- `verify_linux_old_distro` (x64, arm64): prints `.../goat2-pen-rust: pen <version>` for the archive and the tarball, and
+  `.../goat2-pen-rust needs GLIBC_2.<n>` with n <= 28.
+- With SignPath on, `goat2-windows-release.yml` legs: "Count the SignPath signatures" reports 3/3 (the binaries part
+  includes goat2-pen-rust.exe), and the handoff manifest lists the assets.
+- `assemble`: passes; `SHA256SUMS` covers the archives and installers (goat2-pen-rust rides inside them).
+- Sizes: the `build-pen-rust.sh` lines give the binary size per platform; compare the archive and installer sizes with the
+  previous Nightly's.
+
+## Sizes (release size added)
+
+Measured on Linux x64 (rustc 1.95.0, `strip = "symbols"`, `CARGO_PROFILE_RELEASE_LTO=false` as Nightly builds; Stable keeps
+thin LTO, so its binary should be somewhat smaller):
+
+| | raw | gzip -6 (tar.gz, zip) | xz -6 (close to NSIS LZMA, DMG) |
+|---|---|---|---|
+| goat2-pen (Go, for reference) | 12.4 MB | 5.0 MB | 3.8 MB |
+| **goat2-pen-rust (added)** | **22.4 MB** | **9.2 MB** | **6.0 MB** |
+
+Each platform ships it twice (desktop bundle and server archive), so a platform's two downloads grow by about 9 MB each
+(server archive, Linux tarball, macOS ZIP) or about 6 MB (Windows installer, macOS DMG), and the installed app by 22 MB.
+That is more than a few MB on every platform, for one reason: goat2-pen-rust is the whole Rust Pen node in one
+executable (daemon, all client verbs, account flows, the dashboard assets, and `relay serve` with its TLS and ACME
+stack), statically linking its Rust dependencies (tokio, hyper, rustls with ring), next to a Go node that ships the same
+features in 12.4 MB. macOS arm64 and Windows were not built here: the dry run's `build-pen-rust.sh: built ... (<N> bytes)`
+lines give their sizes. Shrinking it (thin LTO on Nightly, `opt-level = "s"` for the package, as the macOS host build
+does) is a follow-up, not part of this lane.
+
+## Verification
+
+Commits on top of `goat2` `fd9213187`: `b36dbd8f5` (release packaging), `aafcf6faa` (host status), `6e1bb1d1b` (installers,
+C-1, fixtures, docs), `dae11cba4` (line ratchet), `c9cbfe529` (review P2s), `fc4bc9fcd` (fmt), `5dd34e77b` (builder test), and
+this devlog commit. Observed on Linux x64 (Ubuntu 24.04, 4 cores, 15 GB, rustc 1.95.0, Node 26.12.1, Go 1.26.0):
+
+- `node --test scripts/release/*.test.ts`: 277 tests, 269 passed, 0 failed, 8 skipped (Windows-only, no `pwsh`, no local
+  Nightly scratch binaries). New or changed: `verify-desktop-pen` (both nodes; missing, non-executable, wrong arch, `pen
+  dev`), `windows-signing` (goat2-pen-rust.exe in the SignPath set), `signpath-workflows` (the cross-build step runs
+  `build-pen-rust.sh` with `GOAT2_PEN_VERSION` in the aux/all parts, checks and bundles it, refuses it missing, leaking a
+  build path or importing the dynamic CRT, and the leg's unpack requires it; actionlint over the three workflows),
+  `package-mac-release` (an app without a signed, hardened goat2-pen-rust is refused before notarization),
+  `verify-release-artifacts`, `verify-mac-compile-cache`, `build-pen-rust` (stamped version, `pen dev` refused, argument checks).
+  Locally, bash's remote-shell rule makes `node --test` children read this machine's `~/.bashrc`, which re-orders PATH, so
+  the suite ran with a preload giving spawned shells an empty HOME (not committed; CI runners have no such file), except
+  `fetch-server-runtime.test.ts` (3 passed), which ran without it because the preload stalls its unzip step.
+- `node --test scripts/goat2-release.test.ts`: 18 passed, 0 failed. `scripts/mobile-paired-e2e.test.ts`: 39 passed.
+  `apps/desktop` `node --test src/updates/windowsUpdateInstaller.test.ts`: 43 passed.
+- `actionlint` 1.7.11 (the pinned CI version) with shellcheck 0.9.0 on `goat2-release.yml`, `goat2-windows-release.yml`,
+  `ci.yml`: no findings. `shellcheck` on the new and changed shell scripts: no warnings.
+- `cargo test --locked --no-fail-fast -p goat2-contracts -p goat2-mesh -p goat2-host-mesh`: 1508 passed, 0 failed, 1 ignored.
+  `cargo test --locked -p goat2-host-ws --lib`: 553 passed, 0 failed, 1 ignored. `cargo clippy --locked -p goat2-contracts
+  -p goat2-mesh -p goat2-host-mesh -p goat2-host-ws --all-targets -- -D warnings`: exit 0. `cargo check --locked -p goat2-host
+  --lib --tests`: exit 0. `cargo fmt --all -- --check`: exit 0. `GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts --test
+  generated` regenerated `PenImplBlocked.ts`, `PenImplStatus.ts` and `HostFrame.schema.json`.
+- `apps/web` `vitest run src/settings/machines src/settings/MachinesSettingsPage.test.tsx`: 9 files, 65 tests passed.
+  `pnpm --filter @goat2/web typecheck` and `pnpm --filter @goat2/contracts-rs typecheck`: exit 0.
+  `node scripts/check-web-i18n.ts`: 9 languages, 11847 keys, 0 missing, 0 problems.
+- `node scripts/check-ratchets.ts`: exit 0 (`file-lines-over-1000` 0/0, `goat2-host-src-lines` 14327/14339).
+  `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings. `python3 scripts/check-layers.py --manifests`: 0 violations.
+- `pen/scripts/installcheck-rust.sh` (with a `0.0.0-check` goat2-pen-rust): all six checks passed.
+- `scripts/build-goat2-server-archive.sh <scratch> --version 0.1.0-nightly.20261219.42 --channel nightly` (run with
+  `CI=1` to pass the machine-readiness gate, see below, and `CARGO_PROFILE_RELEASE_LTO=false`): built the archive (host
+  83 min, goat2-pen-rust 19 min at 2 jobs). Its own verify passed every Pen check (`goat2-pen` and `goat2-pen-rust` present,
+  `runtime-manifest.json` binaries, both `version (pen 0.1.0-nightly.20261219.42)`), and failed on six problems that are not
+  this lane's: the glibc floor of every Rust binary (this script builds with the machine's glibc 2.39, the release uses
+  zigbuild for 2.28; goat2-pen-rust is flagged with goat2-host, goat2, the bridge and the screen cell, which shows the
+  floor audit covers it) and `bundled release-public-key.pem mismatch (expected ..., got absent)` from `--host-only` mode.
+
+Linux transcript (paths shortened; the archive from the run above; HOME and GOAT2_PEN_HOME on a scratch folder; a
+`pen/internal/relaytest` stand-in on loopback, so no node reached a real relay):
+
+```text
+$ sha256sum -c SHA256SUMS
+goat2-host-linux-x64.tar.gz: OK
+$ ls -l goat2-pen goat2-pen-rust
+-rwxr-xr-x 12374178 goat2-pen
+-rwxr-xr-x 22356808 goat2-pen-rust
+$ goat2-pen version
+pen 0.1.0-nightly.20261219.42
+$ goat2-pen-rust version
+pen 0.1.0-nightly.20261219.42
+$ runtime-manifest.json binaries
+['goat2-host', 'goat2', 'goat2-acp-mcp-bridge', 'goat2-screen-cell', 'goat2-pen', 'goat2-pen-rust']
+$ GOAT_PEN_IMPL=rust goat2-pen-rust up --foreground --relay <stand-in> --name live
+goat2-pen-rust daemon answers
+status: impl=rust version=0.1.0-nightly.20261219.42
+$ goat2-pen-rust ls
+NAME              NODE      ...  PATH   LAST SEEN         ADMITTED BY
+live (this node)  <node>    ...  relay  uplink anonymous  (founder)
+$ goat2-pen-rust yield
+(exit 0)
+goat2-pen-rust up --foreground exited 0
+down marker: absent (yield, not down)
+$ goat2-pen up --foreground --relay <stand-in>      (Go takes the same home back)
+goat2-pen daemon answers
+status: impl=(none: Go) version=0.1.0-nightly.20261219.42
+$ goat2-pen ls
+live (this node)  <same node, same fingerprint>  ...  (founder)
+$ goat2-pen down
+stopped pen
+```
+
+Host checks with the archive's goat2-host on Dev scratch homes:
+
+- `node scripts/mobile-paired-e2e.ts --platform none --pen rust --host-bin <archive>/goat2-host --pen-bin
+  target/release/goat2-dev-pen-rust`: exit 0, `pen rust (status impl rust, version dev)`, seeded 7 threads, invite minted;
+  the same with the default `--pen go`: exit 0, `pen go (status impl go)` (C-1, both modes).
+- Labs setting without the binary: a scratch `.goat2-dev` with `settings.json` `penImpl: rust`, no `GOAT_PEN_IMPL`, and a bin
+  folder without goat2-dev-pen-rust: `host_status.penImpl = {"active":"rust","source":"setting","blocked":"binaryMissing"}`,
+  the log says `pen impl rust requested, goat2-dev-pen-rust not found` and `Pen stays off for this host`, no control socket,
+  no Go node started.
+
+Machine readiness: `scripts/disk-preflight.sh` reported 201 GB free (ok); its `dev-machine-check.sh` refused the machine
+because kache is not installed (no rustc-wrapper) and OpenSSL headers are missing (neither build needs openssl-sys). Lanes
+may not install kache or edit cargo config, so every build here ran without kache, at `CARGO_BUILD_JOBS=2`.
+
+## Review
+
+- Plan audit (A), Codex `gpt-6.1-terra` xhigh: round 1 FAIL (3 P1, 3 P2), round 2 FAIL (1 P1: Spawn is not running), round
+  3 PASS after `blocked: notRunning` was tied to the supervisor's Healthy state. Details in "Audit (A)" above.
+- Code review, Codex `gpt-6.1-terra` xhigh, round 1 on `dae11cba4`: APPROVE, 0 P0, 0 P1, 4 P2 (Windows
+  drive-letter `--out`, `grep --` in installcheck, `build-rust.sh` removing other targets' archives, `install-rust.ps1` not
+  failing on a failed `up`), all fixed in `c9cbfe529`. No round 2 (none needed).
+
+NOT RUN: the macOS and Windows release legs, signing, notarization and SignPath (no Mac or Windows here); the dry run gives
+their proof (checklist above).
+NOT RUN: `pen/scripts/installcheck-rust.ps1` and `install-rust.ps1` (no Windows or pwsh here).
+NOT RUN: a cross build of goat2-pen-rust with cargo-zigbuild (linux-arm64, glibc 2.28) or cargo-xwin (Windows) here.
+NOT RUN: the Ubuntu 22.04 job's new steps (they run in the release workflow).
+NOT RUN: `scripts/build-dev-app.sh` (macOS only).
+NOT RUN: a desktop app with the Labs switch on a real Mac, Linux or Windows install (the next Nightly).
+NOT RUN: `pen/scripts/installcheck.sh` (Go installers and `build.sh` are unchanged).
+NOT RUN: the full workspace Rust suite, `goat2-host` tests (`cargo check -p goat2-host --lib --tests` only), `ci.yml lane=full`.
+NOT RUN: Stable's thin-LTO size of goat2-pen-rust.
+
+## Open Gaps
+
+1. Owner: with SignPath on, add `<include path="goat2-pen-rust.exe" />` to the live `windows-binaries` configuration before
+   the first signed run.
+2. Owner: publishing `install-rust.{sh,ps1}` and `dl/<version>/goat2-pen-rust-*` to the download relay (`pen/scripts/build-rust.sh`
+   with the release's binaries), a step outside this repository.
+3. `install-rust` refuses `--join` and `--login` until goat2-pen-rust starts its daemon itself (4a-1 open gap 2).
+4. `scripts/build-goat2-server-archive.sh` cannot pass its own verify on a machine newer than glibc 2.28, and its
+   `--host-only` verify reports the desktop key as absent; both predate this lane.
+5. The release script tests (`scripts/release/*.test.ts`) are not run by any `ci.yml` job by name, before and after this lane.
+6. Not done here, same treatment as goat2-pen elsewhere: the computer-use exclusion list (`goat2-host-cua`
+   `GOAT_EXCLUDED_EXECUTABLES`) and the macOS `~/.local/bin` CLI shims do not name goat2-pen-rust.
+7. goat2-pen-rust adds about 9 MB per compressed download; thin LTO or `opt-level = "s"` on Nightly could shrink it.
