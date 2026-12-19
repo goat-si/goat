@@ -21,13 +21,14 @@ const val MAX_TABLE_COLUMNS: Int = 12
 const val MAX_TABS: Int = 12
 const val MAX_COMPUTED_SOURCES: Int = 16
 const val MAX_IDENTIFIER_CHARS: Int = 64
-const val MAX_RELATIVE_PATH_CHARS: Int = 512
+const val MAX_RELATIVE_PATH_BYTES: Int = 512
+const val MAX_RELATIVE_PATH_CHARS: Int = MAX_RELATIVE_PATH_BYTES
 const val MAX_OPEN_FILE_LINE: Int = 1_000_000
 const val MAX_GRID_COLUMNS: Int = 4
 const val MAX_HEADING_LEVEL: Int = 3
 
-/** Maximum JSON container nesting depth enforced by the strict JSON reader (valid depth-8 cards reach at most 33). */
-const val MAX_JSON_DEPTH: Int = 64
+/** Maximum JSON container nesting depth enforced by the JSON reader (matches `serde_json`'s recursion limit of 128). */
+const val MAX_JSON_DEPTH: Int = 128
 const val MAX_INTERPOLATED_CHARS: Int = 8_192
 
 /**

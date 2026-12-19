@@ -33,20 +33,50 @@ class GenUiBoundsAndEgressTest {
             "See //evil.example for details",
             "Go //localhost:8080/a",
             "Go //[::1]/a",
-            "\u00a0//evil.example/a",
-            // ECMAScript \s (RN validate.ts:130) also matches these; java.util.regex \s does not.
-            "\ufeff//evil.example/a",
-            "\u1680//evil.example/a",
-            "\u2003//evil.example/a",
-            "\u2028//evil.example/a",
-            "\u202f//evil.example/a",
-            "\u3000//evil.example/a",
+            "//localhost\u0130",
+            "//localhost\u212A",
         )
 
         // Check every marker in card title
         for (marker in markers) {
             val res = parseGenUiCard("""{"version":1,"cardId":"eg","title":${q(marker)},"root":{"type":"divider","id":"d"}}""")
             assertEquals("marker <$marker> in title", "egress_or_script_blocked", (res as GenUiParseResult.Failure).code)
+        }
+
+        // N16-201: for every one of the 14 markers, uppercasing an ASCII letter or placing a
+        // non-ASCII case-folding neighbour (U+0130, U+212A) after it still rejects.
+        assertEquals(14, EGRESS_AND_SCRIPT_MARKERS.size)
+        for (marker in EGRESS_AND_SCRIPT_MARKERS) {
+            val letterIdx = marker.indexOfFirst { it in 'a'..'z' }
+            assertTrue("marker <$marker> should contain an ASCII letter", letterIdx >= 0)
+            val upperOne = marker.substring(0, letterIdx) +
+                marker[letterIdx].uppercaseChar() +
+                marker.substring(letterIdx + 1)
+            for (variant in listOf(upperOne, marker + "\u0130", marker + "\u212A")) {
+                val res = parseGenUiCard("""{"version":1,"cardId":"eg","title":${q(variant)},"root":{"type":"divider","id":"d"}}""")
+                assertTrue("Expected failure for <$variant>, got $res", res is GenUiParseResult.Failure)
+                assertEquals("variant <$variant>", "egress_or_script_blocked", (res as GenUiParseResult.Failure).code)
+            }
+        }
+
+        // N16-201 / N16-206: contract has_protocol_relative_url uses ASCII boundary only
+        // (' ', '\t', '\n', '\r', '(', '"', '\'', '='). Non-ASCII whitespace and U+001C..U+001F
+        // before //evil.example are accepted under the contract.
+        val acceptedNonAsciiAndControlBoundaries = listOf(
+            "\\u00A0//evil.example/a",
+            "\\uFEFF//evil.example/a",
+            "\\u1680//evil.example/a",
+            "\\u2003//evil.example/a",
+            "\\u2028//evil.example/a",
+            "\\u202F//evil.example/a",
+            "\\u3000//evil.example/a",
+            "\\u001C//evil.example/a",
+            "\\u001D//evil.example/a",
+            "\\u001E//evil.example/a",
+            "\\u001F//evil.example/a",
+        )
+        for (escapedTitle in acceptedNonAsciiAndControlBoundaries) {
+            assertOk("""{"version":1,"cardId":"eg","title":"$escapedTitle","root":{"type":"divider","id":"d"}}""")
         }
 
         // Check representative marker across every string-bearing field class
@@ -106,10 +136,10 @@ class GenUiBoundsAndEgressTest {
         assertOk("""{"version":1,"cardId":"c","bindings":[${bindingEntries(128)}],"root":{"type":"divider","id":"d"}}""")
         assertCode("too_many_bindings", """{"version":1,"cardId":"c","bindings":[${bindingEntries(129)}],"root":{"type":"divider","id":"d"}}""")
 
-        // submit_form.fields 128 vs 129
+        // submit_form.fields 128 vs 129 (contract validate.rs:615 uses collection_too_large)
         fun fieldNames(n: Int) = (1..n).joinToString(",") { "\"f$it\"" }
         assertOk("""{"version":1,"cardId":"c","intents":{"s":{"kind":"submit_form","fields":[${fieldNames(128)}]}},"root":{"type":"divider","id":"d"}}""")
-        assertCode("invalid_intent", """{"version":1,"cardId":"c","intents":{"s":{"kind":"submit_form","fields":[${fieldNames(129)}]}},"root":{"type":"divider","id":"d"}}""")
+        assertCode("collection_too_large", """{"version":1,"cardId":"c","intents":{"s":{"kind":"submit_form","fields":[${fieldNames(129)}]}},"root":{"type":"divider","id":"d"}}""")
 
         // StringList 100 vs 101
         fun strItems(n: Int) = (1..n).joinToString(",") { "\"s\"" }
@@ -157,9 +187,14 @@ class GenUiBoundsAndEgressTest {
         assertOk("""{"version":1,"cardId":"c","bindings":[{"kind":"computed","targetKey":"t","op":"count","sourceKeys":[${fieldNames(16)}]}],"root":{"type":"divider","id":"d"}}""")
         assertCode("invalid_computed_sources", """{"version":1,"cardId":"c","bindings":[{"kind":"computed","targetKey":"t","op":"count","sourceKeys":[${fieldNames(17)}]}],"root":{"type":"divider","id":"d"}}""")
 
-        // string length 4,096 vs 4,097
+        // string length 4,096 vs 4,097 Unicode scalar values (contract validate.rs:113 chars().count())
         assertOk("""{"version":1,"cardId":"c","title":"${"a".repeat(4_096)}","root":{"type":"divider","id":"d"}}""")
         assertCode("string_too_long", """{"version":1,"cardId":"c","title":"${"a".repeat(4_097)}","root":{"type":"divider","id":"d"}}""")
+        // Astral characters: 4,096 code points = 8,192 UTF-16 units (accepted under contract, 4,097 rejected)
+        val astral4096 = "\uD83D\uDE00".repeat(4_096)
+        assertEquals(8_192, astral4096.length)
+        assertOk("""{"version":1,"cardId":"c","title":"$astral4096","root":{"type":"divider","id":"d"}}""")
+        assertCode("string_too_long", """{"version":1,"cardId":"c","title":"${astral4096}\uD83D\uDE00","root":{"type":"divider","id":"d"}}""")
 
         // identifier length 0, 1, 64, 65 and disallowed chars
         assertCode("invalid_identifier", """{"version":1,"cardId":"","root":{"type":"divider","id":"d"}}""")
@@ -168,19 +203,26 @@ class GenUiBoundsAndEgressTest {
         assertCode("invalid_identifier", """{"version":1,"cardId":"bad id","root":{"type":"divider","id":"d"}}""")
         assertCode("invalid_identifier", """{"version":1,"cardId":"bad/id","root":{"type":"divider","id":"d"}}""")
 
-        // grid.columns 0, 1, 4, 5, 2.5, 2.0
+        // grid.columns 0, 1, 4, 5, 2.5, 2.0, 2e0 (N16-205: contract u8 rejects float syntax)
         assertCode("invalid_grid_columns", """{"version":1,"cardId":"c","root":{"type":"grid","id":"g","columns":0,"children":[]}}""")
         assertOk("""{"version":1,"cardId":"c","root":{"type":"grid","id":"g","columns":1,"children":[]}}""")
         assertOk("""{"version":1,"cardId":"c","root":{"type":"grid","id":"g","columns":4,"children":[]}}""")
         assertCode("invalid_grid_columns", """{"version":1,"cardId":"c","root":{"type":"grid","id":"g","columns":5,"children":[]}}""")
         assertCode("invalid_grid_columns", """{"version":1,"cardId":"c","root":{"type":"grid","id":"g","columns":2.5,"children":[]}}""")
         assertCode("invalid_grid_columns", """{"version":1,"cardId":"c","root":{"type":"grid","id":"g","columns":2.0,"children":[]}}""")
+        assertCode("invalid_grid_columns", """{"version":1,"cardId":"c","root":{"type":"grid","id":"g","columns":2e0,"children":[]}}""")
 
-        // heading.level 0, 1, 3, 4
+        // heading.level 0, 1, 3, 4, 1.0, 2e0 (N16-205: contract u8 rejects float syntax)
         assertCode("invalid_heading_level", """{"version":1,"cardId":"c","root":{"type":"heading","id":"h","text":"T","level":0}}""")
         assertOk("""{"version":1,"cardId":"c","root":{"type":"heading","id":"h","text":"T","level":1}}""")
         assertOk("""{"version":1,"cardId":"c","root":{"type":"heading","id":"h","text":"T","level":3}}""")
         assertCode("invalid_heading_level", """{"version":1,"cardId":"c","root":{"type":"heading","id":"h","text":"T","level":4}}""")
+        assertCode("invalid_heading_level", """{"version":1,"cardId":"c","root":{"type":"heading","id":"h","text":"T","level":1.0}}""")
+        assertCode("invalid_heading_level", """{"version":1,"cardId":"c","root":{"type":"heading","id":"h","text":"T","level":2e0}}""")
+
+        // open_file.line 1.0, 2e0 (N16-205: contract u32 rejects float syntax)
+        assertCode("invalid_line", """{"version":1,"cardId":"c","intents":{"o":{"kind":"open_file","relativePath":"src/main.rs","line":1.0}},"root":{"type":"divider","id":"d"}}""")
+        assertCode("invalid_line", """{"version":1,"cardId":"c","intents":{"o":{"kind":"open_file","relativePath":"src/main.rs","line":2e0}},"root":{"type":"divider","id":"d"}}""")
 
         // progress value >= 0, max > 0
         assertOk("""{"version":1,"cardId":"c","root":{"type":"progress","id":"p","value":0,"max":1}}""")
@@ -226,7 +268,7 @@ class GenUiBoundsAndEgressTest {
         assertCode("unknown_intent_kind", """{"version":1,"cardId":"c","intents":{"x":{"kind":"exec_shell"}},"root":{"type":"divider","id":"d"}}""")
         assertCode("unknown_binding_kind", """{"version":1,"cardId":"c","bindings":[{"kind":"eval_js","nodeId":"d"}],"root":{"type":"divider","id":"d"}}""")
 
-        for (badVersion in listOf("0", "2", "\"1\"", "1.0", "null")) {
+        for (badVersion in listOf("0", "2", "\"1\"", "1.0", "1e0", "2e0", "null")) {
             assertCode("unsupported_version", """{"version":$badVersion,"cardId":"c","root":{"type":"divider","id":"d"}}""", "version=$badVersion")
         }
         assertCode("unsupported_version", """{"cardId":"c","root":{"type":"divider","id":"d"}}""", "missing version")

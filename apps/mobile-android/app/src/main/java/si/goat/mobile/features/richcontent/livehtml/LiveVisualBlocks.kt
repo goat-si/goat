@@ -1,5 +1,7 @@
 package si.goat.mobile.features.richcontent.livehtml
 
+import java.util.Locale
+
 /** Display width hint for a `live-html` fenced block. Mirrors RN `LiveVisualMode`. */
 enum class LiveVisualMode {
     INLINE,
@@ -132,13 +134,37 @@ fun fencedCodeBlock(language: String, code: String): String {
     return "$fence$info\n$code\n$fence"
 }
 
-private val WIDE_META_REGEX = Regex("""(?:^|\s)(?:mode=)?wide(?=\s|$)""", RegexOption.IGNORE_CASE)
-private val COMPACT_META_REGEX = Regex("""(?:^|\s)(?:density=)?compact(?=\s|$)""", RegexOption.IGNORE_CASE)
-private val TITLE_META_REGEX = Regex("""(?:^|\s)title=(?:"([^"]*)"|'([^']*)'|(\S+))""", RegexOption.IGNORE_CASE)
+/**
+ * ECMAScript WhiteSpace and LineTerminator (ECMA-262), matching RN `liveVisualBlocks.ts:173-175`
+ * and `liveVisualFence.ts:15-29` (`\s` / `String.prototype.trim`).
+ */
+private const val ECMASCRIPT_WS_CLASS =
+    "\\t\\n\\u000B\\u000C\\r \\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF"
+
+private fun isEcmaScriptWhitespace(c: Char): Boolean = when (c) {
+    '\t', '\n', '\u000B', '\u000C', '\r', ' ', '\u00A0', '\u1680',
+    '\u2028', '\u2029', '\u202F', '\u205F', '\u3000', '\uFEFF',
+    -> true
+    else -> c in '\u2000'..'\u200A'
+}
+
+private fun trimEcmaScript(value: String): String = value.trim(::isEcmaScriptWhitespace)
+
+private val WIDE_META_REGEX = Regex(
+    "(?:^|[$ECMASCRIPT_WS_CLASS])(?:mode=)?wide(?=[$ECMASCRIPT_WS_CLASS]|$)",
+    RegexOption.IGNORE_CASE,
+)
+private val COMPACT_META_REGEX = Regex(
+    "(?:^|[$ECMASCRIPT_WS_CLASS])(?:density=)?compact(?=[$ECMASCRIPT_WS_CLASS]|$)",
+    RegexOption.IGNORE_CASE,
+)
+private val TITLE_META_REGEX = Regex(
+    "(?:^|[$ECMASCRIPT_WS_CLASS])title=(?:\"([^\"]*)\"|'([^']*)'|([^$ECMASCRIPT_WS_CLASS]+))",
+    RegexOption.IGNORE_CASE,
+)
 
 private val LIVE_VISUAL_QUICK_CHECK = Regex("""live-html|chart-json|genui|interactive-card""", RegexOption.IGNORE_CASE)
 private val FENCE_OPEN_REGEX = Regex("""^ {0,3}(`{3,}|~{3,})([^\r\n]*)$""")
-private val WHITESPACE_REGEX = Regex("""\s""")
 private val TRAILING_NEWLINE_REGEX = Regex("""\r?\n$""")
 
 /**
@@ -146,7 +172,7 @@ private val TRAILING_NEWLINE_REGEX = Regex("""\r?\n$""")
  * Mirrors `packages/goat2-client/src/liveVisualFence.ts:parseLiveVisualFenceMeta`.
  */
 fun parseLiveVisualFenceMeta(meta: String): LiveVisualFenceMeta {
-    val trimmed = meta.trim()
+    val trimmed = trimEcmaScript(meta)
     if (trimmed.isEmpty()) {
         return LiveVisualFenceMeta(mode = LiveVisualMode.INLINE, compact = false, title = null)
     }
@@ -154,7 +180,7 @@ fun parseLiveVisualFenceMeta(meta: String): LiveVisualFenceMeta {
     val rawTitle = titleMatch?.groups?.get(1)?.value
         ?: titleMatch?.groups?.get(2)?.value
         ?: titleMatch?.groups?.get(3)?.value
-    val title = rawTitle?.trim()?.takeIf { it.isNotEmpty() }
+    val title = rawTitle?.let(::trimEcmaScript)?.takeIf { it.isNotEmpty() }
     return LiveVisualFenceMeta(
         mode = if (WIDE_META_REGEX.containsMatchIn(trimmed)) LiveVisualMode.WIDE else LiveVisualMode.INLINE,
         compact = COMPACT_META_REGEX.containsMatchIn(trimmed),
@@ -236,16 +262,15 @@ fun splitLiveVisualBlocks(
 
         val fence = openMatch.groupValues[1]
         val fenceChar = fence[0]
-        val info = openMatch.groupValues[2].trim()
+        val info = trimEcmaScript(openMatch.groupValues[2])
         // CommonMark forbids backticks in a backtick fence's info string.
         if (fenceChar == '`' && info.contains('`')) {
             cursor = nextCursor
             continue
         }
 
-        val firstSpaceMatch = WHITESPACE_REGEX.find(info)
-        val firstSpace = firstSpaceMatch?.range?.first ?: -1
-        val lang = (if (firstSpace == -1) info else info.substring(0, firstSpace)).lowercase()
+        val firstSpace = info.indexOfFirst(::isEcmaScriptWhitespace)
+        val lang = (if (firstSpace == -1) info else info.substring(0, firstSpace)).lowercase(Locale.ROOT)
         if (lang != "live-html" && lang != "chart-json" && lang != "genui" && lang != "interactive-card") {
             outerFenceChar = fenceChar
             outerFenceLen = fence.length
@@ -253,7 +278,7 @@ fun splitLiveVisualBlocks(
             continue
         }
 
-        val meta = if (firstSpace == -1) "" else info.substring(firstSpace + 1).trim()
+        val meta = if (firstSpace == -1) "" else trimEcmaScript(info.substring(firstSpace + 1))
         val parsedMeta = parseLiveVisualFenceMeta(meta)
         val bodyStart = nextCursor
         var bodyEnd = markdown.length

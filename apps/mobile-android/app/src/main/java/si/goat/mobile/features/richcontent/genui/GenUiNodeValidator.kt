@@ -2,8 +2,8 @@ package si.goat.mobile.features.richcontent.genui
 
 /**
  * Node-tree validator for all 22 declarative GenUI v1 node types.
- * Mirrors RN `parseNode` (`packages/goat2-client/src/genui/validate.ts:327-646`) and
- * Rust `validate_node` (`crates/goat2-contracts/src/genui/validate.rs:225-570`).
+ * Mirrors Rust `validate_node` (`crates/goat2-contracts/src/genui/validate.rs:225-570`) and
+ * `GenUiNode` (`crates/goat2-contracts/src/genui/mod.rs:203-422`).
  */
 
 internal class NodeCounter(var count: Int = 0)
@@ -14,12 +14,12 @@ private fun parseSelectOptions(raw: GenUiJsonValue?): List<GenUiSelectOption> {
         failValidation("invalid_options", "options must contain 1..=$MAX_COLLECTION_ITEMS items")
     }
     return items.mapIndexed { idx, entry ->
-        val obj = (entry as? GenUiJsonValue.Obj)?.entries
+        val obj = (entry as? GenUiJsonValue.Obj)
             ?: failValidation("invalid_options", "option[$idx] must be an object")
         GenUiSelectOption(
-            value = assertSafeText("option[$idx].value", obj["value"]),
-            label = assertSafeText("option[$idx].label", obj["label"]),
-            description = optionalSafeText("option[$idx].description", obj["description"]),
+            value = assertSafeText("option[$idx].value", obj.field("value")),
+            label = assertSafeText("option[$idx].label", obj.field("label")),
+            description = optionalSafeText("option[$idx].description", obj.field("description")),
         )
     }
 }
@@ -37,10 +37,10 @@ internal fun parseGenUiNode(
     if (counter.count > MAX_NODES) {
         failValidation("max_nodes_exceeded", "node count exceeds $MAX_NODES")
     }
-    val obj = (raw as? GenUiJsonValue.Obj)?.entries
+    val obj = (raw as? GenUiJsonValue.Obj)
         ?: failValidation("invalid_node", "node must be an object")
-    val id = assertIdentifier("node.id", obj["id"])
-    val type = (obj["type"] as? GenUiJsonValue.Str)?.value
+    val id = assertIdentifier("node.id", obj.field("id"))
+    val type = readJsonString(obj.field("type"))
 
     fun parseChildren(listRaw: GenUiJsonValue?): List<GenUiNode> {
         val list = (listRaw as? GenUiJsonValue.Arr)?.items
@@ -51,68 +51,70 @@ internal fun parseGenUiNode(
     return when (type) {
         "stack" -> GenUiNode.Stack(
             id = id,
-            direction = optionalEnum("stack.direction", obj["direction"], GenUiDirection::fromWire),
-            gap = optionalEnum("stack.gap", obj["gap"], GenUiSpacing::fromWire),
-            align = optionalEnum("stack.align", obj["align"], GenUiAlign::fromWire),
-            justify = optionalEnum("stack.justify", obj["justify"], GenUiJustify::fromWire),
-            wrap = optionalBool("stack.wrap", obj["wrap"]),
-            children = parseChildren(obj["children"]),
+            direction = optionalEnum("stack.direction", obj.field("direction"), GenUiDirection::fromWire),
+            gap = optionalEnum("stack.gap", obj.field("gap"), GenUiSpacing::fromWire),
+            align = optionalEnum("stack.align", obj.field("align"), GenUiAlign::fromWire),
+            justify = optionalEnum("stack.justify", obj.field("justify"), GenUiJustify::fromWire),
+            wrap = optionalBool("stack.wrap", obj.field("wrap")),
+            children = parseChildren(obj.field("children")),
         )
         "grid" -> {
-            val cols = (obj["columns"] as? GenUiJsonValue.Num)?.exactInt
+            // Contract rule (mod.rs:225): grid.columns is u8, rejecting float syntax (1.0, 2e0).
+            val cols = readExactInt("grid.columns", obj.field("columns"))
             if (cols == null || cols < 1L || cols > MAX_GRID_COLUMNS.toLong()) {
                 failValidation("invalid_grid_columns", "grid.columns must be integer 1..=$MAX_GRID_COLUMNS")
             }
             GenUiNode.Grid(
                 id = id,
                 columns = cols.toInt(),
-                gap = optionalEnum("grid.gap", obj["gap"], GenUiSpacing::fromWire),
-                children = parseChildren(obj["children"]),
+                gap = optionalEnum("grid.gap", obj.field("gap"), GenUiSpacing::fromWire),
+                children = parseChildren(obj.field("children")),
             )
         }
         "section" -> GenUiNode.Section(
             id = id,
-            title = assertSafeText("section.title", obj["title"]),
-            collapsible = optionalBool("section.collapsible", obj["collapsible"]),
-            defaultCollapsed = optionalBool("section.defaultCollapsed", obj["defaultCollapsed"]),
-            children = parseChildren(obj["children"]),
+            title = assertSafeText("section.title", obj.field("title")),
+            collapsible = optionalBool("section.collapsible", obj.field("collapsible")),
+            defaultCollapsed = optionalBool("section.defaultCollapsed", obj.field("defaultCollapsed")),
+            children = parseChildren(obj.field("children")),
         )
         "divider" -> GenUiNode.Divider(
             id = id,
-            label = optionalSafeText("divider.label", obj["label"]),
+            label = optionalSafeText("divider.label", obj.field("label")),
         )
         "spacer" -> GenUiNode.Spacer(
             id = id,
-            size = optionalEnum("spacer.size", obj["size"], GenUiSpacing::fromWire),
+            size = optionalEnum("spacer.size", obj.field("size"), GenUiSpacing::fromWire),
         )
         "tabs" -> {
-            val stateKeyRaw = obj["stateKey"]
+            val stateKeyRaw = obj.field("stateKey")
             val stateKey = if (stateKeyRaw == null || stateKeyRaw is GenUiJsonValue.Null) {
                 null
             } else {
                 assertIdentifier("tabs.stateKey", stateKeyRaw)
             }
-            val tabsArr = (obj["tabs"] as? GenUiJsonValue.Arr)?.items
+            val tabsArr = (obj.field("tabs") as? GenUiJsonValue.Arr)?.items
             if (tabsArr == null || tabsArr.isEmpty() || tabsArr.size > MAX_TABS) {
                 failValidation("invalid_tabs", "tabs must contain 1..=$MAX_TABS tab items")
             }
             val tabs = tabsArr.mapIndexed { idx, entry ->
-                val tabObj = (entry as? GenUiJsonValue.Obj)?.entries
+                val tabObj = (entry as? GenUiJsonValue.Obj)
                     ?: failValidation("invalid_tabs", "tabs[$idx] must be an object")
                 GenUiTabItem(
-                    id = assertIdentifier("tabs[$idx].id", tabObj["id"]),
-                    label = assertSafeText("tabs[$idx].label", tabObj["label"]),
-                    children = parseChildren(tabObj["children"]),
+                    id = assertIdentifier("tabs[$idx].id", tabObj.field("id")),
+                    label = assertSafeText("tabs[$idx].label", tabObj.field("label")),
+                    children = parseChildren(tabObj.field("children")),
                 )
             }
             GenUiNode.Tabs(id = id, stateKey = stateKey, tabs = tabs)
         }
         "heading" -> {
-            val levelRaw = obj["level"]
+            val levelRaw = obj.field("level")
             val level: Int? = if (levelRaw == null || levelRaw is GenUiJsonValue.Null) {
                 null
             } else {
-                val exact = (levelRaw as? GenUiJsonValue.Num)?.exactInt
+                // Contract rule (mod.rs:271): heading.level is Option<u8>, rejecting float syntax (1.0, 2e0).
+                val exact = readExactInt("heading.level", levelRaw)
                 if (exact == null || exact < 1L || exact > MAX_HEADING_LEVEL.toLong()) {
                     failValidation("invalid_heading_level", "heading.level must be 1..=$MAX_HEADING_LEVEL")
                 }
@@ -120,47 +122,47 @@ internal fun parseGenUiNode(
             }
             GenUiNode.Heading(
                 id = id,
-                text = assertSafeText("heading.text", obj["text"]),
+                text = assertSafeText("heading.text", obj.field("text")),
                 level = level,
             )
         }
         "text" -> GenUiNode.Text(
             id = id,
-            text = assertSafeText("text.text", obj["text"]),
-            style = optionalEnum("text.style", obj["style"], GenUiTextStyle::fromWire),
-            tone = optionalEnum("text.tone", obj["tone"], GenUiTone::fromWire),
+            text = assertSafeText("text.text", obj.field("text")),
+            style = optionalEnum("text.style", obj.field("style"), GenUiTextStyle::fromWire),
+            tone = optionalEnum("text.tone", obj.field("tone"), GenUiTone::fromWire),
         )
         "badge" -> GenUiNode.Badge(
             id = id,
-            label = assertSafeText("badge.label", obj["label"]),
-            tone = optionalEnum("badge.tone", obj["tone"], GenUiTone::fromWire),
+            label = assertSafeText("badge.label", obj.field("label")),
+            tone = optionalEnum("badge.tone", obj.field("tone"), GenUiTone::fromWire),
         )
         "metric" -> GenUiNode.Metric(
             id = id,
-            label = assertSafeText("metric.label", obj["label"]),
-            value = assertSafeText("metric.value", obj["value"]),
-            delta = optionalSafeText("metric.delta", obj["delta"]),
-            unit = optionalSafeText("metric.unit", obj["unit"]),
+            label = assertSafeText("metric.label", obj.field("label")),
+            value = assertSafeText("metric.value", obj.field("value")),
+            delta = optionalSafeText("metric.delta", obj.field("delta")),
+            unit = optionalSafeText("metric.unit", obj.field("unit")),
         )
         "key_value" -> {
-            val itemsArr = (obj["items"] as? GenUiJsonValue.Arr)?.items
+            val itemsArr = (obj.field("items") as? GenUiJsonValue.Arr)?.items
             if (itemsArr == null || itemsArr.size > MAX_COLLECTION_ITEMS) {
                 failValidation("collection_too_large", "key_value.items exceeds limit")
             }
             val items = itemsArr.mapIndexed { idx, entry ->
-                val itemObj = (entry as? GenUiJsonValue.Obj)?.entries
+                val itemObj = (entry as? GenUiJsonValue.Obj)
                     ?: failValidation("invalid_node", "key_value.items[$idx] must be an object")
                 GenUiKeyValueItem(
-                    key = assertSafeText("key_value.items[$idx].key", itemObj["key"]),
-                    value = assertSafeText("key_value.items[$idx].value", itemObj["value"]),
-                    mono = optionalBool("key_value.items[$idx].mono", itemObj["mono"]),
+                    key = assertSafeText("key_value.items[$idx].key", itemObj.field("key")),
+                    value = assertSafeText("key_value.items[$idx].value", itemObj.field("value")),
+                    mono = optionalBool("key_value.items[$idx].mono", itemObj.field("mono")),
                 )
             }
             GenUiNode.KeyValue(id = id, items = items)
         }
         "table" -> {
-            val colsArr = (obj["columns"] as? GenUiJsonValue.Arr)?.items
-            val rowsArr = (obj["rows"] as? GenUiJsonValue.Arr)?.items
+            val colsArr = (obj.field("columns") as? GenUiJsonValue.Arr)?.items
+            val rowsArr = (obj.field("rows") as? GenUiJsonValue.Arr)?.items
             if (colsArr == null || colsArr.isEmpty() || colsArr.size > MAX_TABLE_COLUMNS) {
                 failValidation("invalid_table_columns", "table.columns must contain 1..=$MAX_TABLE_COLUMNS entries")
             }
@@ -168,13 +170,13 @@ internal fun parseGenUiNode(
                 failValidation("collection_too_large", "table.rows exceeds limit")
             }
             val columns = colsArr.mapIndexed { idx, col ->
-                val colObj = (col as? GenUiJsonValue.Obj)?.entries
+                val colObj = (col as? GenUiJsonValue.Obj)
                     ?: failValidation("invalid_table_columns", "table.columns[$idx] must be an object")
                 GenUiTableColumn(
-                    key = assertIdentifier("table.columns[$idx].key", colObj["key"]),
-                    label = assertSafeText("table.columns[$idx].label", colObj["label"]),
-                    align = optionalEnum("table.columns[$idx].align", colObj["align"], GenUiAlign::fromWire),
-                    numeric = optionalBool("table.columns[$idx].numeric", colObj["numeric"]),
+                    key = assertIdentifier("table.columns[$idx].key", colObj.field("key")),
+                    label = assertSafeText("table.columns[$idx].label", colObj.field("label")),
+                    align = optionalEnum("table.columns[$idx].align", colObj.field("align"), GenUiAlign::fromWire),
+                    numeric = optionalBool("table.columns[$idx].numeric", colObj.field("numeric")),
                 )
             }
             val rows = rowsArr.mapIndexed { rIdx, rowVal ->
@@ -188,11 +190,11 @@ internal fun parseGenUiNode(
                 id = id,
                 columns = columns,
                 rows = rows,
-                caption = optionalSafeText("table.caption", obj["caption"]),
+                caption = optionalSafeText("table.caption", obj.field("caption")),
             )
         }
         "code" -> {
-            val langRaw = obj["language"]
+            val langRaw = obj.field("language")
             val language = if (langRaw == null || langRaw is GenUiJsonValue.Null) {
                 null
             } else {
@@ -200,22 +202,22 @@ internal fun parseGenUiNode(
             }
             GenUiNode.Code(
                 id = id,
-                code = assertSafeText("code.code", obj["code"]),
+                code = assertSafeText("code.code", obj.field("code")),
                 language = language,
-                copyable = optionalBool("code.copyable", obj["copyable"]),
+                copyable = optionalBool("code.copyable", obj.field("copyable")),
             )
         }
         "progress" -> {
-            val valueNum = (obj["value"] as? GenUiJsonValue.Num)?.value
-            if (valueNum == null || !valueNum.isFinite() || valueNum < 0.0) {
+            val valueNum = readFiniteDouble("progress.value", obj.field("value"))
+            if (valueNum == null || valueNum < 0.0) {
                 failValidation("invalid_progress", "progress.value must be finite >= 0")
             }
-            val maxRaw = obj["max"]
+            val maxRaw = obj.field("max")
             val max: Double? = if (maxRaw == null || maxRaw is GenUiJsonValue.Null) {
                 null
             } else {
-                val maxNum = (maxRaw as? GenUiJsonValue.Num)?.value
-                if (maxNum == null || !maxNum.isFinite() || maxNum <= 0.0) {
+                val maxNum = readFiniteDouble("progress.max", maxRaw)
+                if (maxNum == null || maxNum <= 0.0) {
                     failValidation("invalid_progress", "progress.max must be finite > 0")
                 }
                 maxNum
@@ -224,49 +226,49 @@ internal fun parseGenUiNode(
                 id = id,
                 value = valueNum,
                 max = max,
-                label = optionalSafeText("progress.label", obj["label"]),
+                label = optionalSafeText("progress.label", obj.field("label")),
             )
         }
         "callout" -> GenUiNode.Callout(
             id = id,
-            title = optionalSafeText("callout.title", obj["title"]),
-            body = assertSafeText("callout.body", obj["body"]),
-            tone = optionalEnum("callout.tone", obj["tone"], GenUiTone::fromWire),
+            title = optionalSafeText("callout.title", obj.field("title")),
+            body = assertSafeText("callout.body", obj.field("body")),
+            tone = optionalEnum("callout.tone", obj.field("tone"), GenUiTone::fromWire),
         )
         "list" -> {
-            val itemsArr = (obj["items"] as? GenUiJsonValue.Arr)?.items
+            val itemsArr = (obj.field("items") as? GenUiJsonValue.Arr)?.items
             if (itemsArr == null || itemsArr.size > MAX_COLLECTION_ITEMS) {
                 failValidation("collection_too_large", "list.items exceeds limit")
             }
             val items = itemsArr.mapIndexed { idx, entry ->
-                val itemObj = (entry as? GenUiJsonValue.Obj)?.entries
+                val itemObj = (entry as? GenUiJsonValue.Obj)
                     ?: failValidation("invalid_node", "list.items[$idx] must be an object")
                 GenUiListItem(
-                    text = assertSafeText("list.items[$idx].text", itemObj["text"]),
-                    checked = optionalBool("list.items[$idx].checked", itemObj["checked"]),
+                    text = assertSafeText("list.items[$idx].text", itemObj.field("text")),
+                    checked = optionalBool("list.items[$idx].checked", itemObj.field("checked")),
                 )
             }
             GenUiNode.ListNode(
                 id = id,
-                style = optionalEnum("list.style", obj["style"], GenUiListStyle::fromWire),
+                style = optionalEnum("list.style", obj.field("style"), GenUiListStyle::fromWire),
                 items = items,
             )
         }
         "button" -> {
-            val intentId = assertIdentifier("button.intentId", obj["intentId"])
+            val intentId = assertIdentifier("button.intentId", obj.field("intentId"))
             if (!intents.containsKey(intentId)) {
                 failValidation("unknown_intent", "button $id references unknown intent $intentId")
             }
             GenUiNode.Button(
                 id = id,
-                label = assertSafeText("button.label", obj["label"]),
+                label = assertSafeText("button.label", obj.field("label")),
                 intentId = intentId,
-                variant = optionalEnum("button.variant", obj["variant"], GenUiButtonVariant::fromWire),
-                disabled = optionalBool("button.disabled", obj["disabled"]),
+                variant = optionalEnum("button.variant", obj.field("variant"), GenUiButtonVariant::fromWire),
+                disabled = optionalBool("button.disabled", obj.field("disabled")),
             )
         }
         "text_input" -> {
-            val submitRaw = obj["submitIntentId"]
+            val submitRaw = obj.field("submitIntentId")
             val submitIntentId = if (submitRaw == null || submitRaw is GenUiJsonValue.Null) {
                 null
             } else {
@@ -277,56 +279,56 @@ internal fun parseGenUiNode(
             }
             GenUiNode.TextInput(
                 id = id,
-                label = assertSafeText("text_input.label", obj["label"]),
-                stateKey = assertIdentifier("text_input.stateKey", obj["stateKey"]),
-                placeholder = optionalSafeText("text_input.placeholder", obj["placeholder"]),
-                multiline = optionalBool("text_input.multiline", obj["multiline"]),
+                label = assertSafeText("text_input.label", obj.field("label")),
+                stateKey = assertIdentifier("text_input.stateKey", obj.field("stateKey")),
+                placeholder = optionalSafeText("text_input.placeholder", obj.field("placeholder")),
+                multiline = optionalBool("text_input.multiline", obj.field("multiline")),
                 submitIntentId = submitIntentId,
             )
         }
         "select" -> GenUiNode.Select(
             id = id,
-            label = assertSafeText("select.label", obj["label"]),
-            stateKey = assertIdentifier("select.stateKey", obj["stateKey"]),
-            options = parseSelectOptions(obj["options"]),
+            label = assertSafeText("select.label", obj.field("label")),
+            stateKey = assertIdentifier("select.stateKey", obj.field("stateKey")),
+            options = parseSelectOptions(obj.field("options")),
         )
         "toggle" -> GenUiNode.Toggle(
             id = id,
-            label = assertSafeText("toggle.label", obj["label"]),
-            stateKey = assertIdentifier("toggle.stateKey", obj["stateKey"]),
-            description = optionalSafeText("toggle.description", obj["description"]),
+            label = assertSafeText("toggle.label", obj.field("label")),
+            stateKey = assertIdentifier("toggle.stateKey", obj.field("stateKey")),
+            description = optionalSafeText("toggle.description", obj.field("description")),
         )
         "slider" -> {
-            val min = (obj["min"] as? GenUiJsonValue.Num)?.value
-            val max = (obj["max"] as? GenUiJsonValue.Num)?.value
-            if (min == null || max == null || !min.isFinite() || !max.isFinite() || min >= max) {
+            val min = readFiniteDouble("slider.min", obj.field("min"))
+            val max = readFiniteDouble("slider.max", obj.field("max"))
+            if (min == null || max == null || min >= max) {
                 failValidation("invalid_slider_range", "slider requires finite min < max")
             }
-            val stepRaw = obj["step"]
+            val stepRaw = obj.field("step")
             val step: Double? = if (stepRaw == null || stepRaw is GenUiJsonValue.Null) {
                 null
             } else {
-                val stepNum = (stepRaw as? GenUiJsonValue.Num)?.value
-                if (stepNum == null || !stepNum.isFinite() || stepNum <= 0.0) {
+                val stepNum = readFiniteDouble("slider.step", stepRaw)
+                if (stepNum == null || stepNum <= 0.0) {
                     failValidation("invalid_slider_step", "slider.step must be finite > 0")
                 }
                 stepNum
             }
             GenUiNode.Slider(
                 id = id,
-                label = assertSafeText("slider.label", obj["label"]),
-                stateKey = assertIdentifier("slider.stateKey", obj["stateKey"]),
+                label = assertSafeText("slider.label", obj.field("label")),
+                stateKey = assertIdentifier("slider.stateKey", obj.field("stateKey")),
                 min = min,
                 max = max,
                 step = step,
-                unit = optionalSafeText("slider.unit", obj["unit"]),
+                unit = optionalSafeText("slider.unit", obj.field("unit")),
             )
         }
         "radio_group" -> GenUiNode.RadioGroup(
             id = id,
-            label = assertSafeText("radio_group.label", obj["label"]),
-            stateKey = assertIdentifier("radio_group.stateKey", obj["stateKey"]),
-            options = parseSelectOptions(obj["options"]),
+            label = assertSafeText("radio_group.label", obj.field("label")),
+            stateKey = assertIdentifier("radio_group.stateKey", obj.field("stateKey")),
+            options = parseSelectOptions(obj.field("options")),
         )
         else -> failValidation("unknown_node_type", "unsupported node type: $type")
     }

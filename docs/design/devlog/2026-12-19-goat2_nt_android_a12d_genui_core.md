@@ -31,6 +31,22 @@ the budget across details folds are part 2.
   - byte caps are counted without encoding the whole input (64346fc3d8, 99436a4451).
   One finding withdrawn in round 3: the splitter copies a huge fence body linearly before rejecting it, like the rest
   of the renderer path and RN.
-- Where RN and Rust differ the Kotlin rejects what either rejects; GenUiValidator.kt lists the 11 differences.
-- Proof: the GenUI and splitter tests (40) pass with the Kotlin 2.0.21 compiler and JUnit run directly (~/a12-kotlinc.sh),
+- First version: where RN and Rust differed, the Kotlin rejected what either rejected. Parity pass 15 (rows N16-201 to
+  N16-206) and the coordinator's ruling replaced that: the Rust contract is the reference, so where RN differs the
+  Kotlin follows the contract (red 7db6fb5e26, fix 4b37f66964). GenUiValidator.kt lists each difference. In short:
+  - N16-201 (P0): ASCII-only case folding and Rust's exact //host scan. Unicode lowercasing turned "//localhost" plus
+    U+0130 or U+212A into another host and let it through. Text with U+00A0 or U+FEFF before "//host" is now accepted
+    as the contract accepts it (RN rejects it).
+  - N16-202: fence tags lowercased with Locale.ROOT (Turkish locale), JS whitespace around the fence tag (RN code).
+  - N16-203: explicit null initialState, bindings or intents stays rejected: non-Option fields with serde(default).
+  - N16-204: the reader behaves like serde_json: unknown fields are ignored whatever they hold; a duplicated field that
+    is read fails, duplicate map keys keep the last value; lone surrogates and out-of-range numbers fail only where
+    read; depth 128; no leading BOM.
+  - N16-205: 1.0 and 2e0 stay rejected for integer fields, as in Rust.
+  - N16-206: path rules exactly as validate_genui_relative_path ("src:main.rs" accepted, RN rejects it); string
+    length in Unicode scalar values; Rust's error code for submit_form.fields over 128.
+  - The contract's four golden fixtures and its roundtrip are ported (a test-only writer re-encodes the parsed model);
+    JSON Schema conformance is not portable.
+  - N16-207 (P2, runtime edge cases) follows in a later PR.
+- Proof: the GenUI and splitter tests (48) pass with the Kotlin 2.0.21 compiler and JUnit run directly (~/a12-kotlinc.sh),
   because this Mac is under its disk floor for Gradle. The Gradle gate runs on the lidge relay.
