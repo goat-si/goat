@@ -17,6 +17,16 @@ public struct SettingsMemoryRouteView: View {
     }
 
     public var body: some View {
+        snapshotContent
+            .task { await model.load() }
+            .onChange(of: machines?() ?? model.machines) { _, updated in
+                Task { await model.updateMachines(updated) }
+            }
+            .onDisappear { model.stop() }
+    }
+
+    /// The stable page content is also used by the opt-in snapshot harness.
+    var snapshotContent: some View {
         SettingsInsetList(title: "Memory") {
             switch model.state {
             case .chooser:
@@ -75,11 +85,6 @@ public struct SettingsMemoryRouteView: View {
                 }
             }
         }
-        .task { await model.load() }
-        .onChange(of: machines?() ?? model.machines) { _, updated in
-            Task { await model.updateMachines(updated) }
-        }
-        .onDisappear { model.stop() }
     }
 }
 
