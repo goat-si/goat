@@ -134,8 +134,7 @@ struct ThreadPendingDraftRow: View {
                         Text("Retry")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(palette.primary.color)
-                            .padding(.horizontal, 10)
-                            .frame(minWidth: GoatTokens.Layout.minTouchTarget, minHeight: GoatTokens.Layout.minTouchTarget)
+                            .frame(minWidth: GoatTokens.Layout.minTouchTarget, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
