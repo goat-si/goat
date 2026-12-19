@@ -48,6 +48,9 @@ import { webT } from "../i18n/index.ts";
 import { shortcutLabelForCommand } from "../keybindings.ts";
 import { getResolvedKeybindings } from "../keybindingsStore.ts";
 import { popOutThread, threadPopoutRefOf, threadPopoutsBridge } from "../desktop/threadPopouts.ts";
+import { copySidebarText } from "./sidebarRowHelpers.ts";
+
+export { copySidebarText, copyToastTitle, pinnedReorderAllowed } from "./sidebarRowHelpers.ts";
 
 function activeThreadShortcutLabels(): Partial<Record<ThreadActionMenuId, string | null>> {
   const keybindings = getResolvedKeybindings();
@@ -188,22 +191,6 @@ export function delegatedChildMenuItems(
         ]
       : []),
   ];
-}
-
-/** Confirmation toast title for sidebar clipboard copy actions. */
-export function copyToastTitle(what: string): string {
-  switch (what) {
-    case "path":
-      return webT("sidebar.copied.path");
-    case "branch":
-      return webT("sidebar.copied.branch");
-    case "thread link":
-      return webT("sidebar.copied.thread");
-    case "thread ID":
-      return webT("sidebar.copied.threadId");
-    default:
-      return webT("sidebar.copied.other");
-  }
 }
 
 /** The row's menu for one card: v1's items with GOAT 2's capabilities; the snooze presets it offers come back too.
@@ -537,21 +524,6 @@ export function runThreadMenuPick(
   }
 }
 
-/** Copies text to the clipboard and shows a confirmation toast (or notifies onError when unavailable). */
-export function copySidebarText(text: string, what: string, onError: (message: string) => void): void {
-  const failed = () => onError(`Could not copy the ${what}: the clipboard is not available.`);
-  if (typeof navigator === "undefined" || !navigator.clipboard) {
-    failed();
-    return;
-  }
-  navigator.clipboard.writeText(text).then(
-    () => {
-      toastManager.add({ type: "success", title: copyToastTitle(what), description: text });
-    },
-    failed,
-  );
-}
-
 /** Forks a thread via live host `fork_thread` and navigates to the new thread (mirrors useForkPaletteItems.tsx). */
 export async function forkSidebarThread(input: {
   readonly client: Pick<HostClient, "command"> | null;
@@ -601,18 +573,6 @@ export function startSidebarThreadOnBranch(
     startFromOrigin: false,
   });
   currentPalettePort()?.openNewThread(intent);
-}
-
-/** v1 checkThreadOperations (Sidebar.tsx:678-688, 1834-1842 @ 916b5ccc1b2) before a pinned reorder: every remote pin
- * it writes must be one this host forwards (host_status remoteMoreThreadCommands), else nothing is written and the
- * person is told, so a drag across machines never half-applies (review P2 of S4). */
-export function pinnedReorderAllowed(
-  client: Partial<Pick<HostClient, "remoteMoreThreadCommands">> | null,
-  machines: ReadonlyArray<{ readonly nodeId: string } | null | undefined>,
-): boolean {
-  if (!machines.some(Boolean) || client?.remoteMoreThreadCommands?.() === true) return true;
-  toastManager.add({ type: "error", title: webT("sidebar.threadActionUnavailable.title"), description: webT("sidebar.threadActionUnavailable.description") });
-  return false;
 }
 
 /** Stops a running delegated subagent child via live host `stop_thread`, toasting on failure (v1 Sidebar.tsx:2331-2358). */

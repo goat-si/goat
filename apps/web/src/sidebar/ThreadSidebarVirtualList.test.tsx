@@ -5,7 +5,8 @@ import type { ProjectCardRequest } from "@goat2/contracts-rs";
 import { DEFAULT_REMOTE_SEARCH_DEBOUNCE_MS } from "../palette/search.ts";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { loadThreadMenu } from "./sidebarRowHelpers.ts";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { HostClient } from "../host/client.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
@@ -175,6 +176,7 @@ function openMoreSubmenu(): void {
   more!.click();
 }
 
+beforeAll(() => loadThreadMenu()); // The row menu is its own chunk: loaded first, as the idle preload does.
 describe("S25 ThreadSidebarList LegendList virtualization", () => {
   it("places active virtual rows before the settled shelf", () => {
     const card = makeCard("reopened", "Reopened thread", 0, { settledOverride: "active" });
