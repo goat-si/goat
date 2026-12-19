@@ -5,6 +5,11 @@
 // createMarkdownSourceMap + serializeEditorMarkdown write every block the person did not change back
 // byte for byte, so editing one line never rewrites the rest of the file.
 import type { JSONContent } from "@tiptap/core";
+import {
+  matchMemoryHeading,
+  matchMemoryListItem,
+  replaceMemoryImages,
+} from "./memoryMarkdownLinear.ts";
 
 /** Code block language that marks the file's leading YAML frontmatter inside the editor. */
 export const FRONTMATTER_LANGUAGE = "frontmatter";
@@ -27,7 +32,7 @@ function renderInlineMarkdownToHtml(raw: string): string {
     return `\u0000HOLD${idx}\u0000`;
   };
   let text = raw.replace(/`([^`\n]+)`/g, (_match, code: string) => hold(`<code>${escapeHtml(code)}</code>`));
-  text = text.replace(/!\[[^\]\n]*\]\([^)\n]*\)/g, (image) => hold(escapeHtml(image)));
+  text = replaceMemoryImages(text, ({ full }) => hold(escapeHtml(full)));
 
   text = escapeHtml(text);
 
@@ -53,8 +58,6 @@ interface SourceBlock {
   readonly start: number;
   readonly end: number;
 }
-
-const LIST_ITEM = /^(\s*)(?:([-*+])|(\d+)\.)\s+(.*)$/;
 
 function parseSourceBlocks(lines: readonly string[], allowFrontmatter: boolean): SourceBlock[] {
   const blocks: SourceBlock[] = [];
@@ -107,10 +110,10 @@ function parseSourceBlocks(lines: readonly string[], allowFrontmatter: boolean):
     }
 
     // ATX heading
-    const headingMatch = /^(#{1,6})\s+(.*)$/.exec(line);
+    const headingMatch = matchMemoryHeading(line);
     if (headingMatch) {
-      const level = headingMatch[1]?.length ?? 1;
-      const body = headingMatch[2] ?? "";
+      const level = headingMatch.captures[0]?.length ?? 1;
+      const body = headingMatch.captures[1] ?? "";
       blocks.push({ html: `<h${level}>${renderInlineMarkdownToHtml(body)}</h${level}>`, start, end: i });
       i += 1;
       continue;
@@ -136,19 +139,19 @@ function parseSourceBlocks(lines: readonly string[], allowFrontmatter: boolean):
     }
 
     // Unordered / Ordered list (supports nested lists via 2-space indentation)
-    if (LIST_ITEM.test(line)) {
+    if (matchMemoryListItem(line)) {
       const stack: ListFrame[] = [];
       const out: string[] = [];
       while (i < lines.length) {
         const current = lines[i] ?? "";
-        const m = LIST_ITEM.exec(current);
+        const m = matchMemoryListItem(current);
         if (!m) break;
-        const indent = m[1]?.length ?? 0;
-        const kind: "ul" | "ol" = m[2] ? "ul" : "ol";
+        const indent = m.captures[0]?.length ?? 0;
+        const kind: "ul" | "ol" = m.captures[1] ? "ul" : "ol";
         const root = stack[0];
         // A switch between bullet and number at the top level starts a new top-level block.
         if (root && indent <= root.indent && root.kind !== kind) break;
-        const content = m[4] ?? "";
+        const content = m.captures[3] ?? "";
 
         while (true) {
           const top = stack.at(-1);
@@ -158,7 +161,7 @@ function parseSourceBlocks(lines: readonly string[], allowFrontmatter: boolean):
         }
 
         const top = stack.at(-1);
-        const startNumber = kind === "ol" ? Number(m[3] ?? "1") : 1;
+        const startNumber = kind === "ol" ? Number(m.captures[2] ?? "1") : 1;
         const startAttr = Number.isSafeInteger(startNumber) && startNumber !== 1 ? ` start="${startNumber}"` : "";
         if (!top) {
           stack.push({ kind, indent });
@@ -195,7 +198,7 @@ function parseSourceBlocks(lines: readonly string[], allowFrontmatter: boolean):
         /^#{1,6}\s+/.test(next) ||
         /^\s*(?:---+|\*\*\*+|___+)\s*$/.test(next) ||
         /^\s*>\s?/.test(next) ||
-        LIST_ITEM.test(next)
+        matchMemoryListItem(next)
       ) {
         break;
       }
@@ -315,7 +318,7 @@ function isCommentOnly(block: string): boolean {
  * and a heading joins a following comment the same way.
  */
 function blockSeparator(previous: string, next: string): string {
-  if (isCommentOnly(previous) && (LIST_ITEM.test(next.split("\n")[0] ?? "") || isCommentOnly(next))) {
+  if (isCommentOnly(previous) && (matchMemoryListItem(next.split("\n")[0] ?? "") || isCommentOnly(next))) {
     return "\n";
   }
   if (/^#{1,6} [^\n]*$/.test(previous) && isCommentOnly(next)) return "\n";
@@ -447,9 +450,9 @@ function splitChildLists(lines: readonly string[], from: number, to: number): { 
   let kind: "ul" | "ol" | null = null;
   for (let index = from; index <= to; index++) {
     const line = lines[index] ?? "";
-    const m = LIST_ITEM.exec(line);
+    const m = matchMemoryListItem(line);
     if (!m || leadingIndent(line) > levelIndent) continue;
-    const lineKind = m[2] ? "ul" : "ol";
+    const lineKind = m.captures[1] ? "ul" : "ol";
     if (kind !== lineKind) ranges.push({ from: index, to: index });
     kind = lineKind;
   }
