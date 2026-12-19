@@ -315,7 +315,7 @@ while True:
         elif method == "status":
             resp = {{"id": req["id"], "ok": False, "error": {{"code": "method_not_found", "message": "use describe"}}}}
         elif method == "describe":
-            resp = {{"id": req["id"], "ok": True, "result": {{"source": "lazy-sidecar", "devices": devices}}}}
+            resp = {{"id": req["id"], "ok": True, "result": {{"source": "lazy-sidecar", "pid": os.getpid(), "devices": devices}}}}
         elif method == "emergency_stop_all":
             resp = {{"id": req["id"], "ok": True, "result": {{"stoppedDevices": 1, "privacyCurtainActive": True, "errors": []}}}}
         else:
@@ -357,12 +357,21 @@ while True:
     );
     let summary = adapter.describe_summary(None).await;
     assert_eq!(summary["source"], json!("lazy-sidecar"));
+    let pid = summary["pid"].as_i64().expect("sidecar pid") as i32;
+    assert!(
+        goat2_engine_api::owned_groups::pgids().contains(&pid),
+        "lazily spawned Unix sidecar process group must be recorded while running"
+    );
 
     let estop = adapter.emergency_stop_all().await;
     assert_eq!(estop.stopped_devices, 1);
     assert!(estop.privacy_curtain_active);
 
     adapter.shutdown().await;
+    assert!(
+        !goat2_engine_api::owned_groups::pgids().contains(&pid),
+        "lazily spawned Unix sidecar process group must be released on shutdown"
+    );
 }
 
 #[cfg(unix)]

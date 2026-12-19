@@ -131,6 +131,11 @@ pub trait WsHost: Send + Sync + 'static {
     fn storage_measure_dir(&self) -> Option<std::path::PathBuf> {
         None
     }
+    /// B-08: the data directory whose `bot-api.json` holds this host's bot API keys; None = this
+    /// host serves no `bot_api` frames.
+    fn bot_api_data_dir(&self) -> Option<std::path::PathBuf> {
+        None
+    }
     /// Whether this host serves `codex_hooks` (`list` and `update`) for Codex hook approval.
     fn codex_hooks_served(&self) -> bool {
         false

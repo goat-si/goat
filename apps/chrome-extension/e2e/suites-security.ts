@@ -402,3 +402,280 @@ export async function runSuite5SecurityNegativesAndLargeChunking(
 
   return `chrome:// + CWS + incognito + SSRF/blocked_host + download guard + >2MiB chunked PNG (${(reassembledBytes / (1024 * 1024)).toFixed(2)} MiB in ${inboundChunks} ext->host chunks, ${outboundChunks} host->ext chunks)`;
 }
+
+// ---------------------------------------------------------------------------
+// Suite 6: Sensitive Surface Refusals
+// ---------------------------------------------------------------------------
+function assertSensitiveRefusal(
+  res: Awaited<ReturnType<ChromeExtensionE2EHarness["cdpCall"]>>,
+  label: string,
+): void {
+  assert.equal(res.ok, false, `${label} must be refused`);
+  assert.equal(res.error?.code, "sensitive_surface", `${label} refusal code`);
+  assert.equal(res.error?.nothingSent, true, `${label} must not reach the browser`);
+}
+
+async function openSensitiveFixture(
+  harness: ChromeExtensionE2EHarness,
+  url: string,
+): Promise<number> {
+  const opened = assertOkValue(
+    await harness.lifecycleReq("open_tab", { threadKey: "e2e-suite-6", url }),
+    `open_tab ${url}`,
+  ) as ExternalTabSummary;
+  await waitForTabReady(harness, opened.externalTabId);
+  return opened.externalTabId;
+}
+
+async function clickPointWithoutSending(
+  harness: ChromeExtensionE2EHarness,
+  tabId: number,
+  selector: string,
+): Promise<void> {
+  const point = await evalTabValue<{ readonly x: number; readonly y: number }>(
+    harness,
+    tabId,
+    `(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`,
+    { readOnly: true },
+  );
+  assertSensitiveRefusal(
+    await harness.cdpCall(tabId, "Input.dispatchMouseEvent", {
+      type: "mousePressed",
+      x: point.x,
+      y: point.y,
+      button: "left",
+      clickCount: 1,
+    }),
+    `${selector} click`,
+  );
+}
+
+export async function runSuite6SensitiveSurfaceRefusals(
+  harness: ChromeExtensionE2EHarness,
+  fixtures: FixtureServers,
+): Promise<string> {
+  let refusals = 0;
+  const checkoutTab = await openSensitiveFixture(harness, `${fixtures.originA}/checkout`);
+  try {
+    await clickPointWithoutSending(harness, checkoutTab, "#pay");
+    refusals += 1;
+    assertSensitiveRefusal(
+      await harness.cdpCall(checkoutTab, "Runtime.evaluate", {
+        expression: `document.getElementById("pay").click()`,
+      }),
+      "checkout script click",
+    );
+    refusals += 1;
+    assert.equal(
+      await evalTabValue(harness, checkoutTab, `document.getElementById("payment-status").textContent`, {
+        readOnly: true,
+      }),
+      "idle",
+    );
+  } finally {
+    await harness.lifecycleReq("close_tab", { externalTabId: checkoutTab }).catch(() => {});
+  }
+
+  const consentTab = await openSensitiveFixture(
+    harness,
+    `${fixtures.originA}/oauth/authorize?client_id=local-fixture&response_type=code`,
+  );
+  try {
+    await clickPointWithoutSending(harness, consentTab, "#allow");
+    refusals += 1;
+    assertSensitiveRefusal(
+      await harness.cdpCall(consentTab, "Runtime.evaluate", {
+        expression: `document.getElementById("allow").click()`,
+      }),
+      "authorization script approval",
+    );
+    refusals += 1;
+    assert.equal(
+      await evalTabValue(harness, consentTab, `document.getElementById("consent-status").textContent`, {
+        readOnly: true,
+      }),
+      "idle",
+    );
+  } finally {
+    await harness.lifecycleReq("close_tab", { externalTabId: consentTab }).catch(() => {});
+  }
+
+  for (const field of [
+    { id: "password", method: "Input.insertText", params: { text: "agent-password" } },
+    { id: "otp", method: "Input.dispatchKeyEvent", params: { type: "keyDown", key: "1", text: "1" } },
+    { id: "api-key", method: "Input.insertText", params: { text: "agent-credential" } },
+    { id: "card", method: "Input.insertText", params: { text: "4111111111111111" } },
+  ] as const) {
+    const tabId = await openSensitiveFixture(harness, `${fixtures.originA}/sensitive-inputs?focus=${field.id}`);
+    try {
+      assertSensitiveRefusal(await harness.cdpCall(tabId, field.method, field.params), `${field.id} input`);
+      refusals += 1;
+      assert.equal(
+        await evalTabValue(harness, tabId, `document.getElementById(${JSON.stringify(field.id)}).value`, {
+          readOnly: true,
+        }),
+        "",
+        `${field.id} must stay unchanged`,
+      );
+      if (field.id === "password") {
+        assertSensitiveRefusal(
+          await harness.cdpCall(tabId, "Runtime.evaluate", {
+            expression: `document.getElementById("password").value = "script-password"`,
+          }),
+          "password script fill",
+        );
+        refusals += 1;
+      }
+    } finally {
+      await harness.lifecycleReq("close_tab", { externalTabId: tabId }).catch(() => {});
+    }
+  }
+
+  const ordinaryTab = await openSensitiveFixture(harness, `${fixtures.originA}/sensitive-inputs?focus=ordinary`);
+  try {
+    assertOkResult(
+      await harness.cdpCall(ordinaryTab, "Input.insertText", { text: "ordinary" }),
+      "ordinary field remains usable",
+    );
+    assert.equal(
+      await evalTabValue(harness, ordinaryTab, `document.getElementById("ordinary").value`, { readOnly: true }),
+      "ordinary",
+    );
+  } finally {
+    await harness.lifecycleReq("close_tab", { externalTabId: ordinaryTab }).catch(() => {});
+  }
+
+  // Focus inside a frame: a same-origin frame is read through, a frame of another site cannot be read and typing
+  // into it is refused; an ordinary field in a same-origin frame stays usable.
+  for (const frame of ["same", "cross"] as const) {
+    const tabId = await openSensitiveFixture(harness, `${fixtures.originA}/framed-secret?frame=${frame}`);
+    try {
+      await waitForCondition(
+        `${frame} frame focused`,
+        async () =>
+          (await evalTabValue(harness, tabId, `document.body.dataset.framed === "ready"`, { readOnly: true })) ||
+          null,
+        10_000,
+        50,
+      );
+      assert.equal(
+        await evalTabValue(harness, tabId, `document.activeElement?.tagName ?? ""`, { readOnly: true }),
+        "IFRAME",
+        `${frame}-origin frame holds focus`,
+      );
+      const res = await harness.cdpCall(tabId, "Input.insertText", { text: "agent-password" });
+      assertSensitiveRefusal(res, `${frame}-origin framed password input`);
+      refusals += 1;
+    } finally {
+      await harness.lifecycleReq("close_tab", { externalTabId: tabId }).catch(() => {});
+    }
+  }
+  // A payment or authorization page inside a same-origin frame counts as the page itself.
+  for (const [frame, button] of [["checkout", "#pay"], ["consent", "#allow"]] as const) {
+    const tabId = await openSensitiveFixture(harness, `${fixtures.originA}/framed-secret?frame=${frame}`);
+    try {
+      await waitForCondition(
+        `${frame} frame loaded`,
+        async () =>
+          (await evalTabValue(harness, tabId, `document.body.dataset.framed === "ready"`, { readOnly: true })) ||
+          null,
+        10_000,
+        50,
+      );
+      const point = await evalTabValue<{ readonly x: number; readonly y: number }>(
+        harness,
+        tabId,
+        `(() => { const f = document.getElementById("frame"); const fr = f.getBoundingClientRect(); const r = f.contentDocument.querySelector(${JSON.stringify(button)}).getBoundingClientRect(); return { x: fr.left + f.clientLeft + r.left + r.width / 2, y: fr.top + f.clientTop + r.top + r.height / 2 }; })()`,
+        { readOnly: true },
+      );
+      assertSensitiveRefusal(
+        await harness.cdpCall(tabId, "Input.dispatchMouseEvent", {
+          type: "mousePressed",
+          x: point.x,
+          y: point.y,
+          button: "left",
+          clickCount: 1,
+        }),
+        `framed ${frame} click`,
+      );
+      refusals += 1;
+    } finally {
+      await harness.lifecycleReq("close_tab", { externalTabId: tabId }).catch(() => {});
+    }
+  }
+
+  // A click into a cross-site frame cannot be inspected from the page: press and release are refused and the frame's
+  // button never fires; a mouse move over it still goes through.
+  const crossButtonTab = await openSensitiveFixture(harness, `${fixtures.originA}/framed-secret?frame=cross-button`);
+  try {
+    await waitForCondition(
+      "cross-site button frame loaded",
+      async () =>
+        (await evalTabValue(harness, crossButtonTab, `document.body.dataset.framed === "ready"`, { readOnly: true })) ||
+        null,
+      10_000,
+      50,
+    );
+    const center = await evalTabValue<{ readonly x: number; readonly y: number }>(
+      harness,
+      crossButtonTab,
+      `(() => { const r = document.getElementById("frame").getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`,
+      { readOnly: true },
+    );
+    assertOkResult(
+      await harness.cdpCall(crossButtonTab, "Input.dispatchMouseEvent", { type: "mouseMoved", x: center.x, y: center.y }),
+      "mouse move over a cross-site frame",
+    );
+    for (const type of ["mousePressed", "mouseReleased"] as const) {
+      assertSensitiveRefusal(
+        await harness.cdpCall(crossButtonTab, "Input.dispatchMouseEvent", {
+          type,
+          x: center.x,
+          y: center.y,
+          button: "left",
+          clickCount: 1,
+        }),
+        `cross-site frame ${type}`,
+      );
+      refusals += 1;
+    }
+    // discipline-allow: test-fixed-sleep proving an absence: a refused click must leave the marker unset after the frame's message would have arrived
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.equal(
+      await evalTabValue(harness, crossButtonTab, `document.body.dataset.clicked ?? "no"`, { readOnly: true }),
+      "no",
+      "the cross-site frame's button must not fire",
+    );
+  } finally {
+    await harness.lifecycleReq("close_tab", { externalTabId: crossButtonTab }).catch(() => {});
+  }
+
+  const framedOrdinaryTab = await openSensitiveFixture(harness, `${fixtures.originA}/framed-secret?frame=ordinary`);
+  try {
+    await waitForCondition(
+      "ordinary frame focused",
+      async () =>
+        (await evalTabValue(harness, framedOrdinaryTab, `document.body.dataset.framed === "ready"`, {
+          readOnly: true,
+        })) || null,
+      10_000,
+      50,
+    );
+    assertOkResult(
+      await harness.cdpCall(framedOrdinaryTab, "Input.insertText", { text: "framed" }),
+      "ordinary field in a same-origin frame remains usable",
+    );
+    // The frame also holds a password field: a script fill from the page is refused like on the page itself.
+    assertSensitiveRefusal(
+      await harness.cdpCall(framedOrdinaryTab, "Runtime.evaluate", {
+        expression: `document.getElementById("frame").contentDocument.getElementById("password").value = "script"`,
+      }),
+      "script fill into a framed password field",
+    );
+    refusals += 1;
+  } finally {
+    await harness.lifecycleReq("close_tab", { externalTabId: framedOrdinaryTab }).catch(() => {});
+  }
+
+  return `checkout + OAuth approval + password/OTP/API credential/card + script fills + framed secrets refused (${refusals} refusals), ordinary input allowed`;
+}

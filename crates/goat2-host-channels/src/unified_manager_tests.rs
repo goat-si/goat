@@ -1,4 +1,5 @@
 use super::*;
+use crate::app_event_sink::{AppEventAdmission, AppEventEnvelope, AppEventSink, AppEventSinkError};
 use crate::discord::{
     DiscordApiClient, DiscordBotIdentity, DiscordGatewayBotInfo, DiscordOutboundFile,
     DiscordOutboxStatus, DiscordRestError, DiscordSendMessageRequest, SecretToken, SendOutcome,
@@ -13,8 +14,8 @@ use axum::{
 };
 use futures_util::StreamExt as _;
 use goat2_contracts::{
-    ChannelAuthMode, ChannelCredentialsInput, ChannelScope, RuntimeMode, SecretPlaintext,
-    SlackOutboxStatus, ThreadId,
+    AppEventProvider, ChannelAuthMode, ChannelCredentialsInput, ChannelScope, RuntimeMode,
+    SecretPlaintext, SlackOutboxStatus, ThreadId,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -170,6 +171,33 @@ struct MockSink {
     updates_tx: mpsc::UnboundedSender<ThreadId>,
     replies: Mutex<BTreeMap<String, Vec<(u64, String)>>>,
     creds: Option<(String, String)>,
+}
+
+#[derive(Default)]
+struct RecordingAppEventSink {
+    events: Mutex<Vec<AppEventEnvelope>>,
+    attempts: AtomicUsize,
+    fail: AtomicBool,
+}
+
+impl RecordingAppEventSink {
+    fn snapshot(&self) -> Vec<AppEventEnvelope> {
+        self.events.lock().unwrap().clone()
+    }
+}
+
+impl AppEventSink for RecordingAppEventSink {
+    fn accept_app_event(
+        &self,
+        event: AppEventEnvelope,
+    ) -> Result<AppEventAdmission, AppEventSinkError> {
+        self.attempts.fetch_add(1, Ordering::SeqCst);
+        if self.fail.load(Ordering::SeqCst) {
+            return Err(AppEventSinkError::Retryable("test failure".into()));
+        }
+        self.events.lock().unwrap().push(event);
+        Ok(AppEventAdmission::default())
+    }
 }
 
 impl MockSink {
@@ -873,6 +901,8 @@ async fn byob_discord_gateway_e2e_inbound_and_outbox_flush() {
     let (mgr, mut sent_rx) = discord_gateway_manager(dir.path()).await;
     let ctx = test_ctx();
     let (sink, mut inbound_rx) = MockSink::new(None);
+    let app_events = Arc::new(RecordingAppEventSink::default());
+    mgr.set_app_event_sink(app_events.clone());
     mgr.start(sink.clone());
 
     let msg = tokio::time::timeout(TEST_TIMEOUT, inbound_rx.recv())
@@ -893,6 +923,14 @@ async fn byob_discord_gateway_e2e_inbound_and_outbox_flush() {
             "U777"
         )
     );
+    let events = app_events.snapshot();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].provider, AppEventProvider::Discord);
+    assert_eq!(events[0].event_type, "message");
+    assert_eq!(events[0].text, "hello from discord gateway");
+    assert_eq!(events[0].dedup_key, "discord:disc-byob:msg-42");
+    assert_eq!(events[0].payload["senderId"], "U777");
+    assert!(events[0].ingress_signature_verified);
 
     sink.emit_bot_reply(
         &ThreadId::new(msg.suggested_thread_id),
@@ -968,6 +1006,8 @@ async fn byob_telegram_polling_e2e_inbound_and_outbox_flush() {
     .unwrap();
 
     let (sink, mut inbound_rx) = MockSink::new(None);
+    let app_events = Arc::new(RecordingAppEventSink::default());
+    mgr.set_app_event_sink(app_events.clone());
     mgr.start(sink.clone());
 
     let msg = tokio::time::timeout(TEST_TIMEOUT, inbound_rx.recv())
@@ -988,6 +1028,16 @@ async fn byob_telegram_polling_e2e_inbound_and_outbox_flush() {
             "444555"
         )
     );
+    let events = app_events.snapshot();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].provider, AppEventProvider::Telegram);
+    assert_eq!(events[0].event_type, "message.direct");
+    assert_eq!(events[0].text, "hello from telegram polling");
+    assert_eq!(events[0].dedup_key, "telegram:tg-byob:501");
+    assert_eq!(events[0].payload["chatId"], "444555");
+    assert_eq!(events[0].payload["text"], "hello from telegram polling");
+    assert_eq!(events[0].payload["isDirect"], true);
+    assert!(events[0].ingress_signature_verified);
 
     sink.emit_bot_reply(
         &ThreadId::new(msg.suggested_thread_id),
@@ -4563,6 +4613,90 @@ async fn managed_telegram_frames_never_authorize_a_byob_bot_with_the_same_id() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn telegram_app_event_retry_preserves_admission_and_plain_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = build_mgr(
+        dir.path(),
+        RecordingDiscordApi::new("").0,
+        None,
+        "http://127.0.0.1:1",
+    );
+    mgr.telegram()
+        .complete_deeplink_managed(TelegramCompleteDeeplinkRequest {
+            connection_id: Some("telegram-7".into()),
+            chat_id: "7".into(),
+            chat_title: Some("Direct".into()),
+            bot_id: None,
+            bot_username: None,
+            target_bot_id: None,
+            linked_external_user_id: Some("7".into()),
+            linked_goat_account_id: Some("owner".into()),
+            now_ms: 1,
+        })
+        .unwrap();
+    let app_events = Arc::new(RecordingAppEventSink::default());
+    app_events.fail.store(true, Ordering::SeqCst);
+    mgr.set_app_event_sink(app_events.clone());
+    let (sink, mut inbox) = MockSink::new(None);
+    let sink: Arc<dyn UnifiedChannelInboundSink> = sink;
+    let frame = |update_id: i64| {
+        json!({"connectionId":"telegram-managed","externalScopeId":"7","channelId":"7",
+            "chatTitle":"Direct","threadId":9,"senderId":"7","messageId":"88",
+            "updateId":update_id,"text":"plain message"})
+    };
+
+    let error = mgr
+        .supervisor()
+        .test_telegram_frame(&sink, frame(41))
+        .await
+        .unwrap_err();
+    assert!(error.contains("retry"));
+    assert_eq!(channel_body(&inbox.try_recv().unwrap()), "plain message");
+    assert!(
+        !mgr.telegram()
+            .store()
+            .is_duplicate_event("telegram-7", Some(41), None, now_ms())
+            .unwrap()
+    );
+    assert!(app_events.snapshot().is_empty());
+
+    app_events.fail.store(false, Ordering::SeqCst);
+    mgr.supervisor()
+        .test_telegram_frame(&sink, frame(41))
+        .await
+        .unwrap();
+    assert!(
+        mgr.telegram()
+            .store()
+            .is_duplicate_event("telegram-7", Some(41), None, now_ms())
+            .unwrap()
+    );
+    assert_eq!(channel_body(&inbox.try_recv().unwrap()), "plain message");
+    let events = app_events.snapshot();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].provider, AppEventProvider::Telegram);
+    assert_eq!(events[0].account_id.as_deref(), Some("owner"));
+    assert_eq!(events[0].event_type, "message.direct");
+    assert_eq!(events[0].text, "plain message");
+    assert_eq!(events[0].dedup_key, "telegram:telegram-7:41");
+    assert_eq!(
+        events[0].payload,
+        json!({"chatId":"7","chatTitle":"Direct","messageThreadId":9,
+            "senderId":"7","text":"plain message","isDirect":true})
+    );
+
+    let mut callback = frame(42);
+    callback["callbackQueryId"] = json!("cb-42");
+    mgr.supervisor()
+        .test_telegram_frame(&sink, callback)
+        .await
+        .unwrap();
+    assert!(inbox.try_recv().is_ok());
+    assert_eq!(app_events.snapshot().len(), 1);
+    assert_eq!(app_events.attempts.load(Ordering::SeqCst), 2);
 }
 
 #[path = "hub_ingress_tests.rs"]

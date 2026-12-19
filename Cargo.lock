@@ -2455,6 +2455,7 @@ dependencies = [
  "goat2-engine-cursor",
  "goat2-engine-opencode",
  "goat2-engine-sdk",
+ "goat2-host-gateway",
  "goat2-host-kit",
  "goat2-host-skills",
  "goat2-host-store",
@@ -2532,6 +2533,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "subtle",
  "tempfile",
  "thiserror",
  "tokio",
@@ -2842,6 +2844,7 @@ dependencies = [
  "goat2-fleet",
  "goat2-host-api",
  "goat2-host-assets",
+ "goat2-host-channels",
  "goat2-host-checkpoint",
  "goat2-host-connectors",
  "goat2-host-cua",
@@ -2880,6 +2883,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "toml 1.2.3+spec-1.1.0",
  "tracing",
  "url",
  "uuid",
@@ -3016,6 +3020,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "chrono",
+ "flate2",
  "futures-util",
  "goat2-contracts",
  "goat2-engine-api",
@@ -3037,6 +3042,7 @@ dependencies = [
  "url",
  "uuid",
  "zeroize",
+ "zip",
 ]
 
 [[package]]

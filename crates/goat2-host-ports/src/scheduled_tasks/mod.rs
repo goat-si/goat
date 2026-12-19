@@ -8,6 +8,7 @@
 //! This crate holds the model (records, store, time); the runner and its gate stay in goat2-host
 //! (PART_HOT Wave 2 W2-ports), which re-exports everything here at `crate::scheduled_tasks`.
 
+pub mod app_events;
 mod contract_views;
 pub mod edit;
 pub mod gateway_sync;
@@ -26,6 +27,7 @@ pub mod webhook_dry_run;
 mod webhook_model;
 pub mod webhook_routing;
 pub mod webhook_template;
+pub mod ws_app_events;
 pub mod ws_webhooks;
 
 use std::sync::Arc;
@@ -61,9 +63,13 @@ pub const MAX_GATE_TIMEOUT_MS: u64 = 120_000;
 /// Prefix used for scheduled task firing client request IDs.
 pub const SCHEDULED_FIRING_PREFIX: &str = "fire_";
 pub const WEBHOOK_FIRING_PREFIX: &str = "whdel-";
+/// Prefix of an app event routine firing (one per queued batch of events).
+pub const APP_EVENT_FIRING_PREFIX: &str = "appev-";
 
 pub fn is_scheduled_firing_id(id: &str) -> bool {
-    id.starts_with(SCHEDULED_FIRING_PREFIX) || id.starts_with(WEBHOOK_FIRING_PREFIX)
+    id.starts_with(SCHEDULED_FIRING_PREFIX)
+        || id.starts_with(WEBHOOK_FIRING_PREFIX)
+        || id.starts_with(APP_EVENT_FIRING_PREFIX)
 }
 
 /// Request id prefix of a declarative team routine step's input
@@ -203,6 +209,22 @@ pub enum StoredSchedule {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         capture_mode: Option<bool>,
     },
+    /// Runs when an event arrives from a connected app (see goat2_contracts::AppEventProvider).
+    AppEvent {
+        provider: goat2_contracts::AppEventProvider,
+        connection_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account_id: Option<String>,
+        event_type: String,
+        #[serde(default)]
+        config: goat2_contracts::AppEventSourceConfig,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filters: Option<Vec<StoredWebhookFilter>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        coalesce_window_seconds: Option<u32>,
+        #[serde(default)]
+        same_conversation: bool,
+    },
 }
 
 impl StoredSchedule {
@@ -328,6 +350,7 @@ impl StoredSchedule {
                     capture_mode,
                 })
             }
+            s @ Self::AppEvent { .. } => app_events::validate_stored(s),
         }
     }
 }
@@ -846,6 +869,9 @@ impl From<goat2_contracts::ScheduledTaskSchedule> for StoredSchedule {
                 allow_checks_without_pull_request,
                 capture_mode,
             },
+            s @ goat2_contracts::ScheduledTaskSchedule::AppEvent { .. } => {
+                app_events::stored_from_contract(s)
+            }
         }
     }
 }
@@ -915,6 +941,7 @@ impl From<StoredSchedule> for goat2_contracts::ScheduledTaskSchedule {
                 allow_checks_without_pull_request,
                 capture_mode: None,
             },
+            s @ StoredSchedule::AppEvent { .. } => app_events::contract_from_stored(s),
         }
     }
 }

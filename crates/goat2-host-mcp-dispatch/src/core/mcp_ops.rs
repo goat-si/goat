@@ -583,6 +583,15 @@ impl McpHost for McpSurface {
 
     fn grant(&self, token: &str) -> Option<McpGrant> {
         let matched = self.mcp_state().grant(token);
+        // B-08 MCP boundary: never a grant for a confined API thread, whatever token it holds.
+        if let Some(grant) = &matched
+            && self
+                .store()
+                .card(&grant.thread_id)
+                .is_some_and(|card| card.execution_fence.is_confined())
+        {
+            return None;
+        }
         if matched.is_some() {
             return matched;
         }

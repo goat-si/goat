@@ -215,6 +215,18 @@ macro_rules! command_value_ops {
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
             pub webhook_delivery_id: Option<String>,
+            /// Result of `list_app_event_catalog`.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[ts(optional)]
+            pub app_event_catalog: Option<Vec<crate::AppEventCatalogItem>>,
+            /// Result of `list_app_event_attempts`.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[ts(optional)]
+            pub app_event_attempts: Option<Vec<crate::AppEventAttemptView>>,
+            /// Result of `test_app_event_task`: the attempt the test event produced.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[ts(optional)]
+            pub app_event_attempt: Option<Box<crate::AppEventAttemptView>>,
             /// Result of `list_bot_waits`.
             #[serde(
                 default,
@@ -288,6 +300,16 @@ macro_rules! command_value_ops {
             #[ts(optional)]
             #[schemars(with = "crate::BotChannelResult")]
             pub bot_channel: Option<Box<crate::BotChannelResult>>,
+            /// Result of `bot_api` (B-08). Carries a plaintext key only after `enable` and
+            /// `rotate_key`.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::bot_api::BotApiResult")]
+            pub bot_api: Option<Box<crate::bot_api::BotApiResult>>,
             /// Result of `proactive_action`: status, briefings, drafts, audit entries, or run outcome.
             #[serde(
                 default,

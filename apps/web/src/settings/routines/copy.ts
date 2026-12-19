@@ -1,3 +1,4 @@
+import type { AppEventAttemptOutcome, AppEventProvider } from "@goat2/contracts-rs";
 import { t, type WebLocale } from "../../i18n/index.ts";
 import type {
   RoutineLastRunStatus,
@@ -5,6 +6,57 @@ import type {
   RoutineScheduleType,
   RoutineStatusFilter,
 } from "./types.ts";
+
+export interface AppEventRoutinesCopy {
+  readonly legend: string;
+  readonly providerLabel: string;
+  readonly providers: Readonly<Record<AppEventProvider, string>>;
+  readonly noAvailableProvider: string;
+  readonly connectionLabel: string;
+  readonly connectionPlaceholder: string;
+  readonly unavailableConnection: string;
+  readonly eventTypeLabel: string;
+  readonly everyEvent: string;
+  readonly allowedSendersLabel: string;
+  readonly channelsLabel: string;
+  readonly keywordsLabel: string;
+  readonly emojiLabel: string;
+  readonly repositoriesLabel: string;
+  readonly branchesLabel: string;
+  readonly listHint: string;
+  readonly recipientLabel: string;
+  readonly subjectContainsLabel: string;
+  readonly selfAddressLabel: string;
+  readonly requireVerifiedSenderLabel: string;
+  readonly coalesceLabel: string;
+  readonly coalesceHint: string;
+  readonly sameConversationLabel: string;
+  readonly sameConversationHint: string;
+  readonly triggerText: string;
+  readonly catalogLoading: string;
+  readonly catalogDisconnected: string;
+  readonly catalogUnavailable: string;
+  readonly catalogError: string;
+  readonly errors: Readonly<Record<"connectionRequired" | "sendersRequired" | "eventTypeRequired" | "coalesceInvalid", string>>;
+  readonly attemptsButton: string;
+  readonly attemptsTitle: (title: string) => string;
+  readonly attemptsSubtitle: string;
+  readonly attemptsLoading: string;
+  readonly attemptsEmpty: string;
+  readonly attemptsDisconnected: string;
+  readonly attemptsUnavailable: string;
+  readonly attemptsError: string;
+  readonly attemptsRefresh: string;
+  readonly recentAttemptsLabel: string;
+  readonly attemptReasonLabel: string;
+  readonly outcomes: Readonly<Record<AppEventAttemptOutcome, string>>;
+  readonly testEventLabel: string;
+  readonly testEventPlaceholder: string;
+  readonly testEventButton: string;
+  readonly testEventRunning: string;
+  readonly testEventCompleted: string;
+  readonly testEventError: string;
+}
 
 export interface RoutinesCopy {
   readonly pageTitle: string;
@@ -72,6 +124,7 @@ export interface RoutinesCopy {
   readonly webhookHeaderLabel: string;
   readonly webhookHeaderPlaceholder: string;
   readonly webhookHint: string;
+  readonly appEvent: AppEventRoutinesCopy;
   readonly notificationPolicyFieldLabel: string;
   readonly botFieldLabel: string;
   readonly botFieldHint: string;
@@ -289,6 +342,7 @@ export function getRoutinesCopy(locale: WebLocale): RoutinesCopy {
       interval: t("settings.routines.scheduleTypes.interval", undefined, locale),
       fixed_time: t("settings.routines.scheduleTypes.fixedTime", undefined, locale),
       webhook: t("settings.routines.scheduleTypes.webhook", undefined, locale),
+      app_event: t("settings.routines.scheduleTypes.appEvent", undefined, locale),
     },
     lastRunStatuses: {
       never: t("settings.routines.lastRunStatuses.never", undefined, locale),
@@ -338,6 +392,77 @@ export function getRoutinesCopy(locale: WebLocale): RoutinesCopy {
     webhookHeaderLabel: t("settings.routines.webhookHeaderLabel", undefined, locale),
     webhookHeaderPlaceholder: t("settings.routines.webhookHeaderPlaceholder", undefined, locale),
     webhookHint: t("settings.routines.webhookHint", undefined, locale),
+    appEvent: {
+      legend: t("settings.routines.appEvent.legend", undefined, locale),
+      providerLabel: t("settings.routines.appEvent.providerLabel", undefined, locale),
+      providers: {
+        email: t("settings.routines.appEvent.providers.email", undefined, locale),
+        slack: t("settings.routines.appEvent.providers.slack", undefined, locale),
+        discord: t("settings.routines.appEvent.providers.discord", undefined, locale),
+        telegram: t("settings.routines.appEvent.providers.telegram", undefined, locale),
+        github: t("settings.routines.appEvent.providers.github", undefined, locale),
+        sidecar: t("settings.routines.appEvent.providers.sidecar", undefined, locale),
+        connector: t("settings.routines.appEvent.providers.connector", undefined, locale),
+      },
+      noAvailableProvider: t("settings.routines.appEvent.noAvailableProvider", undefined, locale),
+      connectionLabel: t("settings.routines.appEvent.connectionLabel", undefined, locale),
+      connectionPlaceholder: t("settings.routines.appEvent.connectionPlaceholder", undefined, locale),
+      unavailableConnection: t("settings.routines.appEvent.unavailableConnection", undefined, locale),
+      eventTypeLabel: t("settings.routines.appEvent.eventTypeLabel", undefined, locale),
+      everyEvent: t("settings.routines.appEvent.everyEvent", undefined, locale),
+      allowedSendersLabel: t("settings.routines.appEvent.allowedSendersLabel", undefined, locale),
+      channelsLabel: t("settings.routines.appEvent.channelsLabel", undefined, locale),
+      keywordsLabel: t("settings.routines.appEvent.keywordsLabel", undefined, locale),
+      emojiLabel: t("settings.routines.appEvent.emojiLabel", undefined, locale),
+      repositoriesLabel: t("settings.routines.appEvent.repositoriesLabel", undefined, locale),
+      branchesLabel: t("settings.routines.appEvent.branchesLabel", undefined, locale),
+      listHint: t("settings.routines.appEvent.listHint", undefined, locale),
+      recipientLabel: t("settings.routines.appEvent.recipientLabel", undefined, locale),
+      subjectContainsLabel: t("settings.routines.appEvent.subjectContainsLabel", undefined, locale),
+      selfAddressLabel: t("settings.routines.appEvent.selfAddressLabel", undefined, locale),
+      requireVerifiedSenderLabel: t("settings.routines.appEvent.requireVerifiedSenderLabel", undefined, locale),
+      coalesceLabel: t("settings.routines.appEvent.coalesceLabel", undefined, locale),
+      coalesceHint: t("settings.routines.appEvent.coalesceHint", undefined, locale),
+      sameConversationLabel: t("settings.routines.appEvent.sameConversationLabel", undefined, locale),
+      sameConversationHint: t("settings.routines.appEvent.sameConversationHint", undefined, locale),
+      triggerText: t("settings.routines.appEvent.triggerText", undefined, locale),
+      catalogLoading: t("settings.routines.appEvent.catalogLoading", undefined, locale),
+      catalogDisconnected: t("settings.routines.appEvent.catalogDisconnected", undefined, locale),
+      catalogUnavailable: t("settings.routines.appEvent.catalogUnavailable", undefined, locale),
+      catalogError: t("settings.routines.appEvent.catalogError", undefined, locale),
+      errors: {
+        connectionRequired: t("settings.routines.appEvent.errors.connectionRequired", undefined, locale),
+        sendersRequired: t("settings.routines.appEvent.errors.sendersRequired", undefined, locale),
+        eventTypeRequired: t("settings.routines.appEvent.errors.eventTypeRequired", undefined, locale),
+        coalesceInvalid: t("settings.routines.appEvent.errors.coalesceInvalid", undefined, locale),
+      },
+      attemptsButton: t("settings.routines.appEvent.attemptsButton", undefined, locale),
+      attemptsTitle: (title: string) => t("settings.routines.appEvent.attemptsTitle", { title }, locale),
+      attemptsSubtitle: t("settings.routines.appEvent.attemptsSubtitle", undefined, locale),
+      attemptsLoading: t("settings.routines.appEvent.attemptsLoading", undefined, locale),
+      attemptsEmpty: t("settings.routines.appEvent.attemptsEmpty", undefined, locale),
+      attemptsDisconnected: t("settings.routines.appEvent.attemptsDisconnected", undefined, locale),
+      attemptsUnavailable: t("settings.routines.appEvent.attemptsUnavailable", undefined, locale),
+      attemptsError: t("settings.routines.appEvent.attemptsError", undefined, locale),
+      attemptsRefresh: t("settings.routines.appEvent.attemptsRefresh", undefined, locale),
+      recentAttemptsLabel: t("settings.routines.appEvent.recentAttemptsLabel", undefined, locale),
+      attemptReasonLabel: t("settings.routines.appEvent.attemptReasonLabel", undefined, locale),
+      outcomes: {
+        started: t("settings.routines.appEvent.outcomes.started", undefined, locale),
+        joined: t("settings.routines.appEvent.outcomes.joined", undefined, locale),
+        filtered: t("settings.routines.appEvent.outcomes.filtered", undefined, locale),
+        duplicate: t("settings.routines.appEvent.outcomes.duplicate", undefined, locale),
+        skipped: t("settings.routines.appEvent.outcomes.skipped", undefined, locale),
+        rejected: t("settings.routines.appEvent.outcomes.rejected", undefined, locale),
+        failed: t("settings.routines.appEvent.outcomes.failed", undefined, locale),
+      },
+      testEventLabel: t("settings.routines.appEvent.testEventLabel", undefined, locale),
+      testEventPlaceholder: t("settings.routines.appEvent.testEventPlaceholder", undefined, locale),
+      testEventButton: t("settings.routines.appEvent.testEventButton", undefined, locale),
+      testEventRunning: t("settings.routines.appEvent.testEventRunning", undefined, locale),
+      testEventCompleted: t("settings.routines.appEvent.testEventCompleted", undefined, locale),
+      testEventError: t("settings.routines.appEvent.testEventError", undefined, locale),
+    },
     notificationPolicyFieldLabel: t("settings.routines.notificationPolicyFieldLabel", undefined, locale),
     botFieldLabel: t("settings.routines.botFieldLabel", undefined, locale),
     botFieldHint: t("settings.routines.botFieldHint", undefined, locale),

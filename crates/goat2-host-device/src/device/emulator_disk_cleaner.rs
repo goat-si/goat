@@ -53,8 +53,8 @@ use self::probe::RefusingToolRunner;
 #[cfg(test)]
 use self::probe::inspect_avd_folder;
 use self::probe::{
-    AvdRow, SimulatorRow, parse_adb_serials_strict, parse_avd_list, parse_emu_avd_name,
-    parse_rfc3339, parse_simulator_list, valid_avd_name,
+    AvdRow, ExactTimestamp, SimulatorRow, parse_adb_serials_strict, parse_avd_list,
+    parse_emu_avd_name, parse_rfc3339, parse_rfc3339_exact, parse_simulator_list, valid_avd_name,
 };
 pub use self::probe::{SystemAvdFolderView, SystemCleanupToolRunner};
 use super::DeviceService;
@@ -693,22 +693,40 @@ fn judge_simulator(row: &SimulatorRow, now: SystemTime) -> Verdict {
             state: row.state.clone(),
         });
     }
-    judge_age(row.last_booted_at.as_deref().and_then(parse_rfc3339), now)
+    judge_exact_age(
+        row.last_booted_at.as_deref().and_then(parse_rfc3339_exact),
+        ExactTimestamp::from_system_time(now),
+    )
 }
 
 /// Unknown last use keeps the device; a last use in the future counts as used just now.
 fn judge_age(last_used: Option<SystemTime>, now: SystemTime) -> Verdict {
+    judge_exact_age(
+        last_used.map(ExactTimestamp::from_system_time),
+        ExactTimestamp::from_system_time(now),
+    )
+}
+
+/// Platform-independent nanosecond age comparison so sub-100 ns timestamps are never truncated
+/// earlier on Windows (`FILETIME` 100 ns `SystemTime` resolution).
+fn judge_exact_age(last_used: Option<ExactTimestamp>, now: ExactTimestamp) -> Verdict {
     let Some(last_used) = last_used else {
         return Verdict::Keep(CleanupReason::UnknownLastUse);
     };
-    match now.duration_since(last_used) {
-        Ok(age) if age >= UNUSED_DEVICE_THRESHOLD => Verdict::Eligible {
-            days: age.as_secs() / SECS_PER_DAY,
-        },
-        Ok(age) => Verdict::Keep(CleanupReason::RecentlyUsed {
-            days: age.as_secs() / SECS_PER_DAY,
-        }),
-        Err(_) => Verdict::Keep(CleanupReason::RecentlyUsed { days: 0 }),
+    let Some(age_nanos) = now.as_nanos().checked_sub(last_used.as_nanos()) else {
+        return Verdict::Keep(CleanupReason::RecentlyUsed { days: 0 });
+    };
+    if age_nanos < 0 {
+        return Verdict::Keep(CleanupReason::RecentlyUsed { days: 0 });
+    }
+    let threshold_nanos = i128::from(UNUSED_DEVICE_THRESHOLD.as_secs()) * 1_000_000_000
+        + i128::from(UNUSED_DEVICE_THRESHOLD.subsec_nanos());
+    let days =
+        u64::try_from(age_nanos / 1_000_000_000 / i128::from(SECS_PER_DAY)).unwrap_or(u64::MAX);
+    if age_nanos >= threshold_nanos {
+        Verdict::Eligible { days }
+    } else {
+        Verdict::Keep(CleanupReason::RecentlyUsed { days })
     }
 }
 

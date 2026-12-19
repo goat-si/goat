@@ -175,6 +175,38 @@ pub enum ScheduledTaskSchedule {
         #[ts(optional)]
         capture_mode: Option<bool>,
     },
+    /// Runs when an event happens in a connected app (email, chat, repository, sidecar,
+    /// connector). The event reaches the prompt only inside a nonce-delimited untrusted frame.
+    AppEvent {
+        provider: crate::AppEventProvider,
+        /// The connection the event comes from: a chat connection, a gateway webhook endpoint
+        /// (email, GitHub push), a sidecar slot or a connector id. See `list_app_event_catalog`.
+        #[schemars(length(min = 1, max = 256))]
+        connection_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(length(min = 1, max = 256))]
+        account_id: Option<String>,
+        /// Event type, such as `message`, `app_mention`, `pull_request` or `*` for every type.
+        #[schemars(length(min = 1, max = 128))]
+        event_type: String,
+        #[serde(default)]
+        config: crate::AppEventSourceConfig,
+        /// JSON-path filters over the event payload (`body.<path>`), all must match.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(length(max = 16))]
+        filters: Option<Vec<ScheduledTaskWebhookFilter>>,
+        /// Collect events for this many seconds into one run (at most 20 events). Omitted or 0:
+        /// run per event.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(range(min = 0, max = 3600))]
+        coalesce_window_seconds: Option<u32>,
+        /// Keep one chat per source conversation instead of one per run.
+        #[serde(default)]
+        same_conversation: bool,
+    },
 }
 
 /// Summary of a single firing/run of a scheduled task.

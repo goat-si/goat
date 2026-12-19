@@ -269,6 +269,56 @@ fn persistence_controls_require_operate_on_the_owning_host() {
     }
 }
 
+/// B-08: a phone may read a bot's API status and audit; every key or owner-grant change stays on
+/// this computer, for standard and temporary sessions alike.
+#[test]
+fn bot_api_reads_need_orchestration_read_and_writes_stay_local() {
+    use goat2_contracts::bot_api::BotApiOp as Op;
+    let bot = || goat2_contracts::BotId::new("bot_1");
+    let frame = |request| ClientFrame::BotApi {
+        req_id: "req-1".into(),
+        client_request_id: "cid-1".into(),
+        request,
+    };
+    for read in [
+        Op::Status { bot_id: bot() },
+        Op::ListAttempts { bot_id: bot() },
+    ] {
+        let read = frame(read);
+        assert_eq!(
+            phone_frame_policy(&read),
+            PhoneFramePolicy::Scope("orchestration:read")
+        );
+        assert!(phone_frame_allowed(&read));
+    }
+    for write in [
+        Op::Enable { bot_id: bot() },
+        Op::RotateKey { bot_id: bot() },
+        Op::Disable { bot_id: bot() },
+        Op::SetActsAsOwner {
+            bot_id: bot(),
+            acts_as_owner: true,
+        },
+        Op::SetActsAsOwner {
+            bot_id: bot(),
+            acts_as_owner: false,
+        },
+    ] {
+        let write = frame(write);
+        assert_eq!(phone_frame_policy(&write), PhoneFramePolicy::LocalUiOnly);
+        assert!(!phone_frame_allowed(&write));
+        assert!(!temporary_web_frame_allowed(&write));
+        assert!(!phone_frame_allowed_for_scopes(
+            &write,
+            &[
+                "orchestration:read",
+                "orchestration:operate",
+                "settings:write"
+            ]
+        ));
+    }
+}
+
 #[test]
 fn gate_script_waits_and_team_routines_stay_local_ui_only_on_phone_sockets() {
     for payload in [

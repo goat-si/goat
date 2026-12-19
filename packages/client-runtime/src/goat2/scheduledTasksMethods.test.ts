@@ -16,6 +16,9 @@ import {
   listGoat2ScheduledTasks,
   rotateGoat2ScheduledTaskWebhookSecret,
   upsertGoat2ScheduledTask,
+  listGoat2AppEventCatalog,
+  listGoat2AppEventAttempts,
+  testGoat2AppEvent,
   listGoat2WebhookDeliveries,
   getGoat2WebhookDelivery,
   replayGoat2WebhookDelivery,
@@ -103,7 +106,12 @@ const WEBHOOK_VIEW: ScheduledTaskView = {
   prompt: "Review PR {{body.number}}",
   schedule: {
     type: "webhook",
-    signature: { header: "x-hub-signature-256", encoding: "hex", prefix: "sha256=", secretSet: true },
+    signature: {
+      header: "x-hub-signature-256",
+      encoding: "hex",
+      prefix: "sha256=",
+      secretSet: true,
+    },
     maxDeliveryAgeMinutes: 60,
     filters: [{ path: "body.action", op: "equals", value: "opened" }],
   },
@@ -1053,5 +1061,74 @@ describe("GOAT 2 scheduled task methods", () => {
     expect(err).toBeInstanceOf(ScheduledTaskError);
     expect(err.taskId).toBe(taskId);
     expect(err.message).toContain("delivery id");
+  });
+});
+
+it("round trips app events and omits them from legacy lists", async () => {
+  const attempt = {
+    id: "a",
+    taskId: "task-morning",
+    provider: "slack" as const,
+    eventType: "message",
+    receivedAt: "2026-12-18T00:00:00Z",
+    outcome: "started" as const,
+  };
+  const catalog = {
+    provider: "slack" as const,
+    connectionId: "c",
+    label: "Slack",
+    eventTypes: ["message"],
+    transport: "push" as const,
+    available: true,
+  };
+  const appView: ScheduledTaskView = {
+    ...SAMPLE_VIEW,
+    schedule: {
+      type: "app_event",
+      provider: "slack",
+      connectionId: "c",
+      eventType: "message",
+      config: {},
+      sameConversation: false,
+    },
+  };
+  const host = makeHostDouble({
+    command: (frame) => {
+      if (frame.type === "list_scheduled_tasks")
+        return {
+          type: "command_result",
+          ok: true,
+          value: { scheduledTasks: [appView, SAMPLE_VIEW] },
+        };
+      if (frame.type === "list_app_event_catalog")
+        return { type: "command_result", ok: true, value: { appEventCatalog: [catalog] } };
+      if (frame.type === "list_app_event_attempts")
+        return { type: "command_result", ok: true, value: { appEventAttempts: [attempt] } };
+      if (frame.type === "test_app_event_task")
+        return { type: "command_result", ok: true, value: { appEventAttempt: attempt } };
+      return { type: "command_result", ok: true };
+    },
+  });
+  const result = await run(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const wire = yield* makeGoat2Wire(host.socket);
+        const id = ScheduledTaskId.make("task-morning");
+        return {
+          list: yield* listGoat2ScheduledTasks(wire),
+          catalog: yield* listGoat2AppEventCatalog(wire),
+          attempts: yield* listGoat2AppEventAttempts(wire, { id }),
+          tested: yield* testGoat2AppEvent(wire, { id, text: "hello" }),
+        };
+      }),
+    ),
+  );
+  expect(result.list.tasks).toHaveLength(1);
+  expect(result.catalog).toEqual({ catalog: [catalog] });
+  expect(result.attempts).toEqual({ attempts: [attempt] });
+  expect(result.tested).toEqual({ attempt });
+  expect(host.sent.find((frame) => frame.type === "test_app_event_task")).toMatchObject({
+    scheduledTaskId: "task-morning",
+    text: "hello",
   });
 });

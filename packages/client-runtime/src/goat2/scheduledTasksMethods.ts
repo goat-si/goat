@@ -26,6 +26,9 @@ import {
   type ScheduledTaskSetEnabledInput,
   type ScheduledTaskUpsertInput,
   type ScheduledTaskWebhookEndpoint,
+  ScheduledTaskListAppEventCatalogResult,
+  ScheduledTaskListAppEventAttemptsResult,
+  ScheduledTaskTestAppEventResult,
   ScheduledTaskGetWebhookDeliveryInput,
   ScheduledTaskListWebhookDeliveriesInput,
   ScheduledTaskListWebhookDeliveriesResult,
@@ -85,8 +88,12 @@ const decodeWebhookUnavailableReasonOption = Schema.decodeUnknownOption(
 );
 const decodeWebhookDeliverySummary = Schema.decodeUnknownSync(ScheduledTaskWebhookDeliverySummary);
 const decodeWebhookDelivery = Schema.decodeUnknownSync(ScheduledTaskWebhookDelivery);
-const decodeWebhookDeliveryList = Schema.decodeUnknownSync(ScheduledTaskListWebhookDeliveriesResult);
-const decodeQueuedWebhookDelivery = Schema.decodeUnknownSync(ScheduledTaskWebhookQueuedDeliveryResult);
+const decodeWebhookDeliveryList = Schema.decodeUnknownSync(
+  ScheduledTaskListWebhookDeliveriesResult,
+);
+const decodeQueuedWebhookDelivery = Schema.decodeUnknownSync(
+  ScheduledTaskWebhookQueuedDeliveryResult,
+);
 const decodeKnownWebhookOutcome = Schema.decodeUnknownOption(ScheduledTaskWebhookDeliveryOutcome);
 
 const scheduledTaskListeners = new WeakMap<Wire, Set<ScheduledTasksListener>>();
@@ -177,6 +184,8 @@ function mapRunStatus(raw: string): ScheduledTaskRun["status"] {
 }
 
 function mapSchedule(schedule: Goat2ScheduledTaskSchedule): V1ScheduledTaskSchedule {
+  if (schedule.type === "app_event")
+    throw new Error("App event schedules are unavailable in the legacy view.");
   if (schedule.type === "interval") {
     return {
       type: "interval",
@@ -200,7 +209,9 @@ function mapSchedule(schedule: Goat2ScheduledTaskSchedule): V1ScheduledTaskSched
         prefix: schedule.signature.prefix ?? "",
         ...(schedule.signature.required === true ? { required: true as const } : {}),
         ...(schedule.signature.secretSet ? { secretSet: true } : {}),
-        ...(typeof schedule.signature.scheme === "string" ? { scheme: schedule.signature.scheme } : {}),
+        ...(typeof schedule.signature.scheme === "string"
+          ? { scheme: schedule.signature.scheme }
+          : {}),
       }
     : null;
   const filters = schedule.filters
@@ -266,7 +277,9 @@ function mapWebhookDeliverySummary(row: Goat2ScheduledTaskWebhookDelivery) {
     receivedAt: row.receivedAt,
     method: row.method,
     contentType: row.contentType ?? null,
-    bodyBytes: Number.isFinite(row.bodyBytes) ? Math.max(0, Math.floor(row.bodyBytes)) : row.bodyBytes,
+    bodyBytes: Number.isFinite(row.bodyBytes)
+      ? Math.max(0, Math.floor(row.bodyBytes))
+      : row.bodyBytes,
     outcome: row.outcome,
     signatureVerified: row.signatureVerified,
     ...(typeof row.pendingWindow === "boolean" ? { pendingWindow: row.pendingWindow } : {}),
@@ -370,7 +383,13 @@ export function listGoat2ScheduledTasks(
         );
       }
       return Effect.try({
-        try: () => decodeScheduledTaskList({ tasks: views.map(adaptGoat2ScheduledTaskView) }),
+        // App event routines use raw frames in the web UI; legacy clients cannot display them.
+        try: () =>
+          decodeScheduledTaskList({
+            tasks: views
+              .filter((view) => view.schedule.type !== "app_event")
+              .map(adaptGoat2ScheduledTaskView),
+          }),
         catch: (cause) =>
           new ScheduledTaskError({
             message: wireDetail(cause, "Could not decode scheduled tasks."),
@@ -422,7 +441,10 @@ export function subscribeGoat2ScheduledTasks(
                     const result = yield* listGoat2ScheduledTasks(wire, input).pipe(Effect.result);
                     if (result._tag === "Failure") {
                       const cause = result.failure.cause;
-                      if (cause instanceof Goat2WireClosedError || cause instanceof Goat2WireError) {
+                      if (
+                        cause instanceof Goat2WireClosedError ||
+                        cause instanceof Goat2WireError
+                      ) {
                         return;
                       }
                       // Transient command error: keep live subscription alive and retry next tick.
@@ -966,7 +988,67 @@ export function replayGoat2WebhookDelivery(
   );
 }
 
+function appEventCommand(
+  wire: Wire,
+  command:
+    | { type: "list_app_event_catalog" }
+    | { type: "list_app_event_attempts"; scheduledTaskId: string }
+    | { type: "test_app_event_task"; scheduledTaskId: string; text?: string },
+  kind: "catalog" | "attempts" | "attempt",
+) {
+  return wire.command(command).pipe(
+    Effect.flatMap((value) =>
+      Effect.try({
+        try: () =>
+          kind === "catalog"
+            ? Schema.decodeUnknownSync(ScheduledTaskListAppEventCatalogResult)({
+                catalog: value?.appEventCatalog,
+              })
+            : kind === "attempts"
+              ? Schema.decodeUnknownSync(ScheduledTaskListAppEventAttemptsResult)({
+                  attempts: value?.appEventAttempts,
+                })
+              : Schema.decodeUnknownSync(ScheduledTaskTestAppEventResult)({
+                  attempt: value?.appEventAttempt,
+                }),
+        catch: (cause) =>
+          new ScheduledTaskError({
+            message: wireDetail(cause, "Could not decode app event response."),
+            cause,
+          }),
+      }),
+    ),
+    Effect.mapError((error) =>
+      error instanceof ScheduledTaskError
+        ? error
+        : new ScheduledTaskError({
+            message: wireDetail(error, "App event request failed."),
+            cause: error,
+          }),
+    ),
+  );
+}
+export const listGoat2AppEventCatalog = (wire: Wire) =>
+  appEventCommand(wire, { type: "list_app_event_catalog" }, "catalog");
+export const listGoat2AppEventAttempts = (wire: Wire, input: { id: ScheduledTaskId }) =>
+  appEventCommand(wire, { type: "list_app_event_attempts", scheduledTaskId: input.id }, "attempts");
+export const testGoat2AppEvent = (wire: Wire, input: { id: ScheduledTaskId; text?: string }) =>
+  appEventCommand(
+    wire,
+    {
+      type: "test_app_event_task",
+      scheduledTaskId: input.id,
+      ...(input.text !== undefined ? { text: input.text } : {}),
+    },
+    "attempt",
+  );
+
 export const registerGoat2ScheduledTaskMethods = () => ({
+  [WS_METHODS.scheduledTasksListAppEventCatalog]: (wire: Wire) => listGoat2AppEventCatalog(wire),
+  [WS_METHODS.scheduledTasksListAppEventAttempts]: (wire: Wire, input: unknown) =>
+    listGoat2AppEventAttempts(wire, input as { id: ScheduledTaskId }),
+  [WS_METHODS.scheduledTasksTestAppEvent]: (wire: Wire, input: unknown) =>
+    testGoat2AppEvent(wire, input as { id: ScheduledTaskId; text?: string }),
   [WS_METHODS.scheduledTasksList]: (wire: Wire, input: unknown) =>
     listGoat2ScheduledTasks(wire, input as ScheduledTaskListInput | undefined),
   [WS_METHODS.scheduledTasksSubscribe]: (wire: Wire, input: unknown) =>

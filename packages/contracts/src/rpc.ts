@@ -464,6 +464,12 @@ import {
   ScheduledTaskGetWebhookDeliveryInput,
   ScheduledTaskGetWebhookDeliveryResult,
   ScheduledTaskRunNowResult,
+  ScheduledTaskListAppEventCatalogInput,
+  ScheduledTaskListAppEventCatalogResult,
+  ScheduledTaskListAppEventAttemptsInput,
+  ScheduledTaskListAppEventAttemptsResult,
+  ScheduledTaskTestAppEventInput,
+  ScheduledTaskTestAppEventResult,
   ScheduledTaskTestWebhookInput,
   ScheduledTaskReplayWebhookDeliveryInput,
   ScheduledTaskWebhookQueuedDeliveryResult,
@@ -711,6 +717,9 @@ export const WS_METHODS = {
   guestShareCreate: "guestShare.create",
   scheduledTasksListWebhookDeliveries: "scheduledTasks.listWebhookDeliveries",
   scheduledTasksGetWebhookDelivery: "scheduledTasks.getWebhookDelivery",
+  scheduledTasksListAppEventCatalog: "scheduledTasks.listAppEventCatalog",
+  scheduledTasksListAppEventAttempts: "scheduledTasks.listAppEventAttempts",
+  scheduledTasksTestAppEvent: "scheduledTasks.testAppEvent",
   scheduledTasksTestWebhook: "scheduledTasks.testWebhook",
   scheduledTasksReplayWebhookDelivery: "scheduledTasks.replayWebhookDelivery",
 
@@ -2401,6 +2410,28 @@ const WsScheduledTasksGetWebhookDeliveryRpc = Rpc.make(
   },
 );
 
+const WsScheduledTasksListAppEventCatalogRpc = Rpc.make(
+  WS_METHODS.scheduledTasksListAppEventCatalog,
+  {
+    payload: ScheduledTaskListAppEventCatalogInput,
+    success: ScheduledTaskListAppEventCatalogResult,
+    error: ScheduledTaskError,
+  },
+);
+const WsScheduledTasksListAppEventAttemptsRpc = Rpc.make(
+  WS_METHODS.scheduledTasksListAppEventAttempts,
+  {
+    payload: ScheduledTaskListAppEventAttemptsInput,
+    success: ScheduledTaskListAppEventAttemptsResult,
+    error: ScheduledTaskError,
+  },
+);
+const WsScheduledTasksTestAppEventRpc = Rpc.make(WS_METHODS.scheduledTasksTestAppEvent, {
+  payload: ScheduledTaskTestAppEventInput,
+  success: ScheduledTaskTestAppEventResult,
+  error: Schema.Union([ScheduledTaskError, EnvironmentAuthorizationError]),
+});
+
 const WsScheduledTasksTestWebhookRpc = Rpc.make(WS_METHODS.scheduledTasksTestWebhook, {
   payload: ScheduledTaskTestWebhookInput,
   success: ScheduledTaskWebhookQueuedDeliveryResult,
@@ -2542,6 +2573,9 @@ export const WsCoreServerRpcGroup = RpcGroup.make(
   WsHandoffsRespondRpc,
   WsScheduledTasksListWebhookDeliveriesRpc,
   WsScheduledTasksGetWebhookDeliveryRpc,
+  WsScheduledTasksListAppEventCatalogRpc,
+  WsScheduledTasksListAppEventAttemptsRpc,
+  WsScheduledTasksTestAppEventRpc,
   WsScheduledTasksTestWebhookRpc,
   WsScheduledTasksReplayWebhookDeliveryRpc,
   WsCloudMachinesListRpc,

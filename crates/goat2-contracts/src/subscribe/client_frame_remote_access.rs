@@ -227,6 +227,48 @@ macro_rules! client_frame_remote_access {
                 #[schemars(length(min = 1, max = 256))]
                 scheduled_task_id: String,
             },
+            /// List the connections on this host that can trigger app event routines.
+            #[serde(deserialize_with = "closed_list_app_event_catalog")]
+            #[schemars(extend("additionalProperties" = false))]
+            ListAppEventCatalog {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+            },
+            /// Send an app event routine a test event through the same intake as a real one
+            /// (filters, deduplication and framing apply). `text` defaults to a sample.
+            #[serde(deserialize_with = "closed_test_app_event_task")]
+            #[schemars(extend("additionalProperties" = false))]
+            TestAppEventTask {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                #[schemars(length(min = 1, max = 256))]
+                scheduled_task_id: String,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(length(max = 8000))]
+                text: Option<String>,
+            },
+            /// List an app event routine's recent attempts (newest first, at most 200).
+            #[serde(deserialize_with = "closed_list_app_event_attempts")]
+            #[schemars(extend("additionalProperties" = false))]
+            ListAppEventAttempts {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                #[schemars(length(min = 1, max = 256))]
+                scheduled_task_id: String,
+            },
             /// List active durable `bot.wait_until` waits and pending wakes on this host.
             #[serde(deserialize_with = "closed_list_bot_waits")]
             #[schemars(extend("additionalProperties" = false))]

@@ -191,6 +191,7 @@ impl UnifiedBotChannelsManager {
                 None
             }
         };
+        let app_event_sink = slack.app_event_sink_slot();
         let supervisor = UnifiedChannelSupervisor::new(
             slack.clone(),
             slack_oauth.clone(),
@@ -201,6 +202,7 @@ impl UnifiedBotChannelsManager {
             slack_api_base.clone(),
             data_dir.clone(),
             holder_id.clone(),
+            app_event_sink,
         );
         Self {
             discord_rest: None,
@@ -294,6 +296,9 @@ impl UnifiedBotChannelsManager {
         if let Some(bridge) = &self.sidecars {
             bridge.start(sink);
         }
+    }
+    pub fn set_app_event_sink(&self, sink: Arc<dyn crate::app_event_sink::AppEventSink>) {
+        self.supervisor.set_app_event_sink(sink);
     }
     pub async fn shutdown(&self) {
         self.supervisor.shutdown().await;

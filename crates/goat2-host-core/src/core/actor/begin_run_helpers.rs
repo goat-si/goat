@@ -551,23 +551,24 @@ impl Actor {
         settings: &TurnSettings,
     ) -> (Option<ThreadCard>, Option<String>) {
         let current = self.host.inner.store.card(&self.id);
-        let refusal = if let Some(current) = current.as_ref() {
-            unsupported_plan_reason_now(&self.host, current).or_else(|| {
-                let current_plan = effective_card_plan(&self.host, current);
-                let sent_plan = matches!(
-                    settings.interaction_mode,
-                    goat2_contracts::ProviderInteractionMode::Plan
-                );
-                (current_plan != sent_plan
-                    || current.engine.provider_instance_id != card.engine.provider_instance_id
-                    || current.engine.runtime_mode != settings.runtime_mode)
-                    .then(|| {
-                        "thread configuration changed before turn start; retry the input".to_owned()
-                    })
-            })
-        } else {
-            None
-        };
+        let refusal = current.as_ref().and_then(|current| {
+            unsupported_plan_reason_now(&self.host, current)
+                .or_else(|| crate::bot::tools::refusal(&self.host, current))
+                .or_else(|| {
+                    let current_plan = effective_card_plan(&self.host, current);
+                    let sent_plan = matches!(
+                        settings.interaction_mode,
+                        goat2_contracts::ProviderInteractionMode::Plan
+                    );
+                    (current_plan != sent_plan
+                        || current.engine.provider_instance_id != card.engine.provider_instance_id
+                        || current.engine.runtime_mode != settings.runtime_mode)
+                        .then(|| {
+                            "thread configuration changed before turn start; retry the input"
+                                .to_owned()
+                        })
+                })
+        });
         (current, refusal)
     }
 

@@ -87,6 +87,9 @@ pub fn new_task_record(
     }
 
     let mut schedule = req.schedule.validate_and_normalize()?;
+    if schedule.is_app_event() {
+        refuse_app_event_team_routine(prompt)?;
+    }
     let is_webhook = schedule.is_webhook();
     if is_webhook {
         check_webhook_secret(&schedule, None, req.webhook_secret.as_deref())?;
@@ -312,6 +315,9 @@ pub fn updated_task_record(
             new.scheme = old.scheme.clone();
         }
     }
+    if next_schedule.is_app_event() {
+        refuse_app_event_team_routine(&next_prompt)?;
+    }
     if next_schedule.is_webhook() {
         refuse_webhook_team_routine(&next_prompt)?;
         let new_secret = match &req.webhook_secret {
@@ -467,6 +473,17 @@ pub(crate) fn refuse_webhook_team_routine(prompt: &str) -> Result<(), ScheduleEr
     Ok(())
 }
 
+/// A team routine definition is not an app event prompt either: the event frame appended to the
+/// prompt would corrupt the inline team spec, so the combination is refused on save.
+pub(crate) fn refuse_app_event_team_routine(prompt: &str) -> Result<(), ScheduleError> {
+    if is_team_routine_prompt(prompt) {
+        return Err(ScheduleError::InvalidRequest(
+            "team routines cannot use an app event trigger yet; use an interval or fixed_time schedule".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 /// A signed webhook routine needs its signing secret: on create, and again whenever the way it
 /// authenticates changes (a new scheme verifies a differently encoded key). A Standard Webhooks
 /// secret must decode (`whsec_` + base64). Runs before anything is stored.
@@ -571,6 +588,7 @@ pub fn validate_ws_schedule(
         ScheduledTaskSchedule::Webhook { signature, .. } => {
             super::ws_webhooks::validate_signature(signature.as_ref())
         }
+        s => super::ws_app_events::validate_schedule(s),
     }
 }
 

@@ -7,6 +7,8 @@ pub mod mcp_ops;
 
 // Tests of goat2-host-core's `core` that call McpHost on a whole Host.
 #[cfg(test)]
+mod bot_api_grant_tests;
+#[cfg(test)]
 pub(crate) mod bot_work_kind_tests;
 #[cfg(test)]
 mod child_model_inherit_tests;

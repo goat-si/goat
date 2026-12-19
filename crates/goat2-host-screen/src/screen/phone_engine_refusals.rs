@@ -54,8 +54,8 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
         ),
         "control_paused" | "device_paused" => (
             "control_paused",
-            "Phone is paused after human takeover or emergency stop.",
-            "Resume the device and re-claim control.",
+            "Phone is paused (operator pause, human takeover, or emergency stop); nothing was sent.",
+            "Ask the person to click Resume in the Devices panel (or resume from emergency stop), then call phone.observe() and phone.claimControl().",
         ),
         "emergency_stopped" => (
             "emergency_stopped",
@@ -335,6 +335,13 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
             "The foreground window is mid-transition or offscreen; nothing was sent.",
             goat2_phone::recovery_next_step("window_offscreen_transition").unwrap_or(
                 "Wait briefly for the window transition to settle, then retry phone.observe().",
+            ),
+        ),
+        "window_not_ready" => (
+            "window_not_ready",
+            "The foreground window is not ready yet; nothing was sent.",
+            goat2_phone::recovery_next_step("window_not_ready").unwrap_or(
+                "Wait for the intended app window to become active, then retry phone.observe().",
             ),
         ),
         "uiautomation_connect_failed" => (

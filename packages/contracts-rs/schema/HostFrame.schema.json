@@ -646,6 +646,14 @@
       ],
       "type": "object"
     },
+    "AgentNotificationScope": {
+      "description": "Which agents may produce notifications.",
+      "enum": [
+        "all_agents",
+        "owned_agents_only"
+      ],
+      "type": "string"
+    },
     "AgentSurfaceErrorCode": {
       "description": "Failure class, v1 `AgentSurfaceErrorCode` (`agentSurface/envelope.ts`). The domain cause goes in\n[CommandError::reason].",
       "enum": [
@@ -671,6 +679,302 @@
         "core",
         "full",
         "core_eval"
+      ],
+      "type": "string"
+    },
+    "AppEventAttemptOutcome": {
+      "description": "What happened to one app event for one routine.",
+      "oneOf": [
+        {
+          "const": "started",
+          "description": "A run started for this event.",
+          "type": "string"
+        },
+        {
+          "const": "joined",
+          "description": "The event joined a run that was already waiting (coalesced).",
+          "type": "string"
+        },
+        {
+          "const": "filtered",
+          "description": "The routine's filters did not match.",
+          "type": "string"
+        },
+        {
+          "const": "duplicate",
+          "description": "The same event was seen before.",
+          "type": "string"
+        },
+        {
+          "const": "skipped",
+          "description": "Nothing ran on purpose (a gate script said there was nothing to do, or a source overflow).",
+          "type": "string"
+        },
+        {
+          "const": "rejected",
+          "description": "Refused: sender not allowed, unverified, loop guard, or permission revoked before the run.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "The run could not be started.",
+          "type": "string"
+        }
+      ]
+    },
+    "AppEventAttemptView": {
+      "description": "One recorded app event attempt of a routine (newest first, at most 200 per routine).",
+      "properties": {
+        "eventType": {
+          "type": "string"
+        },
+        "firingId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "outcome": {
+          "$ref": "#/$defs/AppEventAttemptOutcome"
+        },
+        "provider": {
+          "$ref": "#/$defs/AppEventProvider"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "receivedAt": {
+          "type": "string"
+        },
+        "summary": {
+          "description": "A short redacted summary of the event (sender and first words), never the full text.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "taskId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "taskId",
+        "provider",
+        "eventType",
+        "receivedAt",
+        "outcome"
+      ],
+      "type": "object"
+    },
+    "AppEventCatalogItem": {
+      "description": "One connection that can trigger app event routines on this host.",
+      "properties": {
+        "accountId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "available": {
+          "type": "boolean"
+        },
+        "connectionId": {
+          "type": "string"
+        },
+        "eventTypes": {
+          "description": "Event types this connection produces, such as `message` or `pull_request`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "label": {
+          "description": "Human label of the connection (workspace, bot handle, endpoint or repository).",
+          "type": "string"
+        },
+        "provider": {
+          "$ref": "#/$defs/AppEventProvider"
+        },
+        "transport": {
+          "$ref": "#/$defs/AppEventTransport"
+        },
+        "unavailableReason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "provider",
+        "connectionId",
+        "label",
+        "eventTypes",
+        "transport",
+        "available"
+      ],
+      "type": "object"
+    },
+    "AppEventProvider": {
+      "description": "Where an app event comes from.",
+      "oneOf": [
+        {
+          "enum": [
+            "slack",
+            "discord",
+            "telegram"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "email",
+          "description": "Inbound email through a gateway webhook endpoint (an email relay).",
+          "type": "string"
+        },
+        {
+          "const": "github",
+          "description": "Repository events through a gateway webhook endpoint (instant).",
+          "type": "string"
+        },
+        {
+          "const": "sidecar",
+          "description": "An external bot sidecar slot on this host.",
+          "type": "string"
+        },
+        {
+          "const": "connector",
+          "description": "A connected app connector.",
+          "type": "string"
+        }
+      ]
+    },
+    "AppEventSourceConfig": {
+      "additionalProperties": false,
+      "description": "Provider-specific filters of an app event trigger. Every field is optional; a field that does\nnot apply to the provider is refused when the routine is saved.",
+      "properties": {
+        "allowedSenders": {
+          "description": "Email: senders allowed to trigger (`alice@example.com` or `@example.com`). Empty or\nomitted: the routine's rule file under the data folder is used; no rule rejects every email.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "branches": {
+          "description": "GitHub: only these branches (push and pull request base).",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "channelIds": {
+          "description": "Chat: only these channel or chat ids. Omitted: every channel the connection may read.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "emoji": {
+          "description": "Chat: only reactions with one of these emoji names.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "keywords": {
+          "description": "Chat: only messages containing one of these words (case-insensitive).",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "recipientFilter": {
+          "description": "Email: only mail sent to this address.",
+          "maxLength": 256,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "repositories": {
+          "description": "GitHub: only these `owner/repo` repositories.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "requireVerifiedAuth": {
+          "description": "Email: only mail whose sender authentication the relay attested inside a signed request.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "selfAddress": {
+          "description": "Email: the bot's own address; mail from it never triggers.",
+          "maxLength": 256,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "subjectContains": {
+          "description": "Email: only subjects containing this text (case-insensitive).",
+          "maxLength": 256,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "transport": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AppEventTransport"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "GitHub: `push` (gateway webhook, instant). Omitted: push."
+        }
+      },
+      "type": "object"
+    },
+    "AppEventTransport": {
+      "description": "How events reach this host. Hosts offer `push` (events arrive as they happen); `poll` is\nreserved for polled sources and is refused on save until a host offers one.",
+      "enum": [
+        "push",
+        "poll"
       ],
       "type": "string"
     },
@@ -3217,6 +3521,276 @@
           "required": [
             "action",
             "result"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "BotApiAttemptView": {
+      "description": "One row of a bot's API audit (refusals within 15 minutes of the same kind merge into one).",
+      "properties": {
+        "asOwner": {
+          "description": "The call ran as the owner.",
+          "type": "boolean"
+        },
+        "at": {
+          "description": "RFC 3339 time of the latest attempt this row counts.",
+          "type": "string"
+        },
+        "code": {
+          "description": "`ok`, `working`, `needs_approval` or the error code answered.",
+          "type": "string"
+        },
+        "count": {
+          "description": "Attempts merged into this row (1 or more).",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "firstAt": {
+          "description": "RFC 3339 time of the first one.",
+          "type": "string"
+        },
+        "preview": {
+          "description": "The message's first characters, redacted (at most 200).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "description": "Why it was refused (at most 500 characters).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "description": "The HTTP status answered.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "thread": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "at",
+        "firstAt",
+        "status",
+        "code",
+        "asOwner",
+        "count"
+      ],
+      "type": "object"
+    },
+    "BotApiKeyStatus": {
+      "description": "A bot's API key as Settings shows it. Never carries the key or its digest.",
+      "properties": {
+        "actsAsOwner": {
+          "description": "Whether API turns run as the owner (with the bot's own tools). Off after every enable and\nrotation.",
+          "type": "boolean"
+        },
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "issuedAt": {
+          "description": "RFC 3339 time the current key was made.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "keyGeneration": {
+          "description": "Counts every enable and rotation; never goes down, also across disable.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "keyHint": {
+          "description": "The key's first characters (`gbak_` and four more), to tell keys apart.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "keyId": {
+          "description": "The current key's id (a UUID); absent while disabled.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "The API path for this bot, `/v1/bots/<botId>/messages`.",
+          "type": "string"
+        },
+        "permissionVersion": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "botId",
+        "enabled",
+        "keyGeneration",
+        "actsAsOwner",
+        "permissionVersion",
+        "path"
+      ],
+      "type": "object"
+    },
+    "BotApiOriginMode": {
+      "description": "Which authority an API thread was started with.",
+      "oneOf": [
+        {
+          "const": "confined",
+          "description": "[ExecutionFence::BotApiConfined].",
+          "type": "string"
+        },
+        {
+          "const": "owner",
+          "description": "The owner's `actsAsOwner` grant was on: the turn runs with the bot's own tools.",
+          "type": "string"
+        }
+      ]
+    },
+    "BotApiOriginStamp": {
+      "description": "Stamped on a thread an API call started ([crate::ThreadCard::bot_api_origin]). Every check\npoint compares it with the bot's current key: a rotated or disabled key, or (for\n[BotApiOriginMode::Owner]) an owner grant turned off or changed since, ends the API's access.",
+      "properties": {
+        "keyGeneration": {
+          "description": "The bot's key generation when the thread started.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "keyId": {
+          "description": "The key that started the thread (a UUID).",
+          "type": "string"
+        },
+        "lastApiInputId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InputId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The last input an API caller sent on this thread: only the run that answers it is returned."
+        },
+        "lastApiRunId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The run that answered the last API message, once known."
+        },
+        "mode": {
+          "$ref": "#/$defs/BotApiOriginMode"
+        },
+        "ownerAccountId": {
+          "description": "The owner of this computer's bots that the grant came from.",
+          "type": "string"
+        },
+        "permissionVersion": {
+          "description": "The bot's API permission version when the thread started.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "keyId",
+        "keyGeneration",
+        "ownerAccountId",
+        "permissionVersion",
+        "mode"
+      ],
+      "type": "object"
+    },
+    "BotApiResult": {
+      "description": "The answer to a [BotApiOp].",
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "status",
+              "type": "string"
+            },
+            "status": {
+              "$ref": "#/$defs/BotApiKeyStatus"
+            }
+          },
+          "required": [
+            "kind",
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "After `enable` and `rotate_key`: the only time the key is ever sent.",
+          "properties": {
+            "key": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "key_issued",
+              "type": "string"
+            },
+            "status": {
+              "$ref": "#/$defs/BotApiKeyStatus"
+            }
+          },
+          "required": [
+            "kind",
+            "status",
+            "key"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "attempts": {
+              "items": {
+                "$ref": "#/$defs/BotApiAttemptView"
+              },
+              "type": "array"
+            },
+            "botId": {
+              "$ref": "#/$defs/BotId"
+            },
+            "kind": {
+              "const": "attempts",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "botId",
+            "attempts"
           ],
           "type": "object"
         }
@@ -6586,6 +7160,37 @@
           ],
           "description": "Result of `list_acp_registry_sessions`."
         },
+        "appEventAttempt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AppEventAttemptView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of `test_app_event_task`: the attempt the test event produced."
+        },
+        "appEventAttempts": {
+          "description": "Result of `list_app_event_attempts`.",
+          "items": {
+            "$ref": "#/$defs/AppEventAttemptView"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "appEventCatalog": {
+          "description": "Result of `list_app_event_catalog`.",
+          "items": {
+            "$ref": "#/$defs/AppEventCatalogItem"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "appearance": {
           "$ref": "#/$defs/ClientAppearanceSettings",
           "description": "Result of `read_appearance` and `update_appearance`: this machine's appearance settings\n(`<dataDir>/settings/client.json`) as saved, agent-owned `environmentTheme` and\n`machineColor` included. Absent-only; null is invalid."
@@ -6670,6 +7275,10 @@
               "type": "null"
             }
           ]
+        },
+        "botApi": {
+          "$ref": "#/$defs/BotApiResult",
+          "description": "Result of `bot_api` (B-08). Carries a plaintext key only after `enable` and\n`rotate_key`."
         },
         "botChannel": {
           "$ref": "#/$defs/BotChannelResult",
@@ -9960,6 +10569,23 @@
     "Epoch": {
       "description": "Generation of a `goat.jsonl` file or of the card index. A UUID string.",
       "type": "string"
+    },
+    "ExecutionFence": {
+      "description": "How far a thread's runs may reach. Absent on a card means [ExecutionFence::None].\n\nThe fence is sticky: once a thread is fenced, no later change lowers it. A value written by a\nnewer build reads as [ExecutionFence::Unknown], which every check treats as fenced.",
+      "oneOf": [
+        {
+          "enum": [
+            "none",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "bot_api_confined",
+          "description": "A thread an external API caller started without the owner grant: forced approval-required,\nno personal capabilities, an engine session with zero tools, and an empty scratch folder.",
+          "type": "string"
+        }
+      ]
     },
     "ExecutionLocation": {
       "description": "v1 session `executionLocation`.",
@@ -13271,6 +13897,17 @@
     "HostNotificationSettings": {
       "description": "Host-owned cross-surface notification policy persisted in `<dataDir>/settings.json`.",
       "properties": {
+        "agentScope": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentNotificationScope"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Scope of agent notifications; absent keeps the existing all-agents behavior."
+        },
         "awayAfterSecs": {
           "default": 60,
           "description": "Seconds of desktop HID inactivity before treating the person as away (`5..=3600`).",
@@ -27366,6 +28003,76 @@
             "type"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Runs when an event happens in a connected app (email, chat, repository, sidecar,\nconnector). The event reaches the prompt only inside a nonce-delimited untrusted frame.",
+          "properties": {
+            "accountId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "coalesceWindowSeconds": {
+              "description": "Collect events for this many seconds into one run (at most 20 events). Omitted or 0:\nrun per event.",
+              "format": "uint32",
+              "maximum": 3600,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "config": {
+              "$ref": "#/$defs/AppEventSourceConfig",
+              "default": {}
+            },
+            "connectionId": {
+              "description": "The connection the event comes from: a chat connection, a gateway webhook endpoint\n(email, GitHub push), a sidecar slot or a connector id. See `list_app_event_catalog`.",
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "eventType": {
+              "description": "Event type, such as `message`, `app_mention`, `pull_request` or `*` for every type.",
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "filters": {
+              "description": "JSON-path filters over the event payload (`body.<path>`), all must match.",
+              "items": {
+                "$ref": "#/$defs/ScheduledTaskWebhookFilter"
+              },
+              "maxItems": 16,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "provider": {
+              "$ref": "#/$defs/AppEventProvider"
+            },
+            "sameConversation": {
+              "default": false,
+              "description": "Keep one chat per source conversation instead of one per run.",
+              "type": "boolean"
+            },
+            "type": {
+              "const": "app_event",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "provider",
+            "connectionId",
+            "eventType"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -34026,6 +34733,17 @@
           "description": "Wire-only. True when the latest finished run answered a non-terminal background progress\nwake (such as a PR watch update while the watch remains active) with no human steer (v1\n`latestRunBackgroundWake`, `threadShellProjection.ts:528-543` @ `064e2b2814d`). Feeds\ndesktop notifications' 5 s completion grace window. Omitted when false; stripped by store.",
           "type": "boolean"
         },
+        "botApiOrigin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotApiOriginStamp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "B-08: the external bot API call that started this thread, checked again at every API check\npoint ([crate::bot_api::BotApiOriginStamp]). Durable, written by the host only. Absent for\nevery other thread."
+        },
         "botId": {
           "anyOf": [
             {
@@ -34104,6 +34822,10 @@
         "epoch": {
           "$ref": "#/$defs/Epoch",
           "description": "Generation of this thread's `goat.jsonl`."
+        },
+        "executionFence": {
+          "$ref": "#/$defs/ExecutionFence",
+          "description": "B-08: how far this thread's runs may reach ([crate::bot_api::ExecutionFence]). Durable,\nwritten by the host with `thread.changed` when an external API call starts the thread, and\nsticky: the fold never lowers it. Absent = none."
         },
         "fenced": {
           "$ref": "#/$defs/ThreadFence",
@@ -34536,6 +35258,17 @@
             "null"
           ]
         },
+        "botApiOrigin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotApiOriginStamp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "B-08: the external bot API stamp of the thread ([crate::bot_api::BotApiOriginStamp]).\nHost-written only."
+        },
         "childRegistration": {
           "anyOf": [
             {
@@ -34546,6 +35279,17 @@
             }
           ],
           "description": "Per-round child registration metadata accompanying child.started on the parent log."
+        },
+        "executionFence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExecutionFence"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "B-08: fence the thread ([crate::bot_api::ExecutionFence]). Host-written only; the fold\nraises a card's fence and never lowers it."
         },
         "followUpMode": {
           "anyOf": [

@@ -543,7 +543,8 @@ impl Actor {
                 ..Default::default()
             };
             // The thread's provider instance picks the driver (the factory registry).
-            let result = match host.inner.providers.factory_for_start(&instance) {
+            let fenced = host.inner.store.card(&spec.thread_id);
+            let result = match host.inner.providers.start_factory(&instance, fenced) {
                 Ok((factory, mut target, driver)) => {
                     let mut spec = spec;
                     spec.provider_catalog_epoch = provider_catalog_epoch;

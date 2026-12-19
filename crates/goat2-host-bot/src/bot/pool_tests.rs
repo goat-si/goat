@@ -1529,6 +1529,16 @@ async fn issue_6135_slow_replica_does_not_block_finishing_or_new_writes() {
 }
 
 #[tokio::test]
+async fn issue_6394_sleeps_not_auto_promoted_and_voters_demote_and_repromote() {
+    let (_dirs, hosts) = solo_hosts(&["first", "second", "third"]).await;
+    crate::bot::auto_hub::voters::tests::issue_6394_voter_policy_demote_and_repromote(&hosts).await;
+    for host in hosts.values() {
+        host.shutdown().await;
+        host.control_plane().shutdown().await;
+    }
+}
+
+#[tokio::test]
 async fn issue_6135_multivoter_timer_claim_must_have_a_free_seal() {
     let (_dirs, hosts) = solo_hosts(&["first", "second", "third"]).await;
     crate::bot::auto_hub::tests::timer_admission(&hosts).await;

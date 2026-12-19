@@ -38,10 +38,13 @@ fn rejects_bad_events_and_routes_tracked_thread() {
         ..Default::default()
     };
     let mut payload = json!({"type":"event_callback", "team_id":"T123", "event_id":"Ev1234", "event":{"type":"message","channel":"C123","user":"U123","ts":"2.0","thread_ts":"1.0","text":"hello"}});
-    assert_eq!(
+    assert!(matches!(
         route_slack_event(&payload, &config, &HashSet::new()),
-        RoutingDecision::Ignore("untracked_channel_message")
-    );
+        RoutingDecision::AppEventOnly(RoutedMessage {
+            surface: "channel",
+            ..
+        })
+    ));
     let tracked = HashSet::from(["T123:C123:1.0".into()]);
     assert!(matches!(
         route_slack_event(&payload, &config, &tracked),
@@ -63,5 +66,50 @@ fn rejects_bad_events_and_routes_tracked_thread() {
             kind: "tokens_revoked",
             event_time: Some(1234.into())
         }
+    );
+}
+
+#[test]
+fn reaction_events_require_workspace_user_and_channel_scope() {
+    let config = RoutingConfig {
+        team_id: "T123".into(),
+        bot_user_id: "U999".into(),
+        channel_scope_listed: true,
+        allowed_channel_ids: HashSet::from(["C123".into()]),
+        ..Default::default()
+    };
+    let mut payload = json!({"type":"event_callback","team_id":"T123","event_id":"EvReact1","event":{
+        "type":"reaction_added","user":"U123","reaction":"thumbsup",
+        "item":{"type":"message","channel":"C123","ts":"2.0"}
+    }});
+    assert_eq!(
+        route_slack_event(&payload, &config, &HashSet::new()),
+        RoutingDecision::ReactionAdded(RoutedReaction {
+            team_id: "T123".into(),
+            channel_id: "C123".into(),
+            item_ts: "2.0".into(),
+            user_id: "U123".into(),
+            reaction: "thumbsup".into(),
+        })
+    );
+    payload["event"]["user"] = json!("U999");
+    assert_eq!(
+        route_slack_event(&payload, &config, &HashSet::new()),
+        RoutingDecision::Ignore("own_bot")
+    );
+    payload["event"]["user"] = json!("U123");
+    payload["event"]["source_team"] = json!("T999");
+    assert_eq!(
+        route_slack_event(&payload, &config, &HashSet::new()),
+        RoutingDecision::Ignore("external_user")
+    );
+    payload["event"]
+        .as_object_mut()
+        .unwrap()
+        .remove("source_team");
+    payload["event"]["item"]["channel"] = json!("C999");
+    assert_eq!(
+        route_slack_event(&payload, &config, &HashSet::new()),
+        RoutingDecision::Ignore("channel_not_allowed")
     );
 }

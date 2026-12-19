@@ -793,6 +793,10 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::TestWebhookTask { .. }
         | ClientFrame::ReplayWebhookDelivery { .. }
         | ClientFrame::RotateWebhookToken { .. }
+        // - App event routine catalog (connections), test events and attempt history
+        | ClientFrame::ListAppEventCatalog { .. }
+        | ClientFrame::TestAppEventTask { .. }
+        | ClientFrame::ListAppEventAttempts { .. }
         | ClientFrame::ListBotWaits { .. }
         | ClientFrame::CancelBotWait { .. }
         | ClientFrame::ListTeamRoutines { .. }
@@ -836,6 +840,23 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
 
         ClientFrame::SlackChannel { request, .. } => slack_channel_policy(request),
         ClientFrame::BotChannel { request, .. } => bot_channel_policy(request),
+        ClientFrame::BotApi { request, .. } => bot_api_policy(request),
+    }
+}
+
+/// B-08: a paired phone may read a bot's API status and call audit; turning the API on or off,
+/// minting or replacing a key and the owner grant stay on this computer (a key is shown once, and
+/// the owner grant widens what an outside caller can do). No wildcard arm.
+pub fn bot_api_policy(op: &goat2_contracts::bot_api::BotApiOp) -> PhoneFramePolicy {
+    use goat2_contracts::bot_api::BotApiOp as Op;
+    match op {
+        Op::Status { .. } | Op::ListAttempts { .. } => {
+            PhoneFramePolicy::Scope("orchestration:read")
+        }
+        Op::Enable { .. }
+        | Op::RotateKey { .. }
+        | Op::Disable { .. }
+        | Op::SetActsAsOwner { .. } => PhoneFramePolicy::LocalUiOnly,
     }
 }
 

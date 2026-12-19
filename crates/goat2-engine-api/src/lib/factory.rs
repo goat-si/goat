@@ -260,6 +260,31 @@ pub trait EngineFactory: Send + Sync + 'static {
         Err(EngineError::Unsupported("strict_mcp_session".into()))
     }
 
+    /// B-08: whether this driver runs a bot API confined session through
+    /// [Self::start_bot_api_confined]. Defaults to `false` (fail-closed): the host then refuses the
+    /// external API turn (`403 engine_confinement_unsupported`) before anything starts.
+    fn supports_bot_api_confinement(&self) -> bool {
+        false
+    }
+
+    /// B-08: starts (or resumes, when `spec.resume` is set) the session of a thread fenced
+    /// with `ExecutionFence::BotApiConfined`. Contract for every driver that answers
+    /// [Self::supports_bot_api_confinement] with `true`:
+    /// - zero tools: no built-in shell, file, patch, web, browser or image tools, no native
+    ///   subagents, no hooks, no plugins or connectors, no skills;
+    /// - zero MCP servers: not GOAT's own servers, not `spec.external_mcp_servers`, not the
+    ///   person's user or global servers;
+    /// - approval-required whatever `spec.engine.runtime_mode` says, and every approval, permission,
+    ///   elicitation or tool request the provider still raises is declined by the driver itself;
+    /// - the working directory is `spec.engine.cwd` (the host passes an empty scratch folder).
+    ///
+    /// A driver that cannot prove all of this for the launch it is about to make answers
+    /// [EngineError::Unsupported] before starting anything.
+    async fn start_bot_api_confined(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError> {
+        let _ = spec;
+        Err(EngineError::Unsupported("bot_api_confined".into()))
+    }
+
     // Provider sign-in and install (v1 providerAuth.* / providerInstall.*, provider wire). The
     // driver owns the provider-specific steps; the host routes commands, shows the latest state
     // on the provider entry and re-probes after a success. Stream rule for every flow: the

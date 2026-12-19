@@ -1494,6 +1494,10 @@ export function createServerEnvironmentAtoms<R, E>(
       scheduler: configScheduler,
       concurrency: configConcurrency,
     }),
+    testScheduledTaskAppEvent: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:scheduled-task:test-app-event",
+      tag: WS_METHODS.scheduledTasksTestAppEvent,
+    }),
     testScheduledTaskWebhook: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:scheduled-task:test-webhook",
       tag: WS_METHODS.scheduledTasksTestWebhook,

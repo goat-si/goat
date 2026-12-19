@@ -313,6 +313,10 @@ impl PhoneEngine for SpyPhoneEngine {
         self.inner.attach_access_policy(policy);
     }
 
+    fn attach_state_change_notifier(&self, notifier: Arc<dyn Fn() + Send + Sync>) {
+        self.inner.attach_state_change_notifier(notifier);
+    }
+
     async fn pause_device(&self, device_id: &str) {
         self.inner.pause_device(device_id).await;
         self.paused_devices
@@ -850,6 +854,93 @@ async fn host_phone_access_policy_gates_physical_android_on_operator_grant() {
     expect_denied(
         policy.check_mutation(&thread, SERIAL).await,
         "control_disabled",
+    );
+
+    devices.shutdown_all().await;
+    drop(engine);
+    drop(spy);
+    watcher.abort();
+}
+
+/// #6618: an engine-originated stop/pause (not initiated by DeviceService) must push an SSE
+/// update with `paused: Some(true)` so DeviceWorkspace draws the Paused bar and Resume button,
+/// and operator Resume from Devices must clear both engine and UI state.
+#[tokio::test]
+async fn engine_originated_stop_notifies_device_service_sse_and_is_resumable_from_devices_panel() {
+    const EMU: &str = "emulator-5554";
+    let tmp = tempfile::tempdir().unwrap();
+    let phys_service = Arc::new(PhysicalIosService::new(Arc::new(StubPhysicalIosBackend)));
+    let factory: PhysicalIosFactory = {
+        let phys = Arc::clone(&phys_service);
+        Arc::new(move || Ok(Arc::clone(&phys)))
+    };
+    let fake_host =
+        FakeDeviceHost::with_android(vec![FakeHubDevice::android(EMU, "goat-dev").booted()]);
+    let devices = DeviceService::with_host_and_physical_ios(
+        tmp.path().to_path_buf(),
+        "test-token".into(),
+        fake_host,
+        DeviceIdleConfig::default(),
+        factory,
+    );
+    let (_cua_tx, cua_rx) = watch::channel(ComputerUseControlState::default());
+    let policy = Arc::new(HostPhoneAccessPolicy::new(
+        Arc::clone(&devices),
+        cua_rx,
+        Arc::new(|_| None),
+    ));
+
+    let spy = Arc::new(SpyPhoneEngine::new());
+    let engine: Arc<dyn PhoneEngine> = Arc::clone(&spy) as Arc<dyn PhoneEngine>;
+    engine.attach_access_policy(Arc::clone(&policy) as Arc<dyn PhoneAccessPolicy>);
+    let watcher = spawn_device_event_watcher(&devices, &engine).expect("watcher spawned");
+    devices.list(false, None).await.unwrap();
+
+    let mut sse_rx = devices.subscribe();
+    let thread = ThreadId::new("thr-6618-sse");
+
+    // Trigger stop directly on the phone engine (DeviceService did not originate this stop).
+    let _ = engine.emergency_stop_all().await;
+
+    // DeviceService::state() must immediately overlay paused = Some(true).
+    let state = devices.state().await;
+    assert_eq!(
+        state.devices.iter().find(|d| d.id == EMU).unwrap().paused,
+        Some(true),
+        "engine stop must overlay paused: true in DeviceService state"
+    );
+
+    // SSE subscribers (DeviceWorkspace) must receive paused: true without an unrelated refresh.
+    let sse_state = tokio::time::timeout(Duration::from_secs(2), sse_rx.recv())
+        .await
+        .expect("engine stop must trigger SSE notification to DeviceWorkspace")
+        .expect("SSE channel open");
+    assert_eq!(
+        sse_state
+            .devices
+            .iter()
+            .find(|d| d.id == EMU)
+            .unwrap()
+            .paused,
+        Some(true)
+    );
+
+    // Mutation policy must refuse with device_paused.
+    match policy.check_mutation(&thread, EMU).await {
+        PhoneAccessDecision::Denied { code, .. } => assert_eq!(code, "device_paused"),
+        other => panic!("expected device_paused, got {other:?}"),
+    }
+
+    // Operator clicks Resume in Devices panel -> clears engine stop and UI paused bar.
+    let resumed = devices.resume_device(None, EMU).await.unwrap();
+    assert_eq!(
+        resumed.devices.iter().find(|d| d.id == EMU).unwrap().paused,
+        None
+    );
+    assert!(!engine.is_device_stopped(EMU));
+    assert_eq!(
+        policy.check_mutation(&thread, EMU).await,
+        PhoneAccessDecision::Allowed
     );
 
     devices.shutdown_all().await;

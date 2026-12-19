@@ -149,6 +149,9 @@ export const GOAT2_PHONE_LOCAL_ONLY_RPC_METHODS: ReadonlySet<string> = new Set([
   // Request history, a test send and a replay are LocalUiOnly on the host, like token rotation.
   WS_METHODS.scheduledTasksListWebhookDeliveries,
   WS_METHODS.scheduledTasksGetWebhookDelivery,
+  WS_METHODS.scheduledTasksListAppEventCatalog,
+  WS_METHODS.scheduledTasksListAppEventAttempts,
+  WS_METHODS.scheduledTasksTestAppEvent,
   WS_METHODS.scheduledTasksTestWebhook,
   WS_METHODS.scheduledTasksReplayWebhookDelivery,
   GLOBAL_SKILLS_WS_METHODS.globalRemove,

@@ -5,12 +5,176 @@
       "pattern": "^(?:/|[A-Za-z]:[/\\\\]|\\\\\\\\)[^\\x00]*$",
       "type": "string"
     },
+    "AgentNotificationScope": {
+      "description": "Which agents may produce notifications.",
+      "enum": [
+        "all_agents",
+        "owned_agents_only"
+      ],
+      "type": "string"
+    },
     "AgentToolListing": {
       "description": "What `tools/list` shows agents (v1 `AgentToolListing`, `agentSurface/listing.ts:7-8`).",
       "enum": [
         "core",
         "full",
         "core_eval"
+      ],
+      "type": "string"
+    },
+    "AppEventProvider": {
+      "description": "Where an app event comes from.",
+      "oneOf": [
+        {
+          "enum": [
+            "slack",
+            "discord",
+            "telegram"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "email",
+          "description": "Inbound email through a gateway webhook endpoint (an email relay).",
+          "type": "string"
+        },
+        {
+          "const": "github",
+          "description": "Repository events through a gateway webhook endpoint (instant).",
+          "type": "string"
+        },
+        {
+          "const": "sidecar",
+          "description": "An external bot sidecar slot on this host.",
+          "type": "string"
+        },
+        {
+          "const": "connector",
+          "description": "A connected app connector.",
+          "type": "string"
+        }
+      ]
+    },
+    "AppEventSourceConfig": {
+      "additionalProperties": false,
+      "description": "Provider-specific filters of an app event trigger. Every field is optional; a field that does\nnot apply to the provider is refused when the routine is saved.",
+      "properties": {
+        "allowedSenders": {
+          "description": "Email: senders allowed to trigger (`alice@example.com` or `@example.com`). Empty or\nomitted: the routine's rule file under the data folder is used; no rule rejects every email.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "branches": {
+          "description": "GitHub: only these branches (push and pull request base).",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "channelIds": {
+          "description": "Chat: only these channel or chat ids. Omitted: every channel the connection may read.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "emoji": {
+          "description": "Chat: only reactions with one of these emoji names.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "keywords": {
+          "description": "Chat: only messages containing one of these words (case-insensitive).",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "recipientFilter": {
+          "description": "Email: only mail sent to this address.",
+          "maxLength": 256,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "repositories": {
+          "description": "GitHub: only these `owner/repo` repositories.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "requireVerifiedAuth": {
+          "description": "Email: only mail whose sender authentication the relay attested inside a signed request.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "selfAddress": {
+          "description": "Email: the bot's own address; mail from it never triggers.",
+          "maxLength": 256,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "subjectContains": {
+          "description": "Email: only subjects containing this text (case-insensitive).",
+          "maxLength": 256,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "transport": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AppEventTransport"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "GitHub: `push` (gateway webhook, instant). Omitted: push."
+        }
+      },
+      "type": "object"
+    },
+    "AppEventTransport": {
+      "description": "How events reach this host. Hosts offer `push` (events arrive as they happen); `poll` is\nreserved for polled sources and is refused on save until a host offers one.",
+      "enum": [
+        "push",
+        "poll"
       ],
       "type": "string"
     },
@@ -963,6 +1127,115 @@
             "action",
             "boardId",
             "threadId"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "BotApiOp": {
+      "description": "`ClientFrame::BotApi`: Settings > Bots > API. Reads may come from a paired phone; every write\nstays on this computer.",
+      "oneOf": [
+        {
+          "properties": {
+            "botId": {
+              "$ref": "#/$defs/BotId"
+            },
+            "op": {
+              "const": "status",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "botId"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "botId": {
+              "$ref": "#/$defs/BotId"
+            },
+            "op": {
+              "const": "list_attempts",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "botId"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Turn the API on with a new key (shown once). Owner grant off.",
+          "properties": {
+            "botId": {
+              "$ref": "#/$defs/BotId"
+            },
+            "op": {
+              "const": "enable",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "botId"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Replace the key (shown once); the old one stops at once. Owner grant off.",
+          "properties": {
+            "botId": {
+              "$ref": "#/$defs/BotId"
+            },
+            "op": {
+              "const": "rotate_key",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "botId"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Turn the API off; the key stops at once.",
+          "properties": {
+            "botId": {
+              "$ref": "#/$defs/BotId"
+            },
+            "op": {
+              "const": "disable",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "botId"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Let API turns run as the owner, or stop that.",
+          "properties": {
+            "actsAsOwner": {
+              "type": "boolean"
+            },
+            "botId": {
+              "$ref": "#/$defs/BotId"
+            },
+            "op": {
+              "const": "set_acts_as_owner",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "botId",
+            "actsAsOwner"
           ],
           "type": "object"
         }
@@ -3322,6 +3595,17 @@
     "HostNotificationSettings": {
       "description": "Host-owned cross-surface notification policy persisted in `<dataDir>/settings.json`.",
       "properties": {
+        "agentScope": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentNotificationScope"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Scope of agent notifications; absent keeps the existing all-agents behavior."
+        },
         "awayAfterSecs": {
           "default": 60,
           "description": "Seconds of desktop HID inactivity before treating the person as away (`5..=3600`).",
@@ -7365,6 +7649,76 @@
           },
           "required": [
             "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Runs when an event happens in a connected app (email, chat, repository, sidecar,\nconnector). The event reaches the prompt only inside a nonce-delimited untrusted frame.",
+          "properties": {
+            "accountId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "coalesceWindowSeconds": {
+              "description": "Collect events for this many seconds into one run (at most 20 events). Omitted or 0:\nrun per event.",
+              "format": "uint32",
+              "maximum": 3600,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "config": {
+              "$ref": "#/$defs/AppEventSourceConfig",
+              "default": {}
+            },
+            "connectionId": {
+              "description": "The connection the event comes from: a chat connection, a gateway webhook endpoint\n(email, GitHub push), a sidecar slot or a connector id. See `list_app_event_catalog`.",
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "eventType": {
+              "description": "Event type, such as `message`, `app_mention`, `pull_request` or `*` for every type.",
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "filters": {
+              "description": "JSON-path filters over the event payload (`body.<path>`), all must match.",
+              "items": {
+                "$ref": "#/$defs/ScheduledTaskWebhookFilter"
+              },
+              "maxItems": 16,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "provider": {
+              "$ref": "#/$defs/AppEventProvider"
+            },
+            "sameConversation": {
+              "default": false,
+              "description": "Keep one chat per source conversation instead of one per run.",
+              "type": "boolean"
+            },
+            "type": {
+              "const": "app_event",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "provider",
+            "connectionId",
+            "eventType"
           ],
           "type": "object"
         }
@@ -11986,6 +12340,36 @@
         },
         "type": {
           "const": "bot_channel",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "request"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "B-08 external bot HTTP API settings (`gbak_` keys, owner grant, call audit).",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "request": {
+          "$ref": "#/$defs/BotApiOp",
+          "description": "B-08 Settings > Bots > API: this computer's bots only. `enable` and\n`rotate_key` answer the new key once: never log, cache or persist the answer."
+        },
+        "type": {
+          "const": "bot_api",
           "type": "string"
         }
       },
@@ -21056,6 +21440,103 @@
         },
         "type": {
           "const": "rotate_webhook_token",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "scheduledTaskId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "List the connections on this host that can trigger app event routines.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "list_app_event_catalog",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Send an app event routine a test event through the same intake as a real one\n(filters, deduplication and framing apply). `text` defaults to a sample.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "scheduledTaskId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 8000,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "const": "test_app_event_task",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "scheduledTaskId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "List an app event routine's recent attempts (newest first, at most 200).",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "scheduledTaskId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "list_app_event_attempts",
           "type": "string"
         }
       },
