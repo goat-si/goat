@@ -128,6 +128,20 @@ final class ThreadMcpAppReviewP2Tests: XCTestCase {
     }
 
     /// P2-3: the pool lets a slot go when its view leaves, empties in the background, keeps one under memory pressure and
+    /// Final-check P2: a memory warning while the app is in the background mounts nothing; the background cap stays 0 (RN
+    /// `widgetWebViewLru.ts:99-103,393-399`). Returning to the foreground gives the on-screen slots back.
+    func testAMemoryWarningInTheBackgroundMountsNothing() {
+        let pool = LiveHtmlWebViewPoolCoordinator()
+        pool.acquire(slotID: "a")
+        pool.acquire(slotID: "b")
+        pool.transition(to: .background)
+        pool.transition(to: .memoryWarning)
+        XCTAssertTrue(pool.activeSlotIDs.isEmpty)
+        XCTAssertEqual(pool.poolState, .background)
+        pool.transition(to: .normal)
+        XCTAssertEqual(pool.activeSlotIDs, ["a", "b"])
+    }
+
     /// gives the on-screen slots back when the app returns (RN `widgetWebViewLru.ts:393-404,459`, `unregisterSlot`).
     func testThePoolFollowsTheViewsAndTheApp() {
         let pool = LiveHtmlWebViewPoolCoordinator()
