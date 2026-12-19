@@ -1,12 +1,12 @@
 package si.goat.mobile.features.usage
 
 import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.features.newtask.startNewTask
 import si.goat.mobile.core.UsageLimitWindowKind
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatRouteParams
-import si.goat.mobile.navigation.GoatThreadDraft
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
@@ -52,10 +52,9 @@ internal fun GoatDestinationRegistry.registerUsageDestinations(coreClient: GoatC
                 )
             },
             onNewThread = {
-                val draftRoute = GoatRoute.Thread(GoatThreadTarget.Draft(GoatThreadDraft()))
-                if (navigator.canDraw(draftRoute)) {
-                    navigator.navigate(draftRoute)
-                }
+                // Lane A9 hook (lane A13 owns this file): RN useAdaptiveWorkspaceLayout().startNewTask (UsageFleetSection.tsx:60,66)
+                // opens the draft in a chosen project or Choose project, never an empty draft (pass 6 N7-202).
+                navigator.startNewTask(coreClient.newTaskCatalog.value)
             },
         )
     }
