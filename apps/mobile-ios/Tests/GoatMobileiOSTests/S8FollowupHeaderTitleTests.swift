@@ -33,5 +33,23 @@ final class S8FollowupHeaderTitleTests: XCTestCase {
         XCTAssertEqual(title("thr-9f1c", nil), "Thread", "nothing to derive from: the last fallback")
         XCTAssertEqual(title("Fix login", prompt), "Fix login", "a real title wins")
     }
+
+    /// With #6759's message attachments, an attachment-only first message titles an untitled thread by its count.
+    func testTheFirstPromptCountsTheMessagesAttachments() {
+        func file(_ id: String) -> ThreadMessageAttachment {
+            ThreadMessageAttachment(id: id, kind: .file, name: "\(id).log", mimeType: "text/plain", sizeBytes: 10)
+        }
+        let messages = [
+            ThreadMessageItem(id: "m0", role: .assistant, authorLabel: "GOAT", body: "Hi", timestampLabel: "", isStreaming: false),
+            ThreadMessageItem(id: "m1", role: .user, authorLabel: "You", body: " ", timestampLabel: "", isStreaming: false,
+                              attachments: [file("a"), file("b")]),
+        ]
+        let prompt = ThreadHeaderLogic.firstPrompt(in: messages)
+        XCTAssertEqual(prompt?.attachmentCount, 2)
+        XCTAssertEqual(
+            ThreadHeaderLogic.title(snapshot: ThreadChromeSnapshot(threadID: "t1"), threadTitle: "", threadID: "t1", firstPrompt: prompt),
+            "2 attachments"
+        )
+    }
 }
 
