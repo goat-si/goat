@@ -243,8 +243,6 @@ fun GoatListRow(
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                     ),
                     color = titleColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
                 if (subtitle != null) {
                     Text(

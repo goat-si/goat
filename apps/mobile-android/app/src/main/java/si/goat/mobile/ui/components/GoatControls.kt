@@ -240,14 +240,17 @@ fun GoatChip(
     val trailingTint = if (selected) colors.onPrimary else colors.iconMuted
 
     val outerModifier = modifier
-        .semantics { this.selected = selected }
         .then(
             if (onClick != null) {
                 Modifier
+                    // Only an actionable chip has a selection state; a static chip announces none.
+                    .semantics { this.selected = selected }
                     .sizeIn(
                         minWidth = GoatLayout.MinTouchTarget,
                         minHeight = GoatLayout.MinTouchTarget,
                     )
+                    // Keep the press ripple inside the chip's rounded outline.
+                    .clip(shape)
                     .clickable(
                         enabled = enabled,
                         role = Role.Button,

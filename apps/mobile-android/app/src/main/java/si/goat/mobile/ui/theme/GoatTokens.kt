@@ -200,7 +200,7 @@ object GoatTokens {
         card = LightCard,
         groupedCard = LightGroupedCard,
         border = LightBorder,
-        divider = Color(0xFFE2E5EA),
+        divider = LightBorder.copy(alpha = 0.7f), // iOS hairlineColor, GoatTokens.swift:181-184
         navSurface = Color(0xFFF6F6F8),
         navSelectedIndicator = LightRowSelected,
         foreground = LightPrimaryInk,
@@ -251,7 +251,9 @@ object GoatTokens {
         card = DarkCard,
         groupedCard = DarkGroupedCard,
         border = DarkBorder,
-        divider = Color(0xFF23262D),
+        // iOS hairlineColor, GoatTokens.swift:181-184. The opaque #23262D it replaced measured
+        // 1.00:1 on the iOS dark card #24262C, so row dividers vanished on cards (DividerContrastTest).
+        divider = DarkBorder.copy(alpha = 0.7f),
         navSurface = Color(0xFF101013),
         navSelectedIndicator = DarkRowSelected,
         foreground = DarkPrimaryInk,
