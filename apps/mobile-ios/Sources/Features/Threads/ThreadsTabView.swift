@@ -45,10 +45,13 @@ public struct ThreadsTabView: View {
 
     /// RN's Unsent drafts, under the list's machine, project and search filters (`useThreadListV2.ts:350-367`).
     private var pendingDrafts: [NewTaskPendingDraft] {
-        NewTaskPendingDrafts.filtered(
+        let projectScope = viewModel.showsTerminals
+            ? nil
+            : viewModel.scopedProjectKey(in: viewModel.projectOptions(from: threads))
+        return NewTaskPendingDrafts.filtered(
             workspace.pendingNewTaskDrafts?.drafts ?? [],
             machineID: viewModel.selectedMachineID,
-            projectKey: viewModel.selectedProjectName,
+            projectKey: projectScope,
             searchQuery: viewModel.isSearchPresented ? viewModel.searchQuery : ""
         )
     }
@@ -82,13 +85,22 @@ public struct ThreadsTabView: View {
         .background(palette.screen.color)
         .overlay(alignment: .bottom) { undoToast }
         .modifier(ThreadsDialogs(viewModel: viewModel, client: workspace.client, refresh: refreshAll))
-        .alert("Discard draft?", isPresented: Binding(
+        .alert(draftToDiscard?.destructiveAlertTitle ?? "Discard draft?", isPresented: Binding(
             get: { draftToDiscard != nil }, set: { if !$0 { draftToDiscard = nil } }
         ), presenting: draftToDiscard) { draft in
             Button("Cancel", role: .cancel) {}
-            Button("Discard", role: .destructive) { workspace.pendingNewTaskDrafts?.discard(draft) }
+            Button(draft.destructiveActionLabel ?? "Discard", role: .destructive) {
+                Task {
+                    if let error = await workspace.pendingNewTaskDrafts?.remove(draft) {
+                        viewModel.alert = ThreadsAlert(
+                            title: draft.canDelete ? "Could not delete pending task" : "Could not discard draft",
+                            message: error
+                        )
+                    }
+                }
+            }
         } message: { draft in
-            Text("“\(draft.title)” will be removed.")
+            Text(draft.destructiveAlertMessage ?? "“\(draft.title)” will be removed.")
         }
         .onChange(of: layout.priorityThreadIDs) { _, ids in viewModel.notePriorityRows(ids) }
         .onChange(of: workspace.snapshot, initial: true) { _, snapshot in viewModel.noteWorkspace(snapshot) }
@@ -118,6 +130,10 @@ public struct ThreadsTabView: View {
         }
         .task {
             await viewModel.loadTerminals(client: workspace.client)
+        }
+        .task(id: pendingStatusRefreshKey) {
+            await workspace.pendingNewTaskDrafts?.refreshSubmissionStates()
+            await workspace.pendingNewTaskDrafts?.loadMissingBranches()
         }
     }
 
@@ -175,10 +191,11 @@ public struct ThreadsTabView: View {
 
     @ViewBuilder
     private func list(_ layout: ThreadListLayout) -> some View {
+        let allPending = workspace.pendingNewTaskDrafts?.drafts ?? []
         let pending = pendingDrafts
         if case .loaded(let snapshot) = workspace.loadState,
-           viewModel.hasAnyThreads(layout: layout, snapshot: snapshot) || !pending.isEmpty {
-                let split = Self.pendingInsertion(in: layout.items, hasPending: !pending.isEmpty)
+           viewModel.hasAnyThreads(layout: layout, snapshot: snapshot) || !allPending.isEmpty {
+                let displayItems = ThreadsListDisplayItems.build(items: layout.items, pending: pending)
                 List {
                     // RN DecisionInboxRow heads the split-view thread sidebar (ThreadNavigationSidebar.tsx:775).
                     if Self.showsDecisionsRow(usesColumns: workspace.navigator.usesColumns) {
@@ -187,45 +204,14 @@ public struct ThreadsTabView: View {
                             .listRowSeparator(.hidden)
                             .listRowBackground(Color.clear)
                     }
-                    ForEach(Array(layout.items[..<split.index])) { item in
-                        itemView(item, layout: layout)
+                    ForEach(displayItems) { item in
+                        displayItemView(item, layout: layout)
                             .threadsScrollOffset(scrollOffset)
                             .listRowInsets(EdgeInsets())
                             .listRowSeparator(.hidden)
                             .listRowBackground(palette.screen.color)
                     }
-                    if split.addsThreadsLabel {
-                        ThreadListSectionLabel(label: "Threads")
-                            .listRowInsets(EdgeInsets())
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(palette.screen.color)
-                    }
-                    if !pending.isEmpty {
-                        ThreadListSectionLabel(label: "Unsent")
-                            .listRowInsets(EdgeInsets())
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(palette.screen.color)
-                        ForEach(pending) { draft in
-                            ThreadPendingDraftRow(
-                                draft: draft,
-                                projectTitle: workspace.pendingNewTaskDrafts?.projectTitle(for: draft),
-                                machineLabel: machines.count > 1 ? machines.first { $0.id == draft.environmentId }?.name : nil,
-                                onOpen: { workspace.pendingNewTaskDrafts?.open(draft) },
-                                onDiscard: { draftToDiscard = draft }
-                            )
-                            .listRowInsets(EdgeInsets())
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(palette.screen.color)
-                        }
-                    }
-                    ForEach(Array(layout.items[split.index...])) { item in
-                        itemView(item, layout: layout)
-                            .threadsScrollOffset(scrollOffset)
-                            .listRowInsets(EdgeInsets())
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(palette.screen.color)
-                    }
-                    if layout.items.isEmpty, pending.isEmpty, let empty = listEmpty() {
+                    if displayItems.isEmpty, let empty = listEmpty() {
                         ThreadsMessageView(title: empty.title, detail: empty.detail,
                                            actionTitle: empty.offersNewThread && destinations.newThread != nil ? "New thread" : nil,
                                            onAction: destinations.newThread)
@@ -272,6 +258,14 @@ public struct ThreadsTabView: View {
     /// The Decisions row heads the thread list in split view only (RN sidebar); it hides itself with nothing pending.
     static func showsDecisionsRow(usesColumns: Bool) -> Bool { usesColumns }
 
+    /// RN `showTrailingDivider` (`threadListV2ListItems.ts:396-404`): divider between consecutive pending rows and
+    /// before a following thread row, never before a section/shelf header or at the end of the list.
+    static func pendingTrailingDivider(at index: Int, count: Int, nextItem: ThreadListItem?) -> Bool {
+        if index + 1 < count { return true }
+        if case .row? = nextItem { return true }
+        return false
+    }
+
     /// Where RN puts the Unsent rows (`threadListV2ListItems.ts:360-364`): after Priority and the Threads label, before
     /// the active rows and shelves. With Priority rows but no Threads label yet, RN adds that label above them.
     static func pendingInsertion(in items: [ThreadListItem], hasPending: Bool) -> (index: Int, addsThreadsLabel: Bool) {
@@ -282,7 +276,7 @@ public struct ThreadsTabView: View {
     }
 
     @ViewBuilder
-    private func itemView(_ item: ThreadListItem, layout: ThreadListLayout) -> some View {
+    private func displayItemView(_ item: ThreadsListDisplayItem, layout: ThreadListLayout) -> some View {
         switch item {
         case .priorityHeader(let count):
             ThreadListPriorityHeader(
@@ -298,6 +292,29 @@ public struct ThreadsTabView: View {
             )
         case .threadsDivider:
             ThreadListSectionLabel(label: "Threads")
+        case .unsentHeader:
+            ThreadListSectionLabel(label: "Unsent")
+        case .pending(let draft, let showTrailingDivider):
+            let pendingList = workspace.pendingNewTaskDrafts
+            let machineLabel = machines.count > 1 ? machines.first { $0.id == draft.environmentId }?.name : nil
+            ThreadPendingDraftRow(
+                draft: draft,
+                hasProject: pendingList?.hasProject(for: draft) ?? false,
+                projectTitle: pendingList?.projectTitle(for: draft),
+                fallbackBranch: pendingList?.resolvedBranch(for: draft),
+                machineLabel: machineLabel,
+                machineKind: pendingList?.environmentKind(for: draft),
+                showTrailingDivider: showTrailingDivider,
+                onOpen: { pendingList?.open(draft) },
+                onDiscard: { draftToDiscard = draft },
+                onRetryUpload: draft.canRetryUpload ? {
+                    Task {
+                        if let error = await pendingList?.retryUpload(draft) {
+                            viewModel.alert = ThreadsAlert(title: "Upload failed", message: error)
+                        }
+                    }
+                } : nil
+            )
         case .shelfHeader(let shelf, let count, let expanded):
             ThreadListShelfHeader(shelf: shelf, count: count, expanded: expanded) { viewModel.toggleShelf(shelf) }
         case .row(let row):
@@ -406,6 +423,13 @@ public struct ThreadsTabView: View {
         await viewModel.loadPage(fetch: hostFetch)
         await viewModel.refreshRowData(threads: threads, client: workspace.client)
         await viewModel.loadTerminals(client: workspace.client)
+    }
+
+    /// Refreshes outbox/upload status whenever the saved drafts or machine connectivity change.
+    private var pendingStatusRefreshKey: String {
+        let machineKey = machines.map { "\($0.id):\($0.status.rawValue)" }.joined(separator: ",")
+        let draftKey = (workspace.pendingNewTaskDrafts?.drafts ?? []).map(\.draftId).joined(separator: ",")
+        return "\(machineKey)|\(draftKey)"
     }
 
     /// Quiet connection subtitle shown only when connectivity is not healthy (`PHIL-02`).

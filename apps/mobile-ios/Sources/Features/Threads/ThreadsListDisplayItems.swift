@@ -1,0 +1,88 @@
+import Foundation
+
+/// One rendered row or section header in `ThreadsTabView` (RN `ThreadListV2ListItem`,
+/// `threadListV2ListItems.ts:20-108`).
+enum ThreadsListDisplayItem: Identifiable, Equatable, Sendable {
+    case priorityHeader(count: Int)
+    case threadsDivider
+    case unsentHeader
+    case pending(NewTaskPendingDraft, showTrailingDivider: Bool)
+    case row(ThreadListRowModel)
+    case shelfHeader(ThreadListShelf, count: Int, expanded: Bool)
+
+    var id: String {
+        switch self {
+        case .priorityHeader: return "priority-header"
+        case .threadsDivider: return "threads-divider"
+        case .unsentHeader: return "unsent-header"
+        case .pending(let draft, _): return "pending:\(draft.id)"
+        case .row(let row): return "row:\(row.id)"
+        case .shelfHeader(let shelf, _, _): return "shelf:\(shelf.rawValue)"
+        }
+    }
+}
+
+/// Combines partitioned thread items and visible Unsent rows into the flat list `ThreadsTabView` renders,
+/// guaranteeing no empty Priority, Threads, Unsent, or shelf header is ever drawn.
+enum ThreadsListDisplayItems {
+    private enum Section { case none, priority, active, shelf }
+
+    static func build(items: [ThreadListItem], pending: [NewTaskPendingDraft]) -> [ThreadsListDisplayItem] {
+        var section: Section = .none
+        var priorityRows: [ThreadListRowModel] = []
+        var activeRows: [ThreadListRowModel] = []
+        var shelves: [(shelf: ThreadListShelf, count: Int, expanded: Bool, rows: [ThreadListRowModel])] = []
+
+        for item in items {
+            switch item {
+            case .priorityHeader:
+                section = .priority
+            case .threadsDivider:
+                section = .active
+            case .shelfHeader(let shelf, let count, let expanded):
+                section = .shelf
+                shelves.append((shelf: shelf, count: count, expanded: expanded, rows: []))
+            case .row(let row):
+                switch section {
+                case .priority:
+                    priorityRows.append(row)
+                case .none, .active:
+                    activeRows.append(row)
+                case .shelf:
+                    if !shelves.isEmpty {
+                        shelves[shelves.count - 1].rows.append(row)
+                    } else {
+                        activeRows.append(row)
+                    }
+                }
+            }
+        }
+
+        var result: [ThreadsListDisplayItem] = []
+        if !priorityRows.isEmpty {
+            result.append(.priorityHeader(count: priorityRows.count))
+            result += priorityRows.map { .row($0) }
+        }
+
+        let showsThreadsDivider = !priorityRows.isEmpty && !activeRows.isEmpty
+        if !pending.isEmpty {
+            result.append(.unsentHeader)
+            for (index, draft) in pending.enumerated() {
+                let nextIsPending = index + 1 < pending.count
+                let nextIsDirectThreadRow = !showsThreadsDivider && !activeRows.isEmpty
+                result.append(.pending(draft, showTrailingDivider: nextIsPending || nextIsDirectThreadRow))
+            }
+        }
+
+        if showsThreadsDivider {
+            result.append(.threadsDivider)
+        }
+        result += activeRows.map { .row($0) }
+
+        for entry in shelves where entry.count > 0 || !entry.rows.isEmpty {
+            result.append(.shelfHeader(entry.shelf, count: max(entry.count, entry.rows.count), expanded: entry.expanded))
+            result += entry.rows.map { .row($0) }
+        }
+        return result
+    }
+}
