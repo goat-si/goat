@@ -149,13 +149,21 @@ public struct ThreadAgentsRouteScreen: View {
     }
 
     private func open(_ target: AgentOpenTarget) {
+        ThreadAgentsNavigation.open(target, navigator: navigator)
+    }
+}
+
+enum ThreadAgentsNavigation {
+    @MainActor @discardableResult
+    static func open(_ target: AgentOpenTarget, navigator: GoatNavigator) -> Bool {
         // RN ThreadAgentsSheet.tsx:87-103 tries a thread inspector first on wide layouts. Shell hook: use that
         // inspector once native supports thread content; until then replace this leaf on every width.
         let route = GoatRoute.thread(.existing(GoatThreadRef(environmentId: target.environmentID, threadId: target.threadID)))
-        guard navigator.registry.canDraw(route) else { return }
+        guard navigator.registry.canDraw(route) else { return false }
         // RN plays a selection haptic before opening the child (ThreadAgentsSheet.tsx:87-88).
         GoatHaptics.shared.trigger(.selectionTick)
         navigator.goBack()
-        navigator.navigate(route)
+        // The linked-thread step (#6721): stay, go back to the thread below, or push (useOpenLinkedThread.ts:20-34).
+        return navigator.openLinkedThread(GoatThreadRef(environmentId: target.environmentID, threadId: target.threadID))
     }
 }
