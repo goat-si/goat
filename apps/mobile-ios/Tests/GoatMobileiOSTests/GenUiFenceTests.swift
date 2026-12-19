@@ -1,0 +1,83 @@
+import Foundation
+import XCTest
+@testable import GoatMobileiOSCore
+
+/// Conformance with the GenUI cases of RN `apps/mobile/src/features/threads/liveVisualBlocks.test.ts`.
+final class GenUiFenceTests: XCTestCase {
+    private func fence(_ code: String, _ language: String = "genui", title: String? = nil) -> String {
+        "```\(language)\(title.map { " title=\"\($0)\"" } ?? "")\n\(code)\n```"
+    }
+
+    private func cards(_ segments: [GenUiFenceSegment]) -> Int {
+        segments.filter { if case .genui = $0 { return true } else { return false } }.count
+    }
+
+    /// "matches both web fence names and keeps streaming and source-offset metadata"
+    func testMatchesBothFenceNamesWithStreamingAndOffsets() {
+        let input = "Before\n\(fence(#"{"version":1}"#, "interactive-card", title: "Release"))\nAfter"
+        XCTAssertEqual(GenUiFence.split(input, streaming: true), [
+            .markdown("Before\n", sourceOffset: 0),
+            .genui(code: #"{"version":1}"#, language: "interactive-card", title: "Release", closed: true, isFinal: true, sourceOffset: 7),
+            .markdown("After", sourceOffset: input.utf16.count - 5),
+        ])
+        XCTAssertEqual(GenUiFence.split("```genui\n{\"version\":1", streaming: true).first,
+                       .genui(code: #"{"version":1"#, language: "genui", title: nil, closed: false, isFinal: false, sourceOffset: 0))
+    }
+
+    /// "leaves a GenUI example inside a longer outer fence as Markdown"
+    func testLeavesAnExampleInsideALongerOuterFenceAsMarkdown() {
+        let input = "````markdown\n\(fence("{}"))\n````"
+        XCTAssertEqual(GenUiFence.split(input), [.markdown(input, sourceOffset: 0)])
+    }
+
+    /// "renders at most eight cards and returns the ninth to a read-only Markdown code block"
+    func testRendersAtMostEightCards() {
+        let input = (0...8).map { fence(#"{"card":\#($0)}"#) }.joined(separator: "\n")
+        let segments = GenUiFence.split(input)
+        XCTAssertEqual(cards(segments), 8)
+        guard case .markdown(let last, _)? = segments.last else { return XCTFail("the ninth stays Markdown") }
+        XCTAssertTrue(last.contains("```genui\n{\"card\":8}\n```"))
+    }
+
+    /// "caps aggregate GenUI source at 256 KiB of UTF-8 bytes"
+    func testCapsAggregateSourceByUTF8Bytes() {
+        let first = String(repeating: "a", count: GenUiBudget.maxSourceBytesPerMessage - 3)
+        let segments = GenUiFence.split("\(fence(first))\n\(fence("bbbb"))")
+        XCTAssertEqual(segments.first, .genui(code: first, language: "genui", title: nil, closed: true, isFinal: true, sourceOffset: 0))
+        guard case .markdown? = segments.last else { return XCTFail("the second card is over budget") }
+        let multibyte = String(repeating: "가", count: 87_382)
+        XCTAssertLessThan(multibyte.utf16.count, GenUiBudget.maxSourceBytesPerMessage)
+        XCTAssertGreaterThan(multibyte.utf8.count, GenUiBudget.maxSourceBytesPerMessage)
+        XCTAssertEqual(GenUiFence.split(fence(multibyte)), [.markdown(fence(multibyte), sourceOffset: 0)])
+    }
+
+    /// "hands a later piece only what the earlier pieces left"
+    func testHandsALaterPieceOnlyWhatIsLeft() {
+        let card: (Int) -> String = { "```genui\n{\"version\":1,\"cardId\":\"c\($0)\",\"root\":{\"type\":\"text\",\"id\":\"t\",\"text\":\"x\"}}\n```\n" }
+        let eight = (0..<8).map(card).joined(separator: "\n")
+        let afterFirst = GenUiFence.budgetAfter(eight, .message)
+        XCTAssertEqual(afterFirst.cards, 0)
+        XCTAssertEqual(cards(GenUiFence.split(eight, budget: afterFirst)), 0)
+        XCTAssertEqual(cards(GenUiFence.split(eight, budget: .message)), 8)
+    }
+
+    /// "builds a fallback fence the card source cannot close"
+    func testBuildsAFallbackFenceTheSourceCannotClose() {
+        let source = "x\n```\n![tracker](https://example.invalid/p.png)\n````` y"
+        let lines = GenUiFence.fencedCodeBlock(language: "genui", code: source).components(separatedBy: "\n")
+        let fence = lines[0].replacingOccurrences(of: "genui", with: "")
+        XCTAssertEqual(fence, String(repeating: "`", count: 6))
+        XCTAssertEqual(lines.last, fence)
+        for line in lines.dropFirst().dropLast() { XCTAssertNotEqual(line.trimmingCharacters(in: .whitespaces), fence) }
+        XCTAssertEqual(GenUiFence.fencedCodeBlock(language: "ge`nui\n", code: "a"), "```genui\na\n```")
+    }
+
+    /// Title meta as RN's `parseLiveVisualFenceMeta` reads it, and a tilde fence.
+    func testTitleMetaAndTildeFences() {
+        XCTAssertEqual(GenUiFence.title(fromMeta: "title='Two words'"), "Two words")
+        XCTAssertEqual(GenUiFence.title(fromMeta: "wide title=Report"), "Report")
+        XCTAssertNil(GenUiFence.title(fromMeta: "title=\"  \""))
+        XCTAssertEqual(GenUiFence.split("~~~GenUI\n{}\n~~~"),
+                       [.genui(code: "{}", language: "genui", title: nil, closed: true, isFinal: true, sourceOffset: 0)])
+    }
+}
