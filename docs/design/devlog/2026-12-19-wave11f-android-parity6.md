@@ -34,12 +34,16 @@ Codex GPT-6.1 Terra xhigh, round 1 FAIL:
   lambda on recomposition no longer recreates the composer controller and drops a pending Stop and send.
 - P2 open: `GlobalVoiceInputControl` does not call the registry's `dispose()` when the root leaves composition. Doing
   so on every root disposal would also end dictation on an activity recreation; it needs the app-root owner (A1).
+- Round 2 PASS (scope answer accepted). Its P2 on Stop and send calling a callback captured at the tap is fixed: the
+  button now calls the controller's send, which reads the latest callback after transcription. Open P2: a new
+  \`draft\` binding or \`label\` still recreates the composer controller and drops a pending Stop and send; callers must
+  remember the binding (the mount table row does).
 - The new Compose test runs on SDK 35 in its own Robolectric sandbox: on SDK 34 it bound Compose's main dispatcher
   first and broke 22 later Compose tests in the same JVM (as the A1 devlog describes).
 
 ## Verification
 
-- Code head after the review fixes, on lidge (JDK 17, `--no-daemon --max-workers=4`): `:app:testPreviewDebugUnitTest`,
+- Code head after the review fixes (incl. the round-2 P2 fix), on lidge (JDK 17, `--no-daemon --max-workers=4`): `:app:testPreviewDebugUnitTest`,
   `:app:testDevDebugUnitTest`, `:app:testProductionDebugUnitTest` 786 tests each, 0 failures, 1 skipped (a trunk test);
   `:app:assembleDebug` built the three APKs (two Gradle calls; one call runs the Kotlin compiler out of memory).
 - Evidence: headless Robolectric renders, Light and Dark, uploaded to the PR from its head.
