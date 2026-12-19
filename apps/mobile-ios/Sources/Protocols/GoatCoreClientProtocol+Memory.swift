@@ -1,6 +1,9 @@
 import Foundation
 
 public extension GoatCoreClientProtocol {
+    func loadMemoryReachability() async throws -> [String: Bool] {
+        throw GoatCoreError.coreBindingNotAttached(operation: "loadMemoryReachability")
+    }
     func loadHostMemorySnapshot(environmentID: String) async throws -> GoatCoreMemorySnapshot {
         throw GoatCoreError.coreBindingNotAttached(operation: "loadHostMemorySnapshot")
     }

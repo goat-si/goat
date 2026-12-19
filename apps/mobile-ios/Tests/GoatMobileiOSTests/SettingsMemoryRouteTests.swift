@@ -12,6 +12,13 @@ struct SettingsMemoryRouteTests {
         #expect(model.state == .chooser)
     }
 
+    @Test func chooserOnlyOffersReachableEnvironments() async {
+        let fixture = SettingsMachineRecord(id: "synthetic-selected-tunnel", label: "Test hub", status: .online)
+        let model = SettingsMemoryRouteViewModel(params: [:], machines: [fixture, online], client: PreviewGoatCoreClient())
+        await model.load()
+        #expect(model.chooserMachines.map(\.id) == [fixture.id])
+    }
+
     @Test func crossEnvironmentLinkIsInvalid() {
         let model = SettingsMemoryRouteViewModel(params: ["environmentId": "one", "projectKey": "p", "projectEnvironmentId": "two"], machines: [online], client: PreviewGoatCoreClient())
         #expect(model.state == .invalidLink)

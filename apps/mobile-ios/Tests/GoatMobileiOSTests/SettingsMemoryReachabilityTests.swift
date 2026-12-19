@@ -4,6 +4,12 @@ import Testing
 // RN memoryReachability.logic.ts:15-31: GOAT 2 requires both its Pen route and host_memory.
 @Suite("Settings Memory reachability")
 struct SettingsMemoryReachabilityTests {
+    @Test func previewProvidesFixtureReachability() async throws {
+        let client: any GoatCoreClientProtocol = PreviewGoatCoreClient()
+        let availability = try await client.loadMemoryReachability()
+        #expect(availability["synthetic-selected-tunnel"] == true)
+        #expect(availability["unknown"] == nil)
+    }
     @Test func unconfiguredClientReportsMissingReachabilityBinding() async {
         let client: any GoatCoreClientProtocol = UnconfiguredGoatCoreClient()
         do {

@@ -78,6 +78,7 @@ public protocol GoatCoreClientProtocol: Sendable {
 
     // Host Memory library (Settings lane)
     func loadHostMemorySnapshot(environmentID: String) async throws -> GoatCoreMemorySnapshot
+    func loadMemoryReachability() async throws -> [String: Bool]
     func readHostMemoryFile(environmentID: String, path: String) async throws -> GoatCoreMemoryFileDocument
     func subscribeMemorySettings(environmentID: String) async throws -> AsyncThrowingStream<GoatCoreMemorySettingsState, any Error>
     func updateMemorySettings(environmentID: String, patch: GoatCoreMemorySettingsPatch) async throws

@@ -21,6 +21,11 @@ private enum PreviewMemoryFixture {
 }
 
 public extension PreviewGoatCoreClient {
+    // memoryNativeHarness.tsx:495,649-675 advertises the legacy Memory protocol for this environment.
+    func loadMemoryReachability() async throws -> [String: Bool] {
+        try checkForcedError()
+        return ["synthetic-selected-tunnel": true]
+    }
     func loadHostMemorySnapshot(environmentID: String) async throws -> GoatCoreMemorySnapshot {
         try checkForcedError()
         return GoatCoreMemorySnapshot(status: nil, files: [PreviewMemoryFixture.file], available: true)

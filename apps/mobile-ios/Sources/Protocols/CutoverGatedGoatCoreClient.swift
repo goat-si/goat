@@ -290,6 +290,11 @@ public final class CutoverGatedGoatCoreClient: GoatCoreClientProtocol, Sendable 
 
     // MARK: - Memory (Settings lane)
 
+    public func loadMemoryReachability() async throws -> [String: Bool] {
+        try await ensureCutoverAllowed(operation: "loading memory reachability")
+        return try await underlying.loadMemoryReachability()
+    }
+
     public func loadHostMemorySnapshot(environmentID: String) async throws -> GoatCoreMemorySnapshot {
         try await ensureCutoverAllowed(operation: "loading host memory")
         return try await underlying.loadHostMemorySnapshot(environmentID: environmentID)
