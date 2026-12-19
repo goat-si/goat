@@ -27,22 +27,23 @@ internal class PhoneAlertPoster(
     private val threadName: (String, String) -> String? = { _, _ -> null },
 ) {
     private val seen = LinkedHashSet<String>()
-    private data class Posted(val host: String, val thread: String, val ask: Boolean, val request: String?)
-    private val posted = mutableMapOf<String, Posted>()
-
+    // Android retains delivered alerts across process death. Reconcile against the OS, independently
+    // of the bounded event deduplication window. The private extras carry only opaque routing IDs.
     @Synchronized private fun dismiss(host: String, frame: JSONObject) {
         val thread = frame.id("threadId") ?: return
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         val request = frame.id("requestId")
         val last = frame.optInt("threadOpenAsks", -1) == 0
-        posted.entries.removeAll { (key, row) ->
-            val remove = host == row.host && thread == row.thread && when (frame.opt("reason")) {
-                "thread_read" -> !row.ask
-                "request_resolved" -> row.ask && (last || (request != null && request == row.request))
+        for (active in manager.activeNotifications) {
+            val data = active.notification.extras
+            if (data.getString("goat.host") != host || data.getString("goat.thread") != thread) continue
+            val ask = data.getBoolean("goat.ask")
+            val remove = when (frame.opt("reason")) {
+                "thread_read" -> !ask
+                "request_resolved" -> ask && (last || (request != null && request == data.getString("goat.request")))
                 else -> false
             }
-            if (remove) manager.cancel(key, 0)
-            remove
+            if (remove) manager.cancel(active.tag, active.id)
         }
     }
 
@@ -57,7 +58,6 @@ internal class PhoneAlertPoster(
         val viaPush = frame.opt("viaPush") as? Boolean ?: return
         if (viaPush && pushRegistered()) return
         val thread = frame.id("threadId") ?: return
-        if (HostScopedThreadId.DELIMITER in thread || HostScopedThreadId.DELIMITER in environmentId) return
         post(environmentId, frame, thread, frame.optString("kind"), privacy, legacy = false)
     }
 
@@ -105,14 +105,15 @@ internal class PhoneAlertPoster(
         val uri = if (legacy && bot != null) {
             Uri.parse("goat2://bot").buildUpon().appendQueryParameter("botId", bot).appendQueryParameter("rosterEnvironmentId", env)
         } else {
-            Uri.parse("goat2://threads").buildUpon().appendPath(env).appendPath(HostScopedThreadId.format(env, thread ?: return))
+            Uri.parse("goat2://threads").buildUpon().appendPath(env).appendPath(HostScopedThreadId(env, thread ?: return).compositeId)
         }.appendQueryParameter("eventId", event).build()
         val intent = Intent(Intent.ACTION_VIEW, uri, context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         intent.putExtra("environmentId", env).putExtra("kind", if (legacy) "goat-bot-attention" else kind)
         thread?.let { intent.putExtra("threadId", it) }
         bot?.let { intent.putExtra("botId", it) }
-        (frame.id("requestId") ?: frame.optJSONObject("request")?.id("requestId"))?.let { intent.putExtra("requestId", it) }
+        val request = frame.id("requestId") ?: if (legacy) frame.optJSONObject("request")?.id("requestId") else null
+        request?.let { intent.putExtra("requestId", it) }
         if (legacy) {
             intent.putExtra("taskId", frame.id("taskId"))
             intent.putExtra("generation", frame.optLong("generation"))
@@ -124,20 +125,22 @@ internal class PhoneAlertPoster(
         }
         val notification = builder().setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(builder().build())
             .setContentIntent(tap).setAutoCancel(true)
+            .addExtras(android.os.Bundle().apply {
+                putString("goat.host", env)
+                putString("goat.thread", thread)
+                putString("goat.request", request)
+                putBoolean("goat.ask", kind == "needs_you")
+            })
         if (privacy == NotificationPrivacyMode.FULL) {
-            val name = thread?.let { threadName(env, it) }?.trim()?.replace(Regex("\\s+"), " ")?.take(36)
-            notification.setContentTitle(if (name.isNullOrEmpty()) generic else "$name · $generic")
+            val name = if (legacy) frame.opt("botName") as? String else thread?.let { threadName(env, it) }
+            notification.setContentTitle(alertHeading(context.resources.configuration.locales[0].language, kind,
+                name, if (legacy) frame.optString("kind") else null))
             notification.setContentText(if (legacy) "" else alertPreviewLine(frame.opt("preview") as? String).orEmpty())
         }
         try {
             manager.notify(key, 0, notification.build())
-            if (thread != null) posted[key] = Posted(env, thread, kind == "needs_you", frame.id("requestId"))
             seen.add(key)
-            if (seen.size > 256) {
-                val oldest = seen.first()
-                seen.remove(oldest)
-                posted.remove(oldest)
-            }
+            if (seen.size > 256) seen.remove(seen.first())
         } catch (_: SecurityException) {
             // Permission can be revoked between check and notify.
         }

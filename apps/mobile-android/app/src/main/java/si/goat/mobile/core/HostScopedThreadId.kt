@@ -12,7 +12,14 @@ data class HostScopedThreadId(
     val threadId: String,
 ) {
     val compositeId: String
-        get() = if (environmentId.isBlank()) threadId else "$environmentId$DELIMITER$threadId"
+        get() = when {
+            environmentId.isBlank() -> threadId
+            // Preserve both wire IDs even when the host contains the separator. The old format
+            // never used a leading separator for an ordinary host, and is retained unchanged.
+            DELIMITER in environmentId || environmentId.endsWith(':') ->
+                "::$" + environmentId.length + ":" + environmentId + threadId
+            else -> "$environmentId$DELIMITER$threadId"
+        }
 
     companion object {
         const val DELIMITER: String = "::"
@@ -20,12 +27,20 @@ data class HostScopedThreadId(
         fun format(environmentId: String?, threadId: String): String {
             val env = environmentId?.trim().orEmpty()
             val tid = threadId.trim()
-            if (env.isEmpty() || tid.contains(DELIMITER)) return tid
-            return "$env$DELIMITER$tid"
+            if (env.isEmpty()) return tid
+            return HostScopedThreadId(env, tid).compositeId
         }
 
         fun parse(raw: String, defaultEnvironmentId: String = ""): HostScopedThreadId {
             val trimmed = raw.trim()
+            if (trimmed.startsWith("::$")) {
+                val split = trimmed.indexOf(':', 3)
+                val length = if (split > 3) trimmed.substring(3, split).toIntOrNull() else null
+                if (length != null && length in 1 until (trimmed.length - split - 1)) {
+                    val end = split + 1 + length
+                    return HostScopedThreadId(trimmed.substring(split + 1, end), trimmed.substring(end))
+                }
+            }
             val idx = trimmed.indexOf(DELIMITER)
             if (idx <= 0 || idx + DELIMITER.length >= trimmed.length) {
                 return HostScopedThreadId(

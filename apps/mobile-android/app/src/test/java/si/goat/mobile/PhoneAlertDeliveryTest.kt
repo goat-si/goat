@@ -158,4 +158,32 @@ class PhoneAlertDeliveryTest {
         assertEquals("needs_you", test.channelId)
         assertEquals("GOAT test notification", test.extras.getString(Notification.EXTRA_TITLE))
     }
+
+    @Test fun dismissalUsesAndroidNotificationsEvenAfterProcessRestart() {
+        val poster = PhoneAlertPoster(context, foreground = { false })
+        val safe = NotificationPrivacyMode.SAFE_GENERIC
+        val ask = org.json.JSONObject(frame).put("kind","needs_you").put("requestId","r1").toString()
+        poster.onFrame("env", ask, safe)
+        poster.onFrame("env", ask.replace("Aa", "second").replace("r1", "r2"), safe)
+        val restarted = PhoneAlertPoster(context, foreground = { true })
+        restarted.onFrame("env", """{"type":"notification_dismissed","threadId":"t1","requestId":"r1","reason":"request_resolved","threadOpenAsks":1}""", safe)
+        assertEquals("env/second", manager.activeNotifications.single().tag)
+    }
+
+    @Test fun wireIdsWithDelimitersKeepBothOriginalIds() {
+        val poster = PhoneAlertPoster(context, foreground = { false })
+        poster.onFrame("org::mac", frame.replace("t1", "raw::id"), NotificationPrivacyMode.SAFE_GENERIC)
+        val intent = shadowOf(manager.activeNotifications.single().notification.contentIntent).savedIntent
+        val link = GoatDeepLink.parse(intent.data.toString()) as GoatDeepLink.Detail
+        assertEquals(HostScopedThreadId("org::mac", "raw::id"), HostScopedThreadId.parse(link.route.threadRef!!.threadId))
+    }
+
+    @Test fun fullHeadingUsesShortStatusAndNeverFillsAnAbsentPreview() {
+        val poster = PhoneAlertPoster(context, foreground = { false }) { _, _ -> "Inbox" }
+        poster.onFrame("env", org.json.JSONObject(frame).put("preview",org.json.JSONObject.NULL).toString(), NotificationPrivacyMode.FULL)
+        val alert = manager.activeNotifications.single().notification
+        assertEquals("Inbox · Replied", alert.extras.getString(Notification.EXTRA_TITLE))
+        assertEquals("", alert.extras.getString(Notification.EXTRA_TEXT))
+        assertEquals("GOAT", alert.publicVersion.extras.getString(Notification.EXTRA_TITLE))
+    }
 }
