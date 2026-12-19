@@ -73,19 +73,23 @@ public struct SettingsThreadHostSnapshot: Equatable, Sendable {
     public var autoSettleOnMerge: Bool
     public var inactiveDays: Int?
     public var mismatchLabels: [String]
+    /// Every selected computer grants settings:write (RN canWriteSettings, SettingsThreadsRouteScreen.tsx:86-88).
+    public var canWrite: Bool
 
     public init(
         autoResumeLimitedThreads: Bool,
         snoozeLimitedThreads: Bool,
         autoSettleOnMerge: Bool,
         inactiveDays: Int?,
-        mismatchLabels: [String]
+        mismatchLabels: [String],
+        canWrite: Bool = true
     ) {
         self.autoResumeLimitedThreads = autoResumeLimitedThreads
         self.snoozeLimitedThreads = snoozeLimitedThreads
         self.autoSettleOnMerge = autoSettleOnMerge
         self.inactiveDays = inactiveDays
         self.mismatchLabels = mismatchLabels
+        self.canWrite = canWrite
     }
 }
 

@@ -57,6 +57,7 @@ public struct SettingsThreadBehaviorPage: View {
                 } header: {
                     Text("Usage limits")
                 }
+                .disabled(model.hostControlsDisabled)
             }
             if model.showsAutoSettle {
                 Section {
@@ -88,6 +89,7 @@ public struct SettingsThreadBehaviorPage: View {
                 } header: {
                     Text("Auto-settle")
                 }
+                .disabled(model.hostControlsDisabled)
             }
             if model.showsAcrossEnvironments {
                 Section {

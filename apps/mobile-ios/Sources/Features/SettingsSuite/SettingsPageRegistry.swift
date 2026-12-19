@@ -76,7 +76,11 @@ extension SettingsPageDestinations {
             .settingsKeyboard: { _, open in AnyView(SettingsStatefulPage(SettingsKeyboardPageModel(preferences: preferences, onOpen: open)) {
                 SettingsKeyboardPage(model: $0, onOpen: open)
             }) },
-            .settingsThreads: { _, open in AnyView(SettingsStatefulPage(SettingsThreadBehaviorPageModel(preferences: preferences, onOpen: open)) {
+            .settingsThreads: { _, open in AnyView(SettingsStatefulPage(SettingsThreadBehaviorPageModel(
+                preferences: preferences,
+                hostSettings: ClientThreadHostSettings(client: context.client, machines: context.machines, scope: { context.scope.selection }),
+                onOpen: open
+            )) {
                 SettingsThreadBehaviorPage(model: $0, onOpen: open)
             }) },
             .settingsFollowUp: { _, open in AnyView(SettingsStatefulPage(SettingsFollowUpsPageModel(preferences: preferences, onOpen: open)) {

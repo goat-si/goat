@@ -60,6 +60,9 @@ public final class SettingsThreadBehaviorPageModel {
     /// pending (SettingsThreadsRouteScreen.tsx:97-118,241).
     public private(set) var isWriting = false
     public var showsAcrossEnvironments: Bool { !isWriting && hostSnapshot?.mismatchLabels.isEmpty == false }
+    /// P17B-10: Usage limits and Auto-settle are disabled while a write runs or without write access
+    /// (RN disabled, SettingsThreadsRouteScreen.tsx:140-141).
+    public var hostControlsDisabled: Bool { isWriting || hostSnapshot?.canWrite == false }
     public var mismatchSummary: String { hostSnapshot?.mismatchLabels.joined(separator: ", ") ?? "" }
     /// RN PLAN_MODE_ENABLED is false (packages/goat2-client/src/planMode.ts), so the note is omitted.
     public var showsPlanModeNote: Bool { false }
@@ -105,12 +108,14 @@ public final class SettingsThreadBehaviorPageModel {
     }
 
     private func mutate(_ change: (inout SettingsThreadHostSnapshot) -> Void) async {
-        guard !isWriting, var snapshot = hostSnapshot else { return }
+        guard !isWriting, var snapshot = hostSnapshot, snapshot.canWrite else { return }
         change(&snapshot)
         hostSnapshot = snapshot
         isWriting = true
         defer { isWriting = false }
         await hostSettings?.update(snapshot)
+        // RN's settings query re-reads after a write, so the page shows what the computers saved.
+        if let hostSettings, let saved = await hostSettings.load() { hostSnapshot = saved }
     }
 }
 

@@ -627,5 +627,14 @@ public final class CutoverGatedGoatCoreClient: GoatCoreClientProtocol, Sendable 
         try await ensureCutoverAllowed(operation: "updating notification settings")
         return try await underlying.updateHostNotificationSettings(environmentID: environmentID, settings: settings)
     }
+    // MARK: - Thread settings (Settings lane)
+    public func loadThreadServerSettings(environmentID: String) async throws -> SettingsThreadServerSettings {
+        try await ensureCutoverAllowed(operation: "loading thread settings")
+        return try await underlying.loadThreadServerSettings(environmentID: environmentID)
+    }
+    public func updateThreadServerSettings(environmentID: String, patch: SettingsThreadServerSettingsPatch) async throws {
+        try await ensureCutoverAllowed(operation: "updating thread settings")
+        try await underlying.updateThreadServerSettings(environmentID: environmentID, patch: patch)
+    }
 
 }

@@ -247,6 +247,9 @@ public protocol GoatCoreClientProtocol: Sendable, GoatCoreNewTaskClient, GoatCor
     func loadHostNotificationSettings(environmentID: String) async throws -> HostNotificationSettingsSnapshot
     /// Returns the settings the computer saved; a refusal throws with the computer's message.
     func updateHostNotificationSettings(environmentID: String, settings: HostNotificationSettings) async throws -> HostNotificationSettings
+    // Thread settings of one computer (Settings lane): Settings > Threads (SettingsThreadsRouteScreen.tsx:67-141).
+    func loadThreadServerSettings(environmentID: String) async throws -> SettingsThreadServerSettings
+    func updateThreadServerSettings(environmentID: String, patch: SettingsThreadServerSettingsPatch) async throws
 
 }
 

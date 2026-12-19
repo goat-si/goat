@@ -52,7 +52,7 @@ public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sen
     let newTask = PreviewNewTaskBacking()
     let backgroundWork = PreviewBackgroundWorkBacking()
     let hostNotifications = PreviewHostNotificationsBacking()
-
+    let threadSettings = PreviewThreadSettingsBacking()
     let agentChildren = PreviewAgentChildren()
     var previewChannelSnapshot: SettingsBotChannelsSnapshot = .available(computer: "Studio", connections: [
         .init(id: "slack", platform: .slack, name: "Slack", status: "connected"),
