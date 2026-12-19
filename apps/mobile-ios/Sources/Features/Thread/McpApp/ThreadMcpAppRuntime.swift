@@ -58,7 +58,7 @@ final class ThreadMcpAppRuntime: ObservableObject {
                     guard let self, let value else { return }
                     let height = CGFloat(ThreadMcpAppViewState.height(value))
                     self.height = height; LiveHtmlWebViewPoolCoordinator.shared.recordHeight(height, for: self.slotID)
-                }, teardown: { [weak self] in self?.navigateAway() })
+                }, teardown: { [weak self] in Task { await self?.requestedTeardown() } })
             let host = ThreadMcpAppHost(options: options)
             self.host = host
             coordinator = ThreadMcpAppWebCoordinator(asset: asset.url, secret: secret, generation: current,
@@ -163,6 +163,13 @@ final class ThreadMcpAppRuntime: ObservableObject {
     }
     func decline() { answer(false) }
     func reload() async { crashState = ThreadMcpAppViewState(); await start() }
+    func requestedTeardown() async {
+        guard let currentHost = host else { return }
+        let current = generation
+        await currentHost.teardown()
+        guard generation == current else { return }
+        navigateAway()
+    }
     private func navigateAway() { stop(); status = .navigated }
     func stop() { generation += 1; decline(); host?.dispose(); host = nil; coordinator = nil }
 }
