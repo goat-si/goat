@@ -40,7 +40,8 @@ differ. Native applies that as "refuse what either refuses", except where RN's r
 | Check | RN `validate.ts` | Contract `validate.rs` | Native |
 |---|---|---|---|
 | Case folding for markers, hosts, schemes, forbidden keys, fence tags | `toLowerCase()` (:130,137) | `to_ascii_lowercase` (:125) | ASCII only (`GenUiValidator.asciiLowercased`) |
-| Protocol-relative host | regex: host then `:`, `/` or end (:137) | ASCII host scan after the boundary (:79-110) | contract scan; it refuses everything the regex refuses plus `//a.b c`, `//.x`, `//[::1]x`, `//a..b`, and `//localhost` followed by U+0130 or U+212A |
+| Protocol-relative host | regex: boundary `\s`, `(`, quotes, `=`; host then `:`, `/` or end (:137) | ASCII boundary set, ASCII host scan (:79-110) | contract scan with the boundary widened to every JavaScript `\s` character (NBSP, U+2028, U+3000 and the rest); it refuses everything the regex refuses plus `//a.b c`, `//.x`, `//[::1]x`, `//a..b`, and `//localhost` followed by U+0130 or U+212A. `//\u{212A}.example/` is accepted, as by the contract: RN refuses it only through its fold to `k` |
+| Substring, prefix and segment checks | UTF-16 code units | bytes | UTF-8 bytes; Swift's String `contains`, `hasPrefix` and `split` compare graphemes, so `http://` + U+0301 or `/` + U+0301 slipped past them before review round 3 |
 | `open_file` path length | 512 UTF-16 units (:168) | 512 UTF-8 bytes (:153) | both (UTF-8 is never shorter) |
 | `open_file` URI scheme | any `scheme:` refused (:180) | only `file:` | RN's refusal kept, on ASCII-lowercased text, so `\u{212A}:x` (refused by RN only through its fold) is accepted, as by the contract |
 | String length | 4,096 UTF-16 units | 4,096 Unicode scalars (:115) | UTF-16, the stricter count |
@@ -58,8 +59,19 @@ real traps on card input, both fixed above. `GenUiHostileInputTests` feeds empty
 UTF-8, extreme state values through every intent, and 8,000 generated fence and card strings from a fixed seed; each answers with a
 rejection or a fallback. The remaining force unwraps on input paths were removed; the only `try!` left build constant regexes.
 
-## Tests (45)
-- `GenUiValidatorTests` (18): every validator case in `genui.test.ts` (6) and every case in `tests.rs` (5), the boolean trap, the
+## Review round 3 (head `ccf74bf1e8d`, FAIL: 3 P1)
+
+| Finding | Red result before the fix | Fix |
+|---|---|---|
+| P1 a marker followed by a combining mark passed (`http://` + U+0301, `<script` + U+0301) | `testACombiningMarkCannotHideAMarkerOrAPathPart`: 4 markers accepted | markers searched in ASCII-lowercased UTF-8 bytes |
+| P1 `/` + U+0301, `a/%2f` + U+0301, `a/../` + U+0301 passed the path check | 8 paths accepted | prefix, escape, scheme, drive and segment checks on bytes, as validate.rs does |
+| P1 a host after NBSP or VT passed (RN's `\s` refuses it) | `testAHostAfterAnyJavaScriptWhitespaceIsRefused`: 12 failures | boundary widened to JavaScript whitespace |
+
+The marker and path cases predate round 3: they were in the first port. Also fixed by scalar: a backtick with a combining mark in
+a fence info string (RN refuses the fence) and in the fallback fence's backtick run.
+
+## Tests (47)
+- `GenUiValidatorTests` (20): every validator case in `genui.test.ts` (6) and every case in `tests.rs` (5), the boolean trap, the
   full path refusal list, the node and depth limits, and the four RN-versus-contract cases above.
 - `GenUiRuntimeTests` (9): `genui.test.ts` "evaluates all 5 bindings and resolves all 8 typed intents deterministically", the reducer,
   interpolation and the computed operations, plus the five review cases below.
