@@ -306,7 +306,8 @@ class OptionAModelPickerTest {
         val sheet = functionBody(sheets, "internal fun ComposerModelPickerSheet(")
         assertTrue("finish always dismisses, even when the commit fails", Regex("""committedSelection\(\)\?\.let\(onSelect\)\s*\n\s*onDismiss\(\)""").containsMatchIn(sheet))
         assertTrue("Back hides first and finishes only once hidden", sheet.contains("if (!sheetState.isVisible) finish()"))
-        val stageOne = functionBody(sheets, "private fun PickerEffortStage(")
+        // internal since lane A9's NewTaskThreadSettings route hosts it.
+        val stageOne = functionBody(sheets, "internal fun PickerEffortStage(")
         assertTrue("Stage 1 scrolls in short windows", stageOne.contains("verticalScroll("))
     }
 
