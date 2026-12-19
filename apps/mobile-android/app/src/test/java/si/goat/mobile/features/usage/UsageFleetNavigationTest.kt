@@ -48,10 +48,14 @@ class UsageFleetNavigationTest {
         // Draft route is undrawable on trunk -> New thread must be hidden.
         assertNull(actions.onNewThread)
 
-        // Connections route is registered on trunk -> Open Connections works.
+        // Settings and SettingsEnvironments are registered on trunk (12F2) -> Open Connections opens the
+        // paired-hosts page under Settings, ahead of the Connections fallback.
         assertNotNull(actions.onOpenConnections)
         actions.onOpenConnections!!.invoke()
-        assertEquals(GoatRoute.Connections, navigator.topRoute)
+        assertEquals(
+            listOf(GoatRouteName.Settings, GoatRouteName.SettingsEnvironments),
+            navigator.stack.map { it.route.name },
+        )
 
         // SettingsEnvironmentNew is registered on trunk -> Scan new QR routes there with params.
         assertNotNull(actions.onOpenScanQr)

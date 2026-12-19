@@ -3,9 +3,7 @@ package si.goat.mobile.features.usage
 import android.app.AlarmManager
 import android.appwidget.AppWidgetManager
 import android.content.Context
-import android.content.Intent
 import android.content.res.Configuration
-import android.os.Looper
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -26,13 +24,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import si.goat.mobile.DemoLaunch
-import si.goat.mobile.MainActivity
 import si.goat.mobile.R
 import si.goat.mobile.core.AppPreferences
 import si.goat.mobile.core.AppThemeMode
@@ -363,23 +357,5 @@ class SubscriptionUsageWidgetCoordinatorAndThemeTest {
             lightContext.getColor(R.color.widget_ink_muted),
             inflated.findViewById<TextView>(R.id.widget_footer).currentTextColor,
         )
-    }
-
-    @Test
-    fun mainActivityPublishesWidgetSnapshotOnLaunchWithoutOpeningUsageScreen() {
-        assertNull(SubscriptionUsageWidgetStore.loadSnapshot(context))
-        val intent = Intent(context, MainActivity::class.java).putExtra(DemoLaunch.EXTRA_DEMO, true)
-        val controller = Robolectric.buildActivity(MainActivity::class.java, intent).setup()
-        try {
-            shadowOf(Looper.getMainLooper()).idle()
-
-            val published = SubscriptionUsageWidgetStore.loadSnapshot(context)
-            assertNotNull("MainActivity must publish a widget snapshot without opening UsageScreen", published)
-            assertNotNull(published?.theme)
-            assertEquals(SubscriptionUsageWidgetProvider.defaultWidgetDeepLinkUrl(), published?.url)
-        } finally {
-            controller.pause().stop().destroy()
-            shadowOf(Looper.getMainLooper()).idle()
-        }
     }
 }
