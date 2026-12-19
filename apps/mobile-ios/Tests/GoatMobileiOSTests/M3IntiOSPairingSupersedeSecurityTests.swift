@@ -210,8 +210,7 @@ final class M3IntiOSPairingSupersedeSecurityTests: XCTestCase {
         releasePairOpen.signal()
 
         let outcome = try await t1.value
-        await Task.yield()
-        try? await Task.sleep(for: .milliseconds(50))
+        for _ in 0..<10 { await Task.yield() }
         XCTAssertNil(outcome, "Superseded PenPairingFailure must return nil instead of throwing onto current screen")
         XCTAssertFalse(
             emittedViews.contains(where: { if case .code("999999") = $0 { return true }; return false }),
