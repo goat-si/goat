@@ -27,19 +27,37 @@ internal class PhoneAlertPoster(
     private val threadName: (String, String) -> String? = { _, _ -> null },
 ) {
     private val seen = LinkedHashSet<String>()
+    private data class Posted(val host: String, val thread: String, val ask: Boolean, val request: String?)
+    private val posted = mutableMapOf<String, Posted>()
+
+    @Synchronized private fun dismiss(host: String, frame: JSONObject) {
+        val thread = frame.id("threadId") ?: return
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        val request = frame.id("requestId")
+        val last = frame.optInt("threadOpenAsks", -1) == 0
+        posted.entries.removeAll { (key, row) ->
+            val remove = host == row.host && thread == row.thread && when (frame.opt("reason")) {
+                "thread_read" -> !row.ask
+                "request_resolved" -> row.ask && (last || (request != null && request == row.request))
+                else -> false
+            }
+            if (remove) manager.cancel(key, 0)
+            remove
+        }
+    }
 
     private fun String.validId() = length in 1..256 && none { it.isWhitespace() || it.isISOControl() }
     private fun JSONObject.id(key: String) = (opt(key) as? String)?.takeIf { it.validId() }
 
     fun onFrame(environmentId: String, raw: String, privacy: NotificationPrivacyMode) {
-        if (!raw.contains("phone_alert")) return
+        if (!raw.contains("phone_alert") && !raw.contains("notification_dismissed")) return
         val frame = runCatching { JSONObject(raw) }.getOrNull() ?: return
+        if (frame.opt("type") == "notification_dismissed") return dismiss(environmentId, frame)
         if (frame.opt("type") != "phone_alert") return
         val viaPush = frame.opt("viaPush") as? Boolean ?: return
         if (viaPush && pushRegistered()) return
         val thread = frame.id("threadId") ?: return
-        if (frame.has("botId") && frame.id("botId") == null) return
-        if (frame.has("requestId") && frame.id("requestId") == null) return
+        if (HostScopedThreadId.DELIMITER in thread || HostScopedThreadId.DELIMITER in environmentId) return
         post(environmentId, frame, thread, frame.optString("kind"), privacy, legacy = false)
     }
 
@@ -49,7 +67,7 @@ internal class PhoneAlertPoster(
         val kind = when (event.opt("kind")) {
             "finished" -> "turn_completed"
             "failed" -> "turn_failed"
-            "needs_you", "approval", "question", "request" -> "needs_you"
+            "sign_in", "approval", "question" -> "needs_you"
             else -> return
         }
         if (event.id("botId") == null || event.id("taskId") == null || event.opt("generation") !is Number) return
@@ -84,10 +102,10 @@ internal class PhoneAlertPoster(
             if (configuredChannel.importance == NotificationManager.IMPORTANCE_NONE) return
         }
         val bot = frame.id("botId")
-        val uri = if (bot != null) {
+        val uri = if (legacy && bot != null) {
             Uri.parse("goat2://bot").buildUpon().appendQueryParameter("botId", bot).appendQueryParameter("rosterEnvironmentId", env)
         } else {
-            Uri.parse("goat2://threads").buildUpon().appendPath(env).appendPath(thread ?: return)
+            Uri.parse("goat2://threads").buildUpon().appendPath(env).appendPath(HostScopedThreadId.format(env, thread ?: return))
         }.appendQueryParameter("eventId", event).build()
         val intent = Intent(Intent.ACTION_VIEW, uri, context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
@@ -113,8 +131,13 @@ internal class PhoneAlertPoster(
         }
         try {
             manager.notify(key, 0, notification.build())
+            if (thread != null) posted[key] = Posted(env, thread, kind == "needs_you", frame.id("requestId"))
             seen.add(key)
-            if (seen.size > 256) seen.remove(seen.first())
+            if (seen.size > 256) {
+                val oldest = seen.first()
+                seen.remove(oldest)
+                posted.remove(oldest)
+            }
         } catch (_: SecurityException) {
             // Permission can be revoked between check and notify.
         }

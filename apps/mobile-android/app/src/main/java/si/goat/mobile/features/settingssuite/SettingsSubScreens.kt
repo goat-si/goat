@@ -2,7 +2,6 @@ package si.goat.mobile.features.settingssuite
 
 import android.Manifest
 import android.app.NotificationManager
-import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.DisposableEffect
@@ -63,42 +62,12 @@ fun SettingsSubScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GoatTheme.colors
-    val context = LocalContext.current
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val preferences = remember(context) { PhoneAlertPreferences(context) }
-    var localEnabled by remember(preferences) { mutableStateOf(preferences.enabled) }
-    fun permissionGranted(): Boolean = context.getSystemService(NotificationManager::class.java).areNotificationsEnabled()
-    var granted by remember { mutableStateOf(permissionGranted()) }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        granted = permissionGranted()
-        if (granted) { preferences.enabled = true; localEnabled = true }
-    }
-    DisposableEffect(lifecycle) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                localEnabled = preferences.enabled
-                granted = permissionGranted()
-            }
-        }
-        lifecycle.addObserver(observer)
-        onDispose { lifecycle.removeObserver(observer) }
-    }
-    val onLocalAlerts: (Boolean) -> Unit = { enabled ->
-        if (!enabled) { preferences.enabled = false; localEnabled = false }
-        else if (permissionGranted()) { preferences.enabled = true; localEnabled = true; granted = true }
-        else if (Build.VERSION.SDK_INT >= 33) launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        else SettingsNotificationsPlatform.openSystemNotificationSettings(context)
-    }
+    val local = if (route == SettingsRoute.NOTIFICATIONS && viewModel.useDeviceAlertPreferences) {
+        rememberLocalNotifications()
+    } else null
     LaunchedEffect(viewModel) { if (viewModel.uiState.value.loadState is SettingsSuiteLoadState.Idle) viewModel.load() }
     val notificationsCopy = if (route == SettingsRoute.NOTIFICATIONS) rememberSettingsNotificationsCopy() else SettingsNotificationsCopy.ENGLISH
-    val pageState = if (viewModel.useDeviceAlertPreferences && route == SettingsRoute.NOTIFICATIONS && state.loadState is SettingsSuiteLoadState.Loaded) {
-        val snapshot = (state.loadState as SettingsSuiteLoadState.Loaded).snapshot
-        state.copy(loadState = SettingsSuiteLoadState.Loaded(snapshot.copy(notifications = snapshot.notifications.copy(
-            botAlertsOnDevice = localEnabled,
-            permission = if (granted) SettingsNotificationPermission.ENABLED else SettingsNotificationPermission.DISABLED,
-        ))))
-    } else state
-    val page = if (route == SettingsRoute.ACCOUNT_DELETE) null else pageState.page(route, environmentId, notificationsCopy)
+    val page = if (route == SettingsRoute.ACCOUNT_DELETE) null else state.page(route, environmentId, notificationsCopy)
     val title = when (route) {
         SettingsRoute.ACCOUNT_DELETE -> {
             val snapshot = (state.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot
@@ -154,7 +123,14 @@ fun SettingsSubScreen(
                 Text(body.message, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
                 TextButton(onClick = { viewModel.load() }) { Text("Retry") }
             }
-            SettingsSubScreenBody.Ready -> SettingsSubScreenContent(route, page, viewModel, state, actions, if (viewModel.useDeviceAlertPreferences) onLocalAlerts else null)
+            SettingsSubScreenBody.Ready -> if (local == null) SettingsSubScreenContent(route, page, viewModel, state, actions)
+        }
+        if (local != null && state.loadState !is SettingsSuiteLoadState.Loading) {
+            val ui = state.pageUi().copy(notificationsCopy = notificationsCopy, testNotificationSent = local.testSent)
+            val controls = localNotificationControls(local.prefs, ui)
+            val sections = listOf(section(*controls.toTypedArray(), title = "GOAT Bot")) + page?.sections.orEmpty().drop(1)
+            if (local.testFailed) Text(SettingsNotificationsModel.TEST_FAILED_MESSAGE, color = colors.danger)
+            SettingsPageContent(SettingsPage(route, title, sections), viewModel, actions, local)
         }
     }
     state.pendingConfirmation?.let { SettingsConfirmationDialog(viewModel, it) }
@@ -183,7 +159,6 @@ private fun SettingsSubScreenContent(
     viewModel: SettingsSuiteViewModel,
     state: SettingsSuiteUiState,
     actions: SettingsActions,
-    onLocalAlerts: ((Boolean) -> Unit)?,
 ) {
     run {
         if (route == SettingsRoute.ACCOUNT_DELETE) {
@@ -194,7 +169,7 @@ private fun SettingsSubScreenContent(
         } else if (isCustomAutomationOrProjectRoute(route)) {
             SettingsAutomationOrProjectBody(route, viewModel, state, actions)
         } else {
-            page?.let { SettingsPageContent(it, viewModel, actions, onLocalAlerts) }
+            page?.let { SettingsPageContent(it, viewModel, actions) }
         }
     }
 }
@@ -216,3 +191,54 @@ internal fun SettingsConfirmationDialog(viewModel: SettingsSuiteViewModel, confi
     )
 }
 
+
+internal data class LocalNotifications(
+    val prefs: SettingsNotificationPrefs,
+    val toggle: (Boolean) -> Unit,
+    val sendTest: () -> Unit,
+    val testSent: Boolean,
+    val testFailed: Boolean,
+)
+
+@Composable
+private fun rememberLocalNotifications(): LocalNotifications {
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val preferences = remember(context) { PhoneAlertPreferences(context) }
+    var localEnabled by remember(preferences) { mutableStateOf(preferences.enabled) }
+    fun permissionGranted(): Boolean = context.getSystemService(NotificationManager::class.java)?.areNotificationsEnabled() == true
+    var granted by remember { mutableStateOf(permissionGranted()) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        granted = permissionGranted()
+        if (granted) { preferences.enabled = true; localEnabled = true }
+    }
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                localEnabled = preferences.enabled
+                granted = permissionGranted()
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    val onLocalAlerts: (Boolean) -> Unit = { enabled ->
+        if (!enabled) { preferences.enabled = false; localEnabled = false }
+        else if (permissionGranted()) { preferences.enabled = true; localEnabled = true; granted = true }
+        else if (si.goat.mobile.core.prepareAlertPermission(context, automatic = false)) {
+            launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        else SettingsNotificationsPlatform.openSystemNotificationSettings(context)
+    }
+    var test by remember { mutableStateOf<Boolean?>(null) }
+    return LocalNotifications(
+        prefs = SettingsNotificationPrefs(
+            botAlertsOnDevice = localEnabled,
+            permission = if (granted) SettingsNotificationPermission.ENABLED else SettingsNotificationPermission.DISABLED,
+        ),
+        toggle = onLocalAlerts,
+        sendTest = { test = si.goat.mobile.core.postSettingsTest(context) },
+        testSent = test == true,
+        testFailed = test == false,
+    )
+}

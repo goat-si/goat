@@ -68,13 +68,16 @@ class LiveGoatCoreClient(
 
     private lateinit var pairingController: LiveGoatCoreClientPairing
 
-    private val alertPoster = alertContext?.let { PhoneAlertPoster(it.applicationContext) { env, id ->
+    @Volatile private var visible = true
+    private val alertPoster = alertContext?.let { PhoneAlertPoster(it.applicationContext, foreground = { visible }) { env, id ->
         _workspace.value.threads.firstOrNull { row -> row.environmentId == env && (row.id == id || row.id == HostScopedThreadId.format(env, id)) }?.title
     } }
 
     private val runtime = LiveGoatCoreClientRuntime(
         penChannel = penChannel,
-        onAlertFrame = { env, raw -> alertPoster?.onFrame(env, raw, _preferences.value.notificationPrivacy) },
+        onAlertFrame = alertPoster?.let { poster ->
+            { env, raw -> poster.onFrame(env, raw, _preferences.value.notificationPrivacy) }
+        },
         bridge = bridge,
         workspaceFlow = _workspace,
         pairingFlow = _pairingState,
@@ -446,15 +449,23 @@ class LiveGoatCoreClient(
     override fun willResignActive() { runCatching { bridge.willResignActive(clockMs()) } }
 
     override fun didEnterBackground() {
+        visible = false
+        runtime.reportVisibility(false)
         runCatching {
             bridge.setActiveSurface(NativeClientSurface.Background, clockMs())
             bridge.quiesceAndClose(deadlineMs = 20L, nowMs = clockMs())
         }
     }
 
-    override fun willEnterForeground() { runCatching { bridge.resumeWrites(clockMs()) } }
+    override fun willEnterForeground() {
+        visible = true
+        runtime.reportVisibility(true)
+        runCatching { bridge.resumeWrites(clockMs()) }
+    }
 
     override fun didBecomeActive() {
+        visible = true
+        runtime.reportVisibility(true)
         runCatching { bridge.resumeWrites(clockMs()); bridge.setActiveSurface(lastForegroundSurface, clockMs()) }
         runtime.retryOfflineHostsImmediately(reason = "foreground")
         runtime.scheduleDrain()

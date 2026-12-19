@@ -29,7 +29,7 @@ import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
 @Composable
-internal fun SettingsPageContent(page: SettingsPage, viewModel: SettingsSuiteViewModel, actions: SettingsActions, onLocalAlerts: ((Boolean) -> Unit)? = null) {
+internal fun SettingsPageContent(page: SettingsPage, viewModel: SettingsSuiteViewModel, actions: SettingsActions, onLocalAlerts: LocalNotifications? = null) {
     if (page.route == SettingsRoute.ACCOUNT) {
         SettingsAccountScreen(viewModel = viewModel, actions = actions)
         return
@@ -134,11 +134,11 @@ internal fun visibleControls(section: SettingsPageSection, actions: SettingsActi
 internal const val ENVIRONMENT_DETAIL_EXTERNAL_PREFIX = "environment:"
 
 @Composable
-private fun SettingsControlRow(control: SettingsControl, vm: SettingsSuiteViewModel, actions: SettingsActions, onLocalAlerts: ((Boolean) -> Unit)?) {
+private fun SettingsControlRow(control: SettingsControl, vm: SettingsSuiteViewModel, actions: SettingsActions, onLocalAlerts: LocalNotifications?) {
     val colors = GoatTheme.colors
     val row = Modifier.fillMaxWidth().heightIn(min = GoatTokens.MinTouchTarget)
     when (control) {
-        is SettingsControl.Toggle -> Row(row.toggleable(control.checked, enabled = control.enabled, role = Role.Switch) { if (control.id == SettingsControlIds.NOTIFICATIONS_BOT_ALERTS && onLocalAlerts != null) onLocalAlerts(it) else vm.apply(SettingsMutation.Toggle(control.id, it)) }.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        is SettingsControl.Toggle -> Row(row.toggleable(control.checked, enabled = control.enabled, role = Role.Switch) { if (control.id == SettingsControlIds.NOTIFICATIONS_BOT_ALERTS && onLocalAlerts != null) onLocalAlerts.toggle(it) else vm.apply(SettingsMutation.Toggle(control.id, it)) }.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             ControlLabel(control.label, control.subtitle, Modifier.weight(1f)); Switch(checked = control.checked, onCheckedChange = null, enabled = control.enabled)
         }
         is SettingsControl.Choice -> Column {
@@ -166,7 +166,9 @@ private fun SettingsControlRow(control: SettingsControl, vm: SettingsSuiteViewMo
             if (!leaves || (target != null && actions.canOpen(target))) {
                 Row(row.alpha(if (control.enabled) 1f else 0.45f).clickable(enabled = control.enabled) {
                     when (val effect = control.effect) {
-                        SettingsActionEffect.Mutate -> vm.apply(SettingsMutation.Act(control.id))
+                        SettingsActionEffect.Mutate -> if (control.id == SettingsControlIds.NOTIFICATIONS_SEND_TEST && onLocalAlerts != null) {
+                            onLocalAlerts.sendTest()
+                        } else vm.apply(SettingsMutation.Act(control.id))
                         is SettingsActionEffect.Confirm -> vm.request(effect.confirmation)
                         is SettingsActionEffect.Navigate, is SettingsActionEffect.External -> target?.let(actions.open)
                         SettingsActionEffect.OpenSystemNotificationSettings ->

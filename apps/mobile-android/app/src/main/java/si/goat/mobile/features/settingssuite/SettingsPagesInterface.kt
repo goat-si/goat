@@ -10,57 +10,7 @@ import si.goat.mobile.core.NotificationPrivacyMode
 internal fun notifications(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi = SettingsPageUi()): SettingsPage {
     val prefs = snapshot.notifications
     val copy = ui.notificationsCopy
-    val botAlertsEnabled = SettingsNotificationsModel.botAlertsEnabled(prefs)
-    val localControls = buildList {
-        add(
-            toggle(
-                SettingsControlIds.NOTIFICATIONS_BOT_ALERTS,
-                "Bot alerts on this device",
-                botAlertsEnabled,
-                "Show alerts from paired computers while GOAT is running.",
-            ),
-        )
-        // R12-01 (RN GoatBotLocalNotificationsSettings.tsx): this device's preference, on unless "full" was chosen here.
-        add(
-            toggle(
-                SettingsControlIds.NOTIFICATIONS_HIDE_LOCK_SCREEN,
-                copy.hideLockScreenContent,
-                ui.lockScreenPreview != NotificationPrivacyMode.FULL,
-                copy.hideLockScreenContentDetail,
-            ),
-        )
-        if (prefs.permission == SettingsNotificationPermission.NOT_ASKED) {
-            add(
-                SettingsControl.Action(
-                    id = SettingsControlIds.NOTIFICATIONS_ALLOW,
-                    label = SettingsNotificationsModel.ALLOW_LABEL,
-                    subtitle = SettingsNotificationsModel.ALLOW_SUBTITLE,
-                    effect = SettingsActionEffect.Mutate,
-                ),
-            )
-        }
-        if (prefs.permission == SettingsNotificationPermission.DISABLED) {
-            add(
-                SettingsControl.Action(
-                    id = SettingsControlIds.NOTIFICATIONS_OPEN_SYSTEM,
-                    label = SettingsNotificationsModel.OPEN_SYSTEM_LABEL,
-                    subtitle = SettingsNotificationsModel.OPEN_SYSTEM_SUBTITLE,
-                    effect = SettingsActionEffect.OpenSystemNotificationSettings,
-                ),
-            )
-        }
-        if (botAlertsEnabled) {
-            add(
-                SettingsControl.Action(
-                    id = SettingsControlIds.NOTIFICATIONS_SEND_TEST,
-                    label = SettingsNotificationsModel.SEND_TEST_LABEL,
-                    subtitle = if (ui.testNotificationSent) SettingsNotificationsModel.TEST_SENT_SUBTITLE else null,
-                    effect = SettingsActionEffect.Mutate,
-                ),
-            )
-        }
-    }
-
+    val localControls = localNotificationControls(prefs, ui)
     val sections = buildList {
         add(section(*localControls.toTypedArray(), title = "GOAT Bot"))
         agentAlertScopeSection(snapshot, ui)?.let(::add)
@@ -370,4 +320,58 @@ internal fun microphone(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi = Se
         }
     }
     return page(SettingsRoute.MICROPHONE, sections)
+}
+
+internal fun localNotificationControls(prefs: SettingsNotificationPrefs, ui: SettingsPageUi): List<SettingsControl> {
+    val copy = ui.notificationsCopy
+    val botAlertsEnabled = SettingsNotificationsModel.botAlertsEnabled(prefs)
+    return buildList {
+        add(
+            toggle(
+                SettingsControlIds.NOTIFICATIONS_BOT_ALERTS,
+                "Bot alerts on this device",
+                botAlertsEnabled,
+                "Show alerts from paired computers while GOAT is running.",
+            ),
+        )
+        // R12-01 (RN GoatBotLocalNotificationsSettings.tsx): this device's preference, on unless "full" was chosen here.
+        add(
+            toggle(
+                SettingsControlIds.NOTIFICATIONS_HIDE_LOCK_SCREEN,
+                copy.hideLockScreenContent,
+                ui.lockScreenPreview != NotificationPrivacyMode.FULL,
+                copy.hideLockScreenContentDetail,
+            ),
+        )
+        if (prefs.permission == SettingsNotificationPermission.NOT_ASKED) {
+            add(
+                SettingsControl.Action(
+                    id = SettingsControlIds.NOTIFICATIONS_ALLOW,
+                    label = SettingsNotificationsModel.ALLOW_LABEL,
+                    subtitle = SettingsNotificationsModel.ALLOW_SUBTITLE,
+                    effect = SettingsActionEffect.Mutate,
+                ),
+            )
+        }
+        if (prefs.permission == SettingsNotificationPermission.DISABLED) {
+            add(
+                SettingsControl.Action(
+                    id = SettingsControlIds.NOTIFICATIONS_OPEN_SYSTEM,
+                    label = SettingsNotificationsModel.OPEN_SYSTEM_LABEL,
+                    subtitle = SettingsNotificationsModel.OPEN_SYSTEM_SUBTITLE,
+                    effect = SettingsActionEffect.OpenSystemNotificationSettings,
+                ),
+            )
+        }
+        if (botAlertsEnabled) {
+            add(
+                SettingsControl.Action(
+                    id = SettingsControlIds.NOTIFICATIONS_SEND_TEST,
+                    label = SettingsNotificationsModel.SEND_TEST_LABEL,
+                    subtitle = if (ui.testNotificationSent) SettingsNotificationsModel.TEST_SENT_SUBTITLE else null,
+                    effect = SettingsActionEffect.Mutate,
+                ),
+            )
+        }
+    }
 }

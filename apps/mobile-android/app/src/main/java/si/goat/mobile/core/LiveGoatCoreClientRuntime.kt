@@ -21,7 +21,7 @@ import java.util.concurrent.atomic.AtomicLong
  */
 internal class LiveGoatCoreClientRuntime(
     private val penChannel: PenChannel,
-    private val onAlertFrame: (String, String) -> Unit = { _, _ -> },
+    private val onAlertFrame: ((String, String) -> Unit)? = null,
     val bridge: NativeClientBridge,
     val workspaceFlow: MutableStateFlow<WorkspaceSnapshot>,
     val pairingFlow: MutableStateFlow<PairingState>,
@@ -102,7 +102,7 @@ internal class LiveGoatCoreClientRuntime(
     init {
         bridge.setInboundFrameListener { envId, socketId, rawJson ->
             if (isCurrentOrPendingSocket(envId, socketId)) {
-                onAlertFrame(envId, rawJson)
+                if (attachedSockets[envId]?.socketId == socketId) onAlertFrame?.invoke(envId, rawJson)
                 frames.handleInboundFrame(envId, socketId, rawJson)
             }
         }
@@ -406,7 +406,31 @@ internal class LiveGoatCoreClientRuntime(
         rebuildHostList()
     }
 
+    // The host attaches its alert and dismissal forwarder only after set_client_presence on this socket.
+    private val presenceSequence = AtomicLong()
+    @Volatile private var visible = true
+
+    fun reportVisibility(value: Boolean) {
+        visible = value
+        attachedSockets.values.forEach(::reportPresence)
+    }
+
+    @Synchronized private fun reportPresence(attached: AttachedSocket) {
+        if (onAlertFrame == null || attachedSockets[attached.environmentId] != attached) return
+        val active = visible
+        val frame = JSONObject().put("type", "set_client_presence")
+            .put("seq", presenceSequence.incrementAndGet()).put("deviceKind", "mobile")
+            .put("focused", active).put("visible", active).put("activeThreadIds", org.json.JSONArray())
+            .put("voiceActive", false).put("bannersDeliverable", true)
+        try {
+            bridge.sendRawTextFrame(attached.socketId, frame.toString())
+        } catch (_: Exception) {
+            GoatCoreLog.w("Could not send phone presence")
+        }
+    }
+
     fun onHostConnected(attached: AttachedSocket) {
+        reportPresence(attached)
         subscribeOnHost("ws:cards:${attached.environmentId}", attached.environmentId, LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS, null)
         subscribeOnHost("ws:projects:${attached.environmentId}", attached.environmentId, LiveGoatCoreClient.TOPIC_SUBSCRIBE_PROJECTS, null)
         subscribeOnHost("ws:providers:${attached.environmentId}", attached.environmentId, LiveGoatCoreClient.TOPIC_SUBSCRIBE_PROVIDERS, null)

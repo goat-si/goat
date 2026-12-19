@@ -71,6 +71,7 @@ class MainActivity : FragmentActivity() {
         handleIncomingDeepLinkIntent(intent)
         attachSubscriptionUsageWidgetCoordinator(activity = this, coreClient = client)
         setContent {
+            if (!isDemoSession) si.goat.mobile.core.RequestPairedPhonePermission(client)
             val preferences by client.preferences.collectAsStateWithLifecycle()
             val darkTheme = when (preferences.themeMode) {
                 AppThemeMode.SYSTEM -> isSystemInDarkTheme()
