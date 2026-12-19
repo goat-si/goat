@@ -64,7 +64,7 @@ struct SettingsProviderAccountsPage: View {
                 }
                 if model.loading && !model.orderedIDs.contains(where: { id in model.environments.contains(where: { $0.id == id }) }) { Section { ProgressView() } }
                 if let error = model.errorMessage {
-                    Section { Text(error).foregroundStyle(palette.danger.color); Button("Try again") { retryGeneration += 1; Task { await model.load() } } }
+                    Section { SettingsProviderErrorLine(text: error); Button("Try again") { retryGeneration += 1; Task { await model.load() } } }
                 }
                 ForEach(model.orderedIDs.compactMap { id in model.environments.first { $0.id == id } }) { environment in
                     Section(environment.label) {
