@@ -554,13 +554,19 @@ struct LiveFold {
             ready = activeRunID != nil || user.id == prompt?.id
             return nil
         }
-        var outside = false
-        if let group = entry.group {
+        let outside: Bool
+        switch entry {
+        case .item:
+            // RN `createLiveFold` (`threadLiveFold.ts:52-55`): retained items stay outside the live Working fold.
+            outside = true
+        case .group(let group):
             outside = group.activities.contains { activity in
                 activity.isProminent || activity.questionAnswer != nil || activity.kind == .notification
                     || activity.kind == .handoff || activity.subagent?.status.isActive == true
                     || activity.kind == .compaction
             }
+        case .message:
+            outside = false
         }
         guard ready, !outside else { return nil }
         placed = true
