@@ -61,6 +61,7 @@ extension GoatBotFullViewModel {
             guard captured == homeGeneration else { return }
             routinesBusy.remove(routineID)
             routines.removeAll { $0.id == routineID }
+            routineEdit.deletedSinceLoad.insert(routineID)
             expandedRoutineIDs.remove(routineID)
             openRunByRoutineID[routineID] = nil
         } catch {

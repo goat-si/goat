@@ -96,13 +96,15 @@ extension GoatBotFullViewModel {
         homeTask?.cancel()
         let captured = homeGeneration
         homePhase = .loading
+        routineEdit.deletedSinceLoad = []
         homeTask = Task { [weak self] in
             guard let self else { return }
             do {
                 let home = try await self.service.loadHome(botID: bot.id)
                 guard captured == self.homeGeneration, !Task.isCancelled else { return }
                 self.machineLabel = home.machineLabel
-                self.routines = goatBotSortedRoutines(home.routines)
+                let deleted = self.routineEdit.deletedSinceLoad
+                self.routines = goatBotSortedRoutines(home.routines.filter { !deleted.contains($0.id) })
                 self.channels = home.channels
                 self.routineEdit.access = home.routineAccess
                 self.homePhase = .loaded

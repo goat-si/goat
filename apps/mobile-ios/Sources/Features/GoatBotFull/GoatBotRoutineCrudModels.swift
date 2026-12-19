@@ -92,6 +92,9 @@ public struct GoatBotRoutineEditState: Sendable, Equatable {
     public var checkIn = GoatBotCheckInDraft()
     public var pendingDelete: GoatBotRoutineDeleteConfirmation?
     public var deleteErrors: [String: String] = [:]
+    /// Routines deleted since the current list read started. That read may predate the delete, so its result leaves
+    /// them out.
+    var deletedSinceLoad: Set<String> = []
     /// RN nextCheckInRequest: a save's identity, never reused, so a late reply cannot settle a later save.
     var lastCheckInRequest = 0
 
