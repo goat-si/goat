@@ -56,7 +56,10 @@ public final class SettingsThreadBehaviorPageModel {
     /// RN AutoSettleSettingsRows returns null without a reference target (SettingsThreadsRouteScreen.tsx).
     public var showsUsageLimits: Bool { hostSnapshot != nil && !projectSelected }
     public var showsAutoSettle: Bool { hostSnapshot != nil }
-    public var showsAcrossEnvironments: Bool { hostSnapshot?.mismatchLabels.isEmpty == false }
+    /// RN writeInFlight: one host settings write at a time, and "Across environments" stays hidden while one is
+    /// pending (SettingsThreadsRouteScreen.tsx:97-118,241).
+    public private(set) var isWriting = false
+    public var showsAcrossEnvironments: Bool { !isWriting && hostSnapshot?.mismatchLabels.isEmpty == false }
     public var mismatchSummary: String { hostSnapshot?.mismatchLabels.joined(separator: ", ") ?? "" }
     /// RN PLAN_MODE_ENABLED is false (packages/goat2-client/src/planMode.ts), so the note is omitted.
     public var showsPlanModeNote: Bool { false }
@@ -93,13 +96,20 @@ public final class SettingsThreadBehaviorPageModel {
     }
 
     public func applyAutoSettleDefaults() async {
-        await hostSettings?.applyAutoSettleDefaults()
+        guard let hostSettings, !isWriting else { return }
+        isWriting = true
+        defer { isWriting = false }
+        await hostSettings.applyAutoSettleDefaults()
+        // RN's settings query re-reads after the write, so the mismatch row follows the host (P15A-02).
+        hostSnapshot = await hostSettings.load()
     }
 
     private func mutate(_ change: (inout SettingsThreadHostSnapshot) -> Void) async {
-        guard var snapshot = hostSnapshot else { return }
+        guard !isWriting, var snapshot = hostSnapshot else { return }
         change(&snapshot)
         hostSnapshot = snapshot
+        isWriting = true
+        defer { isWriting = false }
         await hostSettings?.update(snapshot)
     }
 }
