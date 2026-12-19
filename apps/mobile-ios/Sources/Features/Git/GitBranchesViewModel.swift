@@ -155,6 +155,7 @@ public final class GitBranchesViewModel {
         do {
             status = try await client.createThreadGitBranch(thread: thread, branchName: sanitized)
             newBranchName = ""
+            feedbackStore.recordStatusChange(for: thread)
             feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
             return true
         } catch is CancellationError {
@@ -187,6 +188,7 @@ public final class GitBranchesViewModel {
                 input: ThreadGitCreateWorktreeInput(baseBranch: baseBranch, newBranch: newBranch)
             )
             worktreeBranchName = ""
+            feedbackStore.recordStatusChange(for: thread)
             feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
             return true
         } catch is CancellationError {
@@ -211,6 +213,7 @@ public final class GitBranchesViewModel {
         let token = feedbackStore.beginRunning(label: "Switching branch", for: thread)
         do {
             status = try await client.checkoutThreadGitBranch(thread: thread, branchName: branch.name)
+            feedbackStore.recordStatusChange(for: thread)
             feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
             return true
         } catch is CancellationError {

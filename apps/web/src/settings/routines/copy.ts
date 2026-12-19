@@ -131,6 +131,126 @@ export interface RoutinesCopy {
     readonly releaseHygieneSchedule: string;
     readonly releaseHygienePrompt: string;
   };
+  readonly webhook: {
+    readonly presetFieldLabel: string;
+    readonly presetFieldHint: string;
+    readonly presets: {
+      readonly simple_url: { readonly label: string; readonly description: string };
+      readonly bearer_token: { readonly label: string; readonly description: string };
+      readonly github: { readonly label: string; readonly description: string };
+      readonly slack: { readonly label: string; readonly description: string };
+      readonly standard_webhooks: { readonly label: string; readonly description: string };
+      readonly custom_hmac: { readonly label: string; readonly description: string };
+    };
+    readonly customHeaderLabel: string;
+    readonly customPrefixLabel: string;
+    readonly customPrefixPlaceholder: string;
+    readonly customEncodingLabel: string;
+    readonly encodingHex: string;
+    readonly encodingBase64: string;
+    readonly customHeaderRequiredError: string;
+    readonly signingSecretInputLabel: string;
+    readonly signingSecretPlaceholder: string;
+    readonly signingSecretSvixPlaceholder: string;
+    readonly signingSecretHint: string;
+    readonly signingSecretSvixHint: string;
+    readonly signingSecretRequiredError: string;
+    readonly signingSecretBase64Error: string;
+    readonly generateSecretButton: string;
+    readonly generateSecretUnavailable: string;
+    readonly filtersTitle: string;
+    readonly filtersHint: string;
+    readonly eventTypeShortcutLabel: string;
+    readonly eventTypePlaceholder: string;
+    readonly eventTypeAddButton: string;
+    readonly addFilterButton: string;
+    readonly removeFilterLabel: (index: number) => string;
+    readonly filterPathLabel: string;
+    readonly filterPathPlaceholder: string;
+    readonly filterOpLabel: string;
+    readonly filterValueLabel: string;
+    readonly filterValuePlaceholder: string;
+    readonly filterInPlaceholder: string;
+    readonly filterOps: {
+      readonly equals: string;
+      readonly notEquals: string;
+      readonly startsWith: string;
+      readonly in: string;
+      readonly exists: string;
+    };
+    readonly filterErrorLimit: (max: number) => string;
+    readonly filterErrorPath: (index: number) => string;
+    readonly filterErrorValue: (index: number) => string;
+    readonly filterErrorInValues: (index: number) => string;
+    readonly activeFilterSingle: string;
+    readonly activeFiltersCount: (count: number) => string;
+    readonly urlLabel: string;
+    readonly secretLabel: string;
+    readonly bearerHeaderLabel: string;
+    readonly copyUrlButton: string;
+    readonly copySecretButton: string;
+    readonly copyBearerButton: string;
+    readonly copiedButton: string;
+    readonly copyFailedError: string;
+    readonly secretStoredMasked: string;
+    readonly secretWriteOnlyStored: string;
+    readonly rotateSecretButton: string;
+    readonly rotatingSecretButton: string;
+    readonly rotateSecretConfirm: string;
+    readonly confirmRotateButton: string;
+    readonly rotateSuccessNotice: string;
+    readonly rotateError: string;
+    readonly rotateTokenButton: string;
+    readonly rotatingTokenButton: string;
+    readonly rotateTokenConfirm: string;
+    readonly confirmRotateTokenButton: string;
+    readonly rotateTokenSuccessNotice: string;
+    readonly rotateTokenError: string;
+    readonly replaceSecretButton: string;
+    readonly replacingSecretButton: string;
+    readonly replaceSecretConfirm: string;
+    readonly saveSecretButton: string;
+    readonly replaceSecretSuccessNotice: string;
+    readonly replaceSecretError: string;
+    readonly captureModeLabel: string;
+    readonly captureModeHint: string;
+    readonly captureModeToggleLabel: (title: string) => string;
+    readonly captureModeError: string;
+    readonly captureSampleTitle: string;
+    readonly captureSampleOwnerTitle: string;
+    readonly captureSampleWaiting: string;
+    readonly captureSampleVerified: string;
+    readonly captureSampleUnverified: string;
+    readonly testEventButton: string;
+    readonly testingEventButton: string;
+    readonly testEventSuccess: string;
+    readonly testEventOwnerSuccess: string;
+    readonly testEventError: string;
+    readonly deliveriesButton: string;
+    readonly deliveriesTitle: string;
+    readonly deliveriesRefresh: string;
+    readonly deliveriesLoading: string;
+    readonly deliveriesEmptyTitle: string;
+    readonly deliveriesEmptyBody: string;
+    readonly deliveriesError: string;
+    readonly deliveryStatusVerified: string;
+    readonly deliveryStatusOwnerTest: string;
+    readonly deliveryStatusOwnerReplay: string;
+    readonly deliveryStatusFailed: string;
+    readonly deliveryStatusCaptured: string;
+    readonly deliveryStatusFiltered: string;
+    readonly deliveryPayloadLabel: string;
+    readonly deliveryShowPayload: string;
+    readonly deliveryHidePayload: string;
+    readonly deliveryNoPayload: string;
+    readonly deliveryLoadingPayload: string;
+    readonly deliveryLoadPayloadError: string;
+    readonly deliveryReplayButton: string;
+    readonly deliveryReplayingButton: string;
+    readonly deliveryReplaySuccess: string;
+    readonly deliveryReplayError: string;
+    readonly deliveryReplayedBadge: string;
+  };
 }
 
 export function getRoutinesCopy(locale: WebLocale): RoutinesCopy {
@@ -276,6 +396,145 @@ export function getRoutinesCopy(locale: WebLocale): RoutinesCopy {
       releaseHygieneDescription: t("settings.routines.starters.releaseHygiene.description", undefined, locale),
       releaseHygieneSchedule: t("settings.routines.starters.releaseHygiene.schedule", undefined, locale),
       releaseHygienePrompt: t("settings.routines.starters.releaseHygiene.prompt", undefined, locale),
+    },
+    webhook: {
+      presetFieldLabel: t("settings.routines.webhook.presetFieldLabel", undefined, locale),
+      presetFieldHint: t("settings.routines.webhook.presetFieldHint", undefined, locale),
+      presets: {
+        simple_url: {
+          label: t("settings.routines.webhook.presets.simpleUrl.label", undefined, locale),
+          description: t("settings.routines.webhook.presets.simpleUrl.description", undefined, locale),
+        },
+        bearer_token: {
+          label: t("settings.routines.webhook.presets.bearerToken.label", undefined, locale),
+          description: t("settings.routines.webhook.presets.bearerToken.description", undefined, locale),
+        },
+        github: {
+          label: t("settings.routines.webhook.presets.github.label", undefined, locale),
+          description: t("settings.routines.webhook.presets.github.description", undefined, locale),
+        },
+        slack: {
+          label: t("settings.routines.webhook.presets.slack.label", undefined, locale),
+          description: t("settings.routines.webhook.presets.slack.description", undefined, locale),
+        },
+        standard_webhooks: {
+          label: t("settings.routines.webhook.presets.standardWebhooks.label", undefined, locale),
+          description: t("settings.routines.webhook.presets.standardWebhooks.description", undefined, locale),
+        },
+        custom_hmac: {
+          label: t("settings.routines.webhook.presets.customHmac.label", undefined, locale),
+          description: t("settings.routines.webhook.presets.customHmac.description", undefined, locale),
+        },
+      },
+      customHeaderLabel: t("settings.routines.webhook.customHeaderLabel", undefined, locale),
+      customPrefixLabel: t("settings.routines.webhook.customPrefixLabel", undefined, locale),
+      customPrefixPlaceholder: t("settings.routines.webhook.customPrefixPlaceholder", undefined, locale),
+      customEncodingLabel: t("settings.routines.webhook.customEncodingLabel", undefined, locale),
+      encodingHex: t("settings.routines.webhook.encodingHex", undefined, locale),
+      encodingBase64: t("settings.routines.webhook.encodingBase64", undefined, locale),
+      customHeaderRequiredError: t("settings.routines.webhook.customHeaderRequiredError", undefined, locale),
+      signingSecretInputLabel: t("settings.routines.webhook.signingSecretInputLabel", undefined, locale),
+      signingSecretPlaceholder: t("settings.routines.webhook.signingSecretPlaceholder", undefined, locale),
+      signingSecretSvixPlaceholder: t("settings.routines.webhook.signingSecretSvixPlaceholder", undefined, locale),
+      signingSecretHint: t("settings.routines.webhook.signingSecretHint", undefined, locale),
+      signingSecretSvixHint: t("settings.routines.webhook.signingSecretSvixHint", undefined, locale),
+      signingSecretRequiredError: t("settings.routines.webhook.signingSecretRequiredError", undefined, locale),
+      signingSecretBase64Error: t("settings.routines.webhook.signingSecretBase64Error", undefined, locale),
+      generateSecretButton: t("settings.routines.webhook.generateSecretButton", undefined, locale),
+      generateSecretUnavailable: t("settings.routines.webhook.generateSecretUnavailable", undefined, locale),
+      filtersTitle: t("settings.routines.webhook.filtersTitle", undefined, locale),
+      filtersHint: t("settings.routines.webhook.filtersHint", undefined, locale),
+      eventTypeShortcutLabel: t("settings.routines.webhook.eventTypeShortcutLabel", undefined, locale),
+      eventTypePlaceholder: t("settings.routines.webhook.eventTypePlaceholder", undefined, locale),
+      eventTypeAddButton: t("settings.routines.webhook.eventTypeAddButton", undefined, locale),
+      addFilterButton: t("settings.routines.webhook.addFilterButton", undefined, locale),
+      removeFilterLabel: (index: number) => t("settings.routines.webhook.removeFilterLabel", { index }, locale),
+      filterPathLabel: t("settings.routines.webhook.filterPathLabel", undefined, locale),
+      filterPathPlaceholder: t("settings.routines.webhook.filterPathPlaceholder", undefined, locale),
+      filterOpLabel: t("settings.routines.webhook.filterOpLabel", undefined, locale),
+      filterValueLabel: t("settings.routines.webhook.filterValueLabel", undefined, locale),
+      filterValuePlaceholder: t("settings.routines.webhook.filterValuePlaceholder", undefined, locale),
+      filterInPlaceholder: t("settings.routines.webhook.filterInPlaceholder", undefined, locale),
+      filterOps: {
+        equals: t("settings.routines.webhook.filterOps.equals", undefined, locale),
+        notEquals: t("settings.routines.webhook.filterOps.notEquals", undefined, locale),
+        startsWith: t("settings.routines.webhook.filterOps.startsWith", undefined, locale),
+        in: t("settings.routines.webhook.filterOps.in", undefined, locale),
+        exists: t("settings.routines.webhook.filterOps.exists", undefined, locale),
+      },
+      filterErrorLimit: (max: number) => t("settings.routines.webhook.filterErrorLimit", { max }, locale),
+      filterErrorPath: (index: number) => t("settings.routines.webhook.filterErrorPath", { index }, locale),
+      filterErrorValue: (index: number) => t("settings.routines.webhook.filterErrorValue", { index }, locale),
+      filterErrorInValues: (index: number) => t("settings.routines.webhook.filterErrorInValues", { index }, locale),
+      activeFilterSingle: t("settings.routines.webhook.activeFilterSingle", undefined, locale),
+      activeFiltersCount: (count: number) => t("settings.routines.webhook.activeFiltersCount", { count }, locale),
+      urlLabel: t("settings.routines.webhook.urlLabel", undefined, locale),
+      secretLabel: t("settings.routines.webhook.secretLabel", undefined, locale),
+      bearerHeaderLabel: t("settings.routines.webhook.bearerHeaderLabel", undefined, locale),
+      copyUrlButton: t("settings.routines.webhook.copyUrlButton", undefined, locale),
+      copySecretButton: t("settings.routines.webhook.copySecretButton", undefined, locale),
+      copyBearerButton: t("settings.routines.webhook.copyBearerButton", undefined, locale),
+      copiedButton: t("settings.routines.webhook.copiedButton", undefined, locale),
+      copyFailedError: t("settings.routines.webhook.copyFailedError", undefined, locale),
+      secretStoredMasked: t("settings.routines.webhook.secretStoredMasked", undefined, locale),
+      secretWriteOnlyStored: t("settings.routines.webhook.secretWriteOnlyStored", undefined, locale),
+      rotateSecretButton: t("settings.routines.webhook.rotateSecretButton", undefined, locale),
+      rotatingSecretButton: t("settings.routines.webhook.rotatingSecretButton", undefined, locale),
+      rotateSecretConfirm: t("settings.routines.webhook.rotateSecretConfirm", undefined, locale),
+      confirmRotateButton: t("settings.routines.webhook.confirmRotateButton", undefined, locale),
+      rotateSuccessNotice: t("settings.routines.webhook.rotateSuccessNotice", undefined, locale),
+      rotateError: t("settings.routines.webhook.rotateError", undefined, locale),
+      rotateTokenButton: t("settings.routines.webhook.rotateTokenButton", undefined, locale),
+      rotatingTokenButton: t("settings.routines.webhook.rotatingTokenButton", undefined, locale),
+      rotateTokenConfirm: t("settings.routines.webhook.rotateTokenConfirm", undefined, locale),
+      confirmRotateTokenButton: t("settings.routines.webhook.confirmRotateTokenButton", undefined, locale),
+      rotateTokenSuccessNotice: t("settings.routines.webhook.rotateTokenSuccessNotice", undefined, locale),
+      rotateTokenError: t("settings.routines.webhook.rotateTokenError", undefined, locale),
+      replaceSecretButton: t("settings.routines.webhook.replaceSecretButton", undefined, locale),
+      replacingSecretButton: t("settings.routines.webhook.replacingSecretButton", undefined, locale),
+      replaceSecretConfirm: t("settings.routines.webhook.replaceSecretConfirm", undefined, locale),
+      saveSecretButton: t("settings.routines.webhook.saveSecretButton", undefined, locale),
+      replaceSecretSuccessNotice: t("settings.routines.webhook.replaceSecretSuccessNotice", undefined, locale),
+      replaceSecretError: t("settings.routines.webhook.replaceSecretError", undefined, locale),
+      captureModeLabel: t("settings.routines.webhook.captureModeLabel", undefined, locale),
+      captureModeHint: t("settings.routines.webhook.captureModeHint", undefined, locale),
+      captureModeToggleLabel: (title: string) =>
+        t("settings.routines.webhook.captureModeToggleLabel", { title }, locale),
+      captureModeError: t("settings.routines.webhook.captureModeError", undefined, locale),
+      captureSampleTitle: t("settings.routines.webhook.captureSampleTitle", undefined, locale),
+      captureSampleOwnerTitle: t("settings.routines.webhook.captureSampleOwnerTitle", undefined, locale),
+      captureSampleWaiting: t("settings.routines.webhook.captureSampleWaiting", undefined, locale),
+      captureSampleVerified: t("settings.routines.webhook.captureSampleVerified", undefined, locale),
+      captureSampleUnverified: t("settings.routines.webhook.captureSampleUnverified", undefined, locale),
+      testEventButton: t("settings.routines.webhook.testEventButton", undefined, locale),
+      testingEventButton: t("settings.routines.webhook.testingEventButton", undefined, locale),
+      testEventSuccess: t("settings.routines.webhook.testEventSuccess", undefined, locale),
+      testEventOwnerSuccess: t("settings.routines.webhook.testEventOwnerSuccess", undefined, locale),
+      testEventError: t("settings.routines.webhook.testEventError", undefined, locale),
+      deliveriesButton: t("settings.routines.webhook.deliveriesButton", undefined, locale),
+      deliveriesTitle: t("settings.routines.webhook.deliveriesTitle", undefined, locale),
+      deliveriesRefresh: t("settings.routines.webhook.deliveriesRefresh", undefined, locale),
+      deliveriesLoading: t("settings.routines.webhook.deliveriesLoading", undefined, locale),
+      deliveriesEmptyTitle: t("settings.routines.webhook.deliveriesEmptyTitle", undefined, locale),
+      deliveriesEmptyBody: t("settings.routines.webhook.deliveriesEmptyBody", undefined, locale),
+      deliveriesError: t("settings.routines.webhook.deliveriesError", undefined, locale),
+      deliveryStatusVerified: t("settings.routines.webhook.deliveryStatusVerified", undefined, locale),
+      deliveryStatusOwnerTest: t("settings.routines.webhook.deliveryStatusOwnerTest", undefined, locale),
+      deliveryStatusOwnerReplay: t("settings.routines.webhook.deliveryStatusOwnerReplay", undefined, locale),
+      deliveryStatusFailed: t("settings.routines.webhook.deliveryStatusFailed", undefined, locale),
+      deliveryStatusCaptured: t("settings.routines.webhook.deliveryStatusCaptured", undefined, locale),
+      deliveryStatusFiltered: t("settings.routines.webhook.deliveryStatusFiltered", undefined, locale),
+      deliveryPayloadLabel: t("settings.routines.webhook.deliveryPayloadLabel", undefined, locale),
+      deliveryShowPayload: t("settings.routines.webhook.deliveryShowPayload", undefined, locale),
+      deliveryHidePayload: t("settings.routines.webhook.deliveryHidePayload", undefined, locale),
+      deliveryNoPayload: t("settings.routines.webhook.deliveryNoPayload", undefined, locale),
+      deliveryLoadingPayload: t("settings.routines.webhook.deliveryLoadingPayload", undefined, locale),
+      deliveryLoadPayloadError: t("settings.routines.webhook.deliveryLoadPayloadError", undefined, locale),
+      deliveryReplayButton: t("settings.routines.webhook.deliveryReplayButton", undefined, locale),
+      deliveryReplayingButton: t("settings.routines.webhook.deliveryReplayingButton", undefined, locale),
+      deliveryReplaySuccess: t("settings.routines.webhook.deliveryReplaySuccess", undefined, locale),
+      deliveryReplayError: t("settings.routines.webhook.deliveryReplayError", undefined, locale),
+      deliveryReplayedBadge: t("settings.routines.webhook.deliveryReplayedBadge", undefined, locale),
     },
   };
 }

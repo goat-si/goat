@@ -8,14 +8,17 @@ public struct ThreadAgentRoster: Sendable, Equatable {
     public var metadataByAgentID: [String: String]
     public var workflowGroups: [ThreadAgentWorkflowGroup]
     public var failureDetailsByAgentID: [String: String]
+    /// Values read by RN's SubagentMetadata and SubagentMemoryAccess for each roster member.
+    public var rowDetailsByAgentID: [String: ThreadAgentRowDetails]
 
-    public init(runs: [AgentRun], agents: [AgentSnapshot], hostEnvironments: [String: String], metadataByAgentID: [String: String], workflowGroups: [ThreadAgentWorkflowGroup], failureDetailsByAgentID: [String: String] = [:]) {
+    public init(runs: [AgentRun], agents: [AgentSnapshot], hostEnvironments: [String: String], metadataByAgentID: [String: String], workflowGroups: [ThreadAgentWorkflowGroup], failureDetailsByAgentID: [String: String] = [:], rowDetailsByAgentID: [String: ThreadAgentRowDetails] = [:]) {
         self.runs = runs
         self.agents = agents
         self.hostEnvironments = hostEnvironments
         self.metadataByAgentID = metadataByAgentID
         self.workflowGroups = workflowGroups
         self.failureDetailsByAgentID = failureDetailsByAgentID
+        self.rowDetailsByAgentID = rowDetailsByAgentID
     }
 }
 

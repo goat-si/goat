@@ -5,18 +5,19 @@ import SwiftUI
 public struct ThreadFloatingControlDestinations {
     public var openDevicePreview: (() -> Void)?
     public var openBrowserPreview: (() -> Void)?
-    public var openAgents: (() -> Void)?
+    /// Takes the machine the thread resolved to; the route that opened the thread may name none.
+    public var openAgents: ((_ environmentID: String) -> Void)?
     /// `ThreadQueue` belongs to the composer lane; nil until it registers the route.
     public var openQueue: (() -> Void)?
     /// Background work's sheet: the background status and its composer card open it (RN `openBackgroundWork`).
-    public var openBackgroundWork: (() -> Void)?
+    public var openBackgroundWork: ((_ environmentID: String) -> Void)?
 
     public init(
         openDevicePreview: (() -> Void)? = nil,
         openBrowserPreview: (() -> Void)? = nil,
-        openAgents: (() -> Void)? = nil,
+        openAgents: ((_ environmentID: String) -> Void)? = nil,
         openQueue: (() -> Void)? = nil,
-        openBackgroundWork: (() -> Void)? = nil
+        openBackgroundWork: ((_ environmentID: String) -> Void)? = nil
     ) {
         self.openDevicePreview = openDevicePreview
         self.openBrowserPreview = openBrowserPreview
@@ -37,6 +38,8 @@ public struct ThreadFloatingControlInput: Equatable, Sendable {
     public var browserTabCount = 0
     public var agents: AgentPillSegment?
     public var queuedCount = 0
+    /// RN `isRemoteMachineThread`: a thread relayed from another machine shows no queued count.
+    public var isRemoteMachineThread = false
     public var canOpenDevicePreview = false
     public var canOpenBrowserPreview = false
     public var canOpenAgents = false
@@ -55,7 +58,8 @@ public enum ThreadFloatingControlLogic {
             // RN `serverBrowserEnabled` and `goat2Enabled` are both off for a draft (`ThreadDetailScreen.tsx:347-353`).
             browserTabCount: input.canOpenBrowserPreview && !input.isDraft ? input.browserTabCount : 0,
             agents: input.canOpenAgents ? input.agents : nil,
-            queuedCount: input.canOpenQueue ? input.queuedCount : 0,
+            // RN `visibleQueuedCount` is 0 for a thread on a remote machine (`ThreadDetailScreen.tsx:807`).
+            queuedCount: input.canOpenQueue && !input.isRemoteMachineThread ? input.queuedCount : 0,
             stop: nil,
             showsScrollToEnd: !input.isDraft && input.isReady && !input.followsEnd
         )
@@ -77,6 +81,18 @@ public enum ThreadFloatingControlLogic {
     public static let coverage: CGFloat = 44 + 8 - 6 + 8
     /// RN `CONTROL_OVERLAY_OFFSET - CONTROL_HEIGHT`: the capsule sits this far above the composer's top edge.
     public static let bottomGap: CGFloat = 44 + 8 - 6 - 44
+
+    /// RN `showFloatingStatus` (`ThreadDetailScreen.tsx:913-919`): the feed keeps the control's coverage only while the
+    /// capsule shows a status or a segment; the scroll-to-end circle alone floats over the feed.
+    static func reservesCoverage(_ state: FloatingControlState, hasStatus: Bool) -> Bool {
+        hasStatus || state.hasCapsule
+    }
+
+    /// RN `threadMachineKey` (`fleet/threadMachine.ts:6-21`): a relayed thread's id is `goat2-remote:<node>:<id>`. The native
+    /// summary has no `source.remoteMachine` yet, so the id is the only signal.
+    static func isRemoteMachineThread(_ threadID: String) -> Bool {
+        threadID.range(of: #"^goat2-remote:[^:]+:.+$"#, options: .regularExpression) != nil
+    }
 }
 
 /// The live counts and agents roster behind the control. Each read fails closed to "nothing to show", as RN's
@@ -166,12 +182,20 @@ struct ThreadFloatingControlBand: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        // RN reserves the band whether or not a control shows, so the feed's resting floor never moves.
-        capsule
-            .padding(.bottom, ThreadFloatingControlLogic.bottomGap)
-            .frame(maxWidth: .infinity, minHeight: ThreadFloatingControlLogic.coverage, alignment: .bottom)
+        // The feed keeps the coverage only while the capsule shows (RN `floatingCoverageTarget`); the control itself
+        // floats over the band, so the scroll-to-end circle alone does not lift the resting floor.
+        let reserves = ThreadFloatingControlLogic.reservesCoverage(state, hasStatus: status != nil)
+        Color.clear
+            .frame(maxWidth: .infinity)
+            .frame(height: reserves ? ThreadFloatingControlLogic.coverage : 0)
+            .overlay(alignment: .bottom) {
+                capsule
+                    .padding(.bottom, ThreadFloatingControlLogic.bottomGap)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             .onGeometryChange(for: CGFloat.self, of: { $0.size.width }, action: onWidth)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.24), value: state)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.24), value: reserves)
     }
 
     @ViewBuilder

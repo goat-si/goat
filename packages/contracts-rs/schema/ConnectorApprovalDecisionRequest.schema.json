@@ -1,4 +1,26 @@
 {
+  "$defs": {
+    "ApprovalDecisionScope": {
+      "description": "What a person's approval covers on a connector approval card.",
+      "oneOf": [
+        {
+          "const": "once",
+          "description": "This one call only (a single-use receipt bound to the card's request id and payload hash).",
+          "type": "string"
+        },
+        {
+          "const": "always_for_this_bot_read_only",
+          "description": "Every later call of this exact read-only tool by this bot on this account.",
+          "type": "string"
+        },
+        {
+          "const": "standing_grant_exact",
+          "description": "An exact 4-tuple standing grant (account, connector, action, recipient or target).",
+          "type": "string"
+        }
+      ]
+    }
+  },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "Request body for `POST /api/connectors/approvals/approve`.",
   "properties": {
@@ -10,6 +32,10 @@
     },
     "approve": {
       "type": "boolean"
+    },
+    "scope": {
+      "$ref": "#/$defs/ApprovalDecisionScope",
+      "description": "What an approval covers. Absent means [ApprovalDecisionScope::Once]. The host validates the\nscope against the pending card and answers `400` for a scope the card does not offer (any\n\"always\" scope on a write or external send, a standing grant on a forbidden action)."
     }
   },
   "required": [

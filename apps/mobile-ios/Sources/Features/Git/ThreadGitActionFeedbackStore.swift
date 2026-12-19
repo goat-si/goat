@@ -43,6 +43,7 @@ public final class ThreadGitActionFeedbackStore {
 
     private var failuresByThread: [GoatThreadRef: ThreadGitActionFailureMessage] = [:]
     private var progressByThread: [GoatThreadRef: ThreadGitActionProgress] = [:]
+    private var statusRevisionByThread: [GoatThreadRef: UInt64] = [:]
 
     @ObservationIgnored private var nextTokenCounter: UInt64 = 0
     @ObservationIgnored private var generationByThread: [GoatThreadRef: UInt64] = [:]
@@ -78,6 +79,18 @@ public final class ThreadGitActionFeedbackStore {
 
     public func failure(for thread: GoatThreadRef) -> ThreadGitActionFailureMessage? {
         failuresByThread[thread]
+    }
+
+    /// Monotonic counter incremented whenever a Git mutation succeeds for `thread`, so observers like
+    /// `ThreadDetailView` can reload `ThreadChromeViewModel` and keep the header Git menu fresh.
+    public func statusRevision(for thread: GoatThreadRef) -> UInt64 {
+        statusRevisionByThread[thread] ?? 0
+    }
+
+    /// Marks `thread`'s Git status as changed (called automatically by `recordSuccess`, and by branch/worktree mutations).
+    public func recordStatusChange(for thread: GoatThreadRef) {
+        let next = (statusRevisionByThread[thread] ?? 0) &+ 1
+        statusRevisionByThread[thread] = next == 0 ? 1 : next
     }
 
     // MARK: - State Transitions
@@ -166,6 +179,7 @@ public final class ThreadGitActionFeedbackStore {
         activePhaseByThread.removeValue(forKey: thread)
         failuresByThread.removeValue(forKey: thread)
         let successGeneration = nextGeneration(for: thread)
+        recordStatusChange(for: thread)
         progressByThread[thread] = .success(title: title, description: description, prUrl: prUrl)
 
         guard successAutoDismissDuration > .zero else { return }
@@ -217,6 +231,7 @@ public final class ThreadGitActionFeedbackStore {
         activePhaseByThread.removeAll()
         failuresByThread.removeAll()
         progressByThread.removeAll()
+        statusRevisionByThread.removeAll()
         generationByThread.removeAll()
     }
 

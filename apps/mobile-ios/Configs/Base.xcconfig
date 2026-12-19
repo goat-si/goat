@@ -1,5 +1,5 @@
 // Shared build configuration for GOAT 2 Native (iOS).
-// Identity-specific settings live in Preview.xcconfig, Dev.xcconfig, and ProductionCutover.xcconfig.
+// Identity-specific settings live in Preview.xcconfig, Dev.xcconfig, DevCutover.xcconfig, and ProductionCutover.xcconfig.
 
 DEVELOPMENT_TEAM = U9ATA49N28
 SWIFT_VERSION = 6.0

@@ -10,8 +10,9 @@ use goat2_host_peer::rpc::{
     DirectPathHint, OpenedPeerStream, OriginReportSource, PeerDialer, RemoteDialError,
 };
 
-use crate::api::OriginReportStatus;
+use crate::api::{OriginReportArgs, OriginReportStatus, ReportDeliveryMode, SurfaceResult};
 use crate::pen_links::PenLinks;
+use std::collections::HashMap;
 
 /// Maximum characters kept in a quoted remote report summary before truncating (v1 `reportFrame.ts`).
 pub const RELAYED_TEXT_MAX_CHARS: usize = 4_000;
@@ -138,4 +139,64 @@ pub fn bound_origin_environment_id(
         .clone()?;
     let device = links.bound_device_for_node(peer_node_id)?;
     ProjectText::parse(&device).ok()
+}
+
+/// The sequence of a report about to be delivered: a keyed report's reservation (made now, or by
+/// an earlier attempt of the same report), or the next one. \`Err\` is the answer a keyed report
+/// already has (its receipt, or a mismatch).
+#[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' answer type
+pub fn reserve_report(
+    receipts: &mut HashMap<String, OriginReportReceipt>,
+    delivery: ReportDeliveryMode,
+    args: &OriginReportArgs,
+    summary: &str,
+    paths: &Option<Vec<String>>,
+    next: impl FnOnce() -> u64,
+) -> Result<u64, SurfaceResult> {
+    let Some(key) = args.client_request_id.as_deref() else {
+        return Ok(next());
+    };
+    if let Some(receipt) = receipts.get(key) {
+        return match report_replay(receipt, delivery, args.status, summary, paths) {
+            Some(answer) => Err(answer),
+            None => Ok(receipt.sequence),
+        };
+    }
+    let sequence = next();
+    receipts.insert(
+        key.to_owned(),
+        OriginReportReceipt {
+            status: args.status,
+            summary: summary.to_owned(),
+            sequence,
+            correlation_id: String::new(),
+            delivery: String::new(),
+            attachments: paths.clone(),
+            pending: true,
+        },
+    );
+    Ok(sequence)
+}
+
+/// What the origin reads when a delegated task's workspace preparation failed on this machine: the
+/// reason (`folder_io_error` for a stalled volume, #4106), the error and whether Retry can help.
+pub fn preparation_failure_summary(
+    error: &str,
+    can_retry: bool,
+    reason: Option<&goat2_contracts::PreparationFailureReason>,
+) -> String {
+    let failed = match reason {
+        Some(reason) => format!(
+            "Workspace preparation failed ({}): {error}",
+            reason.as_str()
+        ),
+        None => format!("Workspace preparation failed: {error}"),
+    };
+    if can_retry {
+        format!(
+            "{failed}\nNothing was sent to the agent. Retry on this machine prepares it again and runs the same task; its run end is reported then."
+        )
+    } else {
+        format!("{failed}\nNothing was sent to the agent, and this preparation cannot be retried.")
+    }
 }

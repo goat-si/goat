@@ -131,6 +131,22 @@ impl TextRule {
     pub(crate) fn can_match_exposed_boundary(&self) -> bool {
         !self.is_pem() && self.id() != "header-line"
     }
+
+    /// Text-context / heuristic rules that assume human-readable text structure (HTTP headers,
+    /// JSON key/value pairs, URL query params, CLI flags, `key=value` assignments, generic
+    /// `Bearer`/`Basic` prefixes, or Luhn decimal digit runs) and false-positive on compiled
+    /// binary string tables and numeric constant pools.
+    ///
+    /// Fail-closed by default: any unlisted or newly added rule (PEM keys, JWTs, prefixed
+    /// provider tokens) is treated as high-confidence and remains enforced inside compiled
+    /// binaries.
+    pub(crate) fn is_text_context_only(&self) -> bool {
+        self.is_structural()
+            || matches!(
+                self.id(),
+                "bearer-auth" | "basic-auth" | "card-number" | "card-number-alphanumeric-prefix"
+            )
+    }
 }
 
 /// The rules' dialect (rules.json comment): ASCII only, so Unicode is off and flag i folds ASCII

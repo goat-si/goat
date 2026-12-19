@@ -54,6 +54,7 @@ class LegacyExpoSecureStoreMigrator(
     private val legacyPrefs: SharedPreferences,
     private val targetStore: SecureSecretStore,
     keyStore: KeyStoreLookup = AndroidKeyStoreLookup(),
+    private val localCatalogMetadataProvider: LocalCatalogMetadataProvider? = null,
 ) {
     private val decryptor = LegacyExpoSecureStoreDecryptor(keyStore)
 
@@ -71,8 +72,28 @@ class LegacyExpoSecureStoreMigrator(
             )
         }
 
+        val authoritativeEnvelope = try {
+            localCatalogMetadataProvider?.readCatalogMetadataEnvelopeJson()
+                ?.let(SQLiteCatalogMetadataProvider::parseAndValidateV2Envelope)
+        } catch (err: CatalogMetadataReadException) {
+            return MigrationReport(
+                alreadyMigrated = false,
+                markedComplete = false,
+                migratedKeys = emptyList(),
+                skippedExistingKeys = emptyList(),
+                failures = listOf(
+                    MigrationFailure(
+                        rawPrefKey = SQLiteCatalogMetadataProvider.CATALOG_METADATA_KEY,
+                        logicalKey = SQLiteCatalogMetadataProvider.CATALOG_METADATA_KEY,
+                        reason = MigrationFailureReason.MALFORMED_ENVELOPE,
+                        detail = err.message ?: "Failed to read or validate local catalog metadata envelope.",
+                    ),
+                ),
+            )
+        }
+
         val entries = legacyPrefs.all
-        if (entries.isEmpty()) {
+        if (entries.isEmpty() && authoritativeEnvelope == null) {
             val marked = targetStore.putString(MIGRATION_MARKER_KEY, MARKER_DONE_VALUE)
             return MigrationReport(
                 alreadyMigrated = false,
@@ -94,12 +115,26 @@ class LegacyExpoSecureStoreMigrator(
             )
         }
 
+        val authoritativeShardedKeys = authoritativeEnvelope?.let { env ->
+            buildSet {
+                env.credentialIds.filter { it.isNotEmpty() }
+                    .forEach { add(SQLiteCatalogMetadataProvider.shardedCredentialKey(it)) }
+                env.remoteDpopEnvironmentIds.filter { it.isNotEmpty() }
+                    .forEach { add(SQLiteCatalogMetadataProvider.shardedDpopKey(it)) }
+            }
+        }
+
         val grouped = groupByLogicalKey(entries)
         val migrated = mutableListOf<String>()
         val skipped = mutableListOf<String>()
         val failures = mutableListOf<MigrationFailure>()
 
         for (logicalKey in grouped.keys.sorted()) {
+            if (authoritativeShardedKeys != null && isSupersededByAuthoritativeCatalog(logicalKey, authoritativeShardedKeys)) {
+                skipped.add(logicalKey)
+                continue
+            }
+
             val primary = grouped.getValue(logicalKey).first()
 
             if (!overwriteExisting && targetStore.contains(logicalKey)) {
@@ -148,6 +183,38 @@ class LegacyExpoSecureStoreMigrator(
 
                         is SecureStoreDecryptionResult.Error -> failures.add(decrypted.failure)
                     }
+                }
+            }
+        }
+
+        if (authoritativeEnvelope != null && authoritativeShardedKeys != null) {
+            for (requiredKey in authoritativeShardedKeys.sorted()) {
+                if (!targetStore.contains(requiredKey) && failures.none { it.logicalKey == requiredKey }) {
+                    failures.add(
+                        MigrationFailure(
+                            rawPrefKey = requiredKey,
+                            logicalKey = requiredKey,
+                            reason = MigrationFailureReason.KEY_NOT_FOUND,
+                            detail = "Required sharded catalog secret missing from SecureStore.",
+                        ),
+                    )
+                }
+            }
+            if (failures.isEmpty()) {
+                val metaKey = SQLiteCatalogMetadataProvider.CATALOG_METADATA_KEY
+                if (!overwriteExisting && targetStore.contains(metaKey)) {
+                    skipped.add(metaKey)
+                } else if (targetStore.putString(metaKey, authoritativeEnvelope.rawJson)) {
+                    migrated.add(metaKey)
+                } else {
+                    failures.add(
+                        MigrationFailure(
+                            rawPrefKey = metaKey,
+                            logicalKey = metaKey,
+                            reason = MigrationFailureReason.PERSISTENCE_FAILED,
+                            detail = "Target SecureSecretStore rejected catalog metadata write.",
+                        ),
+                    )
                 }
             }
         }
@@ -314,6 +381,16 @@ class LegacyExpoSecureStoreMigrator(
         )
     }
 
+    private fun isSupersededByAuthoritativeCatalog(
+        logicalKey: String,
+        authoritativeShardedKeys: Set<String>,
+    ): Boolean {
+        if (logicalKey == SQLiteCatalogMetadataProvider.LEGACY_CONNECTION_CATALOG_KEY) return true
+        val isSharded = logicalKey.startsWith(SQLiteCatalogMetadataProvider.SHARDED_CREDENTIAL_KEY_PREFIX) ||
+            logicalKey.startsWith(SQLiteCatalogMetadataProvider.SHARDED_DPOP_KEY_PREFIX)
+        return isSharded && logicalKey !in authoritativeShardedKeys
+    }
+
     private fun priorityFor(resolution: KeyResolution): Int {
         val prefixRank = when {
             resolution.isDefaultServicePrefix -> 0
@@ -370,12 +447,19 @@ class LegacyExpoSecureStoreMigrator(
             context: Context,
             targetStore: SecureSecretStore,
             keyStore: KeyStoreLookup = AndroidKeyStoreLookup(),
+            localCatalogMetadataProvider: LocalCatalogMetadataProvider? =
+                SQLiteCatalogMetadataProvider.forContext(context),
         ): LegacyExpoSecureStoreMigrator {
             val legacyPrefs = context.applicationContext.getSharedPreferences(
                 LEGACY_PREFS_NAME,
                 Context.MODE_PRIVATE,
             )
-            return LegacyExpoSecureStoreMigrator(legacyPrefs, targetStore, keyStore)
+            return LegacyExpoSecureStoreMigrator(
+                legacyPrefs = legacyPrefs,
+                targetStore = targetStore,
+                keyStore = keyStore,
+                localCatalogMetadataProvider = localCatalogMetadataProvider,
+            )
         }
 
         private fun resolveServiceAndLogicalKey(

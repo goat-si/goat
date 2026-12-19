@@ -131,6 +131,18 @@ final class ThreadsTabSnapshotTests: XCTestCase {
         await ThreadListFixtures.loadHostPage(staleVM, staleClient)
         shots.append(("stale-project", AnyView(ThreadsTabView(workspace: staleWorkspace, destinations: destinations, viewModel: staleVM))))
 
+        // A woke ready row (Priority, Woke label) and a queued send (tray icon), from the list state the lifecycle call
+        // reports (`isWoke`, `hasQueuedSend`).
+        let wokeVM = viewModel(expanded: true)
+        let wokeClient = PreviewGoatCoreClient()
+        let wokeState = PreviewThreadListState.state(for: wokeClient)
+        wokeState.lock.withLock {
+            wokeState.lifecycles["thr-page2-markdown"] = ThreadListLifecycle(isWoke: true)
+            wokeState.lifecycles["thr-page2-push"] = ThreadListLifecycle(isWorking: true, branch: "main", hasQueuedSend: true)
+        }
+        let wokeWorkspace = await loadedWorkspace(wokeClient, vm: wokeVM)
+        shots.append(("woke-queued", AnyView(ThreadsTabView(workspace: wokeWorkspace, destinations: destinations, viewModel: wokeVM))))
+
         let hubClient = PreviewGoatCoreClient(snapshot: emptySnapshot(machines: []), page2Threads: [], messagesByThreadID: [:])
         let hubVM = viewModel(expanded: false)
         shots.append(("empty-connect-hub", AnyView(ThreadsTabView(workspace: await loadedWorkspace(hubClient, vm: hubVM), destinations: destinations, viewModel: hubVM))))

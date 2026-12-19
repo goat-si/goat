@@ -37,6 +37,9 @@ public struct AgentCapsuleStopButtonStyle: ButtonStyle {
         configuration.label
             .foregroundStyle(ink == .danger ? palette.danger.color : palette.foreground.color)
             .opacity(isEnabled ? 1 : 0.5)
+            // RN's Stop is a 44 pt pressable with pl-3 pr-4 (floating-working-control.tsx:691-715). The label's padding
+            // and 44 pt frame are transparent, so without a content shape only the glyphs took the tap (27 x 14 pt).
+            .contentShape([.interaction, .accessibility], Rectangle())
     }
 }
 
@@ -122,6 +125,7 @@ public struct SubagentFloatingCapsuleView: View {
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(palette.foreground.color)
                 .frame(width: 44, height: 44)
+                .contentShape([.interaction, .accessibility], Circle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Scroll to end")
@@ -162,6 +166,7 @@ public struct SubagentFloatingCapsuleView: View {
                 }
                 .padding(.horizontal, 14)
                 .frame(minWidth: 44, minHeight: 44)
+                .contentShape([.interaction, .accessibility], Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(pill.accessibilityLabel)
@@ -178,6 +183,7 @@ public struct SubagentFloatingCapsuleView: View {
                 }
                 .padding(.horizontal, 12)
                 .frame(minWidth: 44, minHeight: 44)
+                .contentShape([.interaction, .accessibility], Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Open queue, \(count) messages")
@@ -236,6 +242,7 @@ public struct SubagentFloatingCapsuleView: View {
                     .frame(minHeight: 44)
                 }
             }
+            .contentShape([.interaction, .accessibility], Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(accessibility)

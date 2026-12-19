@@ -16,7 +16,7 @@ extension PairingViewModel {
         case .payload(let payload):
             guard !payload.pairingTrimmed.isEmpty else { return }
             // Every path that dials classifies again here, as RN startPenPairing does (ConnectionsNewRouteScreen.tsx:372-384).
-            switch PairingInputClassifier.classify(payload, currentChannel: currentChannel) {
+            switch classifyPairingInput(payload) {
             case .penLink(_, _, let mismatch?):
                 showPenError(PairingCopy.channelMismatch(mismatch))
                 return
@@ -280,7 +280,7 @@ extension PairingViewModel {
     /// A full payload is used as is; a bare one gets the scheme of this build's Pen channel, then the classifier checks
     /// the payload and the channel. Blank or malformed values are invalid.
     func incomingPenPayload(_ penParam: String) -> String? {
-        let trimmed = penParam.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = withPenScheme(penParam).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let rebuilt = "\(PairingInputClassifier.canonicalScheme(for: currentChannel))://pair?pen=\(trimmed)"
         // Whole-string checks only (RN `isPenPairingQrPayload`): prose around a link is not an invite.

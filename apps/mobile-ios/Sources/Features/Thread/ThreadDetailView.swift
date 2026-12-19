@@ -51,7 +51,7 @@ public struct ThreadDetailView: View {
                     ThreadFloatingControlBand(
                         state: ThreadFloatingControlLogic.withBackgroundStop(floatingState, status: background),
                         actions: floatingActions,
-                        status: background?.placement == .capsule ? background : nil,
+                        status: background.flatMap { $0.kind == .background && $0.placement == .capsule ? $0 : nil },
                         statusMaxWidth: ThreadFloatingControlLogic.backgroundLabelMaxWidth(
                             availableWidth: Double(floatingWidth), control: floatingState, stopping: backgroundStopping
                         ),
@@ -75,9 +75,10 @@ public struct ThreadDetailView: View {
         } pending: {
             // RN shows the background card first in the composer cards when the capsule has no room
             // (ComposerStatusBanners.tsx:374-392).
-            if let background = backgroundStatus, background.placement == .composerCard {
+            // A base status may keep the capsule while the work moves here (floating-working-status.ts:515-519).
+            if let background = backgroundStatus, !background.cardBackgroundItems.isEmpty {
                 ThreadBackgroundWorkCard(
-                    title: background.label,
+                    title: floating.backgroundWork.flatMap(presentThreadBackgroundWork)?.title ?? background.label,
                     items: background.cardBackgroundItems,
                     waiting: floating.backgroundWork?.items.contains(where: \.waiting) ?? false,
                     stopping: backgroundStopping,
@@ -188,7 +189,7 @@ public struct ThreadDetailView: View {
             scrolledMessageID = viewModel.messages.last?.id
             viewModel.markJumpedToBottom()
         }
-        .task(id: viewModel.threadID) {
+        .task(id: ThreadChromeReloadKey(threadID: viewModel.threadID, thread: gitActionThread, store: .shared)) {
             await chrome.load()
         }
         // Restarts once the loaded thread names its machine (RN reads agents for the resolved environment).
@@ -209,7 +210,7 @@ public struct ThreadDetailView: View {
 
     /// The thread the Git bridge records header actions under (`ThreadChromeDestinations.routed(thread:)`).
     private var gitActionThread: GoatThreadRef {
-        GoatThreadRef(environmentId: viewModel.machineID ?? "", threadId: viewModel.threadID)
+        resolvedDestinations.gitFeedbackThread(resolvedMachineID: viewModel.machineID, threadID: viewModel.threadID)
     }
 
     private var floatingTaskKey: String {
@@ -220,12 +221,16 @@ public struct ThreadDetailView: View {
         let entries = resolvedDestinations.floating
         var input = ThreadFloatingControlInput()
         input.isDraft = chrome.snapshot.isDraft
-        if case .loaded = viewModel.loadState { input.isReady = !viewModel.messages.isEmpty }
+        // RN `contentPresentationKind === "ready"`: the thread loaded and shows its feed, not the empty placeholder.
+        if case .loaded(let detail) = viewModel.loadState {
+            input.isReady = ThreadFeedPlaceholderView.loadedContent(for: detail) == nil
+        }
         input.followsEnd = viewModel.scrollState.isPinnedToBottom
         input.devicePreviewCount = floating.devicePreviewCount
         input.browserTabCount = floating.browserTabCount
         input.agents = floating.agents
         input.queuedCount = viewModel.outboxEntries.count
+        input.isRemoteMachineThread = ThreadFloatingControlLogic.isRemoteMachineThread(viewModel.threadID)
         input.canOpenDevicePreview = entries.openDevicePreview != nil
         input.canOpenBrowserPreview = entries.openBrowserPreview != nil
         input.canOpenAgents = entries.openAgents != nil
@@ -242,10 +247,12 @@ public struct ThreadDetailView: View {
         return FloatingControlActions(
             openDevicePreview: open(entries.openDevicePreview),
             openBrowserPreview: open(entries.openBrowserPreview),
-            openAgents: open(entries.openAgents),
+            openAgents: open(entries.openAgents.map { open in { open(floatingThread.environmentId) } }),
             openQueue: open(entries.openQueue),
             stop: stopBackgroundWork,
             scrollToEnd: {
+                // RN `handleScrollToEnd` plays a selection haptic (ThreadDetailScreen.tsx:1382-1383).
+                GoatHaptics.shared.trigger(.selectionTick)
                 scrolledMessageID = viewModel.messages.last?.id
                 viewModel.markJumpedToBottom()
             }
@@ -277,7 +284,8 @@ public struct ThreadDetailView: View {
 
     private var openBackgroundWork: () -> Void {
         let open = resolvedDestinations.floating.openBackgroundWork
-        return { viewModel.requestKeyboardDismissal(); open?() }
+        let environmentID = floatingThread.environmentId
+        return { viewModel.requestKeyboardDismissal(); open?(environmentID) }
     }
 
     private var stopBackgroundWork: () -> Void {

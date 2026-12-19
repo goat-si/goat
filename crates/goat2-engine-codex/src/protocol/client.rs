@@ -497,13 +497,35 @@ pub struct ThreadOptions {
     /// shell/plugin/hook/app features, `goat-direct`, and restricts `mcp_servers.goat` strictly
     /// to these tool names.
     pub strict_mcp_only_tools: Option<Vec<String>>,
+    /// Bot API confinement: zero built-in tools, zero MCP servers (no GOAT server entry), and a
+    /// resumable thread. Unlike [Self::strict_mcp_only_tools], this is not ephemeral and does not
+    /// keep an allow-listed GOAT server.
+    pub bot_api_confined: bool,
     /// User-configured MCP server names read from `config/read` to explicitly disable under
     /// strict MCP-only sandbox mode (`mcp_servers.<name>.enabled = false`).
     pub disabled_user_mcp_servers: Vec<String>,
 }
 
+/// Feature switches a confined thread turns off. `web_search` is also set to the config mode
+/// `disabled` ([ThreadOptions::bot_api_confined_config]). The pinned app-server config has no
+/// `view_image` or `apply_patch` feature switch; file and command tools are the shell and
+/// unified-exec switches.
+const BOT_API_CONFINED_FEATURES_OFF: [&str; 8] = [
+    "features.connectors",
+    "features.plugins",
+    "features.apps",
+    "features.hooks",
+    "features.codex_hooks",
+    "features.shell_tool",
+    "features.unified_exec",
+    "features.web_search",
+];
+
 impl ThreadOptions {
     fn config(&self) -> Option<Map<String, Value>> {
+        if self.bot_api_confined {
+            return Some(self.bot_api_confined_config());
+        }
         let mut config = Map::new();
         let mut injected_external = false;
         for server in &self.external_mcp {
@@ -626,9 +648,39 @@ impl ThreadOptions {
             sandbox: self.sandbox.clone(),
             config: self.config(),
             developer_instructions: self.developer_instructions.clone(),
-            ephemeral: self.strict_mcp_only_tools.is_some().then_some(true),
+            ephemeral: (self.strict_mcp_only_tools.is_some() && !self.bot_api_confined)
+                .then_some(true),
             service_name: None,
         }
+    }
+
+    /// Config for a bot API confined thread: every named user MCP server off (including one
+    /// named `goat` or `goat-direct`), no GOAT server object, tool features off, native
+    /// subagents off. Shell environment and external servers are omitted.
+    fn bot_api_confined_config(&self) -> Map<String, Value> {
+        let mut config = Map::new();
+        for user_server in &self.disabled_user_mcp_servers {
+            if user_server.is_empty()
+                || user_server.contains('.')
+                || user_server.chars().any(char::is_whitespace)
+            {
+                continue;
+            }
+            config.insert(
+                format!("mcp_servers.{user_server}.enabled"),
+                Value::Bool(false),
+            );
+        }
+        for key in BOT_API_CONFINED_FEATURES_OFF {
+            config.insert(key.to_string(), Value::Bool(false));
+        }
+        // WebSearchMode in the pinned config schema. `disabled` is the off value.
+        config.insert("web_search".to_string(), Value::String("disabled".into()));
+        config.extend(
+            crate::subagent_config::native_subagent_config(Some(0), self.codex_version.as_deref())
+                .config,
+        );
+        config
     }
 
     pub fn resume_params(&self, thread_id: &str) -> ThreadResumeParams {

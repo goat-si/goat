@@ -93,19 +93,14 @@ public struct GoatAppRootView: View {
             .tint(palette.focus.color)
             .onChange(of: scenePhase) { _, phase in
                 ComposerDraftLifecycle.handleScenePhaseChange(phase, store: draftStore)
+                if phase == .active {
+                    (workspaceViewModel.client as? any LiveReconnectLifecycleClient)?.handleSceneDidBecomeActive()
+                }
             }
             // RN app links (`App.tsx:231-257`): goat2://inbox, goat2://threads/<machine>/<thread>, settings/...,
-            // plus Pen pairing links (`goat2://pair?pen=...`, `goat2-native-dev://pair?pen=...`).
+            // plus Pen pairing links routed via `#6695` + `#6705` (`navigator.open(url:)`).
             .onOpenURL { url in
-                guard !workspaceViewModel.navigator.open(url: url) else { return }
-                let scheme = url.scheme?.lowercased() ?? ""
-                guard PairingLinkParser.acceptedPairLinkSchemes.contains(scheme),
-                      PairingLinkParser.tryParse(url.absoluteString) != nil else {
-                    return
-                }
-                let normalizedLink = Self.normalizeNativePairLink(url.absoluteString, scheme: scheme)
-                workspaceViewModel.dismissPairing()
-                workspaceViewModel.presentPairing(route: AddEnvironmentRoute(penDeepLink: normalizedLink))
+                _ = workspaceViewModel.navigator.open(url: url)
             }
             .onReceive(NotificationCenter.default.publisher(for: .goatLiveWorkspaceDidChange)) { _ in
                 guard !workspaceViewModel.isBlockedByCutover else { return }
@@ -147,20 +142,6 @@ public struct GoatAppRootView: View {
             return ref.threadId
         }
         return nil
-    }
-
-    /// Maps native-only custom URL schemes (`goat2-native-dev://`, `goat2-native-preview://`, `goat2-native://`)
-    /// onto canonical Pen schemes (`goat2-dev://`, `goat2-preview://`, `goat2://`) so `PairingInputClassifier`
-    /// recognizes the channel while `Info.plist` avoids colliding with the RN app's schemes.
-    private static func normalizeNativePairLink(_ raw: String, scheme: String) -> String {
-        let replacement: String? = switch scheme {
-        case "goat2-native-dev": "goat2-dev"
-        case "goat2-native-preview": "goat2-preview"
-        case "goat2-native": "goat2"
-        default: nil
-        }
-        guard let replacement else { return raw }
-        return replacement + raw.dropFirst(scheme.count)
     }
 }
 

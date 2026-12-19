@@ -223,7 +223,7 @@ public struct PullRequestListRowView: View {
                     .foregroundStyle(palette.foregroundMuted.color)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                Text("#\(entry.number)")
+                Text(PullRequestNumberFormatting.numberTag(entry.number))
                     .font(GoatTokens.Typography.caption)
                     .foregroundStyle(palette.iconMuted.color)
                     .goatTabularDigits()

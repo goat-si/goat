@@ -66,6 +66,16 @@
 - **`P8B2-03` (P2) closed:** Added RN's expanded Stack card footer (`"Base: <base>. Open a layer to review it or merge the stack through that layer."`) and replaced remaining hardcoded `"pull request"` labels/prompts with `entry.changeRequestSingular` across `PullRequestOverviewContentView`, `PullRequestDetailView`, and `PullRequestFileScreenView`.
 - **Tests:** Added `S12PullRequestsPass8Tests` covering `P8B2-01..03`, `reloadStack()` recovery from a failing stack lookup, and persisted URL-target label round-trip reads.
 
+## Device Follow-up (`goat2_nt_ios_s12_pr_number_formatting`, cut from `957c5033315`)
+
+- **P1 (PR/line numbers formatted with thousands separators):**
+  - Root cause: PR screens passed string literals interpolating `Int` directly into SwiftUI `LocalizedStringKey` initializers (`.navigationTitle("#\(viewModel.target.number)")`, `Text("#\(target.number) · \(target.repository)")`, `Text("#\(entry.number)")`, etc.), which invokes `NumberFormatter` grouping (`#6,599`, `#6,528 · goat-si/goat`). By contrast, the thread row PR badge (`ThreadPullRequestBadge.swift` -> `ThreadRowView.swift:244` `Text(badge.label)`) and Git sheet rows (`GitOverviewLinkedPullRequestsSection.swift:102` `Text("#\(String(link.number))")`, `ThreadGitActionsLogic.swift:270,526`) pass plain `String` values, bypassing `LocalizedStringKey`.
+  - Fix: Added `PullRequestNumberFormatting` (`numberTag`, `targetSubtitle`, `stackLayerTitle`, `lineRange`, `lineLocation` returning plain `String`) and updated all 12 `LocalizedStringKey` sites across `PullRequestDetailView`, `PullRequestEditView`, `PullRequestLabelsView`, `PullRequestReviewersView`, `PullRequestOverviewContentView`, `PullRequestsComponents`, `ThreadPullRequestsSheetView`, `PullRequestGuideView`, and `PRInlineReviewView`.
+- **P2 (Demo Git created PR `#6599` not in PR V2 Preview backing):**
+  - Coordinated read-only with `PreviewGoatCoreClient+ReviewAndGit.swift:308-332` (`.createPR` / `.commitPushPR` report `#6599`, `https://github.com/goat-si/goat/pull/6599`) without editing that file.
+  - Added `PreviewPullRequestV2Backing+DemoGitPR.swift` and wired `ensureDemoGitCreatedPullRequest(for:reviewAndGit:)` into `PreviewGoatCoreClient+PullRequestsV2.swift`, returning a live-shape `#6599` detail/activity/diff/threads record derived from `reviewAndGit.statusByThread` (while unknown PR numbers like `#9999` still fail with not found).
+- **Tests:** Added `S12PullRequestNumberAndDemoGitTests` covering plain-string builders for numbers > 999, a source-level guard against `LocalizedStringKey` `#\(` / line-number `Int` interpolation across `Features/PullRequests` and `Features/ReviewAndDecisions`, and end-to-end Preview `.createPR` -> `PullRequestLinkParser.route` -> `loadPullRequestDetailV2` / `PullRequestDetailViewModel.loadAll()`.
+
 ## Verification & `NOT RUN:`
 
 - `node scripts/check-discipline.ts origin/goat2_native_ios_trunk HEAD`: 0 findings.

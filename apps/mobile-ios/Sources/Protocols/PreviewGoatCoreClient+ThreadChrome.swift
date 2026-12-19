@@ -3,45 +3,70 @@ import Foundation
 extension PreviewGoatCoreClient {
     // MARK: - Thread chrome
 
-    /// Deterministic header data for previews and demos: a feature branch with local changes and two
-    /// commits ahead, a project with scripts, one running terminal and a board. The project is the thread
-    /// record's own, so the Preview has one project-id space (P10T1-10); an unknown thread has none.
+    /// Deterministic header data for previews and demos: reads the live `reviewAndGit` status when a thread
+    /// is seeded or mutated (so header quick actions stay in sync after Git actions), falling back to a
+    /// feature branch with local changes and two commits ahead. The project is the thread record's own so
+    /// Preview has one project-id space (P10T1-10); an unknown thread has none.
     public func loadThreadChrome(threadID: String) async throws -> ThreadChromeSnapshot {
         try checkForcedError()
-        let projectId: String? = lock.withLock {
+        let (projectId, liveStatus): (String?, ThreadGitStatusSnapshot?) = lock.withLock {
             let allThreads = snapshot.threads + page2Threads + Array(sideChatChildByParentID.values)
-            guard let projectID = allThreads.first(where: { $0.id == threadID })?.projectID,
-                  !projectID.isEmpty else { return nil }
-            return projectID
+            let resolvedProjectID = allThreads.first(where: { $0.id == threadID })?.projectID
+            let nonEmptyProjectID = resolvedProjectID.flatMap { $0.isEmpty ? nil : $0 }
+            return (nonEmptyProjectID, reviewAndGit.statusByThread[threadID])
         }
-        let branch: String
-        let openCR: ThreadOpenChangeRequest?
-        switch threadID {
-        case "thr-keychain":
-            branch = "goat2_nt_ios_s12_pull_requests"
-            openCR = ThreadOpenChangeRequest(number: 6528, url: "https://github.com/goat-si/goat/pull/6528")
-        case "thr-ci-nightly":
-            branch = "feat/cellular-backoff"
-            openCR = ThreadOpenChangeRequest(number: 6540, url: "https://github.com/goat-si/pen/pull/6540")
-        default:
-            branch = "goat/thread-chrome"
-            openCR = nil
+
+        let branch: String?
+        let gitStatus: ThreadGitStatusSummary
+        let gitPullSupported: Bool
+        let canWriteSourceControl: Bool
+
+        if let liveStatus {
+            branch = liveStatus.refName
+            let openCR: ThreadOpenChangeRequest? = liveStatus.pr.flatMap { pr in
+                guard pr.state == "open", let number = pr.number, let url = pr.url else { return nil }
+                return ThreadOpenChangeRequest(number: number, url: url)
+            }
+            gitStatus = ThreadGitStatusSummary(
+                isRepo: liveStatus.isRepo,
+                refName: liveStatus.refName,
+                hasWorkingTreeChanges: liveStatus.hasWorkingTreeChanges,
+                changedFileCount: liveStatus.workingTreeFiles.count,
+                aheadCount: liveStatus.aheadCount,
+                behindCount: liveStatus.behindCount,
+                aheadOfDefaultCount: liveStatus.aheadOfDefaultCount,
+                hasUpstream: liveStatus.hasUpstream,
+                hasPrimaryRemote: liveStatus.hasPrimaryRemote,
+                isDefaultRef: liveStatus.isDefaultRef,
+                openChangeRequest: openCR,
+                terminology: ChangeRequestTerminology.forProvider(liveStatus.sourceControlProviderKind),
+                canCreateChangeRequest: liveStatus.sourceControlProviderKind != .unknown
+            )
+            gitPullSupported = liveStatus.capabilities.gitPullSupported
+            canWriteSourceControl = liveStatus.capabilities.canWriteSourceControl
+        } else {
+            let defaultBranch = "goat/thread-chrome"
+            branch = defaultBranch
+            gitStatus = ThreadGitStatusSummary(
+                refName: defaultBranch,
+                hasWorkingTreeChanges: true,
+                changedFileCount: 3,
+                aheadCount: 2,
+                hasUpstream: true,
+                hasPrimaryRemote: true,
+                openChangeRequest: nil
+            )
+            gitPullSupported = true
+            canWriteSourceControl = true
         }
+
         return ThreadChromeSnapshot(
             threadID: threadID,
             projectId: projectId,
             currentBranch: branch,
-            gitStatus: ThreadGitStatusSummary(
-                refName: branch,
-                hasWorkingTreeChanges: threadID != "thr-keychain",
-                changedFileCount: threadID == "thr-keychain" ? 0 : 3,
-                aheadCount: threadID == "thr-keychain" ? 0 : 2,
-                hasUpstream: true,
-                hasPrimaryRemote: true,
-                openChangeRequest: openCR
-            ),
-            gitPullSupported: true,
-            canWriteSourceControl: true,
+            gitStatus: gitStatus,
+            gitPullSupported: gitPullSupported,
+            canWriteSourceControl: canWriteSourceControl,
             canOpenFiles: true,
             canOpenTerminal: true,
             canOperateTerminal: true,

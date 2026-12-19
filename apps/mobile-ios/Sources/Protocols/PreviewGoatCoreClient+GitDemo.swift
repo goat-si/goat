@@ -5,11 +5,7 @@ extension PreviewGoatCoreClient {
     /// previews run without the launch argument and return at once.
     func previewGitActionPause(arguments: [String] = ProcessInfo.processInfo.arguments) async throws {
         try checkForcedError()
-        #if DEBUG
-        if arguments.contains("-goat-preview-demo") { // GoatPreviewDemoLaunch.argument; Protocols stays free of App types
-            try await Task.sleep(for: .seconds(3))
-        }
-        #endif
+        try await previewDemoPause(.seconds(3), arguments: arguments)
     }
 
     /// The host's toast titles for a stacked action (RN `client-runtime/src/goat2/gitMethods.ts:197-209`).

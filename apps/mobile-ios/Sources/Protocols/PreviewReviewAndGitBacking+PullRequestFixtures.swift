@@ -1,6 +1,10 @@
 import Foundation
 
 extension PreviewReviewAndGitBacking {
+    static let pushRejectedDemoThreadID = "thr-pen-route"
+    static let pushRejectedDemoMessage =
+        "Push rejected (non-fast-forward): origin/feat/tailscale-route-probe has new commits. Pull latest before pushing."
+
     func seedPullRequestDemoThreads() {
         statusByThread["thr-keychain"] = Self.sampleOpenPRGitStatus()
         branchesByThread["thr-keychain"] = Self.sampleBranches()
@@ -9,6 +13,57 @@ extension PreviewReviewAndGitBacking {
         statusByThread["thr-ci-nightly"] = Self.sampleDraftStackedPRGitStatus()
         branchesByThread["thr-ci-nightly"] = Self.sampleBranches()
         reviewSectionsByThread["thr-ci-nightly"] = Self.sampleReviewSections()
+
+        statusByThread[Self.pushRejectedDemoThreadID] = Self.samplePushRejectedGitStatus()
+        branchesByThread[Self.pushRejectedDemoThreadID] = Self.sampleBranches()
+        reviewSectionsByThread[Self.pushRejectedDemoThreadID] = Self.sampleReviewSections()
+    }
+
+    /// Returns a live-equivalent `GoatCoreError.rpcFailure` on the designated demo thread so simulator
+    /// walks can exercise the uniform `"Git action failed"` toast and banner without demo-only error types.
+    func demoActionFailure(for threadID: String, action: ThreadGitStackedAction) -> GoatCoreError? {
+        guard threadID == Self.pushRejectedDemoThreadID else { return nil }
+        switch action {
+        case .push, .commitPush, .commitPushPR, .createPR:
+            return .rpcFailure(message: Self.pushRejectedDemoMessage)
+        case .commit:
+            return nil
+        }
+    }
+
+    /// Preserves project identity, repository, and linked pull requests across preview Git mutations.
+    func updatingStatus(
+        _ current: ThreadGitStatusSnapshot,
+        refName: String?,
+        isDefaultRef: Bool,
+        hasUpstream: Bool,
+        hasWorkingTreeChanges: Bool? = nil,
+        workingTreeFiles: [ThreadGitWorkingTreeFile],
+        aheadCount: Int,
+        behindCount: Int,
+        aheadOfDefaultCount: Int?,
+        pr: ThreadGitPullRequestInfo?,
+        worktreePath: String? = nil
+    ) -> ThreadGitStatusSnapshot {
+        ThreadGitStatusSnapshot(
+            isRepo: current.isRepo,
+            refName: refName,
+            isDefaultRef: isDefaultRef,
+            hasPrimaryRemote: current.hasPrimaryRemote,
+            hasUpstream: hasUpstream,
+            hasWorkingTreeChanges: hasWorkingTreeChanges ?? !workingTreeFiles.isEmpty,
+            workingTreeFiles: workingTreeFiles,
+            aheadCount: aheadCount,
+            behindCount: behindCount,
+            aheadOfDefaultCount: aheadOfDefaultCount,
+            pr: pr,
+            sourceControlProviderKind: current.sourceControlProviderKind,
+            worktreePath: worktreePath ?? current.worktreePath,
+            projectId: current.projectId,
+            repository: current.repository,
+            linkedPullRequests: current.linkedPullRequests,
+            capabilities: current.capabilities
+        )
     }
 
     static func sampleOpenPRGitStatus() -> ThreadGitStatusSnapshot {
@@ -120,6 +175,29 @@ extension PreviewReviewAndGitBacking {
                     projectId: PreviewGoatCoreFixtures.unrecordedProjectID
                 ),
             ],
+            capabilities: ThreadGitCapabilities()
+        )
+    }
+
+    /// Clean, 2-commits-ahead demo thread whose Push action hits a realistic non-fast-forward rejection.
+    static func samplePushRejectedGitStatus() -> ThreadGitStatusSnapshot {
+        ThreadGitStatusSnapshot(
+            isRepo: true,
+            refName: "feat/tailscale-route-probe",
+            isDefaultRef: false,
+            hasPrimaryRemote: true,
+            hasUpstream: true,
+            hasWorkingTreeChanges: false,
+            workingTreeFiles: [],
+            aheadCount: 2,
+            behindCount: 0,
+            aheadOfDefaultCount: 2,
+            pr: nil,
+            sourceControlProviderKind: .github,
+            worktreePath: "/Users/dev/pen/worktrees/feat-tailscale-route-probe",
+            projectId: PreviewGoatCoreFixtures.penProjectID,
+            repository: "goat-si/pen",
+            linkedPullRequests: [],
             capabilities: ThreadGitCapabilities()
         )
     }

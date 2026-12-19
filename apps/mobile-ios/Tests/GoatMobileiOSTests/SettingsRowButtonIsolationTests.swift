@@ -203,3 +203,73 @@ extension SettingsRowButtonIsolationTests {
         #endif
     }
 }
+
+/// Pass-12 P12O1-03/04/05/08: rows that hold text and one button. A tap on the text must not run the button (RN runs
+/// only the pressed control); P12O1-03 can delete a checkout.
+extension SettingsRowButtonIsolationTests {
+    private func assertRowTapRunsNothing<Row: View>(_ name: String, @ViewBuilder row: (@escaping () -> Void) -> Row) {
+        #if canImport(UIKit)
+        let log = Log()
+        let (window, collection) = host(log) { Section { row { log.entries.append(name) } } }
+        defer { window.isHidden = true }
+        let ran = actionsAfterTapping(IndexPath(item: 0, section: 0), in: collection, log: log)
+        XCTAssertTrue(ran.isEmpty, "a tap on the \(name) row ran \(ran)")
+        #endif
+    }
+
+    func testATapOnACheckoutDoesNotRemoveIt() throws {
+        #if !canImport(UIKit)
+        throw XCTSkip("List row taps need UIKit")
+        #else
+        assertRowTapRunsNothing("remove checkout") { remove in
+            ProjectCheckoutRow(environmentLabel: "Studio", displayURL: "studio.local", workspaceRoot: "/Users/me/goat",
+                               showsRemove: true, removeDisabled: false, remove: remove)
+        }
+        #endif
+    }
+
+    func testATapOnTheAutoSettleMismatchDoesNotApplyDefaults() throws {
+        #if !canImport(UIKit)
+        throw XCTSkip("List row taps need UIKit")
+        #else
+        assertRowTapRunsNothing("apply auto-settle") { apply in
+            SettingsAutoSettleMismatchRow(summary: "Studio settles after 7 days; Mini after 30.", apply: apply)
+        }
+        #endif
+    }
+
+    func testATapOnResetCreditsDoesNotSpendOne() throws {
+        #if !canImport(UIKit)
+        throw XCTSkip("List row taps need UIKit")
+        #else
+        assertRowTapRunsNothing("use reset credit") { use in
+            UsageResetCreditsRow(summary: "1 reset credit available", actionLabel: "Use 1 credit", actionDisabled: false,
+                                 canManage: true, use: use)
+        }
+        #endif
+    }
+
+    func testATapOnTheArchiveErrorDoesNotRetry() throws {
+        #if !canImport(UIKit)
+        throw XCTSkip("List row taps need UIKit")
+        #else
+        assertRowTapRunsNothing("archive retry") { retry in
+            SettingsArchiveErrorRow(title: "Couldn't load archived threads", message: "Studio is offline.", retry: retry)
+        }
+        #endif
+    }
+
+    func testATapOnTheAccountCardsRunsNothing() throws {
+        #if !canImport(UIKit)
+        throw XCTSkip("List row taps need UIKit")
+        #else
+        assertRowTapRunsNothing("pair") { pair in
+            SettingsAccountEmptyRow(title: "No machine paired", detail: "Pair a machine to see its account.",
+                                    action: "Pair a machine", pair: pair)
+        }
+        assertRowTapRunsNothing("account retry") { retry in
+            SettingsAccountErrorRow(error: "Could not load account status.", retryTitle: "Retry", retryDisabled: false, retry: retry)
+        }
+        #endif
+    }
+}

@@ -3895,6 +3895,51 @@ async fn fleet_home_http_routes_enforce_gate_and_wake_fleet_watch() {
     let step_body: serde_json::Value = step_resp.json().await.unwrap();
     assert_eq!(step_body["error"]["reason"], "cannot_step_down_solo");
 
+    // 7. POST /api/fleet/voters enforces auth before body, deny_unknown_fields, odd quorum, and no-op Ok (#6394).
+    let unauth_voters = client
+        .post(format!("{base}/api/fleet/voters"))
+        .body("not-json")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth_voters.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    let bad_voters = client
+        .post(format!("{base}/api/fleet/voters"))
+        .bearer_auth(token)
+        .json(&serde_json::json!({ "voterNodeIds": [local_id], "extra": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_voters.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    let even_voters = client
+        .post(format!("{base}/api/fleet/voters"))
+        .bearer_auth(token)
+        .json(&serde_json::json!({ "voterNodeIds": [local_id, "other-peer"] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(even_voters.status(), reqwest::StatusCode::BAD_REQUEST);
+    let even_body: serde_json::Value = even_voters.json().await.unwrap();
+    assert_eq!(even_body["error"]["reason"], "invalid_voter_count");
+
+    let ok_voters = client
+        .post(format!("{base}/api/fleet/voters"))
+        .bearer_auth(token)
+        .json(&serde_json::json!({ "voterNodeIds": [local_id] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok_voters.status(), reqwest::StatusCode::OK);
+    let ok_voters_body: serde_json::Value = ok_voters.json().await.unwrap();
+    assert_eq!(ok_voters_body["status"], "ok");
+    assert_eq!(
+        ok_voters_body["value"]["voterNodeIds"],
+        serde_json::json!([local_id])
+    );
+    assert_eq!(ok_voters_body["value"]["changed"], false);
+
     cp.shutdown().await;
     server.abort();
 }

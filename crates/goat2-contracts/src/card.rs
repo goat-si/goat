@@ -261,6 +261,31 @@ pub struct NeedsYou {
     pub summary: String,
 }
 
+/// When a request has no `expiresAt`, a typed chat approval may answer it for this long after it
+/// opened (`openedAt`).
+pub const CHAT_APPROVAL_WINDOW_MS: i64 = 10 * 60 * 1000;
+
+/// The approval card a person saw when they typed a short approval ("yes", "승인") or denial
+/// ("no", "거절") into the composer (`send_chat_approval`). The host compares every field with
+/// its own open request inside the thread's actor and refuses on any difference, so a card that
+/// changed, was replaced or expired between render and send is never answered from chat.
+///
+/// - `approvalContentHash`: `"sha256:"` + lowercase hex SHA-256 of the UTF-8 JSON array
+///   `[requestId, kind, summary, context ?? "", itemId ?? "", expiresAt ?? ""]` (compact JSON,
+///   as `JSON.stringify` writes it).
+/// - `cardRevision`: the request's `openedAt` in Unix milliseconds (floor).
+/// - `expiresAtMs`: `expiresAt` in Unix milliseconds, or `openedAt` plus
+///   [CHAT_APPROVAL_WINDOW_MS] when the request has none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatApprovalTargetBinding {
+    pub request_id: crate::ids::RequestId,
+    #[schemars(length(min = 1, max = 128))]
+    pub approval_content_hash: String,
+    pub card_revision: u64,
+    pub expires_at_ms: i64,
+}
+
 /// Derived by the store from local child cards (goat2 9f5e8d8), policy derived from v1: all five
 /// counts are wire-only, rebuilt from the index at open and recomputed when a child card is
 /// published; the parent is republished only when its counts change, and all five are stripped
@@ -1063,6 +1088,21 @@ pub struct ThreadCard {
     #[serde(default, skip_serializing_if = "is_false")]
     #[ts(as = "Option<bool>", optional)]
     pub pre_compaction_recommended: bool,
+    /// B-08: how far this thread's runs may reach ([crate::bot_api::ExecutionFence]). Durable,
+    /// written by the host with `thread.changed` when an external API call starts the thread, and
+    /// sticky: the fold never lowers it. Absent = none.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::bot_api::ExecutionFence::is_none"
+    )]
+    #[ts(optional, as = "Option<crate::bot_api::ExecutionFence>")]
+    pub execution_fence: crate::bot_api::ExecutionFence,
+    /// B-08: the external bot API call that started this thread, checked again at every API check
+    /// point ([crate::bot_api::BotApiOriginStamp]). Durable, written by the host only. Absent for
+    /// every other thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub bot_api_origin: Option<crate::bot_api::BotApiOriginStamp>,
     /// Wire-only. The bot thread's B-13 1-hour cache policy as this host process runs it
     /// ([crate::CacheKeepWarmStatus]). Projected by `serve_card`; omitted when None and stripped by
     /// the store.

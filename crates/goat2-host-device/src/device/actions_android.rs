@@ -161,11 +161,36 @@ pub(crate) async fn read_shell(serial: &str, args: &[&str]) -> Option<String> {
 }
 /// The device screen as PNG from `adb exec-out screencap -p`, run as the adb shell user: Android
 /// blanks every `FLAG_SECURE` layer in such a capture.
+pub(crate) async fn screencap_png_result(serial: &str) -> Result<Vec<u8>, DeviceError> {
+    super::operations::validate_udid(serial)?;
+    let out = adb(serial, &["exec-out", "screencap", "-p"], "screenshot").await?;
+    if !out.status.success() {
+        let stderr =
+            super::operations::bound_diagnostics(String::from_utf8_lossy(&out.stderr).trim());
+        let detail = if stderr.is_empty() {
+            format!(
+                "adb exec-out screencap -p failed (exit {:?})",
+                out.status.code()
+            )
+        } else {
+            format!(
+                "adb exec-out screencap -p failed (exit {:?}): {stderr}",
+                out.status.code()
+            )
+        };
+        return Err(DeviceError::operation_failed(
+            "screenshot",
+            "command_failed",
+            detail,
+            true,
+        ));
+    }
+    Ok(out.stdout)
+}
+
+/// The device screen as PNG from `adb exec-out screencap -p`, returning `None` on error.
 pub(crate) async fn screencap_png(serial: &str) -> Option<Vec<u8>> {
-    let out = adb(serial, &["exec-out", "screencap", "-p"], "screencap")
-        .await
-        .ok()?;
-    out.status.success().then_some(out.stdout)
+    screencap_png_result(serial).await.ok()
 }
 
 pub(crate) async fn run_android_action(input: &DeviceActionInput) -> Result<(), DeviceError> {

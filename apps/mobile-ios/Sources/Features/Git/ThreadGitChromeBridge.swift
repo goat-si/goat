@@ -33,7 +33,8 @@ public enum ThreadGitChromeBridge {
         projectId: String?,
         navigator: GoatNavigator,
         client: any GoatCoreClientProtocol,
-        feedbackStore: ThreadGitActionFeedbackStore = .shared
+        feedbackStore: ThreadGitActionFeedbackStore = .shared,
+        onStatusDidChange: (@MainActor () -> Void)? = nil
     ) -> ThreadGitChromeActions {
         let confirmRoute = GoatRoute.gitConfirm(thread, confirmAction: .push)
         let confirmGitAction: ((ThreadGitStackedAction) -> Void)? = navigator.registry.canDraw(confirmRoute)
@@ -79,6 +80,7 @@ public enum ThreadGitChromeBridge {
                         for: thread,
                         actionToken: token
                     )
+                    onStatusDidChange?()
                 } catch is CancellationError {
                     feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
                 } catch {
@@ -114,6 +116,7 @@ public enum ThreadGitChromeBridge {
                         for: thread,
                         actionToken: token
                     )
+                    onStatusDidChange?()
                 } catch is CancellationError {
                     feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
                 } catch {
