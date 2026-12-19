@@ -28,6 +28,21 @@ struct SettingsMemoryPreviewTests {
         try await client.updateMemorySettings(environmentID: environment, patch: .init(memoryEnabled: false))
         #expect(try await iterator.next()?.enabled == false)
     }
+
+    @Test func previewFileMutationNotifiesStatusSubscribers() async throws {
+        let client = PreviewGoatCoreClient()
+        let environment = "synthetic-selected-tunnel"
+        let stream = try await client.subscribeMemoryStatus(environmentID: environment)
+        var iterator = stream.makeAsyncIterator()
+        _ = try await iterator.next()
+        let original = try await client.readMemoryFile(environmentID: environment, path: "USER.md", includeHistory: false)
+        _ = try await client.removeMemoryFile(environmentID: environment, path: original.path, baseRevision: original.revision)
+        try await client.updateMemorySettings(environmentID: environment, patch: .init(memoryEnabled: false))
+        // The remove event precedes the settings event and retains the old enabled value.
+        let first = try await iterator.next()
+        #expect(first?.enabled == true)
+        if first?.enabled == true { #expect(try await iterator.next()?.enabled == false) }
+    }
     @Test func previewSearchAndForgetFollowCurrentFiles() async throws {
         let client = PreviewGoatCoreClient()
         let environment = "synthetic-selected-tunnel"
