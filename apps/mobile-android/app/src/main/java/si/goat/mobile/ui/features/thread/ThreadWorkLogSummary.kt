@@ -3,6 +3,7 @@ package si.goat.mobile.ui.features.thread
 import java.util.Locale
 import kotlin.math.floor
 import si.goat.mobile.core.ThreadFeedActivity
+import si.goat.mobile.core.ThreadFeedCommandActionType
 import si.goat.mobile.core.ThreadFeedItemKind
 import si.goat.mobile.core.ThreadFeedToolAction
 
@@ -31,15 +32,49 @@ data class ThreadWorkLogSummary(val summary: String, val hasFailure: Boolean)
 /** RN `packages/client-runtime/src/work-log/presentation.ts:634-930`. */
 fun summarizeThreadWork(activities: List<ThreadFeedActivity>): ThreadWorkLogSummary {
     val tools = activities.filter { it.kind != ThreadFeedItemKind.REASONING }
-    if (activities.isNotEmpty() && tools.isEmpty()) return ThreadWorkLogSummary(if (activities.size == 1) "Thought" else "Thought (×${activities.size})", false)
-    val groups = tools.groupBy { it.action }
+    if (activities.isNotEmpty() && tools.isEmpty()) {
+        return ThreadWorkLogSummary(if (activities.size == 1) "Thought" else "Thought (×${activities.size})", false)
+    }
+    val groups = linkedMapOf<ThreadFeedToolAction, MutableList<ThreadFeedActivity>>()
+    tools.forEach { entry ->
+        val actions = if (entry.kind == ThreadFeedItemKind.COMMAND_EXECUTION && entry.commandActions.isNotEmpty()) {
+            entry.commandActions.map { command ->
+                when (command.type) {
+                    ThreadFeedCommandActionType.READ -> ThreadFeedToolAction.READ
+                    ThreadFeedCommandActionType.LIST -> ThreadFeedToolAction.LIST
+                    ThreadFeedCommandActionType.SEARCH -> ThreadFeedToolAction.CODE_SEARCH
+                    ThreadFeedCommandActionType.UNKNOWN -> ThreadFeedToolAction.COMMAND
+                }
+            }.distinct()
+        } else listOf(entry.action)
+        actions.forEach { action -> groups.getOrPut(action) { mutableListOf() }.add(entry) }
+    }
     val explore = setOf(ThreadFeedToolAction.READ, ThreadFeedToolAction.LIST, ThreadFeedToolAction.CODE_SEARCH)
     val mergeExplore = groups.keys.count { it in explore } > 1
     data class Phrase(val index: Int, val priority: Int, val text: String, val entries: List<ThreadFeedActivity>)
-    fun count(action: ThreadFeedToolAction, entries: List<ThreadFeedActivity>): Int =
-        if (action == ThreadFeedToolAction.READ || action == ThreadFeedToolAction.EDIT)
-            entries.flatMap { it.changedFiles }.toSet().size + entries.count { it.changedFiles.isEmpty() }
-        else entries.size
+    fun count(action: ThreadFeedToolAction, entries: List<ThreadFeedActivity>): Int {
+        if (action == ThreadFeedToolAction.LIST || action == ThreadFeedToolAction.CODE_SEARCH) {
+            val type = if (action == ThreadFeedToolAction.LIST) ThreadFeedCommandActionType.LIST
+            else ThreadFeedCommandActionType.SEARCH
+            return entries.sumOf { entry ->
+                if (entry.commandActions.isEmpty()) 1 else entry.commandActions.count { it.type == type }
+            }
+        }
+        if (action != ThreadFeedToolAction.READ && action != ThreadFeedToolAction.EDIT) return entries.size
+        val files = mutableSetOf<String>()
+        var withoutFiles = 0
+        entries.forEach { entry ->
+            if (action == ThreadFeedToolAction.READ && entry.commandActions.isNotEmpty()) {
+                entry.commandActions.filter { it.type == ThreadFeedCommandActionType.READ }
+                    .forEach { files.add(it.path ?: "") }
+            } else if (entry.changedFiles.isEmpty()) {
+                withoutFiles++
+            } else {
+                files.addAll(entry.changedFiles)
+            }
+        }
+        return files.size + withoutFiles
+    }
     fun noun(n: Int, one: String, many: String) = "$n ${if (n == 1) one else many}"
     fun label(action: ThreadFeedToolAction, n: Int): String = when (action) {
         ThreadFeedToolAction.READ -> "Read ${noun(n, "file", "files")}"
@@ -60,10 +95,14 @@ fun summarizeThreadWork(activities: List<ThreadFeedActivity>): ThreadWorkLogSumm
         else -> 1
     }
     val phrases = mutableListOf<Phrase>()
+    var exploredAdded = false
     groups.entries.forEachIndexed { index, (action, entries) ->
         if (mergeExplore && action in explore) {
-            if (phrases.any { it.entries.any { item -> item.action in explore } }) return@forEachIndexed
-            val parts = listOf(ThreadFeedToolAction.READ, ThreadFeedToolAction.CODE_SEARCH, ThreadFeedToolAction.LIST).mapNotNull { kind ->
+            if (exploredAdded) return@forEachIndexed
+            exploredAdded = true
+            val parts = listOf(
+                ThreadFeedToolAction.READ, ThreadFeedToolAction.CODE_SEARCH, ThreadFeedToolAction.LIST,
+            ).mapNotNull { kind ->
                 groups[kind]?.let { list ->
                     val n = count(kind, list)
                     when (kind) {
@@ -73,7 +112,10 @@ fun summarizeThreadWork(activities: List<ThreadFeedActivity>): ThreadWorkLogSumm
                     }
                 }
             }
-            phrases.add(Phrase(index, priority(action), "Explored ${parts.joinToString(", ")}", tools.filter { it.action in explore }))
+            val members = groups.filterKeys { it in explore }.values.flatten().map { it.id }.toSet()
+            phrases.add(Phrase(
+                index, priority(action), "Explored ${parts.joinToString(", ")}", tools.filter { it.id in members },
+            ))
         } else phrases.add(Phrase(index, priority(action), label(action, count(action, entries)), entries))
     }
     val chosen = phrases.sortedWith(compareBy<Phrase> { it.priority }.thenBy { it.index }).take(3).sortedBy { it.index }
@@ -82,6 +124,7 @@ fun summarizeThreadWork(activities: List<ThreadFeedActivity>): ThreadWorkLogSumm
     val labels = chosen.map { it.text }.toMutableList()
     if (remaining > 0) labels.add("Performed ${noun(remaining, "other action", "other actions")}")
     val normalized = labels.mapIndexed { index, s -> if (index == 0) s else s.replaceFirstChar { it.lowercase() } }
-    val summary = if (normalized.size < 3) normalized.joinToString(" and ") else normalized.dropLast(1).joinToString(", ") + ", and " + normalized.last()
+    val summary = if (normalized.size < 3) normalized.joinToString(" and ")
+    else normalized.dropLast(1).joinToString(", ") + ", and " + normalized.last()
     return ThreadWorkLogSummary(summary, tools.any { it.indicatesFailure })
 }

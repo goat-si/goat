@@ -17,6 +17,12 @@ enum class ThreadFeedLifecycle { IN_PROGRESS, COMPLETED, FAILED, DECLINED, STOPP
 enum class ThreadFeedToolAction {
     READ, LIST, EDIT, COMMAND, THREAD_CREATE, BROWSER, DEVICE, CODE_SEARCH, SEARCH, OTHER, UPDATE,
 }
+enum class ThreadFeedCommandActionType { READ, LIST, SEARCH, UNKNOWN }
+data class ThreadFeedCommandAction(
+    val type: ThreadFeedCommandActionType,
+    val path: String? = null,
+    val query: String? = null,
+)
 data class ThreadFeedLineCounts(val additions: Int, val deletions: Int)
 enum class ThreadFeedSubagentStatus {
     PENDING, RUNNING, WAITING, COMPLETED, FAILED, IDLE, STOPPED;
@@ -63,6 +69,7 @@ data class ThreadFeedActivity(
     val deferredWork: Boolean = false,
     val delegatedChildId: String? = null,
     val notifiedChildThreadId: String? = null,
+    val commandActions: List<ThreadFeedCommandAction> = emptyList(),
 ) {
     val isSevereProviderError get() = kind == ThreadFeedItemKind.ERROR && lifecycle == ThreadFeedLifecycle.FAILED
     val isProminent get() = isProminentItem || isSevereProviderError
