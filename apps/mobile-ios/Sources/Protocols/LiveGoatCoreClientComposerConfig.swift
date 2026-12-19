@@ -307,7 +307,7 @@ enum LiveThreadTitleSeed {
                 .replacingOccurrences(of: "&#91;", with: "[")
                 .replacingOccurrences(of: "&#93;", with: "]")
                 .replacingOccurrences(of: #"\\(.)"#, with: "$1", options: .regularExpression)
-            let lastSep = max(decoded.lastIndex(of: "/"), decoded.lastIndex(of: "\\"))
+            let lastSep = [decoded.lastIndex(of: "/"), decoded.lastIndex(of: "\\")].compactMap { $0 }.max()
             let basename = lastSep.map { String(decoded[decoded.index(after: $0)...]) } ?? decoded
             let isExternal = decoded.contains("://") || encodedPath.hasPrefix("//")
             if !isExternal && !basename.isEmpty && unescapedLabel == basename {
