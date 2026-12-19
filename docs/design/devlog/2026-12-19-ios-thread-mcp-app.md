@@ -183,3 +183,18 @@ with a forged message from the demo page.
 - After implementation the same build exited 0; `swift test --skip-build --filter GoatCoreMcpAppContractTests`
   executed 2 tests with 0 failures.
 - NOT RUN: document relay, gates, inline view, preview, headless renders and WebKit runtime checks; not implemented.
+
+## Document and gate helpers (partial)
+
+- `apps/mobile-ios/Sources/Features/Thread/McpApp/ThreadMcpAppDocument.swift` and
+  `ThreadMcpAppWebView.swift` add an isolated relay, frame navigation restrictions and WebKit wrapper.
+- `ThreadMcpAppGates.swift` adds confirmation and size-check helpers, not the complete tool, link,
+  message, resource, and share integrations required by the plan.
+- Red first: build failed on missing `ThreadMcpAppDocument`, then on missing `ThreadMcpAppGates`.
+  The subsequent `swift build --build-tests -Xswiftc -warnings-as-errors` succeeded.
+  `swift test --skip-build --filter ThreadMcpAppDocumentTests`: 2 passed; `--filter ThreadMcpAppGatesTests`:
+  6 passed, 0 failures.
+- NOT RUN: WebKit runtime and simulator (simulator prohibited for this task); tests do not prove WebKit isolation.
+- NOT DONE: gate integration, inline view, demo and headless renders. The existing media share presenter discards
+  its completion result (`apps/mobile-ios/Sources/Features/Thread/ThreadMediaActions.swift`), so it needs a change
+  to report share failures before the download gate can satisfy the plan.
