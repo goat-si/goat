@@ -10,6 +10,7 @@ public struct SettingsTabRootView: View {
     @State private var model: SettingsHubViewModel
     @State private var router: SettingsRouter
     private let isOpen: Bool
+    private let scopeStore: SettingsScopeStore
     private let embedsNavigationStack: Bool
 
     public init(
@@ -26,6 +27,7 @@ public struct SettingsTabRootView: View {
         onRoute: @escaping @MainActor (SettingsRouteRequest) -> Void
     ) {
         self.isOpen = isOpen
+        self.scopeStore = scopeStore
         self.embedsNavigationStack = embedsNavigationStack
         let box = SettingsHubModelBox()
         let resolved = destinations ?? .live(SettingsPageContext(
@@ -79,6 +81,7 @@ public struct SettingsTabRootView: View {
                 SettingsHubView(model: model)
             }
         }
+        .settingsScopeSession(scopeStore)
         // The workspace keeps this tab mounted while hidden, so closing is a change of isOpen, not a disappear.
         .onChange(of: isOpen) { _, open in
             if !open { settingsClosed() }

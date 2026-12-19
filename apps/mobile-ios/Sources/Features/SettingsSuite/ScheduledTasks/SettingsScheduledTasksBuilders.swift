@@ -32,7 +32,9 @@ extension SettingsPageDestinations {
             let initial = scope()
             return AnyView(SettingsStatefulPage(SettingsScheduledTasksModel(
                 client: context.client, targets: initial.targets, hasAvailableTargets: initial.hasAvailableTargets
-            )) { model in SettingsScheduledTasksScopedPage(model: model, scope: scope) })
+            )) { model in SettingsScheduledTasksScopedPage(
+                model: model, scope: scope, menu: SettingsPageScopeSource(store: context.scope, machines: context.machines)
+            ) })
         }]
     }
 }
@@ -40,10 +42,13 @@ extension SettingsPageDestinations {
 private struct SettingsScheduledTasksScopedPage: View {
     @Bindable var model: SettingsScheduledTasksModel
     let scope: @MainActor () -> SettingsScheduledTasksScope
+    let menu: SettingsPageScopeSource
 
     var body: some View {
         let selection = scope()
         SettingsScheduledTasksPage(model: model)
+            // RN draws the Settings filter header on this screen (SettingsScheduledTasksRouteScreen.tsx:227-242).
+            .toolbar { ToolbarItem(placement: .primaryAction) { SettingsScopeMenu(model: menu) } }
             .onChange(of: selection, initial: true) { _, next in
                 model.targets = next.targets
                 model.hasAvailableTargets = next.hasAvailableTargets
