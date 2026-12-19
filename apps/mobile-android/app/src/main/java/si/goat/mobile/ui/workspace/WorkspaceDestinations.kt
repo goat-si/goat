@@ -2,6 +2,7 @@ package si.goat.mobile.ui.workspace
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -19,6 +20,9 @@ import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.ui.features.thread.ThreadDetailScreen
 import si.goat.mobile.ui.features.thread.ThreadDraftStore
+
+/** Optional destination registrations supplied by an embedding host. */
+internal val LocalWorkspaceDestinationExtension = staticCompositionLocalOf<(GoatDestinationRegistry.() -> Unit)?> { null }
 
 /**
  * The native screens behind RN routes. A lane mounts its screen with one line here, for example

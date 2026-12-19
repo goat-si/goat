@@ -60,9 +60,6 @@ import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatNavigatorEffects
 import si.goat.mobile.navigation.GoatRoute
-import si.goat.mobile.navigation.GoatRouteName
-import si.goat.mobile.navigation.GoatRouteParams
-import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.ui.components.GoatFeedbackBanner
@@ -74,7 +71,7 @@ import si.goat.mobile.ui.features.inbox.InboxScreen
 import si.goat.mobile.ui.features.inbox.InboxViewModel
 import si.goat.mobile.ui.features.library.LibrarySearchState
 import si.goat.mobile.ui.features.library.LibraryTabHeaderTrailing
-import si.goat.mobile.ui.features.library.LibraryScreen
+import si.goat.mobile.ui.features.library.LibraryDestination
 import si.goat.mobile.ui.features.library.LibraryViewModel
 import si.goat.mobile.ui.features.pairing.PairingScreen
 import si.goat.mobile.ui.features.thread.ThreadDetailScreen
@@ -194,9 +191,11 @@ fun GoatWorkspaceApp(
 
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
-    val registry = remember(coreClient, draftStore, isPreviewDemoActive) {
+    val destinationExtension = LocalWorkspaceDestinationExtension.current
+    val registry = remember(coreClient, draftStore, isPreviewDemoActive, destinationExtension) {
         GoatDestinationRegistry().apply {
             registerWorkspaceDestinations(coreClient, draftStore, isPreviewDemoActive) { selectedThreadId }
+            destinationExtension?.invoke(this)
         }
     }
     val navigator = remember(navigation, registry) {
@@ -513,7 +512,6 @@ internal fun TabContentHost(
     onOpenThread: (String) -> Unit,
     librarySearch: LibrarySearchState,
 ) {
-    val navigator = LocalGoatNavigator.current
     when (selectedTab) {
         WorkspaceTab.BOTS -> BotsScreen(
             coreClient = coreClient,
@@ -537,20 +535,6 @@ internal fun TabContentHost(
             viewModel = tabViewModels.inbox,
         )
 
-        WorkspaceTab.LIBRARY -> LibraryScreen(
-            coreClient = coreClient,
-            search = librarySearch,
-            onOpenPairing = if (navigator.canOpen(GoatRouteName.SettingsEnvironmentNew)) {
-                { navigator.navigate(checkNotNull(GoatRoute.settingsPageRoute(GoatRouteName.SettingsEnvironmentNew))) }
-            } else null,
-            onOpenProjectFiles = if (navigator.canOpen(GoatRouteName.ProjectFiles)) {
-                { project -> navigator.navigate(GoatRoute.ProjectFiles(project.environmentId, project.projectId, project.workspaceRoot, project.projectName)) }
-            } else null,
-            onOpenArtifact = if (navigator.canOpen(GoatRouteName.ArtifactViewer)) {
-                { environment, machine, record, actions -> navigator.navigate(GoatRoute.ArtifactViewer(GoatRouteParams(mapOf(
-                    "environmentId" to environment, "machineLabel" to machine, "artifactId" to record.id, "showActions" to actions.toString(),
-                )))) }
-            } else null,
-        )
+        WorkspaceTab.LIBRARY -> LibraryDestination(coreClient, librarySearch)
     }
 }

@@ -1,0 +1,82 @@
+package si.goat.mobile.contactsheet
+
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.CompositionLocalProvider
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import si.goat.mobile.core.*
+import si.goat.mobile.navigation.*
+import si.goat.mobile.ui.features.library.LibraryDestination
+import si.goat.mobile.ui.features.library.LibrarySearchState
+import si.goat.mobile.ui.features.library.LibrarySegment
+import si.goat.mobile.ui.theme.GoatNativeTheme
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w411dp-h891dp-xhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class LibraryNavigationGateTest {
+    private fun render(client: GoatCoreClient, registered: Boolean, assertion: (ComposeWindowDriver, GoatNavigator) -> Unit) {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val registry = GoatDestinationRegistry()
+        if (registered) {
+            registry.register(GoatRouteName.SettingsEnvironmentNew) { }
+            registry.register(GoatRouteName.ProjectFiles) { }
+        }
+        val navigator = GoatNavigator(GoatNavigationState(), registry)
+        val search = LibrarySearchState().apply { segment = LibrarySegment.FILES }
+        val host = DeterministicComposeHost(controller.get()) {
+            GoatNativeTheme { CompositionLocalProvider(LocalGoatNavigator provides navigator) { LibraryDestination(client, search) } }
+        }
+        try { val ui = ComposeWindowDriver(host.clock); ui.settle(); assertion(ui, navigator) }
+        finally { host.dispose(); controller.pause().stop().destroy() }
+    }
+
+    @Test fun pairingControlsFollowRegistry() {
+        render(UnboundGoatCoreClient(), false) { ui, _ ->
+            assertFalse(ui.describeClickables().contains("Pair machine"))
+            assertFalse(ui.describeClickables().contains("Scan QR code"))
+        }
+        render(UnboundGoatCoreClient(), true) { ui, navigator ->
+            ui.assertShows("Pair a machine to browse files")
+            assertTrue(ui.describeClickables().contains("Pair machine"))
+            assertTrue(ui.describeClickables().contains("Scan QR code"))
+            ui.click("Scan QR code")
+            assertTrue(navigator.topRoute?.name == GoatRouteName.SettingsEnvironmentNew)
+        }
+    }
+
+    @Test fun projectRowsAreClickableOnlyForRegisteredRoute() {
+        render(PreviewGoatCoreClient(), false) { ui, _ -> ui.assertShows("goat2"); assertFalse(ui.describeClickables().contains("Browse goat2")) }
+        render(PreviewGoatCoreClient(), true) { ui, navigator ->
+            ui.assertShows("goat2"); assertTrue(ui.describeClickables().contains("Browse goat2"))
+            ui.click("Browse goat2")
+            val route = navigator.topRoute as GoatRoute.ProjectFiles
+            assertTrue(route.projectId == "goat2" && route.cwd == "/work/goat2" && route.projectName == "goat2")
+        }
+    }
+
+    @Test fun machinePickerContainsMachinesButNoAllMachinesChoice() {
+        render(PreviewGoatCoreClient(), false) { ui, _ ->
+            ui.click("Library machine, Mac Studio (Office). Double tap to change.")
+            ui.assertShows("cc-03 (Linux Builder)")
+            assertFalse(ui.describeClickables().contains("All machines"))
+        }
+    }
+
+    @Test fun botLibraryRequiresCapability() {
+        val preview = PreviewGoatCoreClient()
+        val unsupported = object : GoatCoreClient by preview, GoatLibraryClient, GoatBotLibraryClient by preview {
+            override val libraryProjects = preview.libraryProjects
+            override val libraryPhoneCapabilities = MutableStateFlow(mapOf("host-mac-lan" to LibraryPhoneCapabilities(supportsBotLibrary = false)))
+        }
+        render(unsupported, false) { ui, _ -> assertFalse(ui.describeClickables().contains("Search GOAT Bot")) }
+        render(preview, false) { ui, _ -> ui.assertShows("Search GOAT Bot's files") }
+    }
+}

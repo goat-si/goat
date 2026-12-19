@@ -65,7 +65,7 @@ fun GoatLibraryChip(label: String, modifier: Modifier = Modifier, onClick: (() -
 fun GoatLibrarySource(text: String, language: String) {
     GoatLibraryCard {
         Column(Modifier.padding(16.dp)) {
-            Text(language, style = MaterialTheme.typography.labelSmall, color = GoatTheme.colors.foregroundMuted)
+            Text(language, style = MaterialTheme.typography.labelMedium, color = GoatTheme.colors.foregroundMuted)
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(text.lines().indices.joinToString("\n") { (it + 1).toString() },
                     modifier = Modifier.clearAndSetSemantics {}, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, color = GoatTheme.colors.foregroundMuted)

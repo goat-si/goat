@@ -49,7 +49,7 @@ class A2LibraryShellTest {
                     shot("reader")
                     activity.onBackPressedDispatcher.onBackPressed(); ui.settle()
                     activity.onBackPressedDispatcher.onBackPressed(); ui.settle()
-                    ui.click("Files"); ui.assertShows("goat2"); shot("files")
+                    ui.click("Files"); ui.assertShows("goat2"); ui.assertShows("Search GOAT Bot's files"); shot("files")
                     ui.click("Artifacts"); ui.assertShows("Release report"); shot("artifacts")
                     ui.click("Open Release report"); ui.assertShows("Release report"); shot("viewer")
                     activity.onBackPressedDispatcher.onBackPressed(); ui.settle()

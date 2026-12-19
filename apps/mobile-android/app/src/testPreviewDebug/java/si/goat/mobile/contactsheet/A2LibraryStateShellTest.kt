@@ -3,6 +3,9 @@ package si.goat.mobile.contactsheet
 import android.content.Intent
 import android.content.res.Resources
 import androidx.test.core.app.ApplicationProvider
+import androidx.compose.runtime.CompositionLocalProvider
+import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.ui.workspace.LocalWorkspaceDestinationExtension
 import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Test
@@ -37,7 +40,11 @@ class A2LibraryStateShellTest {
                 shot(ui, "denied", dark)
             } finally { host.dispose(); controller.pause().stop().destroy() }
             val pair = Robolectric.buildActivity(MainActivity::class.java, intent).setup()
-            val pairHost = DeterministicComposeHost(pair.get()) { GoatNativeTheme(darkTheme = dark) { GoatWorkspaceApp(UnboundGoatCoreClient()) } }
+            val pairHost = DeterministicComposeHost(pair.get()) { GoatNativeTheme(darkTheme = dark) {
+                CompositionLocalProvider(LocalWorkspaceDestinationExtension provides { register(GoatRouteName.SettingsEnvironmentNew) { } }) {
+                    GoatWorkspaceApp(UnboundGoatCoreClient())
+                }
+            } }
             try {
                 val pairUi = ComposeWindowDriver(pairHost.clock)
                 pairUi.settle(); pairUi.click("Library"); pairUi.click("Files"); pairUi.assertShows("Pair a machine to browse files")
