@@ -339,7 +339,14 @@ private fun EntryContent(
     ) {
         holder.SaveableStateProvider(entry.key) {
             if (fill) {
-                Box(Modifier.fillMaxSize().background(GoatTheme.colors.screen)) { navigator.registry.Content(entry.route) }
+                val inset = if (entry.route.presentation is GoatRoutePresentation.Card) {
+                    Modifier.windowInsetsPadding(WindowInsets.statusBars)
+                } else {
+                    Modifier
+                }
+                Box(Modifier.fillMaxSize().background(GoatTheme.colors.screen).then(inset)) {
+                    navigator.registry.Content(entry.route)
+                }
             } else {
                 navigator.registry.Content(entry.route)
             }

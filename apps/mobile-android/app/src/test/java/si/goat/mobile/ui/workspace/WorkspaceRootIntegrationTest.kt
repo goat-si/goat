@@ -63,6 +63,8 @@ class WorkspaceRootIntegrationTest {
                 }
             }
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(600))
+            assertNotNull("The pairing sheet must have mounted before Back", launcher)
+            assertTrue(navigator.stack.single().key in navigator.beforeRemoveGuards)
             check(launcher) {
                 activity.onBackPressedDispatcher.onBackPressed()
                 shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(600))

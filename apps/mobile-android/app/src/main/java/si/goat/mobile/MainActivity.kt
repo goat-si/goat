@@ -10,6 +10,8 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.core.view.ViewCompat
+import androidx.core.view.doOnAttach
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -52,8 +54,8 @@ class MainActivity : FragmentActivity() {
     private val demoClients: DemoClientHolder by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         applyOrientation()
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
             // Register first so nested handlers and the workspace tab fallback take priority.
@@ -131,6 +133,11 @@ class MainActivity : FragmentActivity() {
                     )
                 }
             }
+        }
+        // The cold orientation change can dispatch the first insets before Compose attaches.
+        // Request the actual window geometry after content installation on every creation.
+        findViewById<android.view.View>(android.R.id.content).doOnAttach {
+            ViewCompat.requestApplyInsets(it)
         }
     }
 
