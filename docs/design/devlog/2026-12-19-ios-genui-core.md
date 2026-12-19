@@ -141,6 +141,21 @@ earlier values and the validator checks them (red: 3 failures in `testDuplicateK
 rules to them, where serde checks only their shape. Two more places where native is stricter than serde, kept: a duplicated
 unknown field of a struct, and a number out of range (`1e400`) inside an unknown field, which serde skips without reading.
 The 128-level nesting cap also applies inside unknown fields, where serde_json's iterative skip has none: kept on purpose, it
+
+## Contract change at goat2 6c9e189b4f (#6768)
+
+The contract and RN's validator now share conformance vectors (`crates/goat2-contracts/src/genui/text_vectors.json`: 52 text,
+12 path, 25 whitespace, SHA-256 `6aacdcd8957cc78a13c9fa1bb8d0e597f82a321e1b453732dc47975252c0ae72`). Native reads a byte-identical
+copy at `apps/mobile-ios/Tests/ContractFixtures/genui_text_vectors.json` (the native trunk does not carry the contract file yet),
+pinned by the same SHA-256 and counts in `GenUiContractVectorsTests`, which mirrors the five new tests.rs cases. Red: 14 failures.
+
+| Rule | Before | Now |
+|---|---|---|
+| Boundary before `//` | JavaScript `\s` plus `( " ' =` | Unicode White_Space (`char::is_whitespace`, so U+0085 too), U+FEFF and `( " ' =` |
+| Host | ASCII host token only | also refused: the token of ASCII host characters and non-ASCII non-whitespace scalars that has a non-ASCII scalar and a dot (`.`, U+3002, U+FF0E, U+FF61) |
+| Path scheme | ASCII `[a-z][a-z0-9+.-]*:` | U+212A counts as `k` in it, so `K:x` with the Kelvin sign is refused |
+
+Neither scan can be super-linear: the tokens after two different `//` cannot overlap, because `/` ends a token.
 bounds the reader's recursion. Round 6 P3: `-0` is a float negative zero, as serde_json reads it (red: the sign test). Round 6
 P2: the fence scan counter now counts each loop iteration instead of adding the line length afterwards.
 
