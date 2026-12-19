@@ -69,7 +69,7 @@ class InboxInteractionTest {
         ui.click("Run release checks, Approval")
         ui.click("Allow once")
         ui.assertShows("Approved · Undo")
-        ui.click("Approved · Undo")
+        ui.click("Undo Run release checks")
         ui.settle(4_000)
         assertEquals(true, client.inboxQueue.value.items.any { it.id == "approval" })
     }

@@ -84,6 +84,8 @@ The Focus thread and machine label truncates on one line, as at
 `InboxTabScreen.tsx:1079-1085`.
 Each interaction test destroys its own activity so retained windows cannot
 mask a later screen assertion.
+Undo tests use the same accessible `Undo {title}` label as RN
+(`InboxTabScreen.tsx:1276-1281`).
 Focus can respond immediately while a grouped response is staged, as the RN
 Focus `onRespond` path does (`InboxTabScreen.tsx:1138-1145`). This case failed
 before the view-model change and passed in the standalone test run.

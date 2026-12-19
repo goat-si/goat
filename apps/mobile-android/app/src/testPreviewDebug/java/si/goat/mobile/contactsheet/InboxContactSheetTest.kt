@@ -103,7 +103,7 @@ class InboxContactSheetTest {
             ui.click("Allow once")
             ui.assertShows("Approved · Undo")
             shot("staged-approved")
-            ui.click("Approved · Undo")
+            ui.click("Undo Run release checks")
             ui.click("Choose release settings, Question")
             ui.click("Preview")
             shot("question-draft")
