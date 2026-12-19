@@ -289,6 +289,19 @@ public final class CutoverGatedGoatCoreClient: GoatCoreClientProtocol, Sendable 
     }
 
     // MARK: - Memory (Settings lane)
+    public func listLegacyMemorySuggestions(environmentID: String, memorySpaceID: String) async throws -> [GoatCoreLegacyMemorySuggestion] {
+        try await ensureCutoverAllowed(operation: "listing memory suggestions")
+        return try await underlying.listLegacyMemorySuggestions(environmentID: environmentID, memorySpaceID: memorySpaceID)
+    }
+    public func acceptLegacyMemorySuggestion(environmentID: String, memorySpaceID: String, suggestionID: String) async throws -> GoatCoreLegacyMemorySuggestionAcceptResult {
+        try await ensureCutoverAllowed(operation: "accepting memory suggestion")
+        return try await underlying.acceptLegacyMemorySuggestion(environmentID: environmentID, memorySpaceID: memorySpaceID, suggestionID: suggestionID)
+    }
+    public func dismissLegacyMemorySuggestion(environmentID: String, memorySpaceID: String, suggestionID: String) async throws {
+        try await ensureCutoverAllowed(operation: "dismissing memory suggestion")
+        try await underlying.dismissLegacyMemorySuggestion(environmentID: environmentID, memorySpaceID: memorySpaceID, suggestionID: suggestionID)
+    }
+
     public func subscribeLegacyMemoryConversationSettings(environmentID: String) async throws -> AsyncThrowingStream<GoatCoreLegacyMemoryConversationSettings, any Error> {
         try await ensureCutoverAllowed(operation: "subscribing to legacy conversation settings")
         return try await underlying.subscribeLegacyMemoryConversationSettings(environmentID: environmentID)

@@ -21,6 +21,25 @@ enum PreviewMemoryFixture {
 }
 
 public extension PreviewGoatCoreClient {
+    func listLegacyMemorySuggestions(environmentID: String, memorySpaceID: String) async throws -> [GoatCoreLegacyMemorySuggestion] {
+        try checkForcedError()
+        return try legacyMemoryAccess.withAuthorization(environmentID: environmentID, operation: .read) {
+            try legacyMemorySuggestions.list(environmentID: environmentID, spaceID: memorySpaceID)
+        }
+    }
+    func acceptLegacyMemorySuggestion(environmentID: String, memorySpaceID: String, suggestionID: String) async throws -> GoatCoreLegacyMemorySuggestionAcceptResult {
+        try checkForcedError()
+        return try legacyMemoryAccess.withAuthorization(environmentID: environmentID, operation: .mutateSuggestions) {
+            try legacyMemorySuggestions.accept(environmentID: environmentID, spaceID: memorySpaceID, suggestionID: suggestionID)
+        }
+    }
+    func dismissLegacyMemorySuggestion(environmentID: String, memorySpaceID: String, suggestionID: String) async throws {
+        try checkForcedError()
+        try legacyMemoryAccess.withAuthorization(environmentID: environmentID, operation: .mutateSuggestions) {
+            try legacyMemorySuggestions.dismiss(environmentID: environmentID, spaceID: memorySpaceID, suggestionID: suggestionID)
+        }
+    }
+
     func subscribeLegacyMemoryConversationSettings(environmentID: String) async throws -> AsyncThrowingStream<GoatCoreLegacyMemoryConversationSettings, any Error> {
         try checkForcedError()
         return try legacyMemoryAccess.withVisibleMemory(environmentID: environmentID) {
