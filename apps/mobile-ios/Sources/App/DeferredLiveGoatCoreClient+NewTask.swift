@@ -46,6 +46,12 @@ extension DeferredLiveGoatCoreClient: GoatCoreNewTaskFleetClient {
     }
 
     var projectsManagerClient: (any ProjectsManagerClient)? {
+        resolvedClientIfReady()?.projectsManagerClient
+    }
+
+    /// Resolves `projectsManagerClient` strictly AFTER `CutoverGatedGoatCoreClient.ensureCutoverAllowed`
+    /// has confirmed Keychain cutover completed. Never called from synchronous getters.
+    func resolveProjectsManagerClientPostCutover() -> (any ProjectsManagerClient)? {
         resolveForPenPairing().projectsManagerClient
     }
 

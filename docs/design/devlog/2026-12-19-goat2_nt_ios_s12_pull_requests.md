@@ -90,6 +90,12 @@
 - **`P15B-05`:** Changed conflicting merge button glyph in `PullRequestMergeButtonPresentation.resolve(...)` from filled `exclamationmark.triangle.fill` to outline `exclamationmark.triangle` (matching RN `pullRequestGlyphs.ts:9` / `pullRequestActions.ts:143`).
 - **Tests:** Extended `S12PullRequestsPass14Tests` with `testStackLayerStatusLabelCoversAllStates` and updated the conflict icon assertion to `exclamationmark.triangle`.
 
+## Stack Card VoiceOver Accessibility (`goat2_nt_ios_s12_stack_a11y`, cut from `26f8577072`)
+
+- **P2 VoiceOver fix:** Added `.accessibilityHidden(true)` directly to the `Image(systemName:)` elements inside `PullRequestStatusGlyphView` (`PullRequestsSharedComponents.swift`) and decorative Stack card SF Symbols (`square.stack.3d.up`, `chevron.up`/`chevron.down`, `chevron.right` in `PullRequestOverviewContentView.swift`) so SwiftUI buttons never announce raw SF Symbol names such as `"Triangular Arrow With A Pull Gesture"`.
+- Added combined VoiceOver label builders `PullRequestNumberFormatting.stackHeaderAccessibilityLabel(position:total:isFresh:)` and `stackLayerAccessibilityLabel(...)` matching RN `PullRequestStackCard.tsx:46-72`, wired onto both the Stack header and expanded layer row buttons.
+- **Tests:** Extended `S12PullRequestsPass14Tests` with `testStackCardAccessibilityLabelsExcludeDecorativeIconNames`.
+
 ## Verification & `NOT RUN:`
 
 - `node scripts/check-discipline.ts origin/goat2_native_ios_trunk HEAD`: 0 findings.

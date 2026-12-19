@@ -117,7 +117,9 @@ public final class CutoverGatedGoatCoreClient: GoatCoreClientProtocol, Sendable 
         return try await underlying.loadWorkspaceMedia(threadID: threadID, path: path)
     }
 
-    public var canLoadWorkspaceMedia: Bool { underlying.canLoadWorkspaceMedia }
+    public var canLoadWorkspaceMedia: Bool {
+        cutoverGate.allowsClientStartupSync ? underlying.canLoadWorkspaceMedia : false
+    }
 
     public func loadThreadDetail(threadID: String, machineID: String?) async throws -> ThreadDetailSnapshot {
         try await ensureCutoverAllowed(operation: "loading thread detail")
@@ -538,109 +540,4 @@ public final class CutoverGatedGoatCoreClient: GoatCoreClientProtocol, Sendable 
         try await ensureCutoverAllowed(operation: "loading thread header")
         return try await underlying.loadThreadChrome(threadID: threadID)
     }
-
-    // MARK: - Media Studio
-
-    public func fetchMediaCapabilities(environmentId: String) async throws -> MediaCapabilitiesResponse {
-        try await ensureCutoverAllowed(operation: "loading media capabilities")
-        return try await underlying.fetchMediaCapabilities(environmentId: environmentId)
-    }
-
-    public func fetchMediaLibrary(environmentId: String, query: MediaLibraryQuery) async throws -> MediaLibraryPage {
-        try await ensureCutoverAllowed(operation: "loading media library")
-        return try await underlying.fetchMediaLibrary(environmentId: environmentId, query: query)
-    }
-
-    public func updateMediaLibraryItem(environmentId: String, itemId: String, saved: Bool) async throws -> MediaLibraryItem {
-        try await ensureCutoverAllowed(operation: "updating media item")
-        return try await underlying.updateMediaLibraryItem(environmentId: environmentId, itemId: itemId, saved: saved)
-    }
-
-    public func deleteMediaLibraryItem(environmentId: String, itemId: String) async throws {
-        try await ensureCutoverAllowed(operation: "deleting media item")
-        try await underlying.deleteMediaLibraryItem(environmentId: environmentId, itemId: itemId)
-    }
-
-    public func generateMedia(environmentId: String, request: MediaGenerateRequest) async throws -> MediaGenerationResult {
-        try await ensureCutoverAllowed(operation: "generating media")
-        return try await underlying.generateMedia(environmentId: environmentId, request: request)
-    }
-
-    public func uploadMediaInput(environmentId: String, data: Data, mimeType: String) async throws -> MediaInputUploadResult {
-        try await ensureCutoverAllowed(operation: "uploading media reference")
-        return try await underlying.uploadMediaInput(environmentId: environmentId, data: data, mimeType: mimeType)
-    }
-
-    public func setMediaProviderEnabled(environmentId: String, provider: String, enabled: Bool) async throws -> MediaCapabilitiesResponse {
-        try await ensureCutoverAllowed(operation: "updating media provider")
-        return try await underlying.setMediaProviderEnabled(environmentId: environmentId, provider: provider, enabled: enabled)
-    }
-
-    public func saveMediaProviderKey(environmentId: String, provider: String, apiKey: String) async throws -> MediaCapabilitiesResponse {
-        try await ensureCutoverAllowed(operation: "saving media provider key")
-        return try await underlying.saveMediaProviderKey(environmentId: environmentId, provider: provider, apiKey: apiKey)
-    }
-
-    public func deleteMediaProviderKey(environmentId: String, provider: String) async throws -> MediaCapabilitiesResponse {
-        try await ensureCutoverAllowed(operation: "removing media provider key")
-        return try await underlying.deleteMediaProviderKey(environmentId: environmentId, provider: provider)
-    }
-
-    public func resolveMediaFileURL(environmentId: String, path: String) async throws -> URL {
-        try await ensureCutoverAllowed(operation: "loading media file")
-        return try await underlying.resolveMediaFileURL(environmentId: environmentId, path: path)
-    }
-
-    public func downloadMediaFile(
-        environmentId: String,
-        path: String,
-        fileName: String?,
-        mimeType: String?
-    ) async throws -> MediaDownloadedFile {
-        try await ensureCutoverAllowed(operation: "downloading media file")
-        return try await underlying.downloadMediaFile(
-            environmentId: environmentId,
-            path: path,
-            fileName: fileName,
-            mimeType: mimeType
-        )
-    }
-    // MARK: - Provider Accounts (Settings lane)
-    public var canLoadProviderAccounts: Bool { underlying.canLoadProviderAccounts }
-    public func loadProviderAccounts(environmentID: String) async throws -> SettingsProviderEnvironment {
-        try await ensureCutoverAllowed(operation: "loading provider accounts"); return try await underlying.loadProviderAccounts(environmentID: environmentID) }
-    public func subscribeProviderAuth(environmentID: String, instanceID: String) async throws -> AsyncThrowingStream<SettingsProviderAuthState, any Error> {
-        try await ensureCutoverAllowed(operation: "watching provider sign-in"); return try await underlying.subscribeProviderAuth(environmentID: environmentID, instanceID: instanceID) }
-    public func startProviderAuth(environmentID: String, instanceID: String, methodID: String?) async throws -> SettingsProviderAuthState {
-        try await ensureCutoverAllowed(operation: "starting provider sign-in"); return try await underlying.startProviderAuth(environmentID: environmentID, instanceID: instanceID, methodID: methodID) }
-    public func respondProviderAuth(environmentID: String, instanceID: String, flowID: String, interactionID: String, response: SettingsProviderAuthResponse) async throws -> SettingsProviderAuthState {
-        try await ensureCutoverAllowed(operation: "responding to provider sign-in"); return try await underlying.respondProviderAuth(environmentID: environmentID, instanceID: instanceID, flowID: flowID, interactionID: interactionID, response: response) }
-    public func completeProviderAuth(environmentID: String, instanceID: String, flowID: String, callbackURL: String) async throws -> SettingsProviderAuthState {
-        try await ensureCutoverAllowed(operation: "completing provider sign-in"); return try await underlying.completeProviderAuth(environmentID: environmentID, instanceID: instanceID, flowID: flowID, callbackURL: callbackURL) }
-    public func cancelProviderAuth(environmentID: String, instanceID: String, flowID: String) async throws -> SettingsProviderAuthState {
-        try await ensureCutoverAllowed(operation: "cancelling provider sign-in"); return try await underlying.cancelProviderAuth(environmentID: environmentID, instanceID: instanceID, flowID: flowID) }
-    public func logoutProviderAuth(environmentID: String, instanceID: String) async throws -> SettingsProviderAuthState {
-        try await ensureCutoverAllowed(operation: "signing out provider"); return try await underlying.logoutProviderAuth(environmentID: environmentID, instanceID: instanceID) }
-    public func removeProviderAuthMethod(environmentID: String, instanceID: String, methodID: String) async throws -> SettingsProviderAuthState {
-        try await ensureCutoverAllowed(operation: "removing provider sign-in"); return try await underlying.removeProviderAuthMethod(environmentID: environmentID, instanceID: instanceID, methodID: methodID) }
-    public func mutateProviderInstance(environmentID: String, mutation: SettingsProviderInstanceMutation) async throws -> SettingsProviderEnvironment {
-        try await ensureCutoverAllowed(operation: "updating provider account"); return try await underlying.mutateProviderInstance(environmentID: environmentID, mutation: mutation) }
-    public func refreshProviderStatus(environmentID: String, instanceID: String, fresh: Bool, refreshModels: Bool) async throws -> SettingsProviderEnvironment {
-        try await ensureCutoverAllowed(operation: "refreshing provider status"); return try await underlying.refreshProviderStatus(environmentID: environmentID, instanceID: instanceID, fresh: fresh, refreshModels: refreshModels) }
-    public func subscribeProviderAccounts(environmentID: String) async throws -> AsyncThrowingStream<SettingsProviderEnvironment, any Error> {
-        try await ensureCutoverAllowed(operation: "watching provider accounts"); return try await underlying.subscribeProviderAccounts(environmentID: environmentID) }
-    // MARK: - ScheduledTasks (Settings lane)
-    public func loadScheduledTasks(environmentID: String) async throws -> GoatScheduledTasksResult {
-        try await ensureCutoverAllowed(operation: "loading scheduled tasks")
-        return try await underlying.loadScheduledTasks(environmentID: environmentID)
-    }
-    public func setScheduledTaskEnabled(environmentID: String, taskID: String, enabled: Bool) async throws {
-        try await ensureCutoverAllowed(operation: "updating scheduled task")
-        try await underlying.setScheduledTaskEnabled(environmentID: environmentID, taskID: taskID, enabled: enabled)
-    }
-    public func runScheduledTaskNow(environmentID: String, taskID: String) async throws {
-        try await ensureCutoverAllowed(operation: "running scheduled task")
-        try await underlying.runScheduledTaskNow(environmentID: environmentID, taskID: taskID)
-    }
-
 }
