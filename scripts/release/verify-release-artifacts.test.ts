@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
-  DEFAULT_ED25519_SIGNING_KEY_ENV, GOAT2_APPLE_TEAM_ID, GOAT2_CLI_BINARIES, GOAT2_PEN_BINARY, GOAT2_RELEASES_REPO,
+  DEFAULT_ED25519_SIGNING_KEY_ENV, GOAT2_APPLE_TEAM_ID, GOAT2_CLI_BINARIES, GOAT2_PEN_BINARIES, GOAT2_RELEASES_REPO,
   cliArchiveFileName, cliArchiveStem, desktopPackageFileName, expectedCuHelperBundleId, expectedDesktopBundleId,
   macDmgFileName, macZipFileName, parseSha256Sums, releaseManifestFileName,
   verifyEd25519Base64, verifyReportFileName,
@@ -127,7 +127,7 @@ async function seedMockAppTree(
   );
   const machBuf = buildMinimalMachOBuffer(machOArch);
   stageMacAppFuseFixture(appDir, machBuf, fuseWire);
-  for (const bin of [...GOAT2_CLI_BINARIES, "hc", ...(omitPen ? [] : [GOAT2_PEN_BINARY])]) {
+  for (const bin of [...GOAT2_CLI_BINARIES, "hc", ...(omitPen ? [] : GOAT2_PEN_BINARIES)]) {
     await writeFile(join(appDir, "Contents", "Resources", "bin", bin), machBuf);
   }
   if (pubKeyPem !== undefined) {
@@ -244,7 +244,7 @@ function createMockVerifyRunner(
     if (program.endsWith("/hc") && args[0] === "--version") {
       return { exitCode: 0, stdout: "herdr-core 0.1.22\n", stderr: "" };
     }
-    if (program.endsWith("/goat2-pen") && args[0] === "version") return { exitCode: 0, stdout: `pen ${cfg.version}\n`, stderr: "" };
+    if ((program.endsWith("/goat2-pen") || program.endsWith("/goat2-pen-rust")) && args[0] === "version") return { exitCode: 0, stdout: `pen ${cfg.version}\n`, stderr: "" };
     if (program === "tar" && args[0] === "-xzf") {
       const dest = args[args.indexOf("-C") + 1] ?? "";
       const rootDir = join(dest, cliStem);
@@ -262,7 +262,7 @@ function createMockVerifyRunner(
           commit: cfg.manifestCommit ?? cfg.sha,
           platform: "darwin",
           arch: "arm64",
-          binaries: [...GOAT2_CLI_BINARIES, "goat2-pen"],
+          binaries: [...GOAT2_CLI_BINARIES, "goat2-pen", "goat2-pen-rust"],
         }),
       );
       await seedServerPieces(rootDir, "darwin", "arm64", machBuf, cfg.dmgPubKeyPem ?? SERVER_ONLY_KEY_PEM);

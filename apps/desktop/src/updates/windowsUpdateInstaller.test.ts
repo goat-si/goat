@@ -686,8 +686,8 @@ describe("WINDOWS_INSTALL_HELPER_SCRIPT", () => {
       "resources\\bin\\cua-driver.exe",
       "resources\\bin\\goat2-acp-mcp-bridge.exe",
       "resources\\bin\\goat2-host.exe",
-      "resources\\bin\\goat2-pen.exe",
       "resources\\bin\\goat2-pen-rust.exe",
+      "resources\\bin\\goat2-pen.exe",
       "resources\\bin\\goat2-screen-cell.exe",
       "resources\\bin\\hc.exe",
     ]);

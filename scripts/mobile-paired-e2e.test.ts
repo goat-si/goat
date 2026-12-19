@@ -13,6 +13,7 @@ import {
   hostEnv,
   iosCommands,
   parseArgs,
+  penImplProblem,
   seedOwner,
   seedBoard,
   readEnvironmentId,
@@ -125,6 +126,8 @@ describe("parseArgs", () => {
   });
 
   it("refuses unknown flags, platforms, two targets and a bad live model", () => {
+    assert.throws(() => parseArgs(["--platform", "ios", "--pen", "zig"], home), /--pen must be go or rust/);
+    assert.throws(() => parseArgs(["--platform", "ios", "--pen-bin", "/x/goat2-dev-pen-rust"], home), /--pen-bin needs --pen rust/);
     assert.throws(() => parseArgs([], home), /--platform/);
     assert.throws(() => parseArgs(["--platform", "web"], home), /--platform/);
     assert.throws(() => parseArgs(["--platform", "ios", "--open-bot", "--open-settings"], home), /one target/);
@@ -319,6 +322,13 @@ describe("decodePairLink", () => {
 });
 
 describe("hostEnv", () => {
+  it("starts the scratch host on Rust Pen only for --pen rust, never from the parent's GOAT_PEN_IMPL (C-1)", () => {
+    const parent = { HOME: "/Users/e2e", GOAT_PEN_IMPL: "rust" };
+    assert.equal(hostEnv(parent, "/scratch/.goat2-dev").GOAT_PEN_IMPL, undefined);
+    assert.equal(hostEnv(parent, "/scratch/.goat2-dev", "go").GOAT_PEN_IMPL, undefined);
+    assert.equal(hostEnv({ HOME: "/Users/e2e" }, "/scratch/.goat2-dev", "rust").GOAT_PEN_IMPL, "rust");
+  });
+
   it("passes an allowlist only: no parent host identity, token or Electron mode", () => {
     const env = hostEnv(
       { HOME: "/Users/e2e", USER: "e2e", LANG: "C", TMPDIR: "/tmp/", GOAT2_HOST_TOKEN: "secret", GOAT2_DATA_DIR: "/Users/e2e/.goat2", GOAT_X: "1", ELECTRON_RUN_AS_NODE: "1", T3CODE_HOME: "x", OPENAI_API_KEY: "sk" },
@@ -446,4 +456,29 @@ it("seeds only the ready scratch Hub with the exact current owner tuple", () => 
   assert.equal(seedOwner({ ...status, poolBrain: {} }), undefined);
   assert.equal(seedOwner({ ...status, poolMain: { nodeId: "solo", botId: "goat" } }), undefined);
   assert.deepEqual(seedOwner(status), fence);
+});
+
+describe("Pen implementation check (C-1)", () => {
+  const running = { active: "rust", source: "env" };
+  it("passes a Rust node the host reports running, and a Go node on the default", () => {
+    assert.equal(penImplProblem("rust", { impl: "rust", version: "dev" }, running), undefined);
+    assert.equal(penImplProblem("go", { version: "dev" }, { active: "go", source: "default" }), undefined);
+    assert.equal(penImplProblem("go", { version: "dev" }, undefined), undefined);
+  });
+  it("names a Go node, a host on Go or a blocked Rust host when Rust was asked for", () => {
+    assert.match(penImplProblem("rust", { version: "dev" }, running) ?? "", /status says impl null, not rust/);
+    assert.match(penImplProblem("rust", { impl: "rust" }, { active: "go", source: "default" }) ?? "", /active is "go", not rust/);
+    assert.match(penImplProblem("rust", { impl: "rust" }, { ...running, blocked: "notRunning" }) ?? "", /blocked is "notRunning"/);
+    assert.match(penImplProblem("rust", { impl: "rust" }, undefined) ?? "", /active is null/);
+  });
+  it("names a Rust node when Go was asked for", () => {
+    assert.match(penImplProblem("go", { impl: "rust" }, { active: "go", source: "default" }) ?? "", /impl "rust", not Go/);
+    assert.match(penImplProblem("go", {}, running) ?? "", /active is "rust", not go/);
+  });
+  it("parses --pen and --pen-bin", () => {
+    const o = parseArgs(["--platform", "none", "--pen", "rust", "--pen-bin", "/x/goat2-dev-pen-rust"], "/Users/e2e");
+    assert.equal(o.pen, "rust");
+    assert.equal(o.penBin, "/x/goat2-dev-pen-rust");
+    assert.equal(parseArgs(["--platform", "none"], "/Users/e2e").pen, "go");
+  });
 });

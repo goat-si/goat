@@ -23,14 +23,16 @@ conpty and Electron's own DLLs keep their upstream form.
 
 | File | Where it ships | SignPath artifact configuration |
 |---|---|---|
-| `goat2-host.exe`, `goat2.exe`, `goat2-acp-mcp-bridge.exe`, `goat2-screen-cell.exe`, `goat2-pen.exe` | server zip `goat2-host-windows-<arch>.zip` and the desktop install (`resources/bin/`) | `windows-binaries` |
+| `goat2-host.exe`, `goat2.exe`, `goat2-acp-mcp-bridge.exe`, `goat2-screen-cell.exe`, `goat2-pen.exe`, `goat2-pen-rust.exe` | server zip `goat2-host-windows-<arch>.zip` and the desktop install (`resources/bin/`) | `windows-binaries` |
 | `GOAT 2.exe` / `GOAT 2 (Nightly).exe` (the fused Electron host) | inside the NSIS installer | `windows-desktop-exe` |
 | `GOAT-2-<channel>-<version>-<sha12>-win-<arch>-setup.exe` | release asset | `windows-installer` |
 
 The binary list comes from `firstPartyWindowsBinaries()` in `scripts/release/windows-signing.ts`, which reads
 `GOAT2_CLI_BINARIES` and the Pen 2 binary from `scripts/release/release-types.ts`. When a binary is added there,
 add it to the `windows-binaries` configuration too; until then SignPath returns it unsigned, the swap refuses the
-whole set, and the leg ships all five unsigned with a warning.
+whole set, and the leg ships all of them unsigned with a warning (an enforced leg, a dry run or a release with
+`GOAT2_SIGNPATH_REQUIRED` on, fails). `goat2-pen-rust.exe` (the Rust Pen 2 node, Phase 4a-2) joined the list on
+2026-12-19: the owner adds its `<include>` line below to the live configuration before the first run with SignPath on.
 
 
 ## Why the Windows files are built in a run of their own
@@ -195,6 +197,7 @@ cross-build); `windows_signpath` waits up to 300 minutes inside its 330.
       <include path="goat2-acp-mcp-bridge.exe" />
       <include path="goat2-screen-cell.exe" />
       <include path="goat2-pen.exe" />
+      <include path="goat2-pen-rust.exe" />
       <for-each>
         <authenticode-sign />
       </for-each>
