@@ -28,7 +28,7 @@ struct GoatBotChatFeedContent: View {
             GoatBotBotReplyView(
                 row: row,
                 position: position,
-                blocks: viewModel.markdownByRowID[row.id],
+                viewModel: viewModel,
                 botName: viewModel.bot?.name ?? "",
                 clock: viewModel.clock
             )
@@ -81,7 +81,7 @@ struct GoatBotBotReplyView: View {
     @Environment(\.goatPalette) private var palette
     let row: GoatBotChatRow
     let position: GoatBotGroupPosition
-    let blocks: [MarkdownBlock]?
+    let viewModel: GoatBotFullViewModel
     let botName: String
     let clock: GoatBotClock
 
@@ -97,8 +97,6 @@ struct GoatBotBotReplyView: View {
             }
             content
                 .padding(.vertical, GoatBotFullMetrics.assistantVerticalInset)
-                .goatBotMessageActions(row.text)
-                .accessibilityLabel(row.isFailure ? "Failed: \(row.text)" : row.text)
             if position.showsTime {
                 GoatBotTimeCaption(date: row.createdAt, clock: clock)
             }
@@ -109,7 +107,20 @@ struct GoatBotBotReplyView: View {
     @ViewBuilder
     private var content: some View {
         let ink = row.isFailure ? palette.danger.color : palette.foreground.color
-        if let blocks, !row.isStreaming {
+        if let parts = viewModel.cardReplies[row.id] {
+            // Keep controls independently accessible. RN omits the message menu for visual replies.
+            GoatBotCardReply(parts: parts, ink: ink, host: viewModel.genUiActions)
+                .id(viewModel.generation)
+        } else {
+            prose(ink: ink)
+                .goatBotMessageActions(row.text)
+                .accessibilityLabel(row.isFailure ? "Failed: \(row.text)" : row.text)
+        }
+    }
+
+    @ViewBuilder
+    private func prose(ink: Color) -> some View {
+        if let blocks = viewModel.markdownByRowID[row.id], !row.isStreaming {
             GoatBotMarkdownBlocksView(blocks: blocks, ink: ink)
         } else {
             Text(row.text)

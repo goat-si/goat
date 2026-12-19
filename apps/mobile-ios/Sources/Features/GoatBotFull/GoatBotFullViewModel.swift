@@ -3,6 +3,7 @@ import Observation
 
 /// Navigation the GOAT Bot screens hand to their host (artifact viewer, thread, URL, bot Home, Settings › Channels).
 public struct GoatBotFullNavigation {
+    var fileOpener: @MainActor (GoatThreadRef) -> (@MainActor @Sendable (String, Int?) -> Void)? = { _ in nil }
     public var openArtifact: @MainActor (GoatBotArtifactRef) -> Void
     public var openThread: @MainActor (String) -> Void
     public var openURL: @MainActor (URL) -> Void
@@ -64,7 +65,9 @@ public final class GoatBotFullViewModel {
     public internal(set) var loadPhase: LoadPhase = .idle
     public internal(set) var rows: [GoatBotChatRow] = []
     public internal(set) var feedItems: [GoatBotFeedItem] = []
-    /// Parsed markdown of rows that finished streaming; streaming rows render plain text until then.
+    /// Only replies containing cards need a segmented presentation during streaming.
+    var cardReplies: [String: [GoatBotReplyPart]] = [:]
+    /// Ordinary replies use the existing block cache once streaming finishes.
     public internal(set) var markdownByRowID: [String: [MarkdownBlock]] = [:]
     /// A recoverable failure while rows stay on screen.
     public internal(set) var banner: String?
@@ -388,6 +391,7 @@ public final class GoatBotFullViewModel {
             }
             rows[index].text += text
             heldUTF16[rowID, default: 0] += text.utf16.count
+            parseMarkdown(rows[index])
             refreshFeedRow(at: index)
         case .replaceText(let rowID, let text):
             guard let index = rowIndexByID[rowID] else {
@@ -396,7 +400,7 @@ public final class GoatBotFullViewModel {
             }
             rows[index].text = text
             heldUTF16[rowID] = text.utf16.count
-            if !rows[index].isStreaming { parseMarkdown(rows[index]) }
+            parseMarkdown(rows[index])
             refreshFeedRow(at: index)
         case .finishRow(let rowID):
             guard let index = rowIndexByID[rowID] else {
@@ -435,14 +439,17 @@ public final class GoatBotFullViewModel {
     }
 
     func replaceRows(_ next: [GoatBotChatRow]) {
+        let previous = rows
+        let previousIndices = rowIndexByID
         rows = next
         rowIndexByID = Dictionary(uniqueKeysWithValues: next.enumerated().map { ($1.id, $0) })
         heldUTF16 = Dictionary(uniqueKeysWithValues: next.map { ($0.id, $0.text.utf16.count) })
-        var parsed: [String: [MarkdownBlock]] = [:]
-        for row in next where row.kind == .bot && !row.isStreaming {
-            parsed[row.id] = markdownByRowID[row.id] ?? MarkdownBlockParser.parse(row.text)
+        markdownByRowID = markdownByRowID.filter { rowIndexByID[$0.key] != nil }
+        cardReplies = cardReplies.filter { rowIndexByID[$0.key] != nil }
+        for row in next {
+            if let old = previousIndices[row.id], previous[old] == row { continue }
+            parseMarkdown(row)
         }
-        markdownByRowID = parsed
         rebuildFeed()
     }
 
@@ -466,8 +473,10 @@ public final class GoatBotFullViewModel {
     }
 
     func parseMarkdown(_ row: GoatBotChatRow) {
-        guard row.kind == .bot else { return }
-        markdownByRowID[row.id] = MarkdownBlockParser.parse(row.text)
+        let parts = GoatBotReplyPart.split(row)
+        cardReplies[row.id] = parts
+        markdownByRowID[row.id] = row.kind == .bot && parts == nil && !row.isStreaming
+            ? MarkdownBlockParser.parse(row.text) : nil
     }
 
     // MARK: - Approvals
