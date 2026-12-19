@@ -123,9 +123,12 @@ public enum ThreadFloatingControlLogic {
         popoverLift(popoverHeight: popoverHeight, composerHidden: composerHidden, pendingSlotHeight: 0)
     }
 
-    /// The same with the pending card slot between the composer and the band.
+    /// The same with the pending card slot between the composer and the band. RN lifts the control by the larger of the
+    /// card's coverage and the menu lift (`ThreadDetailScreen.tsx:1186-1197`); the band already sits on the card's top
+    /// edge, so it moves only by what the menu reaches above the card (P18B-07).
     static func popoverLift(popoverHeight: CGFloat, composerHidden: Bool, pendingSlotHeight: CGFloat) -> CGFloat {
-        !composerHidden && popoverHeight > 0 ? popoverHeight + 8 : 0
+        guard !composerHidden, popoverHeight > 0 else { return 0 }
+        return max(0, popoverHeight + 8 - max(0, pendingSlotHeight))
     }
 
     /// RN `threadMachineKey` (`fleet/threadMachine.ts:6-21`): a relayed thread's id is `goat2-remote:<node>:<id>`. The native
