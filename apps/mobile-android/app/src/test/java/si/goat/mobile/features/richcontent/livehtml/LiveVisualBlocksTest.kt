@@ -341,4 +341,21 @@ class LiveVisualBlocksTest {
         }
         assertEquals("```genui\na\n```", fencedCodeBlock("ge`nui\n\r", "a"))
     }
+
+    // Review 7: byte caps are checked without encoding the whole (possibly huge) text.
+    @Test
+    fun utf8ByteCountUpToMatchesTheEncoderAndStopsPastTheLimit() {
+        val samples = listOf("", "abc", "é", "한글", "\uD83D\uDE00", "\uD800x", "x\uDC00", "a\u00e9\u4e2d\uD83D\uDE00")
+        for (s in samples) assertEquals(s, s.encodeToByteArray().size, utf8ByteCountUpTo(s, 1_000))
+        assertEquals(6, utf8ByteCountUpTo("é".repeat(10), 5))
+        assertEquals(4, utf8ByteCountUpTo("a".repeat(5_000_000), 3))
+        assertEquals(3, utf8ByteCountUpTo("abc", 3))
+    }
+
+    @Test
+    fun aGenUiFenceOverTheByteBudgetStaysMarkdownWithoutEncodingItAll() {
+        val body = "a".repeat(MAX_GENUI_SOURCE_BYTES_PER_MESSAGE + 1)
+        val segments = splitLiveVisualBlocks("```genui\n$body\n```\n")
+        assertTrue(segments.none { it is LiveVisualBlockSegment.GenUi })
+    }
 }
