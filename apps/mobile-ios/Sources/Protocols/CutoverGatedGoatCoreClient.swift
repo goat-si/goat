@@ -289,6 +289,11 @@ public final class CutoverGatedGoatCoreClient: GoatCoreClientProtocol, Sendable 
     }
 
     // MARK: - Memory (Settings lane)
+    public func importLegacyMemory(environmentID: String, input: GoatCoreLegacyMemoryImportInput) async throws -> GoatCoreLegacyMemoryImportResult {
+        try await ensureCutoverAllowed(operation: "importing legacy memory")
+        return try await underlying.importLegacyMemory(environmentID: environmentID, input: input)
+    }
+
     public func listLegacyMemorySuggestions(environmentID: String, memorySpaceID: String) async throws -> [GoatCoreLegacyMemorySuggestion] {
         try await ensureCutoverAllowed(operation: "listing memory suggestions")
         return try await underlying.listLegacyMemorySuggestions(environmentID: environmentID, memorySpaceID: memorySpaceID)

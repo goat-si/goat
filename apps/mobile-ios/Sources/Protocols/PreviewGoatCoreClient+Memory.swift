@@ -21,6 +21,18 @@ enum PreviewMemoryFixture {
 }
 
 public extension PreviewGoatCoreClient {
+    func importLegacyMemory(environmentID: String, input: GoatCoreLegacyMemoryImportInput) async throws -> GoatCoreLegacyMemoryImportResult {
+        try checkForcedError()
+        let operation: GoatCoreLegacyMemoryOperation
+        switch input {
+        case .baseline, .compare: operation = .compareImports
+        case .discover, .preview, .apply, .status: operation = .importProvider
+        }
+        return try legacyMemoryAccess.withAuthorization(environmentID: environmentID, operation: operation) {
+            try legacyMemoryImport.perform(environmentID: environmentID, input: input, memory: legacyMemory, projects: legacyMemoryProjects)
+        }
+    }
+
     func listLegacyMemorySuggestions(environmentID: String, memorySpaceID: String) async throws -> [GoatCoreLegacyMemorySuggestion] {
         try checkForcedError()
         return try legacyMemoryAccess.withAuthorization(environmentID: environmentID, operation: .read) {
@@ -81,6 +93,7 @@ public extension PreviewGoatCoreClient {
     func setPreviewLegacyMemoryAccess(environmentID: String, snapshot: GoatCoreLegacyMemoryAccessSnapshot) throws {
         try legacyMemoryAccess.set(environmentID: environmentID, snapshot: snapshot)
         if !snapshot.allows(.read) { legacyMemory.finishChangeSubscriptions() }
+        if !snapshot.allows(.importProvider) { legacyMemoryImport.invalidateSession() }
         if !snapshot.allows(.read) && !snapshot.allows(.write) && !snapshot.allows(.administer) { legacyMemoryConversation.finish() }
     }
     func readLegacyMemorySource(environmentID: String, input: GoatCoreLegacyMemoryReadSourceInput) async throws -> GoatCoreLegacyMemorySourcePage {
@@ -159,7 +172,9 @@ public extension PreviewGoatCoreClient {
     func forgetLegacyMemory(environmentID: String, input: GoatCoreLegacyMemoryForgetInput) async throws -> GoatCoreLegacyMemoryMutationReceipt {
         try checkForcedError()
         return try legacyMemoryAccess.withAuthorization(environmentID: environmentID, operation: .write) {
-            try legacyMemory.forget(environmentID: environmentID, input: input)
+            let result = try legacyMemory.forget(environmentID: environmentID, input: input)
+            legacyMemoryImport.noteForgotten(memoryID: input.memoryId)
+            return result
         }
     }
     func loadLegacyMemoryProjectBinding(environmentID: String, input: GoatCoreLegacyMemoryProjectBindingGetInput) async throws -> GoatCoreLegacyMemoryProjectBinding {
