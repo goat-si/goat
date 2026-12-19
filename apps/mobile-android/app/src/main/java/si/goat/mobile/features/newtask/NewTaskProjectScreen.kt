@@ -281,6 +281,8 @@ private fun PromptLinkEffect(
         }
         when (val resolution = resolvePromptLink(linkParams, catalog, threads)) {
             is PromptLinkResolution.Refused -> onAlert(NewTaskAlert("Could not open link", resolution.message))
+            is PromptLinkResolution.OpenCachedThread ->
+                openLinkedThread(PullRequestLinkPlan.OpenThread(resolution.thread, resolution.prompt), targets, onAlert)
             is PromptLinkResolution.OpenDraft -> open(resolution)
             PromptLinkResolution.NoProjectUnavailable -> onAlert(
                 NewTaskAlert("Could not start without a project", "No connected environment offers threads without a project."),
@@ -297,7 +299,12 @@ private fun PromptLinkEffect(
                         buttons = listOfNotNull(
                             NewTaskAlertButton("Cancel"),
                             withoutProject?.let { NewTaskAlertButton("Use without project") { scope.launch { open(it) } } },
-                            clone?.let { NewTaskAlertButton("Clone") { navigator.push(it) } },
+                            clone?.let {
+                                NewTaskAlertButton("Clone") {
+                                    navigator.push(it)
+                                    promptLinkCloneNotice(request)?.let { notice -> onAlert(NewTaskAlert("Prompt from a link", notice)) }
+                                }
+                            },
                         ),
                     ),
                 )
