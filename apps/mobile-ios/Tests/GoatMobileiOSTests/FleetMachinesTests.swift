@@ -236,6 +236,39 @@ final class FleetMachinesTests: XCTestCase {
         let expired = FleetMachineSummary.fleet(from: MachineSummary(id: "m", name: "M", transportLabel: "LAN", status: .authExpired, activeThreadCount: 0), threads: [])
         XCTAssertEqual(expired.status, .error)
     }
+
+    /// RN `computeFleetActivityCounts` (`fleetModel.ts:404-436`): archived threads are left out
+    /// (`fleetModel.ts:418`), a pending approval or question is waiting (`isFleetThreadWaiting`, `fleetModel.ts:370-379`),
+    /// and a thread whose runtime is live is running (`isThreadWorking`, `fleetModel.ts:381-397`,
+    /// `threadInbox.ts:21-35`). The list status `waiting` is a live run waiting on a child, a held start or an idle
+    /// runtime (`threadListPriority.ts:47-58`), which RN counts as running. A guest message (`request`,
+    /// `threadListPriority.ts:44-46`) is neither waiting nor proof of a live run.
+    func testLoadedThreadCountsFollowRNPerStatusAndSkipArchived() {
+        var threads = ThreadListStatus.allCases.map { status in
+            ThreadSummary.fixture(id: status.rawValue, machineID: "m", status: status)
+        }
+        threads.append(ThreadSummary.fixture(id: "archived-approval", machineID: "m", status: .approval, isArchived: true))
+        threads.append(ThreadSummary.fixture(id: "archived-working", machineID: "m", status: .working, isArchived: true))
+        threads.append(ThreadSummary.fixture(id: "elsewhere", machineID: "other", status: .approval))
+
+        let row = FleetMachineSummary.fleet(
+            from: MachineSummary(id: "m", name: "M", transportLabel: "LAN", status: .online, activeThreadCount: threads.count),
+            threads: threads
+        )
+
+        XCTAssertEqual(row.waitingCount, 2, "approval and input wait on you; request, archived and other machines do not")
+        XCTAssertEqual(row.runningCount, 2, "working and waiting are live runs; archived threads do not count")
+        for status in ThreadListStatus.allCases {
+            let one = FleetLoadedThreadCounts(threads: [ThreadSummary.fixture(id: "t", machineID: "m", status: status)], machineID: "m")
+            let expected: (waiting: Int, running: Int) = switch status {
+            case .approval, .input: (1, 0)
+            case .working, .waiting: (0, 1)
+            case .request, .failed, .limited, .ready: (0, 0)
+            }
+            XCTAssertEqual(one.waiting, expected.waiting, "waiting for \(status)")
+            XCTAssertEqual(one.running, expected.running, "running for \(status)")
+        }
+    }
 }
 
 private extension ThreadSummary {
@@ -243,6 +276,14 @@ private extension ThreadSummary {
         ThreadSummary(
             id: id, title: id, projectName: "p", machineName: machineID, previewText: "",
             runState: runState, unreadCount: 0, isPinned: false, machineID: machineID
+        )
+    }
+
+    static func fixture(id: String, machineID: String, status: ThreadListStatus, isArchived: Bool = false) -> ThreadSummary {
+        ThreadSummary(
+            id: id, title: id, projectName: "p", machineName: machineID, previewText: "",
+            runState: status.runState, unreadCount: 0, isPinned: false, isArchived: isArchived,
+            machineID: machineID, status: status
         )
     }
 }

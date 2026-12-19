@@ -192,6 +192,7 @@ interface ObservedPresentation {
   readonly canUpdateSettingsRpc: boolean;
   readonly canRunStorageCleanupRpc: boolean;
   readonly canRotateWebhookTokenRpc: boolean;
+  readonly canRotateWebhookSecretRpc: boolean;
   readonly canPrepareAcpRpc: boolean;
   readonly canCreateBranchRefRpc: boolean;
   readonly canRemoveWorktreeRpc: boolean;
@@ -251,6 +252,9 @@ function HookProbe({
   const canRotateWebhookTokenRpc = useAtomValue(
     serverEnvironment.rotateScheduledTaskWebhookToken.permissionAtom(environmentId),
   );
+  const canRotateWebhookSecretRpc = useAtomValue(
+    serverEnvironment.rotateScheduledTaskWebhookSecret.permissionAtom(environmentId),
+  );
   const canPrepareAcpRpc = useAtomValue(
     serverEnvironment.prepareAcpRegistryAgent.permissionAtom(environmentId),
   );
@@ -273,6 +277,7 @@ function HookProbe({
     canUpdateSettingsRpc,
     canRunStorageCleanupRpc,
     canRotateWebhookTokenRpc,
+    canRotateWebhookSecretRpc,
     canPrepareAcpRpc,
     canCreateBranchRefRpc,
     canRemoveWorktreeRpc,
@@ -332,7 +337,10 @@ it("marks cached grants stale on disconnect without showing denied, blocks stale
     canUnlinkPrMenu: false,
     canUpdateSettingsRpc: false,
     canRunStorageCleanupRpc: false,
+    // URL token rotation stays at the desktop (W1-A); owner phones with settings:write rotate a
+    // signed routine's signing secret (W2-B09).
     canRotateWebhookTokenRpc: false,
+    canRotateWebhookSecretRpc: true,
     canPrepareAcpRpc: false,
     canCreateBranchRefRpc: true,
     canRemoveWorktreeRpc: true,

@@ -286,3 +286,35 @@ it("picking another policy while away from the thread clears the reset notice", 
   expect(editor.container.textContent).not.toContain(RESET_NOTICE);
   expect(editor.labels()).toContain("Notifications, Failed runs only");
 });
+
+it("a GOAT 2 host's routine shows where it runs, no model or workspace choice, and keeps a saved project", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  await act(async () => {
+    root.render(
+      <ScheduledTaskContextSections
+        draft={editDraft(task(false))}
+        setDraft={vi.fn()}
+        config={null}
+        projects={[]}
+        saving={false}
+        locked={false}
+        onPickModel={vi.fn()}
+        baseBranch="main"
+        onPickBranch={vi.fn()}
+        fixedRunContext
+      />,
+    );
+  });
+  const labels = [...container.querySelectorAll("[aria-label]")].map((node) =>
+    node.getAttribute("aria-label"),
+  );
+  const text = container.textContent ?? "";
+  act(() => root.unmount());
+  expect(text).toContain("Runs with the bound thread's model and folder");
+  expect(labels.some((label) => label?.startsWith("Model,"))).toBe(false);
+  expect(labels.some((label) => label?.startsWith("Run in"))).toBe(false);
+  // A saved routine shows its project without offering a move (the edit frame cannot carry one).
+  expect(labels.some((label) => label?.startsWith("Project,"))).toBe(true);
+});

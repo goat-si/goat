@@ -81,7 +81,7 @@ final class S8bAttachmentSafetyTests: XCTestCase {
         vm.draftText = "next thought"
         XCTAssertTrue(fileExists(durable), "the in-flight send still reads this file")
         client.resumePausedSend()
-        await send.value
+        _ = await send.value
     }
 
     func testALateRetryDoesNotOverwriteANewerSearch() async throws {
@@ -200,5 +200,84 @@ final class S8bAttachmentSafetyTests: XCTestCase {
         XCTAssertTrue(vm.outboxEntries.contains { $0.id == queuedID }, "an older snapshot never drops an entry queued after it was read")
         vm.draftText = "keep typing"
         XCTAssertTrue(fileExists(durable))
+    }
+
+    /// P8B1-15: ThreadDetailViewModel retains its draft-store observer token and removes it in deinit.
+    func testDraftStoreErrorObserverIsRemovedOnDeinit() {
+        final class CountingNotificationCenter: NotificationCenter, @unchecked Sendable {
+            private let countLock = NSLock()
+            private var liveTokens: Set<ObjectIdentifier> = []
+            private(set) var addedCount = 0
+
+            var activeCount: Int { countLock.withLock { liveTokens.count } }
+
+            override func addObserver(
+                forName name: NSNotification.Name?,
+                object obj: Any?,
+                queue: OperationQueue?,
+                using block: @escaping @Sendable (Notification) -> Void
+            ) -> any NSObjectProtocol {
+                let token = super.addObserver(forName: name, object: obj, queue: queue, using: block)
+                countLock.withLock {
+                    addedCount += 1
+                    liveTokens.insert(ObjectIdentifier(token as AnyObject))
+                }
+                return token
+            }
+
+            override func removeObserver(_ observer: Any) {
+                countLock.withLock {
+                    _ = liveTokens.remove(ObjectIdentifier(observer as AnyObject))
+                }
+                super.removeObserver(observer)
+            }
+        }
+
+        let center = CountingNotificationCenter()
+        let store = makeStore()
+        var vm: ThreadDetailViewModel? = ThreadDetailViewModel(
+            threadID: "thr-ios-scaffold",
+            machineID: "mac-studio",
+            client: TestGoatCoreClient(),
+            draftStore: store,
+            draftNotificationCenter: center
+        )
+        XCTAssertEqual(center.addedCount, 1)
+        XCTAssertEqual(center.activeCount, 1)
+        _ = vm
+        vm = nil
+        XCTAssertEqual(center.activeCount, 0, "deinit must remove the draft-store NotificationCenter observer")
+    }
+
+    /// P8B1-15: once a send succeeds and clears the draft, unpinned durable attachment copies are pruned immediately.
+    func testSuccessfulSendPrunesUnpinnedDurableAttachmentCopyWithoutSavingAnotherDraft() async throws {
+        let store = makeStore()
+        let client = TestGoatCoreClient()
+        let key = ComposerDraftStore.key(environmentID: "mac-studio", threadID: "thr-ios-scaffold")
+        let vm = ThreadDetailViewModel(threadID: "thr-ios-scaffold", machineID: "mac-studio", client: client, draftStore: store)
+        await vm.load()
+        vm.draftText = "send once"
+        vm.stagedAttachments = [try stagedFile("sent.txt")]
+        let durable = try XCTUnwrap(store.draft(for: key)?.attachmentItems.first)
+        XCTAssertTrue(fileExists(durable))
+
+        await vm.sendDraft()
+
+        XCTAssertNil(store.draft(for: key))
+        XCTAssertFalse(fileExists(durable), "Unpinned durable copy must be pruned once send finishes without needing another draft save")
+    }
+
+    /// P8B1-15: clearing an unpinned draft prunes its durable attachment copies immediately.
+    func testClearingUnpinnedDraftPrunesDurableAttachmentCopyImmediately() throws {
+        let store = makeStore()
+        let key = ComposerDraftStore.key(environmentID: "mac-studio", threadID: "thr-clear")
+        store.setDraft("with file", attachments: [try stagedFile("clear.txt")], for: key)
+        let durable = try XCTUnwrap(store.draft(for: key)?.attachmentItems.first)
+        XCTAssertTrue(fileExists(durable))
+
+        store.setDraft("", attachments: [], for: key, pruneUnlisted: true)
+
+        XCTAssertNil(store.draft(for: key))
+        XCTAssertFalse(fileExists(durable), "Clearing an unpinned draft must prune its saved attachment copy")
     }
 }

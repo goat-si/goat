@@ -276,4 +276,23 @@ final class ThreadGitPass7Tests: XCTestCase {
             ThreadGitPullRequestRouting.parseChangeRequestURL("https://example.com/not-a-pr")
         )
     }
+
+    // MARK: - P9T2-02: GitOverview Branches & Worktrees Row Glyph Matches RN
+
+    func testGitOverviewBranchesAndWorktreesIconMatchesRN() throws {
+        let overviewURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/Features/Git/GitOverviewSheetView.swift")
+        let source = try String(contentsOf: overviewURL, encoding: .utf8)
+        XCTAssertTrue(
+            source.contains("point.topleft.down.curvedto.point.bottomright.up"),
+            "GitOverview Branches & worktrees row must match RN GitOverviewSheet.tsx:329"
+        )
+        XCTAssertFalse(
+            source.contains("arrow.triangle.branch"),
+            "GitOverview must not use arrow.triangle.branch where RN uses point.topleft.down.curvedto.point.bottomright.up"
+        )
+    }
 }

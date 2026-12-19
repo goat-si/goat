@@ -20,6 +20,10 @@ public final class ThreadDetailViewModel {
         didSet { persistDraft() }
     }
     public var sendErrorMessage: String?
+    /// Each increase asks the thread screen to dismiss the keyboard (RN `collapseComposer`).
+    public internal(set) var keyboardDismissRequests = 0
+    /// Asks only the composer's own text view to give up the keyboard (RN `collapseComposer`).
+    public internal(set) var composerBlurRequests = 0
     public var isModelPickerPresented: Bool = false
     public var stagedAttachments: [ComposerAttachmentItem] = [] {
         didSet { persistDraft() }
@@ -50,12 +54,24 @@ public final class ThreadDetailViewModel {
     var snapshotRequestCounter: UInt64 = 0
     /// The request number of the newest snapshot whose outbox was applied; older snapshots do not replace it.
     var lastAppliedOutboxRequest: UInt64 = 0
-    public let preferences: ComposerPreferences
+    private let fixedPreferences: ComposerPreferences?
+    private let settingsPreferences: SettingsPreferences
+    public var preferences: ComposerPreferences {
+        fixedPreferences ?? ComposerPreferences(
+            followUpBehavior: ComposerFollowUpBehavior(rawValue: settingsPreferences.document.resolvedFollowUpBehavior.rawValue) ?? .default,
+            enterBehavior: settingsPreferences.document.resolvedComposerEnterBehavior
+        )
+    }
     /// Per environment + thread draft persistence (P5B2-01); nil keeps the draft in memory only.
     public let draftStore: ComposerDraftStore?
+    let draftNotificationCenter: NotificationCenter
+    @ObservationIgnored nonisolated(unsafe) var draftStoreErrorObserver: (any NSObjectProtocol)?
     var isRestoringDraft = false
     public internal(set) var sideChatAlert: ComposerAlert?
     public internal(set) var openedSideChat: ThreadSummary?
+    /// One-shot focus + caret request observed by the composer editor (Hook 1, RN `ThreadDetailScreen.tsx:1372-1381`).
+    public internal(set) var composerFocusRequest: ComposerFocusRequest?
+    var composerFocusSequence: UInt64 = 0
     var isStartingSideChat = false
     /// Set by the composer bar when it can open a started side chat; /side and /btw stay dormant without it.
     public var canOpenSideChat = false
@@ -89,11 +105,15 @@ public final class ThreadDetailViewModel {
         client: any GoatCoreClientProtocol,
         renderContract: ThreadFeedRenderContract = .nativeDefault,
         biometricAuthorizer: any BiometricApprovalAuthorizer = FailClosedBiometricAuthorizer(),
-        preferences: ComposerPreferences = .load(),
-        draftStore: ComposerDraftStore? = nil
+        preferences: ComposerPreferences? = nil,
+        settingsPreferences: SettingsPreferences = .app,
+        draftStore: ComposerDraftStore? = nil,
+        draftNotificationCenter: NotificationCenter = .default
     ) {
-        self.preferences = preferences
+        self.fixedPreferences = preferences
+        self.settingsPreferences = settingsPreferences
         self.draftStore = draftStore
+        self.draftNotificationCenter = draftNotificationCenter
         self.threadID = threadID
         self.machineID = machineID
         self.client = client
@@ -101,6 +121,12 @@ public final class ThreadDetailViewModel {
         self.biometricAuthorizer = biometricAuthorizer
         restoreDraft()
         observeDraftStoreErrors()
+    }
+
+    deinit {
+        if let observer = draftStoreErrorObserver {
+            draftNotificationCenter.removeObserver(observer)
+        }
     }
 
     /// Composite machine + thread identity used by SwiftUI `.task(id:)` so switching to an identical
@@ -118,11 +144,15 @@ public final class ThreadDetailViewModel {
         streamingTail.text
     }
 
+    /// The loaded thread as the feed shows it: queued outbox messages end it (RN renderMessageEntry.tsx:550-585).
+    public var feedDetail: ThreadDetailSnapshot? {
+        guard case .loaded(let detail) = loadState else { return nil }
+        return ThreadQueuedMessages.feedDetail(detail, outbox: outboxEntries)
+    }
+
+    /// The feed's messages, queued ones last.
     public var messages: [ThreadMessageItem] {
-        if case .loaded(let detail) = loadState {
-            return detail.messages
-        }
-        return []
+        feedDetail?.messages ?? []
     }
 
     public var availableModels: [ComposerModelOption] {
@@ -153,6 +183,7 @@ public final class ThreadDetailViewModel {
 
     public var canSendDraft: Bool {
         isDetailLoaded
+            && !isComposerSlotHidden
             && (!draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !stagedAttachments.isEmpty)
             && !isSending
             && !isStagingAttachments
@@ -162,6 +193,7 @@ public final class ThreadDetailViewModel {
         explicitLoadGeneration &+= 1
         silentRefreshGeneration &+= 1
         let gen = explicitLoadGeneration
+        let shown = loadState
         loadState = .loading
         let requested = beginSnapshotRequest()
         do {
@@ -170,6 +202,12 @@ public final class ThreadDetailViewModel {
             applyLoadedDetail(detail, requestedAt: requested)
         } catch {
             guard gen == explicitLoadGeneration else { return }
+            // A cancelled request (a newer load, the stream, the view going away) is not a failure.
+            if Self.isCancellation(error) {
+                // Back to what was shown; a first load that was cancelled returns to idle, so the next appear loads.
+                if case .loading = shown { loadState = .idle } else { loadState = shown }
+                return
+            }
             loadState = .failed(error.localizedDescription)
         }
     }
@@ -187,6 +225,8 @@ public final class ThreadDetailViewModel {
             applyLoadedDetail(detail, requestedAt: requested)
         } catch {
             guard explicitGen == explicitLoadGeneration, silentGen == silentRefreshGeneration else { return }
+            // A cancelled refresh is replaced by whatever cancelled it; it is never shown (L9 live run).
+            if Self.isCancellation(error) { return }
             if case .loaded = loadState {
                 sendErrorMessage = "Saved, but failed to refresh thread: \(error.localizedDescription)"
             } else {
@@ -195,27 +235,41 @@ public final class ThreadDetailViewModel {
         }
     }
 
+    /// Swift task cancellation, a cancelled URL request, or the calling task cancelled while it waited.
+    static func isCancellation(_ error: any Error) -> Bool {
+        if error is CancellationError || Task.isCancelled { return true }
+        if let urlError = error as? URLError, urlError.code == .cancelled { return true }
+        return false
+    }
+
     /// Sends the draft. While a turn runs the tap steers or queues per the follow-up preference and the
     /// long-press alternate picks the other (RN `use-thread-composer-state.ts:815-867`).
-    public func sendDraft(action: ComposerSendAction = .primary) async {
-        guard !isSending, !isStagingAttachments else { return }
+    /// Returns whether the message went out (dispatched, or queued in the outbox), so the caller follows up on the
+    /// send itself and never on whatever the draft holds after it (RN ThreadDetailScreen.tsx:1295-1333).
+    @discardableResult
+    public func sendDraft(action: ComposerSendAction = .primary) async -> Bool {
+        guard !isSending, !isStagingAttachments else { return false }
+        // A pending question hides the composer (RN composerSlotHidden); its card takes the answer, nothing sends from here.
+        guard !isComposerSlotHidden else { return false }
         guard case .loaded(let loadedDetail) = loadState else {
             sendErrorMessage = "Cannot send while thread is not loaded."
-            return
+            return false
         }
         if let scopedMachineID = machineID, loadedDetail.summary.machineID != scopedMachineID {
             sendErrorMessage = "Thread belongs to a different host."
-            return
+            return false
         }
         let rawDraft = draftText
         let trimmed = rawDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let attachmentsSnapshot = stagedAttachments
-        guard !trimmed.isEmpty || !attachmentsSnapshot.isEmpty else { return }
-        if let side = ComposerSideChatCommand.parse(rawDraft) { return await startSideChat(side) }
+        guard !trimmed.isEmpty || !attachmentsSnapshot.isEmpty else { return false }
+        if let side = ComposerSideChatCommand.parse(rawDraft) {
+            await startSideChat(side)
+            return false
+        }
 
         if isMachineOffline {
-            await enqueueSnapshotToOutbox(rawDraft: rawDraft, trimmed: trimmed, attachments: attachmentsSnapshot)
-            return
+            return await enqueueSnapshotToOutbox(rawDraft: rawDraft, trimmed: trimmed, attachments: attachmentsSnapshot)
         }
 
         let dispatchMode = ComposerSendPresentation.dispatchMode(trailingControlInput, action: action)
@@ -261,6 +315,7 @@ public final class ThreadDetailViewModel {
             recordRecentlyConfirmed(appended)
             replaceOptimisticMessage(optimisticID: optimisticID, with: appended)
             deleteOwnedStagedFiles(for: attachmentsSnapshot)
+            return true
         } catch GoatCoreError.environmentOffline {
             pendingOptimisticMessages.removeAll { $0.id == optimisticID }
             removeMessage(id: optimisticID)
@@ -273,13 +328,16 @@ public final class ThreadDetailViewModel {
                 locallyQueuedOutboxEntries.append(LocallyQueuedOutboxEntry(entry: queued, queuedAfter: snapshotRequestCounter))
                 outboxEntries.append(queued)
                 sendErrorMessage = "Host offline. Queued in outbox for retry."
+                return true
             } catch {
                 restoreFailedDraft(rawDraft: rawDraft, attachments: attachmentsSnapshot, error: error)
+                return false
             }
         } catch {
             pendingOptimisticMessages.removeAll { $0.id == optimisticID }
             removeMessage(id: optimisticID)
             restoreFailedDraft(rawDraft: rawDraft, attachments: attachmentsSnapshot, error: error)
+            return false
         }
     }
 
@@ -300,11 +358,12 @@ public final class ThreadDetailViewModel {
         await enqueueSnapshotToOutbox(rawDraft: rawDraft, trimmed: trimmed, attachments: attachmentsSnapshot)
     }
 
+    @discardableResult
     func enqueueSnapshotToOutbox(
         rawDraft: String,
         trimmed: String,
         attachments: [ComposerAttachmentItem]
-    ) async {
+    ) async -> Bool {
         isSending = true
         sendErrorMessage = nil
         pinDraftAttachments(attachments)
@@ -323,8 +382,10 @@ public final class ThreadDetailViewModel {
             // The outbox entry keeps the files pinned from here (outboxEntries didSet).
             locallyQueuedOutboxEntries.append(LocallyQueuedOutboxEntry(entry: entry, queuedAfter: snapshotRequestCounter))
             outboxEntries.append(entry)
+            return true
         } catch {
             restoreFailedDraft(rawDraft: rawDraft, attachments: attachments, error: error)
+            return false
         }
     }
 

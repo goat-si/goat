@@ -20,6 +20,9 @@ export const AssistantMarkdownContent = memo(function AssistantMarkdownContent(p
   readonly streaming?: boolean | undefined;
   /** Reference definitions of the whole reply, when this is one chunk of it. */
   readonly definitions?: ReadonlyArray<string> | undefined;
+  /** GenUI cards and source bytes this chunk may still render, when the reply is chunked. */
+  readonly genUiCards?: number | undefined;
+  readonly genUiBytes?: number | undefined;
   readonly environmentId: EnvironmentId;
   readonly markdownStyles: MarkdownStyleSet;
   readonly linkHandlers: MarkdownLinkHandlers;
@@ -39,11 +42,20 @@ export const AssistantMarkdownContent = memo(function AssistantMarkdownContent(p
     [props.linkHandlers, threadIcons],
   );
 
+  const genUiBudget = useMemo(
+    () =>
+      props.genUiCards === undefined || props.genUiBytes === undefined
+        ? undefined
+        : { cards: props.genUiCards, bytes: props.genUiBytes },
+    [props.genUiCards, props.genUiBytes],
+  );
+
   return (
     <AssistantMarkdownBlocks
       markdown={liveMarkdown}
       streaming={props.streaming}
       definitions={props.definitions}
+      genUiBudget={genUiBudget}
       iconSubtleColor={iconSubtleColor}
       markdownStyles={props.markdownStyles}
       linkHandlers={linkHandlers}

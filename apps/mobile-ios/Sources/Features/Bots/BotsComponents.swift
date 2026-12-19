@@ -8,6 +8,10 @@ struct BotsRosterColumn: View {
     let sections: BotRosterSections
     let onlyBot: Bool
     let showAll: Bool
+    /// The current minute; working times are counted to it.
+    let now: Date
+    /// The workspace's machines; a bot's machine is named from them by id.
+    let machines: [MachineSummary]
     let onOpen: (BotRosterEntry) -> Void
     let onPin: (BotRosterEntry) -> Void
     let onUnpin: (BotRosterEntry) -> Void
@@ -31,7 +35,7 @@ struct BotsRosterColumn: View {
                     if let bot = botsByID[entry.id] {
                         BotRosterRow(
                             bot: bot,
-                            status: BotStatusLine.resolve(bot, isMain: entry.kind == .main),
+                            status: status(bot, isMain: entry.kind == .main),
                             canPin: sections.canPinMore && entry.kind == .member,
                             showsPin: entry.kind == .member,
                             onOpen: { onOpen(entry) },
@@ -49,6 +53,10 @@ struct BotsRosterColumn: View {
         }
     }
 
+    private func status(_ bot: BotRosterItem, isMain: Bool) -> BotStatusLine {
+        BotStatusLine.resolve(bot, isMain: isMain, now: now, machines: machines)
+    }
+
     @ViewBuilder
     private var pinned: some View {
         if onlyBot, let entry = sections.pinned.first, let bot = botsByID[entry.id] {
@@ -56,7 +64,7 @@ struct BotsRosterColumn: View {
                 Spacer(minLength: 0)
                 PinnedBotFace(
                     bot: bot,
-                    status: BotStatusLine.resolve(bot, isMain: true),
+                    status: status(bot, isMain: true),
                     showsStatus: true,
                     onUnpin: nil,
                     onOpen: { onOpen(entry) }
@@ -71,7 +79,7 @@ struct BotsRosterColumn: View {
                     if let bot = botsByID[entry.id] {
                         PinnedBotFace(
                             bot: bot,
-                            status: BotStatusLine.resolve(bot, isMain: entry.kind == .main),
+                            status: status(bot, isMain: entry.kind == .main),
                             showsStatus: false,
                             onUnpin: entry.kind == .member ? { onUnpin(entry) } : nil,
                             onOpen: { onOpen(entry) }

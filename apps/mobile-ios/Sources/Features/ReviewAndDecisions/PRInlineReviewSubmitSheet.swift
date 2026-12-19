@@ -13,7 +13,7 @@ struct PRInlineSubmitSheet: View {
                     .font(GoatTokens.Typography.headerTitle)
                     .foregroundStyle(palette.foreground.color)
                 if let context = viewModel.context {
-                    Text(PRReviewRules.reviewSubtitle(number: context.number, headSHA: context.headSHA))
+                    Text(PRReviewRules.reviewSubtitle(number: context.number, headSHA: context.headSHA, repository: context.repository))
                         .font(GoatTokens.Typography.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .goatTabularDigits()

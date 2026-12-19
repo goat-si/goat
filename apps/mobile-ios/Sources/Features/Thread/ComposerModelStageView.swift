@@ -5,13 +5,14 @@ import SwiftUI
 struct ComposerModelStageView: View {
     @Environment(\.goatPalette) private var palette
     @Binding var state: ComposerPickerState
-    let onCollapse: () -> Void
+    /// Nil on the catalog-only route (RN ThreadModelPicker): no way back to the effort stage.
+    let onCollapse: (() -> Void)?
     let onClose: () -> Void
     @State private var previewIndex: Int?
 
     private var deckTitle: String {
-        if let previewIndex, state.sliderSteps.indices.contains(previewIndex) {
-            return state.sliderSteps[previewIndex].rawValue
+        if let previewIndex, state.displayedSliderSteps.indices.contains(previewIndex) {
+            return state.displayedSliderSteps[previewIndex].label
         }
         return state.effortTitle
     }
@@ -29,10 +30,17 @@ struct ComposerModelStageView: View {
         }
     }
 
+    nonisolated static let title = "Model & reasoning"
+    nonisolated static let collapseLabel = "Back to reasoning"
+
     private var topBar: some View {
         HStack(spacing: 0) {
-            iconButton("chevron.down", label: "Back to effort", action: onCollapse)
-            Text("Model & Effort")
+            if let onCollapse {
+                iconButton("chevron.down", label: Self.collapseLabel, action: onCollapse)
+            } else {
+                Color.clear.frame(width: ComposerPickerLayout.cornerSlot, height: ComposerPickerLayout.cornerSlot)
+            }
+            Text(Self.title)
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(palette.foreground.color)
                 .frame(maxWidth: .infinity)

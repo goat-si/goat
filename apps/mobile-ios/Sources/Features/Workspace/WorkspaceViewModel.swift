@@ -22,6 +22,8 @@ public final class WorkspaceViewModel {
     }
 
     public let client: any GoatCoreClientProtocol
+    /// The board service each thread screen gets, when the client reaches boards (`GoatThreadBoardProviding`).
+    public let threadBoardService: (any ThreadBoardServiceProtocol)?
     public let identity: GoatAppIdentity
     public let protectedDataGate: ProtectedDataGate?
     public let cutoverGate: BootstrapCutoverGate?
@@ -76,9 +78,24 @@ public final class WorkspaceViewModel {
     public var newTerminalAction: (@MainActor () -> Void)?
     /// RN `terminalLauncherOpen` (`WorkspaceRootScreen.tsx:273`): the shell presents `NewTerminalSheetView` while true.
     public var isNewTerminalLauncherPresented: Bool = false
+    /// The window width the shell lays out in, for the iPad files inspector rule.
+    public var inspectorViewportWidth: CGFloat = 0
+    /// RN `fileInspectorPreferredVisible` (`AdaptiveWorkspaceLayout.tsx:191`): starts open, closed by Close files.
+    public var filesInspectorPreferredVisible: Bool = true
+    /// The thread whose header asked for files (RN `inspectorSelection` with mode files).
+    public var filesInspectorThread: GoatThreadRef?
+    /// The open New task draft's files (its project's workspace), set by the New task registration.
+    @ObservationIgnored public var draftFilesContext: (@MainActor () -> GoatFilesContext?)?
     /// RN `newTaskDestination` (`AdaptiveWorkspaceLayout.tsx:504-566`) picks a Thread draft or Choose project;
     /// set by the lane that owns the draft. Without it New thread opens Choose project.
     @ObservationIgnored public var newTaskDestination: (@MainActor () -> GoatRoute)?
+    /// The Add project hand-off (#6549 `NewTaskDraftHandoff`, RN `openNewTaskDraft`): opens the new or cloning
+    /// project's draft. Set by the New thread lane; the lane that registers Add project passes it to
+    /// `AddProjectSourceView(onOpenNewTaskDraft:)`.
+    @ObservationIgnored public var openNewTaskDraft: (@MainActor (NewTaskDraftHandoff) -> Void)?
+    /// RN `usePendingNewTasks` drafts (`HomeScreen.tsx:809-812`, `pending-new-tasks-model.ts:125-170`): the unsent New
+    /// thread drafts the Threads tab lists under Unsent. Set by the New thread lane.
+    public var pendingNewTaskDrafts: NewTaskPendingDraftList?
     /// Library's selected segment, kept here so it survives tab switches (RN keeps the tab mounted).
     public var librarySegment: LibrarySegment = .memory
     public private(set) var loadState: WorkspaceLoadState = .idle
@@ -114,6 +131,7 @@ public final class WorkspaceViewModel {
         } else {
             self.client = client
         }
+        self.threadBoardService = (client as? any GoatThreadBoardProviding)?.makeThreadBoardService()
         self.identity = identity
         self.protectedDataGate = protectedDataGate
         self.navigator = navigator ?? GoatNavigator(registry: GoatDestinationRegistry())
@@ -260,11 +278,11 @@ public final class WorkspaceViewModel {
     /// Resolves the canonical machine ID for a bot or thread:
     /// 1) Exact `(botHost, threadID)` match (disambiguates duplicate thread IDs across hosts).
     /// 2) Unique known thread owner in `snapshot.threads` (e.g. a bot linking to a unique thread on another host).
-    /// 3) Canonical machine ID matching `bot.machineName`.
+    /// 3) Canonical machine ID matching `bot.machineID`.
     /// 4) Active machine fallback.
     public func resolvedMachineID(for bot: BotRosterItem, threadID: String? = nil) -> String? {
-        let matchedBotMachineID = snapshot?.machines.first(where: { $0.id == bot.machineName })?.id
-            ?? snapshot?.machines.first(where: { $0.name == bot.machineName })?.id
+        let matchedBotMachineID = snapshot?.machines.first(where: { $0.id == bot.machineID })?.id
+            ?? snapshot?.machines.first(where: { $0.name == bot.machineID })?.id
 
         if let threadID {
             let matchingThreads = snapshot?.threads.filter { $0.id == threadID } ?? []
@@ -272,7 +290,7 @@ public final class WorkspaceViewModel {
                 if let matchedBotMachineID, thread.machineID == matchedBotMachineID {
                     return true
                 }
-                return thread.machineName == bot.machineName
+                return thread.machineID == bot.machineID
             }), !hostScoped.machineID.isEmpty {
                 return canonicalMachineID(for: hostScoped.machineID)
             }

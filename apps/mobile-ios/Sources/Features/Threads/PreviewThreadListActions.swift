@@ -22,6 +22,8 @@ final class PreviewThreadListState: @unchecked Sendable {
         "thr-page2-markdown": ThreadListLifecycle(snoozedUntil: Date().addingTimeInterval(3 * 3600)),
         "thr-page2-push": ThreadListLifecycle(isWorking: true, branch: "main", canMarkUnread: true),
     ]
+    /// Every visit the preview host received, in order.
+    var visits: [(threadID: String, visitedAt: Date?)] = []
 }
 
 extension PreviewGoatCoreClient: ThreadListActionsClient {
@@ -69,7 +71,15 @@ extension PreviewGoatCoreClient: ThreadListActionsClient {
     public func snoozeThread(threadID: String, until: Date) async throws { try update(threadID) { $0.snoozedUntil = until } }
     public func unsnoozeThread(threadID: String) async throws { try update(threadID) { $0.snoozedUntil = nil } }
     public func markThreadUnread(threadID: String) async throws { try update(threadID) { $0.canMarkUnread = false } }
-    public func markThreadRead(threadID: String) async throws { try update(threadID) { $0.isWoke = false } }
+    /// The preview host's visit: nothing unseen and no wake (RN `threadEnvironment.visit`).
+    public func markThreadRead(threadID: String, visitedAt: Date?) async throws {
+        try update(threadID) { $0.isWoke = false }
+        listState.lock.withLock { listState.visits.append((threadID, visitedAt)) }
+        lock.withLock {
+            snapshot = snapshot.replacingThreads(snapshot.threads.map { $0.id == threadID ? $0.withNothingUnseen : $0 })
+            page2Threads = page2Threads.map { $0.id == threadID ? $0.withNothingUnseen : $0 }
+        }
+    }
     public func setThreadAutoSettle(threadID: String, enabled: Bool) async throws {
         try update(threadID) { $0.autoSettleDisabled = !enabled }
     }
@@ -105,5 +115,16 @@ extension WorkspaceSnapshot {
         WorkspaceSnapshot(accountInitials: accountInitials, activeMachine: activeMachine, machines: machines, bots: bots,
                           threads: threads, inboxItems: inboxItems, librarySections: librarySections,
                           hasMoreThreads: hasMoreThreads, nextThreadsCursor: nextThreadsCursor)
+    }
+}
+
+private extension ThreadSummary {
+    /// The same thread with nothing unseen; every other field kept.
+    var withNothingUnseen: ThreadSummary {
+        ThreadSummary(id: id, title: title, projectName: projectName, machineName: machineName, previewText: previewText,
+                      runState: runState, unreadCount: 0, isPinned: isPinned, isArchived: isArchived,
+                      isOwnedAgent: isOwnedAgent, machineID: machineID, status: status, projectID: projectID,
+                      projectTitle: projectTitle, projectWorkspaceRoot: projectWorkspaceRoot, updatedAt: updatedAt,
+                      providerID: providerID)
     }
 }

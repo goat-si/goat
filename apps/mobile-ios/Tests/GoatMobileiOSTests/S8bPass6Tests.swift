@@ -105,7 +105,7 @@ final class S8bPass6Tests: XCTestCase {
     }
 
     func testSideWithoutAnOpenerExplainsTheRefusal() async {
-        let vm = ThreadDetailViewModel(threadID: "thr-ios-scaffold", machineID: nil, client: PreviewGoatCoreClient())
+        let vm = ThreadDetailViewModel(threadID: "thr-ios-scaffold", machineID: nil, client: PreviewGoatCoreClient().settlingPendingQuestions())
         await vm.load()
         vm.canOpenSideChat = false
         vm.draftText = "/side what changed?"

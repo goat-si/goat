@@ -73,6 +73,48 @@ targets:
         - GoatMobileiOSTests
       gatherCoverageData: false
 
+  GOAT2ProductionCutover:
+    type: application
+    platform: iOS
+    deploymentTarget: "18.0"
+    configFiles:
+      Debug: Configs/ProductionCutover.xcconfig
+      Release: Configs/ProductionCutover.xcconfig
+    sources:
+      - path: Sources/AppEntry
+    dependencies:
+      - package: GoatMobileiOS
+        product: GoatMobileiOSCore
+    settings:
+      base:
+        INFOPLIST_FILE: SupportingFiles/Info.plist
+        CODE_SIGN_ENTITLEMENTS: SupportingFiles/GOAT2ProductionCutover.entitlements
+    scheme:
+      testTargets:
+        - GoatMobileiOSTests
+      gatherCoverageData: false
+
+  GOAT2DevCutover:
+    type: application
+    platform: iOS
+    deploymentTarget: "18.0"
+    configFiles:
+      Debug: Configs/DevCutover.xcconfig
+      Release: Configs/DevCutover.xcconfig
+    sources:
+      - path: Sources/AppEntry
+    dependencies:
+      - package: GoatMobileiOS
+        product: GoatMobileiOSCore
+    settings:
+      base:
+        INFOPLIST_FILE: SupportingFiles/Info.plist
+        CODE_SIGN_ENTITLEMENTS: SupportingFiles/GOAT2DevCutover.entitlements
+    scheme:
+      testTargets:
+        - GoatMobileiOSTests
+      gatherCoverageData: false
+
   GoatMobileiOSTests:
     type: bundle.unit-test
     platform: iOS

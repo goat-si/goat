@@ -22,7 +22,7 @@ struct SettingsLegacySlackSections: View {
                     if let code = model.linkCode(platform: .slack, connectionID: config.connectionID) {
                         SettingsChannelLink(code: code.code, expiresAt: code.expiresAt, url: code.deepLinkURL, platform: .slack, mode: "byob")
                     }
-                    Text("\(config.linkedUsers.count) linked accounts")
+                    Text(SettingsChannelPresentation.linkedAccounts(config.linkedUsers.count))
                     ForEach(config.linkedUsers) { user in
                         HStack {
                             VStack(alignment: .leading) {
@@ -32,6 +32,8 @@ struct SettingsLegacySlackSections: View {
                             Spacer()
                             Button("Unlink") { Task { await model.run(.legacyUnlinkUser(connectionID: config.connectionID, slackUserID: user.id)) } }.disabled(model.busy)
                         }
+                        // A tap on the user name must not unlink the account.
+                        .buttonStyle(.settingsRowAction)
                     }
                 } else {
                     Text("\(computer): Not set up")
@@ -86,6 +88,7 @@ private struct SettingsSlackToolSection: View {
                         Spacer()
                         Button("Remove") { draft.historyChannelIDs.removeAll { $0 == id } }
                     }
+                    .buttonStyle(.settingsRowAction)
                 }
                 HStack {
                     TextField("Channel ID", text: $channel)
@@ -96,6 +99,8 @@ private struct SettingsSlackToolSection: View {
                         channel = ""; validation = nil
                     }.disabled(channel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
+                // A tap in the field must not run Add.
+                .buttonStyle(.settingsRowAction)
             }
             if let validation { Text(validation) }
             Toggle("Search", isOn: $draft.search)

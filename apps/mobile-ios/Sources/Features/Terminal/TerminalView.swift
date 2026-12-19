@@ -10,20 +10,25 @@ public struct TerminalView: View {
     @Environment(\.threadHeaderLayout) private var headerLayout
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
     @Bindable public var viewModel: TerminalViewModel
-    private let attachOutput: (() -> Void)?
+    /// Attaches the lines picked from the captured visible output; nil hides Attach output.
+    private let attachOutput: ((TerminalContextSelection) -> Void)?
     @State private var showClose = false
     @State private var showCompose = false
     @State private var keyboardVisible = false
     @State private var focusRequest = 0.0
     @State private var localGrid: TerminalDimensions?
     @State private var terminalVisible = false
+    @State private var captureSequence = 0.0
+    @State private var captureRequest = 0.0
+    @State private var capturedSelection: TerminalContextSelection?
+    @State private var showNoVisibleOutput = false
 
     @Environment(\.colorScheme) private var colorScheme
 
     /// RN follows the app's appearance (`ThreadTerminalRouteScreen.tsx` `getMobileTerminalTheme`).
     private var theme: TerminalThemeSpec { .make(dark: colorScheme == .dark) }
 
-    public init(viewModel: TerminalViewModel, attachOutput: (() -> Void)? = nil) {
+    public init(viewModel: TerminalViewModel, attachOutput: ((TerminalContextSelection) -> Void)? = nil) {
         self.viewModel = viewModel
         self.attachOutput = attachOutput
     }
@@ -86,6 +91,18 @@ public struct TerminalView: View {
                 Button("OK", role: .cancel) { }
             } message: { Text("Check the connection and try again.") }
             .sheet(isPresented: $showCompose) { TerminalComposeView(viewModel: viewModel) }
+            // RN ThreadTerminalRouteScreen.tsx:799-811, 941-950: the captured visible output opens the line picker.
+            .sheet(isPresented: Binding(get: { capturedSelection != nil }, set: { if !$0 { capturedSelection = nil } })) {
+                if let selection = capturedSelection {
+                    TerminalContextSheet(selection: selection) { picked in
+                        capturedSelection = nil
+                        attachOutput?(picked)
+                    }
+                }
+            }
+            .alert("No terminal output", isPresented: $showNoVisibleOutput) {
+                Button("OK", role: .cancel) { }
+            } message: { Text("There is no visible output to attach.") }
             .onChange(of: viewModel.browseMode) { _, browsing in
                 if browsing { keyboardVisible = false }
             }
@@ -112,6 +129,31 @@ public struct TerminalView: View {
         #if canImport(UIKit)
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         #endif
+    }
+
+    /// RN shows the capture entries only over the native surface (hasNativeSurface).
+    private var showsAttachVisibleOutput: Bool {
+        #if canImport(UIKit) && canImport(GhosttyKit)
+        attachOutput != nil
+        #else
+        false
+        #endif
+    }
+
+    /// Each request is a new positive value (RN ThreadTerminalRouteScreen.tsx:214-220).
+    private func requestCapture() {
+        captureSequence += 1
+        captureRequest = captureSequence
+    }
+
+    /// RN onCapture (ThreadTerminalRouteScreen.tsx:942-950): text opens the picker, nothing visible says so.
+    private func receiveCapture(_ text: String) {
+        captureRequest = 0
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            showNoVisibleOutput = true
+        } else {
+            capturedSelection = TerminalContextSelection(capturedText: text)
+        }
     }
 
     private var closeCopy: (title: String, message: String) {
@@ -192,6 +234,8 @@ public struct TerminalView: View {
                     readOnly: !viewModel.access.canOperate || viewModel.browseMode,
                     focusRequest: focusRequest,
                     theme: theme,
+                    captureRequest: captureRequest,
+                    onCapture: receiveCapture,
                     onInput: { text in viewModel.enqueueInput { await viewModel.writeTerminal(text) } },
                     onResize: { localGrid = $0 }, onError: { viewModel.showOutputError($0) },
                     onCompositionHandler: { viewModel.flushComposition = $0 })
@@ -222,21 +266,35 @@ public struct TerminalView: View {
                         Text("Scroll and inspect without typing").font(.caption).foregroundStyle(theme.mutedForegroundColor.color)
                     }
                     Spacer()
-                    if let attachOutput { Button("Attach output", action: attachOutput) }
+                    #if canImport(UIKit) && canImport(GhosttyKit)
+                    // RN shows Attach output only over the native surface (TerminalOverlayControls.tsx:245-251).
+                    if attachOutput != nil { Button("Attach output", action: requestCapture) }
+                    #endif
                     Button("Type") { viewModel.browseMode = false; focusRequest += 1 }
                 }.padding().terminalGlass(palette: palette)
             } else {
                 if keyboardVisible {
                     TerminalKeyBar(viewModel: viewModel, showCompose: $showCompose, dismissKeyboard: dismissKeyboard)
-                } else if viewModel.access.canOperate && session.status.isInteractive {
-                    // RN iOS row while the keyboard is down (TerminalOverlayControls.tsx:289-318). "Attach visible
-                    // output" needs the thread composer's attachment hand-off, which the native composer lacks.
+                } else if showsAttachVisibleOutput || (viewModel.access.canOperate && session.status.isInteractive) {
+                    // RN iOS row while the keyboard is down (TerminalOverlayControls.tsx:276-310): Attach visible output
+                    // over the native surface, then Compose while the terminal runs and can be operated.
                     HStack {
-                        Button { showCompose = true } label: {
-                            Label("Compose", systemImage: "square.and.pencil").font(.system(size: 13))
+                        if showsAttachVisibleOutput {
+                            Button("Attach visible output") {
+                                dismissKeyboard()
+                                requestCapture()
+                            }
+                            .font(.system(size: 13))
+                            .foregroundStyle(theme.foregroundColor.color)
+                            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
                         }
-                        .foregroundStyle(theme.foregroundColor.color)
-                        .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                        if viewModel.access.canOperate && session.status.isInteractive {
+                            Button { showCompose = true } label: {
+                                Label("Compose", systemImage: "square.and.pencil").font(.system(size: 13))
+                            }
+                            .foregroundStyle(theme.foregroundColor.color)
+                            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                        }
                         Spacer()
                     }.padding(.horizontal, 12)
                 }

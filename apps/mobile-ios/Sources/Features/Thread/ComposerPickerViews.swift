@@ -9,8 +9,8 @@ struct ComposerEffortStageView: View {
     @State private var previewIndex: Int?
 
     private var title: String {
-        if let previewIndex, state.sliderSteps.indices.contains(previewIndex) {
-            return state.sliderSteps[previewIndex].rawValue
+        if let previewIndex, state.displayedSliderSteps.indices.contains(previewIndex) {
+            return state.displayedSliderSteps[previewIndex].label
         }
         return state.effortTitle
     }
@@ -46,7 +46,7 @@ struct ComposerEffortStageView: View {
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(palette.foreground.color)
                         .accessibilityAddTraits(.isHeader)
-                    if state.showsDefaultTag && previewIndex == nil {
+                    if state.showsDefaultTag(previewIndex: previewIndex) {
                         Text("Default")
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(palette.foregroundMuted.color)
@@ -102,8 +102,7 @@ struct ComposerEffortStageView: View {
 
     @ViewBuilder
     private var optionsCorner: some View {
-        let hasMenu = !state.extraDescriptors.isEmpty || state.showsInteractionMode || !state.runtimeChoices.isEmpty
-        if hasMenu {
+        if state.showsOptionsCornerMenu {
             ComposerOptionsMenu(state: $state, includesRuntime: true) {
                 Image(systemName: "slider.horizontal.3")
                     .font(.system(size: 16, weight: .medium))
@@ -130,6 +129,7 @@ struct ComposerEffortStageView: View {
 struct ComposerPickerStagesView: View {
     @Environment(\.goatPalette) private var palette
     @Binding var state: ComposerPickerState
+    var showsCollapse = true
     let onClose: () -> Void
 
     var body: some View {
@@ -144,7 +144,7 @@ struct ComposerPickerStagesView: View {
             case .models:
                 ComposerModelStageView(
                     state: $state,
-                    onCollapse: { withAnimation(.snappy(duration: 0.22)) { state.collapse() } },
+                    onCollapse: showsCollapse ? { withAnimation(.snappy(duration: 0.22)) { state.collapse() } } : nil,
                     onClose: onClose
                 )
                 .transition(.opacity)

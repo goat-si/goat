@@ -152,19 +152,21 @@ public final class GoatBotFullViewModel {
     var dismissedTriggerMinLength = 0
     /// The bot the route asked for (RN `botId`); nil opens the main bot, the first listed.
     public var requestedBotID: String?
-    /// The machine the roster named for that bot (RN `rosterEnvironmentId`, as its machine name).
-    public var requestedMachineName: String?
+    /// The machine id the roster named for that bot (RN `rosterEnvironmentId`). It is matched by id only: machines can
+    /// share or change names (useMobileBotRoster.ts:534,555-577).
+    public var requestedMachineID: String?
 
     /// P6G3-05: the route named a bot the loaded list does not have (RN "This bot isn't available.").
     public var botUnavailable: Bool {
         guard let requestedBotID, bot == nil, loadPhase == .loaded else { return false }
         // The named machine decides: the same id on another machine is a different bot.
-        return !bots.contains { $0.id == requestedBotID && (requestedMachineName == nil || $0.machineName == requestedMachineName) }
+        return !bots.contains { isRequested($0, id: requestedBotID) }
     }
 
-    /// P6G3-03: the header, chat tabs and composer belong to an open bot; the roster retry and the unavailable notice
-    /// stand alone (GoatBotRouteScreen.tsx:266-286).
-    public var showsChatChrome: Bool { !showsRosterRetry && !botUnavailable }
+    /// P6G3-03, P8A1-08: the header, chat tabs and composer belong to an open bot. While the roster loads, when it lists
+    /// no bot, and for the roster retry and the unavailable notice, the screen shows no chrome
+    /// (GoatBotRouteScreen.tsx:266-286).
+    public var showsChatChrome: Bool { bot != nil && !showsRosterRetry && !botUnavailable }
 
     /// The bot list could not be read, so no bot is open: RN's syncing line with Try again.
     public var showsRosterRetry: Bool {
@@ -183,7 +185,7 @@ public final class GoatBotFullViewModel {
             bots = listed
             // A named bot never falls back to another one (GoatBotRouteScreen.tsx:266-274).
             let target = requestedBotID.map { id in
-                listed.first { $0.id == id && (requestedMachineName == nil || $0.machineName == requestedMachineName) }
+                listed.first { isRequested($0, id: id) }
             } ?? listed.first
             guard let first = target else {
                 loadPhase = .loaded
@@ -199,6 +201,11 @@ public final class GoatBotFullViewModel {
     public func open(botID: String) {
         guard let target = bots.first(where: { $0.id == botID }) else { return }
         open(bot: target)
+    }
+
+    /// The named bot on the named machine; a bot whose machine is unknown never stands in for a named machine.
+    private func isRequested(_ candidate: GoatBotFullBot, id: String) -> Bool {
+        candidate.id == id && (requestedMachineID == nil || candidate.machineID == requestedMachineID)
     }
 
     /// Opens this bot (two machines can list the same id; the roster's machine picks between them).

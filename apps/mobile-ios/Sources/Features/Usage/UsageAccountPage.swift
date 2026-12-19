@@ -44,37 +44,51 @@ func freshUsageAccount(_ account: UsageLimitAccount, now: Date) -> UsageLimitAcc
     return result
 }
 
+/// Whether a report checked at next replaces one checked at previous (nil outer: none seen yet; an undated
+/// report is the oldest).
+private func isNewer(_ next: Date?, than previous: Date??) -> Bool {
+    guard let previous else { return true }
+    guard let next else { return false }
+    return previous.map { next > $0 } ?? true
+}
+
 /// Pools same-key accounts for the Remaining board and its account route.
 func pooledUsageAccounts(_ environments: [UsageEnvironmentRecord], now: Date = Date()) -> [UsageLimitAccount] {
     var accounts: [UsageLimitAccount] = []
     // The shown balance is the newest report that carries reset credits, chosen apart from the windows
     // (usageLimits.ts:170-218 balanceSources, usageCreditSource.ts:23-34). An undated report is the oldest.
     var creditCheckedAt: [String: Date?] = [:]
+    // The plan comes from the newest dated report that names one (usageLimits.ts:197-204, 249).
+    var planCheckedAt: [String: Date?] = [:]
     for report in environments.flatMap(\.limits) {
         let account = freshUsageAccount(report, now: now)
         guard let index = accounts.firstIndex(where: { $0.id == account.id }) else {
             accounts.append(account)
             if account.resetCredits != nil { creditCheckedAt[account.id] = .some(account.checkedAt) }
+            if account.plan?.isEmpty == false { planCheckedAt[account.id] = .some(account.checkedAt) }
             continue
         }
         if let credits = account.resetCredits {
-            let newer: Bool
-            if let previous = creditCheckedAt[account.id] {
-                newer = account.checkedAt.map { next in previous.map { next > $0 } ?? true } ?? false
-            } else {
-                newer = true
-            }
-            if newer {
+            // Manage rights stay with any report that can redeem (creditReportWins prefers the redeem source).
+            let canManage = credits.canManage || (accounts[index].resetCredits?.canManage ?? false)
+            if isNewer(account.checkedAt, than: creditCheckedAt[account.id]) {
                 accounts[index].resetCredits = credits
                 creditCheckedAt[account.id] = .some(account.checkedAt)
             }
+            accounts[index].resetCredits?.canManage = canManage
+        }
+        if let plan = account.plan, !plan.isEmpty, isNewer(account.checkedAt, than: planCheckedAt[account.id]) {
+            accounts[index].plan = plan
+            planCheckedAt[account.id] = .some(account.checkedAt)
         }
         if let checkedAt = account.checkedAt {
             if accounts[index].checkedAt.map({ checkedAt > $0 }) ?? true {
+                // The fresher report wins the windows and its own limits fields (usageLimits.ts:213, 254-257).
                 accounts[index].windows = account.windows
                 accounts[index].checkedAt = checkedAt
                 accounts[index].status = account.status
                 accounts[index].releaseAt = account.releaseAt
+                accounts[index].zeroSpendCap = account.zeroSpendCap
             }
         }
         for label in account.signedInLabels where !accounts[index].signedInLabels.contains(label) {

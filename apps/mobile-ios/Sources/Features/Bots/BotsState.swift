@@ -92,40 +92,6 @@ public struct BotRosterSections: Sendable, Equatable {
     }
 }
 
-/// Status line (BotsTabScreen.rosterStatus.ts:109-124) with the audit native mapping.
-public struct BotStatusLine: Sendable, Equatable {
-    public let needsYou: Bool
-    public let working: Bool
-    public let subtitle: String
-
-    public init(needsYou: Bool, working: Bool, subtitle: String) {
-        self.needsYou = needsYou
-        self.working = working
-        self.subtitle = subtitle
-    }
-
-    public static func resolve(_ bot: BotRosterItem, isMain: Bool) -> BotStatusLine {
-        let needsYou = bot.activityState == .needsAttention || bot.needsYou
-        let working = !needsYou && bot.activityState == .working
-        let subtitle: String
-        if bot.activityState == .needsAttention {
-            subtitle = "Needs you · \(bot.machineName)"
-        } else if bot.needsYou {
-            // RN counts the asks the bot owns ("{n} items need you", rosterStatus.ts:115-117); the roster item
-            // carries no owned-ask count (unreadCount is unread messages), so the waiting line is used.
-            subtitle = "Needs you · \(bot.machineName)"
-        } else if bot.activityState == .working {
-            subtitle = "Working · \(bot.machineName)"
-        } else if isMain {
-            subtitle = "Main assistant"
-        } else {
-            let purpose = bot.roleSummary.trimmingCharacters(in: .whitespacesAndNewlines)
-            subtitle = purpose.isEmpty ? "Member bot" : purpose
-        }
-        return BotStatusLine(needsYou: needsYou, working: working, subtitle: subtitle)
-    }
-}
-
 public struct BotsBodyInput: Sendable, Equatable {
     public enum Phase: Sendable, Equatable {
         case idle

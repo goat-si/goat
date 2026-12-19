@@ -21,6 +21,7 @@ struct ComposerSpeedGlyph: View {
     @Environment(\.goatPalette) private var palette
     let level: ComposerSpeedTier
     var size: CGFloat = 16
+    var tint: Color?
 
     var body: some View {
         HStack(spacing: -size / 4) {
@@ -30,7 +31,7 @@ struct ComposerSpeedGlyph: View {
             }
         }
         .font(.system(size: size, weight: .medium))
-        .foregroundStyle(palette.icon.color)
+        .foregroundStyle(tint ?? palette.icon.color)
         .accessibilityHidden(true)
     }
 }
@@ -44,7 +45,7 @@ struct ComposerEffortSliderAccessibility: Sendable, Equatable {
     let isActivatable: Bool
 
     static func resolve(
-        steps: [ReasoningEffortLevel],
+        effortSteps steps: [ComposerEffortStep],
         index: Int?,
         isInteractive: Bool,
         commitsCurrentStep: Bool = false
@@ -56,7 +57,7 @@ struct ComposerEffortSliderAccessibility: Sendable, Equatable {
                 isActivatable: false
             )
         }
-        let trimmed = steps[index].rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = steps[index].label.trimmingCharacters(in: .whitespacesAndNewlines)
         let safeValue = (trimmed.isEmpty || trimmed.lowercased() == "nan") ? "Standard" : trimmed
         let adjustable = isInteractive && steps.count > 1
         let activatable = isInteractive && steps.count == 1 && commitsCurrentStep
@@ -66,13 +67,27 @@ struct ComposerEffortSliderAccessibility: Sendable, Equatable {
             isActivatable: activatable
         )
     }
+
+    static func resolve(
+        steps: [ReasoningEffortLevel],
+        index: Int?,
+        isInteractive: Bool,
+        commitsCurrentStep: Bool = false
+    ) -> ComposerEffortSliderAccessibility {
+        resolve(
+            effortSteps: steps.map { ComposerEffortStep(id: $0.rawValue.lowercased(), label: $0.rawValue) },
+            index: index,
+            isInteractive: isInteractive,
+            commitsCurrentStep: commitsCurrentStep
+        )
+    }
 }
 
 /// Recessed precision effort slider: a recessed groove, a full-bodied ink fill that reaches the rim at the
 /// top stop, crisp dot stops and an elevated thumb (RN `ReasoningStepSlider`, `PHIL-03`).
 struct ComposerEffortSlider: View {
     @Environment(\.goatPalette) private var palette
-    let steps: [ReasoningEffortLevel]
+    let steps: [ComposerEffortStep]
     let index: Int?
     let isInteractive: Bool
     let isDimmed: Bool
@@ -103,7 +118,7 @@ struct ComposerEffortSlider: View {
 
     private var accessibilitySummary: ComposerEffortSliderAccessibility {
         ComposerEffortSliderAccessibility.resolve(
-            steps: steps,
+            effortSteps: steps,
             index: index,
             isInteractive: isInteractive,
             commitsCurrentStep: commitsCurrentStep
@@ -216,7 +231,7 @@ struct ComposerEffortSlider: View {
             if width > 0 {
                 ForEach(steps.indices, id: \.self) { step in
                     let active = !isQuiet && step == shown
-                    Text(steps[step].rawValue)
+                    Text(steps[step].label)
                         .font(.system(size: 12, weight: active ? .semibold : .regular))
                         .foregroundStyle(active ? palette.foreground.color : palette.iconMuted.color)
                         .lineLimit(1)
@@ -274,7 +289,7 @@ struct ComposerEffortSliderRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
             ComposerEffortSlider(
-                steps: state.sliderSteps,
+                steps: state.displayedSliderSteps,
                 index: state.sliderIndex,
                 isInteractive: state.isSliderInteractive,
                 isDimmed: state.isSliderDimmed,

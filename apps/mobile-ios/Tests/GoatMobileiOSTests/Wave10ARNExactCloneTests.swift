@@ -300,9 +300,12 @@ final class Wave10ARNExactCloneTests: XCTestCase {
 
         let allThreads = workspace.snapshot?.threads ?? []
         XCTAssertEqual(threadsVM.projectOptions(from: allThreads).map(\.label), ["goat", "pen-node"])
-        threadsVM.selectProject("pen-node")
+        // The filter keys a project by its option key (`<machine>:<project id>`), never by its label.
+        let penKey = threadsVM.projectOptions(from: allThreads).first { $0.label == "pen-node" }?.key
+        threadsVM.selectProject(penKey)
         let penRows = threadsVM.layout(threads: allThreads, selectedThreadID: nil).rows
-        XCTAssertTrue(penRows.allSatisfy { $0.thread.projectName == "pen-node" || $0.thread.runState == .running || $0.thread.runState == .needsApproval })
+        XCTAssertFalse(penRows.isEmpty)
+        XCTAssertTrue(penRows.allSatisfy { $0.thread.projectKey == penKey || $0.thread.runState == .running || $0.thread.runState == .needsApproval })
         XCTAssertTrue(threadsVM.showsResetFilters)
         threadsVM.resetFilters()
         XCTAssertNil(threadsVM.selectedProjectName)
@@ -340,10 +343,11 @@ final class Wave10ARNExactCloneTests: XCTestCase {
         let botsVM = BotsViewModel(pinStore: UserDefaultsBotPinStore(defaults: defaults), computerID: "mac-studio")
         let sections = botsVM.sections(for: bots)
         XCTAssertEqual(sections.pinned.map(\.id), ["bot-main", "bot-review", "bot-ci-shared"])
-        XCTAssertTrue(sections.unpinned.isEmpty, "Roster order stays put; needs-you does not reorder rows")
+        XCTAssertEqual(sections.unpinned.map(\.id), ["bot-builder", "bot-triage", "bot-scribe", "bot-watch"],
+                       "Roster order stays put; needs-you does not reorder rows")
         botsVM.unpin(botID: "bot-review", in: bots)
         XCTAssertEqual(botsVM.sections(for: bots).pinned.map(\.id), ["bot-main", "bot-ci-shared"])
-        XCTAssertEqual(botsVM.sections(for: bots).unpinned.map(\.id), ["bot-review"])
+        XCTAssertEqual(botsVM.sections(for: bots).unpinned.map(\.id), ["bot-review", "bot-builder", "bot-triage", "bot-scribe", "bot-watch"])
         botsVM.unpin(botID: "bot-main", in: bots)
         XCTAssertEqual(botsVM.sections(for: bots).pinned.first?.id, "bot-main")
 
@@ -408,157 +412,28 @@ final class Wave10ARNExactCloneTests: XCTestCase {
         XCTAssertEqual(inboxVM.filteredItems(from: items, in: snapshot).count, 5)
     }
 
+    /// L8-10: a request names its machine by id (RN DecisionItem.ref.environmentId, InboxTabScreen.tsx:601-608), so a
+    /// thread id shared by two hosts, or two machines with one name, never move it to another machine.
     @MainActor
-    func testCGateR3Fix_InboxDuplicateThreadIDAcrossHostsIsOrderIndependentAndGuardsAmbiguity() {
-        let base = PreviewGoatCoreFixtures.sampleSnapshot
-        let threadOnMacBook = ThreadSummary(
-            id: "thr-dup-shared",
-            title: "Shared ID on macbookpro2",
-            projectName: "pen-node",
-            machineName: "macbookpro2",
-            previewText: "MacBook run",
-            runState: .idle,
-            unreadCount: 0,
-            isPinned: false,
-            machineID: "macbookpro2"
-        )
-        let threadOnMacStudio = ThreadSummary(
-            id: "thr-dup-shared",
-            title: "Shared ID on mac-studio",
-            projectName: "goat",
-            machineName: "mac-studio",
-            previewText: "Studio run",
-            runState: .needsApproval,
-            unreadCount: 1,
-            isPinned: false,
-            machineID: "mac-studio"
-        )
-        let studioApproval = InboxDecisionItem(
-            id: "dec-dup-studio",
-            threadID: "thr-dup-shared",
-            kind: .approval,
-            title: "Approve signing on Studio",
-            summary: "Confirm key",
-            sourceLabel: "GOAT · mac-studio",
-            ageLabel: "1m",
-            requiresBiometricApproval: true,
-        )
-        let ambiguousItem = InboxDecisionItem(
-            id: "dec-dup-ambig",
-            threadID: "thr-dup-shared",
-            kind: .approval,
-            title: "Ambiguous host approval",
-            summary: "No machine in source",
-            sourceLabel: "GOAT",
-            ageLabel: "2m",
-            requiresBiometricApproval: false,
-        )
-
-        let orderA = WorkspaceSnapshot(
-            accountInitials: base.accountInitials,
-            activeMachine: base.activeMachine,
-            machines: base.machines,
-            bots: base.bots,
-            threads: [threadOnMacBook, threadOnMacStudio],
-            inboxItems: [studioApproval, ambiguousItem],
-            librarySections: []
-        )
-        let orderB = WorkspaceSnapshot(
-            accountInitials: base.accountInitials,
-            activeMachine: base.activeMachine,
-            machines: base.machines,
-            bots: base.bots,
-            threads: [threadOnMacStudio, threadOnMacBook],
-            inboxItems: [studioApproval, ambiguousItem],
-            librarySections: []
-        )
-
-        let inboxVM = InboxViewModel()
-        for snap in [orderA, orderB] {
-            XCTAssertEqual(
-                inboxVM.resolvedMachineID(for: studioApproval, in: snap),
-                "mac-studio",
-                "Duplicate threadID must disambiguate to mac-studio regardless of thread array order"
-            )
-            XCTAssertEqual(
-                inboxVM.resolveThreadOpen(for: studioApproval, in: snap),
-                .resolved(threadID: "thr-dup-shared", machineID: "mac-studio")
-            )
-
-            inboxVM.selectedMachineID = "macbookpro2"
-            XCTAssertEqual(
-                inboxVM.filteredItems(from: [studioApproval], in: snap),
-                [],
-                "mac-studio approval must NOT appear under macbookpro2 in either thread order"
-            )
-            inboxVM.selectedMachineID = "mac-studio"
-            XCTAssertEqual(
-                inboxVM.filteredItems(from: [studioApproval], in: snap).map(\.id),
-                ["dec-dup-studio"]
-            )
-            inboxVM.selectedMachineID = nil
-
-            // Ambiguous duplicate threadID with no host in sourceLabel MUST fail closed (nil / .ambiguous)
-            XCTAssertNil(inboxVM.resolvedMachineID(for: ambiguousItem, in: snap))
-            if case .ambiguous(let msg) = inboxVM.resolveThreadOpen(for: ambiguousItem, in: snap) {
-                XCTAssertTrue(msg.contains("multiple machines"))
-            } else {
-                XCTFail("Ambiguous duplicate threadID must not guess host by array order")
-            }
-        }
-
-        // Duplicate machine display names ("Studio" on IDs A and B) + disjoint third machine ("Third", ID C)
+    func testCGateR3Fix_InboxDuplicateThreadIDAcrossHostsUsesTheItemsMachine() {
         let machineA = MachineSummary(id: "env-a", name: "Studio", transportLabel: "Direct LAN", status: .online, activeThreadCount: 1)
         let machineB = MachineSummary(id: "env-b", name: "Studio", transportLabel: "Tailscale Direct", status: .online, activeThreadCount: 1)
-        let machineC = MachineSummary(id: "env-c", name: "Third", transportLabel: "Pen Relay", status: .online, activeThreadCount: 0)
         let threadA = ThreadSummary(id: "thr-ab", title: "A", projectName: "goat", machineName: "Studio", previewText: "", runState: .idle, unreadCount: 0, isPinned: false, machineID: "env-a")
         let threadB = ThreadSummary(id: "thr-ab", title: "B", projectName: "goat", machineName: "Studio", previewText: "", runState: .idle, unreadCount: 0, isPinned: false, machineID: "env-b")
-        let sameNameItem = InboxDecisionItem(id: "dec-same-name", threadID: "thr-ab", kind: .approval, title: "Studio approval", summary: "Verify", sourceLabel: "GOAT · Studio", ageLabel: "1m", requiresBiometricApproval: false)
-        let disjointSourceItem = InboxDecisionItem(id: "dec-disjoint", threadID: "thr-ab", kind: .approval, title: "Third approval", summary: "Verify", sourceLabel: "GOAT · Third", ageLabel: "1m", requiresBiometricApproval: false)
-
-        let machinesAB = WorkspaceSnapshot(accountInitials: "J", activeMachine: machineA, machines: [machineA, machineB, machineC], bots: [], threads: [threadA, threadB], inboxItems: [sameNameItem, disjointSourceItem], librarySections: [])
-        let machinesBA = WorkspaceSnapshot(accountInitials: "J", activeMachine: machineB, machines: [machineB, machineA, machineC], bots: [], threads: [threadA, threadB], inboxItems: [sameNameItem, disjointSourceItem], librarySections: [])
-
-        for snap in [machinesAB, machinesBA] {
-            // Same display name across A/B must fail closed identically in BOTH machine orders
-            XCTAssertNil(inboxVM.resolvedMachineID(for: sameNameItem, in: snap))
-            if case .ambiguous = inboxVM.resolveThreadOpen(for: sameNameItem, in: snap) {} else {
-                XCTFail("Duplicate machine display name 'Studio' across IDs A/B must be ambiguous in both machine orders")
-            }
+        let onB = InboxDecisionItem(id: "dec-b", threadID: "thr-ab", kind: .approval, title: "Approve on B", summary: "", requiresBiometricApproval: false, machineID: "env-b")
+        let inboxVM = InboxViewModel()
+        for threads in [[threadA, threadB], [threadB, threadA]] {
+            let snap = WorkspaceSnapshot(accountInitials: "J", activeMachine: machineA, machines: [machineA, machineB], bots: [], threads: threads, inboxItems: [onB], librarySections: [])
+            XCTAssertEqual(inboxVM.resolvedMachineID(for: onB, in: snap), "env-b")
+            XCTAssertEqual(inboxVM.resolveThreadOpen(for: onB, in: snap), .resolved(threadID: "thr-ab", machineID: "env-b"))
             inboxVM.selectedMachineID = "env-a"
-            XCTAssertEqual(inboxVM.filteredItems(from: [sameNameItem], in: snap), [])
+            XCTAssertEqual(inboxVM.filteredItems(from: [onB], in: snap), [])
             inboxVM.selectedMachineID = "env-b"
-            XCTAssertEqual(inboxVM.filteredItems(from: [sameNameItem], in: snap), [])
+            XCTAssertEqual(inboxVM.filteredItems(from: [onB], in: snap).map(\.id), ["dec-b"])
             inboxVM.selectedMachineID = nil
-
-            // Disjoint source "Third" (env-c) against linked {env-a, env-b} must fail closed rather than resolve env-c
-            XCTAssertNil(inboxVM.resolvedMachineID(for: disjointSourceItem, in: snap))
-            if case .ambiguous = inboxVM.resolveThreadOpen(for: disjointSourceItem, in: snap) {} else {
-                XCTFail("Disjoint source 'Third' against linked hosts {env-a, env-b} must be ambiguous")
-            }
         }
-
-        // Mixed ID + display-name collision: id="mac-studio" (name="mac-studio") vs id="paired-mac-studio" (name="mac-studio")
-        let studioPrimary = MachineSummary(id: "mac-studio", name: "mac-studio", transportLabel: "Direct LAN", status: .online, activeThreadCount: 1)
-        let studioPaired = MachineSummary(id: "paired-mac-studio", name: "mac-studio", transportLabel: "Pen Relay", status: .online, activeThreadCount: 1)
-        let tPrimary = ThreadSummary(id: "thr-mixed", title: "P", projectName: "goat", machineName: "mac-studio", previewText: "", runState: .idle, unreadCount: 0, isPinned: false, machineID: "mac-studio")
-        let tPaired = ThreadSummary(id: "thr-mixed", title: "Q", projectName: "goat", machineName: "mac-studio", previewText: "", runState: .idle, unreadCount: 0, isPinned: false, machineID: "paired-mac-studio")
-        let mixedItem = InboxDecisionItem(id: "dec-mixed", threadID: "thr-mixed", kind: .approval, title: "Mixed collision", summary: "Verify", sourceLabel: "GOAT · mac-studio", ageLabel: "1m", requiresBiometricApproval: false)
-
-        for machinesOrder in [[studioPrimary, studioPaired], [studioPaired, studioPrimary]] {
-            for threadsOrder in [[tPrimary, tPaired], [tPaired, tPrimary]] {
-                let snap = WorkspaceSnapshot(accountInitials: "J", activeMachine: machinesOrder[0], machines: machinesOrder, bots: [], threads: threadsOrder, inboxItems: [mixedItem], librarySections: [])
-                XCTAssertNil(inboxVM.resolvedMachineID(for: mixedItem, in: snap), "Mixed ID+name collision must be ambiguous across all 4 permutations")
-                if case .ambiguous = inboxVM.resolveThreadOpen(for: mixedItem, in: snap) {} else {
-                    XCTFail("Mixed ID+name collision must return .ambiguous across all 4 permutations")
-                }
-                inboxVM.selectedMachineID = "mac-studio"
-                XCTAssertEqual(inboxVM.filteredItems(from: [mixedItem], in: snap), [])
-                inboxVM.selectedMachineID = "paired-mac-studio"
-                XCTAssertEqual(inboxVM.filteredItems(from: [mixedItem], in: snap), [])
-                inboxVM.selectedMachineID = nil
-            }
-        }
+        XCTAssertEqual(inboxMachineKey(for: onB, machines: [machineA, machineB]).label, "Studio")
+        XCTAssertEqual(inboxMachineKey(for: onB, machines: []).label, "env-b", "an unknown machine reads as its id, as in RN")
     }
 
     // MARK: - 4. Visual Verification Snapshot Generator (8 PNGs: 4 Tabs x Light/Dark @ 393x852pt 2x)

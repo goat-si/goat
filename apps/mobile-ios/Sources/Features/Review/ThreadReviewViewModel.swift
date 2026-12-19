@@ -230,7 +230,22 @@ public final class ThreadReviewViewModel {
     }
 
     public var openPullRequestRoute: GoatRoute? {
-        ThreadGitPullRequestRouting.route(thread: thread, status: gitStatus)
+        ThreadGitPullRequestRouting.route(
+            thread: thread,
+            status: gitStatus,
+            projectIdOverride: resolvedProjectId
+        )
+    }
+
+    private var fallbackProjectId: String?
+
+    private var resolvedProjectId: String? {
+        for candidate in [gitStatus?.pr?.projectId, gitStatus?.projectId, fallbackProjectId] {
+            if let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+                return trimmed
+            }
+        }
+        return nil
     }
 
     /// Hides the `View PR` quick action until `.pullRequest` is registered (P7T2a-02), and hides
@@ -306,6 +321,12 @@ public final class ThreadReviewViewModel {
             environmentLabel = snapshot.environmentLabel
             hasLoadedOnce = true
             errorMessage = nil
+            if resolvedProjectId == nil,
+               let chromeProjectId = try? await client.loadThreadChrome(threadID: thread.threadId).projectId?
+                   .trimmingCharacters(in: .whitespacesAndNewlines),
+               !chromeProjectId.isEmpty {
+                fallbackProjectId = chromeProjectId
+            }
         } catch is CancellationError {
             return
         } catch {
@@ -473,7 +494,7 @@ public final class ThreadReviewViewModel {
         case .runPull:
             guard gitStatus?.capabilities.canWriteSourceControl == true else {
                 feedbackStore.recordFailure(
-                    title: "Pull failed",
+                    title: ThreadGitActionFeedbackStore.defaultFailureTitle,
                     description: ThreadGitActionsLogic.readOnlySourceControlReason,
                     for: thread
                 )
@@ -481,7 +502,7 @@ public final class ThreadReviewViewModel {
             }
             guard gitStatus?.capabilities.gitPullSupported == true else {
                 feedbackStore.recordFailure(
-                    title: "Pull failed",
+                    title: ThreadGitActionFeedbackStore.defaultFailureTitle,
                     description: ThreadGitActionsLogic.pullUnavailableHint,
                     for: thread
                 )
@@ -489,17 +510,26 @@ public final class ThreadReviewViewModel {
             }
             isRunningGitAction = true
             defer { isRunningGitAction = false }
+            let token = feedbackStore.beginRunning(label: "Pulling latest changes", for: thread)
             do {
                 let outcome = try await client.pullThreadGitBranch(thread: thread)
                 gitStatus = outcome.updatedStatus
-                feedbackStore.dismiss(for: thread)
+                let title = outcome.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+                feedbackStore.recordSuccess(
+                    title: title.isEmpty ? "Pulled latest" : title,
+                    description: outcome.description,
+                    prUrl: outcome.prURL,
+                    for: thread,
+                    actionToken: token
+                )
             } catch is CancellationError {
-                return
+                feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
             } catch {
                 feedbackStore.recordFailure(
-                    title: "Pull failed",
+                    title: ThreadGitActionFeedbackStore.defaultFailureTitle,
                     description: error.localizedDescription,
-                    for: thread
+                    for: thread,
+                    actionToken: token
                 )
             }
         case .runAction:
@@ -514,20 +544,35 @@ public final class ThreadReviewViewModel {
             }
             isRunningGitAction = true
             defer { isRunningGitAction = false }
+            let token = feedbackStore.beginRunning(
+                label: ThreadGitActionFeedbackStore.runningLabel(for: action),
+                for: thread
+            )
             do {
                 let outcome = try await client.runThreadGitAction(
                     thread: thread,
-                    input: ThreadGitActionRequest(action: action)
+                    input: ThreadGitActionRequest(action: action),
+                    onProgress: { [feedbackStore, thread] event in
+                        feedbackStore.applyProgressEvent(event, for: thread, actionToken: token)
+                    }
                 )
                 gitStatus = outcome.updatedStatus
-                feedbackStore.dismiss(for: thread)
+                let title = outcome.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+                feedbackStore.recordSuccess(
+                    title: title.isEmpty ? "Source control updated" : title,
+                    description: outcome.description,
+                    prUrl: outcome.prURL,
+                    for: thread,
+                    actionToken: token
+                )
             } catch is CancellationError {
-                return
+                feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
             } catch {
                 feedbackStore.recordFailure(
-                    title: "\(quick.label) failed",
+                    title: ThreadGitActionFeedbackStore.defaultFailureTitle,
                     description: error.localizedDescription,
-                    for: thread
+                    for: thread,
+                    actionToken: token
                 )
             }
         }

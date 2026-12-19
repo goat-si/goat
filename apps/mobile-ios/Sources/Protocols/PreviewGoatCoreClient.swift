@@ -49,6 +49,8 @@ public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sen
     let prV2State = PreviewPullRequestV2Backing()
     let reviewAndGit = PreviewReviewAndGitBacking()
     let mediaStudioBacking = PreviewMediaStudioClient()
+    let newTask = PreviewNewTaskBacking()
+    let backgroundWork = PreviewBackgroundWorkBacking()
     var previewChannelSnapshot: SettingsBotChannelsSnapshot = .available(computer: "Studio", connections: [
         .init(id: "slack", platform: .slack, name: "Slack", status: "connected"),
     ])
@@ -163,7 +165,7 @@ public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sen
             let remainingThreads = snapshot.threads.filter { $0.machineID != id && $0.machineName != removedName }
             page2Threads = page2Threads.filter { $0.machineID != id && $0.machineName != removedName }
             let remainingThreadIDs = Set((remainingThreads + page2Threads).map(\.id))
-            let remainingBots = snapshot.bots.filter { $0.machineName != removedName && $0.machineName != id }
+            let remainingBots = snapshot.bots.filter { $0.machineID != id }
             let remainingInbox = snapshot.inboxItems.filter { remainingThreadIDs.contains($0.threadID) }
             let active = snapshot.activeMachine?.id == id ? remaining.first : snapshot.activeMachine
             snapshot = copySnapshot(
@@ -220,7 +222,7 @@ public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sen
             let threadID = "thr-\(bot.id)-\(snapshot.threads.count + 1)"
             let title = String(trimmed.prefix(48))
             let thread = PreviewThreadRecord(
-                environmentID: bot.machineName, threadID: threadID, projectID: PreviewGoatCoreFixtures.goatProjectID,
+                environmentID: bot.machineID, threadID: threadID, projectID: PreviewGoatCoreFixtures.goatProjectID,
                 title: title, status: .working, isOwnedAgent: bot.isOwnedAgent, updatedAtMs: PreviewGoatCoreFixtures.agoMs(0)
             ).summary(projects: PreviewGoatCoreFixtures.sampleProjects, machines: snapshot.machines)
             snapshot = copySnapshot(threads: [thread] + snapshot.threads)

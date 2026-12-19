@@ -97,7 +97,14 @@ public struct InboxRoutes {
                 navigator.openSettings(route)
             },
             openThread: { threadID, machineID in
-                workspace.openThread(id: threadID, machineID: machineID)
+                // RN opens the request's own thread ref (item.ref). WorkspaceViewModel.openThread swaps a machine id
+                // it does not list for another machine holding the same thread id, so the scoped ref goes straight
+                // to the navigator.
+                guard let machineID, !machineID.isEmpty else {
+                    workspace.openThread(id: threadID)
+                    return
+                }
+                navigator.selectDetail(.thread(.existing(GoatThreadRef(environmentId: machineID, threadId: threadID))))
             },
             machineFilterID: { workspace.fleetUI.selectedEnvironmentId },
             answerUserInput: { decisionID, answers in

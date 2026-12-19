@@ -2387,3 +2387,43 @@ async fn native_channel_tools_follow_the_host_switch_and_reject_other_scopes_ove
         env.shutdown().await;
     }
 }
+
+/// Regression guard for the #6416 stack overflow: `bot.create` over MCP is the deepest command
+/// chain in this file (MCP handler, command admission, bot roster edit, the bot's first thread).
+/// It runs on a thread with an explicit 2 MiB stack, the default test-thread size, so a frame on
+/// that chain that grows past it fails here even where `RUST_MIN_STACK` raises the default.
+#[test]
+fn bot_create_over_mcp_fits_a_two_mib_stack() {
+    std::thread::Builder::new()
+        .name("bot-create-2mib".into())
+        .stack_size(2 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime")
+                .block_on(async {
+                    let env = TestEnv::start().await;
+                    let (tid, token) = env
+                        .start_thread("stack-guard", RuntimeMode::FullAccess)
+                        .await;
+                    let (_, created) = goat_call_with_bot_write_approval(
+                        &env,
+                        &tid,
+                        &token,
+                        "bot.create",
+                        json!({
+                            "name": "Stack Guard Bot",
+                            "purpose": "Stack guard",
+                            "clientRequestId": "stack-guard-bot"
+                        }),
+                    )
+                    .await;
+                    assert_eq!(created["status"], "ok", "{created}");
+                    env.shutdown().await;
+                });
+        })
+        .expect("spawn the 2 MiB thread")
+        .join()
+        .expect("bot.create over MCP failed on a 2 MiB stack");
+}

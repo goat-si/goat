@@ -230,6 +230,19 @@ pub fn failed_filter(filters: &[StoredWebhookFilter], req: &PendingWebhook) -> O
             .is_some_and(|v| matches_scalar(filter, &v))
     })
 }
+/// [failed_filter] over a JSON event payload (filter paths read it as the body).
+pub fn failed_payload_filter(filters: &[StoredWebhookFilter], payload: &Value) -> Option<usize> {
+    let req = PendingWebhook {
+        delivery_id: String::new(),
+        webhook_id: String::new(),
+        body: serde_json::to_vec(payload).unwrap_or_default(),
+        headers: std::collections::BTreeMap::new(),
+        path: String::new(),
+        query: String::new(),
+        received_at_ms: 0,
+    };
+    failed_filter(filters, &req)
+}
 fn neutralize(input: &str) -> String {
     use std::sync::OnceLock;
     static RE: OnceLock<regex::Regex> = OnceLock::new();

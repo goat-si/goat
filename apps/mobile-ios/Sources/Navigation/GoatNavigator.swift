@@ -13,7 +13,8 @@ public enum WorkspaceSlot: Hashable, Sendable {
 /// stack, the way react-native-screens nests pushes inside a presented modal.
 public struct GoatPresentedLayer: Identifiable, Hashable, Sendable {
     public let id: UUID
-    public let root: GoatRoute
+    /// Replaced in place when a link refills the open form (RN `REPLACE_PARAMS`), so the sheet stays presented.
+    public internal(set) var root: GoatRoute
     public var path: [GoatRoute]
 
     init(root: GoatRoute) {
@@ -61,9 +62,34 @@ public final class GoatNavigator {
     public private(set) var mountedSlots: [WorkspaceSlot] = [.tab(.bots)]
     /// Card routes above the workspace. On iPad split these fill the detail column.
     public var path: [GoatRoute] = [] {
-        didSet { rememberDetail() }
+        didSet {
+            // A stack pop the NavigationStack binding writes is refused while a guarded route would go.
+            if removesGuardedRoute(path: path, presentations: presentations, from: oldValue, presentations) {
+                path = oldValue
+                return
+            }
+            rememberDetail()
+        }
     }
-    public var presentations: [GoatPresentedLayer] = []
+    public var presentations: [GoatPresentedLayer] = [] {
+        didSet {
+            if removesGuardedRoute(path: path, presentations: presentations, from: path, oldValue) {
+                presentations = oldValue
+            }
+        }
+    }
+    /// RN `beforeRemove` (`NewTaskContextPickerScreens.tsx:430-460`): returns true for a route that must stay
+    /// on screen right now (a branch checkout in flight). Every navigation that would drop such a route from the
+    /// root path or any presented stack is refused as a whole, before any state changes.
+    @ObservationIgnored public var removalGuard: (@MainActor (GoatRoute) -> Bool)?
+    /// The URL schemes `open(url:)` takes: the ones this build registers (`GoatDeepLink.appSchemes`).
+    @ObservationIgnored public var linkSchemes: Set<String> = GoatDeepLink.appSchemes
+    /// Receives `goat2://new?prompt=...` links (RN `usePromptLinkResolver`). Links that arrive before a handler is
+    /// installed wait in `pendingPromptLink` and are delivered when it is set.
+    @ObservationIgnored public var promptLinkHandler: (@MainActor (Result<NewThreadLink, PromptLinkError>) -> Void)? {
+        didSet { deliverPendingPromptLink() }
+    }
+    @ObservationIgnored public internal(set) var pendingPromptLink: Result<NewThreadLink, PromptLinkError>?
     /// True when the window shows the workspace in columns (iPad split). Set by the shell from its layout rule.
     public var usesColumns = false
     /// The Settings page the Settings tab opens beside its list in columns when it has none remembered
@@ -128,6 +154,7 @@ public final class GoatNavigator {
     @discardableResult
     public func selectDetail(_ route: GoatRoute) -> Bool {
         guard ensureDrawable(route) else { return false }
+        guard !removesGuardedRoute(path: [route], presentations: [], from: path, presentations) else { return false }
         let tab = Self.workspaceTab(of: route.name)
         // RN `workspaceDetailState` rebuilds the root stack as Home + the page, so open sheets close
         // (`workspace-detail-selection.ts:220-236`).
@@ -145,6 +172,7 @@ public final class GoatNavigator {
     public func openSettings(_ page: GoatRoute) -> Bool {
         precondition(page.name.isSettingsPage, "openSettings takes a Settings page, got \(page.name.rawValue)")
         guard ensureDrawable(page) else { return false }
+        guard !removesGuardedRoute(path: [page], presentations: [], from: path, presentations) else { return false }
         presentations = []
         isSettingsOpen = true
         mount(.settings)
@@ -166,6 +194,7 @@ public final class GoatNavigator {
     @discardableResult
     func showTab(_ tab: WorkspaceTab, force: Bool) -> Bool {
         guard force || isSettingsOpen || selectedTab != tab else { return false }
+        guard !removesGuardedRoute(path: [], presentations: presentations, from: path, presentations) else { return false }
         effects.dismissKeyboard()
         isSettingsOpen = false
         selectedTab = tab
@@ -190,6 +219,7 @@ public final class GoatNavigator {
     func showSettingsTab(force: Bool) -> Bool {
         guard ensureDrawable(.settings) else { return false }
         guard force || !isSettingsOpen else { return false }
+        guard !removesGuardedRoute(path: [], presentations: presentations, from: path, presentations) else { return false }
         effects.dismissKeyboard()
         isSettingsOpen = true
         mount(.settings)
@@ -233,6 +263,7 @@ public final class GoatNavigator {
     }
 
     public func popToWorkspace() {
+        guard !removesGuardedRoute(path: [], presentations: [], from: path, presentations) else { return }
         presentations = []
         path = []
     }

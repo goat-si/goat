@@ -39,7 +39,7 @@ final class PreviewThreadShapeTests: XCTestCase {
             thread: GoatThreadRef(environmentId: "mac-studio", threadId: "thr-ios-scaffold"))
         XCTAssertFalse(linked.isEmpty)
         let none = try await client.loadThreadLinkedPullRequests(
-            thread: GoatThreadRef(environmentId: "mac-studio", threadId: "thr-keychain"))
+            thread: GoatThreadRef(environmentId: "macbookpro2", threadId: "thr-pen-route"))
         XCTAssertEqual(none, [], "a thread with no links never borrows another thread's")
     }
 }

@@ -306,9 +306,10 @@ final class S12PullRequestsTests: XCTestCase {
         let workspace = WorkspaceViewModel(client: PreviewGoatCoreClient(), identity: .preview)
         GoatAppDestinations.register(into: workspace.navigator.registry, workspace: workspace)
 
-        XCTAssertFalse(
+        // S8c registers the New thread draft, so Work on PR and the AI helpers that open a draft are reachable.
+        XCTAssertTrue(
             PullRequestThreadNavigationHelper.canDrawDraft(navigator: workspace.navigator),
-            "Draft threads are unregistered on trunk; Work on PR / AI helpers must gate on canDraw(.thread(.draft))"
+            "Work on PR / AI helpers gate on canDraw(.thread(.draft)), which S8c registers"
         )
         XCTAssertTrue(
             PullRequestThreadNavigationHelper.canDrawExisting(
@@ -500,5 +501,92 @@ final class S12PullRequestsTests: XCTestCase {
         XCTAssertNil(missing)
         XCTAssertEqual(missingSeeker.targetNotFoundPath, "ghost.swift")
         XCTAssertNil(missingSeeker.lastResolvedTarget)
+    }
+
+    func testPreviewDemoThreadsExposeOpenPRDraftInStackAndStackedMerge() async throws {
+        let client = PreviewGoatCoreClient()
+
+        // 1. Thread with an open PR on its branch (thr-keychain -> #6528, ready 2-layer stack)
+        let openRef = GoatThreadRef(environmentId: "mac-studio", threadId: "thr-keychain")
+        let openGit = try await client.loadThreadGitStatus(thread: openRef)
+        XCTAssertEqual(openGit.pr?.number, 6528)
+        XCTAssertEqual(openGit.pr?.state, "open")
+        XCTAssertEqual(openGit.pr?.url, "https://github.com/goat-si/goat/pull/6528")
+        let openMenu = ThreadGitActionsLogic.buildMenuItems(status: openGit, isBusy: false)
+        XCTAssertEqual(openMenu.first(where: { $0.id == .pr })?.kind, .openPR)
+        XCTAssertEqual(openMenu.first(where: { $0.id == .pr })?.label, "View PR")
+
+        let openChrome = try await client.loadThreadChrome(threadID: "thr-keychain")
+        XCTAssertEqual(openChrome.gitStatus?.openChangeRequest?.number, 6528)
+        XCTAssertEqual(openChrome.gitStatus?.openChangeRequest?.url, "https://github.com/goat-si/goat/pull/6528")
+
+        let openLinks = try await client.loadThreadLinkedPullRequests(thread: openRef)
+        XCTAssertEqual(openLinks.first?.number, 6528)
+        XCTAssertEqual(openLinks.first?.isDraft, false)
+
+        let parsedOpenRoute = try XCTUnwrap(PullRequestLinkParser.route(
+            fromURL: "https://github.com/goat-si/goat/pull/6528", environmentId: "mac-studio", projectId: "", threadId: "thr-keychain"
+        ))
+        guard case .pullRequest(let envId, let projectId, let repo, let num, let host, let tid, let navUrl) = parsedOpenRoute else {
+            return XCTFail("Expected .pullRequest route")
+        }
+        let urlTarget = GoatPullRequestTarget(environmentId: envId, projectId: projectId, repository: repo, number: num, host: host, threadId: tid, navigationUrl: navUrl)
+        let openDetail = try await client.loadPullRequestDetailV2(target: urlTarget)
+        let loadedOpenStack = try await client.loadPullRequestStack(target: urlTarget)
+        let openStack = try XCTUnwrap(loadedOpenStack)
+        let updatedLabels = try await client.setPullRequestLabels(target: urlTarget, labels: ["docs"], applied: true)
+        XCTAssertTrue(updatedLabels.contains(where: { $0.name == "docs" }))
+        let stackEval = PullRequestStackMergeEvaluator.evaluate(
+            stack: openStack, number: openDetail.entry.number, singular: openDetail.entry.changeRequestSingular,
+            supportsStackActions: openDetail.capabilities.supportsStackActions, isStackLoaded: true, stackLoadError: nil
+        )
+        XCTAssertNil(stackEval.blockedReason, "Open PR #6528 stack must be ready for stacked merge")
+        XCTAssertEqual(stackEval.layers.map(\.number), [6524, 6528])
+        XCTAssertEqual(stackEval.heads.count, 2)
+
+        // 2. Thread with a draft PR in a stack (thr-ci-nightly -> #6540)
+        let draftRef = GoatThreadRef(environmentId: "cc-linux-01", threadId: "thr-ci-nightly")
+        let draftGit = try await client.loadThreadGitStatus(thread: draftRef)
+        XCTAssertEqual(draftGit.pr?.number, 6540)
+        XCTAssertEqual(draftGit.pr?.state, "open")
+        XCTAssertEqual(draftGit.pr?.url, "https://github.com/goat-si/pen/pull/6540")
+        let draftMenu = ThreadGitActionsLogic.buildMenuItems(status: draftGit, isBusy: false)
+        XCTAssertEqual(draftMenu.first(where: { $0.id == .pr })?.kind, .openPR)
+
+        let draftChrome = try await client.loadThreadChrome(threadID: "thr-ci-nightly")
+        XCTAssertEqual(draftChrome.gitStatus?.openChangeRequest?.number, 6540)
+
+        let draftLinks = try await client.loadThreadLinkedPullRequests(thread: draftRef)
+        XCTAssertEqual(draftLinks.first?.number, 6540)
+        XCTAssertEqual(draftLinks.first?.isDraft, true)
+        XCTAssertEqual(draftLinks.first?.stack, PullRequestStackPosition(position: 2, total: 2))
+
+        let draftTarget = GoatPullRequestTarget(
+            environmentId: "cc-linux-01", projectId: "", repository: "goat-si/pen", number: 6540
+        )
+        let draftDetail = try await client.loadPullRequestDetailV2(target: draftTarget)
+        XCTAssertTrue(draftDetail.entry.isDraft)
+        let loadedDraftStack = try await client.loadPullRequestStack(target: draftTarget)
+        let draftStack = try XCTUnwrap(loadedDraftStack)
+        XCTAssertEqual(draftStack.layers.map(\.number), [6538, 6540])
+        XCTAssertEqual(draftStack.layers.last?.isDraft, true)
+    }
+
+    func testPRSearchSurfacesUseNativeSearchableInsteadOfInlineSearchField() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/Features/PullRequests")
+        for filename in [
+            "PullRequestsView.swift",
+            "PullRequestReviewersView.swift",
+            "PullRequestLabelsView.swift",
+            "PullRequestFilterSearchView.swift",
+        ] {
+            let source = try String(contentsOf: root.appendingPathComponent(filename), encoding: .utf8)
+            XCTAssertFalse(source.contains("GoatSearchField("), "\(filename) must use native .searchable (P6G4-14)")
+            XCTAssertTrue(source.contains(".searchable("), "\(filename) must attach .searchable (P6G4-14)")
+        }
     }
 }

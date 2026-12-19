@@ -53,10 +53,41 @@
    `openChangeRequest: navigator.canOpen(.pullRequest) ? { url in guard let route = PullRequestLinkParser.route(fromURL: url, environmentId: ref.environmentId, projectId: "", threadId: ref.threadId) else { return false }; return navigator.navigate(route) } : nil`
 3. **Thread rows PR badge (Threads lane — `Features/Threads/ThreadsDestinations.swift` + `ThreadRowView.swift`):** Add `openPullRequests: (@MainActor (ThreadSummary) -> Void)?` gated on `navigator.canOpen(.pullRequest)` / `navigator.canOpen(.threadPullRequests)` routing single PR to `.pullRequest(...)` and stacked/multiple PRs to `.threadPullRequests(ref)`.
 
+## Follow-up PR (`goat2_nt_ios_s12_pr_followup`, cut from `49640fb07a`)
+
+- **Preview demo data (no live calls):**
+  - `thr-keychain` (`mac-studio`): seeded branch `goat2_nt_ios_s12_pull_requests` with open PR `#6528` (`https://github.com/goat-si/goat/pull/6528`) in `PreviewReviewAndGitBacking`, `PreviewGoatCoreClient+ThreadChrome`, and `PreviewPullRequestV2Backing.threadLinksByThread`, plus a ready 2-open-layer stack (`#6524`, `#6528`) so Git sheet shows `View PR` and PR detail exercises stacked Merge (`Squash stack (2)`).
+  - `thr-ci-nightly` (`cc-linux-01`): seeded branch `feat/cellular-backoff` with draft stacked PR `#6540` (`https://github.com/goat-si/pen/pull/6540`, stack layer 2 of 2 atop `#6538`) across Git status, Thread Chrome, and thread PR links.
+  - Added `PreviewPullRequestV2Backing.canonicalKey(for:)` so PR URL navigation with empty `projectId` (`useOpenPullRequest.ts:26-42` / `PullRequestLinkParser.route(fromURL:)`) resolves detail, stack, guide, diff, and mutations cleanly.
+- **`P6G4-14` closed:** Replaced inline `GoatSearchField` with native `.searchable(...)` across `PullRequestsView`, `PullRequestReviewersView`, `PullRequestLabelsView`, and `PullRequestFilterSearchView`.
+- **`P6G4-15` & `P8B2-04` closed:** Added Light & Dark headless renders for `s12-pr-draft-stack-overview` plus the 4 remaining PR routes (`PullRequestReviewers`, `PullRequestLabels`, `PullRequestInlineComment`, `PullRequestEdit`) in `S12PullRequestsSnapshotTests` (34 Light & Dark 2x PNGs covering all 13 PR routes).
+- **`P8B2-01` (P1) closed:** Treated `.open || .draft` as open across Overview checks/reviewers/branch rows (`PullRequestOverviewContentView`), `PullRequestReviewersView`, `PullRequestDetailViewModel.loadAll()` live checks refresh, and `PullRequestStackMergeEvaluator` so draft stack layers report `"Mark every layer being merged ready for review."` instead of `"Reopen the closed layers"`.
+- **`P8B2-02` (P1) closed:** Disabled the Overview primary Merge button when `detail.autoMergeMethod != nil`, surfaced `"Reconnect to merge"` when disconnected, and added `"Retry stack lookup"` backed by `PullRequestDetailViewModel.reloadStack()` when `stackLoadError != nil && capabilities.supportsStackActions`.
+- **`P8B2-03` (P2) closed:** Added RN's expanded Stack card footer (`"Base: <base>. Open a layer to review it or merge the stack through that layer."`) and replaced remaining hardcoded `"pull request"` labels/prompts with `entry.changeRequestSingular` across `PullRequestOverviewContentView`, `PullRequestDetailView`, and `PullRequestFileScreenView`.
+- **Tests:** Added `S12PullRequestsPass8Tests` covering `P8B2-01..03`, `reloadStack()` recovery from a failing stack lookup, and persisted URL-target label round-trip reads.
+
+## Device Follow-up (`goat2_nt_ios_s12_pr_number_formatting`, cut from `957c5033315`)
+
+- **P1 (PR/line numbers formatted with thousands separators):**
+  - Root cause: PR screens passed string literals interpolating `Int` directly into SwiftUI `LocalizedStringKey` initializers (`.navigationTitle("#\(viewModel.target.number)")`, `Text("#\(target.number) · \(target.repository)")`, `Text("#\(entry.number)")`, etc.), which invokes `NumberFormatter` grouping (`#6,599`, `#6,528 · goat-si/goat`). By contrast, the thread row PR badge (`ThreadPullRequestBadge.swift` -> `ThreadRowView.swift:244` `Text(badge.label)`) and Git sheet rows (`GitOverviewLinkedPullRequestsSection.swift:102` `Text("#\(String(link.number))")`, `ThreadGitActionsLogic.swift:270,526`) pass plain `String` values, bypassing `LocalizedStringKey`.
+  - Fix: Added `PullRequestNumberFormatting` (`numberTag`, `targetSubtitle`, `stackLayerTitle`, `lineRange`, `lineLocation` returning plain `String`) and updated all 12 `LocalizedStringKey` sites across `PullRequestDetailView`, `PullRequestEditView`, `PullRequestLabelsView`, `PullRequestReviewersView`, `PullRequestOverviewContentView`, `PullRequestsComponents`, `ThreadPullRequestsSheetView`, `PullRequestGuideView`, and `PRInlineReviewView`.
+- **P2 (Demo Git created PR `#6599` not in PR V2 Preview backing):**
+  - Coordinated read-only with `PreviewGoatCoreClient+ReviewAndGit.swift:308-332` (`.createPR` / `.commitPushPR` report `#6599`, `https://github.com/goat-si/goat/pull/6599`) without editing that file.
+  - Added `PreviewPullRequestV2Backing+DemoGitPR.swift` and wired `ensureDemoGitCreatedPullRequest(for:reviewAndGit:)` into `PreviewGoatCoreClient+PullRequestsV2.swift`, returning a live-shape `#6599` detail/activity/diff/threads record derived from `reviewAndGit.statusByThread` (while unknown PR numbers like `#9999` still fail with not found).
+- **Tests:** Added `S12PullRequestNumberAndDemoGitTests` covering plain-string builders for numbers > 999, a source-level guard against `LocalizedStringKey` `#\(` / line-number `Int` interpolation across `Features/PullRequests` and `Features/ReviewAndDecisions`, and end-to-end Preview `.createPR` -> `PullRequestLinkParser.route` -> `loadPullRequestDetailV2` / `PullRequestDetailViewModel.loadAll()`.
+
+## Pass-14 & Pass-10 Parity Rows (`goat2_nt_ios_s12_pass14_rows`, cut from `217bd23bea`)
+
+- **`P14C-05`:** Added `Section(PullRequestNumberFormatting.targetSubtitle(number:repository:))` context-menu titles to `PullRequestsComponents.swift` and `ThreadPullRequestsSheetView.swift` matching RN `PullRequestListRow.tsx:68` and `LinkedPullRequestList.tsx:171` (`<Menu title="#number · repository">`), while keeping RN's row-header order `{repository} #{number}` (`PullRequestListRow.tsx:113`, `LinkedPullRequestList.tsx:116-119`).
+- **`P14C-06`:** Updated Stack card rows in `PullRequestOverviewContentView.swift` to show `layer.title ?? layer.headBranch` as the title and `#number · i of n` as the detail (`PullRequestNumberFormatting.stackLayerPrimaryTitle` / `stackLayerDetail`, matching RN `PullRequestStackCard.tsx:68-73`).
+- **`P14C-07`:** Updated `PRReviewRules.reviewSubtitle(number:headSHA:repository:)` in `PRReviewModels.swift` and its call sites (`PullRequestReviewRouteScreens.swift`, `PRInlineReviewSubmitSheet.swift`) to fall back to `#number · repository` when `headSHA` is missing (matching RN `PullRequestReviewSheet.tsx:148`).
+- **`P10O1-05`:** Added `PullRequestMergeButtonPresentation.resolve(...)` and updated `PullRequestOverviewContentView.mergeSplitRow` so conflicting PRs display `"Resolve conflicts to merge"` with `"exclamationmark.triangle.fill"` instead of disabled `"Merge (<method>)"` (matching RN `pullRequestActions.ts:146-147`).
+- **Tests:** Added `S12PullRequestsPass14Tests` covering all four rows (`P14C-05`, `P14C-06`, `P14C-07`, `P10O1-05`).
+
 ## Verification & `NOT RUN:`
 
 - `node scripts/check-discipline.ts origin/goat2_native_ios_trunk HEAD`: 0 findings.
 - `git diff --check origin/goat2_native_ios_trunk -- apps/mobile-ios`: clean.
-- Static `NativeDesignGateTests` regex scan across all 517 Swift sources: 0 violations; every S12-owned file <= 600 lines.
+- Static `NativeDesignGateTests` regex scan across all Swift sources: 0 violations; every S12-owned file <= 600 lines.
 - `NOT RUN:` Local `swift build` / `swift test` (CLT-only Mac; `swift-package` dyld crash in `BuildServerProtocol.framework` — verified via hosted `Native iOS build and tests` workflow on Xcode 27.2).
-- `NOT RUN:` iOS Simulator / Phone Use / `GOAT_SNAPSHOT_DIR` PNG upload (requires Xcode Mac; render command provided in PR #6574 and READY report).
+- `NOT RUN:` iOS Simulator / Phone Use / `GOAT_SNAPSHOT_DIR` PNG upload (requires Xcode Mac; render command provided in PR #6635 and READY report).

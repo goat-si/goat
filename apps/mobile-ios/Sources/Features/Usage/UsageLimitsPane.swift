@@ -178,23 +178,12 @@ struct UsageLimitsPane: View {
     @ViewBuilder
     private func resetCredits(_ account: UsageLimitAccount, _ credits: UsageResetCredits) -> some View {
         let choice = UsageResetCreditChoice.banked(count: credits.availableCount, expiresIn: credits.expiresIn)
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Reset credits")
-                .foregroundStyle(palette.foreground.color)
-            Text(choice.summary)
-                .font(GoatTokens.Typography.caption)
-                .foregroundStyle(palette.foregroundMuted.color)
-            if credits.showsAction {
-                Button(viewModel.resettingAccountID == account.id ? "Using…" : choice.actionLabel) { pendingCredit = account }
-                    .foregroundStyle(palette.foreground.color)
-                    .disabled(credits.actionDisabled(busy: viewModel.resettingAccountID != nil))
-            }
-            if !credits.canManage {
-                Text("This connection cannot manage provider accounts.")
-                    .font(GoatTokens.Typography.caption)
-                    .foregroundStyle(palette.foregroundMuted.color)
-            }
-        }
+        UsageResetCreditsRow(
+            summary: choice.summary,
+            actionLabel: credits.showsAction ? (viewModel.resettingAccountID == account.id ? "Using…" : choice.actionLabel) : nil,
+            actionDisabled: credits.actionDisabled(busy: viewModel.resettingAccountID != nil),
+            canManage: credits.canManage
+        ) { pendingCredit = account }
     }
 
     private func statusColor(_ status: UsageLimitStatus) -> Color {
@@ -280,6 +269,12 @@ struct UsageAccountDetail: View {
                         Button(redeeming ? "Using…" : choice.actionLabel) { confirmingCredit = true }
                             .disabled(credits.actionDisabled(busy: redeeming))
                     }
+                    // UsageLimitsSection.tsx:305-309.
+                    if !credits.canManage {
+                        Text("This connection cannot manage provider accounts.")
+                            .font(GoatTokens.Typography.caption)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                    }
                     if let creditStatus { Text(creditStatus) }
                 }
             }
@@ -294,5 +289,38 @@ struct UsageAccountDetail: View {
             Button("Use credit", action: onRedeem)
             Button("Cancel", role: .cancel) {}
         }
+    }
+}
+
+/// Reset credits for one limit account (RN UsageLimitsSection.tsx:280-308): the summary, the Use action when the
+/// account can spend one, and the manage note.
+struct UsageResetCreditsRow: View {
+    @Environment(\.goatPalette) private var palette
+    let summary: String
+    /// Nil hides the button.
+    let actionLabel: String?
+    let actionDisabled: Bool
+    let canManage: Bool
+    let use: () -> Void
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Reset credits")
+                .foregroundStyle(palette.foreground.color)
+            Text(summary)
+                .font(GoatTokens.Typography.caption)
+                .foregroundStyle(palette.foregroundMuted.color)
+            if let actionLabel {
+                Button(actionLabel, action: use)
+                    .foregroundStyle(palette.foreground.color)
+                    .disabled(actionDisabled)
+            }
+            if !canManage {
+                Text("This connection cannot manage provider accounts.")
+                    .font(GoatTokens.Typography.caption)
+                    .foregroundStyle(palette.foregroundMuted.color)
+            }
+        }
+        // Text shares the row with the button: only the button acts (pass-12, RN runs only the pressed control).
+        .buttonStyle(.settingsRowAction)
     }
 }

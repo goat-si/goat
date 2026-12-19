@@ -22,8 +22,11 @@ import type {
   GenUiTone,
 } from "@goat2/contracts-rs";
 
+// This package builds without DOM or Node types; browser, Electron and Hermes provide this encoder.
+declare const TextEncoder: new () => { encode(input: string): Uint8Array };
+
 const GENUI_PROTOCOL_VERSION = 1;
-const MAX_CARD_CHARS = 65_536;
+const MAX_CARD_BYTES = 65_536;
 const MAX_NODES = 256;
 const MAX_DEPTH = 8;
 const MAX_BINDINGS = 128;
@@ -175,11 +178,16 @@ export function validateGenUiRelativePath(raw: unknown): string {
     normalized.startsWith("/") ||
     normalized.startsWith("//") ||
     lower.startsWith("file:") ||
+    /^[a-z][a-z0-9+.-]*:/.test(lower) ||
     lower.includes("%2e") ||
     lower.includes("%2f") ||
     lower.includes("%5c")
   ) {
     fail("unsafe_path", "relativePath must be workspace-relative");
+  }
+  // "~" and "~user" expand to a home folder in file viewers: never workspace-relative.
+  if (normalized.startsWith("~")) {
+    fail("unsafe_path", "relativePath cannot start with ~");
   }
   if (normalized.length >= 2 && /^[A-Za-z]:/.test(normalized)) {
     fail("unsafe_path", "relativePath cannot specify a drive letter");
@@ -639,8 +647,8 @@ function parseNode(
 
 /** Parses and strictly validates a declarative GenUI interactive card JSON payload (zero-egress, CSP-safe). */
 export function parseGenUiCard(raw: string, options?: { readonly streaming?: boolean }): GenUiParseResult {
-  if (raw.length > MAX_CARD_CHARS) {
-    return { ok: false, code: "payload_too_large", message: `card exceeds ${MAX_CARD_CHARS} chars` };
+  if (new TextEncoder().encode(raw).byteLength > MAX_CARD_BYTES) {
+    return { ok: false, code: "payload_too_large", message: `card exceeds ${MAX_CARD_BYTES} UTF-8 bytes` };
   }
   const trimmed = raw.trim();
   if (trimmed.length === 0) {

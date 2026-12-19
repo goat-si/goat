@@ -7,6 +7,8 @@ struct InboxFocusView: View {
     let item: InboxDecisionItem
     let position: Int
     let total: Int
+    /// RN `thread?.title ?? current.routing.threadTitle ?? "GOAT"` (InboxTabScreen.tsx:1082).
+    let threadLabel: String
     let machineLabel: String
     let queue: [InboxDecisionItem]
     /// Ids of the requests the filters show; Next skips the rest.
@@ -27,7 +29,7 @@ struct InboxFocusView: View {
                 // RN WorkspaceBotGlyph shape="goat" size 18 (InboxTabScreen.tsx:1077).
                 GoatBotGlyphView(size: 18, inkColor: palette.icon.color, eyeColor: palette.screen.color)
                     .accessibilityHidden(true)
-                Text("\(item.threadTitle ?? "GOAT") · \(machineLabel)")
+                Text("\(threadLabel) · \(machineLabel)")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(palette.foregroundMuted.color)
                     .lineLimit(1)

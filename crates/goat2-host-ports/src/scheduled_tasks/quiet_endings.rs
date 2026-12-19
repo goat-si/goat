@@ -87,7 +87,10 @@ pub fn apply_failure_backoff(
             return;
         }
     };
-    if !task.enabled || task.schedule.is_webhook() || (&task.schedule, &task.timing) != fired_with {
+    if !task.enabled
+        || task.schedule.is_event_driven()
+        || (&task.schedule, &task.timing) != fired_with
+    {
         return;
     }
     let failures = consecutive_failures(&task.recent_runs);

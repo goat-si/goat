@@ -1,4 +1,4 @@
-import Foundation
+import SwiftUI
 
 /// One row of the composer `/` menu.
 public struct ComposerSlashCommand: Identifiable, Sendable, Equatable {
@@ -205,5 +205,85 @@ public enum ComposerSlashCommandCatalog {
                   (0xAC00...0xD7A3).contains(scalar.value) else { return character }
             return choseongTable[Int(scalar.value - 0xAC00) / 588]
         })
+    }
+
+    /// Maps a catalog command to a `ComposerTriggerRow` for `ComposerTriggerMenuView` (`kind: .slashCommand`).
+    public static func triggerRow(for command: ComposerSlashCommand) -> ComposerTriggerRow {
+        let action: ComposerTriggerAction
+        switch command.action {
+        case .insert(let text):
+            let trimmed = text.hasSuffix(" ") ? String(text.dropLast()) : text
+            action = .insert(trimmed)
+        case .openModelPicker, .openStatus, .openBoard, .setInteractionMode, .fork, .clear:
+            action = .clearToken(command: command.name)
+        }
+        return ComposerTriggerRow(
+            id: "slash:\(command.name)",
+            section: nil,
+            title: command.label,
+            subtitle: command.description.isEmpty ? nil : command.description,
+            symbol: "terminal",
+            action: action
+        )
+    }
+}
+
+/// Mounts `ComposerTriggerMenuView` above the capsule while a `/` trigger is active at the editor caret
+/// (RN `ComposerCommandPopover.tsx:397-488`, `use-composer-command-menu.ts:155-313`).
+struct ComposerSlashMenu: View {
+    @Bindable var viewModel: ThreadDetailViewModel
+    let cursorUTF16: Int
+    let onOpenStatus: (() -> Void)?
+    let onOpenBoard: (() -> Void)?
+    let onFork: (() -> Void)?
+    let onClear: (() -> Void)?
+    let onApplyCursor: (Int) -> Void
+    @State private var dismissedStart: Int?
+
+    private var trigger: ComposerTrigger? {
+        viewModel.slashTrigger(cursorUTF16: cursorUTF16)
+    }
+
+    private var context: ComposerSlashContext {
+        viewModel.slashContext(
+            canOpenStatus: onOpenStatus != nil,
+            canOpenBoard: onOpenBoard != nil,
+            offersFork: onFork != nil,
+            canClear: onClear != nil && viewModel.connection.phase == .connected,
+            cursorUTF16: cursorUTF16
+        )
+    }
+
+    var body: some View {
+        Group {
+            if let trigger, trigger.rangeStart != dismissedStart {
+                let commands = ComposerSlashCommandCatalog.matches(context, query: trigger.query)
+                ComposerTriggerMenuView(
+                    kind: .slashCommand,
+                    rows: commands.map(ComposerSlashCommandCatalog.triggerRow(for:)),
+                    emptyMessage: composerTriggerEmptyMessage(
+                        kind: .slashCommand,
+                        isLoading: false,
+                        query: trigger.query
+                    ),
+                    onSelect: { row in
+                        guard let command = commands.first(where: { "slash:\($0.name)" == row.id }) else { return }
+                        let applied = viewModel.applySlashCommand(command, cursorUTF16: cursorUTF16)
+                        onApplyCursor(applied.cursorUTF16)
+                        switch applied.action {
+                        case .openStatus?: onOpenStatus?()
+                        case .openBoard?: onOpenBoard?()
+                        case .fork?: onFork?()
+                        case .clear?: onClear?()
+                        default: break
+                        }
+                    },
+                    onDismiss: { dismissedStart = trigger.rangeStart }
+                )
+            }
+        }
+        .onChange(of: trigger?.rangeStart) { _, start in
+            if start != dismissedStart { dismissedStart = nil }
+        }
     }
 }

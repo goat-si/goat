@@ -62,21 +62,42 @@ public enum ComposerMentionSource {
 @MainActor
 @Observable
 final class ComposerMentionSearch {
+    typealias Sleep = @Sendable (Duration) async throws -> Void
+
+    /// RN `COMPOSER_PATH_SEARCH_DEBOUNCE_MS` (`state/queries.ts:108,524`).
+    static let debounceDuration: Duration = .milliseconds(200)
+
     private(set) var candidates: [ComposerTriggerCandidate] = []
     private(set) var isLoading = false
     private(set) var errorMessage: String?
     private var lastQuery: String?
     /// Only the newest load or retry writes results, errors and the loading flag.
     private var generation: UInt64 = 0
+    @ObservationIgnored private let debounceDuration: Duration
+    @ObservationIgnored private let sleep: Sleep
     @ObservationIgnored private let search: @Sendable (String) async throws -> [FileSearchMatchItem]
 
-    init(search: @escaping @Sendable (String) async throws -> [FileSearchMatchItem]) {
+    init(
+        debounceDuration: Duration = ComposerMentionSearch.debounceDuration,
+        sleep: @escaping Sleep = { try await Task.sleep(for: $0) },
+        search: @escaping @Sendable (String) async throws -> [FileSearchMatchItem]
+    ) {
+        self.debounceDuration = debounceDuration
+        self.sleep = sleep
         self.search = search
     }
 
     var canRetry: Bool { errorMessage != nil && lastQuery != nil }
 
     func load(_ query: String?) async {
+        await runLoad(query, debounce: true)
+    }
+
+    func retry() async {
+        await runLoad(lastQuery, debounce: false)
+    }
+
+    private func runLoad(_ query: String?, debounce: Bool) async {
         generation &+= 1
         let current = generation
         lastQuery = query
@@ -89,6 +110,10 @@ final class ComposerMentionSearch {
         }
         isLoading = true
         do {
+            if debounce, debounceDuration > .zero {
+                try await sleep(debounceDuration)
+                guard current == generation, !Task.isCancelled else { return }
+            }
             let matches = try await search(query)
             guard current == generation else { return }
             isLoading = false
@@ -102,10 +127,6 @@ final class ComposerMentionSearch {
             guard !Task.isCancelled else { return }
             errorMessage = error.localizedDescription
         }
-    }
-
-    func retry() async {
-        await load(lastQuery)
     }
 
     func emptyMessage(for trigger: ComposerTrigger) -> String {

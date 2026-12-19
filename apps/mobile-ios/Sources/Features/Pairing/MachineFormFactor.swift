@@ -36,8 +36,9 @@ public enum MachineFormFactor: String, Sendable, Equatable {
 extension FleetMachineSummary {
     /// Maps the native workspace machine into a Machines sheet row. Native statuses map to the RN
     /// connection states (fleetModel.ts:75-95): degraded is still connected, an expired session is an error.
-    /// Counts come from the machine's loaded threads: running threads are "working", threads waiting on an
-    /// approval are "needs you".
+    /// Counts come from the machine's loaded threads (`FleetLoadedThreadCounts`). RN replaces them with the
+    /// core shell summary for machines that are not live (`useFleetMachines.ts:317-366`); that source is not wired
+    /// on iOS yet, and it would replace `counts` here.
     public static func fleet(from machine: MachineSummary, threads: [ThreadSummary]) -> FleetMachineSummary {
         let status: FleetMachineStatus
         switch machine.status {
@@ -50,18 +51,54 @@ extension FleetMachineSummary {
         case .authExpired:
             status = .error
         }
-        let mine = threads.filter { $0.machineID == machine.id }
+        let counts = FleetLoadedThreadCounts(threads: threads, machineID: machine.id)
         return FleetMachineSummary(
             environmentId: machine.id,
             label: machine.name,
             status: status,
-            waitingCount: mine.filter { $0.runState == .needsApproval }.count,
-            runningCount: mine.filter { $0.runState == .running }.count,
+            waitingCount: counts.waiting,
+            runningCount: counts.running,
             displayUrl: machine.hostAddress.isEmpty ? nil : machine.hostAddress
         )
     }
 
     public static func fleet(from machines: [MachineSummary], threads: [ThreadSummary]) -> [FleetMachineSummary] {
         machines.map { fleet(from: $0, threads: threads) }
+    }
+}
+
+/// Waiting and running counts from the threads loaded for one machine, RN `computeFleetActivityCounts`
+/// (`fleetModel.ts:404-436`) over the host's thread status.
+public struct FleetLoadedThreadCounts: Equatable, Sendable {
+    public let waiting: Int
+    public let running: Int
+
+    public init(threads: [ThreadSummary], machineID: String) {
+        var waiting = 0
+        var running = 0
+        for thread in threads where thread.machineID == machineID && !thread.isArchived {
+            switch Self.activity(of: thread.status) {
+            case .waiting: waiting += 1
+            case .running: running += 1
+            case nil: break
+            }
+        }
+        self.waiting = waiting
+        self.running = running
+    }
+
+    enum Activity: Equatable { case waiting, running }
+
+    /// RN `isFleetThreadWaiting` (`fleetModel.ts:370-379`): a pending approval or question waits on you.
+    /// RN `isThreadWorking` (`fleetModel.ts:381-397`, `threadInbox.ts:21-35`): a live or idle runtime is running.
+    /// The list status `waiting` is a run blocked on a child, a held start or an idle runtime
+    /// (`threadListPriority.ts:47-58`), so it counts as running. A guest message (`request`,
+    /// `threadListPriority.ts:44-46`) is not in RN's waiting rule and does not show a live run.
+    static func activity(of status: ThreadListStatus) -> Activity? {
+        switch status {
+        case .approval, .input: .waiting
+        case .working, .waiting: .running
+        case .request, .failed, .limited, .ready: nil
+        }
     }
 }

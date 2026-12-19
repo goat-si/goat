@@ -93,4 +93,98 @@ final class S8SlashCommandCatalogTests: XCTestCase {
             XCTAssertFalse(fixtures.contains(fixture), "Fixture row \(fixture) must not ship")
         }
     }
+
+    // MARK: P8B1-05
+
+    @MainActor
+    func testP8B105DetectsAndAppliesSlashCommandsAtUTF16Caret() async throws {
+        let vm = ThreadDetailViewModel(threadID: "thr-ios-scaffold", machineID: "mac-studio", client: PreviewGoatCoreClient())
+        vm.canOpenSideChat = true
+        await vm.load()
+
+        // Mid-message slash with Hangul + emoji keeps message-start-only commands hidden.
+        vm.draftText = "안녕 😀 / 다음"
+        let bareMidCaret = ("안녕 😀 /" as NSString).length
+        let bareMidContext = vm.slashContext(
+            canOpenStatus: true,
+            canOpenBoard: true,
+            offersFork: true,
+            canClear: true,
+            cursorUTF16: bareMidCaret
+        )
+        XCTAssertFalse(bareMidContext.atMessageStart)
+        XCTAssertEqual(
+            vm.slashSuggestions(bareMidContext, cursorUTF16: bareMidCaret).map(\.name),
+            ["model", "status", "board"]
+        )
+
+        // Picking /model mid-message clears only the token at the caret and returns the new UTF-16 caret.
+        vm.draftText = "안녕 😀 /mo 다음"
+        let midCaret = ("안녕 😀 /mo" as NSString).length
+        let midContext = vm.slashContext(
+            canOpenStatus: true,
+            canOpenBoard: true,
+            offersFork: true,
+            canClear: true,
+            cursorUTF16: midCaret
+        )
+        let midMatches = vm.slashSuggestions(midContext, cursorUTF16: midCaret)
+        XCTAssertEqual(midMatches.map(\.name), ["model"])
+        let modelCommand = try XCTUnwrap(midMatches.first)
+        let midApplied = vm.applySlashCommand(modelCommand, cursorUTF16: midCaret)
+        XCTAssertEqual(vm.draftText, "안녕 😀 다음")
+        XCTAssertEqual(midApplied.cursorUTF16, ("안녕 😀 " as NSString).length)
+        XCTAssertTrue(vm.isModelPickerPresented)
+
+        // Start-of-message slash with trailing text still qualifies for message-start provider commands.
+        vm.isModelPickerPresented = false
+        vm.draftText = "/rev later words"
+        let startCaret = ("/rev" as NSString).length
+        let startContext = vm.slashContext(
+            canOpenStatus: false,
+            canOpenBoard: false,
+            offersFork: true,
+            canClear: true,
+            cursorUTF16: startCaret
+        )
+        XCTAssertTrue(startContext.atMessageStart)
+        let startMatches = vm.slashSuggestions(startContext, cursorUTF16: startCaret)
+        XCTAssertEqual(startMatches.first?.name, "review")
+        let reviewCommand = try XCTUnwrap(startMatches.first)
+        let startApplied = vm.applySlashCommand(reviewCommand, cursorUTF16: startCaret)
+        XCTAssertEqual(vm.draftText, "/review later words")
+        XCTAssertEqual(startApplied.cursorUTF16, ("/review " as NSString).length)
+
+        // A file path token never triggers slash suggestions even when the caret sits before the second slash.
+        vm.draftText = "check /Users/jun/file"
+        let pathCaret = ("check /Users" as NSString).length
+        let pathContext = vm.slashContext(
+            canOpenStatus: true,
+            canOpenBoard: true,
+            offersFork: true,
+            canClear: true,
+            cursorUTF16: pathCaret
+        )
+        XCTAssertTrue(vm.slashSuggestions(pathContext, cursorUTF16: pathCaret).isEmpty)
+    }
+
+    func testP8B105SlashMenuUsesComposerTriggerMenuViewAndRemovesAutocompletePanel() throws {
+        let source = try ComposerSourceScan.composerSources()
+        XCTAssertFalse(
+            source.contains("ComposerAutocompletePanel"),
+            "ComposerAutocompletePanel must be removed once / uses ComposerTriggerMenuView"
+        )
+        XCTAssertTrue(
+            source.contains("ComposerSlashMenu("),
+            "ThreadComposerBarView must mount ComposerSlashMenu"
+        )
+        XCTAssertTrue(
+            source.contains("kind: .slashCommand"),
+            "ComposerSlashMenu must render through ComposerTriggerMenuView with .slashCommand"
+        )
+        let panelURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/Features/Thread/ComposerAutocompletePanel.swift")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: panelURL.path), "ComposerAutocompletePanel.swift must be removed")
+    }
 }

@@ -21,24 +21,28 @@ public enum ThreadFeedSourceResolver {
         return Resolved(source: legacySource(messages, isStreamingActive: isStreamingActive), timingKnown: timed)
     }
 
-    /// The feed's messages take the view model's latest copy (streaming flags, committed text); messages the
-    /// feed does not have yet (optimistic sends) follow it.
+    /// The feed's messages take the view model's latest copy (streaming flags, committed text), keeping the feed message's
+    /// times where that copy has none (the footer formats them, RN `renderMessageEntry.tsx:80`, P10CD-05) and its run, phase,
+    /// checkpoint, artifacts and attachments; messages the feed does not have yet (optimistic sends) follow it.
     static func merge(_ feed: ThreadFeedSource, messages: [ThreadMessageItem]) -> ThreadFeedSource {
         let latestByID = Dictionary(messages.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         var seen = Set<String>()
         var entries: [ThreadFeedSourceEntry] = feed.entries.map { entry in
             guard case .message(let message) = entry else { return entry }
             seen.insert(message.id)
-            guard let latest = latestByID[message.id], latest != message.item else { return entry }
+            let item = (latestByID[message.id] ?? message.item)
+                .withFeedDates(createdAt: message.createdAt, updatedAt: message.updatedAt)
+            guard item != message.item else { return entry }
             return .message(ThreadFeedMessage(
-                item: latest,
+                item: item,
                 runID: message.runID,
                 intent: message.intent,
                 phase: message.phase,
                 createdAt: message.createdAt,
                 updatedAt: message.updatedAt,
                 checkpoint: message.checkpoint,
-                artifacts: message.artifacts
+                artifacts: message.artifacts,
+                attachmentCount: message.attachmentCount
             ))
         }
         let tailDate = feed.entries.last.map(entryDate) ?? Date(timeIntervalSinceReferenceDate: 0)
@@ -255,3 +259,15 @@ public final class ThreadFeedState {
     }
 }
 
+
+extension ThreadMessageItem {
+    /// The item with the feed message's times where it has none of its own; the host's own times stay.
+    func withFeedDates(createdAt: Date, updatedAt: Date) -> ThreadMessageItem {
+        guard self.createdAt == nil || self.updatedAt == nil else { return self }
+        return ThreadMessageItem(
+            id: id, role: role, authorLabel: authorLabel, body: body, timestampLabel: timestampLabel, isStreaming: isStreaming,
+            createdAt: self.createdAt ?? createdAt, updatedAt: self.updatedAt ?? updatedAt, localTime: localTime,
+            toolCalls: toolCalls, diffPreview: diffPreview, inlineApproval: inlineApproval, askRequest: askRequest
+        )
+    }
+}

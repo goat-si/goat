@@ -36,6 +36,8 @@ extension InboxViewModel {
     /// RN togglePendingUserInputOptionSelection (userInputDraft.ts:155-181): a multi-select toggles the option, a
     /// single choice sets it, and either clears the typed answer.
     public func toggleOption(itemID: String, question: InboxQuestion, option: InboxQuestionOption) {
+        // RN disables the options while the answer is being sent (PendingUserInputBody.tsx:110-114).
+        guard !inFlightItemIDs.contains(itemID) else { return }
         let key = Self.draftKey(itemID: itemID, questionID: question.id)
         var current = questionSelections[key] ?? []
         if question.multiSelect {
@@ -49,7 +51,7 @@ extension InboxViewModel {
 
     /// RN setPendingUserInputCustomAnswer (:109-128): non-blank text replaces the selection.
     public func setCustomAnswer(itemID: String, question: InboxQuestion, text: String) {
-        guard question.allowsCustomAnswer else { return }
+        guard question.allowsCustomAnswer, !inFlightItemIDs.contains(itemID) else { return }
         let key = Self.draftKey(itemID: itemID, questionID: question.id)
         customAnswers[key] = text
         if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

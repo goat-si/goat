@@ -68,8 +68,8 @@ public struct PullRequestOverviewContentView: View {
                         HStack(spacing: 10) {
                             PullRequestStatusGlyphView(state: layer.state, isDraft: layer.isDraft, size: 14)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("#\(layer.number) \(layer.title ?? layer.headBranch)").font(GoatTokens.Typography.body).foregroundStyle(palette.foreground.color).lineLimit(1)
-                                Text(layer.headBranch).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color).lineLimit(1)
+                                Text(PullRequestNumberFormatting.stackLayerPrimaryTitle(title: layer.title, headBranch: layer.headBranch)).font(GoatTokens.Typography.body).foregroundStyle(palette.foreground.color).lineLimit(1)
+                                Text(PullRequestNumberFormatting.stackLayerDetail(number: layer.number, position: index + 1, total: stack.layers.count)).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color).goatTabularDigits().lineLimit(1)
                             }
                             Spacer(minLength: 4)
                             if layer.isCurrent {
@@ -84,6 +84,10 @@ public struct PullRequestOverviewContentView: View {
                     }
                     .buttonStyle(.plain).disabled(layer.isCurrent)
                 }
+                hairline
+                Text("Base: \(stack.baseBranch). Open a layer to review it or merge the stack through that layer.")
+                    .font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color)
+                    .padding(.horizontal, GoatTokens.Layout.cardPadding).padding(.vertical, 10)
             }
         }
         .goatCardStyle(palette)
@@ -92,9 +96,10 @@ public struct PullRequestOverviewContentView: View {
     // MARK: - 2. Status & Merge Card Group
 
     private func statusAndMergeGroup(_ detail: PullRequestDetailRecord) -> some View {
+        let isOpen = detail.entry.state == .open || detail.entry.state == .draft
         let hasFailingCheck = detail.checks.contains { $0.conclusion == .failure || $0.conclusion == .cancelled }
-        let fixChecksHandler: (() -> Void)? = (detail.entry.state == .open && hasFailingCheck && canDrawAgentAction) ? {
-            launchAgentAction(prompt: "Fix failing checks on pull request #\(viewModel.target.number) in \(viewModel.target.repository).")
+        let fixChecksHandler: (() -> Void)? = (isOpen && hasFailingCheck && canDrawAgentAction) ? {
+            launchAgentAction(prompt: "Fix failing checks on \(detail.entry.changeRequestSingular) #\(viewModel.target.number) in \(viewModel.target.repository).")
         } : nil
 
         return VStack(alignment: .leading, spacing: 0) {
@@ -117,7 +122,8 @@ public struct PullRequestOverviewContentView: View {
         let approved = reviewers.filter { $0.reviewState == "APPROVED" }.count
         let changes = reviewers.filter { $0.reviewState == "CHANGES_REQUESTED" }.count
         let pending = reviewers.filter { $0.isRequested && $0.reviewState == nil }.count
-        let canRequest = viewModel.canWrite && detail.capabilities.requestReviewers && detail.entry.state == .open
+        let isOpen = detail.entry.state == .open || detail.entry.state == .draft
+        let canRequest = viewModel.canWrite && detail.capabilities.requestReviewers && isOpen
         let summary = changes > 0 ? "\(changes) requested changes" : (approved > 0 ? "\(approved) approved" : (pending > 0 ? "\(pending) requested" : "No reviewers"))
 
         return VStack(alignment: .leading, spacing: 0) {
@@ -178,9 +184,10 @@ public struct PullRequestOverviewContentView: View {
         case .behind: ("arrow.triangle.branch", palette.warning.color, detail.behindBy > 0 ? "Branch (\(detail.behindBy) behind)" : "Branch")
         case .blocked, .unknown: ("arrow.triangle.branch", palette.iconMuted.color, "Branch")
         }
-        let canUpdate = viewModel.canWrite && entry.state == .open && !detail.capabilities.allowedUpdateMethods.isEmpty && (entry.mergeability == .behind || detail.behindBy > 0)
-        let canResolveConflicts = entry.state == .open && entry.mergeability == .conflicting && canDrawAgentAction
-        let conflictsPrompt = "Resolve merge conflicts on pull request #\(viewModel.target.number) in \(viewModel.target.repository)."
+        let isOpen = entry.state == .open || entry.state == .draft
+        let canUpdate = viewModel.canWrite && isOpen && !detail.capabilities.allowedUpdateMethods.isEmpty && (entry.mergeability == .behind || detail.behindBy > 0)
+        let canResolveConflicts = isOpen && entry.mergeability == .conflicting && canDrawAgentAction
+        let conflictsPrompt = "Resolve merge conflicts on \(entry.changeRequestSingular) #\(viewModel.target.number) in \(viewModel.target.repository)."
         let menuTitle = canResolveConflicts && !canUpdate ? "Resolve" : "Update"
 
         return HStack(spacing: 10) {
@@ -226,9 +233,10 @@ public struct PullRequestOverviewContentView: View {
         )
         let stackCount = stackEval.layers.count
         let blockedReason = detail.mergeBlockedReason ?? stackEval.blockedReason
-        let canMerge = viewModel.canWrite && entry.state == .open && !isDraft && entry.mergeability != .conflicting && blockedReason == nil && !viewModel.isPerformingAction
-        let mergeTitle = detail.autoMergeMethod.map { "Auto-merge (\($0.rawValue))" }
-            ?? (stackCount > 1 ? "\(method.rawValue) stack (\(stackCount))" : "Merge (\(method.rawValue))")
+        let canMerge = viewModel.canWrite && entry.state == .open && !isDraft && detail.autoMergeMethod == nil && entry.mergeability != .conflicting && blockedReason == nil && !viewModel.isPerformingAction
+        let mergePresentation = PullRequestMergeButtonPresentation.resolve(
+            mergeability: entry.mergeability, autoMergeMethod: detail.autoMergeMethod, method: method, stackCount: stackCount
+        )
         let mergeAction: PullRequestMutationAction = if let stack = viewModel.stack, !stackEval.heads.isEmpty {
             .mergeStack(stackNumber: stack.number, method: method, expectedHeads: stackEval.heads)
         } else {
@@ -236,7 +244,9 @@ public struct PullRequestOverviewContentView: View {
         }
 
         return VStack(alignment: .leading, spacing: 8) {
-            if entry.state == .merged {
+            if !viewModel.isConnected {
+                GoatPrimaryButton("Reconnect to merge", systemImage: "arrow.triangle.merge", isFullWidth: true, isDisabled: true) {}
+            } else if entry.state == .merged {
                 HStack(spacing: 8) {
                     Image(systemName: "arrow.triangle.merge").font(.system(size: 14, weight: .semibold)).foregroundStyle(palette.prMerged.color)
                     Text("Merged into \(entry.baseBranch)").font(GoatTokens.Typography.rowTitle).foregroundStyle(palette.foreground.color)
@@ -244,7 +254,7 @@ public struct PullRequestOverviewContentView: View {
                     if viewModel.canWrite { GoatSecondaryButton("Revert", isDestructive: true) { viewModel.requestConfirmation(for: .revert) } }
                 }
             } else if entry.state == .closed {
-                GoatPrimaryButton("Reopen pull request", systemImage: "arrow.uturn.left.circle", isFullWidth: true, isDisabled: !viewModel.canWrite || viewModel.isPerformingAction) {
+                GoatPrimaryButton("Reopen \(entry.changeRequestSingular)", systemImage: "arrow.uturn.left.circle", isFullWidth: true, isDisabled: !viewModel.canWrite || viewModel.isPerformingAction) {
                     viewModel.requestConfirmation(for: .reopen)
                 }
             } else if isDraft {
@@ -253,7 +263,7 @@ public struct PullRequestOverviewContentView: View {
                 }
             } else {
                 HStack(spacing: 8) {
-                    GoatPrimaryButton(mergeTitle, systemImage: "arrow.triangle.merge", isFullWidth: true, isDisabled: !canMerge) {
+                    GoatPrimaryButton(mergePresentation.title, systemImage: mergePresentation.systemImage, isFullWidth: true, isDisabled: !canMerge) {
                         viewModel.requestConfirmation(for: mergeAction)
                     }
                     Menu {
@@ -279,8 +289,13 @@ public struct PullRequestOverviewContentView: View {
                     }
                     .accessibilityLabel("Merge options")
                 }
-                if let blockedReason, !blockedReason.isEmpty {
+                if viewModel.isConnected, detail.autoMergeMethod == nil, let blockedReason, !blockedReason.isEmpty {
                     Text(blockedReason).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color)
+                }
+            }
+            if viewModel.stackLoadError != nil && detail.capabilities.supportsStackActions {
+                GoatSecondaryButton("Retry stack lookup", systemImage: "arrow.clockwise", isFullWidth: true, isDisabled: viewModel.isReloadingStack) {
+                    Task { await viewModel.reloadStack() }
                 }
             }
         }

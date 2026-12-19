@@ -28,14 +28,18 @@ public struct ComposerModelTraits: Sendable, Equatable, Hashable {
         self.isDefault = isDefault
     }
 
-    /// Traits implied by `ComposerModelOption` alone: every effort step when it reasons, nothing else.
+    /// Traits implied by `ComposerModelOption` alone: every effort step when it reasons, plus `isDefault`.
     public static func inferred(from model: ComposerModelOption?) -> ComposerModelTraits {
-        guard let model, model.supportsReasoningEffort else {
+        guard let model else {
             return ComposerModelTraits(effortLevels: [])
+        }
+        guard model.supportsReasoningEffort else {
+            return ComposerModelTraits(effortLevels: [], isDefault: model.isDefault)
         }
         return ComposerModelTraits(
             effortLevels: ReasoningEffortLevel.allCases,
-            defaultEffort: ComposerConfiguration().effort
+            defaultEffort: ComposerConfiguration().effort,
+            isDefault: model.isDefault
         )
     }
 }
@@ -59,22 +63,28 @@ public enum ComposerProviderTab: Hashable, Sendable {
 public struct ComposerPickerState: Sendable, Equatable {
     public let models: [ComposerModelOption]
     public let traitsByModelID: [String: ComposerModelTraits]
+    public let canUpdateRuntime: Bool
+    public let planModeEnabled: Bool
     public private(set) var stage: ComposerPickerStage
     public private(set) var config: ComposerConfiguration
     public private(set) var extras: ComposerPickerExtras
     public var searchQuery: String
     /// The tab the person picked; `nil` follows the current model's provider.
-    public fileprivate(set) var chosenTab: ComposerProviderTab?
+    public internal(set) var chosenTab: ComposerProviderTab?
 
     public init(
         models: [ComposerModelOption],
         config: ComposerConfiguration,
         traits: [String: ComposerModelTraits] = [:],
         extras: ComposerPickerExtras = ComposerPickerExtras(),
-        stage: ComposerPickerStage = .effort
+        stage: ComposerPickerStage = .effort,
+        canUpdateRuntime: Bool = true,
+        planModeEnabled: Bool = ComposerPlanMode.isEnabled
     ) {
         self.models = models
         self.traitsByModelID = traits
+        self.canUpdateRuntime = canUpdateRuntime
+        self.planModeEnabled = planModeEnabled
         self.config = config
         self.extras = extras
         self.stage = stage
@@ -155,6 +165,8 @@ public struct ComposerPickerState: Sendable, Equatable {
     }
 
     public var emptyStateText: String {
+        // RN ThreadSettingsModelStage.tsx:36-44: no models at all says so on every tab.
+        if models.isEmpty { return "No available models" }
         if activeTab == .favorites && trimmedQuery.isEmpty { return "No favorite models" }
         if !trimmedQuery.isEmpty { return "No matching models" }
         return "No available models"
@@ -175,7 +187,7 @@ public struct ComposerPickerState: Sendable, Equatable {
     }
 
     public func isDefaultModel(_ model: ComposerModelOption) -> Bool {
-        traits(for: model).isDefault
+        traits(for: model).isDefault || model.isDefault
     }
 
     public mutating func toggleFavorite(modelID: String) {
@@ -191,26 +203,63 @@ public struct ComposerPickerState: Sendable, Equatable {
         guard let model = models.first(where: { $0.id == id }) else { return }
         config.modelID = model.id
         config.modelLabel = model.displayName
-        let next = traits(for: model)
-        if !next.effortLevels.isEmpty, !next.effortLevels.contains(config.effort) {
-            config.effort = next.defaultEffort.flatMap { next.effortLevels.contains($0) ? $0 : nil }
-                ?? next.effortLevels[next.effortLevels.count - 1]
+        config.optionSelections = ComposerProviderOptions.selections(validOn: model, from: config.optionSelections)
+        let hasDescriptor = model.optionDescriptors.contains(where: ComposerProviderOptions.isReasoning)
+        if !hasDescriptor {
+            let next = traits(for: model)
+            if !next.effortLevels.isEmpty, !next.effortLevels.contains(config.effort) {
+                config.effort = next.defaultEffort.flatMap { next.effortLevels.contains($0) ? $0 : nil }
+                    ?? next.effortLevels[next.effortLevels.count - 1]
+            }
         }
         config.runtimeMode = ComposerRuntimeOptions.displayed(
             current: config.runtimeMode,
             choices: ComposerRuntimeOptions.choices(for: model),
-            canUpdate: true
+            canUpdate: canUpdateRuntime
         )
-        if !ComposerProviderOptions.showsInteractionMode(for: model) {
+        if !ComposerProviderOptions.showsInteractionMode(for: model, planModeEnabled: planModeEnabled) {
             config.interactionMode = .build
         }
-        config.optionSelections = ComposerProviderOptions.selections(validOn: model, from: config.optionSelections)
     }
 
     // MARK: Effort
 
+    /// Effort model derived from the selected model's `role == .reasoning` descriptor (and Ultracode), if present.
+    public var effortModel: ComposerEffortModel? {
+        ComposerEffortModel.derive(
+            descriptors: selectedModel?.optionDescriptors ?? [],
+            selections: config.optionSelections
+        )
+    }
+
+    private var hasReasoningDescriptor: Bool {
+        selectedModel?.optionDescriptors.contains(where: ComposerProviderOptions.isReasoning) == true
+    }
+
     public var isEffortAvailable: Bool {
-        !activeTraits.effortLevels.isEmpty
+        !effortSteps.isEmpty
+    }
+
+    /// The model's selectable reasoning steps (from its reasoning descriptor, or legacy traits fallback).
+    public var effortSteps: [ComposerEffortStep] {
+        if let effortModel {
+            return effortModel.steps
+        }
+        if hasReasoningDescriptor {
+            return []
+        }
+        return activeTraits.effortLevels.map {
+            ComposerEffortStep(
+                id: $0.rawValue.lowercased(),
+                label: $0.rawValue,
+                isDefault: activeTraits.defaultEffort == $0
+            )
+        }
+    }
+
+    /// The stops the slider draws: the model's steps, or placeholder stops dimmed in place (`PHIL-04`).
+    public var displayedSliderSteps: [ComposerEffortStep] {
+        isEffortAvailable ? effortSteps : ComposerEffortStep.legacyPlaceholderSteps
     }
 
     /// The stops the slider draws: the model's steps, or every step dimmed in place when it has none (`PHIL-04`).
@@ -221,6 +270,12 @@ public struct ComposerPickerState: Sendable, Equatable {
     /// The stop the thumb sits on. An effort the model does not offer shows on the model's default step (else its
     /// top step) without changing the saved value, so the slider and VoiceOver adjustment never go dead.
     public var sliderIndex: Int? {
+        if let effortModel {
+            return effortModel.index
+        }
+        if hasReasoningDescriptor {
+            return nil
+        }
         let steps = activeTraits.effortLevels
         guard !steps.isEmpty else { return nil }
         if let exact = steps.firstIndex(of: config.effort) { return exact }
@@ -233,7 +288,8 @@ public struct ComposerPickerState: Sendable, Equatable {
     /// The saved effort is not one of the model's steps, so the thumb shows a fallback stop; committing that stop
     /// (even unchanged) saves it.
     public var isSliderOnFallback: Bool {
-        isEffortAvailable && !activeTraits.effortLevels.contains(config.effort)
+        if effortModel != nil || hasReasoningDescriptor { return false }
+        return isEffortAvailable && !activeTraits.effortLevels.contains(config.effort)
     }
 
     /// Persistent keeps the chosen step but shows the slider quiet until the person picks a step again.
@@ -241,12 +297,19 @@ public struct ComposerPickerState: Sendable, Equatable {
 
     public var effortTitle: String {
         if isPersistent { return "Persistent" }
-        guard let index = sliderIndex else { return "Standard" }
-        return activeTraits.effortLevels[index].rawValue
+        guard let index = sliderIndex, effortSteps.indices.contains(index) else { return "Standard" }
+        return effortSteps[index].label
     }
 
     public var showsDefaultTag: Bool {
-        isEffortAvailable && !isPersistent && activeTraits.defaultEffort == config.effort
+        showsDefaultTag(previewIndex: nil)
+    }
+
+    public func showsDefaultTag(previewIndex: Int?) -> Bool {
+        guard isEffortAvailable, !isPersistent else { return false }
+        guard let index = previewIndex ?? sliderIndex,
+              effortSteps.indices.contains(index) else { return false }
+        return effortSteps[index].isDefault
     }
 
     public var effortUnavailableNote: String? {
@@ -257,6 +320,14 @@ public struct ComposerPickerState: Sendable, Equatable {
 
     /// Commits a step. A commit while Persistent leaves Persistent, like the RN slider.
     public mutating func setEffort(_ level: ReasoningEffortLevel) {
+        if let effortModel {
+            guard let index = effortModel.steps.firstIndex(where: {
+                $0.id.caseInsensitiveCompare(level.rawValue) == .orderedSame
+                    || $0.label.caseInsensitiveCompare(level.rawValue) == .orderedSame
+            }) else { return }
+            setEffort(index: index)
+            return
+        }
         guard isEffortAvailable, activeTraits.effortLevels.contains(level) else { return }
         config.effort = level
         if showsPersistentButton && isPersistent {
@@ -265,6 +336,27 @@ public struct ComposerPickerState: Sendable, Equatable {
     }
 
     public mutating func setEffort(index: Int) {
+        if let effortModel {
+            let changes = effortModel.changes(forStepAt: index, selections: config.optionSelections)
+            guard !changes.isEmpty else { return }
+            for change in changes {
+                upsert(change)
+            }
+            if effortModel.steps.indices.contains(index) {
+                let step = effortModel.steps[index]
+                if let matched = ReasoningEffortLevel.allCases.first(where: {
+                    $0.rawValue.caseInsensitiveCompare(step.id) == .orderedSame
+                        || $0.rawValue.caseInsensitiveCompare(step.label) == .orderedSame
+                }) {
+                    config.effort = matched
+                }
+            }
+            if showsPersistentButton && isPersistent {
+                upsert(ProviderOptionSelection(id: "persistenceMode", value: .bool(false)))
+            }
+            return
+        }
+        guard !hasReasoningDescriptor else { return }
         let steps = activeTraits.effortLevels
         guard steps.indices.contains(index) else { return }
         setEffort(steps[index])
@@ -310,7 +402,7 @@ public struct ComposerPickerState: Sendable, Equatable {
     }
 
     public var displayedRuntime: ComposerRuntimeMode {
-        ComposerRuntimeOptions.displayed(current: config.runtimeMode, choices: runtimeChoices, canUpdate: true)
+        ComposerRuntimeOptions.displayed(current: config.runtimeMode, choices: runtimeChoices, canUpdate: canUpdateRuntime)
     }
 
     public var runtimeLabel: String {
@@ -318,12 +410,28 @@ public struct ComposerPickerState: Sendable, Equatable {
     }
 
     public mutating func setRuntime(_ mode: ComposerRuntimeMode) {
-        guard runtimeChoices.contains(where: { $0.mode == mode }) else { return }
+        guard isRuntimeEditable, runtimeChoices.contains(where: { $0.mode == mode }) else { return }
         config.runtimeMode = mode
     }
 
+    public var isRuntimeEditable: Bool {
+        canUpdateRuntime && !runtimeChoices.isEmpty
+    }
+
+    public var showsReadOnlyRuntime: Bool {
+        !isRuntimeEditable
+    }
+
     public var showsInteractionMode: Bool {
-        ComposerProviderOptions.showsInteractionMode(for: selectedModel)
+        ComposerProviderOptions.showsInteractionMode(for: selectedModel, planModeEnabled: planModeEnabled)
+    }
+
+    public var showsFooterOptionsMenu: Bool {
+        !extraDescriptors.isEmpty || showsInteractionMode
+    }
+
+    public var showsOptionsCornerMenu: Bool {
+        showsFooterOptionsMenu || isRuntimeEditable || showsReadOnlyRuntime
     }
 
     public mutating func setInteractionMode(_ mode: ComposerInteractionMode) {
@@ -370,161 +478,5 @@ public struct ComposerPickerState: Sendable, Equatable {
         } else {
             config.optionSelections.append(selection)
         }
-    }
-}
-
-/// One presentation of the picker.
-///
-/// The sheet can open while the thread is still loading, so the parent's configuration may arrive after the
-/// sheet's state was created. Until the person edits something, `reconcile` follows the parent. A setting
-/// change is returned immediately for apply-on-tap. Navigation, search and favorites are not settings.
-public struct ComposerPickerSession: Sendable, Equatable {
-    public private(set) var state: ComposerPickerState
-    public private(set) var hasUserEdits: Bool = false
-
-    public init(
-        models: [ComposerModelOption],
-        config: ComposerConfiguration,
-        traits: [String: ComposerModelTraits] = [:],
-        extras: ComposerPickerExtras = ComposerPickerExtras(),
-        stage: ComposerPickerStage = .effort
-    ) {
-        self.state = ComposerPickerState(models: models, config: config, traits: traits, extras: extras, stage: stage)
-    }
-
-    /// Model, effort, runtime, speed, options and Persistent return the configuration to save now.
-    @discardableResult
-    public mutating func update(_ next: ComposerPickerState) -> ComposerConfiguration? {
-        let changed = next.config != state.config
-        if changed { hasUserEdits = true }
-        state = next
-        return changed ? state.config : nil
-    }
-
-    /// Follows new parent inputs (late load, host refresh, a failed write's rollback). Apply-on-tap makes the parent
-    /// configuration the source of truth, so this follows it even after edits; stage, search, tab and favorites stay.
-    public mutating func reconcile(
-        models: [ComposerModelOption],
-        config: ComposerConfiguration,
-        traits: [String: ComposerModelTraits],
-        extras: ComposerPickerExtras
-    ) {
-        var favorites = state.extras.favoriteModelIDs
-        favorites.formUnion(extras.favoriteModelIDs)
-        var merged = extras
-        merged.favoriteModelIDs = favorites
-        var next = ComposerPickerState(models: models, config: config, traits: traits, extras: merged, stage: state.stage)
-        next.searchQuery = state.searchQuery
-        if case .provider(let provider) = state.chosenTab, !next.providers.contains(provider) {
-            next.chosenTab = nil
-        } else {
-            next.chosenTab = state.chosenTab
-        }
-        state = next
-    }
-}
-
-
-/// Fixed sheet geometry: heights depend on the stage only, never on the model or its options (`PHIL-04`).
-public enum ComposerPickerLayout {
-    /// Stage 1 compact effort sheet height (header, slider with labels, note line, footer, home inset).
-    public static let effortStageHeight: CGFloat = 300
-    /// Sheet top corner radius (`DESIGN.md` section 10.2 Bottom Sheets).
-    public static let sheetCornerRadius: CGFloat = 20
-    /// Model list hero card radius (concentric with the 20pt sheet).
-    public static let heroCardRadius: CGFloat = 20
-    /// Corner trigger and icon button hit size.
-    public static let cornerSlot: CGFloat = 44
-}
-
-/// The closed composer rail phrase: provider, name, speed bolts, and the effort word.
-/// RN ComposerModelControl.tsx:48-59 and 154-197: infinity replaces the effort word only while persistent.
-public struct ComposerRailPhrase: Sendable, Equatable {
-    public let boltCount: Int
-    public let providerLabel: String?
-    public let modelLabel: String
-    public let effortLabel: String?
-    public let isPersistent: Bool
-
-    public init(
-        config: ComposerConfiguration,
-        descriptors: [ProviderOptionDescriptor] = [],
-        supportsEffort: Bool,
-        providerLabel: String? = nil
-    ) {
-        let speed = ComposerSpeedMenuModel.derive(descriptors: descriptors, selections: config.optionSelections)
-        self.boltCount = speed?.level.boltCount ?? 0
-        self.providerLabel = providerLabel
-        self.modelLabel = config.modelLabel
-        let persistent = ComposerProviderOptions.isPersistent(descriptors: descriptors, selections: config.optionSelections)
-        self.isPersistent = persistent
-        if persistent {
-            self.effortLabel = "∞"
-        } else {
-            self.effortLabel = supportsEffort ? config.effort.rawValue : nil
-        }
-    }
-
-    public var accessibilityLabel: String {
-        var parts = ["Model \(modelLabel)"]
-        if isPersistent {
-            parts.append("Persistent")
-        } else if let effortLabel {
-            parts.append("effort \(effortLabel)")
-        }
-        if boltCount == 1 { parts.append("Fast speed") }
-        if boltCount >= 2 { parts.append("Ultrafast speed") }
-        return parts.joined(separator: ", ")
-    }
-}
-
-/// Snap geometry of the recessed effort slider (RN `ReasoningStepSlider`), shared by the view and tests.
-public struct ComposerEffortSliderGeometry: Sendable, Equatable {
-    public static let trackHeight: CGFloat = 34
-    public static let thumbSize: CGFloat = 28
-    /// Hairline rim plus a 1pt gap keeps the thumb inside the groove.
-    public static let thumbInset: CGFloat = 3
-
-    public let width: CGFloat
-    public let stepCount: Int
-
-    public init(width: CGFloat, stepCount: Int) {
-        self.width = max(0, width)
-        self.stepCount = max(0, stepCount)
-    }
-
-    public var travel: CGFloat {
-        max(0, width - Self.thumbSize - Self.thumbInset * 2)
-    }
-
-    public func fraction(at index: Int) -> CGFloat {
-        guard stepCount > 1 else { return stepCount == 1 ? 1 : 0 }
-        return CGFloat(min(max(index, 0), stepCount - 1)) / CGFloat(stepCount - 1)
-    }
-
-    public func stopCenter(at index: Int) -> CGFloat {
-        Self.thumbInset + Self.thumbSize / 2 + travel * fraction(at: index)
-    }
-
-    /// Ink fill width: wraps the thumb, and reaches the rim exactly at the top stop (`PHIL-03`).
-    public func fillWidth(at index: Int) -> CGFloat {
-        min(width, stopCenter(at: index) + Self.thumbSize / 2 + Self.thumbInset)
-    }
-
-    public func thumbLeading(at index: Int) -> CGFloat {
-        stopCenter(at: index) - Self.thumbSize / 2
-    }
-
-    /// Whether a drag moved mostly vertically (a sheet swipe, not a slider drag), like RN's `failOffsetY([-14, 14])`.
-    public static func isVerticalSwipe(_ translation: CGSize) -> Bool {
-        abs(translation.height) > 14 && abs(translation.height) > abs(translation.width)
-    }
-
-    /// Nearest stop under `x`, or `nil` when the slider has no steps.
-    public func index(atX x: CGFloat) -> Int? {
-        guard stepCount > 0 else { return nil }
-        guard travel > 0, stepCount > 1 else { return 0 }
-        let raw = (x - Self.thumbInset - Self.thumbSize / 2) / travel * CGFloat(stepCount - 1)
-        return min(stepCount - 1, max(0, Int(raw.rounded())))
     }
 }

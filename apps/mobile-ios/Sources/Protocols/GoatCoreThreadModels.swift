@@ -280,11 +280,14 @@ public enum ThreadMessageLocalTime: Sendable, Equatable, Hashable {
     case sending
     /// The reply the phone started streaming has no host time yet.
     case now
+    /// A message waiting in the outbox (RN renderMessageEntry.tsx:550-551, 584-585): "Pending" or its time.
+    case queued(OutboxMessageEntry)
 
     public var label: String {
         switch self {
         case .sending: "Sending…"
         case .now: "Now"
+        case .queued(let entry): QueuedMessagePresentation.statusLabel(for: entry, acknowledged: false)
         }
     }
 }
@@ -465,6 +468,8 @@ public struct ComposerModelOption: Identifiable, Sendable, Equatable, Hashable {
     public let supportedRuntimeModes: [ComposerRuntimeMode]
     /// RN `ServerProviderEntry.showInteractionModeToggle`, projected onto the model the picker is showing.
     public let showsInteractionModeToggle: Bool
+    /// RN `ModelOption.isDefault` (`ThreadSettingsModelStage.tsx:190`).
+    public let isDefault: Bool
 
     public init(
         id: String,
@@ -473,7 +478,8 @@ public struct ComposerModelOption: Identifiable, Sendable, Equatable, Hashable {
         supportsReasoningEffort: Bool = true,
         optionDescriptors: [ProviderOptionDescriptor] = [],
         supportedRuntimeModes: [ComposerRuntimeMode] = [],
-        showsInteractionModeToggle: Bool = false
+        showsInteractionModeToggle: Bool = false,
+        isDefault: Bool = false
     ) {
         self.id = id
         self.displayName = displayName
@@ -482,6 +488,7 @@ public struct ComposerModelOption: Identifiable, Sendable, Equatable, Hashable {
         self.optionDescriptors = optionDescriptors
         self.supportedRuntimeModes = supportedRuntimeModes
         self.showsInteractionModeToggle = showsInteractionModeToggle
+        self.isDefault = isDefault
     }
 }
 
@@ -559,37 +566,6 @@ public struct ComposerAutocompleteItem: Identifiable, Sendable, Equatable, Hasha
         self.title = title
         self.subtitle = subtitle
         self.sfSymbol = sfSymbol
-    }
-}
-
-public enum OutboxEntryStatus: Sendable, Equatable, Hashable {
-    case queued
-    case sending
-    case failed(String)
-}
-
-public struct OutboxMessageEntry: Identifiable, Sendable, Equatable, Hashable {
-    public let id: String
-    public let threadID: String
-    public let text: String
-    public let attachments: [ComposerAttachmentItem]
-    public let createdLabel: String
-    public let status: OutboxEntryStatus
-
-    public init(
-        id: String,
-        threadID: String,
-        text: String,
-        attachments: [ComposerAttachmentItem] = [],
-        createdLabel: String = "Queued",
-        status: OutboxEntryStatus = .queued
-    ) {
-        self.id = id
-        self.threadID = threadID
-        self.text = text
-        self.attachments = attachments
-        self.createdLabel = createdLabel
-        self.status = status
     }
 }
 

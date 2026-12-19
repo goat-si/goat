@@ -9,14 +9,13 @@ extension PreviewGoatCoreClient {
             if let machineID, !snapshot.machines.contains(where: { $0.id == machineID }) {
                 throw GoatCoreError.environmentOffline(environmentID: machineID)
             }
-            let allThreads = snapshot.threads + page2Threads
+            // A side chat the demo started opens like any thread; its prompt is its first message (P10T1-01).
+            let allThreads = snapshot.threads + page2Threads + Array(sideChatChildByParentID.values)
             guard let summary = allThreads.first(where: { $0.id == threadID }) else {
-                throw GoatCoreError.rpcFailure(message: "Thread \(threadID) not found")
+                throw GoatCoreError.rpcFailure(message: "This thread was not found.")
             }
             if let machineID, summary.machineID != machineID {
-                throw GoatCoreError.rpcFailure(
-                    message: "Thread \(threadID) belongs to \(summary.machineID), not \(machineID)."
-                )
+                throw GoatCoreError.rpcFailure(message: "This thread is on another machine.")
             }
             let config = composerConfigByThreadID[threadID] ?? ComposerConfiguration(
                 modelID: "claude-opus-4-6",
@@ -170,7 +169,7 @@ extension PreviewGoatCoreClient {
         return try lock.withLock {
             let allThreads = snapshot.threads + page2Threads
             guard let parent = allThreads.first(where: { $0.id == threadID }) else {
-                throw GoatCoreError.rpcFailure(message: "Thread \(threadID) not found")
+                throw GoatCoreError.rpcFailure(message: "This thread was not found.")
             }
             recordedSideChatPrompts.append(prompt)
             let child = sideChatChildByParentID[threadID] ?? PreviewThreadRecord(
@@ -179,14 +178,18 @@ extension PreviewGoatCoreClient {
             ).summary(projects: PreviewGoatCoreFixtures.sampleProjects, machines: snapshot.machines)
             sideChatChildByParentID[threadID] = child
             if !prompt.isEmpty {
+                // The phone formats the time from the dates (RN renderMessageEntry.tsx:80); no worded time.
+                let now = Date()
                 messagesByThreadID[child.id, default: []].append(
                     ThreadMessageItem(
                         id: "msg-\(UUID().uuidString.prefix(8))",
                         role: .user,
                         authorLabel: "You",
                         body: prompt,
-                        timestampLabel: "Now",
-                        isStreaming: false
+                        timestampLabel: "",
+                        isStreaming: false,
+                        createdAt: now,
+                        updatedAt: now
                     )
                 )
             }
@@ -230,7 +233,8 @@ extension PreviewGoatCoreClient {
             threadID: threadID,
             text: text,
             attachments: attachments,
-            createdLabel: "Queued offline",
+            createdAt: Date(),
+            waitReason: .offline,
             status: .queued
         )
         lock.withLock {
@@ -377,7 +381,7 @@ extension PreviewGoatCoreClient {
                 page2Threads[idx] = updated
                 return updated
             }
-            throw GoatCoreError.rpcFailure(message: "Thread \(id) not found")
+            throw GoatCoreError.rpcFailure(message: "This thread was not found.")
         }
     }
 

@@ -35,7 +35,10 @@ final class FileViewerSnapshotTests: XCTestCase {
                 var ready = fixture == "error"
                 var webCapture: (UIImage, CGRect)?
                 var diagnostics = "viewer not found"
-                for _ in 0..<100 where !ready {
+                var readinessError: Error?
+                await waitUntilPolled("viewer ready: \(fixture) \(name)") {
+                    if ready { return true }
+                    do {
                     controller.view.layoutIfNeeded()
                     if fixture == "html", let webView = descendant(controller.view, of: WKWebView.self) {
                         diagnostics = "bounds=\(webView.bounds), loading=\(webView.isLoading), progress=\(webView.estimatedProgress)"
@@ -55,11 +58,10 @@ final class FileViewerSnapshotTests: XCTestCase {
                     } else if fixture == "pdf", let pdfView = descendant(controller.view, of: PDFView.self) {
                         ready = pdfView.document != nil
                     }
-                    if !ready {
-                        // discipline-allow: test-fixed-sleep Bounded polling for viewer readiness, not a child-process deadline.
-                        try await Task.sleep(for: .milliseconds(50))
-                    }
+                    } catch { readinessError = error; return true }
+                    return ready
                 }
+                if let readinessError { throw readinessError }
                 XCTAssertTrue(ready, "Preview did not become ready: \(fixture) \(name): \(diagnostics)")
                 let format = UIGraphicsImageRendererFormat()
                 format.scale = 2

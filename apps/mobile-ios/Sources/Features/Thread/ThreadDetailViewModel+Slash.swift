@@ -3,26 +3,27 @@ import Foundation
 /// Composer `/` suggestions from `ComposerSlashCommandCatalog` (TICKET-09). `@` and `$` sources belong to lane 12B,
 /// so a mention token lists nothing here (no fixture rows ship).
 extension ThreadDetailViewModel {
-    /// Active `@mention` or `/slash` token at the end of the composer draft. A `/` word triggers anywhere (RN
-    /// `/model` and `/status` work mid-message), but a query holding another `/` is a file path and never does
-    /// (Audit-N2 P2-3).
+    /// Active `/` trigger at `cursorUTF16` (or the end of `draftText` when omitted), using the shared UTF-16
+    /// trigger engine instead of scanning from `draftText.last`.
+    public func slashTrigger(cursorUTF16: Int? = nil) -> ComposerTrigger? {
+        let cursor = cursorUTF16 ?? (draftText as NSString).length
+        guard let trigger = detectComposerTrigger(text: draftText, cursorUTF16: cursor),
+              trigger.kind == .slashCommand else { return nil }
+        return trigger
+    }
+
+    /// Active `@mention` or `/slash` token at the end of the composer draft.
     public var activeAutocompleteToken: (trigger: ComposerAutocompleteTrigger, query: String)? {
-        guard let last = draftText.last, !last.isWhitespace else { return nil }
-        var start = draftText.endIndex
-        while start > draftText.startIndex {
-            let previous = draftText.index(before: start)
-            if draftText[previous].isWhitespace { break }
-            start = previous
+        let cursor = (draftText as NSString).length
+        guard let trigger = detectComposerTrigger(text: draftText, cursorUTF16: cursor) else { return nil }
+        switch trigger.kind {
+        case .path:
+            return (.mention, trigger.query)
+        case .slashCommand:
+            return (.slash, trigger.query)
+        default:
+            return nil
         }
-        let lastWord = draftText[start...]
-        if lastWord.hasPrefix("@") {
-            return (.mention, String(lastWord.dropFirst()))
-        }
-        if lastWord.hasPrefix("/") {
-            let query = String(lastWord.dropFirst())
-            if !query.contains("/") { return (.slash, query) }
-        }
-        return nil
     }
 
     public var attachmentCapabilities: ComposerAttachmentCapabilities {
@@ -31,7 +32,13 @@ extension ThreadDetailViewModel {
     }
 
     /// Catalog gates this view model knows; destinations outside the composer are passed in by the bar.
-    public func slashContext(canOpenStatus: Bool, canOpenBoard: Bool, offersFork: Bool, canClear: Bool) -> ComposerSlashContext {
+    public func slashContext(
+        canOpenStatus: Bool,
+        canOpenBoard: Bool,
+        offersFork: Bool,
+        canClear: Bool,
+        cursorUTF16: Int? = nil
+    ) -> ComposerSlashContext {
         var context = ComposerSlashContext()
         context.hasThread = true
         context.canOpenStatus = canOpenStatus
@@ -39,7 +46,7 @@ extension ThreadDetailViewModel {
         context.offersFork = offersFork
         context.sideChatAllowed = sideChatAllowed
         context.canClear = canClear
-        context.atMessageStart = activeSlashTokenStartsMessage
+        context.atMessageStart = slashTrigger(cursorUTF16: cursorUTF16)?.rangeStart == 0
         context.hasCompactableConversation = !messages.isEmpty
         if case .loaded(let detail) = loadState {
             context.providerCommands = detail.providerSlashCommands
@@ -47,16 +54,9 @@ extension ThreadDetailViewModel {
         return context
     }
 
-    /// The `/` token is the first thing in the draft (RN `trigger.rangeStart === 0`).
-    var activeSlashTokenStartsMessage: Bool {
-        guard let token = activeAutocompleteToken, token.trigger == .slash else { return false }
-        let trimmed = draftText.drop(while: { $0.isWhitespace })
-        return trimmed.count == token.query.count + 1
-    }
-
-    public func slashSuggestions(_ context: ComposerSlashContext) -> [ComposerSlashCommand] {
-        guard let token = activeAutocompleteToken, token.trigger == .slash else { return [] }
-        return ComposerSlashCommandCatalog.matches(context, query: token.query)
+    public func slashSuggestions(_ context: ComposerSlashContext, cursorUTF16: Int? = nil) -> [ComposerSlashCommand] {
+        guard let trigger = slashTrigger(cursorUTF16: cursorUTF16) else { return [] }
+        return ComposerSlashCommandCatalog.matches(context, query: trigger.query)
     }
 
     /// Suggestions with no outside destinations wired (only `/model`, message-start and provider rows).
@@ -78,33 +78,53 @@ extension ThreadDetailViewModel {
         )
     }
 
-    /// Replaces the active `/` token with `replacement` (empty clears it).
-    public func replaceActiveSlashToken(with replacement: String) {
-        if let range = draftText.range(of: "/", options: .backwards) {
-            draftText.replaceSubrange(range.lowerBound..<draftText.endIndex, with: replacement)
-        }
+    /// Replaces the active `/` token at `cursorUTF16` (or end of draft) with `replacement` (empty clears it).
+    public func replaceActiveSlashToken(with replacement: String, cursorUTF16: Int? = nil) {
+        guard let trigger = slashTrigger(cursorUTF16: cursorUTF16) else { return }
+        let replaced = replaceTriggerRange(
+            text: draftText,
+            start: trigger.rangeStart,
+            end: trigger.rangeEnd,
+            insertion: replacement,
+            appendSpace: false,
+            swallowTrailingSpace: replacement.isEmpty
+        )
+        draftText = replaced.text
     }
 
     /// Runs the built-in parts of a picked command; returns the action for destinations the bar owns.
     @discardableResult
     public func applySlashCommand(_ command: ComposerSlashCommand) -> ComposerSlashCommand.Action? {
+        applySlashCommand(command, cursorUTF16: (draftText as NSString).length).action
+    }
+
+    /// Caret-aware slash command application; returns the updated UTF-16 caret and any bar-owned action.
+    public func applySlashCommand(
+        _ command: ComposerSlashCommand,
+        cursorUTF16: Int
+    ) -> (cursorUTF16: Int, action: ComposerSlashCommand.Action?) {
+        let nextCursor: Int
+        if let trigger = slashTrigger(cursorUTF16: cursorUTF16) {
+            let row = ComposerSlashCommandCatalog.triggerRow(for: command)
+            let applied = applyComposerTriggerAction(row.action, trigger: trigger, text: draftText)
+            draftText = applied.text
+            nextCursor = applied.cursorUTF16
+        } else {
+            nextCursor = min(max(cursorUTF16, 0), (draftText as NSString).length)
+        }
         switch command.action {
-        case .insert(let text):
-            replaceActiveSlashToken(with: text)
-            return nil
+        case .insert:
+            return (nextCursor, nil)
         case .openModelPicker:
-            replaceActiveSlashToken(with: "")
             isModelPickerPresented = true
-            return nil
+            return (nextCursor, nil)
         case .setInteractionMode(let mode):
-            replaceActiveSlashToken(with: "")
             var next = composerConfig
             next.interactionMode = mode
             Task { await updateComposerConfiguration(next) }
-            return nil
+            return (nextCursor, nil)
         case .openStatus, .openBoard, .fork, .clear:
-            replaceActiveSlashToken(with: "")
-            return command.action
+            return (nextCursor, command.action)
         }
     }
 

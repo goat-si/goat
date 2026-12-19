@@ -121,15 +121,32 @@ public struct ComposerTriggerMenuView: View {
                 .foregroundStyle(palette.foregroundMuted.color)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 14)
-                .padding(.bottom, onRetry == nil ? 12 : 6)
+                .padding(.bottom, onRetry == nil ? 12 : 0)
             if let onRetry {
-                Button("Retry", action: onRetry)
-                    .agentText(size: 12, relativeTo: .caption)
-                    .foregroundStyle(palette.foreground.color)
-                    .accessibilityLabel("Retry search")
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 12)
+                retryButton(action: onRetry)
             }
+        }
+    }
+
+    func retryButton(action: @escaping () -> Void) -> some View {
+        RetryButton(action: action)
+    }
+
+    private struct RetryButton: View {
+        @Environment(\.goatPalette) private var palette
+        let action: () -> Void
+
+        var body: some View {
+            Button(action: action) {
+                Text("Retry")
+                    .agentText(size: 12, weight: .medium, relativeTo: .caption)
+                    .foregroundStyle(palette.foreground.color)
+                    .padding(.horizontal, 14)
+                    .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Retry search")
         }
     }
 

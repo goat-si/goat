@@ -12,7 +12,7 @@ final class FileScreenViewModel {
     let context: GoatFilesContext?
     let client: any GoatCoreClientProtocol
     let path: String
-    let presentation: FilePresentation
+    private(set) var presentation: FilePresentation
     var mode: FilePresentation.Mode
     var state: State = .loading
     /// RN keeps word wrap in the appearance preferences (`appearance.codeWordBreak`, `ThreadFilesRouteScreen.tsx:779`),
@@ -82,8 +82,18 @@ final class FileScreenViewModel {
         self.preferences = preferences
         wordWrap = preferences.document.resolvedCodeWordBreak
         self.path = path
-        presentation = FilePresentation(path: path, line: line)
+        let presentation = FilePresentation(path: path, line: line)
+        self.presentation = presentation
         mode = presentation.mode
+    }
+
+    /// A new line for the open file: the screen scrolls to it, and a mode chosen for the old line resets to the new
+    /// line's default (RN `modeTarget` includes the line, `ThreadFilesRouteScreen.tsx:585-593`). The loaded file stays.
+    func showLine(_ line: Int?) {
+        let next = FilePresentation(path: path, line: line)
+        guard next.line != presentation.line else { return }
+        presentation = next
+        mode = next.mode
     }
 
     /// RN `ThreadFilesRouteScreen.tsx:751-824,851-859` selects actions from the current state.
@@ -104,6 +114,20 @@ final class FileScreenViewModel {
         return result
     }
 
+    /// The machine's name for the disconnected notice (RN `environment.presentation.entry.target.label`,
+    /// `WorkspaceFilePreviewError.tsx:30`); RN falls back to "Environment".
+    var environmentLabel = "Environment"
+
+    /// RN `retryConnection` (`WorkspaceFilePreviewError.tsx:20-24`): Retry now asks the machine to reconnect and
+    /// retries the preview at the same time; the preview's own result shows whether it worked.
+    func retryConnection() async {
+        let machine = scope.environmentId
+        if !machine.isEmpty {
+            Task { [client] in _ = try? await client.reconnectMachine(id: machine) }
+        }
+        await retryPreview()
+    }
+
     func retryPreview() async {
         previewRevision += 1
         await load()
@@ -118,12 +142,16 @@ final class FileScreenViewModel {
         guard presentation.isImage || presentation.isVideo else { return nil }
         let ext = (path as NSString).pathExtension
         let mime = UTType(filenameExtension: ext)?.preferredMIMEType ?? "application/octet-stream"
-        let full = scope.cwd.map { ($0 as NSString).appendingPathComponent(path) } ?? path
+        // RN `mediaFileReference(resource.path, cwd)`: Copy relative path only for a file inside the workspace root.
+        let reference = FileMediaReference.reference(
+            path: FileMediaReference.resolvedPath(path, workspaceRoot: scope.cwd),
+            workspaceRoot: scope.cwd
+        )
         let source = FileMediaActionsSource(
             name: (path as NSString).lastPathComponent,
             mimeType: mime,
-            fullPath: full,
-            relativePath: path,
+            fullPath: reference.path,
+            relativePath: reference.relativePath,
             environmentId: scope.environmentId
         )
         // RN starts from the session's read grant; `load` reads it from the host before the menu offers the actions.
@@ -166,9 +194,9 @@ final class FileScreenViewModel {
             if kind == .directory {
                 state = .directory
             } else if needsAsset {
-                let url = FileAssetState.revised(try await client.fileAssetURL(scope: scope, path: path), revision: previewRevision)
-                guard current() else { return }
-                assetURL = url
+                // RN builds the media source once metadata resolves, before and regardless of the URL mint
+                // (`ThreadFilesRouteScreen.tsx:636-668`, `workspaceFileAssetUrl.ts:20-50`), so the path copies stay
+                // available while the URL is pending or failed.
                 if mediaActions == nil { mediaActions = makeMediaActions() }
                 if let media = mediaActions {
                     // Every load refreshes the grant; a superseded load leaves the newer value alone.
@@ -176,6 +204,9 @@ final class FileScreenViewModel {
                     guard current() else { return }
                     media.canReadMedia = granted
                 }
+                let url = FileAssetState.revised(try await client.fileAssetURL(scope: scope, path: path), revision: previewRevision)
+                guard current() else { return }
+                assetURL = url
                 if presentation.isBrowser || presentation.isSVG || presentation.isAudio || presentation.isVideo {
                     state = .asset(url)
                 } else if url.isFileURL {
@@ -189,14 +220,37 @@ final class FileScreenViewModel {
                     state = .image(data)
                 }
             } else {
-                let content = try await client.loadFileContent(scope: scope, path: path)
+                // RN resolves a browser file's asset URL in either mode (`ThreadFilesRouteScreen.tsx:636-649`), so Open in
+                // Safari and Open PDF stay in Source, even when the text itself cannot be read (a PDF). The text does not
+                // depend on it and RN runs the two reads independently (`:596-613,636-648`); without a URL RN simply
+                // omits those two actions (`:826-849`).
+                let asset: Task<URL?, Never>? = presentation.isBrowser
+                    ? Task { [client, scope, path] in try? await client.fileAssetURL(scope: scope, path: path) }
+                    : nil
+                let content: GoatFileContent
+                do {
+                    content = try await client.loadFileContent(scope: scope, path: path)
+                } catch {
+                    if let url = await asset?.value, current() { assetURL = FileAssetState.revised(url, revision: previewRevision) }
+                    throw error
+                }
                 guard current() else { return }
                 state = .content(content)
+                if let url = await asset?.value {
+                    guard current() else { return }
+                    assetURL = FileAssetState.revised(url, revision: previewRevision)
+                }
             }
         } catch {
             guard current() else { return }
             if needsAsset { assetFailure = FileAssetState.failure(error) }
             state = .failed(error.localizedDescription)
+            // A failed reload still asks the grant, so a revoked one never leaves Copy image and Save or share enabled.
+            if let media = mediaActions {
+                let granted = await readGranted()
+                guard current() else { return }
+                media.canReadMedia = granted
+            }
         }
     }
 }

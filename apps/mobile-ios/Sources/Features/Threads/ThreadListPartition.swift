@@ -66,6 +66,8 @@ public struct ThreadListPartitionInput: Sendable {
     public var selectedThreadID: String?
     /// Rows Priority showed before, by thread id, with their settled state then (RN `ThreadPriorityHolds`).
     public var priorityHolds: [String: Bool] = [:]
+    /// RN `hiddenGoatBotThreadKeys`: leave GOAT Bot's threads out while not searching (Show GOAT Bot threads off).
+    public var hidesGoatBotThreads = false
     /// RN `limit`: ordinary rows page 1 lists, plus 20 per Show more (`usePagedThreadList.ts:84-90`).
     public var pageLimit: Int = ThreadListPartition.previewCount
     public var now: Date = Date()
@@ -134,7 +136,9 @@ public enum ThreadListPartition {
     public static func build(_ input: ThreadListPartitionInput) -> ThreadListLayout {
         let query = input.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let lifecycle = input.lifecycle
-        let live = input.threads.filter { !$0.isArchived }
+        // RN drops the hidden GOAT Bot threads only while not searching (`threadListV2.ts:490-495`).
+        let hidesBots = input.hidesGoatBotThreads && query.isEmpty
+        let live = input.threads.filter { !$0.isArchived && !(hidesBots && ThreadGoatBotVisibility.isGoatBotThread(id: $0.id)) }
         let scoped = live.filter { thread in
             if let machineID = input.machineID, thread.machineID != machineID { return false }
             if let project = input.projectName, thread.projectKey != project {

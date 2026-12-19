@@ -14,7 +14,8 @@ extension ThreadChromeDestinations {
         through navigator: GoatNavigator,
         thread ref: GoatThreadRef,
         client: (any GoatCoreClientProtocol)? = nil,
-        openFilesInspector: (() -> Void)? = nil
+        openFilesInspector: (() -> Void)? = nil,
+        startNewTask: (() -> Void)?? = .none
     ) -> ThreadChromeDestinations {
         /// A control exists only while a screen draws its exact route (a partial registration may refuse it).
         func when(_ route: GoatRoute) -> (() -> Void)? {
@@ -31,7 +32,7 @@ extension ThreadChromeDestinations {
                 return actions.openChangeRequest?(url) ?? false
             } : nil
         }
-        return ThreadChromeDestinations(
+        var destinations = ThreadChromeDestinations(
             openReview: when(.threadReview(ref)),
             openGitOverview: when(.gitOverview(ref)),
             // RN `openFiles`: the files inspector when the layout has one (iPad split view), else push Files
@@ -50,15 +51,43 @@ extension ThreadChromeDestinations {
             pullBranch: git?.pullBranch,
             runGitAction: git?.runGitAction,
             confirmGitAction: git?.confirmGitAction,
-            startNewTask: navigator.registry.canDraw(draft)
-                ? { navigator.selectDetail(.thread(.draft(GoatThreadDraft()))) }
-                : nil,
+            startNewTask: startNewTask ?? (
+                navigator.registry.canDraw(draft)
+                    ? { navigator.selectDetail(.thread(.draft(GoatThreadDraft()))) }
+                    : nil
+            ),
             openChangeRequestInProject: openChangeRequestInProject,
-            // RN pushes the linked thread on the same machine (`useOpenLinkedThread.ts:21-34`). Checked by name:
-            // drawing `.thread` builds the thread screen, which builds these destinations again.
+            // RN opens the linked thread on the same machine, going back when it is the page below
+            // (`useOpenLinkedThread.ts:20-34`). Checked by name: drawing `.thread` builds the thread screen, which builds
+            // these destinations again.
             openThread: navigator.canOpen(.thread) ? { threadId in
-                navigator.navigate(.thread(.existing(GoatThreadRef(environmentId: ref.environmentId, threadId: threadId))))
+                navigator.openLinkedThread(GoatThreadRef(environmentId: ref.environmentId, threadId: threadId))
             } : nil
         )
+        // RN floating control (ThreadDetailScreen.tsx:1632-1665). The live surfaces are checked by name, as their
+        // own actions do (LiveSurfaceActions): drawing them claims a launch focus.
+        let live = LiveSurfaceActions(thread: ref, navigator: navigator)
+        destinations.gitActionsThread = ref
+        destinations.floating = ThreadFloatingControlDestinations(
+            openDevicePreview: live.canOpenDevicePreview ? { live.openDevicePreview() } : nil,
+            openBrowserPreview: live.canOpenBrowserPreview ? { live.openBrowserPreview() } : nil,
+            openAgents: onResolvedMachine(ref, navigator: navigator) { .threadAgents($0) },
+            openQueue: when(.threadQueue(ref)),
+            openBackgroundWork: onResolvedMachine(ref, navigator: navigator) { .threadBackgroundWork($0) }
+        )
+        return destinations
+    }
+
+    /// A thread sheet opened on the machine the thread resolved to: the route that opened the thread may name none
+    /// (RN passes the thread's own `environmentId`, `ThreadDetailScreen.tsx:1651-1657`).
+    @MainActor
+    private static func onResolvedMachine(
+        _ ref: GoatThreadRef, navigator: GoatNavigator, route: @escaping (GoatThreadRef) -> GoatRoute
+    ) -> ((String) -> Void)? {
+        guard navigator.registry.canDraw(route(ref)) else { return nil }
+        return { environmentID in
+            let machine = environmentID.isEmpty ? ref.environmentId : environmentID
+            navigator.navigate(route(GoatThreadRef(environmentId: machine, threadId: ref.threadId)))
+        }
     }
 }

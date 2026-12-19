@@ -48,9 +48,15 @@ struct SettingsBotModelsSection: View {
             } header: { Text("Model") } footer: { Text("The model GOAT Bot uses when it looks into something itself.") }
             Section {
                 if snapshot.fallbacks.isEmpty { Text("Ask before switching") }
-                ForEach(snapshot.fallbacks, id: \.selection.id) { fallback in
-                    Button("\(fallback.selection.label) · Remove") { Task { await model.removeBackup(fallback.selection) } }
-                        .disabled(!allowed || !snapshot.backupsSupported)
+                ForEach(Array(snapshot.fallbacks.enumerated()), id: \.element.selection.id) { index, fallback in
+                    // MobileBackupModelsSection.tsx:144-162: order, then provider below, marked when it is another provider.
+                    let row = SettingsBotBackupRow(index: index, fallback: fallback, selected: snapshot.selected)
+                    Button { Task { await model.removeBackup(fallback.selection) } } label: {
+                        Label {
+                            VStack(alignment: .leading) { Text(row.title); Text(row.subtitle).font(.footnote) }
+                        } icon: { Image(systemName: "cube") }
+                    }
+                    .disabled(!allowed || !snapshot.backupsSupported)
                 }
                 if snapshot.backupsSupported {
                     DisclosureGroup("Add a backup model", isExpanded: $backupOpen) {

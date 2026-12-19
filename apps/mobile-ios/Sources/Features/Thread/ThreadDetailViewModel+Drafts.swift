@@ -29,19 +29,46 @@ extension ThreadDetailViewModel {
         draftStore?.flush()
     }
 
-    /// Mirrors background save failures into the composer without waiting for another edit.
+    /// Mirrors background save failures and external draft attachments (such as Terminal's "Attach output")
+    /// into the mounted composer using one retained NotificationCenter observer removed in `deinit`.
     func observeDraftStoreErrors() {
+        if let existing = draftStoreErrorObserver {
+            draftNotificationCenter.removeObserver(existing)
+            draftStoreErrorObserver = nil
+        }
         guard let draftStore else { return }
-        NotificationCenter.default.addObserver(
-            forName: ComposerDraftStore.errorDidChangeNotification,
+        let expectedKey = draftKey
+        draftStoreErrorObserver = draftNotificationCenter.addObserver(
+            forName: nil,
             object: draftStore,
             queue: nil
-        ) { [weak self] _ in
-            let message = draftStore.lastWriteError
-            Task { @MainActor [weak self] in
-                self?.draftPersistenceError = message
+        ) { [weak self] notification in
+            if notification.name == ComposerDraftStore.errorDidChangeNotification {
+                let message = draftStore.lastWriteError
+                Task { @MainActor [weak self] in
+                    self?.draftPersistenceError = message
+                }
+            } else if notification.name == ComposerDraftStore.draftDidChangeNotification,
+                      (notification.userInfo?[ComposerDraftStore.draftKeyUserInfoKey] as? String) == expectedKey {
+                Task { @MainActor [weak self] in
+                    self?.syncExternalDraftAttachments()
+                }
             }
         }
+    }
+
+    private func syncExternalDraftAttachments() {
+        guard let record = draftStore?.draft(for: draftKey) else { return }
+        let existingIDs = Set(stagedAttachments.map(\.id))
+        let additions = record.attachmentItems.filter { item in
+            guard !existingIDs.contains(item.id),
+                  let url = URL(string: item.localURI), url.isFileURL else { return false }
+            return FileManager.default.fileExists(atPath: url.path)
+        }
+        guard !additions.isEmpty else { return }
+        isRestoringDraft = true
+        defer { isRestoringDraft = false }
+        stagedAttachments.append(contentsOf: additions)
     }
 
     /// Keeps saved attachment copies while a send or an outbox entry reads them.

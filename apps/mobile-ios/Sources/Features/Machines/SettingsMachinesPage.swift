@@ -142,12 +142,21 @@ public struct SettingsMachinesPage: View {
         .task { await model.load() }
     }
 
+    /// RN MachinePill + "{online}/{total} online" (SettingsEnvironmentsRouteScreen.tsx:241-255): the pill's chevron
+    /// shows it opens the fleet sheet; without the sheet it is a plain summary.
     private var fleetSummary: some View {
-        HStack {
+        HStack(spacing: 6) {
             Text(model.hubLabel).font(.body).foregroundStyle(palette.foreground.color)
+            if model.fleetOpens {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(palette.iconMuted.color)
+                    .accessibilityHidden(true)
+            }
             Spacer()
             Text(model.onlineSummary).font(.caption).foregroundStyle(palette.foregroundMuted.color)
         }
+        .contentShape(Rectangle())
     }
 
     private var fleetPresented: Binding<Bool> {

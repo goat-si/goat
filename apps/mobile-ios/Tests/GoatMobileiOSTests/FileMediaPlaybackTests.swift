@@ -269,6 +269,16 @@ final class FileMediaPlaybackTests: XCTestCase {
 
     // MARK: - Video Preview Lifecycle Tests
 
+    func testVideoPosterExtractsFirstFrameAndAspectBeforePlayback() async throws {
+        let url = try await makeVideoFixture()
+        let poster = FileVideoPoster()
+        await poster.load(resolveURL: { url })
+        let image = try XCTUnwrap(poster.image)
+        XCTAssertEqual(image.width, 64)
+        XCTAssertEqual(image.height, 64)
+        XCTAssertEqual(poster.aspectRatio, 1, accuracy: 0.001)
+    }
+
     func testVideoAspectRatioAndMaxWidthMatchRN() {
         XCTAssertEqual(FileVideoPlaybackController.clampVideoAspectRatio(nil), 16.0 / 9.0, accuracy: 0.001)
         XCTAssertEqual(FileVideoPlaybackController.clampVideoAspectRatio(0.1), 9.0 / 16.0, accuracy: 0.001)

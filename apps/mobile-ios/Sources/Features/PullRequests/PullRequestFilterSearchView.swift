@@ -33,28 +33,12 @@ public struct PullRequestFilterSearchContentView: View {
         self.onSelect = onSelect
     }
 
-    private var placeholder: String {
-        switch kind {
-        case .labels: return "Search labels"
-        case .authors: return "Search authors"
-        case .references: return "Search references"
-        }
-    }
-
     private func isSelected(_ value: String) -> Bool {
         selectedValues.contains { $0.caseInsensitiveCompare(value) == .orderedSame }
     }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            GoatSearchField(placeholder, text: $query)
-                #if os(iOS)
-                .textInputAutocapitalization(.never)
-                #endif
-                .autocorrectionDisabled(true)
-                .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
-                .padding(.top, 8)
-
             if kind == .labels && selectedValues.count >= PullRequestPreferencesStore.maxSelectedLabels {
                 Text("Up to \(PullRequestPreferencesStore.maxSelectedLabels) labels can be selected at once.")
                     .font(GoatTokens.Typography.caption)
@@ -250,6 +234,14 @@ public struct PullRequestFilterSearchView: View {
         }
     }
 
+    private var searchPlaceholder: String {
+        switch params.kind {
+        case .labels: return "Search labels"
+        case .authors: return "Search authors"
+        case .references: return "Search references"
+        }
+    }
+
     public var body: some View {
         ScrollView {
             PullRequestFilterSearchContentView(
@@ -262,12 +254,14 @@ public struct PullRequestFilterSearchView: View {
                 query: $query,
                 onSelect: handleChoose
             )
+            .padding(.top, 8)
         }
         .background(palette.screen.color.ignoresSafeArea())
         .navigationTitle(screenTitle)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
+        .searchable(text: $query, prompt: searchPlaceholder)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button {

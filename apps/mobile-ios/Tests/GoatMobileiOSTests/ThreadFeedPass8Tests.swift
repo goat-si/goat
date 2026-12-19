@@ -167,22 +167,26 @@ final class ThreadFeedPass8Tests: XCTestCase {
 
     // MARK: P8A2-01: web PDF, audio and document links stay in the app
 
-    /// RN previews these in the app (lib/markdownMedia.ts:26-36,71-120). Native has no viewer for them yet, so they draw as
-    /// plain text that never leaves the app; image and video open the viewer; other web pages stay links.
+    /// RN previews these in the app (lib/markdownMedia.ts:26-36,71-120). Unplayable video has no native viewer and draws as
+    /// plain text that never leaves the app; images (SVG too), video, PDF, audio and documents open the viewer (P9O2-04);
+    /// other pages stay links.
     func testWebMediaWithoutAViewerIsPlainText() {
         func linked(_ href: String) -> Bool {
             let spans = InlineMarkdownParser.parse("see [it](\(href))")
             return ThreadInlineMarkdownRenderer.attributedString(from: spans, palette: .light, canOpenFeedFile: true, canOpenFeedMedia: true)
                 .runs.contains { $0.link != nil }
         }
-        for href in ["https://x.dev/report.pdf", "https://x.dev/take.mp3", "https://x.dev/sheet.xlsx", "https://x.dev/notes.docx",
-                     "https://x.dev/logo.svg", "https://x.dev/clip.mkv", "http://localhost:8080/shot.png"] {
+        for href in ["https://x.dev/clip.mkv", "http://localhost:8080/shot.png"] {
             XCTAssertFalse(linked(href), href)
+        }
+        for href in ["https://x.dev/sheet.xlsx", "https://x.dev/notes.docx", "https://x.dev/logo.svg"] {
+            XCTAssertTrue(linked(href), href)
         }
         XCTAssertTrue(linked("https://x.dev/shot.png"))
         XCTAssertTrue(linked("https://x.dev/docs/page"))
         XCTAssertTrue(linked("https://x.dev/archive.zip"), "not a media kind in RN either")
-        XCTAssertEqual(ThreadFeedLinkTarget.web(URL(string: "https://x.dev/report.pdf")!), .inert)
+        XCTAssertEqual(ThreadFeedLinkTarget.web(URL(string: "https://x.dev/report.pdf")!), .media(.pdf))
+        XCTAssertTrue(linked("https://x.dev/report.pdf"))
         XCTAssertEqual(ThreadFeedLinkTarget.web(URL(string: "https://x.dev/shot.png")!), .media(.image))
         XCTAssertEqual(ThreadFeedLinkTarget.web(URL(string: "https://x.dev/docs/page")!), .link)
     }
@@ -190,7 +194,7 @@ final class ThreadFeedPass8Tests: XCTestCase {
     // MARK: P8A2-02, P8A2-03: the link menu opens what a tap opens
 
     /// RN routes the menu's open action through the tap handler (useThreadFeedMarkdown.tsx:328-329, 389-390): workspace media
-    /// opens the media viewer, a PDF with no viewer offers no open action, and only plain files open the file screen.
+    /// opens the media viewer (PDF too, #6651), and only plain files open the file screen.
     func testTheLinkMenuOpensWhatATapOpens() throws {
         func menu(_ href: String) throws -> ThreadFeedLinkMenu {
             try XCTUnwrap(ThreadFeedLinkMenu.menu(href: href, label: "x", workspaceRoot: "/repo", canOpenFile: true, canLoadMedia: true))
@@ -199,7 +203,8 @@ final class ThreadFeedPass8Tests: XCTestCase {
         XCTAssertEqual(try menu("docs/notes.md:3").actions.last?.title, "Open in file viewer")
         XCTAssertEqual(try menu("docs/shot.png").actions.last, .open(href: "docs/shot.png"))
         XCTAssertEqual(try menu("docs/shot.png").actions.last?.title, "Open in file viewer", "RN keeps its title; the tap handler decides")
-        XCTAssertFalse(try menu("docs/report.pdf").actions.contains { if case .open = $0 { return true } else { return false } })
+        XCTAssertEqual(try menu("docs/report.pdf").actions.last, .open(href: "docs/report.pdf"))
+        XCTAssertEqual(try menu("docs/budget.xlsx").actions.last, .open(href: "docs/budget.xlsx"), "a workspace document is a file in RN (markdownMedia.ts:79-86): the file screen opens it")
         XCTAssertFalse(try XCTUnwrap(ThreadFeedLinkMenu.menu(href: "docs/shot.png", label: "x", workspaceRoot: "/repo", canOpenFile: true, canLoadMedia: false))
             .actions.contains { if case .open = $0 { return true } else { return false } }, "no loader, no open")
     }

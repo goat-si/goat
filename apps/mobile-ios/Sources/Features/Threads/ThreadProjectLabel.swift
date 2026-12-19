@@ -54,13 +54,42 @@ extension ThreadSummary {
         }
         return ThreadProjectLabel.folderLabel(nil, projectName)
     }
+
+    /// RN's row origin (`thread-list-v2-row-meta.tsx:119`): the workspace folder first, the project title only without
+    /// one; never an id. The filter keeps `projectLabel` (the title first, `homeThreadList.ts:170-180`).
+    public var rowProjectLabel: String? {
+        if projectTitle != nil || projectWorkspaceRoot != nil {
+            if let folder = ThreadProjectLabel.folderLabel(projectWorkspaceRoot, nil) { return folder }
+            return ThreadProjectLabel.folderLabel(nil, projectTitle)
+        }
+        return ThreadProjectLabel.folderLabel(nil, projectName)
+    }
 }
 
 /// The row's second line: the project folder, then the machine (RN `ThreadListV2RowOrigin`, environment label).
 enum ThreadRowOrigin {
     static func text(for thread: ThreadSummary, remoteMachineName: String?) -> String {
-        var parts = [thread.projectLabel ?? "", thread.machineName].filter { !$0.isEmpty }
+        var parts = [thread.rowProjectLabel ?? "", thread.machineName].filter { !$0.isEmpty }
         if let remote = remoteMachineName, !parts.contains(remote) { parts.append(remote) }
         return parts.joined(separator: " · ")
     }
+
+    /// RN's meta line split (`thread-list-v2-items.tsx:987-1262`): the project origin takes the flexible leading space,
+    /// and the machine label follows the pull request badge at the trailing edge. The label is RN `threadMachineLabel`
+    /// (`threadMachine.ts:32-37`, `HomeScreen.tsx:701-706`): the remote machine, else this machine only when more than
+    /// one machine is connected.
+    static func meta(for thread: ThreadSummary, remoteMachineName: String?, showsMachine: Bool = true) -> ThreadRowMeta {
+        let environment: String
+        if let remote = remoteMachineName, !remote.isEmpty {
+            environment = remote
+        } else {
+            environment = showsMachine ? thread.machineName : ""
+        }
+        return ThreadRowMeta(origin: thread.rowProjectLabel ?? "", environment: environment)
+    }
+}
+
+struct ThreadRowMeta: Equatable {
+    let origin: String
+    let environment: String
 }

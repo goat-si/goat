@@ -8,6 +8,8 @@ import AppKit
 /// RN `ThreadFilesRouteScreen.tsx:120-225,751-860`: file preview, source and actions.
 struct FileScreen: View {
     @State var viewModel: FileScreenViewModel
+    /// iPad split view with a files inspector: Return to chat and Show/Hide file navigator (O1-6651-01).
+    var inspector: FileInspectorControls?
     @Environment(\.goatPalette) private var palette
     @Environment(\.openURL) private var openURL
 
@@ -46,14 +48,17 @@ struct FileScreen: View {
             }
             ToolbarItem(placement: .primaryAction) {
                 Menu {
-                    if viewModel.actions.contains(.preview) {
-                        Button(viewModel.presentation.delimiter == nil ? "Preview" : "Table", systemImage: "eye") { viewModel.mode = .preview }
-                        Button("Source", systemImage: "doc.text") { viewModel.mode = .source }
+                    // RN draws Preview / Source as an inline section with the active mode checked (`ThreadFilesHeaders.tsx:125-136`).
+                    let modes = FileActionsMenu.modeItems(viewModel.presentation)
+                    if !modes.isEmpty {
+                        Picker("File mode", selection: $viewModel.mode) {
+                            ForEach(modes, id: \.mode) { item in Label(item.title, systemImage: item.symbol).tag(item.mode) }
+                        }.pickerStyle(.inline)
                     }
                     if viewModel.actions.contains(.wordWrap) {
-                        Button(viewModel.wordWrap ? "Disable word wrap" : "Enable word wrap") { viewModel.wordWrap.toggle() }
+                        Button(viewModel.wordWrap ? "Disable word wrap" : "Enable word wrap", systemImage: FileActionsMenu.symbol(for: .wordWrap)) { viewModel.wordWrap.toggle() }
                         if viewModel.actions.contains(.selectText) {
-                            Button(viewModel.selectingText ? "Done selecting" : "Select text") { viewModel.selectingText.toggle() }
+                            Button(viewModel.selectingText ? "Done selecting" : "Select text", systemImage: FileActionsMenu.symbol(for: .selectText)) { viewModel.selectingText.toggle() }
                         }
                     }
                     if let media = viewModel.mediaActions {
@@ -62,10 +67,10 @@ struct FileScreen: View {
                                 .disabled(action.isDisabled)
                         }
                     } else {
-                        Button("Copy path") { copy(viewModel.path) }
+                        Button("Copy path", systemImage: FileActionsMenu.symbol(for: .copyPath)) { copy(viewModel.path) }
                     }
                     if case .content(let file) = viewModel.state {
-                        Button(file.truncated ? "Copy preview" : "Copy contents") { copy(file.contents) }
+                        Button(file.truncated ? "Copy preview" : "Copy contents", systemImage: FileActionsMenu.symbol(for: .copyContents)) { copy(file.contents) }
                     }
                     if viewModel.actions.contains(.openPDF) {
                         Button("Open PDF", systemImage: "arrow.up.left.and.arrow.down.right") { viewModel.pdfPresented = true }
@@ -81,6 +86,7 @@ struct FileScreen: View {
                 } label: { Image(systemName: "ellipsis.circle").foregroundStyle(palette.foreground.color) }.accessibilityLabel("File actions")
             }
         }
+        .fileInspectorControls(inspector)
         .task { if case .loading = viewModel.state { await viewModel.load() } }
         .onChange(of: viewModel.mode) { _, _ in Task { await viewModel.load() } }
         .fileMediaActionsAlert(viewModel.mediaActions)
@@ -100,7 +106,9 @@ struct FileScreen: View {
         case .directory: EmptyView()
         case .failed(let message):
             if let failure = viewModel.assetFailure {
-                FilePreviewFailureView(failure: failure) { Task { await viewModel.retryPreview() } }
+                FilePreviewFailureView(failure: failure, environmentLabel: viewModel.environmentLabel) {
+                    Task { if failure == .disconnected { await viewModel.retryConnection() } else { await viewModel.retryPreview() } }
+                }
             } else {
                 GoatErrorStateView(title: "File unavailable", message: message, onRetry: { Task { await viewModel.load() } })
             }
@@ -146,13 +154,25 @@ struct FileScreen: View {
         }
     }
 
-    private var fullScreenPDF: some View {
+    @ViewBuilder var fullScreenPDF: some View {
+        #if canImport(UIKit)
+        if let url = viewModel.assetURL {
+            FileFullScreenPDF(url: url, name: (viewModel.path as NSString).lastPathComponent,
+                              fixture: isPreviewFixture, close: { viewModel.pdfPresented = false })
+        } else {
+            NavigationStack {
+                ContentUnavailableView("Could not load PDF", systemImage: "exclamationmark.triangle")
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { viewModel.pdfPresented = false } } }
+            }
+        }
+        #else
         NavigationStack {
             Group {
                 if let url = viewModel.assetURL { FilePdfPreview(url: url, fixture: isPreviewFixture) }
             }
             .toolbar { ToolbarItem(placement: .primaryAction) { Button("Done") { viewModel.pdfPresented = false } } }
         }
+        #endif
     }
 
     private var isPreviewFixture: Bool {
@@ -165,11 +185,15 @@ struct FileScreen: View {
         if let image = UIImage(data: data) {
             Button { viewModel.openImage() } label: { Image(uiImage: image).resizable().scaledToFit() }
                 .buttonStyle(.plain).accessibilityLabel("Open full-screen preview of \((viewModel.path as NSString).lastPathComponent)")
+                .accessibilityHint(FileMediaActionsMenu.accessibilityHint(for: viewModel.mediaActions) ?? "")
+                .fileMediaActionsMenu(viewModel.mediaActions)
         } else { imageFailure }
         #elseif canImport(AppKit)
         if let image = NSImage(data: data) {
             Button { viewModel.openImage() } label: { Image(nsImage: image).resizable().scaledToFit() }
                 .buttonStyle(.plain).accessibilityLabel("Open full-screen preview of \((viewModel.path as NSString).lastPathComponent)")
+                .accessibilityHint(FileMediaActionsMenu.accessibilityHint(for: viewModel.mediaActions) ?? "")
+                .fileMediaActionsMenu(viewModel.mediaActions)
         } else { imageFailure }
         #endif
     }
@@ -197,7 +221,11 @@ struct FileScreen: View {
                         }.font(GoatTokens.Typography.mono).id(index + 1)
                     }
                 }.padding()
-            }.onAppear { if let line = viewModel.presentation.line { proxy.scrollTo(line, anchor: .top) } }
+            }
+            .onAppear { if let line = viewModel.presentation.line { proxy.scrollTo(line, anchor: .top) } }
+            .onChange(of: viewModel.presentation.line) { _, line in
+                if let line { proxy.scrollTo(line, anchor: .top) }
+            }
         }
     }
 

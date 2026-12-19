@@ -19,13 +19,13 @@ final class ThreadMediaPass6Tests: XCTestCase {
     }
 
     /// RN useThreadFeedMarkdown.tsx:196-206: any media kind opens its preview; only `file` uses the file screen. A link with a
-    /// line is a file link (markdownMedia.ts:57). With no native PDF or audio viewer yet, those links stay text.
+    /// line is a file link (markdownMedia.ts:57). PDF and audio open the Files lane viewers (#6651).
     func testAPDFOrAudioLinkNeverOpensTheFileScreen() {
         func target(_ path: String, line: Int? = nil, file: Bool = true, media: Bool = true) -> ThreadFeedLinkTarget {
             ThreadFeedLinkTarget.resolve(path: path, line: line, canOpenFile: file, canLoadMedia: media)
         }
-        XCTAssertEqual(target("docs/report.pdf"), .inert)
-        XCTAssertEqual(target("media/take.m4a"), .inert)
+        XCTAssertEqual(target("docs/report.pdf"), .media(.pdf))
+        XCTAssertEqual(target("media/take.m4a"), .media(.audio))
         XCTAssertEqual(target("docs/report.pdf", media: false), .inert)
         XCTAssertEqual(target("docs/report.pdf", line: 3), .file(path: "docs/report.pdf", line: 3))
         XCTAssertEqual(target("docs/shot.png"), .media(.image))
@@ -45,19 +45,19 @@ final class ThreadMediaPass6Tests: XCTestCase {
         guard case .file(let path, nil) = ThreadFeedLink.classify("/Users/jun/docs/report%3Fv2.pdf") else { return XCTFail("not a file link") }
         XCTAssertEqual(path, "/Users/jun/docs/report?v2.pdf")
         XCTAssertEqual(ThreadMediaKind(path: path), .pdf)
-        XCTAssertEqual(ThreadFeedLinkTarget.resolve(path: path, line: nil, canOpenFile: true, canLoadMedia: true), .inert)
+        XCTAssertEqual(ThreadFeedLinkTarget.resolve(path: path, line: nil, canOpenFile: true, canLoadMedia: true), .media(.pdf))
         XCTAssertEqual(ThreadMediaKind(path: "shots/a?b.png"), .image)
     }
 
-    func testAPDFLinkInProseIsPlainText() {
+    func testAPDFLinkInProseOpensItsViewer() {
         let spans = InlineMarkdownParser.parse("see [the report](docs/report.pdf)")
         let text = ThreadInlineMarkdownRenderer.attributedString(from: spans, palette: .light, canOpenFeedFile: true, canOpenFeedMedia: true)
-        XCTAssertFalse(text.runs.contains { $0.link != nil })
+        XCTAssertTrue(text.runs.contains { $0.link != nil }, "the Files lane PDF viewer opens it (#6651)")
     }
 
-    func testAnEmbeddedPDFShowsItsAltText() {
+    func testAnEmbeddedPDFOpensItsViewer() {
         let items = ThreadMediaItem.gallery([ThreadMarkdownImage(alt: "report", source: "docs/report.pdf")], canLoadWorkspace: true)
-        XCTAssertEqual(items, [], "no viewer draws a PDF yet, so the embed is its alt text")
+        XCTAssertEqual(items.map(\.kind), [.pdf], "a file row that opens the Files lane PDF viewer (#6651)")
     }
 
     // MARK: P6G2-11: media actions and the source caption

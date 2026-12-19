@@ -361,6 +361,33 @@ public final class CutoverGatedGoatCoreClient: GoatCoreClientProtocol, Sendable 
         try await ensureCutoverAllowed(operation: "checking terminal access")
         return try await underlying.terminalAccess(environmentID: environmentID)
     }
+    public func subscribeThreadAgents(environmentID: String, threadID: String) -> AsyncThrowingStream<ThreadAgentRoster, any Error> {
+        // Each roster is the whole turn, so only the newest one is kept for a slow reader (RN reads the current
+        // projected turn, ThreadAgentsSheet.tsx:54-59).
+        AsyncThrowingStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            let task = Task {
+                do {
+                    try await ensureCutoverAllowed(operation: "subscribing to thread agents")
+                    for try await roster in underlying.subscribeThreadAgents(environmentID: environmentID, threadID: threadID) {
+                        continuation.yield(roster)
+                    }
+                    continuation.finish()
+                } catch { continuation.finish(throwing: error) }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    public func stopThreadAgent(environmentID: String, target: AgentStopTarget) async throws {
+        try await ensureCutoverAllowed(operation: "stopping a thread agent")
+        try await underlying.stopThreadAgent(environmentID: environmentID, target: target)
+    }
+
+    public func canStopThreadAgents(environmentID: String) async throws -> Bool {
+        try await ensureCutoverAllowed(operation: "checking agent stop permission")
+        return try await underlying.canStopThreadAgents(environmentID: environmentID)
+    }
+
     public func subscribeTerminalOutput(sessionID: String) async throws -> AsyncThrowingStream<Data, any Error> {
         try await ensureCutoverAllowed(operation: "subscribing to terminal output")
         return try await underlying.subscribeTerminalOutput(sessionID: sessionID)
@@ -461,6 +488,15 @@ public final class CutoverGatedGoatCoreClient: GoatCoreClientProtocol, Sendable 
     public func runThreadGitAction(thread: GoatThreadRef, input: ThreadGitActionRequest) async throws -> ThreadGitActionOutcome {
         try await ensureCutoverAllowed(operation: "running git action")
         return try await underlying.runThreadGitAction(thread: thread, input: input)
+    }
+
+    public func runThreadGitAction(
+        thread: GoatThreadRef,
+        input: ThreadGitActionRequest,
+        onProgress: (@MainActor @Sendable (ThreadGitActionProgressEvent) -> Void)?
+    ) async throws -> ThreadGitActionOutcome {
+        try await ensureCutoverAllowed(operation: "running git action")
+        return try await underlying.runThreadGitAction(thread: thread, input: input, onProgress: onProgress)
     }
 
     public func pullThreadGitBranch(thread: GoatThreadRef) async throws -> ThreadGitActionOutcome {

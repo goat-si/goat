@@ -1,0 +1,582 @@
+import SwiftUI
+
+/// Pure presentation helpers for `NewTaskDraftScreen`, mirroring RN `new-task-context-presentation.ts`,
+/// `NewTaskDraftScreen.tsx`, `DraftEnvironmentControl.tsx`, `DraftCompactContextControls.tsx`, and
+/// `ComposerAttachmentStrip.tsx`.
+public enum NewTaskDraftPresentation: Sendable {
+    public enum ContextPlacement: Sendable, Equatable {
+        case hero
+        case compact
+    }
+
+    /// RN `draftContextPlacement` threshold (`new-task-context-presentation.ts:8-10`).
+    public static let compactViewportHeightThreshold: CGFloat = 380
+
+    public static func contextPlacement(viewportHeight: CGFloat) -> ContextPlacement {
+        viewportHeight < compactViewportHeightThreshold ? .compact : .hero
+    }
+
+    public struct HeroContent: Sendable, Equatable {
+        public let isScratch: Bool
+        public let headline: String
+        public let projectPrefix: String?
+        public let projectButtonLabel: String
+        public let projectSuffix: String?
+        public let projectAccessibilityLabel: String
+        public let projectAccessibilityHint: String
+        public let fullSummary: String
+        public let compactProjectAccessibilityLabel: String
+    }
+
+    public static func hero(isScratch: Bool, projectTitle: String?) -> HeroContent {
+        if isScratch {
+            return HeroContent(
+                isScratch: true,
+                headline: "What should we work on?",
+                projectPrefix: nil,
+                projectButtonLabel: "No project",
+                projectSuffix: nil,
+                projectAccessibilityLabel: "No project",
+                projectAccessibilityHint: "Opens the project picker",
+                fullSummary: "What should we work on?",
+                compactProjectAccessibilityLabel: "Project: No project"
+            )
+        }
+        let resolvedTitle = (projectTitle?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap {
+            $0.isEmpty ? nil : $0
+        } ?? "No project"
+        return HeroContent(
+            isScratch: false,
+            headline: "What should we build",
+            projectPrefix: "in",
+            projectButtonLabel: resolvedTitle,
+            projectSuffix: "?",
+            projectAccessibilityLabel: resolvedTitle,
+            projectAccessibilityHint: "Opens the project picker",
+            fullSummary: "What should we build in \(resolvedTitle)?",
+            compactProjectAccessibilityLabel: "Project: \(resolvedTitle)"
+        )
+    }
+
+    public struct EnvironmentControlContent: Sendable, Equatable {
+        public let machineLabel: String
+        public let displayLabel: String
+        public let symbolName: String
+        public let isConnected: Bool
+        public let accessibilityLabel: String
+    }
+
+    public static func environmentControl(
+        label: String?,
+        kind: NewTaskEnvironmentOption.Kind,
+        isConnected: Bool
+    ) -> EnvironmentControlContent {
+        let machine = (label?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap {
+            $0.isEmpty ? nil : $0
+        } ?? "Environment"
+        let status = isConnected ? "connected" : "offline"
+        return EnvironmentControlContent(
+            machineLabel: machine,
+            displayLabel: "on \(machine)",
+            symbolName: NewTaskEnvironmentPickerModel.symbolName(for: kind),
+            isConnected: isConnected,
+            accessibilityLabel: "Choose environment, \(machine), \(status)"
+        )
+    }
+
+    /// RN `resolveNewTaskWorkspaceLabel` (`new-task-context-presentation.ts:22-30`).
+    public static func workspaceLabel(mode: NewTaskWorkspaceMode, worktreePath: String?) -> String {
+        switch mode {
+        case .worktree:
+            return "New worktree"
+        case .local:
+            if let worktreePath, !worktreePath.isEmpty {
+                return "Worktree"
+            }
+            return "Local"
+        }
+    }
+
+    /// RN `NewTaskDraftScreen.tsx:1126-1128`.
+    public static func workspaceToggleAccessibilityHint(mode: NewTaskWorkspaceMode) -> String {
+        switch mode {
+        case .local: return "Switches to a new worktree"
+        case .worktree: return "Switches to Local"
+        }
+    }
+
+    /// RN `NewTaskWorkspaceIcon.tsx:9-18`: plain folder only for Local without an existing worktree path.
+    public static func showsWorktreeBadge(mode: NewTaskWorkspaceMode, worktreePath: String?) -> Bool {
+        !(mode == .local && (worktreePath?.isEmpty ?? true))
+    }
+
+    /// RN `NewTaskDraftScreen.tsx:740-763` + `resolveNewTaskBranchLabel` (`new-task-context-presentation.ts:79-99`).
+    public static func branchLabel(
+        branchName: String?,
+        mode: NewTaskWorkspaceMode,
+        startFromOrigin: Bool,
+        isLoadingBranches: Bool
+    ) -> String {
+        if isLoadingBranches {
+            return "Loading branches..."
+        }
+        guard let branchName, !branchName.isEmpty else {
+            return "Choose branch"
+        }
+        switch mode {
+        case .local:
+            return branchName
+        case .worktree:
+            return startFromOrigin ? "From \(branchName) (remote)" : "From \(branchName)"
+        }
+    }
+
+    /// RN `NewTaskDraftScreen.tsx:1146-1152`.
+    public static func branchAccessibilityLabel(
+        branchName: String?,
+        mode: NewTaskWorkspaceMode,
+        startFromOrigin: Bool,
+        isLoadingBranches: Bool
+    ) -> String {
+        let label = branchLabel(
+            branchName: branchName,
+            mode: mode,
+            startFromOrigin: startFromOrigin,
+            isLoadingBranches: isLoadingBranches
+        )
+        if isLoadingBranches {
+            return label
+        }
+        switch mode {
+        case .worktree: return "Base branch: \(label)"
+        case .local: return "Branch: \(label)"
+        }
+    }
+
+    /// RN `newTaskModelUnavailableMessage` (`new-task-context-presentation.ts:187-191`).
+    /// `isSaved` false drops "Your draft is saved on this device." while the draft file cannot be written.
+    public static func noModelMessage(isConnected: Bool, hasCatalog: Bool, machineLabel: String, isSaved: Bool = true) -> String {
+        let saved = isSaved ? "Your draft is saved on this device. " : ""
+        if isConnected && hasCatalog {
+            return "\(saved)\(machineLabel) has no model available. Install or sign in to a provider there to choose one."
+        }
+        return "\(saved)Connect to an environment to choose its first model."
+    }
+
+    /// RN `ProjectCloneBanner.tsx:27,52`.
+    public static func cloneBannerTitle(projectTitle: String?, cloneState: NewTaskProjectOption.CloneState) -> String {
+        let name = (projectTitle?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap {
+            $0.isEmpty ? nil : $0
+        } ?? "project"
+        switch cloneState {
+        case .failed:
+            return "Failed to clone \(name)"
+        case .cloning, .none:
+            return "Cloning \(name)"
+        }
+    }
+
+    /// RN `ThreadComposer.tsx:1087`.
+    public static func sendButtonAccessibilityLabel(sendBlockReason: String?) -> String {
+        sendBlockReason ?? "Send"
+    }
+
+    /// Draft `+` menu items: Photo Library, Take Photo, Choose Files (no Media Studio or Persistence).
+    public static func draftAttachmentMenuItems() -> [ComposerAttachmentMenuModel.Item] {
+        ComposerAttachmentMenuModel.items(
+            ComposerAttachmentMenuModel.Context(
+                fileAttachments: true,
+                isDraft: true,
+                hasMediaStudio: false,
+                offersPersistence: false,
+                persistenceEnabled: false
+            )
+        )
+    }
+
+    public struct AttachmentChipPresentation: Sendable, Equatable {
+        public let statusText: String?
+        public let isUploading: Bool
+        public let isFailed: Bool
+        public let openAccessibilityLabel: String
+        public let retryAccessibilityLabel: String?
+        public let retryAccessibilityHint: String?
+        public let removeAccessibilityLabel: String
+    }
+
+    public static func attachmentChip(_ attachment: NewTaskDraftAttachment) -> AttachmentChipPresentation {
+        let openLabel = "Open \(attachment.item.fileName)"
+        let removeLabel = "Remove \(attachment.item.fileName)"
+        switch attachment.uploadState {
+        case .idle, .uploaded:
+            return AttachmentChipPresentation(
+                statusText: nil,
+                isUploading: false,
+                isFailed: false,
+                openAccessibilityLabel: openLabel,
+                retryAccessibilityLabel: nil,
+                retryAccessibilityHint: nil,
+                removeAccessibilityLabel: removeLabel
+            )
+        case .uploading(let progress):
+            let clamped = min(max(progress, 0), 1)
+            let percent = Int(floor(clamped * 100))
+            return AttachmentChipPresentation(
+                statusText: "\(percent)%",
+                isUploading: true,
+                isFailed: false,
+                openAccessibilityLabel: openLabel,
+                retryAccessibilityLabel: nil,
+                retryAccessibilityHint: nil,
+                removeAccessibilityLabel: removeLabel
+            )
+        case .failed(let reason):
+            return AttachmentChipPresentation(
+                statusText: "Retry",
+                isUploading: false,
+                isFailed: true,
+                openAccessibilityLabel: openLabel,
+                retryAccessibilityLabel: "Retry upload",
+                retryAccessibilityHint: reason,
+                removeAccessibilityLabel: removeLabel
+            )
+        }
+    }
+}
+
+// MARK: - Header / Context Views
+
+struct NewTaskDraftHeroView: View {
+    @Environment(\.goatPalette) private var palette
+    let hero: NewTaskDraftPresentation.HeroContent
+    let environment: NewTaskDraftPresentation.EnvironmentControlContent
+    let isLocked: Bool
+    let onChooseProject: () -> Void
+    let onChooseEnvironment: () -> Void
+
+    var body: some View {
+        if hero.isScratch {
+            VStack(spacing: 8) {
+                Text(hero.headline)
+                    .font(.system(size: 24, weight: .medium))
+                    .tracking(-0.4)
+                    .foregroundStyle(palette.foreground.color)
+                    .multilineTextAlignment(.center)
+
+                HStack(spacing: 4) {
+                    NewTaskDraftInlineControl(
+                        label: hero.projectButtonLabel,
+                        accessibilityLabel: hero.projectAccessibilityLabel,
+                        accessibilityHint: hero.projectAccessibilityHint,
+                        symbolName: "folder",
+                        showChevron: true,
+                        isDisabled: isLocked,
+                        action: onChooseProject
+                    )
+                    NewTaskDraftEnvironmentControl(
+                        content: environment,
+                        isDisabled: isLocked,
+                        action: onChooseEnvironment
+                    )
+                }
+            }
+            .padding(.horizontal, 24)
+        } else {
+            VStack(spacing: 24) {
+                VStack(spacing: 6) {
+                    Text(hero.headline)
+                        .font(.system(size: 24, weight: .medium))
+                        .tracking(-0.4)
+                        .foregroundStyle(palette.foreground.color)
+                        .multilineTextAlignment(.center)
+
+                    HStack(alignment: .firstTextBaseline, spacing: 0) {
+                        if let prefix = hero.projectPrefix {
+                            Text("\(prefix) ")
+                                .font(.system(size: 24, weight: .medium))
+                                .tracking(-0.4)
+                                .foregroundStyle(palette.foreground.color)
+                        }
+                        NewTaskMaxWidthLayout(maxWidth: 250) {
+                            Button(action: onChooseProject) {
+                                Text(hero.projectButtonLabel)
+                                    .font(.system(size: 24, weight: .medium))
+                                    .tracking(-0.4)
+                                    .foregroundStyle(palette.foreground.color)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                    .padding(.bottom, 1)
+                                    .overlay(alignment: .bottom) {
+                                        Rectangle()
+                                            .fill(palette.foregroundMuted.color)
+                                            .frame(height: 1)
+                                    }
+                                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(GoatPlainChromeButtonStyle())
+                            .disabled(isLocked)
+                            .opacity(isLocked ? 0.45 : 1)
+                            .accessibilityLabel(hero.projectAccessibilityLabel)
+                            .accessibilityHint(hero.projectAccessibilityHint)
+                        }
+
+                        if let suffix = hero.projectSuffix {
+                            Text(suffix)
+                                .font(.system(size: 24, weight: .medium))
+                                .tracking(-0.4)
+                                .foregroundStyle(palette.foreground.color)
+                        }
+                    }
+                }
+
+                NewTaskDraftEnvironmentControl(
+                    content: environment,
+                    isDisabled: isLocked,
+                    action: onChooseEnvironment
+                )
+            }
+            .padding(.horizontal, 24)
+        }
+    }
+}
+
+/// Shrink-wraps its child while capping maximum width (CSS `max-width`), so short inline project names
+/// sit naturally between `"in "` and `"?"` while long names truncate cleanly at 250pt.
+struct NewTaskMaxWidthLayout: Layout {
+    let maxWidth: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let subview = subviews.first else { return .zero }
+        let cappedWidth = proposal.width.map { min($0, maxWidth) } ?? maxWidth
+        let size = subview.sizeThatFits(ProposedViewSize(width: cappedWidth, height: proposal.height))
+        return CGSize(width: min(size.width, cappedWidth), height: size.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let subview = subviews.first else { return }
+        subview.place(
+            at: CGPoint(x: bounds.minX, y: bounds.midY),
+            anchor: .leading,
+            proposal: ProposedViewSize(width: bounds.width, height: bounds.height)
+        )
+    }
+}
+
+struct NewTaskDraftEnvironmentControl: View {
+    @Environment(\.goatPalette) private var palette
+    let content: NewTaskDraftPresentation.EnvironmentControlContent
+    let isDisabled: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: content.symbolName)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(palette.iconMuted.color)
+                    .accessibilityHidden(true)
+
+                Text(content.displayLabel)
+                    .font(.system(size: 14, weight: .regular))
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .lineLimit(1)
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(palette.iconMuted.color)
+                    .accessibilityHidden(true)
+
+                Circle()
+                    .fill(content.isConnected ? palette.statusOnline.color : palette.danger.color)
+                    .frame(width: 6, height: 6)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 12)
+            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(GoatPlainChromeButtonStyle())
+        .disabled(isDisabled)
+        .opacity(isDisabled ? 0.45 : 1)
+        .accessibilityLabel(content.accessibilityLabel)
+    }
+}
+
+struct NewTaskDraftCompactContextRow: View {
+    let hero: NewTaskDraftPresentation.HeroContent
+    let environment: NewTaskDraftPresentation.EnvironmentControlContent
+    let isLocked: Bool
+    let onChooseProject: () -> Void
+    let onChooseEnvironment: () -> Void
+
+    var body: some View {
+        HStack(spacing: 4) {
+            NewTaskDraftInlineControl(
+                label: hero.projectButtonLabel,
+                accessibilityLabel: hero.compactProjectAccessibilityLabel,
+                accessibilityHint: hero.projectAccessibilityHint,
+                symbolName: "folder",
+                showChevron: true,
+                isDisabled: isLocked,
+                action: onChooseProject
+            )
+            NewTaskDraftEnvironmentControl(
+                content: environment,
+                isDisabled: isLocked,
+                action: onChooseEnvironment
+            )
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 8)
+    }
+}
+
+struct NewTaskDraftWorkspaceRow: View {
+    let workspaceMode: NewTaskWorkspaceMode
+    let worktreePath: String?
+    let branchName: String?
+    let startFromOrigin: Bool
+    let isLoadingBranches: Bool
+    let isGitRepository: Bool
+    let isLocked: Bool
+    let onToggleMode: () -> Void
+    let onChooseBranch: () -> Void
+
+    var body: some View {
+        let disabled = isLocked || !isGitRepository
+        let modeLabel = NewTaskDraftPresentation.workspaceLabel(mode: workspaceMode, worktreePath: worktreePath)
+        let showsBadge = NewTaskDraftPresentation.showsWorktreeBadge(mode: workspaceMode, worktreePath: worktreePath)
+        let currentBranchLabel = NewTaskDraftPresentation.branchLabel(
+            branchName: branchName,
+            mode: workspaceMode,
+            startFromOrigin: startFromOrigin,
+            isLoadingBranches: isLoadingBranches
+        )
+        let currentBranchA11y = NewTaskDraftPresentation.branchAccessibilityLabel(
+            branchName: branchName,
+            mode: workspaceMode,
+            startFromOrigin: startFromOrigin,
+            isLoadingBranches: isLoadingBranches
+        )
+
+        HStack(spacing: 4) {
+            NewTaskDraftInlineControl(
+                label: modeLabel,
+                accessibilityLabel: modeLabel,
+                accessibilityHint: NewTaskDraftPresentation.workspaceToggleAccessibilityHint(mode: workspaceMode),
+                showChevron: false,
+                isDisabled: disabled,
+                action: onToggleMode
+            ) {
+                NewTaskWorkspaceIconView(showsWorktreeBadge: showsBadge)
+            }
+
+            NewTaskDraftInlineControl(
+                label: currentBranchLabel,
+                accessibilityLabel: currentBranchA11y,
+                accessibilityHint: nil,
+                symbolName: "arrow.triangle.branch",
+                showChevron: true,
+                isDisabled: disabled,
+                action: onChooseBranch
+            )
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 8)
+    }
+}
+
+struct NewTaskWorkspaceIconView: View {
+    @Environment(\.goatPalette) private var palette
+    let showsWorktreeBadge: Bool
+
+    var body: some View {
+        ZStack(alignment: .bottomTrailing) {
+            Image(systemName: "folder")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(palette.iconMuted.color)
+            if showsWorktreeBadge {
+                Image(systemName: "arrow.triangle.branch")
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundStyle(palette.iconMuted.color)
+                    .offset(x: 3, y: 2)
+            }
+        }
+        .frame(width: 18, height: 18)
+        .accessibilityHidden(true)
+    }
+}
+
+struct NewTaskDraftInlineControl<Icon: View>: View {
+    @Environment(\.goatPalette) private var palette
+    let label: String
+    let accessibilityLabel: String
+    let accessibilityHint: String?
+    let showChevron: Bool
+    let isDisabled: Bool
+    let action: () -> Void
+    @ViewBuilder let icon: () -> Icon
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                icon()
+                Text(label)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .lineLimit(1)
+                if showChevron {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(palette.iconMuted.color)
+                        .accessibilityHidden(true)
+                }
+            }
+            .padding(.horizontal, 8)
+            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(GoatPlainChromeButtonStyle())
+        .disabled(isDisabled)
+        .opacity(isDisabled ? 0.45 : 1)
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityHint(accessibilityHint ?? "")
+    }
+}
+
+extension NewTaskDraftInlineControl where Icon == NewTaskDraftSymbolIcon {
+    init(
+        label: String,
+        accessibilityLabel: String,
+        accessibilityHint: String?,
+        symbolName: String,
+        showChevron: Bool,
+        isDisabled: Bool,
+        action: @escaping () -> Void
+    ) {
+        self.init(
+            label: label,
+            accessibilityLabel: accessibilityLabel,
+            accessibilityHint: accessibilityHint,
+            showChevron: showChevron,
+            isDisabled: isDisabled,
+            action: action
+        ) {
+            NewTaskDraftSymbolIcon(symbolName: symbolName)
+        }
+    }
+}
+
+struct NewTaskDraftSymbolIcon: View {
+    @Environment(\.goatPalette) private var palette
+    let symbolName: String
+
+    var body: some View {
+        Image(systemName: symbolName)
+            .font(.system(size: 14, weight: .medium))
+            .foregroundStyle(palette.iconMuted.color)
+            .accessibilityHidden(true)
+    }
+}

@@ -135,6 +135,13 @@ final class SettingsBotProfileModel {
     }
     func photoReadFailed() { error = "Could not read the selected photo." }
     func beginEditing() { error = nil }
+    /// Save from the Edit profile sheet. Returns true when the sheet may close: nothing changed (an earlier photo or
+    /// avatar error is cleared, nothing is sent) or the save went through (MobileBotProfileSheet.tsx closes then too).
+    func submitProfile(botID: String, update: SettingsBotProfileUpdate?) async -> Bool {
+        guard let update else { error = nil; return true }
+        await saveProfile(botID: botID, update: update)
+        return error == nil
+    }
     func loadAvatar(path: String) async throws -> Data {
         guard let snapshot, snapshot.supportsProfileEditing, snapshot.connected else {
             throw GoatCoreError.coreBindingNotAttached(operation: "loadSettingsBotAvatar")

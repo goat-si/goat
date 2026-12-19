@@ -126,7 +126,8 @@ public struct ThreadFeedDisclosure: Sendable, Equatable {
 public enum ThreadFeedPresenter {
     public static let liveActivityRowID = "live-activity-row"
 
-    public static func rows(
+    /// The rows for the host's feed; queued outbox messages are set aside by `rows(for:disclosure:timingKnown:)`.
+    static func presentedRows(
         for source: ThreadFeedSource,
         disclosure: ThreadFeedDisclosure,
         timingKnown: Bool = true

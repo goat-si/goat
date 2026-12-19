@@ -2738,6 +2738,19 @@ export const client_frame__list_acp_registry_sessions = {
   "type": "list_acp_registry_sessions"
 } satisfies ClientFrame;
 
+export const client_frame__list_app_event_attempts = {
+  "clientRequestId": "creq-ae-att-1",
+  "reqId": "req-ae-att-1",
+  "scheduledTaskId": "sched_1",
+  "type": "list_app_event_attempts"
+} satisfies ClientFrame;
+
+export const client_frame__list_app_event_catalog = {
+  "clientRequestId": "creq-ae-cat-1",
+  "reqId": "req-ae-cat-1",
+  "type": "list_app_event_catalog"
+} satisfies ClientFrame;
+
 export const client_frame__list_bot_notes = {
   "botId": "b",
   "clientRequestId": "c",
@@ -4167,6 +4180,13 @@ export const client_frame__rewind_branch = {
   "type": "rewind_branch"
 } satisfies ClientFrame;
 
+export const client_frame__rotate_scheduled_task_webhook_token = {
+  "clientRequestId": "creq-sched-rotate-1",
+  "reqId": "req-sched-rotate-1",
+  "scheduledTaskId": "sched_1",
+  "type": "rotate_scheduled_task_webhook_token"
+} satisfies ClientFrame;
+
 export const client_frame__rotate_secret = {
   "clientRequestId": "c",
   "id": "sec_0123456789abcdef0123456789abcdef",
@@ -4892,6 +4912,14 @@ export const client_frame__terminal_restart = {
   "rows": 30,
   "terminalId": "t7",
   "type": "terminal_restart"
+} satisfies ClientFrame;
+
+export const client_frame__test_app_event_task = {
+  "clientRequestId": "creq-ae-test-1",
+  "reqId": "req-ae-test-1",
+  "scheduledTaskId": "sched_1",
+  "text": "Build failed on main",
+  "type": "test_app_event_task"
 } satisfies ClientFrame;
 
 export const client_frame__test_webhook_task = {

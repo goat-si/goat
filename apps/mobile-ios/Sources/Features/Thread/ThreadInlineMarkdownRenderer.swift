@@ -326,21 +326,29 @@ struct ThreadInlineProseView: View {
         ThreadFeedLinkMenu.menus(in: spans, workspaceRoot: workspaceRoot, canOpenFile: openFeedFile != nil, canLoadMedia: workspaceMediaLoader != nil)
     }
 
-    /// A body paragraph with link menus draws in a text view that keeps selection and gives each link its own menu, as RN's
-    /// `SelectableMarkdownText` does (P8A2-03). Other paragraphs, static renders and macOS keep SwiftUI text.
+    /// A body paragraph or heading with link menus draws in a text view that keeps selection and gives each link its own
+    /// menu, as RN's `SelectableMarkdownText` does (P8A2-03, P9O2-06). Other fonts, static renders and macOS keep SwiftUI text.
     private func selectableProse(_ spans: [MarkdownInlineSpan]) -> AnyView? {
         #if canImport(UIKit)
-        guard !staticRendering, baseFont == ThreadRNFeedStyle.bodyFont else { return nil }
+        guard !staticRendering, let font = ThreadInlineMarkdownRenderer.selectableFontSpec(for: baseFont) else { return nil }
         let menus = linkMenus(spans)
         guard !menus.isEmpty else { return nil }
+        let menuLinks = Set(menus.map { ThreadFeedLinkMenu.lookupKey($0.id) })
         let text = ThreadInlineMarkdownRenderer.uiAttributedString(
-            from: spans, palette: palette, baseColor: baseColor, inlineCodeBackground: resolvedInlineCodeBackground,
+            from: spans, font: font, menuLinks: menuLinks, palette: palette, baseColor: baseColor,
+            inlineCodeBackground: resolvedInlineCodeBackground,
             chipBackground: insideBorderedSurface ? palette.card.color : palette.groupedCard.color, lineSpacing: lineSpacing,
             canOpenFeedFile: openFeedFile != nil, canOpenFeedMedia: workspaceMediaLoader != nil
         )
+        let menuOnlyLinks = Set(menus.filter {
+            ThreadInlineMarkdownRenderer.selectableLinkStyle(
+                href: $0.id, hasMenu: true, canOpenFeedFile: openFeedFile != nil, canOpenFeedMedia: workspaceMediaLoader != nil
+            ) == .menuOnly
+        }.map { ThreadFeedLinkMenu.lookupKey($0.id) })
         return AnyView(ThreadSelectableProseText(
             text: text,
             menus: Dictionary(menus.map { (ThreadFeedLinkMenu.lookupKey($0.id), $0) }, uniquingKeysWith: { first, _ in first }),
+            menuOnlyLinks: menuOnlyLinks,
             open: { url in openFromTextView(url) },
             perform: performLinkAction
         ))

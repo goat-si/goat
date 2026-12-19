@@ -387,17 +387,29 @@ public struct ThreadGitActionRequest: Sendable, Equatable, Hashable {
     }
 }
 
+/// Streaming phase and hook progress events emitted while a stacked Git action runs
+/// (RN `VcsActionEvent` in `packages/client-runtime/src/state/vcsAction.ts:344-394`, P11O-02).
+public enum ThreadGitActionProgressEvent: Sendable, Equatable, Hashable {
+    case phaseStarted(label: String)
+    case hookStarted(hookName: String)
+    case hookOutput(text: String)
+    case hookFinished
+}
+
 public struct ThreadGitActionOutcome: Sendable, Equatable, Hashable {
     public let summary: String
+    public let description: String?
     public let updatedStatus: ThreadGitStatusSnapshot
     public let prURL: String?
 
     public init(
         summary: String,
+        description: String? = nil,
         updatedStatus: ThreadGitStatusSnapshot,
         prURL: String? = nil
     ) {
         self.summary = summary
+        self.description = description
         self.updatedStatus = updatedStatus
         self.prURL = prURL
     }

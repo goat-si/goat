@@ -1,17 +1,23 @@
 import Foundation
 
 /// The kind of media a path names, by extension (RN `resolveMarkdownMediaPreview`, `lib/markdownMedia.ts:38-86`, with the
-/// extension lists of `packages/goat2-client/src/shared/mediaPreview.ts:27-70` and `video.ts:3-11`). Images and video open
-/// the media viewer, PDF and audio their own previews, anything else is a file.
+/// extension lists of `packages/goat2-client/src/shared/mediaPreview.ts:27-70` and `video.ts:3-11`). Images, video, PDF and
+/// audio open the media viewer (PDF and audio through the Files lane's `FilePdfPreview` and `FileAudioPreview`), anything
+/// else is a file. A document (CSV, TSV, Office) is a media kind only behind a direct URL (`web(path:)`): in the workspace RN
+/// treats it as a plain file (`markdownMedia.ts:79-86`).
 enum ThreadMediaKind: Equatable {
-    case image, video, pdf, audio, file
+    case image, video, pdf, audio, document, file
 
     private static let imageExtensions: Set<String> = ["avif", "bmp", "gif", "ico", "heic", "heif", "jpeg", "jpg", "png", "svg", "tif", "tiff", "webp"]
     private static let videoExtensions: Set<String> = ["avi", "m4v", "mkv", "mov", "mp4", "ogv", "webm"]
     private static let audioExtensions: Set<String> = ["mp3", "wav", "ogg", "oga", "flac", "aac", "m4a", "opus", "aiff", "webm-audio", "weba"]
+    /// RN `DOCUMENT_MIME_TYPES` without PDF (`lib/markdownMedia.ts:26-36`).
+    private static let documentExtensions: Set<String> = ["csv", "tsv", "doc", "docx", "xls", "xlsx", "ppt", "pptx"]
     /// RN kinds the native viewer cannot draw yet: SVG and icon images (`AsyncImage` decodes neither) and video containers
-    /// AVFoundation does not play. PDF and audio wait for the Files lane's viewers.
+    /// AVFoundation does not play. Behind a direct URL, SVG and icon images draw in the Files lane's web view instead.
     private static let withoutNativePreview: Set<String> = ["svg", "ico", "avi", "mkv", "ogv"]
+    /// Images the Files lane's web view draws for the viewer (`FileWebPreview`, which loads only http(s) URLs).
+    static let webViewImageExtensions: Set<String> = ["svg", "ico"]
 
     init(path: String) {
         let ext = Self.fileExtension(path)
@@ -28,15 +34,33 @@ enum ThreadMediaKind: Equatable {
         }
     }
 
-    /// Whether the native media viewer can show this path.
+    /// The kind of a direct URL's path: a document type is a document here, as RN's direct branch makes it.
+    static func web(path: String) -> ThreadMediaKind {
+        let kind = ThreadMediaKind(path: path)
+        return kind == .file && documentExtensions.contains(fileExtension(path)) ? .document : kind
+    }
+
+    /// Whether the native media viewer can show this workspace path.
     static func hasNativePreview(path: String) -> Bool {
         switch ThreadMediaKind(path: path) {
         case .image, .video: !withoutNativePreview.contains(fileExtension(path))
-        case .pdf, .audio, .file: false
+        case .pdf, .audio, .document: true
+        case .file: false
         }
     }
 
-    private static func fileExtension(_ path: String) -> String {
+    /// Whether the native media viewer can show a direct URL with this path: SVG and icon images through the web view,
+    /// documents through the Files lane's table or web view.
+    static func hasNativeWebPreview(path: String) -> Bool {
+        switch web(path: path) {
+        case .image: true
+        case .video: !withoutNativePreview.contains(fileExtension(path))
+        case .pdf, .audio, .document: true
+        case .file: false
+        }
+    }
+
+    static func fileExtension(_ path: String) -> String {
         // The literal extension of a decoded path (RN mediaPreview.ts:77-84): link queries are gone by now, so a "?" here is
         // part of the file name.
         (path as NSString).pathExtension.lowercased()
@@ -63,21 +87,15 @@ enum ThreadFeedLinkTarget: Equatable {
         return canOpenFile ? .file(path: path, line: line) : .inert
     }
 
-    /// RN document types a direct URL previews in the app (`lib/markdownMedia.ts:26-36`); native has no viewer for them yet.
-    private static let webDocumentExtensions: Set<String> = ["pdf", "csv", "tsv", "doc", "docx", "xls", "xlsx", "ppt", "pptx"]
-
-    /// A direct web link (RN `resolveMarkdownMediaPreview`, `lib/markdownMedia.ts:58-120,158-185`): an image or video the native
-    /// viewer can show opens it; audio, documents and media kinds without a native viewer stay in the app as plain text; a
-    /// media URL on the host's loopback address cannot be reached from the phone (RN routes it through the host,
-    /// `lib/environmentMediaUri.ts:30-70`), so it stays text too. Everything else is a normal link.
+    /// A direct web link (RN `resolveMarkdownMediaPreview`, `lib/markdownMedia.ts:58-120,158-185`): images (SVG and icons
+    /// included), video, PDF, audio and documents (CSV, TSV, Office) open the viewer; a video container AVFoundation cannot play
+    /// stays in the app as plain text; a media URL on the host's loopback address cannot be reached from the phone (RN routes
+    /// it through the host, `lib/environmentMediaUri.ts:30-70`), so it stays text too. Everything else is a normal link.
     static func web(_ url: URL) -> ThreadFeedLinkTarget {
-        let ext = (url.path as NSString).pathExtension.lowercased()
-        let kind = ThreadMediaKind(path: url.path)
-        let isMedia = kind != .file || webDocumentExtensions.contains(ext)
-        guard isMedia else { return .link }
+        let kind = ThreadMediaKind.web(path: url.path)
+        guard kind != .file else { return .link }
         if isLoopback(url) { return .inert }
-        if (kind == .image || kind == .video) && ThreadMediaKind.hasNativePreview(path: url.path) { return .media(kind) }
-        return .inert
+        return ThreadMediaKind.hasNativeWebPreview(path: url.path) ? .media(kind) : .inert
     }
 
     static func isLoopback(_ url: URL) -> Bool {
@@ -138,6 +156,47 @@ struct ThreadMediaItem: Identifiable, Equatable {
     let source: Source
     let kind: ThreadMediaKind
 
+    /// How the viewer draws the item: images and video itself, the rest with the Files lane's views (#6651).
+    enum Page: Equatable {
+        case image, video, pdf, audio
+        /// `DelimitedTableView` over the downloaded text.
+        case table(delimiter: Character)
+        /// `FileWebPreview`: Office documents and SVG or icon images behind a direct URL.
+        case webView
+    }
+
+    var page: Page {
+        let ext = ThreadMediaKind.fileExtension(pathForExtension)
+        switch kind {
+        case .image: return ThreadMediaKind.webViewImageExtensions.contains(ext) ? .webView : .image
+        case .video: return .video
+        case .pdf: return .pdf
+        case .audio: return .audio
+        case .document, .file:
+            if let delimiter = filePreviewDelimiter(name: pathForExtension) { return .table(delimiter: delimiter) }
+            return .webView
+        }
+    }
+
+    private var pathForExtension: String {
+        switch source {
+        case .web(let url), .localExport(let url): url.path
+        case .workspace(let path): path
+        }
+    }
+
+    /// An embedded PDF, audio file, video or document shows as a file row that opens its viewer; only an image the thumbnail
+    /// can decode draws one.
+    var drawsAsFileRow: Bool { page != .image }
+
+    /// A page that scrolls its own content (PDF, table, web page), where a vertical swipe must not close the viewer.
+    var scrollsItself: Bool {
+        switch page {
+        case .pdf, .table, .webView: true
+        case .image, .video, .audio: false
+        }
+    }
+
     /// What the loader caches by: the same image loads once whatever its position in a gallery.
     var sourceKey: String {
         switch source {
@@ -183,7 +242,8 @@ struct ThreadMediaItem: Identifiable, Equatable {
         case nil:
             break
         }
-        if kind == .image { actions.append(.copyImage) }
+        // RN copies any image but SVG (`state/mediaActions.ts:31`).
+        if kind == .image, ThreadMediaKind.fileExtension(pathForExtension) != "svg" { actions.append(.copyImage) }
         actions.append(.saveOrShare)
         return actions
     }
@@ -199,8 +259,8 @@ struct ThreadMediaItem: Identifiable, Equatable {
         return clean.isEmpty || clean == "/" ? (title.isEmpty ? "Image" : title) : clean
     }
 
-    /// The viewer item for a direct web link to an image or video (RN `resolveMarkdownMediaPreview`, `lib/markdownMedia.ts:58-120,
-    /// 158-185`), or nil when the link stays a web link: a page, or a kind the native viewer cannot show (PDF, audio, SVG).
+    /// The viewer item for a direct web link to media or a document (RN `resolveMarkdownMediaPreview`,
+    /// `lib/markdownMedia.ts:58-120,158-185`), or nil when the link stays a web link or a kind the native viewer cannot show.
     static func webPreview(for url: URL) -> ThreadMediaItem? {
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https", url.host != nil else { return nil }
         guard case .media(let kind) = ThreadFeedLinkTarget.web(url) else { return nil }
@@ -241,21 +301,19 @@ struct ThreadMediaItem: Identifiable, Equatable {
         if let url = image.webURL {
             // A host loopback address is not reachable from the phone; the embed shows its alt text.
             if ThreadFeedLinkTarget.isLoopback(url) { return nil }
-            let kind = ThreadMediaKind(path: url.path)
+            let kind = ThreadMediaKind.web(path: url.path)
             switch kind {
             case .file: return ThreadMediaItem(id: id, title: image.alt, source: .web(url), kind: .image)
-            case .image, .video:
-                return ThreadMediaKind.hasNativePreview(path: url.path) ? ThreadMediaItem(id: id, title: image.alt, source: .web(url), kind: kind) : nil
-            case .pdf, .audio: return nil
+            case .image, .video, .pdf, .audio, .document:
+                return ThreadMediaKind.hasNativeWebPreview(path: url.path) ? ThreadMediaItem(id: id, title: image.alt, source: .web(url), kind: kind) : nil
             }
         }
         guard canLoadWorkspace, case .file(let path, _) = ThreadFeedLink.classify(image.source) else { return nil }
         let kind = ThreadMediaKind(path: path)
         switch kind {
         case .file: return ThreadMediaItem(id: id, title: image.alt, source: .workspace(path: path), kind: .image)
-        case .image, .video:
+        case .image, .video, .pdf, .audio, .document:
             return ThreadMediaKind.hasNativePreview(path: path) ? ThreadMediaItem(id: id, title: image.alt, source: .workspace(path: path), kind: kind) : nil
-        case .pdf, .audio: return nil
         }
     }
 }
@@ -301,28 +359,72 @@ enum ThreadMediaShare {
 /// A workspace path split the way RN's media and file menus need it (`shared/markdownImages.ts:26-31` joinWorkspacePath,
 /// `runtime/mediaReference.ts:33-58`, `features/threads/fileChipMenu.ts:28-47`): the full path is the root joined to the path as
 /// written, and the relative path exists only while the normalized full path stays inside the root. Without a root a relative
-/// path is all there is.
+/// path is all there is. A home path expands from the home folder the root lies in, and names nothing when the root is outside
+/// one; Windows drive and UNC paths are absolute, join with backslashes under a Windows root and compare without case
+/// (`features/files/filePath.ts:37-46,68-117`, `goat2-client mediaPath.ts:30-67`, `shared/path.ts:1-30,201-203`).
 enum ThreadWorkspacePath {
     static func resolve(_ path: String, root workspaceRoot: String?) -> (fullPath: String?, relativePath: String?) {
-        let root = workspaceRoot.map { $0.hasSuffix("/") && $0.count > 1 ? String($0.dropLast()) : $0 }.flatMap { $0.isEmpty ? nil : $0 }
+        let root = workspaceRoot.map(trimTrailingSeparators).flatMap { $0.isEmpty ? nil : $0 }
+        var path = path
+        if isHomeRelative(path) {
+            // Without a known home the written path stays, for the host to expand (RN `expandHomeWithCwd`,
+            // `mediaReference.ts` `mediaFileReference`).
+            guard let expanded = expandHome(path, root: root) else { return (path, nil) }
+            path = expanded
+        }
         let fullPath: String
-        if path.hasPrefix("/") {
+        if isAbsolute(path) {
             fullPath = path
         } else if let root {
-            fullPath = root + "/" + path
+            fullPath = isWindowsAbsolute(root)
+                ? root + "\\" + path.replacingOccurrences(of: "/", with: "\\")
+                : root + "/" + path
         } else {
             return (nil, path)
         }
-        guard let root, root.hasPrefix("/") else { return (fullPath, nil) }
-        let target = segments(fullPath), base = segments(root)
+        guard let root, isAbsolute(root) else { return (fullPath, nil) }
+        let caseInsensitive = isWindowsAbsolute(fullPath) || isWindowsAbsolute(root)
+        let target = segments(fullPath, caseInsensitive: caseInsensitive), base = segments(root, caseInsensitive: caseInsensitive)
         guard target.count > base.count, Array(target.prefix(base.count)) == base else { return (fullPath, nil) }
-        return (fullPath, target.dropFirst(base.count).joined(separator: "/"))
+        // The relative path keeps the case it was written in.
+        return (fullPath, segments(fullPath, caseInsensitive: false).dropFirst(base.count).joined(separator: "/"))
     }
 
-    private static func segments(_ path: String) -> [String] {
+    static func isHomeRelative(_ path: String) -> Bool {
+        path == "~" || path.hasPrefix("~/") || path.hasPrefix("~\\")
+    }
+
+    /// A drive path (C:\ or c:/) or a UNC path (\\server\share).
+    static func isWindowsAbsolute(_ path: String) -> Bool {
+        path.hasPrefix("\\\\") || path.range(of: #"^[A-Za-z]:([/\\]|$)"#, options: .regularExpression) != nil
+    }
+
+    static func isAbsolute(_ path: String) -> Bool { path.hasPrefix("/") || isWindowsAbsolute(path) }
+
+    private static func trimTrailingSeparators(_ path: String) -> String {
+        var path = path
+        while path.count > 1, let last = path.last, last == "/" || last == "\\" { path.removeLast() }
+        return path
+    }
+
+    /// RN `inferHomeFromCwd` and `expandHomeWithCwd`: the home is the user folder the root lies in.
+    private static func expandHome(_ path: String, root: String?) -> String? {
+        guard path.count > 2, let root else { return nil }
+        let patterns = [#"^/(Users|home)/[^/]+"#, #"^[A-Za-z]:[\\/][Uu][Ss][Ee][Rr][Ss][\\/][^\\/]+"#]
+        guard let match = patterns.lazy.compactMap({ root.range(of: $0, options: .regularExpression) }).first else { return nil }
+        let home = String(root[match])
+        var rest = String(path.dropFirst(2))
+        while rest.hasPrefix("/") || rest.hasPrefix("\\") { rest.removeFirst() }
+        return isWindowsAbsolute(home)
+            ? home + "\\" + rest.replacingOccurrences(of: "/", with: "\\")
+            : home + "/" + rest.replacingOccurrences(of: "\\", with: "/")
+    }
+
+    private static func segments(_ path: String, caseInsensitive: Bool) -> [String] {
         var segments: [String] = []
-        for segment in path.split(separator: "/", omittingEmptySubsequences: true) where segment != "." {
-            if segment == ".." { _ = segments.popLast() } else { segments.append(String(segment)) }
+        let normalized = isWindowsAbsolute(path) ? path.replacingOccurrences(of: "\\", with: "/") : path
+        for segment in normalized.split(separator: "/", omittingEmptySubsequences: true) where segment != "." {
+            if segment == ".." { _ = segments.popLast() } else { segments.append(caseInsensitive ? segment.lowercased() : String(segment)) }
         }
         return segments
     }

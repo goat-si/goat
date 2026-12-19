@@ -33,7 +33,8 @@ public enum ThreadGitChromeBridge {
         projectId: String?,
         navigator: GoatNavigator,
         client: any GoatCoreClientProtocol,
-        feedbackStore: ThreadGitActionFeedbackStore = .shared
+        feedbackStore: ThreadGitActionFeedbackStore = .shared,
+        onStatusDidChange: (@MainActor () -> Void)? = nil
     ) -> ThreadGitChromeActions {
         let confirmRoute = GoatRoute.gitConfirm(thread, confirmAction: .push)
         let confirmGitAction: ((ThreadGitStackedAction) -> Void)? = navigator.registry.canDraw(confirmRoute)
@@ -67,37 +68,63 @@ public enum ThreadGitChromeBridge {
         }
 
         let pullBranch: () -> Void = {
+            let token = feedbackStore.beginRunning(label: "Pulling latest changes", for: thread)
             Task { @MainActor in
-                feedbackStore.dismiss(for: thread)
                 do {
-                    _ = try await client.pullThreadGitBranch(thread: thread)
+                    let outcome = try await client.pullThreadGitBranch(thread: thread)
+                    let title = outcome.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+                    feedbackStore.recordSuccess(
+                        title: title.isEmpty ? "Pulled latest" : title,
+                        description: outcome.description,
+                        prUrl: outcome.prURL,
+                        for: thread,
+                        actionToken: token
+                    )
+                    onStatusDidChange?()
                 } catch is CancellationError {
-                    return
+                    feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
                 } catch {
                     feedbackStore.recordFailure(
-                        title: "Pull failed",
+                        title: ThreadGitActionFeedbackStore.defaultFailureTitle,
                         description: error.localizedDescription,
-                        for: thread
+                        for: thread,
+                        actionToken: token
                     )
                 }
             }
         }
 
         let runGitAction: (ThreadGitStackedAction) -> Void = { stacked in
+            let token = feedbackStore.beginRunning(
+                label: ThreadGitActionFeedbackStore.runningLabel(for: stacked),
+                for: thread
+            )
             Task { @MainActor in
-                feedbackStore.dismiss(for: thread)
                 do {
-                    _ = try await client.runThreadGitAction(
+                    let outcome = try await client.runThreadGitAction(
                         thread: thread,
-                        input: ThreadGitActionRequest(action: stacked)
+                        input: ThreadGitActionRequest(action: stacked),
+                        onProgress: { event in
+                            feedbackStore.applyProgressEvent(event, for: thread, actionToken: token)
+                        }
                     )
+                    let title = outcome.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+                    feedbackStore.recordSuccess(
+                        title: title.isEmpty ? "Source control updated" : title,
+                        description: outcome.description,
+                        prUrl: outcome.prURL,
+                        for: thread,
+                        actionToken: token
+                    )
+                    onStatusDidChange?()
                 } catch is CancellationError {
-                    return
+                    feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
                 } catch {
                     feedbackStore.recordFailure(
-                        title: "Git action failed",
+                        title: ThreadGitActionFeedbackStore.defaultFailureTitle,
                         description: error.localizedDescription,
-                        for: thread
+                        for: thread,
+                        actionToken: token
                     )
                 }
             }

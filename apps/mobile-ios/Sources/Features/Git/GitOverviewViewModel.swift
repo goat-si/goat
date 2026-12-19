@@ -19,10 +19,12 @@ public final class GitOverviewViewModel {
     public let feedbackStore: ThreadGitActionFeedbackStore
 
     public private(set) var status: ThreadGitStatusSnapshot?
+    private var fallbackProjectId: String?
     public private(set) var isLoading = false
     public private(set) var isRefreshing = false
     public private(set) var isBusy = false
     public private(set) var loadErrorMessage: String?
+    public private(set) var connectionErrorMessage: String?
     public private(set) var allowsLoadRetry = true
 
     public var alertTitle: String?
@@ -84,7 +86,11 @@ public final class GitOverviewViewModel {
     }
 
     public var openPullRequestRoute: GoatRoute? {
-        ThreadGitPullRequestRouting.route(thread: thread, status: status)
+        ThreadGitPullRequestRouting.route(
+            thread: thread,
+            status: status,
+            projectIdOverride: resolvedProjectId(preferring: nil)
+        )
     }
 
     /// Hides the `View PR` row until the in-app `.pullRequest` route is registered and resolvable.
@@ -137,8 +143,26 @@ public final class GitOverviewViewModel {
             thread: thread,
             status: status,
             urlOverride: link.url,
-            projectIdOverride: link.projectId
+            projectIdOverride: resolvedProjectId(preferring: link.projectId)
         )
+    }
+
+    private func resolvedProjectId(preferring override: String?) -> String? {
+        for candidate in [override, status?.pr?.projectId, status?.projectId, fallbackProjectId] {
+            if let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+                return trimmed
+            }
+        }
+        return nil
+    }
+
+    private func resolveFallbackProjectIdIfNeeded() async {
+        guard resolvedProjectId(preferring: nil) == nil else { return }
+        if let chromeProjectId = try? await client.loadThreadChrome(threadID: thread.threadId).projectId?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !chromeProjectId.isEmpty {
+            fallbackProjectId = chromeProjectId
+        }
     }
 
     public func load() async {
@@ -150,7 +174,9 @@ public final class GitOverviewViewModel {
         do {
             status = try await client.loadThreadGitStatus(thread: thread)
             loadErrorMessage = nil
+            connectionErrorMessage = nil
             allowsLoadRetry = true
+            await resolveFallbackProjectIdIfNeeded()
         } catch {
             loadErrorMessage = error.localizedDescription
             allowsLoadRetry = !ThreadGitPullRequestRouting.isUnattachedClientError(error)
@@ -162,22 +188,38 @@ public final class GitOverviewViewModel {
         guard !isRefreshing else { return }
         isRefreshing = true
         defer { isRefreshing = false }
+        let refreshToken = feedbackStore.isRunning(for: thread)
+            ? nil
+            : feedbackStore.beginRunning(label: "Refreshing source control status", for: thread)
         do {
             status = try await client.loadThreadGitStatus(thread: thread)
             loadErrorMessage = nil
+            connectionErrorMessage = nil
             allowsLoadRetry = true
+            await resolveFallbackProjectIdIfNeeded()
+            if let refreshToken {
+                feedbackStore.dismissIfCurrent(for: thread, actionToken: refreshToken)
+            }
+        } catch is CancellationError {
+            if let refreshToken {
+                feedbackStore.dismissIfCurrent(for: thread, actionToken: refreshToken)
+            }
+            return
         } catch {
+            if let refreshToken {
+                feedbackStore.dismissIfCurrent(for: thread, actionToken: refreshToken)
+            }
             if status == nil {
                 loadErrorMessage = error.localizedDescription
                 allowsLoadRetry = !ThreadGitPullRequestRouting.isUnattachedClientError(error)
             } else {
-                feedbackStore.recordFailure(
-                    title: "Could not refresh git status",
-                    description: error.localizedDescription,
-                    for: thread
-                )
+                connectionErrorMessage = error.localizedDescription
             }
         }
+    }
+
+    public func dismissConnectionError() {
+        connectionErrorMessage = nil
     }
 
     /// Resolves a menu row tap into its RN-aligned navigation, alert, or background action effect.
@@ -243,16 +285,40 @@ public final class GitOverviewViewModel {
         guard canWriteSourceControl, !isBusy else { return nil }
         isBusy = true
         defer { isBusy = false }
-        feedbackStore.dismiss(for: thread)
+        connectionErrorMessage = nil
+        let token = feedbackStore.beginRunning(
+            label: ThreadGitActionFeedbackStore.runningLabel(for: input.action),
+            for: thread
+        )
         do {
-            let outcome = try await client.runThreadGitAction(thread: thread, input: input)
+            let outcome = try await client.runThreadGitAction(
+                thread: thread,
+                input: input,
+                onProgress: { [feedbackStore, thread] event in
+                    feedbackStore.applyProgressEvent(event, for: thread, actionToken: token)
+                }
+            )
             status = outcome.updatedStatus
+            connectionErrorMessage = nil
+            await resolveFallbackProjectIdIfNeeded()
+            let title = outcome.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+            feedbackStore.recordSuccess(
+                title: title.isEmpty ? "Source control updated" : title,
+                description: outcome.description,
+                prUrl: outcome.prURL,
+                for: thread,
+                actionToken: token
+            )
             return outcome
+        } catch is CancellationError {
+            feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
+            return nil
         } catch {
             feedbackStore.recordFailure(
-                title: failureTitle(for: input.action),
+                title: ThreadGitActionFeedbackStore.defaultFailureTitle,
                 description: error.localizedDescription,
-                for: thread
+                for: thread,
+                actionToken: token
             )
             return nil
         }
@@ -263,16 +329,31 @@ public final class GitOverviewViewModel {
         guard let row = pullLatestRow, !row.disabled else { return nil }
         isBusy = true
         defer { isBusy = false }
-        feedbackStore.dismiss(for: thread)
+        connectionErrorMessage = nil
+        let token = feedbackStore.beginRunning(label: "Pulling latest changes", for: thread)
         do {
             let outcome = try await client.pullThreadGitBranch(thread: thread)
             status = outcome.updatedStatus
+            connectionErrorMessage = nil
+            await resolveFallbackProjectIdIfNeeded()
+            let title = outcome.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+            feedbackStore.recordSuccess(
+                title: title.isEmpty ? "Pulled latest" : title,
+                description: outcome.description,
+                prUrl: outcome.prURL,
+                for: thread,
+                actionToken: token
+            )
             return outcome
+        } catch is CancellationError {
+            feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
+            return nil
         } catch {
             feedbackStore.recordFailure(
-                title: "Pull failed",
+                title: ThreadGitActionFeedbackStore.defaultFailureTitle,
                 description: error.localizedDescription,
-                for: thread
+                for: thread,
+                actionToken: token
             )
             return nil
         }
@@ -340,20 +421,5 @@ public final class GitOverviewViewModel {
         }
         let digits = trimmed.hasPrefix("#") ? String(trimmed.dropFirst()) : trimmed
         return !digits.isEmpty && digits.allSatisfy(\.isNumber) && (Int(digits) ?? 0) > 0
-    }
-
-    private func failureTitle(for action: ThreadGitStackedAction) -> String {
-        switch action {
-        case .commit:
-            return "Commit failed"
-        case .push:
-            return "Push failed"
-        case .createPR:
-            return "Create \(terminology.shortLabel) failed"
-        case .commitPush:
-            return "Commit & push failed"
-        case .commitPushPR:
-            return "Commit, push & \(terminology.shortLabel) failed"
-        }
     }
 }

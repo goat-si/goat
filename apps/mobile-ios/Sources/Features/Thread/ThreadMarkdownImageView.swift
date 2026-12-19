@@ -128,7 +128,7 @@ private struct ThreadMarkdownImageGalleryContent: View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(images.enumerated()), id: \.offset) { offset, image in
                 if let item = items.first(where: { $0.id == offset }) {
-                    thumbnail(item, image: image)
+                    if item.drawsAsFileRow { fileRow(item, image: image) } else { thumbnail(item, image: image) }
                 } else {
                     Text(image.alt.isEmpty ? image.source : image.alt)
                         .font(.subheadline)
@@ -208,5 +208,48 @@ struct ThreadMarkdownImageUnavailableView: View {
             .background(ThreadRNFeedStyle.mdCodeBg(for: palette).color)
             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(palette.hairlineColor, lineWidth: GoatTokens.Layout.hairlineWidth))
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+}
+
+extension ThreadMarkdownImageGalleryContent {
+    /// An embedded PDF, audio file or video: a row with its kind's glyph and name that opens the viewer (RN shows such embeds
+    /// by name, `markdownFileEmbedLabel`, `lib/markdownMedia.ts:187-205`). Nothing loads until it opens.
+    func fileRow(_ item: ThreadMediaItem, image: ThreadMarkdownImage) -> some View {
+        let name = item.title.isEmpty ? (image.source as NSString).lastPathComponent : item.title
+        let glyph = switch item.kind {
+        case .pdf: "doc.richtext"
+        case .audio: "waveform"
+        case .video: "play.rectangle"
+        case .image: "photo"
+        case .document: item.page == .webView ? "doc.text" : "tablecells"
+        default: "doc"
+        }
+        return Button {
+            if let gallery = ThreadMediaItem.viewerGallery(selected: image, group: group, canLoadWorkspace: loader.loadWorkspace != nil) {
+                presented = ThreadMediaPresentation(items: gallery.items, index: gallery.index)
+            }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: glyph)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(palette.iconMuted.color)
+                Text(name)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(palette.foreground.color)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12)
+            .frame(minHeight: 44)
+            .background(ThreadRNFeedStyle.mdCodeBg(for: palette).color)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            ThreadMediaActions(item: item, url: loader.actionURL(for: item), context: ThreadMediaContext(workspaceRoot: workspaceRoot, openFile: openFile))
+        }
+        .accessibilityLabel(name)
+        .accessibilityHint("Opens the preview")
     }
 }

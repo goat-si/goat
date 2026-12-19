@@ -112,3 +112,66 @@ The 9 `GoatCoreClientProtocol` methods added in `apps/mobile-ios/Sources/Protoco
 - `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift build --package-path apps/mobile-ios --build-tests -Xswiftc -warnings-as-errors`: **passed** (exit 0, 0 warnings).
 - `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test --package-path apps/mobile-ios -j 4`: **passed** (0 failures across all XCTest + 182 Swift Testing tests in 26 suites).
 - Generic `arm64` iOS Simulator `xcodebuild` (`ARCHS=arm64 ONLY_ACTIVE_ARCH=YES SWIFT_TREAT_WARNINGS_AS_ERRORS=YES CODE_SIGNING_ALLOWED=NO`), headless Light & Dark snapshot renders on `GOAT Dev iPhone` (18 PNGs), and `node scripts/check-discipline.ts origin/goat2_native_ios_trunk HEAD` (`0 finding(s)`): verified on final PR head.
+
+---
+
+## 2026-12-19 Pass 9 Follow-up (`goat2_nt_ios_s10_pass9`, PR #6672, from trunk `ca7a619aecf8`)
+
+| Row | Severity | Commit | Summary |
+|---|---|---|---|
+| `P9T2-01` | P2 | `9bca7aab46`, `59c58b3dd5` | Wrapped attached thumbnails in `ThreadReviewCommentSheet` in a preview button opening `ThreadReviewCommentImagePreview` (full-screen paged zoomable image preview with filename header, `n / total` badge, 44pt close button, vertical swipe-to-dismiss with `@GestureState` cancel safety, per-page zoom reset, preserved `lastPresentedID` across dismissal, and keyboard dismissal), backed by `ThreadReviewCommentViewModel.previewedAttachmentID` (cleared on dismiss, removal, and submit). Added `review-comment-preview-{light,dark}.png` snapshots. |
+| `P9T2-02` | P2 | `aa47898f02` | Confirmed RN `apps/mobile/src/features/threads/git/GitOverviewSheet.tsx:329` uses `point.topleft.down.curvedto.point.bottomright.up` for `"Branches & worktrees"`; updated `GitOverviewSheetView.swift:169` from `arrow.triangle.branch` with a red-first regression test. |
+
+### Pass 9 Verification Proofs (`59c58b3dd5`, base `ca7a619aecf8`)
+
+- Independent review: fresh `antigravity / gemini-4-neon` (`xhigh`) — Round 1 (`58ddd137b9`, 3 P1s fixed in `59c58b3dd5`) + Round 2 **Approved** (0 P0, 0 P1).
+- `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift build --package-path apps/mobile-ios --build-tests -Xswiftc -warnings-as-errors`: **passed** (0 warnings).
+- `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test --package-path apps/mobile-ios -j 4`: **1,656 XCTest** (36 skipped, 0 failures) + **210 Swift Testing** in 36 suites (0 failures) = **1,866 tests, 0 failures**.
+- Generic `arm64` iOS Simulator `xcodebuild` (`ARCHS=arm64 ONLY_ACTIVE_ARCH=YES SWIFT_TREAT_WARNINGS_AS_ERRORS=YES CODE_SIGNING_ALLOWED=NO`): **`** BUILD SUCCEEDED **`** (0 warnings).
+- Headless Light & Dark snapshots on `GOAT Dev iPhone` (`ThreadReviewSnapshotTests`, `ThreadGitSnapshotTests`, simulator shut down after): **2/2 passed**, 20 PNGs.
+- `node scripts/check-discipline.ts origin/goat2_native_ios_trunk HEAD`: **`0 finding(s)`**.
+- `NOT RUN:` Live paired iOS Simulator E2E against a real GOAT host (M3-INT live bindings); local `x86_64` simulator link (`GhosttyKit.xcframework` is `arm64`-only for simulator; hosted `Native iOS build and tests` covers CI).
+
+---
+
+## 2026-12-19 Per-Thread Git Action Progress (`goat2_nt_ios_s10_git_progress`, PR #6676, merged trunk `be027a74434`)
+
+Split part (a) with S6 (Thread Chrome), commits `4fc3cdeb97`, `66ce98c770`, `acd8f5e727`:
+- Added `ThreadGitActionProgress` (`.idle`, `.running(label:startedAt:lastOutputLine:)`, `.success(title:description:prUrl:)`, `.failure(ThreadGitActionFailureMessage)`) and store-wide monotonic token-guarded 5 s success auto-dismiss on `ThreadGitActionFeedbackStore` (never reusing tokens across `clearAll()`, preserving all existing failure APIs for `ThreadGitActionFailureBanner`).
+- Wired `ThreadGitChromeBridge.actions` (`pullBranch`, `runGitAction`), `GitOverviewViewModel` (including `refresh()` cancel & active-action guards), `GitBranchesViewModel` (`createBranch`, `createWorktree`, `checkoutBranch`, `loadMore()` cancel & active-action guards), `GitCommitViewModel`, `GitConfirmViewModel`, and `ThreadReviewViewModel` through `beginRunning` -> `recordSuccess` / `recordFailure` / `dismissIfCurrent`.
+- Added red-first unit tests in `ThreadGitActionProgressTests.swift` (5 tests, zero sleeps) covering running/success/5 s auto-dismiss, elapsed formatting, superseded action stale-token rejection, `clearAll()` token non-collision, failure-after-success timer cancellation, `CancellationError` handling, `GitOverviewViewModel.refresh()`, `GitBranchesViewModel`, and `ThreadGitChromeBridge`.
+- Independent review: fresh `antigravity / gemini-4-neon` (`xhigh`) — Round 1 (`4fc3cdeb97`, 3 P1s fixed in `66ce98c770`) + Round 2 (0 P1s; `!$0.isCurrent` test typo fixed in `acd8f5e727`).
+- Verification (post-merge `be027a74434`): re-verified `swift build --build-tests -Xswiftc -warnings-as-errors`, `swift test -j 4`, generic `arm64` iOS Simulator `xcodebuild` (`SWIFT_TREAT_WARNINGS_AS_ERRORS=YES`), 10 headless Git Light & Dark PNGs on `GOAT Dev iPhone`, and `check-discipline.ts`.
+- `NOT RUN:` Live paired iOS Simulator E2E against a real GOAT host (M3-INT live bindings); local `x86_64` simulator link (`GhosttyKit.xcframework` is `arm64`-only for simulator; hosted `Native iOS build and tests` covers CI).
+
+---
+
+## 2026-12-19 Pass 11 Follow-up (`goat2_nt_ios_s10_pass11`, merged trunk `d2becc1c1a74` incl. `#6676`)
+
+| Row | Severity | Commit(s) | Summary |
+|---|---|---|---|
+| `P11O-02` | P2 | `8b4db8ba85`, R1 polish | Added `ThreadGitActionOutcome.description`, `ThreadGitActionProgressEvent` (`.phaseStarted`, `.hookStarted`, `.hookOutput`, `.hookFinished`), streaming `runThreadGitAction(thread:input:onProgress:)` on `GoatCoreClientProtocol` / `CutoverGatedGoatCoreClient` / `PreviewGoatCoreClient+GitProgress`, and `ThreadGitActionFeedbackStore.applyProgressEvent`. Updated `GitOverviewViewModel.refresh()` to enter `.running("Refreshing source control status")` and show a sheet-local connection-error card (with 44×44 pt dismiss button) on error instead of posting a failure banner. |
+| `P11O-03` | P2 | `1680343be8` | Unified all 16 Git and Review `recordFailure` sites to `ThreadGitActionFeedbackStore.defaultFailureTitle` (`"Git action failed"`) with the error/reason string as `description` (matching RN `use-selected-thread-git-actions.ts:242-245,269-272`). |
+
+---
+
+## 2026-12-19 Keeper Walk Fixes (`goat2_nt_ios_s10_walk_fixes`, base `43990e933900` incl. `#6692`)
+
+- **Item 1 (Stale header Git menu quick action after action completes)**:
+  - **S10 / Preview fixes**: Updated `PreviewGoatCoreClient+ThreadChrome.swift` to read `reviewAndGit.statusByThread[threadID]` so `loadThreadChrome` reflects post-action Git mutations (`runThreadGitAction`, `pullThreadGitBranch`, branch/worktree ops) instead of returning a hardcoded `ThreadGitStatusSummary`. Preserved `projectId`, `repository`, and `linkedPullRequests` across all preview Git mutations via `PreviewReviewAndGitBacking.updatingStatus(...)`. Added `@Observable` `ThreadGitActionFeedbackStore.statusRevision(for:)` + `recordStatusChange(for:)` (bumped on every `recordSuccess` and branch/worktree mutation in `GitBranchesViewModel`) and optional `onStatusDidChange: (@MainActor () -> Void)? = nil` on `ThreadGitChromeBridge.actions(...)`.
+  - **Thread Chrome lane (S6) routing note**: `apps/mobile-ios/Sources/Features/Thread/ThreadDetailView.swift:174-176` only triggers `await chrome.load()` via `.task(id: viewModel.threadID)` when a thread opens and does not reload on Git completion. Observing `ThreadGitActionFeedbackStore.shared.statusRevision(for: threadRef)` in `.task(id:)` (or passing `onStatusDidChange` to `ThreadGitChromeBridge.actions`) completes the live reload.
+- **Item 2 (Preview Git action failure path)**:
+  - Seeded `"thr-pen-route"` (`Direct Tailscale Route Diagnostics`, branch `feat/tailscale-route-probe`, clean, 2 commits ahead, `linkedPullRequests: []`) in `PreviewReviewAndGitBacking+PullRequestFixtures.swift` and added `demoActionFailure(for:action:)` throwing live-equivalent `GoatCoreError.rpcFailure(message:)` on push/PR actions so the uniform `"Git action failed"` toast and banner can be walked on a simulator without demo-only error types.
+- **Tests**: Added red-first `ThreadGitWalkFixesTests.swift` covering both items (`thr-ci-nightly` Commit & push -> chrome reload flips quick action from `.runAction(.commitPush)` to `.openChangeRequest`, `statusRevision`, `onStatusDidChange`, branch checkout revision bump; `thr-pen-route` header bridge `.createPR` and `GitOverviewViewModel` `.push` -> `"Git action failed"` toast & banner).
+- `NOT RUN:` Live paired iOS Simulator E2E against a real GOAT host (M3-INT live bindings); local `x86_64` simulator link (`GhosttyKit.xcframework` is `arm64`-only for simulator; hosted `Native iOS build and tests` covers CI).
+
+---
+
+## 2026-12-19 Create-PR View PR & Linked PR Row Fix (`goat2_nt_ios_s10_create_pr_view_row`, base `d55ddaf7002` incl. `#6716`, `#6714`)
+
+- **Root causes (both Preview data and sheet/ViewModel live-wire parity):**
+  1. **Preview data (`PreviewGoatCoreClient+ReviewAndGit.swift`, `PreviewReviewAndGitBacking+PullRequestFixtures.swift`)**: `sampleDirtyGitStatus()` (seeded for M3-A `"thr-ios-scaffold"` and default fallback) had `projectId: nil` and `repository: nil` (despite `PreviewThreadRecords.swift:76` assigning `"thr-ios-scaffold"` to `PreviewGoatCoreFixtures.goatProjectID`), and `.createPR`/`.commitPushPR` created `ThreadGitPullRequestInfo` without `projectId`/`repository` and without adding the created PR to `updated.linkedPullRequests` (whereas live `git_run_action` links created PRs to the thread in `crates/goat2-host-forge/src/forge/host/git_ops.rs:95`, `forge_wiring.rs:2605`). Fixed `sampleDirtyGitStatus()` with `goatProjectID` + `"goat-si/goat"`, resolved unseeded threads' `projectId` from `PreviewThreadRecord.projectID`, populated live-shape `repository`/`projectId` on created PRs, and linked newly created PRs into `updated.linkedPullRequests` via `linkingCreatedPullRequest(...)`. Also preserved `hasWorkingTreeChanges` in `pullThreadGitBranch`.
+  2. **Sheet/ViewModel rule (`GitOverviewViewModel.swift`, `ThreadReviewViewModel.swift`)**: On the real wire (`packages/contracts/src/git.ts:215-274`), `VcsStatusResult` has no `projectId` field; RN's `GitOverviewSheet.tsx:118-121` resolves `projectId` from the thread (`useOpenPullRequest.ts:71-72`). Added `fallbackProjectId` resolution via `client.loadThreadChrome(threadID:)` when `status.projectId` and `status.pr?.projectId` are absent so `"View PR"` and linked PR rows never disappear on a live-wire status payload.
+- **Tests & Headless Captures:** Added 2 red-first tests in `ThreadGitWalkFixesTests.swift` (both verified RED before fixes, GREEN after) plus `git-overview-after-create-pr-{light,dark}.png` in `ThreadGitSnapshotTests.swift`.
+- **`P14B-06` (Unseeded Preview thread agreement):** Unified `PreviewGoatCoreClient.loadThreadChrome(threadID:)` onto the same `previewGitStatusUnsafe(for:)` source as `loadThreadGitStatus` (backed by `PreviewReviewAndGitBacking.sampleUnseededGitStatus`, removing the separate hardcoded `goat/thread-chrome` branch and unused `status(for:)`), with red-first test `testUnseededPreviewThreadsAgreeBetweenThreadChromeAndGitOverview` covering `thr-page2-markdown` and `thr-page2-push`.
+- `NOT RUN:` Live paired iOS Simulator E2E against a real GOAT host (M3-INT live bindings); local `x86_64` simulator link (`GhosttyKit.xcframework` is `arm64`-only for simulator; hosted `Native iOS build and tests` covers CI).

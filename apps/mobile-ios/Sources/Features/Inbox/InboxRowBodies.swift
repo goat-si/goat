@@ -200,7 +200,8 @@ struct InboxExpandedBody: View {
                         if question.allowsCustomAnswer {
                             InboxCustomAnswerField(
                                 placeholder: "Or type a custom answer",
-                                text: customBinding(question)
+                                text: customBinding(question),
+                                isDisabled: questionControlsDisabled
                             )
                         }
                     }
@@ -209,7 +210,7 @@ struct InboxExpandedBody: View {
             if canAnswer {
                 InboxSubmitPill(
                     title: waitingTitle(idle: "Submit answers"),
-                    isEnabled: hasAnswer && item.canOperate && !item.isPaused
+                    isEnabled: hasAnswer && !questionControlsDisabled
                 ) {
                     Task { _ = await viewModel.submitAnswers(item: item, routes: routes) }
                 }
@@ -376,6 +377,10 @@ struct InboxExpandedBody: View {
         inboxAnswerPayload(for: item, selections: viewModel.questionSelections, customAnswers: viewModel.customAnswers) != nil
     }
 
+    private var questionControlsDisabled: Bool {
+        inboxQuestionControlsDisabled(item: item, inFlight: viewModel.inFlightItemIDs.contains(item.id))
+    }
+
     private func waitingTitle(idle: String, busy: String = "Waiting for thread update…") -> String {
         viewModel.inFlightItemIDs.contains(item.id) ? busy : idle
     }
@@ -421,7 +426,7 @@ struct InboxExpandedBody: View {
             }
         }
         .buttonStyle(.plain)
-        .disabled(!item.canOperate || item.isPaused)
+        .disabled(questionControlsDisabled)
     }
 
     @ViewBuilder
