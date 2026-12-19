@@ -18,7 +18,6 @@ sealed interface MarkdownDetailsSegment {
 }
 
 private val HAS_DETAILS = Regex("""<details\b""", RegexOption.IGNORE_CASE)
-private val OPEN_DETAILS_LINE = Regex("""^ {0,3}<details\b(?:[^>"']|"[^"]*"|'[^']*')*>""", RegexOption.IGNORE_CASE)
 private val DETAILS_TAG = Regex("""^<(\/?)details\b""", RegexOption.IGNORE_CASE)
 private val QUOTED_ATTR = Regex(""""[^"]*"|'[^']*'""")
 private val OPEN_ATTR = Regex("""\sopen\b""", RegexOption.IGNORE_CASE)
@@ -153,7 +152,7 @@ private fun findTopLevelFolds(source: String, bomLen: Int): List<OpenFoldMatch> 
             continue
         }
 
-        val blockOpenHere = depth == 0 && OPEN_DETAILS_LINE.find(line) != null
+        val blockOpenHere = depth == 0 && openDetailsTagEnd(line, allowIndent = true) >= 0
         if (depth == 0 && !blockOpenHere) {
             if (line.trimStart().startsWith("<!--") && !line.contains("-->")) {
                 inHtmlComment = true

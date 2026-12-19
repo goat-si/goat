@@ -51,7 +51,6 @@ private const val MAX_DETAILS_NESTING_DEPTH = 16
 private val FENCE_OPEN = MARKDOWN_FENCE_OPEN
 private val BULLET = MARKDOWN_BULLET
 private val ORDERED = MARKDOWN_ORDERED
-private val RULE = Regex("""^ {0,3}((?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$""")
 private val QUOTE = Regex("""^ {0,3}>[ ]?(.*)$""")
 private val TABLE_DIVIDER = MARKDOWN_TABLE_DIVIDER
 private val DISPLAY_MATH_START = Regex("""^ {0,3}\$\$(.*)$""")
@@ -167,7 +166,7 @@ private fun parseLeafBlocks(markdown: String, baseOffset: Int, blocks: MutableLi
             i++
             continue
         }
-        if (RULE.matches(line)) {
+        if (isThematicBreakLine(line)) {
             blocks += RichBlock.Rule(start)
             i++
             continue
@@ -215,7 +214,7 @@ private fun parseLeafBlocks(markdown: String, baseOffset: Int, blocks: MutableLi
         i++
         while (i < lines.size) {
             val next = lines[i].first
-            if (next.isBlank() || FENCE_OPEN.matches(next) || matchAtxHeading(next) != null || RULE.matches(next) ||
+            if (next.isBlank() || FENCE_OPEN.matches(next) || matchAtxHeading(next) != null || isThematicBreakLine(next) ||
                 QUOTE.matches(next) || BULLET.matches(next) || ORDERED.matches(next) ||
                 matchDisplayMathBlock(lines, i, closings) != null
             ) {

@@ -378,3 +378,142 @@ internal fun removeTrailingDotsAndSpaces(text: String): String {
     while (start > 0 && (text[start - 1] == '.' || text[start - 1] == ' ')) start--
     return if (start == end) text else text.substring(0, start) + text.substring(end)
 }
+
+
+/**
+ * Regex("^ {0,3}((?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$").matches(line), without the per-repetition
+ * recursion that overflowed the stack on a long line of '*'.
+ */
+internal fun isThematicBreakLine(line: CharSequence): Boolean {
+    val n = line.length
+    var i = 0
+    while (i < n && i < 3 && line[i] == ' ') i++
+    if (i >= n) return false
+    val mark = line[i]
+    if (mark != '*' && mark != '-' && mark != '_') return false
+    var count = 0
+    for (k in i until n) {
+        val c = line[k]
+        if (c == mark) count++ else if (!isSpaceOrTab(c)) return false
+    }
+    return count >= 3
+}
+
+/** java.util.regex \b word test at [index] (Pattern.Bound): letter, digit or '_', or a non-spacing mark on one. */
+private fun isRegexWordAt(text: CharSequence, index: Int): Boolean {
+    val cp = Character.codePointAt(text, index)
+    if (cp == '_'.code || Character.isLetterOrDigit(cp)) return true
+    if (Character.getType(cp) != Character.NON_SPACING_MARK.toInt()) return false
+    var k = index
+    while (k > 0) {
+        val before = Character.codePointBefore(text, k)
+        if (Character.isLetterOrDigit(before)) return true
+        if (Character.getType(before) != Character.NON_SPACING_MARK.toInt()) return false
+        k -= Character.charCount(before)
+    }
+    return false
+}
+
+/**
+ * The end (index after '>') of what Regex("^ {0,3}<details\b(?:[^>\"']|\"[^\"]*\"|'[^']*')*>", IGNORE_CASE).find(text)
+ * matched, or -1; without the indent when [allowIndent] is false (^<details...). One forward pass, no recursion.
+ */
+internal fun openDetailsTagEnd(text: CharSequence, allowIndent: Boolean): Int {
+    val n = text.length
+    var i = 0
+    if (allowIndent) while (i < n && i < 3 && text[i] == ' ') i++
+    val name = "<details"
+    if (i + name.length > n) return -1
+    for (k in name.indices) if (!isAsciiFoldEquals(text[i + k], name[k])) return -1
+    var q = i + name.length
+    if (q < n && isRegexWordAt(text, q)) return -1
+    while (q < n) {
+        when (text[q]) {
+            '>' -> return q + 1
+            '"', '\'' -> {
+                val quote = text[q]
+                var close = q + 1
+                while (close < n && text[close] != quote) close++
+                if (close >= n) return -1
+                q = close + 1
+            }
+            else -> q++
+        }
+    }
+    return -1
+}
+
+private fun isLetterMarkOrNumber(cp: Int): Boolean = when (Character.getType(cp)) {
+    Character.UPPERCASE_LETTER.toInt(), Character.LOWERCASE_LETTER.toInt(), Character.TITLECASE_LETTER.toInt(),
+    Character.MODIFIER_LETTER.toInt(), Character.OTHER_LETTER.toInt(),
+    Character.NON_SPACING_MARK.toInt(), Character.ENCLOSING_MARK.toInt(), Character.COMBINING_SPACING_MARK.toInt(),
+    Character.DECIMAL_DIGIT_NUMBER.toInt(), Character.LETTER_NUMBER.toInt(), Character.OTHER_NUMBER.toInt(),
+    -> true
+    else -> false
+}
+
+private fun isPathWordChar(cp: Int, allowAt: Boolean): Boolean =
+    isLetterMarkOrNumber(cp) || cp in PATH_SYMBOLS || (allowAt && cp == '@'.code)
+
+private val PATH_SYMBOLS = setOf('.'.code, '_'.code, '$'.code, '+'.code, '('.code, ')'.code, '['.code, ']'.code, '-'.code)
+
+/** W+( +W+)* over [from, to): words of path characters separated by runs of spaces, no space at either end. */
+private fun isSpacedWords(text: String, from: Int, to: Int, allowAt: Boolean): Boolean {
+    if (from >= to || text[from] == ' ' || text[to - 1] == ' ') return false
+    var k = from
+    while (k < to) {
+        val cp = text.codePointAt(k)
+        if (cp != ' '.code && !isPathWordChar(cp, allowAt)) return false
+        k += Character.charCount(cp)
+    }
+    return true
+}
+
+/** :\d+(?::\d+|-\d+)? over [from, end). */
+private fun isPositionSuffix(text: String, from: Int): Boolean {
+    val n = text.length
+    if (from >= n || text[from] != ':') return false
+    var k = from + 1
+    val firstDigits = k
+    while (k < n && text[k] in '0'..'9') k++
+    if (k == firstDigits) return false
+    if (k == n) return true
+    if (text[k] != ':' && text[k] != '-') return false
+    k++
+    val secondDigits = k
+    while (k < n && text[k] in '0'..'9') k++
+    return k > secondDigits && k == n
+}
+
+/** MarkdownFileLinks RELATIVE_FILE_PATH.matches(path), iterative (the regex recursed per spaced word). */
+internal fun looksLikeRelativeFilePath(path: String): Boolean {
+    val lastSlash = path.lastIndexOf('/')
+    if (lastSlash < 0) return false
+    var start = 0
+    while (start <= lastSlash) {
+        val slash = path.indexOf('/', start)
+        if (!isSpacedWords(path, start, slash, allowAt = true)) return false
+        start = slash + 1
+    }
+    if (start == path.length) return true
+    val colon = path.indexOf(':', start)
+    val bodyEnd = if (colon < 0) path.length else colon
+    if (!isSpacedWords(path, start, bodyEnd, allowAt = true)) return false
+    return colon < 0 || isPositionSuffix(path, colon)
+}
+
+/** MarkdownFileLinks RELATIVE_FILE_NAME.matches(path), iterative. */
+internal fun looksLikeRelativeFileName(path: String): Boolean {
+    val colon = path.indexOf(':')
+    val bodyEnd = if (colon < 0) path.length else colon
+    if (colon >= 0 && !isPositionSuffix(path, colon)) return false
+    val dot = path.lastIndexOf('.', bodyEnd - 1)
+    if (dot < 0 || dot + 1 >= bodyEnd) return false
+    var k = dot + 1
+    while (k < bodyEnd) {
+        val cp = path.codePointAt(k)
+        if (!(isLetterMarkOrNumber(cp) || cp == '_'.code || cp == '-'.code)) return false
+        k += Character.charCount(cp)
+    }
+    return isSpacedWords(path, 0, dot, allowAt = false)
+}
