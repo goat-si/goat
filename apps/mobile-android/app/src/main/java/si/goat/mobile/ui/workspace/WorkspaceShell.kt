@@ -29,10 +29,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import si.goat.mobile.core.BotRosterSnapshot
 import si.goat.mobile.core.GoatBotRosterClient
-import si.goat.mobile.core.FleetPreferences
-import si.goat.mobile.core.FleetSelectionStore
 import si.goat.mobile.ui.components.fleet.LocalFleetSelectionStore
-import androidx.compose.runtime.CompositionLocalProvider
 import si.goat.mobile.core.fleetMachines
 import si.goat.mobile.ui.features.bots.BotsTabState
 import si.goat.mobile.ui.features.bots.BotsTabHeaderTitle
@@ -218,9 +215,7 @@ fun GoatWorkspaceApp(
     val inboxState by tabViewModels.inbox.uiState.collectAsStateWithLifecycle()
 
     // Hook for Wave 11F (N5-201): app-root dictation owner with the edge pill (RN App.tsx:447-482).
-    val fleetStorage = remember(context) { FleetPreferences(context.getSharedPreferences("goat.fleet.ui", 0)) }
-    val fleetStore = remember(fleetStorage) { FleetSelectionStore(fleetStorage) }
-    CompositionLocalProvider(LocalFleetSelectionStore provides fleetStore) {
+    WorkspaceFleetSelection { fleetStorage ->
     GlobalVoiceInputControl {
     // RN draws the artifact notice over the whole stack (Stack.tsx:587).
     Box(modifier) {
