@@ -94,6 +94,19 @@ class MarkdownLinearScannersTest {
 
     private val n = 200_000
 
+    // N17-204: a fence tag followed by U+00A0 is split there, as RN's splitLiveVisualBlocks does, so the card it
+    // budgets also renders as a card.
+    @Test
+    fun fenceInfoSplitsOnJavaScriptWhitespace() {
+        assertEquals("genui", fenceInfoLanguage("genui\u00A0title=x"))
+        assertEquals("title=x", fenceInfoMeta("genui\u00A0title=x"))
+        assertEquals("interactive-card", fenceInfoLanguage("\uFEFF INTERACTIVE-CARD\u2003wide "))
+        assertEquals("wide", fenceInfoMeta("\uFEFF INTERACTIVE-CARD\u2003wide "))
+        assertEquals("kotlin", fenceInfoLanguage("kotlin"))
+        assertEquals("", fenceInfoMeta("kotlin"))
+        assertEquals("", fenceInfoLanguage("   "))
+    }
+
     private fun bounded(input: String, perChar: Long = 24, block: (CharSequence) -> Unit) {
         val counting = Counting(input, perChar * input.length + 1_000)
         try {
