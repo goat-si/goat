@@ -83,7 +83,7 @@ enum LiveGoatCoreClientFeedProjection {
                     id: id, role: .user, authorLabel: "You",
                     body: text, timestampLabel: "", isStreaming: false,
                     createdAt: entryCreatedAt, updatedAt: entryUpdatedAt,
-                    attachments: attachments
+                    attachments: attachments, inlineAttachmentIDs: LiveGoatCoreClientProjections.inlineAttachmentIDs(text: text, context: entry["context"])
                 )
                 entries.append(.message(ThreadFeedMessage(
                     item: item, runID: runID, createdAt: activityDate, updatedAt: entryUpdatedAt ?? activityDate
@@ -96,7 +96,8 @@ enum LiveGoatCoreClientFeedProjection {
                     id: id, role: .user, authorLabel: "You",
                     body: (entry["text"] as? String) ?? "", timestampLabel: "", isStreaming: false,
                     createdAt: entryCreatedAt, updatedAt: entryUpdatedAt,
-                    attachments: LiveGoatCoreClientProjections.decodeMessageAttachments(entry["attachments"])
+                    attachments: LiveGoatCoreClientProjections.decodeMessageAttachments(entry["attachments"]),
+                    inlineAttachmentIDs: LiveGoatCoreClientProjections.inlineAttachmentIDs(text: (entry["text"] as? String) ?? "", context: entry["context"])
                 )
                 guard !item.body.isEmpty || !item.attachments.isEmpty else { continue }
                 entries.append(.message(ThreadFeedMessage(
@@ -191,7 +192,8 @@ enum LiveGoatCoreClientFeedProjection {
                 id: userMsgID, role: .user, authorLabel: "You",
                 body: (item["text"] as? String) ?? "", timestampLabel: "", isStreaming: false,
                 createdAt: createdAt, updatedAt: updatedAt,
-                attachments: LiveGoatCoreClientProjections.decodeMessageAttachments(item["attachments"])
+                attachments: LiveGoatCoreClientProjections.decodeMessageAttachments(item["attachments"]),
+                inlineAttachmentIDs: LiveGoatCoreClientProjections.inlineAttachmentIDs(text: (item["text"] as? String) ?? (item["markdown"] as? String) ?? "", context: item["context"])
             )
             guard !itemMsg.body.isEmpty || !itemMsg.attachments.isEmpty else { return }
             entries.append(.message(ThreadFeedMessage(
@@ -205,7 +207,8 @@ enum LiveGoatCoreClientFeedProjection {
                 id: id, role: .assistant, authorLabel: bodyType == "proposed_plan" ? "Plan" : "GOAT",
                 body: text, timestampLabel: "", isStreaming: (item["streaming"] as? Bool) ?? false,
                 createdAt: createdAt, updatedAt: updatedAt,
-                attachments: LiveGoatCoreClientProjections.decodeMessageAttachments(item["attachments"])
+                attachments: LiveGoatCoreClientProjections.decodeMessageAttachments(item["attachments"]),
+                inlineAttachmentIDs: LiveGoatCoreClientProjections.inlineAttachmentIDs(text: (item["text"] as? String) ?? (item["markdown"] as? String) ?? "", context: item["context"])
             )
             guard !itemMsg.body.isEmpty || !itemMsg.attachments.isEmpty else { return }
             entries.append(.message(ThreadFeedMessage(

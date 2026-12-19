@@ -10,7 +10,7 @@ final class InlineAttachmentProjectionTests: XCTestCase {
         let messages = LiveGoatCoreClientProjections.projectThreadPage(json: json, activeMarkdownOverride: nil).messages
         XCTAssertEqual(messages.count, 2)
         func ids(_ item: ThreadMessageItem) -> Set<String>? {
-            Mirror(reflecting: item).children.first { $0.label == "inlineAttachmentIDs" }?.value as? Set<String>
+            item.inlineAttachmentIDs
         }
         let first = try XCTUnwrap(messages.first)
         XCTAssertEqual(ids(first), Set(["file-1", "image-1"]))
@@ -25,4 +25,18 @@ final class InlineAttachmentProjectionTests: XCTestCase {
         XCTAssertEqual(ids(try XCTUnwrap(feedItems.first)), Set(["file-1", "image-1"]))
         XCTAssertEqual(ids(feedItems[1]), Set<String>())
     }
+    func testCompletedItemAndClosedFence() throws {
+        let json = #"""
+        {"lines":[{"type":"item.completed","item":{"type":"user_message","id":"u3","text":"[file](t3-context://v1/file/yes)\n```\n[hidden](goat-context://v1/file/no)\n```","context":{"records":[{"contextId":"yes","attachmentId":"file-yes"},{"contextId":"no","attachmentId":"file-no"}]}}}]}
+        """#
+        let page = LiveGoatCoreClientProjections.projectThreadPage(json: json, activeMarkdownOverride: nil).messages
+        let message = try XCTUnwrap(page.first)
+        XCTAssertEqual(message.inlineAttachmentIDs, ["file-yes"])
+        let dated = message.withFeedDates(createdAt: Date(), updatedAt: Date())
+        XCTAssertEqual(dated.inlineAttachmentIDs, ["file-yes"])
+        let feed = try XCTUnwrap(LiveGoatCoreClientFeedProjection.projectFeedSource(json: json, messages: [], isStreamingActive: false))
+        guard case .message(let feedMessage) = try XCTUnwrap(feed.entries.first) else { return XCTFail("Expected message") }
+        XCTAssertEqual(feedMessage.item.inlineAttachmentIDs, ["file-yes"])
+    }
+
 }

@@ -277,7 +277,7 @@ public struct ThreadMessageItem: Identifiable, Sendable, Equatable, Hashable {
             isStreaming: isStreaming ?? self.isStreaming, createdAt: createdAt, updatedAt: updatedAt, localTime: localTime,
             toolCalls: toolCalls, diffPreview: diffPreview,
             inlineApproval: inlineApproval ?? self.inlineApproval, askRequest: askRequest ?? self.askRequest,
-            attachments: attachments
+            attachments: attachments, inlineAttachmentIDs: inlineAttachmentIDs
         )
     }
 }
