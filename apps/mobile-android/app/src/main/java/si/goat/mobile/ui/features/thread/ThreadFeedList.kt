@@ -1,0 +1,274 @@
+package si.goat.mobile.ui.features.thread
+
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import si.goat.mobile.core.ThreadFeedSubagentStatus
+import si.goat.mobile.core.ThreadMessageKind
+import si.goat.mobile.ui.components.rememberGoatHaptics
+import si.goat.mobile.ui.theme.GoatTheme
+
+/** Everything the feed can do; null actions are hidden (lane rule: unregistered destinations stay hidden). */
+data class ThreadFeedActions(
+    val onToggleRunFold: (runId: String) -> Unit,
+    val onToggleWorkGroup: (groupId: String) -> Unit,
+    val onToggleWorkRow: (rowId: String, standInGroupId: String?) -> Unit,
+    val onCopy: (String) -> Unit,
+    val onRetryLoad: (() -> Unit)?,
+    val onRetryPending: (outboxId: String) -> Unit,
+    val onCancelPending: (outboxId: String) -> Unit,
+    val onFork: ((messageId: String) -> Unit)?,
+    val onOpenThread: ((threadId: String) -> Unit)?,
+)
+
+/**
+ * The thread feed (RN `ThreadFeed.tsx`): placeholders for unavailable and first-load states (`:718-754`), otherwise a
+ * bottom-anchored list keyed by the presenter's stable row keys. A stationary tap on the feed drops the keyboard
+ * (`ThreadDetailScreen.tsx:1393`); streamed text reaches only the streaming reply's leaf.
+ */
+@Composable
+internal fun ThreadFeedList(
+    rows: List<ThreadFeedRow>,
+    presentation: ThreadContentPresentation,
+    listState: LazyListState,
+    streamingState: State<String>,
+    actions: ThreadFeedActions,
+    modifier: Modifier = Modifier,
+) {
+    val focusManager = LocalFocusManager.current
+    val tapToDismiss = Modifier.pointerInput(Unit) { detectTapGestures(onTap = { focusManager.clearFocus() }) }
+    if (presentation is ThreadContentPresentation.Unavailable) {
+        val retry = actions.onRetryLoad?.takeIf { canRetryThreadContentPresentation(presentation) }
+        ThreadFeedPlaceholder(presentation.title, presentation.detail, loading = false, onRetry = retry, modifier = modifier.then(tapToDismiss))
+        return
+    }
+    if (presentation is ThreadContentPresentation.Loading && rows.isEmpty()) {
+        ThreadFeedPlaceholder(
+            "Syncing conversation…",
+            "Loading recent messages from the host.",
+            loading = true,
+            onRetry = null,
+            modifier = modifier.then(tapToDismiss),
+        )
+        return
+    }
+    var readerText by remember { mutableStateOf<String?>(null) }
+    var copiedKey by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(copiedKey) {
+        if (copiedKey != null) {
+            delay(1_200)
+            copiedKey = null
+        }
+    }
+    val haptics = rememberGoatHaptics()
+    val copy: (String, String) -> Unit = { key, text ->
+        actions.onCopy(text)
+        haptics.selection()
+        copiedKey = key
+    }
+    val reversed = remember(rows) { rows.asReversed() }
+    LazyColumn(
+        state = listState,
+        reverseLayout = true,
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+        modifier = modifier.fillMaxSize().then(tapToDismiss),
+    ) {
+        items(items = reversed, key = { it.key }, contentType = { it::class }) { row ->
+            ThreadFeedRowView(
+                row = row,
+                streamingState = streamingState,
+                copied = copiedKey == row.key,
+                actions = actions,
+                onToggle = { haptics.selection() },
+                onCopy = copy,
+                onRead = { readerText = it },
+            )
+        }
+    }
+    readerText?.let { text -> ThreadAssistantReader(text, actions.onOpenThread, onClose = { readerText = null }) }
+}
+
+@Composable
+private fun ThreadFeedRowView(
+    row: ThreadFeedRow,
+    streamingState: State<String>,
+    copied: Boolean,
+    actions: ThreadFeedActions,
+    onToggle: () -> Unit,
+    onCopy: (String, String) -> Unit,
+    onRead: (String) -> Unit,
+) {
+    when (row) {
+        is ThreadFeedRow.Message -> {
+            val item = row.message.item
+            if (item.kind == ThreadMessageKind.USER) {
+                ThreadUserMessageRow(
+                    item = item,
+                    footer = ThreadUserMessageFooter(
+                        intentBadge = if (row.message.intent == si.goat.mobile.core.ThreadFeedInputIntent.STEER) "Steer" else null,
+                        pending = false,
+                    ),
+                    onCopy = { onCopy(row.key, it) },
+                    onOpenThreadLink = actions.onOpenThread,
+                )
+            } else {
+                val footer = if (row.showsAssistantMeta) {
+                    ThreadAssistantFooter(
+                        onCopy = { onCopy(row.key, item.body) },
+                        onFork = actions.onFork?.let { fork -> { fork(item.id) } },
+                        onRead = if (row.canRead) ({ onRead(item.body) }) else null,
+                    )
+                } else {
+                    null
+                }
+                ThreadAssistantMessageRow(
+                    item = item,
+                    streamingState = if (item.isStreaming) streamingState else null,
+                    footer = footer,
+                    onOpenThreadLink = actions.onOpenThread,
+                )
+            }
+        }
+        is ThreadFeedRow.PendingMessage -> ThreadUserMessageRow(
+            item = si.goat.mobile.core.ThreadFeedItem(
+                id = row.item.id,
+                kind = ThreadMessageKind.USER,
+                authorLabel = "",
+                body = row.item.text,
+                timestampLabel = row.item.createdRelativeLabel,
+                attachments = row.item.attachments,
+            ),
+            footer = ThreadUserMessageFooter(
+                intentBadge = null,
+                pending = true,
+                waitReason = row.waitReason,
+                onRetry = if (row.canRetry) ({ actions.onRetryPending(row.item.id) }) else null,
+            ),
+            onCopy = { onCopy(row.key, it) },
+            onOpenThreadLink = actions.onOpenThread,
+        )
+        is ThreadFeedRow.RunFold -> ThreadRunFoldRow(
+            label = row.fold.label,
+            expanded = row.expanded,
+            lineCounts = row.checkpoint?.let { si.goat.mobile.core.ThreadFeedLineCounts(it.additions, it.deletions) },
+            onToggle = { actions.onToggleRunFold(row.fold.runId) },
+        )
+        is ThreadFeedRow.Working -> ThreadWorkingRow(row.startedAt)
+        is ThreadFeedRow.Thinking -> ThreadThinkingRow(row.label)
+        is ThreadFeedRow.WorkGroup -> ThreadWorkGroupHeader(
+            glyph = row.glyph,
+            summary = row.summary,
+            lineCounts = row.lineCounts,
+            expanded = row.expanded,
+            live = row.live,
+            hasFailure = row.hasFailure,
+            thought = row.thoughtPreview?.takeIf { row.live && !row.expanded },
+            hiddenCount = row.activities.size,
+            onToggle = {
+                onToggle()
+                actions.onToggleWorkGroup(row.groupId)
+            },
+        )
+        is ThreadFeedRow.WorkRow -> {
+            val child = row.opensChildThreadId
+            val open = actions.onOpenThread
+            ThreadWorkActivityRow(
+                activity = row.activity,
+                glyph = threadWorkGlyph(listOf(row.activity)),
+                expanded = row.expanded,
+                live = row.live,
+                copied = copied,
+                onTap = when {
+                    child != null && open != null -> ({ open(child) })
+                    row.canExpand -> ({
+                        onToggle()
+                        actions.onToggleWorkRow(row.key, row.standInGroupId)
+                    })
+                    else -> null
+                },
+                onLongPress = { onCopy(row.key, row.activity.copyText) },
+            )
+        }
+        is ThreadFeedRow.ErrorRow -> ThreadWorkErrorRow(
+            title = row.message,
+            message = null,
+            timeLabel = null,
+            usageLimit = row.usageLimit,
+            copied = copied,
+            onLongPress = { onCopy(row.key, row.message) },
+        )
+        is ThreadFeedRow.Subagents -> {
+            var expanded by remember(row.key) { mutableStateOf(false) }
+            ThreadSubagentGroup(
+                subagents = row.subagents,
+                statusSummary = subagentStatusSummary(row.statusCounts),
+                expanded = expanded,
+                onToggle = {
+                    onToggle()
+                    expanded = !expanded
+                },
+                onOpenChild = actions.onOpenThread,
+            )
+        }
+    }
+}
+
+/** "2 working · 1 done" (RN `packages/client-runtime/src/state/subagentDisplay.ts:27-42`). */
+internal fun subagentStatusSummary(counts: Map<ThreadFeedSubagentStatus, Int>): String {
+    val working = counts.filterKeys { it.isActive }.values.sum()
+    val done = counts[ThreadFeedSubagentStatus.COMPLETED] ?: 0
+    val failed = counts[ThreadFeedSubagentStatus.FAILED] ?: 0
+    val stopped = (counts[ThreadFeedSubagentStatus.STOPPED] ?: 0) + (counts[ThreadFeedSubagentStatus.IDLE] ?: 0)
+    return listOfNotNull(
+        working.takeIf { it > 0 }?.let { "$it working" },
+        done.takeIf { it > 0 }?.let { "$it done" },
+        failed.takeIf { it > 0 }?.let { "$it failed" },
+        stopped.takeIf { it > 0 }?.let { "$it stopped" },
+    ).joinToString(" · ")
+}
+
+/** RN `ThreadFeedPlaceholder`: centred title, detail and an optional Retry (`ThreadFeed.tsx:718-754`). */
+@Composable
+private fun ThreadFeedPlaceholder(
+    title: String,
+    detail: String,
+    loading: Boolean,
+    onRetry: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val colors = GoatTheme.colors
+    Box(modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (loading) CircularProgressIndicator(color = colors.foregroundMuted, strokeWidth = 2.dp)
+            Text(title, style = PendingTitleStyle.copy(textAlign = TextAlign.Center), color = colors.foreground)
+            Text(detail, style = PendingBodyStyle.copy(textAlign = TextAlign.Center), color = colors.foregroundMuted)
+            onRetry?.let { TextButton(onClick = it) { Text("Retry", color = colors.foreground) } }
+        }
+    }
+}

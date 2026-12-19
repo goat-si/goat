@@ -45,6 +45,13 @@ class ThreadPendingRequestsState {
         val key = requestId to questionId
         drafts[key] = Draft(if (answer.isBlank()) drafts[key]?.selected.orEmpty() else emptyList(), answer)
     }
+    /** Selected option values of one question's draft (RN `userInputDraft.ts`). */
+    fun selectedValues(requestId: String, questionId: String): List<String> =
+        drafts[requestId to questionId]?.selected.orEmpty()
+
+    /** Typed custom answer of one question's draft. */
+    fun customAnswer(requestId: String, questionId: String): String = drafts[requestId to questionId]?.custom.orEmpty()
+
     fun answersOrNull(request: PendingUserInput): Map<String, List<String>>? {
         val result = linkedMapOf<String, List<String>>()
         for (question in request.questions) {

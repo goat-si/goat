@@ -52,7 +52,9 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -69,6 +71,7 @@ import si.goat.mobile.features.diffviewer.DiffViewerScreen
 import si.goat.mobile.features.filesbrowser.FilesBrowserScreen
 import si.goat.mobile.features.pullrequests.PullRequestsScreen
 import si.goat.mobile.features.terminal.TerminalScreen
+import si.goat.mobile.ui.components.GoatCircleIconButton
 import si.goat.mobile.ui.components.GoatFeedbackBanner
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
@@ -96,6 +99,8 @@ fun ThreadDetailScreen(
     draftStore: ThreadDraftStore? = null,
     isPreviewDemoActive: Boolean = false,
     modifier: Modifier = Modifier,
+    /** Opens another thread (links, fork, child agents); null hides those entries until the route is registered. */
+    onOpenThread: ((String) -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     val uiScope = rememberCoroutineScope()
@@ -114,6 +119,9 @@ fun ThreadDetailScreen(
         )
     }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val feedController = remember(coreClient, threadId, vmScope) { ThreadFeedController(threadId, coreClient, vmScope) }
+    val feed by feedController.uiState.collectAsStateWithLifecycle()
+    val clipboard = LocalClipboardManager.current
     val framePacedStreamState = rememberFramePacedStreamingText(viewModel.streamingDelta)
     var activeDevSheet by rememberSaveable(threadId) { mutableStateOf<ThreadDevSurfaceSheet?>(null) }
     var pendingDiffScope by rememberSaveable(threadId) { mutableStateOf(DiffScope.WORKING_TREE) }
@@ -223,71 +231,26 @@ fun ThreadDetailScreen(
         HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            if (state.items.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(24.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(GoatTokens.CardRadius),
-                        color = colors.card,
-                        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(20.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(
-                                text = if (state.hasSnapshot) "Ready for messages" else "Thread unavailable",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = colors.foreground,
-                            )
-                            Text(
-                                text = if (state.hasSnapshot) {
-                                    "Send a message, mention a bot with @, or run a /slash command to start streaming output."
-                                } else {
-                                    "Connect a GOAT 2 host or enter interactive preview mode to open a live thread session."
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.foregroundMuted,
-                            )
-                        }
-                    }
-                }
-            } else {
-                LazyColumn(
-                    state = listState,
-                    reverseLayout = true,
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    items(
-                        items = state.items,
-                        key = { item -> item.compositeKey },
-                        contentType = { item -> item.kind },
-                    ) { item ->
-                        ThreadFeedRow(
-                            item = item,
-                            streamingState = if (item.isStreaming) framePacedStreamState else null,
-                            isToolExpanded = item.id in state.expandedToolCallIds,
-                            draftAskAnswer = item.ask?.let { state.draftAskAnswers[it.askId] }.orEmpty(),
-                            onToggleToolExpanded = { viewModel.toggleToolCallExpanded(item.id) },
-                            onRespondApproval = viewModel::respondToApproval,
-                            onAskDraftChange = viewModel::updateAskDraft,
-                            onSubmitAskAnswer = viewModel::submitAskAnswer,
-                            onCopyCode = { /* clipboard write handled in component */ },
-                        )
-                    }
-                }
-            }
+            ThreadFeedList(
+                rows = feed.rows,
+                presentation = feed.presentation,
+                listState = listState,
+                streamingState = framePacedStreamState,
+                actions = ThreadFeedActions(
+                    onToggleRunFold = feedController::toggleRunFold,
+                    onToggleWorkGroup = feedController::toggleWorkGroup,
+                    onToggleWorkRow = feedController::toggleWorkRow,
+                    onCopy = { text -> clipboard.setText(AnnotatedString(text)) },
+                    onRetryLoad = viewModel::retryLoad,
+                    onRetryPending = viewModel::retryOutbox,
+                    onCancelPending = viewModel::cancelOutbox,
+                    onFork = onOpenThread?.let { open -> { messageId -> feedController.fork(messageId, open) } },
+                    onOpenThread = onOpenThread,
+                ),
+            )
 
-            if (showJumpToBottom || state.unreadBelowCount > 0) {
+            if (showJumpToBottom) {
                 JumpToBottomPill(
-                    unreadCount = state.unreadBelowCount,
                     onClick = {
                         viewModel.markScrolledToBottom()
                         uiScope.launch { listState.animateScrollToItem(0) }
@@ -299,13 +262,11 @@ fun ThreadDetailScreen(
             }
         }
 
-        if (state.outbox.isNotEmpty()) {
-            OutboxQueueSection(
-                items = state.outbox,
-                onRetry = viewModel::retryOutbox,
-                onCancel = viewModel::cancelOutbox,
-            )
-        }
+        ThreadPendingRequestSlot(
+            feed = feed,
+            controller = feedController,
+            onStop = viewModel::stopRun,
+        )
 
         if (state.autocompleteSuggestions.isNotEmpty()) {
             ComposerAutocompletePanel(
@@ -324,17 +285,19 @@ fun ThreadDetailScreen(
             }
         }
 
-        HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
+        if (feed.question == null) {
+            HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
 
-        ThreadComposerBar(
-            state = state,
-            onDraftChange = viewModel::updateDraftText,
-            onSend = viewModel::sendMessage,
-            onStop = viewModel::stopRun,
-            onOpenModelPicker = viewModel::openModelPicker,
-            onOpenAttachPicker = viewModel::openAttachPicker,
-            onRemoveAttachment = viewModel::removeAttachment,
-        )
+            ThreadComposerBar(
+                state = state,
+                onDraftChange = viewModel::updateDraftText,
+                onSend = viewModel::sendMessage,
+                onStop = viewModel::stopRun,
+                onOpenModelPicker = viewModel::openModelPicker,
+                onOpenAttachPicker = viewModel::openAttachPicker,
+                onRemoveAttachment = viewModel::removeAttachment,
+            )
+        }
     }
 }
 
@@ -439,37 +402,12 @@ private fun DevToolPillButton(
 
 @Composable
 private fun JumpToBottomPill(
-    unreadCount: Int,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val colors = GoatTheme.colors
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(24.dp),
-        color = colors.primary,
-        contentColor = colors.onPrimary,
-        modifier = modifier.height(GoatTokens.MinTouchTarget),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.KeyboardArrowDown,
-                contentDescription = "Jump to latest message",
-                tint = colors.onPrimary,
-                modifier = Modifier.size(20.dp),
-            )
-            if (unreadCount > 0) {
-                Text(
-                    text = "$unreadCount new",
-                    style = GoatTokens.TabularNumericStyle,
-                    color = colors.onPrimary,
-                )
-            }
-        }
+    // Scroll to end (RN floating-working-control.tsx; the floating control itself is lane 12G's and replaces this).
+    GoatCircleIconButton(onClick = onClick, contentDescription = "Scroll to end", modifier = modifier, circleSize = 40.dp) {
+        Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(20.dp))
     }
 }
 
