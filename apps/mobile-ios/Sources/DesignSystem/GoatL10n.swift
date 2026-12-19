@@ -485,6 +485,15 @@ public enum GoatL10nKey: String, CaseIterable, Sendable, Hashable {
     /// Canonical English fallback value used if the key is absent from the active bundle table.
     public var defaultValue: String {
         switch self {
+        case .genuiPreparing: return "Preparing"
+        case .genuiDismissed: return "Dismissed"
+        case .genuiRestore: return "Restore"
+        case .genuiDismiss: return "Dismiss"
+        case .genuiCopied: return "Copied"
+        case .genuiCopy: return "Copy"
+        case .genuiReset: return "Reset"
+        case .genuiShow: return "Show"
+        case .genuiHide: return "Hide"
         case .tabBots: return "Bots"
         case .tabThreads: return "Threads"
         case .tabInbox: return "Inbox"
