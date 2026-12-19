@@ -87,3 +87,65 @@ Then merged the trunk again at `d8123ac490` (lane A4 PR 2). Results on `8f5f9afb
   add the imports, and the chips belong to lane A3's `AttachmentChip`.
 - NOT RUN: emulator or device, live host (M3-INT not linked).
 
+## RN parity pass 6 (read on 50adaac9db) and pass 7
+
+Merged `origin/goat2_native_android_trunk` at `d540490afb` (lane 11F), then at `5b208e2c0e` (lanes 12F2 and A7;
+conflicts in `GoatCoreClient.kt` and the `WorkspaceDestinations.kt` imports, both sides kept). RN reference
+`origin/goat2` `7f82d5cca2`, `apps/mobile/src` unchanged since `17535a5d70`. Red first: eight new Robolectric
+classes ran on the old code and all eight failed on their assertion (no clickable "Show connection details", no "Add
+project", no "stays on its branch", no saved draft row, an enabled Send while blocked, no Thread settings route, no
+"Ask anything", the draft on the last project instead of the open thread's).
+
+| Row | Commit | Tests |
+|---|---|---|
+| UI harness (enabled states, catalog override) | `9020ba4409` | used by the rows below |
+| N7-201 P0 Send disabled with its reason | `6c40847da7` | `NewTaskSendGateTest`, `NewTaskSendBlockedRobolectricTest` (red) |
+| N7-209 typing while models load, "Ask anything" | `263b86b71d` | `NewTaskTypingWhileLoadingRobolectricTest` (red) |
+| N7-203 fleet machine stays on its branch, Local fleet start sends no branch (R5-01 part) | `39b7c39153` | `NewTaskFleetBranchTest`, `NewTaskFleetBranchRobolectricTest` (red) |
+| N7-206 fleet Add project alert | `2c51024b8d` | `NewTaskFleetAddProjectRobolectricTest` (red) |
+| N7-211 first half: project controls off while starting | `e9fde40259` | `NewTaskSendBlockedRobolectricTest` (written with the fix) |
+| N7-205 NewTaskThreadSettings and NewTaskModelPicker routes, runtime and interaction mode | `0480132eb6` | `NewTaskRuntimeModeTest`, `NewTaskThreadSettingsRobolectricTest` (red) |
+| N7-207 Environment picker details, Reconnect now, fleet loading, dots, dimming | `eb859e6953` | `NewTaskFleetOpenTest`, `NewTaskEnvironmentDetailsRobolectricTest` (red) |
+| N7-208 A9 half: the split pane's thread is the current thread | `7fe0aa2e99` | `NewThreadFromSplitThreadRobolectricTest` (red) |
+| N7-204 saved drafts in Threads (review finding 2) | `c73e28ccb1` | `NewTaskPendingDraftTest`, `NewTaskPendingDraftsRobolectricTest` (red) |
+| N7-210 A9 part: listed PR thread first, Clone notice | `8a13d33083` | `NewTaskCachedPullRequestLinkTest` (red: compile) |
+| N7-202 Usage's New thread | `fcd7afe2a2` | NOT RUN: no UI test (Usage's fleet pane has no preview data that shows "Nothing running") |
+| R5-01 remember the execution machine | `645a493e70` | `NewTaskFleetStartTest` |
+
+- Plan mode is off in RN (`packages/goat2-client/src/planMode.ts:7`), so starts send `default` and no Build/Plan
+  control shows. The Runtime choice lives in the Thread settings sheet.
+- Robolectric does not update a popup after it opens (lane A4's `GoatMenuTest` says the same), so the Thread settings
+  test checks that the Runtime menu offers RN's four choices and sets the choice on the draft.
+- In `NewTaskBranchScreen` a checkout this device may not write is a disabled row; RN returns from the tap without a
+  word (`NewTaskContextPickerScreens.tsx:428`). Disabled is the visible form of the same refusal.
+- Hooks in files other lanes own: `ThreadComposerBar` (A3) takes `sendAllowed`, `sendBlockedReason` and
+  `placeholder`; `PickerEffortStage`, `PickerModelStage` and `ModelPickerFavoritesStore` (A3) are internal, and
+  `OptionAModelPickerTest` follows; `WorkspaceShell` (A1) passes the split pane's thread; `ThreadsScreen` (A2) mounts
+  `NewTaskPendingDraftSection`; `UsageDestinations` (A13) calls `startNewTask`;
+  `WorkspaceDestinationsUniqueRegistrationTest` lists the new task lane.
+- Left to other lanes: the split detail pane drawing the draft (A1/A10: `WorkspaceShell.kt` `createNewThread` passes
+  `openDraft`, `WorkspaceRailLayout.kt` draws `NewTaskDraftDestination(draft, coreClient, onThreadStarted)`);
+  project-header, branch-row and empty-state New thread in Threads (A2); the draft header's Files and Git controls
+  (A6, A8); `ACTION_VIEW` forwarding in `MainActivity` (A1, on `da33f5463a`); `AddProjectSourceScreen` reading
+  `environmentId` from `GoatRoute.AddProject(params)` (12G, `AddProjectDestinations.kt:20-22`, N7-505).
+- Not done: N7-211's move of the new-task copy into string resources (P2); R5-03 progress and retry chips, which need
+  lane A8's attachment menu on the draft (pass 7 N8-506); attachment cleanup after a fleet start, since native draft
+  attachments hold no local file (`ThreadModels.kt` `ComposerAttachment`: id, name, kind, size).
+- New host calls (the live client returns not attached until M3-INT): `reconnectNewTaskEnvironment`,
+  `openNewTaskFleetMachine` (RN `readMachineNewThreadOptions`), `rememberNewTaskExecutionMachine`; the
+  `NewTaskEnvironment` fields `canWriteSourceControl` and `nextReconnectAtEpochMs`.
+
+Results on the code of this head (`e3426c0b0b` plus the two evidence shots in `NewTaskFlowRobolectricTest`):
+`:app:testDevDebugUnitTest`, `:app:testPreviewDebugUnitTest`, `:app:testProductionDebugUnitTest` 1071 tests each,
+0 failures, 6 skipped; `:app:contactSheetPreviewDebug` 30 classes, 0 failures (run on `7859f60042`; the shots class
+again on this head); `:app:assemblePreviewDebug` passed. `check-discipline` 0 findings. The first gate run failed
+one assertion in lane A3's `OptionAModelPickerTest` (it looked up `private fun PickerEffortStage(`); fixed in
+`e3426c0b0b`. The reordered `NewTaskThreadSettingsRobolectricTest` landed inside the trunk merge commit `7859f60042`.
+
+- NOT RUN: emulator or device (no emulator on this host by lane rule), live host (M3-INT not linked).
+- NOT RUN: a UI test of Usage's New thread (N7-202).
+- Open for review: in Dark the Thread settings sheet's header band is darker than its body (header uses the screen
+  colour, the sheet body the card colour).
+
+
+

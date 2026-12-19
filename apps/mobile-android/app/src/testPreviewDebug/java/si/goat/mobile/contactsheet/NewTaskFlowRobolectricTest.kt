@@ -145,6 +145,9 @@ class NewTaskFlowRobolectricTest {
 
         ui.click("Choose environment, Mac Studio (Office), connected")
         shot("03-environment", dark)
+        // Pass 6 N7-207: a paired machine's connection details.
+        ui.click("Show connection details for Cloud Hub EU")
+        shot("03b-environment-details", dark)
         ui.click("cc-03 (Linux Builder)")
         ui.assertShows("on cc-03 (Linux Builder)")
         assertEquals("host-cc03-ts", ((nav.topRoute as GoatRoute.Thread).target as GoatThreadTarget.Draft).draft.environmentId)
@@ -165,6 +168,11 @@ class NewTaskFlowRobolectricTest {
         store.update(draft.requestId) { it.copy(text = "Port the new-task draft screen") }
         ui.settle()
         shot("06-draft-ready", dark)
+        // Pass 6 N7-205: the model pill opens the registered Thread settings sheet with Runtime.
+        ui.click(ui.labelStartingWith("Model "))
+        ui.assertShows("Runtime, Full access")
+        shot("06b-thread-settings", dark)
+        back(session)
         ui.click("Send message")
         val opened = (nav.topRoute as GoatRoute.Thread).target as GoatThreadTarget.Existing
         assertEquals("host-cc03-ts", opened.ref.environmentId)
