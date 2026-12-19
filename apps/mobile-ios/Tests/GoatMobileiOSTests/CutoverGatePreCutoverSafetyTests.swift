@@ -194,6 +194,8 @@ final class CutoverGatePreCutoverSafetyTests: XCTestCase {
 
             // 1. CutoverGatedGoatCoreClient synchronous capability getters & methods
             XCTAssertFalse(gatedClient.canLoadWorkspaceMedia, "[\(scenario.name)] gated.canLoadWorkspaceMedia must be false")
+            XCTAssertFalse(gatedClient.canLoadMemory, "[\(scenario.name)] gated.canLoadMemory must be false")
+            XCTAssertFalse(gatedClient.canLoadProviderAccounts, "[\(scenario.name)] gated.canLoadProviderAccounts must be false")
             XCTAssertNil(gatedClient.projectsManagerClient, "[\(scenario.name)] gated.projectsManagerClient must be nil")
             XCTAssertNil(gatedClient.fleetTarget(environmentId: "env-alpha"), "[\(scenario.name)] gated.fleetTarget must be nil")
             gatedClient.handleSceneDidBecomeActive()
@@ -201,6 +203,8 @@ final class CutoverGatePreCutoverSafetyTests: XCTestCase {
 
             // 2. DeferredLiveGoatCoreClient synchronous capability getters & methods directly
             XCTAssertFalse(deferredClient.canLoadWorkspaceMedia, "[\(scenario.name)] deferred.canLoadWorkspaceMedia must be false")
+            XCTAssertFalse(deferredClient.canLoadMemory, "[\(scenario.name)] deferred.canLoadMemory must be false")
+            XCTAssertFalse(deferredClient.canLoadProviderAccounts, "[\(scenario.name)] deferred.canLoadProviderAccounts must be false")
             XCTAssertNil(deferredClient.projectsManagerClient, "[\(scenario.name)] deferred.projectsManagerClient must be nil")
             XCTAssertNil(deferredClient.fleetTarget(environmentId: "env-alpha"), "[\(scenario.name)] deferred.fleetTarget must be nil")
             XCTAssertNil(deferredClient.resolvedClientIfReady(), "[\(scenario.name)] deferred.resolvedClientIfReady must be nil")

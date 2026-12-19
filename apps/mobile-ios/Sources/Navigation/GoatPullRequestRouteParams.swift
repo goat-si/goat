@@ -10,6 +10,9 @@ public struct GoatPullRequestTarget: Sendable, Hashable, Codable {
     public let threadId: String?
     public let navigationUrl: String?
     public let navigationId: Int?
+    /// Verified host account identifier attached by `PullRequestRoutingClient` (RN `PullRequestRef.expectedAccountId`)
+    /// so a routed host rejects execution if its signed-in account changed between probe and dispatch.
+    public let expectedAccountId: String?
 
     public init(
         environmentId: String,
@@ -19,7 +22,8 @@ public struct GoatPullRequestTarget: Sendable, Hashable, Codable {
         host: String? = nil,
         threadId: String? = nil,
         navigationUrl: String? = nil,
-        navigationId: Int? = nil
+        navigationId: Int? = nil,
+        expectedAccountId: String? = nil
     ) {
         self.environmentId = environmentId
         self.projectId = projectId
@@ -29,6 +33,7 @@ public struct GoatPullRequestTarget: Sendable, Hashable, Codable {
         self.threadId = threadId
         self.navigationUrl = navigationUrl
         self.navigationId = navigationId
+        self.expectedAccountId = expectedAccountId
     }
 
     /// Stable in-memory key matching RN `pullRequestReviewKey`.

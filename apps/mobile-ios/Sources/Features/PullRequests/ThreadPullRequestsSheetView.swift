@@ -350,7 +350,7 @@ public struct ThreadPullRequestsSheetView: View {
     ) {
         self.init(
             thread: thread,
-            client: coordinator.client,
+            client: coordinator.underlyingClient,
             initialLinks: initialLinks,
             onDismiss: onDismiss
         )
