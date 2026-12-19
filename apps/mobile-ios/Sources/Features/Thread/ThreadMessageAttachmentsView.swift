@@ -59,9 +59,10 @@ public struct ThreadMessageAttachmentEntry: Identifiable, Sendable, Equatable, H
 
 /// Renders a user message's attachments matching RN `renderMessageEntry.tsx:81, 262-265, 310-409`,
 /// `MessageImageCollage`, `MessageAttachmentImage`, `MessageAttachmentFile`, and `MessageAttachmentUnknown`.
-/// Never fetches from the network; images without `localPreviewData` render RN's `"Image unavailable"` placeholder.
+/// Loads sent images through the optional environment loader, keeping local previews first.
 public struct ThreadMessageAttachmentsView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.sentAttachmentLoader) private var sentAttachmentLoader
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
     @Environment(\.goatActiveThreadRef) private var environmentThreadRef: GoatThreadRef?
 
@@ -294,48 +295,53 @@ public struct ThreadMessageAttachmentsView: View {
         }
     }
 
-    @ViewBuilder
     private func imageTile(
         _ entry: ThreadMessageAttachmentEntry,
         decoded: DecodedLocalImage?,
         fillSlot: Bool
     ) -> some View {
-        let tile = ZStack {
-            palette.foreground.color.opacity(0.15)
-            if let decoded {
-                decoded.image
-                    .resizable()
-                    .scaledToFill()
-            } else {
-                Text(entry.placeholderLabel ?? Self.imageUnavailableLabel)
-                    .font(.system(size: 12, weight: .regular))
-                    .foregroundStyle(palette.foregroundMuted.color)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(1)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
+        SentAttachmentTileLoader(attachment: entry.attachment, thread: resolvedThreadRef, loader: sentAttachmentLoader, hasPreview: decoded != nil) { state, retry in
+            let remoteImage: DecodedLocalImage? = {
+                if case .loaded(let data) = state { return Self.decodeLocalImage(data) }
+                return nil
+            }()
+            let image = decoded ?? remoteImage
+            let failed = state == .failed || (image == nil && { if case .loaded = state { return true }; return false }())
+            let tile = ZStack {
+                palette.foreground.color.opacity(0.15)
+                if let image {
+                    image.image.resizable().scaledToFill()
+                } else if state == .loading || (state == .idle && sentAttachmentLoader != nil && resolvedThreadRef != nil) {
+                    ProgressView().accessibilityLabel("Loading image")
+                } else {
+                    Text(Self.imageUnavailableLabel)
+                        .font(.system(size: 12, weight: .regular))
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 8)
+                }
             }
-        }
-        .frame(maxWidth: .infinity, maxHeight: fillSlot ? .infinity : nil)
-        .clipped()
+            .frame(maxWidth: .infinity, maxHeight: fillSlot ? .infinity : nil)
+            .clipped()
 
-        if let route = entry.tapRoute, let navigator {
-            Button {
-                _ = navigator.navigate(route)
-            } label: {
-                tile
+            if failed, sentAttachmentLoader != nil, resolvedThreadRef != nil {
+                Button(action: retry) {
+                    tile.overlay(alignment: .bottom) { Text("Retry").font(.caption).padding(6) }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Retry loading \(entry.title)")
+            } else if image != nil, let route = entry.tapRoute, let navigator {
+                Button { _ = navigator.navigate(route) } label: { tile }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(entry.accessibilityLabel)
+                    .accessibilityAddTraits(.isImage)
+            } else {
+                tile.accessibilityElement(children: .combine)
+                    .accessibilityLabel(entry.accessibilityLabel)
+                    .accessibilityAddTraits(.isImage)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(entry.accessibilityLabel)
-            .accessibilityValue(entry.accessibilityValue ?? "")
-            .accessibilityAddTraits(.isImage)
-        } else {
-            tile
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(entry.accessibilityLabel)
-                .accessibilityValue(entry.accessibilityValue ?? "")
-                .accessibilityAddTraits(.isImage)
         }
+        .id(SentAttachmentTileIdentity(thread: resolvedThreadRef, attachment: entry.attachment, hasLoader: sentAttachmentLoader != nil))
     }
 
     // MARK: - File Card
@@ -492,4 +498,35 @@ public extension View {
             }
         }
     }
+}
+
+private struct SentAttachmentTileLoader<Content: View>: View {
+    let attachment: ThreadMessageAttachment
+    let thread: GoatThreadRef?
+    let loader: (any SentAttachmentLoading)?
+    let hasPreview: Bool
+    @ViewBuilder let content: (SentAttachmentImageModel.State, @escaping () -> Void) -> Content
+    @State private var model = SentAttachmentImageModel()
+    @State private var retryCount = 0
+
+    private struct Identity: Hashable {
+        let thread: GoatThreadRef?
+        let attachment: ThreadMessageAttachment
+        let hasLoader: Bool
+        let retry: Int
+    }
+
+    var body: some View {
+        content(model.state) { retryCount += 1 }
+            .task(id: Identity(thread: thread, attachment: attachment, hasLoader: loader != nil, retry: retryCount)) {
+                guard !hasPreview, let loader, let thread else { return }
+                await model.load(loader: loader, thread: thread, attachment: attachment)
+            }
+    }
+}
+
+private struct SentAttachmentTileIdentity: Hashable {
+    let thread: GoatThreadRef?
+    let attachment: ThreadMessageAttachment
+    let hasLoader: Bool
 }
