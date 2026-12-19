@@ -20,12 +20,22 @@ enum GenUiJSON {
 
     /// Any JSON document, every object read as a struct.
     static func parse(_ text: String) throws -> Any {
-        try foundation(read(text), mapKeys: [], depth: 0)
+        var shadowed: [String: [Any]] = [:]
+        return try foundation(read(text), mapKeys: [], depth: 0, shadowed: &shadowed)
     }
 
-    /// A card document: the root's initialState and intents objects are maps.
-    static func parseCard(_ text: String) throws -> Any {
-        try foundation(read(text), mapKeys: [Array("initialState".utf16), Array("intents".utf16)], depth: 0)
+    /// A card document. The root's initialState and intents objects are maps: a duplicated key keeps its last value, and
+    /// the earlier values are returned in `shadowed` (by map name) because serde reads every entry before keeping the last.
+    struct CardDocument {
+        let root: Any
+        let shadowed: [String: [Any]]
+    }
+
+    static func parseCard(_ text: String) throws -> CardDocument {
+        var shadowed: [String: [Any]] = [:]
+        let root = try foundation(read(text), mapKeys: [Array("initialState".utf16), Array("intents".utf16)], depth: 0,
+                                  shadowed: &shadowed)
+        return CardDocument(root: root, shadowed: shadowed)
     }
 
     private static func read(_ text: String) throws -> Value {
@@ -39,14 +49,17 @@ enum GenUiJSON {
 
     /// Foundation values for the validator: NSNull, CFBoolean, NSNumber (Int64 for an integer literal, Double otherwise),
     /// String, [Any] and [String: Any]. Every object is a struct except the card root's map members.
-    private static func foundation(_ value: Value, mapKeys: [[UInt16]], depth: Int) throws -> Any {
+    private static func foundation(_ value: Value, mapKeys: [[UInt16]], depth: Int, shadowed: inout [String: [Any]]) throws -> Any {
         switch value {
         case .null: return NSNull()
         case .bool(let flag): return flag as NSNumber
         case .integer(let integer): return NSNumber(value: integer)
         case .number(let number): return NSNumber(value: number)
         case .string(let string): return string
-        case .array(let items): return try items.map { try foundation($0, mapKeys: [], depth: depth + 1) }
+        case .array(let items):
+            var converted: [Any] = []
+            for item in items { converted.append(try foundation(item, mapKeys: [], depth: depth + 1, shadowed: &shadowed)) }
+            return converted
         case .object(let members):
             var seen: Set<[UInt16]> = []
             var object: [String: Any] = [:]
@@ -56,28 +69,35 @@ enum GenUiJSON {
                     throw Failure(message: "duplicate field \(String(decoding: member.key, as: UTF16.self).debugDescription)")
                 }
                 let child = depth == 0 && mapKeys.contains(member.key)
-                    ? try mapObject(member.value, depth: depth + 1)
-                    : try foundation(member.value, mapKeys: [], depth: depth + 1)
+                    ? try mapObject(member.value, name: String(decoding: member.key, as: UTF16.self), depth: depth + 1,
+                                    shadowed: &shadowed)
+                    : try foundation(member.value, mapKeys: [], depth: depth + 1, shadowed: &shadowed)
                 object[key(member.key, placeholder: &placeholder)] = child
             }
             return object
         }
     }
 
-    /// A map member of the card: a duplicated key keeps its last value; the values themselves are structs.
-    private static func mapObject(_ value: Value, depth: Int) throws -> Any {
-        guard case .object(let members) = value else { return try foundation(value, mapKeys: [], depth: depth) }
+    /// A map member of the card: a duplicated key keeps its last value; earlier values go to `shadowed`.
+    private static func mapObject(_ value: Value, name: String, depth: Int, shadowed: inout [String: [Any]]) throws -> Any {
+        guard case .object(let members) = value else {
+            return try foundation(value, mapKeys: [], depth: depth, shadowed: &shadowed)
+        }
         var order: [[UInt16]] = []
         var latest: [[UInt16]: Value] = [:]
         for member in members {
-            if latest[member.key] == nil { order.append(member.key) }
+            if let earlier = latest[member.key] {
+                shadowed[name, default: []].append(try foundation(earlier, mapKeys: [], depth: depth + 1, shadowed: &shadowed))
+            } else {
+                order.append(member.key)
+            }
             latest[member.key] = member.value
         }
         var object: [String: Any] = [:]
         var placeholder = 0
         for key in order {
             guard let child = latest[key] else { continue }
-            object[self.key(key, placeholder: &placeholder)] = try foundation(child, mapKeys: [], depth: depth + 1)
+            object[self.key(key, placeholder: &placeholder)] = try foundation(child, mapKeys: [], depth: depth + 1, shadowed: &shadowed)
         }
         return object
     }

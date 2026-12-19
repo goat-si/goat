@@ -37,7 +37,7 @@ enum GenUiValidator {
         if trimmed.isEmpty {
             return .failure(GenUiParseFailure(code: "empty", message: "empty card payload", incomplete: streaming))
         }
-        let parsed: Any
+        let parsed: GenUiJSON.CardDocument
         do {
             // serde_json's reading of a card, not Foundation's (GenUiJSON): duplicate fields, integer literals, exact keys.
             parsed = try GenUiJSON.parseCard(trimmed)
@@ -45,7 +45,7 @@ enum GenUiValidator {
             return .failure(GenUiParseFailure(code: "invalid_json", message: "invalid JSON", incomplete: streaming))
         }
         do {
-            return .success(try card(parsed))
+            return .success(try card(parsed.root, shadowed: parsed.shadowed))
         } catch let failure as GenUiParseFailure {
             return .failure(failure)
         } catch {
@@ -56,7 +56,7 @@ enum GenUiValidator {
     // MARK: Card
 
 
-    private static func card(_ parsed: Any) throws -> GenUiCardSpec {
+    private static func card(_ parsed: Any, shadowed: [String: [Any]]) throws -> GenUiCardSpec {
         guard let object = parsed as? [String: Any] else { throw reject("invalid_root", "card must be a JSON object") }
         guard let version = integer(object["version"]), version == protocolVersion else {
             throw reject("unsupported_version", "expected version \(protocolVersion)")
@@ -78,6 +78,8 @@ enum GenUiValidator {
                 let safeKey = try identifier("initialState.key", key)
                 initialState[safeKey] = try stateValue("initialState.\(safeKey)", value)
             }
+            // An earlier duplicate must be a state value too (serde reads every entry); native applies the full rules to it.
+            for value in shadowed["initialState"] ?? [] { _ = try stateValue("initialState", value) }
         }
 
         var intents: [String: GenUiIntent] = [:]
@@ -88,6 +90,7 @@ enum GenUiValidator {
                 let safeID = try identifier("intent.id", key)
                 intents[safeID] = try intent(value)
             }
+            for value in shadowed["intents"] ?? [] { _ = try intent(value) }
         }
 
         var bindings: [GenUiStateBinding] = []
