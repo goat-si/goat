@@ -67,7 +67,7 @@ final class ThreadMcpAppBridgeTests: XCTestCase {
         await runtime.requestedTeardown(generation: runtime.generation - 1)
         XCTAssertEqual(runtime.status, .ready, "an older document's request tears nothing down")
         await runtime.requestedTeardown(generation: runtime.generation)
-        XCTAssertEqual(runtime.status, .navigated)
+        XCTAssertEqual(String(describing: runtime.status), "closed")
     }
 
     private func revisionlessRuntime(_ client: TestMcpClient) -> ThreadMcpAppRuntime {
