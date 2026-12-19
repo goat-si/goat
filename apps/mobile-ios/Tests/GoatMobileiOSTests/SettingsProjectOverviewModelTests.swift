@@ -366,7 +366,7 @@ struct SettingsProjectOverviewModelTests {
             #expect(leftCount == 1)
             #expect(scope.selection.selectedProjectKey == nil)
             #expect(client.deleteCalls.map(\.project) == ["p1", "p2"])
-            #expect(client.deleteCalls.allSatisfy(\.force))
+            #expect(client.deleteCalls.allSatisfy { $0.force })
             #expect(client.clearedDraftCalls.map(\.project) == ["p1", "p2"])
         }
 
