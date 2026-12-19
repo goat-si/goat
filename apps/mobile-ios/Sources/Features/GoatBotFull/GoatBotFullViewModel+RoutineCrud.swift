@@ -47,6 +47,17 @@ extension GoatBotFullViewModel {
 
     public func cancelDeleteRoutine() { routineEdit.pendingDelete = nil }
 
+    /// The Delete routine dialog's presentation.
+    public var deleteConfirmationPresented: Bool {
+        get { routineEdit.pendingDelete != nil }
+        set { _ = newValue }
+    }
+
+    /// The dialog's Delete action, for the routine it confirms.
+    public func confirmDeleteRoutine(_ confirmation: GoatBotRoutineDeleteConfirmation) async {
+        await confirmDeleteRoutine()
+    }
+
     /// RN deleteRoutine: the row is busy while the request runs, and a refusal shows under the row.
     public func confirmDeleteRoutine() async {
         guard let confirmation = routineEdit.pendingDelete, let bot else { return }

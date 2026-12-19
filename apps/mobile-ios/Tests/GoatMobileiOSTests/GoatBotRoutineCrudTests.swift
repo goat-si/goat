@@ -183,6 +183,45 @@ final class GoatBotRoutineCrudTests: XCTestCase {
         XCTAssertTrue(viewModel.routines.contains { $0.id == "rt-brief" })
     }
 
+    /// P17B-06: on iPadOS the dialog also closes by a tap outside or Escape, which must drop the pending delete
+    /// (RN Dialog.confirm, MobileBotRoutines.tsx:287-294).
+    func testDismissingTheDeleteDialogDropsThePendingDelete() async {
+        let (viewModel, service) = await loaded(Self.writable)
+        viewModel.requestDeleteRoutine("rt-ci")
+        XCTAssertTrue(viewModel.deleteConfirmationPresented)
+        viewModel.deleteConfirmationPresented = false
+        XCTAssertNil(viewModel.routineEdit.pendingDelete)
+        await viewModel.confirmDeleteRoutine()
+        let deleted = await service.deletedRoutines
+        XCTAssertEqual(deleted, [])
+    }
+
+    /// The dialog may close before its Delete action runs, so the action carries the routine it confirms.
+    func testDeleteRunsWhenTheDialogClosesBeforeItsAction() async throws {
+        let (viewModel, service) = await loaded(Self.writable)
+        viewModel.requestDeleteRoutine("rt-ci")
+        let confirmation = try XCTUnwrap(viewModel.routineEdit.pendingDelete)
+        viewModel.deleteConfirmationPresented = false
+        await viewModel.confirmDeleteRoutine(confirmation)
+        let deleted = await service.deletedRoutines
+        XCTAssertEqual(deleted, ["rt-ci"])
+    }
+
+    /// P17B-07: a saved check-in refreshes the routines in place, without the loading line (RN reads the list from its
+    /// subscription, MobileBotCheckInForm.tsx:96-106).
+    func testASavedCheckInRefreshesTheRoutinesInPlace() async {
+        let (viewModel, service) = await loaded(Self.writable)
+        viewModel.openCheckIn()
+        await service.hold("loadHome")
+        await viewModel.saveCheckIn()
+        XCTAssertEqual(viewModel.homePhase, .loaded)
+        XCTAssertFalse(viewModel.routines.isEmpty)
+        await service.arrived("loadHome", times: 2)
+        await service.release("loadHome")
+        await viewModel.homeTask?.value
+        XCTAssertEqual(viewModel.homePhase, .loaded)
+    }
+
     /// RN MobileBotRoutines.tsx:357-361: a work trigger rotates its secret from Edit when this phone can manage it there.
     func testWorkTriggerNoteNamesEditOnlyWhenEditCanOpen() async throws {
         let (writable, _) = await loaded(Self.writable)
