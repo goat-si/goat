@@ -209,7 +209,6 @@ internal fun TableNodeView(node: GenUiNode.Table, modifier: Modifier) {
     val colors = GoatTheme.colors
     val shape = RoundedCornerShape(12.dp)
     val columnCount = node.columns.size.coerceAtLeast(1)
-    val minTableWidth = 112.dp * columnCount
 
     BoxWithConstraints(
         modifier = modifier
@@ -218,8 +217,12 @@ internal fun TableNodeView(node: GenUiNode.Table, modifier: Modifier) {
             .clip(shape)
             .border(GoatTokens.BorderWidth, colors.border, shape),
     ) {
-        val totalWidth = maxOf(maxWidth, minTableWidth)
-        val colWidth = totalWidth / columnCount
+        val (totalWidthDp, colWidthDp) = genUiTableDimensionsDp(
+            columnCount = columnCount,
+            availableWidthDp = maxWidth.value,
+        )
+        val totalWidth = totalWidthDp.dp
+        val colWidth = colWidthDp.dp
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -393,8 +396,9 @@ internal fun ProgressNodeView(node: GenUiNode.Progress, textOverride: String?, m
     val colors = GoatTheme.colors
     val effectiveMax = if (node.max != null && node.max.isFinite() && node.max > 0.0) node.max else 100.0
     val percent = genUiProgressPercent(node.value, node.max)
+    val fillFraction = genUiProgressFraction(percent)
+    val rangeInfo = genUiSafeProgressRange(node.value, 0.0, effectiveMax)
     val labelText = textOverride ?: node.label.orEmpty()
-    val clampedCurrent = node.value.toFloat().coerceIn(0f, effectiveMax.toFloat())
 
     Column(
         modifier = modifier
@@ -426,8 +430,8 @@ internal fun ProgressNodeView(node: GenUiNode.Progress, textOverride: String?, m
                 .background(colors.border)
                 .semantics {
                     progressBarRangeInfo = ProgressBarRangeInfo(
-                        current = clampedCurrent,
-                        range = 0f..effectiveMax.toFloat(),
+                        current = rangeInfo.current,
+                        range = rangeInfo.start..rangeInfo.end,
                     )
                     stateDescription = "$percent%"
                     if (labelText.isNotEmpty()) {
@@ -438,7 +442,7 @@ internal fun ProgressNodeView(node: GenUiNode.Progress, textOverride: String?, m
             Box(
                 modifier = Modifier
                     .fillMaxHeight()
-                    .fillMaxWidth(percent / 100f)
+                    .fillMaxWidth(fillFraction)
                     .clip(RoundedCornerShape(4.dp))
                     .background(colors.primary),
             )

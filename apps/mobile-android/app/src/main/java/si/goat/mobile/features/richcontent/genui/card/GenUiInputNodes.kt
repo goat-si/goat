@@ -184,7 +184,7 @@ internal fun TextInputNodeView(
             ),
             cursorBrush = SolidColor(colors.foreground),
             keyboardOptions = KeyboardOptions(
-                imeAction = if (!multiline && submitIntentId != null) ImeAction.Send else ImeAction.Default,
+                imeAction = if (canSubmit) ImeAction.Send else ImeAction.Default,
             ),
             keyboardActions = KeyboardActions(
                 onSend = { submitHandler() },

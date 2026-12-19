@@ -92,7 +92,7 @@ fun GenUiNodeView(
     val disabled = !interactive || evaluatedDisabled
     val textOverride = evaluated.textOverrides[node.id]
 
-    val renderChild: @Composable (GenUiNode) -> Unit = { child ->
+    val renderChild: @Composable (GenUiNode, Modifier) -> Unit = { child, childModifier ->
         GenUiNodeView(
             node = child,
             evaluated = evaluated,
@@ -101,13 +101,14 @@ fun GenUiNodeView(
             onStateChange = onStateChange,
             onTriggerIntent = onTriggerIntent,
             onCopyInline = onCopyInline,
+            modifier = childModifier,
             canTriggerIntent = canTriggerIntent,
         )
     }
 
     when (node) {
         // --- Layout nodes (6) ---
-        is GenUiNode.Stack -> StackNodeView(node, modifier, renderChild)
+        is GenUiNode.Stack -> StackNodeView(node, evaluated.hiddenNodeIds, modifier, renderChild)
         is GenUiNode.Grid -> GridNodeView(node, modifier, renderChild)
         is GenUiNode.Section -> SectionNodeView(node, disabled, copy, modifier, renderChild)
         is GenUiNode.Divider -> DividerNodeView(node, textOverride, modifier)
@@ -184,11 +185,13 @@ fun GenUiNodeView(
 @Composable
 private fun StackNodeView(
     node: GenUiNode.Stack,
+    hiddenNodeIds: Set<String>,
     modifier: Modifier,
-    renderChild: @Composable (GenUiNode) -> Unit,
+    renderChild: @Composable (GenUiNode, Modifier) -> Unit,
 ) {
     val gap = gapDp(node.gap)
     val tagMod = modifier.fillMaxWidth().testTag("genui-node-stack-${node.id}")
+    val visibleChildren = node.children.filter { it.id !in hiddenNodeIds }
     if (node.direction == GenUiDirection.HORIZONTAL) {
         val horizontal = when (node.justify) {
             GenUiJustify.BETWEEN -> Arrangement.SpaceBetween
@@ -196,26 +199,42 @@ private fun StackNodeView(
             GenUiJustify.END -> Arrangement.spacedBy(gap, Alignment.End)
             GenUiJustify.START, null -> Arrangement.spacedBy(gap)
         }
+        val verticalAlign = when (node.align) {
+            GenUiAlign.START -> Alignment.Top
+            GenUiAlign.END -> Alignment.Bottom
+            GenUiAlign.CENTER -> Alignment.CenterVertically
+            GenUiAlign.STRETCH, null -> Alignment.Top
+        }
         if (node.wrap == true) {
             FlowRow(
                 modifier = tagMod,
                 horizontalArrangement = horizontal,
                 verticalArrangement = Arrangement.spacedBy(gap),
             ) {
-                node.children.forEach { child -> renderChild(child) }
+                visibleChildren.forEach { child ->
+                    renderChild(child, Modifier.align(verticalAlign))
+                }
             }
         } else {
-            val verticalAlign = when (node.align) {
-                GenUiAlign.START -> Alignment.Top
-                GenUiAlign.END -> Alignment.Bottom
-                GenUiAlign.CENTER, GenUiAlign.STRETCH, null -> Alignment.CenterVertically
+            val hasWeightedChild = visibleChildren.any { genUiNodeExpandsInRow(it) }
+            val rowHorizontal = if (hasWeightedChild && node.justify == GenUiJustify.BETWEEN) {
+                Arrangement.spacedBy(gap)
+            } else {
+                horizontal
             }
             Row(
                 modifier = tagMod,
-                horizontalArrangement = horizontal,
+                horizontalArrangement = rowHorizontal,
                 verticalAlignment = verticalAlign,
             ) {
-                node.children.forEach { child -> renderChild(child) }
+                visibleChildren.forEach { child ->
+                    val childModifier = if (genUiNodeExpandsInRow(child)) {
+                        Modifier.weight(1f)
+                    } else {
+                        Modifier
+                    }
+                    renderChild(child, childModifier)
+                }
             }
         }
     } else {
@@ -235,7 +254,7 @@ private fun StackNodeView(
             verticalArrangement = vertical,
             horizontalAlignment = horizontalAlign,
         ) {
-            node.children.forEach { child -> renderChild(child) }
+            visibleChildren.forEach { child -> renderChild(child, Modifier) }
         }
     }
 }
@@ -244,7 +263,7 @@ private fun StackNodeView(
 private fun GridNodeView(
     node: GenUiNode.Grid,
     modifier: Modifier,
-    renderChild: @Composable (GenUiNode) -> Unit,
+    renderChild: @Composable (GenUiNode, Modifier) -> Unit,
 ) {
     val windowWidthDp = LocalConfiguration.current.screenWidthDp
     val columns = genUiGridColumns(node.columns, windowWidthDp)
@@ -263,7 +282,7 @@ private fun GridNodeView(
             ) {
                 row.forEach { child ->
                     Box(modifier = Modifier.weight(1f)) {
-                        renderChild(child)
+                        renderChild(child, Modifier)
                     }
                 }
                 repeat(columns - row.size) {
@@ -280,7 +299,7 @@ private fun SectionNodeView(
     disabled: Boolean,
     copy: GenUiCardCopy,
     modifier: Modifier,
-    renderChild: @Composable (GenUiNode) -> Unit,
+    renderChild: @Composable (GenUiNode, Modifier) -> Unit,
 ) {
     val colors = GoatTheme.colors
     var collapsed by remember(node.id, node.defaultCollapsed) {
@@ -351,7 +370,7 @@ private fun SectionNodeView(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    node.children.forEach { child -> renderChild(child) }
+                    node.children.forEach { child -> renderChild(child, Modifier) }
                 }
             }
         }
@@ -402,7 +421,7 @@ private fun TabsNodeView(
     disabled: Boolean,
     modifier: Modifier,
     onStateChange: (String, GenUiStateValue) -> Unit,
-    renderChild: @Composable (GenUiNode) -> Unit,
+    renderChild: @Composable (GenUiNode, Modifier) -> Unit,
 ) {
     val colors = GoatTheme.colors
     val firstTabId = node.tabs.firstOrNull()?.id.orEmpty()
@@ -469,7 +488,7 @@ private fun TabsNodeView(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                activeTab.children.forEach { child -> renderChild(child) }
+                activeTab.children.forEach { child -> renderChild(child, Modifier) }
             }
         }
     }

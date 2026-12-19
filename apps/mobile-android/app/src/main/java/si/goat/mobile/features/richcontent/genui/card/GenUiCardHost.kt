@@ -23,10 +23,11 @@ import si.goat.mobile.navigation.LocalGoatNavigator
  *
  * Mirrors RN `apps/mobile/src/features/genui/GenUiCardHost.tsx`.
  *
- * `open_file` is enabled only with the file context `MarkdownFileLinks` uses
- * (`navigator.canOpen(GoatRouteName.ThreadFile)` and a scope with non-blank `environmentId` and
- * `threadId`), whoever supplies the handler; it is checked again on tap. Without [onOpenFile] or a scope
- * `onGenUiOpenFile`, it navigates to [GoatRoute.ThreadFile].
+ * `open_file` follows RN's handler-only rule (`GenUiCardHost.tsx:53-60, 81-82`): when the caller
+ * ([onOpenFile]) or scope (`onGenUiOpenFile`) supplies a handler, `open_file` is enabled (subject to
+ * `canOperateHost`); only the default fallback handler (navigating to [GoatRoute.ThreadFile])
+ * requires `navigator.canOpen(GoatRouteName.ThreadFile)` and a scope with non-blank `environmentId`
+ * and `threadId`. The workspace-relative path is always re-validated before any handler runs.
  */
 @Composable
 fun GenUiCardHost(
@@ -57,7 +58,7 @@ fun GenUiCardHost(
         val thrId = scope.threadId!!
         val openThreadFile: (String, Int?) -> Unit = { relativePath, line ->
             val validated = genUiWorkspaceRelativePathOrNull(relativePath)
-            if (validated != null) {
+            if (validated != null && canOpenMarkdownFileLinks(navigator, scope)) {
                 navigator.navigate(
                     GoatRoute.ThreadFile(
                         scope = GoatFilesScope(environmentId = envId, threadId = thrId),
@@ -115,11 +116,7 @@ fun GenUiCardHost(
             }
             is GenUiResolvedIntent.OpenFile -> {
                 val relativePath = genUiWorkspaceRelativePathOrNull(intent.relativePath)
-                if (relativePath != null &&
-                    effectiveCanOperateHost &&
-                    effectiveOpenFile != null &&
-                    canOpenMarkdownFileLinks(navigator, scope)
-                ) {
+                if (relativePath != null && effectiveCanOperateHost && effectiveOpenFile != null) {
                     effectiveOpenFile(relativePath, intent.line)
                     true
                 } else {

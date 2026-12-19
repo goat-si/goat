@@ -121,18 +121,17 @@ internal fun SliderNodeView(
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val key = evaluated.valueKeyByNodeId[node.id] ?: node.stateKey
     val raw = evaluated.values[key]
-    val value = (raw as? GenUiStateValue.Number)?.value?.takeIf { it.isFinite() } ?: node.min
-    val step = node.step?.takeIf { it.isFinite() && it > 0.0 } ?: 1.0
-    val fraction = ((value - node.min) / (node.max - node.min)).toFloat().coerceIn(0f, 1f)
+    val value = genUiSliderDisplayValue(raw, node.min, node.max)
+    val fraction = genUiSliderFraction(value, node.min, node.max)
+    val rangeInfo = genUiSafeProgressRange(value, node.min, node.max)
     val formattedValue = "${formatGenUiNumber(value)}${node.unit.orEmpty()}"
 
     val currentValue by rememberUpdatedState(value)
     val currentDisabled by rememberUpdatedState(disabled)
     val currentOnStateChange by rememberUpdatedState(onStateChange)
 
-    fun commit(target: Double) {
-        if (currentDisabled) return
-        val next = genUiSliderStepValue(target, node.min, node.max, node.step)
+    fun commitNext(next: Double) {
+        if (currentDisabled || !next.isFinite()) return
         if (next != currentValue) {
             currentOnStateChange(key, GenUiStateValue.Number(next))
         }
@@ -179,7 +178,7 @@ internal fun SliderNodeView(
                         enabled = !disabled,
                         role = Role.Button,
                         onClickLabel = "${node.label} -",
-                        onClick = { commit(currentValue - step) },
+                        onClick = { commitNext(genUiSliderStepBy(currentValue, -1, node.min, node.max, node.step)) },
                     )
                     .semantics {
                         contentDescription = "${node.label} -"
@@ -203,9 +202,11 @@ internal fun SliderNodeView(
                     .pointerInput(node.id, node.min, node.max, node.step, rtl) {
                         detectTapGestures { offset ->
                             if (!currentDisabled && size.width > 0) {
-                                val rawFraction = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                                val rawFraction = (offset.x / size.width.toFloat()).let { f ->
+                                    if (f.isFinite()) f.coerceIn(0f, 1f) else 0f
+                                }
                                 val directed = if (rtl) 1f - rawFraction else rawFraction
-                                commit(node.min + directed.toDouble() * (node.max - node.min))
+                                commitNext(genUiSliderValueForFraction(directed, node.min, node.max, node.step))
                             }
                         }
                     }
@@ -213,23 +214,28 @@ internal fun SliderNodeView(
                         contentDescription = node.label
                         stateDescription = formattedValue
                         progressBarRangeInfo = ProgressBarRangeInfo(
-                            current = value.toFloat().coerceIn(node.min.toFloat(), node.max.toFloat()),
-                            range = node.min.toFloat()..node.max.toFloat(),
+                            current = rangeInfo.current,
+                            range = rangeInfo.start..rangeInfo.end,
                         )
                         if (disabled) {
                             disabled()
                         } else {
                             setProgress { target ->
-                                commit(target.toDouble())
+                                val next = if (rangeInfo.isNormalized) {
+                                    genUiSliderValueForFraction(target, node.min, node.max, node.step)
+                                } else {
+                                    genUiSliderStepValue(target.toDouble(), node.min, node.max, node.step)
+                                }
+                                commitNext(next)
                                 true
                             }
                             customActions = listOf(
                                 CustomAccessibilityAction("increment") {
-                                    commit(currentValue + step)
+                                    commitNext(genUiSliderStepBy(currentValue, +1, node.min, node.max, node.step))
                                     true
                                 },
                                 CustomAccessibilityAction("decrement") {
-                                    commit(currentValue - step)
+                                    commitNext(genUiSliderStepBy(currentValue, -1, node.min, node.max, node.step))
                                     true
                                 },
                             )
@@ -264,7 +270,7 @@ internal fun SliderNodeView(
                         enabled = !disabled,
                         role = Role.Button,
                         onClickLabel = "${node.label} +",
-                        onClick = { commit(currentValue + step) },
+                        onClick = { commitNext(genUiSliderStepBy(currentValue, +1, node.min, node.max, node.step)) },
                     )
                     .semantics {
                         contentDescription = "${node.label} +"
