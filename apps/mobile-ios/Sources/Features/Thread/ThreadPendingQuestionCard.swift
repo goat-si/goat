@@ -151,7 +151,7 @@ struct ThreadPendingQuestionCard: View {
         .coordinateSpace(.named(ThreadQuestionCardTapTargets.space))
     }
 
-    private func questionBlock(_ question: ThreadUserInputQuestion, disabled: Bool) -> some View {
+    func questionBlock(_ question: ThreadUserInputQuestion, disabled: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if !question.header.isEmpty {
                 Text(question.header).font(.caption.weight(.medium)).foregroundStyle(palette.foregroundMuted.color)
