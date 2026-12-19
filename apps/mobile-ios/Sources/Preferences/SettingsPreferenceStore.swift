@@ -73,4 +73,27 @@ public final class SettingsPreferences {
         guard let data, let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
         return object
     }
+
+    /// Copies every top-level key of [source] that the document does not have, never touching a key it has, and saves.
+    /// Used once by the RN preferences cutover. Returns nil when the result cannot be saved as JSON.
+    func fillMissingTopLevelKeys(from source: [String: Any]) -> (copied: Int, kept: Int)? {
+        var object = storedObject
+        var copied = 0
+        var kept = 0
+        for (key, value) in source {
+            if object[key] == nil {
+                object[key] = value
+                copied += 1
+            } else {
+                kept += 1
+            }
+        }
+        guard copied > 0 else { return (0, kept) }
+        guard JSONSerialization.isValidJSONObject(object),
+              let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) else { return nil }
+        storage.saveData(data)
+        storedObject = object
+        document = SettingsPreferenceDocument(jsonObject: object)
+        return (copied, kept)
+    }
 }

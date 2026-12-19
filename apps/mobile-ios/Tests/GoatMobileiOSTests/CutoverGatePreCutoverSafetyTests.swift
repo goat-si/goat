@@ -533,4 +533,57 @@ final class CutoverGatePreCutoverSafetyTests: XCTestCase {
         XCTAssertEqual(bridgeCreatedCount.value, 1)
         XCTAssertEqual(snapshot.machines.map(\.id), ["env-alpha"])
     }
+
+    // MARK: - RN preferences cutover (LegacyPreferencesCutover)
+
+    @MainActor
+    func testPreferencesCutoverOpensNeitherTheRNDatabaseNorKeychainItemsBeforeTheGateCompletes() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("prefs-gate-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        // A WAL-mode database with a -wal and no -shm: opening it would create the -shm.
+        let path = dir.appendingPathComponent("goat-client.db").path
+        FileManager.default.createFile(atPath: path, contents: Data("db".utf8))
+        FileManager.default.createFile(atPath: path + "-wal", contents: Data())
+        let suite = "prefs-gate-\(UUID().uuidString)"
+        defer { UserDefaults().removePersistentDomain(forName: suite) }
+        var secureReads = 0
+        let cutover = LegacyPreferencesCutover(
+            databasePath: path,
+            readSecureString: { _ in secureReads += 1; return #"{"language":"ko"}"# },
+            sentinel: try XCTUnwrap(UserDefaults(suiteName: suite))
+        )
+        let report = KeychainCutoverReport(
+            migratedKeys: [], preservedExistingNativeKeys: [], postponedKeys: ["k"], skippedNotPresentCount: 0, protectedDataReady: false
+        )
+        let storage = MemoryPreferenceStorage()
+        let preferences = SettingsPreferences(storage: storage)
+        for state: CutoverMigrationState in [.pending, .running, .incomplete(report), .failed("boom"), .noLegacyData] {
+            XCTAssertEqual(cutover.run(gateState: state, preferences: preferences), .notAllowed, "\(state)")
+        }
+        XCTAssertEqual(secureReads, 0, "No Keychain item is read before the gate completes")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: path + "-shm"), "goat-client.db is never opened")
+        XCTAssertNil(storage.data)
+    }
+
+    func testPostCutoverHookRunsWithTheCompletedStateAndNeverGatesStartup() async {
+        let identity = GoatAppIdentity.dev
+        let backend = SpyKeychainBackend()
+        seedSampleLegacyMachine(in: backend, identity: identity)
+        let gate = ProtectedDataGate(provider: MutableProtectedDataProvider(initial: true))
+        let fired = expectation(description: "post-cutover hook")
+        let bootstrap = GoatAppBootstrap(
+            identity: identity,
+            protectedDataGate: gate,
+            taskRunner: NoOpBgTaskRunner(),
+            keychainBackend: backend,
+            localCatalogMetadataProvider: SpyCatalogProvider(envelopeJSON: nil),
+            postCutoverHook: { state, _ in
+                if case .completed = state { fired.fulfill() }
+            }
+        )
+        let state = await bootstrap.awaitCutoverMigration(waitForUnlock: false)
+        XCTAssertTrue(state.allowsClientStartup, "Startup is allowed whatever the hook does")
+        await fulfillment(of: [fired], timeout: 5)
+    }
 }
