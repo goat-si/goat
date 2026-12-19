@@ -289,3 +289,15 @@ Evidence: headless Robolectric renders on the demo launch, Light and Dark, uploa
   A demo-shell contact-sheet test taps a bot, checks the route and rendered GOAT Bot screen, and
   captures Light and Dark. The three Debug flavor suites, contact sheets, assembly and discipline
   check are the final gates. NOT RUN: those gates and the new capture at the time of this entry.
+- 2026-12-19: merged trunk `866c382c38cb080acd097bc4e2a77d7525885acb` as `d4f496ae40`;
+  the preview client keeps the roster/fleet seam plus the trunk's pull-request, settings and GOAT Bot
+  services. Demo shell contact-sheet test taps Android Release Bot and verifies `GoatRoute.GoatBot`
+  with the existing-session null environment, then displays its chat. An initial assertion expected a
+  machine ID and failed; `23d1dc5c26` corrected the expected RN route. The initial parallel gate also
+  hit Kotlin compiler `OutOfMemoryError`; the `--no-parallel` retry succeeded on `23d1dc5c26`:
+  Dev, Preview and Production Debug each reported 1034 tests, 0 failures/errors, 6 opt-in render skips;
+  `contactSheetPreviewDebug` reported 39 tests, 0 failures/errors/skips; preview assembly succeeded.
+  All 20 Light/Dark Bots renders, including the opened GOAT Bot chat pair, were inspected.
+  `node scripts/check-discipline.ts origin/goat2_native_android_trunk HEAD` reported 0 findings;
+  changed Kotlin files peak at 586 lines. NOT RUN: the six opt-in render tests per flavor, emulator UI,
+  live host and independent review (lead owns it).
