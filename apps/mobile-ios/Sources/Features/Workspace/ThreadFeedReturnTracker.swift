@@ -33,16 +33,27 @@ final class ThreadFeedReturnTracker {
         self.landAtLatest = landAtLatest
     }
 
-    /// RN `threadFeedTailSignature`: the last row, and the latest message's length (a streamed message grows).
-    static func tailSignature(lastMessageID: String?, lastMessageLength: Int) -> String {
+    /// RN `threadFeedTailSignature`: the last row, and the latest message's length (a streamed message grows). Native rows are
+    /// messages with their tool calls inside, and the working row follows a streaming run, so those stand for RN's last row.
+    static func tailSignature(
+        lastMessageID: String?,
+        lastMessageLength: Int,
+        toolCallCount: Int = 0,
+        isWorking: Bool = false
+    ) -> String {
         guard let lastMessageID else { return "" }
-        return "\(lastMessageID)|\(lastMessageID):\(lastMessageLength)"
+        return "\(lastMessageID)|\(lastMessageID):\(lastMessageLength)|tools:\(toolCallCount)|\(isWorking ? "working" : "idle")"
     }
 
     static func tailSignature(_ viewModel: ThreadDetailViewModel) -> String {
         guard let last = viewModel.messages.last else { return "" }
         let streamed = last.id == viewModel.streamingTailMessageID ? viewModel.streamingTailText.count : 0
-        return tailSignature(lastMessageID: last.id, lastMessageLength: max(last.body.count, streamed))
+        return tailSignature(
+            lastMessageID: last.id,
+            lastMessageLength: max(last.body.count, streamed),
+            toolCallCount: last.toolCalls.count,
+            isWorking: viewModel.isStreamingActive
+        )
     }
 
     /// Opening the thread is a return: the rows it had show first and the refresh follows.

@@ -19,6 +19,7 @@ final class ThreadScreenFocusState {
     private var isFocused = false
     private var isCatchingUp = false
     private var refreshTask: Task<Void, Never>?
+    private var wakeTimer: ThreadFocusTimer?
 
     init(clock: any ThreadFocusClock = ThreadFocusSystemClock.shared, claims: ThreadFocusSurfaceClaims = .shared) {
         self.clock = clock
@@ -55,6 +56,9 @@ final class ThreadScreenFocusState {
             visit = tracker
             tracker.start(Self.visitShell(viewModel))
         }
+        if let list = ThreadListClientResolver.resolve(viewModel.client) {
+            scheduleWake(list: list, threadID: viewModel.threadID)
+        }
     }
 
     func lose() {
@@ -86,27 +90,49 @@ final class ThreadScreenFocusState {
         }
     }
 
+    /// RN schedules a refresh of the visited shell for a snooze that ends while the thread is shown, so the wake is
+    /// visited when it takes effect (`threadVisitTracker.ts:8-27`).
+    private func scheduleWake(list: any ThreadListActionsClient, threadID: String) {
+        Task { [weak self] in
+            guard let snapshot = try? await list.loadThreadListLifecycle(threadIDs: [threadID]),
+                  let wake = snapshot.lifecycle(for: threadID).snoozedUntil,
+                  let self else { return }
+            let delay = wake.timeIntervalSince(self.clock.now)
+            guard delay > 0 else { return }
+            self.wakeTimer?.cancel()
+            self.wakeTimer = self.clock.schedule(after: delay + 0.05) { [weak self] in
+                self?.wakeTimer = nil
+                self?.visit?.woke(at: wake)
+            }
+        }
+    }
+
     /// RN `threadEnvironment.visit` at the later of the update and the wake (`threadVisitTracker.ts:11-33`), then the list reloads.
-    /// RN reports no failure to the person (`threadVisits.ts` `reportFailure: false`).
+    /// RN reports no failure to the person (`threadVisits.ts` `reportFailure: false`). A client that does not serve the
+    /// read call stops the tracker, as the Threads tab offers no read action then (`ThreadListLifecycleSnapshot.calls`).
     private static func recordVisit(
         list: any ThreadListActionsClient,
         threadID: String
-    ) -> @MainActor (ThreadVisitTracker.Shell) async -> Bool {
-        { shell in
-            let lifecycle = try? await list.loadThreadListLifecycle(threadIDs: [threadID])
-            let visitedAt = ThreadVisitTracker.visitedAt(
-                updatedAt: shell.updatedAt,
-                wokeAt: lifecycle?.lifecycle(for: threadID).wokeAt
-            )
+    ) -> @MainActor (Date?) async -> ThreadVisitTracker.VisitResult {
+        { visitTime in
+            let snapshot: ThreadListLifecycleSnapshot
+            do {
+                snapshot = try await list.loadThreadListLifecycle(threadIDs: [threadID])
+            } catch {
+                GoatCoreLog.info("Thread visit not recorded for \(threadID): \(error.localizedDescription)")
+                return .failed
+            }
+            guard snapshot.calls.contains(.markRead) else { return .unsupported }
+            let visitedAt = ThreadVisitTracker.visitedAt(updatedAt: visitTime, wokeAt: snapshot.lifecycle(for: threadID).wokeAt)
             do {
                 try await list.markThreadRead(threadID: threadID, visitedAt: visitedAt)
             } catch {
                 GoatCoreLog.info("Thread visit not recorded for \(threadID): \(error.localizedDescription)")
-                return false
+                return .failed
             }
             // The same signal a host update sends: the workspace reloads, and the Threads list with it.
             NotificationCenter.default.post(name: .goatLiveWorkspaceDidChange, object: nil)
-            return true
+            return .recorded
         }
     }
 }

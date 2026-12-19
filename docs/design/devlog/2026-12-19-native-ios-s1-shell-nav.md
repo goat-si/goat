@@ -165,3 +165,14 @@ navigator every other lane mounts its screens through. Truth is the React Native
 - P14A-02: the `-goat-preview-demo` launch keeps the build's identity (`GoatPreviewDemoLaunch.identity()`).
 - Red: the new suites failed to compile first. Three mutations fail their tests: the demo identity back to `.preview`,
   no visit on open, and the return refresh with the after-save message.
+- Review round 1 (Codex gpt-6.1-terra xhigh) FAIL, fixed:
+  - P1: the live client does not serve the Threads lane's read call yet (#6728 lists it), so a live visit never
+    reached the host. The tracker now stops when the client does not report `markRead` in its lifecycle calls, as the
+    Threads tab hides its read actions then. Live visits start once the live client serves the call; that is the
+    Threads lane's work.
+  - P2: a snooze that ends while the thread is shown is visited at the wake at once (RN `threadVisitTracker.ts:8-27`).
+  - P2: a thread load no longer replaces the claimed surface: the live client keeps `focusedThreadSurface`, and
+    `loadThreadDetail` uses it while set (`S1LiveFocusSurfaceTests`, red without the change).
+  - P2: the return signature also follows the last message's tool calls and whether a run is working.
+  - P2, not changed: a visit that only clears Woke leaves the Threads summaries equal, so a mounted list reloads its
+    row data only when the thread screen pops (#6728). On the iPad split view the list stays mounted; for the Threads lane.

@@ -88,22 +88,28 @@ final class S1ThreadScreenFocusTests: XCTestCase {
         XCTAssertEqual(first, ThreadFeedReturnTracker.tailSignature(lastMessageID: "m1", lastMessageLength: 5))
         XCTAssertNotEqual(first, ThreadFeedReturnTracker.tailSignature(lastMessageID: "m1", lastMessageLength: 6))
         XCTAssertNotEqual(first, ThreadFeedReturnTracker.tailSignature(lastMessageID: "m2", lastMessageLength: 5))
+        XCTAssertNotEqual(first, ThreadFeedReturnTracker.tailSignature(lastMessageID: "m1", lastMessageLength: 5, toolCallCount: 1),
+                          "a new tool row under the same message is new")
+        XCTAssertNotEqual(first, ThreadFeedReturnTracker.tailSignature(lastMessageID: "m1", lastMessageLength: 5, isWorking: true),
+                          "a working row after the last message is new")
         XCTAssertEqual(ThreadFeedReturnTracker.tailSignature(lastMessageID: nil, lastMessageLength: 0), "")
     }
 
     // MARK: Visits (RN createThreadVisitTracker)
 
     private final class Visits {
-        var dispatched: [ThreadVisitTracker.Shell] = []
-        var succeeds = true
+        var dispatched: [Date?] = []
+        var result = ThreadVisitTracker.VisitResult.recorded
     }
 
     private func visitTracker(_ visits: Visits, _ clock: ManualFocusClock) -> ThreadVisitTracker {
-        ThreadVisitTracker(clock: clock) { shell in
-            visits.dispatched.append(shell)
-            return visits.succeeds
+        ThreadVisitTracker(clock: clock) { visitedAt in
+            visits.dispatched.append(visitedAt)
+            return visits.result
         }
     }
+
+    private func at(_ seconds: TimeInterval) -> Date { Date(timeIntervalSince1970: seconds) }
 
     private func drain() async {
         for _ in 0..<8 { await Task.yield() }
@@ -138,7 +144,7 @@ final class S1ThreadScreenFocusTests: XCTestCase {
         XCTAssertTrue(visits.dispatched.isEmpty)
         tracker.shellChanged(shell(100))
         await drain()
-        XCTAssertEqual(visits.dispatched, [shell(100)])
+        XCTAssertEqual(visits.dispatched, [at(100)])
     }
 
     func testUpdatesWhileViewingAreVisitedAtMostEveryTenSeconds() async {
@@ -153,7 +159,7 @@ final class S1ThreadScreenFocusTests: XCTestCase {
         XCTAssertEqual(visits.dispatched.count, 1, "a streaming run is not visited on every tick")
         clock.advance(by: ThreadVisitTracker.throttleSeconds)
         await drain()
-        XCTAssertEqual(visits.dispatched.last, shell(104, running: true))
+        XCTAssertEqual(visits.dispatched.last, at(104))
         XCTAssertEqual(visits.dispatched.count, 2)
         tracker.shellChanged(shell(104, running: true))
         clock.advance(by: ThreadVisitTracker.throttleSeconds)
@@ -169,16 +175,16 @@ final class S1ThreadScreenFocusTests: XCTestCase {
         clock.advance(by: 1)
         tracker.shellChanged(shell(101, running: false))
         await drain()
-        XCTAssertEqual(visits.dispatched.last, shell(101))
+        XCTAssertEqual(visits.dispatched.last, at(101))
     }
 
     func testAFailedVisitIsTriedAgainOnTheNextUpdate() async {
         let visits = Visits(), clock = ManualFocusClock()
-        visits.succeeds = false
+        visits.result = .failed
         let tracker = visitTracker(visits, clock)
         tracker.start(shell(100))
         await drain()
-        visits.succeeds = true
+        visits.result = .recorded
         clock.advance(by: ThreadVisitTracker.throttleSeconds)
         tracker.shellChanged(shell(100))
         await drain()
@@ -193,6 +199,35 @@ final class S1ThreadScreenFocusTests: XCTestCase {
         tracker.shellChanged(shell(101))
         tracker.stop()
         clock.advance(by: ThreadVisitTracker.throttleSeconds)
+        await drain()
+        XCTAssertEqual(visits.dispatched.count, 1)
+    }
+
+    /// RN refreshes the visited shell when a snooze ends on the shown thread and visits at the wake at once
+    /// (`threadVisitTracker.ts:8-27`, `threadVisits.ts:190-197`).
+    func testAWakeOnTheShownThreadIsVisitedAtOnceAtTheWake() async {
+        let visits = Visits(), clock = ManualFocusClock()
+        let tracker = visitTracker(visits, clock)
+        tracker.start(shell(100))
+        await drain()
+        clock.advance(by: 1)
+        tracker.woke(at: at(150))
+        await drain()
+        XCTAssertEqual(visits.dispatched, [at(100), at(150)])
+        tracker.woke(at: at(150))
+        await drain()
+        XCTAssertEqual(visits.dispatched.count, 2, "the same wake is visited once")
+    }
+
+    /// The Threads tab offers no read action when the client does not serve the call; the screen does not keep trying.
+    func testAClientWithoutTheReadCallStopsTheTracker() async {
+        let visits = Visits(), clock = ManualFocusClock()
+        visits.result = .unsupported
+        let tracker = visitTracker(visits, clock)
+        tracker.start(shell(100))
+        await drain()
+        clock.advance(by: ThreadVisitTracker.throttleSeconds)
+        tracker.shellChanged(shell(200))
         await drain()
         XCTAssertEqual(visits.dispatched.count, 1)
     }
@@ -305,3 +340,4 @@ final class ManualFocusClock: ThreadFocusClock {
         now = target
     }
 }
+

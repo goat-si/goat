@@ -26,6 +26,8 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     var machineOrder: [String] = []
     var activeMachineID: String?
     var socketIDByEnv: [String: String] = [:]
+    /// The thread surface a focused thread screen claimed (`ThreadFocusSurfaceClaims`); a thread load does not replace it.
+    var focusedThreadSurface: NativeClientSurface?
     var socketGenerationByEnv: [String: UInt64] = [:]
     var connectionStatusByEnv: [String: MachineConnectionStatus] = [:]
     var subscribedThreadsByEnv: [String: Set<String>] = [:]
