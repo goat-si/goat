@@ -4,12 +4,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.selectableGroup
@@ -24,7 +22,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
@@ -53,6 +50,7 @@ import si.goat.mobile.ui.components.GoatInboxExpanded
 import si.goat.mobile.ui.components.GoatInboxFocusHeader
 import si.goat.mobile.ui.components.fleet.FleetSwitcherSheet
 import si.goat.mobile.ui.components.fleet.MachinePill
+import si.goat.mobile.ui.components.fleet.rememberFleetSelectionStore
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 import kotlinx.coroutines.CoroutineScope
@@ -68,8 +66,7 @@ fun InboxScreen(
     viewModel: InboxViewModel? = null,
     modifier: Modifier = Modifier,
 ) {
-    val context = LocalContext.current
-    val fleet = remember { FleetSelectionStore(FleetPreferences(context.getSharedPreferences("goat.fleet.ui", 0))) }
+    val fleet = rememberFleetSelectionStore()
     val fleetState by fleet.stateFlow.collectAsStateWithLifecycle()
     val workspace by coreClient.workspace.collectAsStateWithLifecycle()
     val client = coreClient as? InboxQueueClient
@@ -133,7 +130,7 @@ fun InboxScreen(
         }) else null
 
     val empty = queue.items.isEmpty() && queue.checkingItem == null && !queue.isLoading && queue.unreachable.isEmpty()
-    if (empty && !inboxShowsFilters(queue.items.size, machines.size)) {
+    if (empty) {
         GoatInboxEmpty(modifier.background(colors.screen))
         return
     }
@@ -154,12 +151,10 @@ fun InboxScreen(
         if (inboxShowsFilters(queue.items.size, machines.size)) {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (machines.isNotEmpty() || pair != null) {
-                    Box(Modifier.width(200.dp), propagateMinConstraints = true) {
-                        MachinePill(machines.find { it.id == fleetState.selectedMachineId }?.label,
-                            machines.count { it.status == FleetStatus.ONLINE }, machines.size, queue.items.size,
-                            active = fleetState.selectedMachineId != null,
-                            onClick = if (machines.isEmpty()) pair else ({ fleetOpen = true }))
-                    }
+                    MachinePill(machines.find { it.id == fleetState.selectedMachineId }?.label,
+                        machines.count { it.status == FleetStatus.ONLINE }, machines.size, queue.items.size,
+                        active = fleetState.selectedMachineId != null, compact = true,
+                        onClick = if (machines.isEmpty()) pair else ({ fleetOpen = true }))
                 }
                 inboxVisibleKinds(queue.items).forEach { chip ->
                     GoatInboxPill(if (chip == null) stringResource(R.string.inbox_queue_all) else inboxKindLabel(chip, true), kind == chip,
@@ -167,7 +162,6 @@ fun InboxScreen(
                 }
             }
         }
-        if (empty) GoatInboxEmpty()
         if (queue.isLoading) {
             Text(stringResource(if (queue.items.isEmpty()) R.string.inbox_queue_loading else R.string.inbox_queue_checking),
                 style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
@@ -189,14 +183,14 @@ fun InboxScreen(
         if (state.filteredItems.isEmpty() && queue.items.isNotEmpty() && (mode != InboxDisplayMode.FOCUS || !checkingMatches)) {
             GoatInboxNoMatches()
         } else if (mode == InboxDisplayMode.FOCUS && actions != null) {
-            val ordered = queue.items.filterNot { it.id in skipped } + skipped.mapNotNull { id -> queue.items.find { it.id == id } }
-            val item = queue.checkingItem?.takeUnless { it.id in skipped }?.copy(paused = true)
+            val ordered = state.focusOrder(skipped)
+            val item = queue.checkingItem?.takeIf { checkingMatches }?.copy(paused = true)
                 ?: focusedId?.let { id -> ordered.find { it.id == id } } ?: ordered.firstOrNull()
             if (item != null && ((fleetState.selectedMachineId == null || item.machineId == fleetState.selectedMachineId) &&
                     (kind == null || item.kind == kind))) {
                 val position = ordered.indexOfFirst { it.id == item.id } + 1
                 GoatInboxFocusHeader("${item.threadTitle} · ${item.machineLabel}",
-                    if (position > 0) stringResource(R.string.inbox_queue_position, position, ordered.size)
+                    if (position > 0) stringResource(R.string.inbox_queue_position, position, queue.items.size)
                     else stringResource(R.string.inbox_queue_position_checking))
                 InboxRoutingLines(item)
                 GoatInboxActionCard {
@@ -207,7 +201,7 @@ fun InboxScreen(
                     if (ordered.size > 1 || position == 0 && ordered.isNotEmpty()) GoatInboxPill(stringResource(R.string.inbox_queue_next), false,
                         enabled = item.id !in actionState.busy && !item.responding) {
                         val nextSkipped = skipped.filterNot { it == item.id } + item.id
-                        val next = (queue.items.filterNot { it.id in nextSkipped } + nextSkipped.mapNotNull { id -> queue.items.find { it.id == id } }).firstOrNull()?.id
+                        val next = state.focusOrder(nextSkipped).firstOrNull()?.id
                         actions.updatePresentation { it.copy(skipped = nextSkipped, focusedId = next) }
                     }
                     threadAction(item)?.let { open -> GoatInboxPill(stringResource(R.string.inbox_queue_open_thread), false, onClick = open) }

@@ -8,22 +8,15 @@ internal fun previewInboxCardAction(queue: MutableStateFlow<InboxQueueSnapshot>,
         CoreActionResult.Rejected("This decision is no longer available to answer. Open its thread to continue.")
     } else {
         queue.value = queue.value.copy(items = if (opened) queue.value.items.map {
-            if (it.id == item.id) it.copy(handoffOpened = true, handoffLocation = "Complete this step on the computer running GOAT.") else it
-        } else queue.value.items.filterNot { it.id == item.id })
+            when {
+                it.requestRef() != ref -> it
+                it.kind == InboxQueueKind.SECRET -> it.copy(secretPendingHandoff = false)
+                else -> it.copy(handoffOpened = true, handoffStateLabel = "Opened",
+                    handoffLocation = "Complete this step on the computer running GOAT.")
+            }
+        } else queue.value.items.filterNot { it.requestRef() == ref })
         CoreActionResult.Accepted
     }
-}
-
-internal fun inboxSecretValid(kind: InboxSecretKind, answer: InboxSecretReply): Boolean = when (answer.kind) {
-    "decline" -> true
-    "save" -> kind == InboxSecretKind.SECRET && !answer.fields["secret"].isNullOrBlank()
-    "save_login" -> kind == InboxSecretKind.LOGIN && !answer.fields["username"].isNullOrBlank() && !answer.fields["password"].isNullOrBlank()
-    "save_card" -> kind == InboxSecretKind.CARD &&
-        answer.fields["number"].orEmpty().replace(" ", "").replace("-", "").matches(Regex("[0-9]{12,19}")) &&
-        answer.fields["expiryMonth"].orEmpty().matches(Regex("0?[1-9]|1[0-2]")) &&
-        answer.fields["expiryYear"].orEmpty().matches(Regex("[0-9]{2}|[0-9]{4}")) &&
-        answer.fields["cvc"].orEmpty().matches(Regex("[0-9]{3,4}")) && !answer.fields["name"].isNullOrBlank()
-    else -> false
 }
 
 internal fun previewRespondInboxApproval(queue: MutableStateFlow<InboxQueueSnapshot>, ref: InboxRequestRef, decision: String): CoreActionResult =
@@ -83,7 +76,8 @@ internal fun previewInboxQueue(): InboxQueueSnapshot {
         InboxQueueItem("decision", InboxQueueKind.DECISION, second, builder, "Build pipeline", "Choose a build target", environmentId = second, threadId = "thread-pen-relay", requestId = "decision", canOperate = true, decisionOptions = listOf(InboxDecisionOption("android", "Android"), InboxDecisionOption("ios", "iOS")), decisionRecommended = "android"),
         InboxQueueItem("handoff", InboxQueueKind.HANDOFF, second, builder, "Build pipeline", "Review the build",
             environmentId = second, threadId = "thread-pen-relay", requestId = "handoff", canOperate = true, handoffActions = setOf(InboxHandoffAction.OPENED, InboxHandoffAction.COMPLETED, InboxHandoffAction.DECLINED, InboxHandoffAction.CANCELLED), detail = "Review the build before continuing.", handoffKindLabel = "Handoff", handoffStateLabel = "Pending"),
-        InboxQueueItem("secret", InboxQueueKind.SECRET, second, builder, "Deployment", "Sign-in code", environmentId = second, threadId = "thread-pen-relay", requestId = "secret", canOperate = true, secretCanAnswer = true),
+        InboxQueueItem("secret", InboxQueueKind.SECRET, second, builder, "Deployment", "Sign-in code", environmentId = second, threadId = "thread-pen-relay", requestId = "secret", canOperate = true,
+            secretCanAnswer = true, secretPendingHandoff = true, secretProviders = listOf(InboxSecretProvider("demo", "1Password"))),
     ))
 }
 

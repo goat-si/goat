@@ -200,27 +200,51 @@ class InboxQueueViewModel(
 
     fun handoff(item: InboxQueueItem, action: InboxHandoffAction) {
         val live = current(item) ?: return
-        if (live.kind != InboxQueueKind.HANDOFF || !enabled(live) || action !in live.handoffActions ||
-            action == InboxHandoffAction.COMPLETED && !live.handoffOpened) return
+        if (!enabled(live) || !live.allowsHandoff(action)) return
         perform(live.id) {
             val latest = current(live)
-            if (latest == null || !latest.canOperate || latest.paused || latest.responding || action !in latest.handoffActions ||
-                action == InboxHandoffAction.COMPLETED && !latest.handoffOpened)
+            if (latest == null || !latest.allowsHandoff(action))
                 CoreActionResult.Rejected("This decision is no longer available to answer. Open its thread to continue.")
-            else client.respondInboxHandoff(requireNotNull(latest.requestRef()), action)
+            else try {
+                when (client.respondInboxHandoff(requireNotNull(latest.requestRef()), action)) {
+                    CoreActionResult.Accepted -> CoreActionResult.Accepted
+                    else -> CoreActionResult.Rejected("Could not answer the request. Try again.")
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                CoreActionResult.Rejected("Could not answer the request. Try again.")
+            }
         }
     }
 
-    fun secret(item: InboxQueueItem, answer: InboxSecretReply) {
+    /** The first focus only marks the request opened. It never submits form data. */
+    fun markSecretOpened(item: InboxQueueItem) {
+        val ref = item.requestRef() ?: return
+        scope.launch {
+            val latest = current(item) ?: return@launch
+            if (latest.kind != InboxQueueKind.SECRET || !enabled(latest) || !latest.secretCanAnswer ||
+                !latest.secretPendingHandoff) return@launch
+            try {
+                if (client.openInboxSecret(ref) != CoreActionResult.Accepted && current(item) != null)
+                    setError(item.id, "Could not open this handoff. Check its status and your permissions.")
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) {
+                if (current(item) != null) setError(item.id, "Could not open this handoff. Check its status and your permissions.")
+            }
+        }
+    }
+
+    fun secret(item: InboxQueueItem, answer: InboxSecretReply, onAccepted: () -> Unit = {}) {
         val live = current(item) ?: return
-        if (live.kind != InboxQueueKind.SECRET || !enabled(live) || !live.secretCanAnswer || !inboxSecretValid(live.secretKind, answer)) return
+        if (!enabled(live) || !live.acceptsSecret(answer)) return
         perform(live.id) {
             try {
                 val latest = current(live)
-                if (latest == null || !latest.canOperate || latest.paused || latest.responding || !latest.secretCanAnswer || !inboxSecretValid(latest.secretKind, answer))
+                if (latest == null || !latest.acceptsSecret(answer))
                     CoreActionResult.Rejected("Could not answer the request. Try again.")
                 else when (client.answerInboxSecret(requireNotNull(latest.requestRef()), answer)) {
-                    CoreActionResult.Accepted -> CoreActionResult.Accepted
+                    CoreActionResult.Accepted -> { onAccepted(); CoreActionResult.Accepted }
                     else -> CoreActionResult.Rejected("Could not answer the request. Try again.")
                 }
             } catch (e: CancellationException) { throw e

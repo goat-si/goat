@@ -108,6 +108,9 @@ internal fun AdaptiveRailWorkspace(
                     null
                 },
             )
+            if (windowLayout.showsSplitDetailPane && selectedTab == WorkspaceTab.THREADS) {
+                si.goat.mobile.ui.features.inbox.SplitDecisionInboxEntry(coreClient)
+            }
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 TabContentHost(
                     selectedTab = selectedTab,

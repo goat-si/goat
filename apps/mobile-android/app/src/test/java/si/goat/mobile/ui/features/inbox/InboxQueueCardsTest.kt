@@ -8,6 +8,24 @@ import org.junit.Test
 import si.goat.mobile.core.*
 
 class InboxQueueCardsTest {
+    @Test fun aHandoffCannotOpenAgainOnceReviewed() = runTest {
+        val client = PreviewGoatCoreClient()
+        val request = client.inboxQueue.value.items.single { it.kind == InboxQueueKind.HANDOFF }.requestRef()!!
+        assertEquals(CoreActionResult.Accepted, client.respondInboxHandoff(request, InboxHandoffAction.OPENED))
+        assertTrue(client.respondInboxHandoff(request, InboxHandoffAction.OPENED) is CoreActionResult.Rejected)
+    }
+
+    @Test fun validationNormalizesRepliesWithoutChangingPasswordContents() {
+        assertEquals("example", InboxSecretReply.Save("  example  ").fields["secret"])
+        val login = InboxSecretReply.Login("  example  ", "  sample  ", "")
+        assertEquals("example", login.fields["username"])
+        assertEquals("  sample  ", login.fields["password"])
+        assertFalse("authenticatorSetupKey" in login.fields)
+        val reply = InboxSecretReply.Card(mapOf("expiryYear" to "31", "number" to "1234-5678 9012"))
+        assertEquals("2031", reply.fields["expiryYear"])
+        assertEquals("123456789012", reply.fields["number"])
+    }
+
     @Test fun filtersAppearOnlyForMultipleRequestsOrMachines() {
         assertFalse(inboxShowsFilters(0, 0))
         assertFalse(inboxShowsFilters(1, 1))

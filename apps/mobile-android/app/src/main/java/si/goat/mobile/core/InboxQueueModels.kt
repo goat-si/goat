@@ -26,13 +26,27 @@ data class InboxQuestion(
 )
 data class InboxRouting(val parent: String? = null, val escalationBy: String? = null, val reason: String? = null)
 data class InboxDecisionOption(val id: String, val label: String, val consequence: String? = null)
-enum class InboxHandoffAction { OPENED, COMPLETED, DECLINED, CANCELLED }
+enum class InboxHandoffAction { OPENED, COMPLETED, ALLOW_SESSION, ALLOW_ALWAYS, DECLINED, CANCELLED }
+enum class InboxHandoffKind { STEP, APPROVAL, SSH_KEY, TRUST_HOST, UPDATE, PROVIDER, COMPUTER_APPS, BROWSER }
+data class InboxSecretProvider(val id: String, val label: String)
 enum class InboxSecretKind { SECRET, LOGIN, CARD }
 class InboxSecretReply private constructor(val kind: String, val fields: Map<String, String>) {
     companion object {
-        fun Save(value: String) = InboxSecretReply("save", mapOf("secret" to value))
-        fun Login(username: String, password: String, key: String) = InboxSecretReply("save_login", mapOf("username" to username, "password" to password, "authenticatorSetupKey" to key))
-        fun Card(fields: Map<String, String>) = InboxSecretReply("save_card", fields)
+        fun Save(value: String) = InboxSecretReply("save", mapOf("secret" to value.trim()))
+        fun Reference(provider: String, path: String) = InboxSecretReply("reference",
+            mapOf("provider" to provider, "reference" to path.trim()))
+        fun Login(username: String, password: String, key: String) = InboxSecretReply("save_login", buildMap {
+            put("username", username.trim())
+            put("password", password)
+            if (key.isNotBlank()) put("authenticatorSetupKey",
+                if (key.trim().startsWith("otpauth:", ignoreCase = true)) key else key.trim())
+        })
+        fun Card(fields: Map<String, String>) = InboxSecretReply("save_card", buildMap {
+            put("number", fields["number"].orEmpty().replace(" ", "").replace("-", ""))
+            val year = fields["expiryYear"].orEmpty()
+            put("expiryYear", if (year.length == 2) "20$year" else year)
+            for (key in listOf("expiryMonth", "cvc", "name")) put(key, fields[key].orEmpty())
+        })
         fun Decline() = InboxSecretReply("decline", emptyMap())
     }
     override fun toString() = "InboxSecretReply([redacted])"
@@ -70,7 +84,14 @@ data class InboxQueueItem(
     val handoffActions: Set<InboxHandoffAction> = emptySet(),
     val handoffOpened: Boolean = false,
     val handoffLocation: String? = null,
+    val handoffKind: InboxHandoffKind = InboxHandoffKind.STEP,
+    val handoffCanTarget: Boolean = false,
+    val handoffApps: List<String> = emptyList(),
     val secretKind: InboxSecretKind = InboxSecretKind.SECRET,
+    val secretPendingHandoff: Boolean = false,
+    /** Only permitted one_password providers reported by the client for this request. */
+    val secretProviders: List<InboxSecretProvider> = emptyList(),
+    val secretPlaceholder: String? = null,
     val secretCanAnswer: Boolean = false,
     val secretPrivacyNote: String? = null,
 ) {
@@ -105,5 +126,6 @@ interface InboxQueueClient {
     suspend fun answerInboxQuestions(ref: InboxRequestRef, answers: Map<String, InboxQuestionAnswer>): CoreActionResult
     suspend fun answerInboxDecision(ref: InboxRequestRef, optionId: String): CoreActionResult = throw UnsupportedOperationException("Inbox decisions are unsupported")
     suspend fun respondInboxHandoff(ref: InboxRequestRef, action: InboxHandoffAction): CoreActionResult = throw UnsupportedOperationException("Inbox handoffs are unsupported")
+    suspend fun openInboxSecret(ref: InboxRequestRef): CoreActionResult = throw UnsupportedOperationException("Opening private handoffs is unsupported")
     suspend fun answerInboxSecret(ref: InboxRequestRef, answer: InboxSecretReply): CoreActionResult = throw UnsupportedOperationException("Inbox secrets are unsupported")
 }

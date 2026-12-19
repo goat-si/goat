@@ -10,6 +10,7 @@ import si.goat.mobile.core.InboxQueueItem
 import si.goat.mobile.core.InboxQueueKind
 
 @RunWith(RobolectricTestRunner::class)
+@org.robolectric.annotation.Config(sdk = [35])
 class InboxFleetSelectionTest {
     @Test fun anotherFleetConsumerChangesTheInboxFilter() {
         val storage = InMemoryFleetKeyValueStore()

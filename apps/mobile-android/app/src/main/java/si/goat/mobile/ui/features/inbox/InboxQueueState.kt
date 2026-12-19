@@ -27,6 +27,12 @@ data class InboxQueueState(
         (selectedMachineId == null || it.machineId == selectedMachineId) &&
             (selectedKind == null || it.kind == selectedKind)
     }
+    fun focusOrder(skipped: List<String>): List<InboxQueueItem> {
+        val matching = filteredItems
+        return matching.filterNot { it.id in skipped } +
+            skipped.mapNotNull { id -> matching.find { it.id == id } }
+    }
+
     val count: Pair<InboxCountKind, Int>? get() {
         val waiting = waitingCount ?: items.count { !it.routedToAgent }
         return when {
