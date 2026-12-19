@@ -247,5 +247,6 @@ struct ThreadPendingQuestionCard: View {
 extension View {
     func questionAnswerFocus(dismissRequests: Int, clear: @escaping () -> Void) -> some View {
         onChange(of: dismissRequests) { _, _ in clear() }
+            .onDisappear(perform: clear)
     }
 }
