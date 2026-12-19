@@ -1,0 +1,184 @@
+import SwiftUI
+#if canImport(UIKit) && !os(macOS)
+import UIKit
+#endif
+
+/// Settings › Add Environment, and the Pair / Connections form sheets (RN ConnectionsNewRouteScreen.tsx:811-999).
+/// Camera scan first, Paste pairing link, then the collapsed Advanced section. The title follows what the
+/// pairing is for (Pair a machine, Change machine, Pair another machine, Add route).
+public struct AddEnvironmentView: View {
+    public enum Presentation: Sendable, Equatable {
+        /// Pushed card under the Settings stack (SettingsEnvironmentNew).
+        case card
+        /// Form sheet with a grabber, detents 0.72 and full (ConnectionsNew, Pair; Stack.tsx:1084-1107).
+        case formSheet
+    }
+
+    @Environment(\.goatPalette) private var palette
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    @Bindable var viewModel: PairingViewModel
+    let presentation: Presentation
+    @State private var showsLeaveConfirm = false
+
+    public init(viewModel: PairingViewModel, presentation: Presentation = .card) {
+        self.viewModel = viewModel
+        self.presentation = presentation
+    }
+
+    public var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                AddEnvironmentContent(viewModel: viewModel, onOpenSettings: openSettings)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .padding(.bottom, 36)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .onChange(of: viewModel.advancedExpanded) { _, expanded in
+                if expanded { withAnimation { proxy.scrollTo(AddEnvironmentContent.manualAnchor, anchor: .bottom) } }
+            }
+        }
+        .background(palette.screen.color.ignoresSafeArea())
+        .navigationTitle(viewModel.title)
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(viewModel.penPairingActive && presentation == .card)
+        #endif
+        .toolbar { toolbarContent }
+        .interactiveDismissDisabled(viewModel.penPairingActive)
+        .modifier(AddEnvironmentAlerts(viewModel: viewModel, showsLeaveConfirm: $showsLeaveConfirm, onOpenSettings: openSettings, onLeave: { dismiss() }))
+        .sensoryFeedback(trigger: viewModel.feedback.count) { _, _ in
+            viewModel.feedback.event == .success ? .success : .error
+        }
+        .task {
+            if !viewModel.pairingReady { await viewModel.load() }
+        }
+        .onDisappear {
+            // 12C's approval sheet covers this screen without ending the pairing attempt.
+            if !viewModel.approvalSheetOpen { viewModel.teardown() }
+        }
+        .presentationDetents(presentation == .formSheet ? [.fraction(0.72), .large] : [.large])
+        .presentationDragIndicator(presentation == .formSheet ? .visible : .hidden)
+    }
+
+    @ToolbarContentBuilder
+    private var toolbarContent: some ToolbarContent {
+        if viewModel.penPairingActive && presentation == .card {
+            ToolbarItem(placement: .cancellationAction) {
+                Button { showsLeaveConfirm = true } label: { Image(systemName: "chevron.backward") }
+                    .accessibilityLabel("Back")
+            }
+        }
+        if viewModel.showsHeaderSubmit {
+            ToolbarItem(placement: .confirmationAction) {
+                Button {
+                    Task { await viewModel.headerSubmit() }
+                } label: {
+                    if viewModel.isSubmitting {
+                        ProgressView()
+                    } else {
+                        Image(systemName: "checkmark").foregroundStyle(palette.icon.color)
+                    }
+                }
+                .disabled(viewModel.headerSubmitDisabled)
+                .accessibilityLabel(viewModel.isSubmitting ? "Connecting" : viewModel.title)
+            }
+        }
+    }
+
+    private func openSettings() {
+        #if canImport(UIKit) && !os(macOS)
+        if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+        #endif
+    }
+}
+
+/// The screen's sections in RN order. Split from the container so headless renders can draw it without a scroll view.
+struct AddEnvironmentContent: View {
+    static let manualAnchor = "pairing-advanced"
+    @Environment(\.goatPalette) private var palette
+    @Bindable var viewModel: PairingViewModel
+    let onOpenSettings: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 26) {
+            IncomingPenLinkCard(viewModel: viewModel)
+            PairingViewCard(viewModel: viewModel, onOpenSettings: onOpenSettings)
+            VStack(alignment: .leading, spacing: 8) {
+                PairingScanCard(viewModel: viewModel, onOpenSettings: onOpenSettings)
+                hint(viewModel.scanHint)
+                if viewModel.cameraAvailable {
+                    hint(PairingCopy.cameraOnlyOnTap)
+                }
+                hint(PairingCopy.tailscaleNote)
+                hint(PairingCopy.noAccountNote)
+            }
+            PairedMachinesSection(viewModel: viewModel)
+            if let diagnosis = viewModel.diagnosis {
+                PairingDiagnosticsView(
+                    diagnosis: diagnosis,
+                    errorMessage: viewModel.errorMessage ?? PairingCopy.pairFailedFallback,
+                    onOpenSettings: onOpenSettings
+                )
+            }
+            if let error = viewModel.errorMessage {
+                Text(error)
+                    .font(.subheadline)
+                    .foregroundStyle(palette.danger.color)
+                    .padding(.horizontal, 16)
+            }
+            PairingManualSection(viewModel: viewModel)
+                .id(Self.manualAnchor)
+        }
+    }
+
+    private func hint(_ text: String) -> some View {
+        Text(text)
+            .font(.subheadline)
+            .foregroundStyle(palette.foregroundMuted.color)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 16)
+    }
+}
+
+/// Camera access, Change machine removal and leave-while-pairing confirmations.
+struct AddEnvironmentAlerts: ViewModifier {
+    @Bindable var viewModel: PairingViewModel
+    @Binding var showsLeaveConfirm: Bool
+    let onOpenSettings: () -> Void
+    let onLeave: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .alert(PairingCopy.cameraAlertTitle, isPresented: $viewModel.showsCameraAccessAlert) {
+                Button("Cancel", role: .cancel) {}
+                Button("Open Settings", action: onOpenSettings)
+            } message: {
+                Text(PairingCopy.cameraAlertMessage)
+            }
+            .alert(
+                viewModel.hubRemovalPrompt?.title ?? "",
+                isPresented: Binding(
+                    get: { viewModel.hubRemovalPrompt != nil },
+                    // The buttons answer; closing the alert itself never records a choice.
+                    set: { _ in }
+                ),
+                presenting: viewModel.hubRemovalPrompt
+            ) { prompt in
+                Button(prompt.keepTitle, role: .cancel) { viewModel.answerHubRemoval(remove: false) }
+                Button(HubRemovalPrompt.removeTitle, role: .destructive) { viewModel.answerHubRemoval(remove: true) }
+            } message: { prompt in
+                Text(prompt.message)
+            }
+            .alert(viewModel.leaveConfirmation?.title ?? "Cancel pairing?", isPresented: $showsLeaveConfirm) {
+                Button("Keep waiting", role: .cancel) {}
+                Button("Cancel pairing", role: .destructive) {
+                    viewModel.penCancel()
+                    onLeave()
+                }
+            } message: {
+                Text(viewModel.leaveConfirmation?.message ?? "")
+            }
+    }
+}

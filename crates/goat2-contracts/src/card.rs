@@ -1063,6 +1063,12 @@ pub struct ThreadCard {
     #[serde(default, skip_serializing_if = "is_false")]
     #[ts(as = "Option<bool>", optional)]
     pub pre_compaction_recommended: bool,
+    /// Wire-only. The bot thread's B-13 1-hour cache policy as this host process runs it
+    /// ([crate::CacheKeepWarmStatus]). Projected by `serve_card`; omitted when None and stripped by
+    /// the store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cache_keep_warm: Option<crate::CacheKeepWarmStatus>,
 }
 
 /// `threads/<threadId>/card.json`: `{"v":1,"card":ThreadCard,"fold":Fold}`, replaced atomically. `v` is

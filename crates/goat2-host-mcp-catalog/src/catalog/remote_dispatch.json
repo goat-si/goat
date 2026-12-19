@@ -64,7 +64,7 @@
         },
         "interactionMode": { "type": "string", "enum": ["default", "plan"] },
         "workspaceStrategy": {
-          "description": "Workspace binding before start (omitted: root; worktree omits baseRef -> HEAD).",
+          "description": "Workspace binding before start (omitted: root; worktree omits baseRef -> HEAD; repoUrl/githubRepo bootstraps bare repo without cwd/projectId).",
           "oneOf": [
             {
               "type": "object",
@@ -82,9 +82,12 @@
                 "baseRef": { "type": "string" },
                 "branch": { "type": "string" },
                 "startFromOrigin": { "type": "boolean" },
-                "submodules": { "type": "string", "enum": ["recursive", "top-level", "none"] }
+                "submodules": { "type": "string", "enum": ["recursive", "top-level", "none"] },
+                "repoUrl": { "type": "string" },
+                "githubRepo": { "type": "string" }
               },
               "required": ["type"],
+              "not": { "required": ["repoUrl", "githubRepo"] },
               "additionalProperties": false
             },
             {

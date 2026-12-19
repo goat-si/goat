@@ -1,0 +1,464 @@
+package si.goat.mobile.features.pullrequests.detail
+
+import androidx.compose.foundation.background
+import si.goat.mobile.features.pullrequests.ui.rememberRetained
+import si.goat.mobile.features.pullrequests.ui.retainedKey
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.AddComment
+import androidx.compose.material.icons.rounded.RateReview
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.features.pullrequests.activity.PullRequestActivityTab
+import si.goat.mobile.features.pullrequests.activity.PullRequestGuideTab
+import si.goat.mobile.features.pullrequests.data.PullRequestAction
+import si.goat.mobile.features.pullrequests.data.PullRequestDetail
+import si.goat.mobile.features.pullrequests.data.PullRequestEditField
+import si.goat.mobile.features.pullrequests.data.PullRequestMergeMethod
+import si.goat.mobile.features.pullrequests.data.PullRequestReactionContent
+import si.goat.mobile.features.pullrequests.data.PullRequestReviewDraftStore
+import si.goat.mobile.features.pullrequests.data.PullRequestReviewMode
+import si.goat.mobile.features.pullrequests.data.PullRequestRoutes
+import si.goat.mobile.features.pullrequests.data.PullRequestTarget
+import si.goat.mobile.features.pullrequests.data.PullRequestUpdateMethod
+import si.goat.mobile.features.pullrequests.ui.PullRequestCardHeader
+import si.goat.mobile.features.pullrequests.ui.PullRequestCircleButton
+import si.goat.mobile.features.pullrequests.ui.PullRequestEmptyState
+import si.goat.mobile.features.pullrequests.ui.PullRequestMenuButton
+import si.goat.mobile.features.pullrequests.ui.PullRequestMenuItem
+import si.goat.mobile.navigation.GoatDestinationRegistry
+import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.navigation.GoatThreadDraft
+import si.goat.mobile.navigation.GoatThreadTarget
+import si.goat.mobile.features.pullrequests.sheets.rememberPullRequestReviewDrafts
+import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.ui.features.thread.ThreadDraftStore
+import si.goat.mobile.ui.theme.GoatTheme
+
+/**
+ * Registers the PullRequest detail route (RN `Stack.tsx:718-724`, `PullRequestRouteScreen.tsx:1-790`).
+ * Audits closed: U5-18 (Watch as agent task), U5-19 (Overview / optional Guide / Activity + pull to refresh),
+ * U5-20 (header actions opening PullRequestReview in review or comment mode).
+ */
+internal fun GoatDestinationRegistry.registerPullRequestDetailDestinations(
+    coreClient: GoatCoreClient,
+    draftStore: ThreadDraftStore,
+    reviewDrafts: PullRequestReviewDraftStore? = null,
+) {
+    register(GoatRouteName.PullRequest) { route ->
+        val prRoute = route as GoatRoute.PullRequest
+        PullRequestDetailRouteScreen(
+            target = PullRequestTarget.of(prRoute),
+            coreClient = coreClient,
+            draftStore = draftStore,
+            reviewDrafts = reviewDrafts ?: rememberPullRequestReviewDrafts(),
+        )
+    }
+}
+
+/**
+ * Connected PullRequest detail route screen.
+ * RN entry: `features/pull-requests/PullRequestRouteScreen.tsx:161-790`.
+ */
+@Composable
+fun PullRequestDetailRouteScreen(
+    target: PullRequestTarget,
+    coreClient: GoatCoreClient,
+    draftStore: ThreadDraftStore,
+    reviewDrafts: PullRequestReviewDraftStore? = null,
+) {
+    val navigator = LocalGoatNavigator.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    // The shell builds a new thread draft store when the activity is recreated, so it is not part of the key:
+    // the retained view model takes the current one instead.
+    val viewModel = rememberRetained(retainedKey("PullRequestDetailViewModel", coreClient, target)) { retainedScope ->
+        PullRequestDetailViewModel(
+            target = target,
+            coreClient = coreClient,
+            draftStore = draftStore,
+            scope = retainedScope,
+        )
+    }
+    SideEffect { viewModel.attachDraftStore(draftStore) }
+    DisposableEffect(viewModel) {
+        viewModel.startLiveChecksPolling()
+        onDispose { viewModel.stopLiveChecksPolling() }
+    }
+    val state by viewModel.state.collectAsState()
+    val draftState = reviewDrafts?.state?.collectAsState()?.value
+    val pendingReviewCount = draftState?.drafts?.get(PullRequestReviewDraftStore.key(target))?.comments?.size ?: 0
+
+    val reviewRoute = remember(target) { PullRequestRoutes.review(target, PullRequestReviewMode.REVIEW) }
+    val commentRoute = remember(target) { PullRequestRoutes.review(target, PullRequestReviewMode.COMMENT) }
+    val editTitleRoute = remember(target) { PullRequestRoutes.edit(target, PullRequestEditField.TITLE) }
+    val editBodyRoute = remember(target) { PullRequestRoutes.edit(target, PullRequestEditField.BODY) }
+    val reviewersRoute = remember(target) { PullRequestRoutes.reviewers(target) }
+    val labelsRoute = remember(target) { PullRequestRoutes.labels(target) }
+    val filesRoute = remember(target) { PullRequestRoutes.files(target) }
+    val canDrawReview = navigator.canDraw(reviewRoute)
+    val canDrawEdit = navigator.canDraw(editTitleRoute)
+    val canDrawReviewers = navigator.canDraw(reviewersRoute)
+    val canDrawLabels = navigator.canDraw(labelsRoute)
+    val canDrawFiles = navigator.canDraw(filesRoute)
+    val canDrawThread = navigator.canOpen(GoatRouteName.Thread)
+    // New-thread agent tasks open a draft; that destination belongs to lane A3 and may not be registered.
+    val newThreadRoute = remember(target) {
+        GoatRoute.Thread(GoatThreadTarget.Draft(GoatThreadDraft(environmentId = target.environmentId, projectId = target.projectId)))
+    }
+    val canStartNewThread = navigator.canDraw(newThreadRoute)
+    LaunchedEffect(viewModel, canStartNewThread) { viewModel.setCanStartNewThread(canStartNewThread) }
+
+    val openThreadTarget: (GoatThreadTarget?) -> Unit = { threadTarget ->
+        if (threadTarget != null) {
+            val route = GoatRoute.Thread(threadTarget)
+            if (navigator.canDraw(route)) navigator.push(route)
+        }
+    }
+
+    PullRequestDetailScreen(
+        state = state,
+        pendingReviewCommentCount = pendingReviewCount,
+        canDrawReview = canDrawReview,
+        canDrawEdit = canDrawEdit,
+        canDrawReviewers = canDrawReviewers,
+        canDrawLabels = canDrawLabels,
+        canDrawFiles = canDrawFiles,
+        canDrawThread = canDrawThread,
+        canDrawLayer = { number -> navigator.canDraw(PullRequestRoutes.pullRequest(target.copy(number = number))) },
+        onBack = { navigator.goBack() },
+        onSelectTab = viewModel::selectTab,
+        onRefresh = viewModel::refresh,
+        onHeaderAction = { actionId ->
+            when (actionId) {
+                PullRequestHeaderActionId.SUBMIT_REVIEW -> if (canDrawReview) navigator.navigate(reviewRoute)
+                PullRequestHeaderActionId.ADD_COMMENT -> if (canDrawReview) navigator.navigate(commentRoute)
+                PullRequestHeaderActionId.EDIT_TITLE -> if (canDrawEdit) navigator.navigate(editTitleRoute)
+                PullRequestHeaderActionId.EDIT_DESCRIPTION -> if (canDrawEdit) navigator.navigate(editBodyRoute)
+                PullRequestHeaderActionId.MAINTAINER_EDITS -> viewModel.toggleMaintainerEdits()
+                PullRequestHeaderActionId.OPEN_ON_PROVIDER -> state.detail?.url?.let { openExternalUrl(context, it) }
+                PullRequestHeaderActionId.COPY_LINK -> state.detail?.let { copyToClipboard(context, it.url) }
+                PullRequestHeaderActionId.SHARE -> state.detail?.let { sharePullRequestLink(context, it) }
+                PullRequestHeaderActionId.CLOSE_OR_REOPEN -> when (state.stateAction) {
+                    PullRequestAction.CLOSE -> viewModel.requestConfirmClose()
+                    PullRequestAction.REOPEN -> viewModel.requestConfirmReopen()
+                    else -> Unit
+                }
+                PullRequestHeaderActionId.DELETE_BRANCH -> viewModel.requestConfirmDeleteBranch()
+            }
+        },
+        onSelectStatusAction = { action ->
+            when (action) {
+                PullRequestAction.CLOSE -> viewModel.requestConfirmClose()
+                PullRequestAction.REVERT -> viewModel.requestConfirmRevert()
+                else -> viewModel.performAction(action)
+            }
+        },
+        onCopyBranch = { branch -> copyToClipboard(context, branch) },
+        onOpenLayer = { number ->
+            val route = PullRequestRoutes.pullRequest(target.copy(number = number))
+            if (navigator.canDraw(route)) navigator.push(route)
+        },
+        onOpenReviewers = { if (canDrawReviewers) navigator.navigate(reviewersRoute) },
+        onOpenLabels = { if (canDrawLabels) navigator.navigate(labelsRoute) },
+        onOpenFiles = { if (canDrawFiles) navigator.navigate(filesRoute) },
+        onOpenReview = { if (canDrawReview) navigator.navigate(reviewRoute) },
+        onSelectAgentEvent = { eventId -> openThreadTarget(viewModel.selectAgentEvent(eventId)) },
+        onApproveWorkflows = viewModel::requestConfirmApproveWorkflows,
+        onUpdateBranch = { method -> viewModel.performAction(PullRequestAction.UPDATE_BRANCH, method) },
+        onSelectMergeMethod = viewModel::selectMergeMethod,
+        onPerformImmediateAction = { action -> viewModel.performAction(action) },
+        onConfirmMerge = viewModel::requestConfirmMerge,
+        onRetryStack = viewModel::retryStackLookup,
+        onTaskToggle = viewModel::toggleDescriptionTask,
+        onToggleReaction = viewModel::toggleReaction,
+        onOpenUrl = { url -> openExternalUrl(context, url) },
+        onConfirmDialog = viewModel::confirmPendingAction,
+        onDismissConfirmDialog = viewModel::dismissConfirmation,
+        onDismissAlert = viewModel::dismissAlert,
+        activityTabContent = { detail, mod ->
+            PullRequestActivityTab(
+                target = target,
+                detail = detail,
+                environment = state.environment,
+                coreClient = coreClient,
+                refreshGeneration = state.refreshGeneration,
+                modifier = mod,
+            )
+        },
+        guideTabContent = { detail, mod ->
+            PullRequestGuideTab(
+                target = target,
+                detail = detail,
+                environment = state.environment,
+                coreClient = coreClient,
+                refreshGeneration = state.refreshGeneration,
+                modifier = mod,
+            )
+        },
+    )
+}
+
+/**
+ * Stateless PullRequest detail screen (used by route screen and headless Robolectric render tests).
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun PullRequestDetailScreen(
+    state: PullRequestDetailUiState,
+    pendingReviewCommentCount: Int,
+    canDrawReview: Boolean,
+    canDrawEdit: Boolean,
+    canDrawReviewers: Boolean,
+    canDrawLabels: Boolean,
+    canDrawFiles: Boolean,
+    canDrawThread: Boolean,
+    canDrawLayer: (Int) -> Boolean,
+    onBack: () -> Unit,
+    onSelectTab: (PullRequestDetailTab) -> Unit,
+    onRefresh: () -> Unit,
+    onHeaderAction: (PullRequestHeaderActionId) -> Unit,
+    onSelectStatusAction: (PullRequestAction) -> Unit,
+    onCopyBranch: (String) -> Unit,
+    onOpenLayer: (Int) -> Unit,
+    onOpenReviewers: () -> Unit,
+    onOpenLabels: () -> Unit,
+    onOpenFiles: () -> Unit,
+    onOpenReview: () -> Unit,
+    onSelectAgentEvent: (String) -> Unit,
+    onApproveWorkflows: () -> Unit,
+    onUpdateBranch: (PullRequestUpdateMethod) -> Unit,
+    onSelectMergeMethod: (PullRequestMergeMethod) -> Unit,
+    onPerformImmediateAction: (PullRequestAction) -> Unit,
+    onConfirmMerge: (PullRequestAction, PullRequestMergeMethod?) -> Unit,
+    onRetryStack: () -> Unit,
+    onTaskToggle: (Int, Boolean) -> Unit,
+    onToggleReaction: (PullRequestReactionContent, Boolean) -> Unit,
+    onOpenUrl: (String) -> Unit,
+    onConfirmDialog: () -> Unit,
+    onDismissConfirmDialog: () -> Unit,
+    onDismissAlert: () -> Unit,
+    activityTabContent: @Composable (PullRequestDetail, Modifier) -> Unit,
+    guideTabContent: @Composable (PullRequestDetail, Modifier) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = GoatTheme.colors
+    val headerActions = remember(state, canDrawReview, canDrawEdit) {
+        state.buildHeaderActions(canDrawReview = canDrawReview, canDrawEdit = canDrawEdit)
+    }
+    val inlineActions = remember(headerActions) { headerActions.filter { !it.overflowOnly }.take(2) }
+    val overflowActions = remember(headerActions, inlineActions) {
+        val inlineIds = inlineActions.map { it.id }.toSet()
+        headerActions.filter { it.id !in inlineIds }
+    }
+    var descriptionExpanded by remember(state.target) { mutableStateOf(false) }
+
+    Box(modifier = modifier.fillMaxSize().background(colors.screen)) {
+        Column(Modifier.fillMaxSize()) {
+            PullRequestCardHeader(
+                title = state.headerTitle,
+                subtitle = state.headerSubtitle,
+                onBack = onBack,
+                actions = {
+                    inlineActions.forEach { action ->
+                        PullRequestCircleButton(
+                            icon = headerActionIcon(action.id),
+                            contentDescription = action.title,
+                            enabled = action.enabled,
+                            onClick = { onHeaderAction(action.id) },
+                        )
+                    }
+                    PullRequestMenuButton(
+                        contentDescription = "More actions",
+                        items = overflowActions.map { action ->
+                            PullRequestMenuItem(
+                                id = action.id.name,
+                                title = action.title,
+                                subtitle = action.subtitle,
+                                enabled = action.enabled,
+                                destructive = action.destructive,
+                                checked = action.checked,
+                            )
+                        },
+                        onSelect = { item ->
+                            overflowActions.firstOrNull { it.id.name == item.id }?.let { onHeaderAction(it.id) }
+                        },
+                    )
+                },
+            )
+
+            PullToRefreshBox(
+                isRefreshing = state.isRefreshing,
+                onRefresh = onRefresh,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            ) {
+                val pr = state.detail
+                when {
+                    state.isLoading && pr == null -> {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(16.dp),
+                        ) {
+                            item { PullRequestOverviewLoading() }
+                        }
+                    }
+                    pr == null -> {
+                        LazyColumn(modifier = Modifier.fillMaxSize()) {
+                            item {
+                                PullRequestEmptyState(
+                                    title = "Couldn't load this ${state.terminology.singular}",
+                                    detail = state.errorMessage ?: "Try again in a moment.",
+                                    actionLabel = if (!state.isUnavailable) "Retry" else null,
+                                    onAction = if (!state.isUnavailable) onRefresh else null,
+                                )
+                            }
+                        }
+                    }
+                    else -> {
+                        Column(Modifier.fillMaxSize()) {
+                            when (state.selectedTab) {
+                                PullRequestDetailTab.OVERVIEW -> {
+                                    OverviewTabContent(
+                                        state = state,
+                                        pr = pr,
+                                        descriptionExpanded = descriptionExpanded,
+                                        onDescriptionExpandedChange = { descriptionExpanded = it },
+                                        canDrawReviewers = canDrawReviewers,
+                                        canDrawLabels = canDrawLabels,
+                                        canDrawFiles = canDrawFiles,
+                                        canDrawThread = canDrawThread,
+                                        canDrawLayer = canDrawLayer,
+                                        onSelectTab = onSelectTab,
+                                        onSelectStatusAction = onSelectStatusAction,
+                                        onCopyBranch = onCopyBranch,
+                                        onOpenLayer = onOpenLayer,
+                                        onOpenReviewers = onOpenReviewers,
+                                        onOpenLabels = onOpenLabels,
+                                        onOpenFiles = onOpenFiles,
+                                        onSelectAgentEvent = onSelectAgentEvent,
+                                        onApproveWorkflows = onApproveWorkflows,
+                                        onUpdateBranch = onUpdateBranch,
+                                        onSelectMergeMethod = onSelectMergeMethod,
+                                        onPerformImmediateAction = onPerformImmediateAction,
+                                        onConfirmMerge = onConfirmMerge,
+                                        onRetryStack = onRetryStack,
+                                        onTaskToggle = onTaskToggle,
+                                        onToggleReaction = onToggleReaction,
+                                        onOpenUrl = onOpenUrl,
+                                    )
+                                }
+                                PullRequestDetailTab.GUIDE -> {
+                                    DetailTabHeader(
+                                        state = state,
+                                        pr = pr,
+                                        onSelectTab = onSelectTab,
+                                        onSelectStatusAction = onSelectStatusAction,
+                                        onCopyBranch = onCopyBranch,
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                    )
+                                    guideTabContent(pr, Modifier.weight(1f).fillMaxWidth())
+                                }
+                                PullRequestDetailTab.ACTIVITY -> {
+                                    DetailTabHeader(
+                                        state = state,
+                                        pr = pr,
+                                        onSelectTab = onSelectTab,
+                                        onSelectStatusAction = onSelectStatusAction,
+                                        onCopyBranch = onCopyBranch,
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                    )
+                                    activityTabContent(pr, Modifier.weight(1f).fillMaxWidth())
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (state.detail != null) {
+            PullRequestActionToolbar(
+                state = state,
+                pendingReviewCommentCount = pendingReviewCommentCount,
+                canDrawReview = canDrawReview,
+                canDrawThread = canDrawThread,
+                canDrawFiles = canDrawFiles,
+                onOpenReview = onOpenReview,
+                onSelectAgentEvent = onSelectAgentEvent,
+                onOpenFiles = onOpenFiles,
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
+        }
+    }
+
+    state.pendingConfirmation?.let { confirm ->
+        AlertDialog(
+            onDismissRequest = onDismissConfirmDialog,
+            containerColor = colors.card,
+            title = { Text(confirm.title, style = MaterialTheme.typography.titleLarge, color = colors.foreground) },
+            text = { Text(confirm.message, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted) },
+            dismissButton = {
+                TextButton(onClick = onDismissConfirmDialog) {
+                    Text("Cancel", style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = onConfirmDialog) {
+                    Text(
+                        text = confirm.confirmLabel,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (confirm.destructive) colors.danger else colors.foreground,
+                    )
+                }
+            },
+        )
+    }
+
+    state.alert?.let { alert ->
+        AlertDialog(
+            onDismissRequest = onDismissAlert,
+            containerColor = colors.card,
+            title = { Text(alert.title, style = MaterialTheme.typography.titleLarge, color = colors.foreground) },
+            text = { Text(alert.message, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted) },
+            confirmButton = {
+                TextButton(onClick = onDismissAlert) {
+                    Text("OK", style = MaterialTheme.typography.labelLarge, color = colors.foreground)
+                }
+            },
+        )
+    }
+}
+
+private fun headerActionIcon(id: PullRequestHeaderActionId): ImageVector = when (id) {
+    PullRequestHeaderActionId.SUBMIT_REVIEW -> Icons.Rounded.RateReview
+    PullRequestHeaderActionId.ADD_COMMENT -> Icons.Rounded.AddComment
+    else -> Icons.AutoMirrored.Rounded.OpenInNew
+}

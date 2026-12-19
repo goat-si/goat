@@ -279,18 +279,6 @@
     <string name="media_studio_asset_preview">Предпросмотр ресурса</string>
     <string name="media_studio_delete_asset">Удалить ресурс</string>
 
-    <!-- Live View -->
-    <string name="live_view_title">Живой просмотр</string>
-    <string name="live_view_badge_live">В сети</string>
-    <string name="live_view_take_control">Перехватить управление</string>
-    <string name="live_view_emergency_stop">Экстренная остановка</string>
-    <string name="live_view_forward">Вперёд</string>
-    <string name="live_view_access_on_machine">Живой доступ к %1$s</string>
-    <string name="live_view_controlling_target">Управление: %1$s</string>
-    <string name="live_view_not_enabled">Управление в реальном времени не включено на этом хосте.</string>
-    <string name="live_view_release">Освободить</string>
-    <string name="live_view_redacted_input">Скрытый ввод</string>
-
     <!-- Settings -->
     <string name="settings_title">Настройки</string>
     <string name="settings_appearance">Оформление</string>

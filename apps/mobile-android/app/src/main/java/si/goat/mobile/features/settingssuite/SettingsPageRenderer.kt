@@ -12,38 +12,118 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
 @Composable
-internal fun SettingsPageContent(page: SettingsPage, viewModel: SettingsSuiteViewModel, onOpenExternalUrl: (String) -> Unit = {}, onOpenDiagnostics: () -> Unit = {}, onPairMachine: () -> Unit = {}) {
+internal fun SettingsPageContent(page: SettingsPage, viewModel: SettingsSuiteViewModel, actions: SettingsActions) {
+    if (page.route == SettingsRoute.ACCOUNT) {
+        SettingsAccountScreen(viewModel = viewModel, actions = actions)
+        return
+    }
+    if (page.route == SettingsRoute.PAIRED_HOSTS) {
+        SettingsMachinesScreen(viewModel = viewModel, actions = actions)
+        return
+    }
     val colors = GoatTheme.colors
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        if (page.sections.isEmpty()) item {
-            Column { page.emptyTitle?.let { Text(it, style = MaterialTheme.typography.titleMedium, color = colors.foreground) }; page.emptyDetail?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) } }
-        }
-        page.sections.forEach { section -> item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                section.title?.let { Text(it, style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted) }
-                Surface(color = colors.card, shape = RoundedCornerShape(GoatTokens.SheetRadius)) {
-                    Column { section.controls.forEachIndexed { index, control ->
-                        if (index > 0) HorizontalDivider(color = colors.divider)
-                        SettingsControlRow(control, viewModel, onOpenExternalUrl, onOpenDiagnostics, onPairMachine)
-                    } }
-                }
-                section.footer?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
+        if (shouldShowEmptyState(page)) item {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                page.emptyTitle?.let { Text(it, style = MaterialTheme.typography.titleMedium, color = colors.foreground) }
+                page.emptyDetail?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
             }
-        } }
+        }
+        renderedSections(page, actions).forEach { (section, controls) ->
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    section.title?.let { Text(it, style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted) }
+                    if (controls.isNotEmpty()) {
+                        Surface(color = colors.card, shape = RoundedCornerShape(GoatTokens.SheetRadius)) {
+                            Column { controls.forEachIndexed { index, control ->
+                                if (index > 0) HorizontalDivider(color = colors.divider)
+                                SettingsControlRow(control, viewModel, actions)
+                            } }
+                        }
+                    }
+                    section.footer?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
+                }
+            }
+        }
     }
 }
 
+/**
+ * Renders [SettingsPage.emptyTitle] / [SettingsPage.emptyDetail] whenever the page supplies them and carries
+ * no data rows, even when filter toggles or standalone action sections are present (N3-03; RN
+ * SettingsEnvironmentsRouteScreen.tsx:145-156, SettingsDecisionInboxRouteScreen.tsx:170,
+ * SettingsHubNodesRouteScreen.tsx:439-445).
+ */
+internal fun shouldShowEmptyState(page: SettingsPage): Boolean {
+    if (page.emptyTitle == null && page.emptyDetail == null) return false
+    val hasDataRows = page.sections.any { section ->
+        section.controls.any { control ->
+            control is SettingsControl.Info ||
+                control is SettingsControl.Navigate ||
+                control is SettingsControl.Choice ||
+                control is SettingsControl.Stepper
+        }
+    }
+    return !hasDataRows
+}
+
+/**
+ * The sections a page draws, each with its visible controls. A section whose controls are all hidden (an action
+ * whose screen is not registered, or no rows at all) and that has no footer is dropped with its title, so no
+ * blank card or orphan heading is left under the empty state (N5-308; RN renders nothing for those sections,
+ * SettingsHubNodesRouteScreen.tsx:443, SettingsScheduledTasksRouteScreen.tsx:312).
+ */
+internal fun renderedSections(
+    page: SettingsPage,
+    actions: SettingsActions,
+): List<Pair<SettingsPageSection, List<SettingsControl>>> = page.sections.mapNotNull { section ->
+    val controls = visibleControls(section, actions)
+    if (controls.isEmpty() && section.footer == null) null else section to controls
+}
+
+internal fun resolveExternalTarget(effect: SettingsActionEffect.External): SettingsTarget? = when {
+    effect.key.startsWith(ENVIRONMENT_DETAIL_EXTERNAL_PREFIX) -> {
+        val id = effect.key.removePrefix(ENVIRONMENT_DETAIL_EXTERNAL_PREFIX)
+        if (id.isBlank()) null else SettingsTarget.EnvironmentDetail(id)
+    }
+    else -> effect.target()
+}
+
+internal fun visibleControls(section: SettingsPageSection, actions: SettingsActions): List<SettingsControl> =
+    section.controls.filter { control ->
+        when (control) {
+            is SettingsControl.Action -> {
+                val target = when (val effect = control.effect) {
+                    is SettingsActionEffect.Navigate -> SettingsTarget.Page(effect.route)
+                    is SettingsActionEffect.External -> resolveExternalTarget(effect)
+                    else -> null
+                }
+                val leaves = control.effect is SettingsActionEffect.Navigate || control.effect is SettingsActionEffect.External
+                if (!leaves) true else target != null && actions.canOpen(target)
+            }
+            is SettingsControl.Navigate -> actions.canOpen(SettingsTarget.Page(control.route))
+            else -> true
+        }
+    }
+
+internal const val ENVIRONMENT_DETAIL_EXTERNAL_PREFIX = "environment:"
+
 @Composable
-private fun SettingsControlRow(control: SettingsControl, vm: SettingsSuiteViewModel, url: (String) -> Unit, diagnostics: () -> Unit, pair: () -> Unit) {
+private fun SettingsControlRow(control: SettingsControl, vm: SettingsSuiteViewModel, actions: SettingsActions) {
     val colors = GoatTheme.colors
     val row = Modifier.fillMaxWidth().heightIn(min = GoatTokens.MinTouchTarget)
     when (control) {
@@ -52,20 +132,40 @@ private fun SettingsControlRow(control: SettingsControl, vm: SettingsSuiteViewMo
         }
         is SettingsControl.Choice -> Column {
             ControlLabel(control.label, control.subtitle, Modifier.padding(16.dp))
-            control.options.forEachIndexed { index, option -> Row(row.selectable(index == control.selectedIndex, role = Role.RadioButton) { vm.apply(SettingsMutation.Choose(control.id, index)) }.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                RadioButton(selected = index == control.selectedIndex, onClick = null); Text(option, Modifier.padding(start = 12.dp), color = colors.foreground)
-            } }
-        }
-        is SettingsControl.Action -> Row(row.alpha(if (control.enabled) 1f else 0.45f).clickable(enabled = control.enabled) {
-            when (val effect = control.effect) {
-                SettingsActionEffect.Mutate -> vm.apply(SettingsMutation.Act(control.id))
-                is SettingsActionEffect.Confirm -> vm.request(effect.confirmation)
-                is SettingsActionEffect.Navigate -> vm.open(effect.route)
-                is SettingsActionEffect.External -> when { effect.key == "about.diagnostics" -> diagnostics(); effect.key == "pair.machine" -> pair(); effect.key.startsWith("url:") -> url(effect.key.removePrefix("url:")) }
+            control.options.forEachIndexed { index, option ->
+                val description = control.optionDescriptions.getOrNull(index)
+                Row(row.selectable(index == control.selectedIndex, role = Role.RadioButton) { vm.apply(SettingsMutation.Choose(control.id, index)) }.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(selected = index == control.selectedIndex, onClick = null)
+                    Column(Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp)) {
+                        Text(option, color = colors.foreground)
+                        description?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
+                    }
+                }
             }
-        }.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) { ControlLabel(control.label, control.subtitle, Modifier.weight(1f), control.destructive) }
-        is SettingsControl.Info -> Row(row.padding(16.dp), verticalAlignment = Alignment.CenterVertically) { ControlLabel(control.label, null, Modifier.weight(1f)); Text(control.value, color = colors.foregroundMuted) }
-        is SettingsControl.Navigate -> Row(row.clickable { vm.open(control.route) }.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        }
+        is SettingsControl.Action -> {
+            val context = LocalContext.current
+            val target = when (val effect = control.effect) {
+                is SettingsActionEffect.Navigate -> SettingsTarget.Page(effect.route)
+                is SettingsActionEffect.External -> resolveExternalTarget(effect)
+                else -> null
+            }
+            // A control that leads to an unregistered screen is not shown (rule c); an unknown external key neither.
+            val leaves = control.effect is SettingsActionEffect.Navigate || control.effect is SettingsActionEffect.External
+            if (!leaves || (target != null && actions.canOpen(target))) {
+                Row(row.alpha(if (control.enabled) 1f else 0.45f).clickable(enabled = control.enabled) {
+                    when (val effect = control.effect) {
+                        SettingsActionEffect.Mutate -> vm.apply(SettingsMutation.Act(control.id))
+                        is SettingsActionEffect.Confirm -> vm.request(effect.confirmation)
+                        is SettingsActionEffect.Navigate, is SettingsActionEffect.External -> target?.let(actions.open)
+                        SettingsActionEffect.OpenSystemNotificationSettings ->
+                            SettingsNotificationsPlatform.openSystemNotificationSettings(context)
+                    }
+                }.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) { ControlLabel(control.label, control.subtitle, Modifier.weight(1f), control.destructive) }
+            }
+        }
+        is SettingsControl.Info -> Row(row.padding(16.dp), verticalAlignment = Alignment.CenterVertically) { ControlLabel(control.label, control.subtitle, Modifier.weight(1f)); Text(control.value, color = colors.foregroundMuted) }
+        is SettingsControl.Navigate -> if (actions.canOpen(SettingsTarget.Page(control.route))) Row(row.clickable { actions.open(SettingsTarget.Page(control.route)) }.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             ControlLabel(control.label, control.value, Modifier.weight(1f)); Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = colors.foregroundMuted)
         }
         is SettingsControl.Stepper -> Row(row.padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -73,6 +173,25 @@ private fun SettingsControlRow(control: SettingsControl, vm: SettingsSuiteViewMo
             IconButton(onClick = { vm.apply(SettingsMutation.Step(control.id, control.value - 1)) }, enabled = control.value > control.range.first) { Icon(Icons.Rounded.Remove, contentDescription = "Decrease ${control.label}") }
             Text(control.value.toString(), color = colors.foreground)
             IconButton(onClick = { vm.apply(SettingsMutation.Step(control.id, control.value + 1)) }, enabled = control.value < control.range.last) { Icon(Icons.Rounded.Add, contentDescription = "Increase ${control.label}") }
+        }
+        is SettingsControl.TextInput -> {
+            var draft by remember(control.id, control.value) { mutableStateOf(control.value) }
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    placeholder = { Text(control.placeholder) },
+                    singleLine = true,
+                    enabled = control.enabled,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                TextButton(
+                    onClick = { vm.apply(SettingsMutation.SubmitText(control.id, draft.trim())) },
+                    enabled = control.enabled && draft.trim().isNotEmpty(),
+                ) {
+                    Text(control.actionLabel, color = colors.foreground)
+                }
+            }
         }
     }
 }

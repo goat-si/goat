@@ -66,6 +66,10 @@ data class SettingsProjectGroup(
     val key: String,
     val label: String,
     val archived: Boolean = false,
+    val pinned: Boolean = false,
+    val canOrganize: Boolean = true,
+    val canRemove: Boolean = true,
+    val checkouts: List<SettingsProjectCheckout> = emptyList(),
 )
 
 /** Null selected ids mean every environment. settings-environment-filter.logic.ts:8-22. */
@@ -367,6 +371,22 @@ object SettingsChecklist {
         SettingsChecklistStep.NOTIFICATIONS -> SettingsRoute.NOTIFICATIONS
         SettingsChecklistStep.PROVIDERS -> SettingsRoute.PROVIDER_ACCOUNTS
     }
+
+    /** Starts expanded while incomplete and undismissed (RN checklist.ts:102, MobileSetupChecklistSection.tsx:218). */
+    fun isCollapsed(dismissed: Boolean, done: Int, total: Int, reviewOpen: Boolean = false): Boolean {
+        val allDone = total > 0 && done == total
+        return (dismissed || allDone) && !reviewOpen
+    }
+
+    /** Interrupted setup recovery copy (RN MobileSetupChecklistSection.tsx:296-308). */
+    fun recoveryMessage(action: SettingsChecklistRecoveryAction): String? = when (action) {
+        SettingsChecklistRecoveryAction.NONE -> null
+        SettingsChecklistRecoveryAction.ESCAPE_HATCH ->
+            "Setup restarted several times on the same step. You can continue using Settings or reset saved progress."
+        SettingsChecklistRecoveryAction.RESUME,
+        SettingsChecklistRecoveryAction.ADVANCE,
+        -> "Previous setup progress was interrupted. Finish remaining steps below or reset progress."
+    }
 }
 
 sealed interface SettingsConfirmation {
@@ -411,10 +431,10 @@ sealed interface SettingsConfirmation {
             "This removes offline data for every environment. Connections, credentials, account data, and app preferences stay intact."
     }
 
-    data class ForgetMemory(val memoryId: String) : SettingsConfirmation {
+    data class ForgetMemory(val memoryId: String, val imported: Boolean = false) : SettingsConfirmation {
         override val title: String = "Forget this memory?"
         override val confirmLabel: String = "Confirm forget"
-        override val message: String = "Forget this memory and its derived content?"
+        override val message: String = SettingsMemoryPresentation.forgetConfirmMessage(imported)
     }
 
     data class AllowBackupModel(
@@ -441,5 +461,44 @@ sealed interface SettingsConfirmation {
         override val confirmLabel: String = "Remove project"
         override val message: String =
             "Remove project " + '"' + projectLabel + '"' + " and delete its threads? This removes only the project entries, not the files on disk. This action cannot be undone."
+    }
+
+    /** Standby Hub promotion confirm matching RN OfflineHubRecoveryBanner.tsx:92-115. */
+    data class PromoteHub(
+        val machineId: String,
+        val targetLabel: String,
+        val currentHubLabel: String,
+        val sleepProne: Boolean = false,
+    ) : SettingsConfirmation {
+        override val destructive: Boolean = false
+        override val title: String = "Set $targetLabel as Hub?"
+        override val confirmLabel: String = "Set as Hub"
+        override val message: String = buildString {
+            append("Make $targetLabel your primary Hub? $currentHubLabel stays saved on this phone and will reconnect automatically when it returns.")
+            if (sleepProne) {
+                append("\n\nLaptops sleep when closed. Hub works best on an always-on machine like a Mac Studio, Mac mini, or Linux server.")
+            }
+        }
+    }
+
+    /** RN goat2SessionActions.ts:72-95 (confirmResetMobileBotMemory). */
+    data class ResetBotMemory(val botId: String, val name: String) : SettingsConfirmation {
+        override val title: String = "Reset $name's memory?"
+        override val confirmLabel: String = "Reset bot memory"
+        override val message: String =
+            "Wipes $name's MEMORY.md, bot-scoped episodic and semantic memory records, search index entries, and live injected memory.\n\nKeeps bot configuration, instructions, routines, shared global memory, other bots' memory, and your chat transcript."
+    }
+
+    /** RN SettingsProjectOverviewRouteScreen.tsx:258-262 (Remove checkout confirmation). */
+    data class RemoveCheckout(
+        val projectKey: String,
+        val checkoutId: String,
+        val environmentId: String,
+        val path: String,
+    ) : SettingsConfirmation {
+        override val title: String = "Remove checkout"
+        override val confirmLabel: String = "Remove checkout"
+        override val message: String =
+            "Remove checkout " + '"' + path + '"' + " and delete its threads? Files on disk are not touched."
     }
 }

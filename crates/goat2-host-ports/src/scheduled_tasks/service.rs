@@ -22,7 +22,9 @@ use crate::scheduled_tasks::guards::DispatchGuard;
 use crate::scheduled_tasks::guards::{ActiveRunGuard, MAX_TICK_SLEEP, next_tick_backoff};
 use crate::scheduled_tasks::guards::{ActiveScheduledRun, ScheduleWakes, add_wake};
 use crate::scheduled_tasks::run_log::{active_run_matches, scheduled_ancestry};
+use crate::scheduled_tasks::semantic_filter::EventClassifier;
 use crate::scheduled_tasks::store::ScheduleStore;
+use crate::scheduled_tasks::webhook_routing::StoredWebhookRouting;
 use crate::scheduled_tasks::{
     CreateTaskRequest, DEFAULT_DELIVERIES_LIMIT, NewWebhookDelivery, ScheduleClock, ScheduleError,
     StoredTiming, TaskRecord, TaskView, UpdateTaskRequest, WebhookDeliveryRecord,
@@ -40,6 +42,8 @@ pub struct ScheduledTaskService {
     running: Arc<AtomicBool>,
     active_runs: Arc<Mutex<HashMap<String, ActiveScheduledRun>>>,
     scheduled_descendants: Arc<Mutex<HashSet<ThreadId>>>,
+    /// The installed webhook event classifier (B-06); `None` = the host's provider-backed default.
+    event_classifier: Mutex<Option<Arc<dyn EventClassifier>>>,
     /// The ingress gateway's view of webhook routines, installed by the host.
     webhook_sync: std::sync::OnceLock<Arc<dyn WebhookEndpointSync>>,
     /// Held from a routine write's commit through its gateway sync, so two overlapping writes
@@ -50,7 +54,60 @@ pub struct ScheduledTaskService {
     tick_claim_attempts: Arc<AtomicU64>,
 }
 
+/// Fails a routing write that does not fit the task (B-06).
+fn check_routing(
+    task: &TaskRecord,
+    routing: Option<StoredWebhookRouting>,
+) -> Result<Option<StoredWebhookRouting>, ScheduleError> {
+    let Some(routing) = routing.filter(|r| !r.is_default()) else {
+        return Ok(None);
+    };
+    if !task.schedule.is_webhook() {
+        return Err(ScheduleError::InvalidRequest(
+            "semanticFilter and deliveryMode apply only to webhook schedules".into(),
+        ));
+    }
+    routing
+        .validate_and_normalize(task.bound_thread_id.as_deref())
+        .map(Some)
+        .map_err(ScheduleError::InvalidRequest)
+}
+
 impl ScheduledTaskService {
+    /// Installs the webhook event classifier the runner and `schedule.test_filter` use instead of
+    /// the host's provider-backed default (an embedder's own classifier, or a test double).
+    pub fn set_event_classifier(&self, classifier: Arc<dyn EventClassifier>) {
+        *self
+            .event_classifier
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(classifier);
+    }
+
+    /// The installed webhook event classifier, if any.
+    pub fn event_classifier(&self) -> Option<Arc<dyn EventClassifier>> {
+        self.event_classifier
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// A task's webhook routing (B-06); `None` when unset.
+    pub fn webhook_routing(
+        &self,
+        task_id: &str,
+    ) -> Result<Option<StoredWebhookRouting>, ScheduleError> {
+        let store = self.store.lock().unwrap_or_else(|p| p.into_inner());
+        store.webhook_routing(task_id)
+    }
+
+    fn view_of(store: &ScheduleStore, record: &TaskRecord) -> Result<TaskView, ScheduleError> {
+        let mut view = record.to_view();
+        if record.schedule.is_webhook() {
+            view.webhook_routing = store.webhook_routing(&record.id)?;
+        }
+        Ok(view)
+    }
+
     /// Underlying SQLite schedule store.
     pub fn store(&self) -> &Arc<Mutex<ScheduleStore>> {
         &self.store
@@ -145,6 +202,7 @@ impl ScheduledTaskService {
             running: Arc::new(AtomicBool::new(false)),
             active_runs: Arc::new(Mutex::new(HashMap::new())),
             scheduled_descendants: Arc::new(Mutex::new(HashSet::new())),
+            event_classifier: Mutex::new(None),
             webhook_sync: std::sync::OnceLock::new(),
             webhook_writes: Mutex::new(()),
             #[cfg(any(test, feature = "test-support"))]
@@ -164,6 +222,7 @@ impl ScheduledTaskService {
             running: Arc::new(AtomicBool::new(false)),
             active_runs: Arc::new(Mutex::new(HashMap::new())),
             scheduled_descendants: Arc::new(Mutex::new(HashSet::new())),
+            event_classifier: Mutex::new(None),
             webhook_sync: std::sync::OnceLock::new(),
             webhook_writes: Mutex::new(()),
             #[cfg(any(test, feature = "test-support"))]
@@ -326,11 +385,14 @@ impl ScheduledTaskService {
     pub fn create_task(&self, req: CreateTaskRequest) -> Result<TaskView, ScheduleError> {
         let _writes = self.webhook_write_guard();
         let new_secret = req.webhook_secret.clone();
+        let routing = req.webhook_routing.clone();
         let record = new_task_record(req, || self.now_ms())?;
-        {
+        let routing = check_routing(&record, routing)?;
+        let view = {
             let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
-            store.insert_task(&record)?;
-        }
+            store.write_task_with_routing(&record, true, Some(routing.as_ref()))?;
+            Self::view_of(&store, &record)?
+        };
         self.poke();
         if record.schedule.is_webhook() {
             self.sync_webhook_endpoints(std::slice::from_ref(&record.id), new_secret.as_deref())?;
@@ -338,14 +400,14 @@ impl ScheduledTaskService {
                 ScheduleError::NotFound(format!("scheduled task '{}' not found", record.id))
             });
         }
-        Ok(record.to_view())
+        Ok(view)
     }
 
     /// List scheduled tasks, optionally filtered by `project_id`.
     pub fn list_tasks(&self, project_id: Option<&str>) -> Result<Vec<TaskView>, ScheduleError> {
         let store = self.store.lock().unwrap_or_else(|p| p.into_inner());
         let rows = store.list_tasks(project_id)?;
-        Ok(rows.iter().map(TaskRecord::to_view).collect())
+        rows.iter().map(|row| Self::view_of(&store, row)).collect()
     }
 
     /// Fetch the full persisted `TaskRecord` by ID.
@@ -356,7 +418,11 @@ impl ScheduledTaskService {
 
     /// Fetch a public `TaskView` by ID.
     pub fn get_task_view(&self, id: &str) -> Result<Option<TaskView>, ScheduleError> {
-        Ok(self.get_task(id)?.map(|r| r.to_view()))
+        let store = self.store.lock().unwrap_or_else(|p| p.into_inner());
+        store
+            .get_task(id)?
+            .map(|record| Self::view_of(&store, &record))
+            .transpose()
     }
 
     /// Partially update an existing scheduled task, preserving omitted fields.
@@ -377,7 +443,7 @@ impl ScheduledTaskService {
             Some(Some(raw)) => Some(raw.clone()),
             _ => None,
         };
-        let (updated, was_webhook) = {
+        let (view, syncs_webhook) = {
             let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
             let existing = store.get_task(&req.id)?.ok_or_else(|| {
                 ScheduleError::NotFound(format!("scheduled task '{}' not found", req.id))
@@ -385,16 +451,34 @@ impl ScheduledTaskService {
             let was_webhook = existing.schedule.is_webhook();
 
             check(&existing, &mut req)?;
+            // Read after the check: it may adjust the request.
+            let routing_change = req.webhook_routing.clone();
+            let routing_patch = req.webhook_routing_patch.clone();
+            let existing_routing = store.webhook_routing(&existing.id)?;
             let updated = updated_task_record(existing, req, now_ms)?;
-            store.update_task(&updated)?;
-            (updated, was_webhook)
+            let routing = match (routing_change, routing_patch) {
+                (Some(change), _) => change,
+                // Applied to the routing as stored now, under the same lock as the write.
+                (None, Some(patch)) => patch.apply(existing_routing),
+                // A schedule that stops being a webhook drops its routing.
+                (None, None) if !updated.schedule.is_webhook() => None,
+                (None, None) => existing_routing,
+            };
+            // Re-validated on every write: unbinding a `post` task is refused.
+            let routing = check_routing(&updated, routing)?;
+            store.write_task_with_routing(&updated, false, Some(routing.as_ref()))?;
+            let syncs_webhook = was_webhook || updated.schedule.is_webhook();
+            (Self::view_of(&store, &updated)?, syncs_webhook)
         };
 
         self.poke();
-        if was_webhook || updated.schedule.is_webhook() {
-            self.sync_webhook_endpoints(std::slice::from_ref(&updated.id), new_secret.as_deref())?;
+        if syncs_webhook {
+            self.sync_webhook_endpoints(
+                std::slice::from_ref(&view.scheduled_task_id),
+                new_secret.as_deref(),
+            )?;
         }
-        Ok(updated.to_view())
+        Ok(view)
     }
 
     /// Give a webhook routine a new URL token; the gateway drops the old one at once.
@@ -552,10 +636,10 @@ impl ScheduledTaskService {
             }
             task.updated_at_ms = now_ms;
             store.update_task(&task)?;
-            task
+            Self::view_of(&store, &task)?
         };
         self.poke();
-        Ok(updated.to_view())
+        Ok(updated)
     }
 
     /// Delete a scheduled task by ID, enforcing `caller_project_id` match when provided.

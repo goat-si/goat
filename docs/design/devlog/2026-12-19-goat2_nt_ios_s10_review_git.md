@@ -1,0 +1,79 @@
+# Native iOS Lane S10 — Review, Git Sheets, and Invented-Surface Deletions
+
+## Goal
+
+Bring the native iOS Review and Git sheet surfaces (`apps/mobile-ios`) to functional and placement parity with the shipping React Native iOS app (`apps/mobile/src`), while deleting invented M4A/M4B surfaces (`DiffViewer`, `GitWrite`, `Notes`, and the invented `Memory` editor):
+
+1. **Review (`TICKET-16`, `U5-01`–`U5-09`)**: Push `ThreadReview` ("Changed files", empty state "No review diffs", section picker, file jump menu, unified diff view, test-file filter persisted in preferences, word-wrap toggle, and line selection -> `ThreadReviewComment` form sheet appending `<review_comment>` drafts). Honor `ThreadReviewSelection.shared` (PR #6569) when opened from a feed turn diff stat. Delete `Features/DiffViewer`.
+2. **Git (`TICKET-20`, `U5-31`–`U5-34`)**: Native detent sheets `GitOverview`, `GitCommit`, `GitBranches`, and `GitConfirm` matching RN's `gitActions.ts`, `gitPullAvailability.ts`, and sheet copy/disabled reasons verbatim, using trunk's `GoatGitConfirmAction` route parameter shape (PR #6561). Delete `Features/GitWrite`.
+3. **Deletions (`TICKET-22`, `U5-40`)**: Delete `Features/Notes` (plus the `"notes"` preview fixture) and the invented `Features/Memory` editor. Relocate and narrow `M4BRouteRegistry` / `M4BScreenFactory` out of deleted `Features/GitWrite` into `Sources/Navigation/` keeping only `.mediaStudio` working for lane S13b (`.liveView` was already removed by PR #6546 on trunk).
+
+## Plan Table
+
+| Slice | Scope | Closed Rows | Files Owned / Modified | Status |
+|---|---|---|---|---|
+| 1. Shared Contracts & Routes | Review + Git models, `GoatCoreClientProtocol` fail-closed defaults, `CutoverGatedGoatCoreClient`, `PreviewGoatCoreClient`, `SettingsPreferenceDocument.pullRequestHideTestFiles`, 6 route registrations in `GoatAppDestinations.swift`, deep-link tests | `TICKET-16`, `TICKET-20`, `U5-01`..`U5-09`, `U5-31`..`U5-34` | `Sources/Protocols/GoatCoreReviewAndGitModels.swift`, `Sources/Protocols/GoatCoreClientProtocol.swift`, `Sources/Protocols/CutoverGatedGoatCoreClient.swift`, `Sources/Protocols/PreviewGoatCoreClient.swift`, `Sources/Protocols/PreviewGoatCoreClient+ReviewAndGit.swift`, `Sources/Preferences/SettingsPreferenceDocument.swift`, `Sources/App/Navigation/GoatAppDestinations.swift`, `Tests/GoatMobileiOSTests/GoatNavigationTests.swift` | Done |
+| 2. Review Feature | Unified diff parser (including Git C-quoted octal UTF-8 paths), test-file classifier, `<review_comment>` XML formatter, section/file/scroll/selection stores, `ThreadReviewScreen`, `ThreadReviewCommentSheet`, transitional `ReviewLegacyDiffViewerBridge` | `TICKET-16`, `U5-01`..`U5-09` | `Sources/Features/Review/*`, `Tests/GoatMobileiOSTests/ThreadReviewTests.swift`, `Tests/GoatMobileiOSTests/ThreadReviewSnapshotTests.swift` | Done |
+| 3. Git Feature | Shared disabled-reason and action-gating logic (`ThreadGitActionsLogic`), feedback store, `GitOverview`, `GitCommit`, `GitBranches`, `GitConfirm` (with full multi-page branch lookup for auto feature-branch naming) | `TICKET-20`, `U5-31`..`U5-34` | `Sources/Features/Git/*`, `Tests/GoatMobileiOSTests/ThreadGitTests.swift`, `Tests/GoatMobileiOSTests/ThreadGitSnapshotTests.swift` | Done |
+| 4. Deletions & Registry Cleanup | Delete `Features/DiffViewer`, `Features/GitWrite`, `Features/Notes`, `Features/Memory`, `"notes"` fixture, obsolete tests; relocate & narrow `M4BRouteRegistry` / `M4BScreenFactory` to `.mediaStudio` | `TICKET-22`, `U5-40` | Deleted 4 feature folders + 3 obsolete test files; moved `M4BRouteRegistry.swift` & `M4BScreenFactory.swift` to `Sources/Navigation/`; updated `PreviewGoatCoreFixtures.swift`, `M4BParityRegistryAndTokensTests.swift`, `Wave7EM4ADevSurfacesQualityTests.swift`, `Wave7GM4BDomainSurfacesQualityTests.swift` | Done |
+
+## Baseline & Audit Evidence
+
+- **Base trunk merged**: `origin/goat2_native_ios_trunk` at `8ed13cbd311842297d458df3a76cd74badfc421f` (includes PR #6524 thread chrome, PR #6546 live surfaces, PR #6561 `GoatGitConfirmAction`, PR #6569 `ThreadReviewSelection`, and macOS 27.2 `Date` comparison fix).
+- **RN reference sources inspected** (observed in worktree):
+  - `apps/mobile/src/Stack.tsx:925-935,1012-1062` (route definitions and detents).
+  - `apps/mobile/src/features/review/ReviewSheet.tsx`, `ReviewCommentComposerSheet.tsx`, `reviewModel.ts`, `reviewCommentSelection.ts`, `useReviewDiffData.ts`, `useReviewSections.ts`, `review-section-menu.ts`.
+  - `apps/mobile/src/features/threads/git/GitOverviewSheet.tsx`, `GitCommitSheet.tsx`, `GitBranchesSheet.tsx`, `GitConfirmSheet.tsx`, `gitPullAvailability.ts`, `gitSheetComponents.tsx`.
+  - `apps/mobile/src/state/use-selected-thread-git-actions.ts`, `apps/mobile/src/state/thread-draft-review.ts`, `apps/mobile/src/state/review.ts`.
+  - `packages/goat2-client/runtime/state/gitActions.ts` (disabled reasons and action gating).
+- **RN golden captures inspected**: commit `776100126b90c38392779d4d5cc77ab753190de8` (`rn-golden/35886fd52328/INDEX.md`) Light & Dark captures for Review and GitOverview/Git sheets.
+
+## Decisions
+
+1. **Protocol contract & fail-closed default** (per lane rules): Added 9 Review & Git operations to `apps/mobile-ios/Sources/Protocols/GoatCoreClientProtocol.swift` with throwing `GoatCoreClientError.coreBindingNotAttached` defaults, forwarded in `CutoverGatedGoatCoreClient.swift`, and implemented with interactive demo state in `PreviewGoatCoreClient+ReviewAndGit.swift`. Live RPC wiring belongs to the live-client lane (M3-INT, PR #6485).
+2. **Trunk symbol alignment (PR #6524 / #6561 / #6569)**:
+   - Reused trunk's `GoatRoute.gitConfirm(GoatThreadRef, confirmAction: GoatGitConfirmAction?)` without editing `GoatRoute.swift`.
+   - Extended trunk's `ChangeRequestTerminology` and `ThreadGitStackedAction` rather than redeclaring duplicates, and named sheet quick actions `GitSheetQuickAction`.
+   - Wired `ThreadReviewViewModel` to read and update `ThreadReviewSelection.shared` so feed diff-stat taps open directly on the selected turn's diff without editing feed files.
+   - `ThreadChromeDestinations+Navigator.swift` already gates its Git menu `More` and `Review changes` items on `navigator.registry.canDraw(...)`; registering the 6 routes in `GoatAppDestinations.swift` activates them with zero edits to thread chrome.
+3. **Transitional bridge for out-of-scope legacy callers**: `Features/Workspace/WorkspacePullRequestSheets.swift:18-36` (`WorkspacePullRequestDiffSheet`, uncalled dead code in non-owned `Features/Workspace`) referenced `DiffViewerViewModel`/`DiffViewerView`, and `Features/PullRequests/PullRequestsComponents.swift:366` referenced `DiffReviewCommentPreviewCard`. Added `Sources/Features/Review/ReviewLegacyDiffViewerBridge.swift` so both compile cleanly without editing forbidden folders while forwarding to `ThreadReviewScreen` (zero invented Diff Viewer UI remains). Documented exact cleanup hooks for those owners.
+4. **Independent code review (Round 1)**: Conducted by `codex / gpt-6.1-terra` (`reasoningEffort: xhigh`) on commit `f49c990cd19dd48ea5670fae16330b6949159186`.
+   - Reviewer noted the unattached default protocol methods as a production gap; confirmed intentional per lane rules (live host RPC binding is owned by M3-INT / PR #6485).
+   - Fixed both actionable P2 items before PR open:
+     - Decoded Git C-quoted octal UTF-8 byte sequences and escape sequences in `ThreadReviewDiffParser.swift` (with unit test `testParserDecodesGitOctalUtf8AndEscapedQuotedPaths`).
+     - Paginated `loadThreadGitBranches` across all `nextCursor` pages in `GitConfirmViewModel.continueOnFeatureBranch()` before resolving an auto feature branch name (with unit test `testGitConfirmFeatureBranchGenerationReadsAllBranchPages`).
+   - Documented the latent P2 on `ReviewLegacyDiffViewerBridge.swift` in the PR hooks for the Workspace / PullRequests owners.
+
+## Active Branches/SHAs
+
+| Branch | Owner (lane) | Scope | Tip / Base SHA (2026-12-19) |
+|---|---|---|---|
+| `goat2_native_ios_trunk` | Base trunk | Native iOS integration trunk | `8ed13cbd311842297d458df3a76cd74badfc421f` |
+| `goat2_nt_ios_s10_review_git` | Lane S10 | Review, Git sheets, and M4A/M4B deletions | `0d495c2f78a37ee8277448386ba417969fb258b7` (pre-devlog commit) |
+
+## Verification Proofs
+
+All checks run on commit `0d495c2f78a37ee8277448386ba417969fb258b7` (observed now):
+
+- `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift build --package-path apps/mobile-ios --build-tests -Xswiftc -warnings-as-errors`: **passed** (exit 0, 0 warnings).
+- `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test --package-path apps/mobile-ios -j 4`: **passed** — **1,287 XCTest** (30 skipped, 0 failures) + **178 Swift Testing** (25 suites, 0 failures) = **1,465 tests, 0 failures**.
+- `cd apps/mobile-ios && DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -scheme GoatMobileiOS -destination 'generic/platform=iOS Simulator' -derivedDataPath <lane-derived> ARCHS=arm64 ONLY_ACTIVE_ARCH=YES OTHER_SWIFT_FLAGS='-warnings-as-errors' build`: **BUILD SUCCEEDED** (0 warnings; `ARCHS=arm64 ONLY_ACTIVE_ARCH=YES` passed because trunk's `GhosttyKit.xcframework` contains arm64-only simulator slices).
+- Headless Light & Dark UIKit/SwiftUI snapshot renders via `xcodebuild ... -only-testing:GoatMobileiOSTests/ThreadReviewSnapshotTests -only-testing:GoatMobileiOSTests/ThreadGitSnapshotTests test-without-building` on the shared iOS simulator: **TEST EXECUTE SUCCEEDED** (2/2 tests passed; generated 18 Light/Dark PNGs covering `review-empty`, `review-diff`, `review-changed-files`, `review-comment-sheet`, `git-overview-clean`, `git-overview-behind`, `git-commit`, `git-branches`, `git-confirm`); visually inspected against RN golden captures.
+- `node scripts/check-discipline.ts origin/goat2_native_ios_trunk HEAD`: run on final commit after devlog.
+
+`NOT RUN:` Live paired iOS simulator end-to-end against a GOAT Dev host (`scripts/mobile-paired-e2e.ts`) — live `GoatCoreClientProtocol` RPC bindings for Review & Git are owned by M3-INT (PR #6485) and not yet attached in `GoatMobileiOSApp.swift`.
+`NOT RUN:` Full `x86_64` generic simulator link — blocked by trunk's arm64-only `GhosttyKit.xcframework` simulator slice; arm64 generic simulator build passed with `-warnings-as-errors` (0 warnings).
+
+## Open Gaps / Missing Host Calls (for M3-INT / PR #6485)
+
+The 9 `GoatCoreClientProtocol` methods added in `apps/mobile-ios/Sources/Protocols/GoatCoreClientProtocol.swift` currently throw `coreBindingNotAttached` in production until M3-INT attaches the live host client:
+
+1. `loadThreadReview(thread:)` — RN: `apps/mobile/src/features/review/useReviewSections.ts:58` (`reviewEnvironment.diffPreview`), `apps/mobile/src/features/review/useReviewDiffData.ts:186` (`reviewEnvironment.diffFilePatch`).
+2. `appendReviewCommentDraft(thread:formattedComment:)` — RN: `apps/mobile/src/features/review/ReviewCommentComposerSheet.tsx:210` -> `apps/mobile/src/state/thread-draft-review.ts:17` (`appendReviewCommentToDraft`).
+3. `loadThreadGitStatus(thread:)` — RN: `apps/mobile/src/features/threads/git/GitOverviewSheet.tsx:133` (`useEnvironmentQuery`) / `apps/mobile/src/state/use-selected-thread-git-actions.ts:80,152` (`vcsEnvironment.refreshStatus`).
+4. `loadThreadGitBranches(thread:cursor:)` — RN: `apps/mobile/src/state/use-selected-thread-git-actions.ts:79,253` (`vcsEnvironment.readRefs`).
+5. `runThreadGitAction(thread:input:)` — RN: `apps/mobile/src/state/use-selected-thread-git-actions.ts:99,438,445` (`vcsActionManager.runStackedAction`).
+6. `pullThreadGitBranch(thread:)` — RN: `apps/mobile/src/state/use-selected-thread-git-actions.ts:84,410,415` (`vcsEnvironment.pull`).
+7. `createThreadGitBranch(thread:branchName:)` — RN: `apps/mobile/src/state/use-selected-thread-git-actions.ts:82,338` (`vcsEnvironment.createRef`).
+8. `checkoutThreadGitBranch(thread:branchName:)` — RN: `apps/mobile/src/state/use-selected-thread-git-actions.ts:81,303` (`vcsEnvironment.switchRef`).
+9. `createThreadGitWorktree(thread:input:)` — RN: `apps/mobile/src/state/use-selected-thread-git-actions.ts:83,373,382` (`vcsEnvironment.createWorktree`).

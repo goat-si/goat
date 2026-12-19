@@ -7,16 +7,26 @@ public final class FilesBrowserViewModel {
     public static let defaultPageLines = 200
     public static let maxPreviewWindowLines = 200
 
-    public let threadID: String?
+    /// What the screen browses: a thread's workspace, or a project folder (RN ProjectFiles, `LibraryTabScreen.tsx:560-565`).
+    public let scope: FilesScope
+    public var threadID: String? { scope.threadId }
     public let client: any GoatCoreClientProtocol
+    public let context: GoatFilesContext?
+
+    public var selectedDirectoryPath: String = ""
+    public private(set) var canWriteFiles = false
+    public private(set) var isCreatingFolder = false
+    public private(set) var folderError: String?
 
     public var currentDirectoryPath: String = ""
     public var searchQuery: String = ""
+    public private(set) var searchOpen = false
     public var selectedFilePath: String?
     public private(set) var treeState: FilesBrowserLoadState = .idle
     public private(set) var previewState: FilePreviewLoadState = .idle
     public private(set) var searchResults: [FileSearchMatchItem] = []
     public private(set) var isSearching: Bool = false
+    public private(set) var searchTruncated = false
     public private(set) var actionErrorMessage: String?
 
     private var treeGeneration: UInt64 = 0
@@ -25,8 +35,27 @@ public final class FilesBrowserViewModel {
     private var activePreviewRange: (path: String, startLine: Int, endLine: Int)?
 
     public init(threadID: String? = nil, client: any GoatCoreClientProtocol) {
-        self.threadID = threadID
+        self.scope = .thread(threadID)
         self.client = client
+        self.context = nil
+    }
+
+    /// A directory opened as a file route keeps its screen's scope (RN `ThreadFilesRouteScreen.tsx:919`).
+    public init(scope: FilesScope, client: any GoatCoreClientProtocol) {
+        self.scope = scope
+        self.client = client
+        self.context = nil
+    }
+
+    public init(context: GoatFilesContext, client: any GoatCoreClientProtocol) {
+        self.scope = FilesScope(
+            environmentId: context.environmentId,
+            threadId: context.threadId,
+            projectId: context.projectId,
+            cwd: context.cwd
+        )
+        self.client = client
+        self.context = context
     }
 
     public var snapshot: FilesSnapshot? {
@@ -72,7 +101,7 @@ public final class FilesBrowserViewModel {
         treeState = .loading
         actionErrorMessage = nil
         do {
-            let next = try await client.loadFilesSnapshot(threadID: threadID, dirPath: targetDir)
+            let next = try await client.loadFilesSnapshot(scope: scope, dirPath: targetDir)
             guard gen == treeGeneration else { return }
             treeState = .loaded(next)
         } catch {
@@ -87,7 +116,7 @@ public final class FilesBrowserViewModel {
         let targetDir = currentDirectoryPath
         actionErrorMessage = nil
         do {
-            let next = try await client.invalidateFilePath(threadID: threadID, path: targetDir)
+            let next = try await client.invalidateFilePath(scope: scope, path: targetDir)
             guard gen == treeGeneration else { return }
             treeState = .loaded(next)
             if let filePath = selectedFilePath {
@@ -124,8 +153,13 @@ public final class FilesBrowserViewModel {
         treeGeneration &+= 1
         let gen = treeGeneration
         do {
-            let updated = try await client.setDirectoryExpanded(threadID: threadID, dirPath: targetDir, expanded: true)
-            guard gen == treeGeneration else { return }
+            var updated: FilesSnapshot?
+            var ancestor = ""
+            for part in targetDir.split(separator: "/") {
+                ancestor = ancestor.isEmpty ? String(part) : "\(ancestor)/\(part)"
+                updated = try await client.setDirectoryExpanded(scope: scope, dirPath: ancestor, expanded: true)
+            }
+            guard gen == treeGeneration, let updated else { return }
             previewGeneration &+= 1
             activePreviewRange = nil
             currentDirectoryPath = targetDir
@@ -140,6 +174,7 @@ public final class FilesBrowserViewModel {
 
     public func toggleDirectory(_ entry: FileTreeEntryItem) async {
         guard entry.kind == .directory else { return }
+        selectedDirectoryPath = entry.path
         if let validationError = WorkspacePathValidator.validateRelativePath(entry.path, allowEmpty: false) {
             actionErrorMessage = validationError
             return
@@ -149,7 +184,7 @@ public final class FilesBrowserViewModel {
         actionErrorMessage = nil
         do {
             let updated = try await client.setDirectoryExpanded(
-                threadID: threadID,
+                scope: scope,
                 dirPath: entry.path,
                 expanded: !entry.expanded
             )
@@ -216,10 +251,16 @@ public final class FilesBrowserViewModel {
         previewState = .idle
     }
 
+    public func toggleSearch() {
+        searchOpen.toggle()
+        if !searchOpen { searchQuery = ""; clearSearchResults() }
+    }
+
     /// Invalidates any in-flight search request and resets search results cleanly.
     public func clearSearchResults() {
         searchGeneration &+= 1
         searchResults = []
+        searchTruncated = false
         isSearching = false
     }
 
@@ -235,9 +276,10 @@ public final class FilesBrowserViewModel {
         isSearching = true
         actionErrorMessage = nil
         do {
-            let matches = try await client.searchFiles(threadID: threadID, query: trimmed, limit: 40)
+            let matches = try await client.searchFiles(scope: scope, query: trimmed, limit: 41)
             guard gen == searchGeneration, !Task.isCancelled else { return }
-            searchResults = matches
+            searchTruncated = matches.count > 40
+            searchResults = Array(matches.prefix(40))
             isSearching = false
         } catch {
             guard gen == searchGeneration, !Task.isCancelled else { return }
@@ -251,4 +293,84 @@ public final class FilesBrowserViewModel {
         searchQuery = query
         await executeSearch(for: query)
     }
+    public func selectFile(_ path: String) {
+        selectedFilePath = path
+        selectedDirectoryPath = (path as NSString).deletingLastPathComponent
+    }
+
+    public func revealSearchDirectory(_ path: String) async {
+        do {
+            var ancestor = ""
+            for part in path.split(separator: "/") {
+                ancestor = ancestor.isEmpty ? String(part) : "\(ancestor)/\(part)"
+                treeState = .loaded(try await client.setDirectoryExpanded(scope: scope, dirPath: ancestor, expanded: true))
+            }
+            selectedDirectoryPath = path
+            searchQuery = ""
+            clearSearchResults()
+        } catch { actionErrorMessage = error.localizedDescription }
+    }
+
+    /// RN `useWorkspaceNewFolder.tsx:37,51-58`: only offer creation with write permission.
+    public func loadWriteCapability() async {
+        do { canWriteFiles = try await client.canWriteFiles(scope: scope) }
+        catch { canWriteFiles = false }
+    }
+
+    /// RN `useWorkspaceNewFolder.tsx:61-77`: refresh, open ancestors, then select.
+    public func createFolder(_ rawPath: String, startPath: String = "") async -> Bool {
+        await createFolder(rawPath, startPath: startPath) { [client, scope] path in
+            try await client.createDirectory(scope: scope, path: path)
+        }
+    }
+
+    public enum FolderSubmitResult: Equatable { case close, stay, created }
+
+    /// The New folder sheet's keyboard Return (RN `NewFolderSheet.tsx:37-58`): an empty name closes the sheet,
+    /// anything else goes through `createFolder`, which explains why it stays open.
+    public func submitFolderName(_ typed: String, startPath: String) async -> FolderSubmitResult {
+        guard !isCreatingFolder else { return .stay }
+        if typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .close }
+        return await createFolder(typed, startPath: startPath) ? .created : .stay
+    }
+
+    /// RN `NewFolderSheet.tsx:37-60`: readiness, then the name problem, then the host's answer.
+    func createFolder(_ rawPath: String, startPath: String = "", operation: (String) async throws -> Void) async -> Bool {
+        guard !isCreatingFolder else { return false }
+        guard NewFolderRules.nameReady(rawPath, startPath: startPath) else {
+            let start = startPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            folderError = "Type the new folder's name after \(start)."
+            return false
+        }
+        if let problem = NewFolderRules.nameProblem(rawPath) {
+            folderError = problem
+            return false
+        }
+        let path = NewFolderRules.normalizedPath(rawPath)
+        isCreatingFolder = true
+        folderError = nil
+        defer { isCreatingFolder = false }
+        do {
+            try await operation(path)
+        } catch {
+            folderError = NewFolderRules.errorMessage(for: error)
+            return false
+        }
+        selectedDirectoryPath = path
+        do {
+            treeState = .loaded(try await client.invalidateFilePath(scope: scope, path: currentDirectoryPath))
+            let parts = path.split(separator: "/")
+            var parent = ""
+            for part in parts.dropLast() {
+                parent = parent.isEmpty ? String(part) : "\(parent)/\(part)"
+                treeState = .loaded(try await client.setDirectoryExpanded(scope: scope, dirPath: parent, expanded: true))
+            }
+        } catch {
+            treeState = .failed(error.localizedDescription)
+        }
+        return true
+    }
+
+    public func clearFolderError() { folderError = nil }
+
 }

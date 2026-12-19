@@ -80,12 +80,13 @@ pub async fn check_worktree_path(
         e.detail = format!("{} is not a git checkout: {}", path.display(), e.detail);
         e
     })?;
-    let ours = read(project_root.to_path_buf()).await?;
+    let our_common = super::create::repository_paths(git, project_root)
+        .await?
+        .git_common_dir;
     let mut t = theirs.lines();
     let root = PathBuf::from(t.next().unwrap_or_default());
     let common = PathBuf::from(t.next().unwrap_or_default());
     let branch = t.next().filter(|b| *b != "HEAD").map(str::to_string);
-    let our_common = PathBuf::from(ours.lines().nth(1).unwrap_or_default());
     let same_repository = same_real_path(&common, &our_common);
     let repository = repository_of(&common);
     let outside_managed_root = !is_managed_worktree_path(path, managed_roots);

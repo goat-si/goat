@@ -176,10 +176,24 @@ impl Supervisor {
             threads: Arc::new(Mutex::new(HashMap::new())),
             slots: Arc::new(Semaphore::new(CAPACITY)),
             live_slots: Arc::new(Semaphore::new(CAPACITY)),
+            concurrency_gate: goat2_host_kit::exec_concurrency::ExecutionConcurrencyGate::new(),
+            single_screen_exclusion: true,
             idle_ready: Arc::new(Notify::new()),
             path,
             idle,
         }
+    }
+
+    /// Enable strict single-screen exclusion (`CellMode::Screen` serialized to 1 active cell at a
+    /// time while non-screen `CellMode::Code` cells continue up to parallel cap 4).
+    pub fn with_single_screen_exclusion(mut self, enabled: bool) -> Self {
+        self.single_screen_exclusion = enabled;
+        self
+    }
+
+    /// Shared execution concurrency gate backing non-screen parallelism and single-screen exclusion.
+    pub fn concurrency_gate(&self) -> &goat2_host_kit::exec_concurrency::ExecutionConcurrencyGate {
+        &self.concurrency_gate
     }
 
     pub fn admit(&self, thread_id: &str) -> Result<Ticket, SupervisorError> {
@@ -378,6 +392,13 @@ impl Supervisor {
         if mode == super::super::goat_port::CellMode::Screen && self.is_emergency_stopped() {
             return Err(SupervisorError::EmergencyStopped);
         }
+        // Strict single global lock order (deadlock-free DAG + preserves `admit()` FIFO order):
+        //   1. `self.slots` (cap 4, queued in admission order by `admit()`)
+        //   2. `self.concurrency_gate` (`ExecutionLane::Screen` cap 1 for `Screen` when
+        //      `single_screen_exclusion` is enabled; `ExecutionLane::NonScreen` cap 4 for `Code`).
+        // Because every task acquires `self.slots` BEFORE `concurrency_gate` and never acquires
+        // `self.slots` while holding a lane permit, AB-BA deadlock is impossible under any mix of
+        // concurrent `Screen` and `Code` tickets or reverse-polled FIFO admissions.
         let (permit, waited) = match &mut ticket.slot {
             Slot::Ready(permit) => (permit.take().expect("ticket used once"), false),
             Slot::Waiting(acquire) => {
@@ -388,6 +409,33 @@ impl Supervisor {
                 (permit, true)
             }
         };
+        let _lane_permit =
+            if self.single_screen_exclusion && mode == super::super::goat_port::CellMode::Screen {
+                let screen_permit = self
+                    .concurrency_gate
+                    .acquire_cancellable(
+                        goat2_host_kit::exec_concurrency::ExecutionLane::Screen,
+                        &mut ticket.cancel,
+                    )
+                    .await
+                    .map_err(|_| cancel_error())?;
+                if self.is_emergency_stopped() {
+                    return Err(SupervisorError::EmergencyStopped);
+                }
+                Some(screen_permit)
+            } else if mode == super::super::goat_port::CellMode::Code {
+                let ns_permit = self
+                    .concurrency_gate
+                    .acquire_cancellable(
+                        goat2_host_kit::exec_concurrency::ExecutionLane::NonScreen,
+                        &mut ticket.cancel,
+                    )
+                    .await
+                    .map_err(|_| cancel_error())?;
+                Some(ns_permit)
+            } else {
+                None
+            };
         ticket.thread.state.lock().unwrap().reserved = true;
         if ticket.cancel.has_changed().unwrap_or(true) {
             return Err(cancel_error());

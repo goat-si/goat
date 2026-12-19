@@ -279,18 +279,6 @@
     <string name="media_studio_asset_preview">Pré-visualização do ativo</string>
     <string name="media_studio_delete_asset">Excluir ativo</string>
 
-    <!-- Live View -->
-    <string name="live_view_title">Visualização ao vivo</string>
-    <string name="live_view_badge_live">Ao vivo</string>
-    <string name="live_view_take_control">Assumir controle</string>
-    <string name="live_view_emergency_stop">Parada de emergência</string>
-    <string name="live_view_forward">Avançar</string>
-    <string name="live_view_access_on_machine">Acesso ao vivo em %1$s</string>
-    <string name="live_view_controlling_target">Controlando %1$s</string>
-    <string name="live_view_not_enabled">O controle ao vivo não está ativado neste host.</string>
-    <string name="live_view_release">Liberar</string>
-    <string name="live_view_redacted_input">Entrada ocultada</string>
-
     <!-- Settings -->
     <string name="settings_title">Configurações</string>
     <string name="settings_appearance">Aparência</string>

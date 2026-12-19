@@ -15,6 +15,13 @@ public enum WorkspaceGlassChrome {
     public static let shadowRadius: CGFloat = 16
     public static let shadowYOffset: CGFloat = 8
 
+    /// Tint of the dock's Liquid Glass: RN's dock is an opaque `bg-card` panel (`WorkspaceMuseDock.tsx:193-195`),
+    /// so the glass is tinted with the card colour strongly enough that content behind it stays unreadable and
+    /// the dock reads the same over an empty list and over scrolling cards.
+    public static func dockTint(for palette: GoatColorPalette) -> Color {
+        palette.card.color.opacity(RNWorkspaceSurfaces.isDark(palette) ? 0.72 : 0.74)
+    }
+
     /// Theme tint laid over the frosted material so labels keep their contrast on any content.
     public static func fallbackTint(for palette: GoatColorPalette) -> Color {
         palette.card.color.opacity(RNWorkspaceSurfaces.isDark(palette) ? 0.72 : 0.74)
@@ -62,17 +69,27 @@ public struct WorkspaceGlassGroup<Content: View>: View {
 extension View {
     /// Floating glass surface for chrome that sits above content.
     /// `interactive` marks tappable pills and buttons (iOS 26 `.regular.interactive()`).
+    /// `tint` and `hairline` are for the dock only: a tinted glass with RN's `border-border` hairline.
     @ViewBuilder
     public func workspaceFloatingGlass<S: InsettableShape>(
         _ palette: GoatColorPalette,
         in shape: S,
         interactive: Bool = false,
-        elevated: Bool = true
+        elevated: Bool = true,
+        tint: Color? = nil,
+        hairline: Bool = false
     ) -> some View {
         #if os(iOS)
         if #available(iOS 26.0, *) {
+            let glass: Glass = interactive ? .regular.interactive() : .regular
             self
-                .glassEffect(interactive ? .regular.interactive() : .regular, in: shape)
+                .glassEffect(tint.map { glass.tint($0) } ?? glass, in: shape)
+                .overlay {
+                    if hairline {
+                        shape.strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+                            .allowsHitTesting(false)
+                    }
+                }
                 .shadow(
                     color: Color.black.opacity(elevated ? WorkspaceGlassChrome.shadowOpacity(for: palette) : 0),
                     radius: elevated ? WorkspaceGlassChrome.shadowRadius : 0,

@@ -207,6 +207,7 @@ fn sqlite_persistence_survives_drop_and_reopen_without_leaking_secret() {
         let req2 = CreateTaskRequest {
             gate_script: None,
             gate_timeout_ms: None,
+            webhook_routing: None,
             project_id: "proj_a".to_owned(),
             title: "GitHub PR hook".to_owned(),
             prompt: "Review PR payload".to_owned(),
@@ -511,6 +512,7 @@ fn webhook_deliveries_ordered_newest_first_and_cascade_deleted() {
         .create_task(CreateTaskRequest {
             gate_script: None,
             gate_timeout_ms: None,
+            webhook_routing: None,
             project_id: "proj_wh".to_owned(),
             title: "Webhook Listener".to_owned(),
             prompt: "Handle event".to_owned(),

@@ -158,6 +158,7 @@ pub fn initial(
         queue_held: false,
         queue_revision: None,
         pre_compaction_recommended: false,
+        cache_keep_warm: None,
         can_promote_to_steer: None,
         active_background_processes: None,
     };

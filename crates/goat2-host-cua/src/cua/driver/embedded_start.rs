@@ -18,7 +18,7 @@ impl CuaDriver {
         let (_, manifest_sha) = launch
             .write_capability_manifest(manifest_text)
             .map_err(|e| CuaError::Start(format!("writing the capability manifest: {e}")))?;
-        let endpoint = prepare_daemon_endpoint(&launch.state_dir)
+        let (endpoint, _endpoint_dir_lock) = prepare_daemon_endpoint_locked(&launch.state_dir)
             .map_err(|e| CuaError::Start(format!("preparing embedded daemon endpoint: {e}")))?;
         #[cfg(not(target_os = "linux"))]
         let env = launch.environment_with_extra(std::env::vars(), extra_env);

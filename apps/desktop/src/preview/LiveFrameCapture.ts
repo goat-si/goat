@@ -6,6 +6,7 @@
 // session is needed (DevTools may be open) and a sign-in page, a busy portal or a cross-origin frame never turns the
 // view private.
 import { CapturePageTimeoutError, isPreviewOperationError, PreviewOperationError, PreviewWebContentsNotFoundError } from "./ManagerErrors.ts";
+import { captureWithExponentialBackoff } from "./captureBackoff.ts";
 import type { ControlSessions } from "./ControlSession.ts";
 import type { PreviewPort } from "./previewPort.ts";
 import { readJpegDimensions, type Screencast } from "./Screencast.ts";
@@ -126,19 +127,34 @@ export const createLiveFrameCapture = (deps: {
     return Math.min(fixedMs, left);
   };
 
-  /** One wc.capturePage attempt (works with DevTools open); an empty image is a failed attempt. */
+  /** wc.capturePage with bounded exponential backoff on transient Viz/empty failures (works with DevTools open). */
   const capturePageOnce = async (tabId: string, wc: Electron.WebContents, deadlineAt: number | undefined): Promise<LiveImage> => {
     const operation = "liveFrame.capturePage";
-    const image = (await bounded(
-      () => wc.capturePage().catch((cause: unknown) => Promise.reject(new PreviewOperationError({ operation, tabId, webContentsId: wc.id, cause }))),
-      budget(LIVE_CAPTURE_ATTEMPT_TIMEOUT_MS, deadlineAt, timedOut(operation, tabId, wc)),
-      timedOut(operation, tabId, wc),
-    )) as LiveImage;
-    if (wc.isDestroyed()) throw new PreviewWebContentsNotFoundError({ tabId, webContentsId: wc.id });
-    if (image.isEmpty?.() === true) {
-      throw new PreviewOperationError({ operation, tabId, webContentsId: wc.id, cause: new Error("capturePage returned an empty image") });
-    }
-    return image;
+    return captureWithExponentialBackoff(
+      async () => {
+        const image = (await bounded(
+          () => wc.capturePage().catch((cause: unknown) => Promise.reject(new PreviewOperationError({ operation, tabId, webContentsId: wc.id, cause }))),
+          budget(LIVE_CAPTURE_ATTEMPT_TIMEOUT_MS, deadlineAt, timedOut(operation, tabId, wc)),
+          timedOut(operation, tabId, wc),
+        )) as LiveImage;
+        if (wc.isDestroyed()) throw new PreviewWebContentsNotFoundError({ tabId, webContentsId: wc.id });
+        if (image.isEmpty?.() === true) {
+          throw new PreviewOperationError({ operation, tabId, webContentsId: wc.id, cause: new Error("capturePage returned an empty image") });
+        }
+        return image;
+      },
+      {
+        maxAttempts: 2,
+        baseDelayMs: 60,
+        maxDelayMs: 240,
+        shouldRetry: (error) =>
+          !wc.isDestroyed() &&
+          isPreviewOperationError(error) &&
+          !(error.cause instanceof CapturePageTimeoutError) &&
+          (deadlineAt === undefined || deadlineAt - deadlineClock() > 150),
+        sleep: (ms) => new Promise((resolve) => { port.setTimeout(resolve, ms); }),
+      },
+    );
   };
 
   /** Page.captureScreenshot through the tab's control session (hidden popups, or a guest capturePage cannot serve). */

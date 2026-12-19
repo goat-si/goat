@@ -279,18 +279,6 @@
     <string name="media_studio_asset_preview">Asset Preview</string>
     <string name="media_studio_delete_asset">Delete Asset</string>
 
-    <!-- Live View -->
-    <string name="live_view_title">Live View</string>
-    <string name="live_view_badge_live">Live</string>
-    <string name="live_view_take_control">Take control</string>
-    <string name="live_view_emergency_stop">Emergency stop</string>
-    <string name="live_view_forward">Forward</string>
-    <string name="live_view_access_on_machine">Live access on %1$s</string>
-    <string name="live_view_controlling_target">Controlling %1$s</string>
-    <string name="live_view_not_enabled">Live control is not enabled on this host.</string>
-    <string name="live_view_release">Release</string>
-    <string name="live_view_redacted_input">Redacted Input</string>
-
     <!-- Settings -->
     <string name="settings_title">Settings</string>
     <string name="settings_appearance">Appearance</string>
