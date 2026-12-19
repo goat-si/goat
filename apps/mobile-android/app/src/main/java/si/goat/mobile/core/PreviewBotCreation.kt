@@ -18,7 +18,14 @@ internal class PreviewBotCreation {
         return upload(Base64.decode(PREVIEW_PNG), "image/png")
     }
     fun upload(bytes: ByteArray, mimeType: String): String {
-        require(bytes.isNotEmpty() && mimeType.startsWith("image/")) { "Could not read the selected photo." }
+        val valid = when (mimeType.lowercase()) {
+            "image/png" -> bytes.size >= 8 && bytes.take(8) == listOf(-119, 80, 78, 71, 13, 10, 26, 10).map(Int::toByte)
+            "image/jpeg", "image/jpg" -> bytes.size >= 3 && bytes[0] == 0xff.toByte() && bytes[1] == 0xd8.toByte() && bytes[2] == 0xff.toByte()
+            "image/gif" -> bytes.size >= 6 && String(bytes, 0, 3, Charsets.US_ASCII) == "GIF"
+            "image/webp" -> bytes.size >= 12 && String(bytes, 0, 4, Charsets.US_ASCII) == "RIFF" && String(bytes, 8, 4, Charsets.US_ASCII) == "WEBP"
+            else -> false
+        }
+        require(valid) { "Could not read the selected photo." }
         val id = "preview-avatar:${UUID.randomUUID()}"
         synchronized(images) { images[id] = bytes.copyOf() }
         return id

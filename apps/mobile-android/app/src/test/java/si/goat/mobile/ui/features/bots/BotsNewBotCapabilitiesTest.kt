@@ -33,7 +33,7 @@ class BotsNewBotCapabilitiesTest {
     @Test fun previewUploadsAndRetrievesImageBytes() = runTest {
         val client = PreviewGoatCoreClient()
         val environment = client.botRoster.value.environmentId!!
-        val bytes = byteArrayOf(1, 2, 3, 4)
+        val bytes = client.botAvatarImage(environment, client.generateBotAvatar(environment, "A helper"))
         val url = client.uploadBotAvatar(environment, bytes, "image/png")
         assertArrayEquals(bytes, client.botAvatarImage(environment, url))
     }
