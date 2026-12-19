@@ -202,11 +202,11 @@ struct SettingsProjectOverviewTests {
             )
         ]
         let loadedThreads = [
-            SettingsProjectOverviewThread(environmentID: "studio", projectID: "p1", isSubagent: false, isSideChat: false, settledAtMs: 500),
-            SettingsProjectOverviewThread(environmentID: "studio", projectID: "p1", isSubagent: false, isSideChat: true, settledAtMs: 500),
-            SettingsProjectOverviewThread(environmentID: "studio", projectID: "p1", isSubagent: false, isSideChat: false, settledAtMs: 1_500),
+            SettingsProjectOverviewThread(environmentID: "studio", projectID: "p1", isSubagent: false, isSideChat: false, settledOverride: "settled", settledAtMs: 500),
+            SettingsProjectOverviewThread(environmentID: "studio", projectID: "p1", isSubagent: false, isSideChat: true, settledOverride: "settled", settledAtMs: 500),
+            SettingsProjectOverviewThread(environmentID: "studio", projectID: "p1", isSubagent: false, isSideChat: false, settledOverride: "settled", settledAtMs: 1_500),
         ]
-        // 5 total - 1 sideChat = 4 listed older settled; 1 non-sideChat loaded thread has settledAtMs < 1000 => 3 unloaded.
+        // 5 total - 1 sideChat = 4 listed older settled; 1 non-sideChat settled top-level thread has settledAtMs < 1000 => 3 unloaded.
         #expect(readUnloadedListedThreadCount(members: [member], threads: loadedThreads, olderSettledByEnvironment: exactTotals) == .known(3))
     }
 
@@ -230,8 +230,10 @@ struct SettingsProjectOverviewTests {
 
         // Reviewer's example: 1 unloaded top-level thread + 1 loaded old subagent => expect 1 (not 0).
         let oldSubagent = SettingsProjectOverviewThread(
-            environmentID: "studio", projectID: "p1", isSubagent: true, isSideChat: false, settledAtMs: 500
+            environmentID: "studio", projectID: "p1", isSubagent: true, isSideChat: false,
+            settledOverride: "settled", settledAtMs: 500
         )
+        #expect(!isOlderSettledThreadShell(oldSubagent, beforeMs: 1_000))
         let subagentUnloaded = readUnloadedListedThreadCount(
             members: [member], threads: [oldSubagent], olderSettledByEnvironment: oneUnloaded
         )
@@ -243,14 +245,33 @@ struct SettingsProjectOverviewTests {
         #expect(subagentPlan.threadCount == 1)
         #expect(subagentPlan.confirmationMessage.hasPrefix("Remove project \"goat\" and delete its 1 thread?"))
 
-        // Non-settled old thread (settledAtMs < beforeMs, without settledOverride == "settled") is not subtracted.
-        let nonSettledOldThread = SettingsProjectOverviewThread(
-            environmentID: "studio", projectID: "p1", isSubagent: false, isSideChat: false, settledAtMs: 500
+        // Non-settled old threads (settledAtMs < beforeMs, settledOverride nil or "active") are not subtracted.
+        let unsetOverrideOldThread = SettingsProjectOverviewThread(
+            environmentID: "studio", projectID: "p1", isSubagent: false, isSideChat: false,
+            settledOverride: nil, settledAtMs: 500
         )
+        let activeOverrideOldThread = SettingsProjectOverviewThread(
+            environmentID: "studio", projectID: "p1", isSubagent: false, isSideChat: false,
+            settledOverride: "active", settledAtMs: 500
+        )
+        #expect(!isOlderSettledThreadShell(unsetOverrideOldThread, beforeMs: 1_000))
+        #expect(!isOlderSettledThreadShell(activeOverrideOldThread, beforeMs: 1_000))
         let nonSettledUnloaded = readUnloadedListedThreadCount(
-            members: [member], threads: [nonSettledOldThread], olderSettledByEnvironment: oneUnloaded
+            members: [member],
+            threads: [unsetOverrideOldThread, activeOverrideOldThread],
+            olderSettledByEnvironment: oneUnloaded
         )
         #expect(nonSettledUnloaded == .known(1))
+
+        // A settled top-level old thread IS subtracted.
+        let settledOldThread = SettingsProjectOverviewThread(
+            environmentID: "studio", projectID: "p1", isSubagent: false, isSideChat: false,
+            settledOverride: "settled", settledAtMs: 500
+        )
+        #expect(isOlderSettledThreadShell(settledOldThread, beforeMs: 1_000))
+        #expect(readUnloadedListedThreadCount(
+            members: [member], threads: [settledOldThread], olderSettledByEnvironment: oneUnloaded
+        ) == .known(0))
 
         // Unknown-count wording when the host gives no older-settled count.
         let missingCount = readUnloadedListedThreadCount(

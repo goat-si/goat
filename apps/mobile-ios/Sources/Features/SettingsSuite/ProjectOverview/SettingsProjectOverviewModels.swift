@@ -6,6 +6,7 @@ import Foundation
 // - packages/client-runtime/src/state/projectGrouping.ts:235-296
 // - packages/client-runtime/src/state/projectRemoval.ts:15-31,53-82
 // - packages/client-runtime/src/state/olderSettledThreads.ts:193-220
+// - packages/contracts/src/orchestrationV2OlderSettled.ts:9-19
 // - apps/mobile/src/state/olderSettledShelf.ts:105-139
 // - packages/shared/src/projectScripts.ts:20-73,103-110
 
@@ -226,6 +227,8 @@ public struct SettingsProjectOverviewThread: Sendable, Equatable {
     public var projectID: String
     public var isSubagent: Bool
     public var isSideChat: Bool
+    /// Mirrors RN `OrchestrationV2ThreadShell.settledOverride` (`"settled"`, `"active"`, or `nil`).
+    public var settledOverride: String?
     /// Milliseconds since epoch when the thread settled; nil while active/unsettled.
     public var settledAtMs: Int64?
 
@@ -234,12 +237,14 @@ public struct SettingsProjectOverviewThread: Sendable, Equatable {
         projectID: String,
         isSubagent: Bool = false,
         isSideChat: Bool = false,
+        settledOverride: String? = nil,
         settledAtMs: Int64? = nil
     ) {
         self.environmentID = environmentID
         self.projectID = projectID
         self.isSubagent = isSubagent
         self.isSideChat = isSideChat
+        self.settledOverride = settledOverride
         self.settledAtMs = settledAtMs
     }
 
@@ -387,6 +392,19 @@ public func deriveProjectGroupLabel(
     return representative.title
 }
 
+/// RN `isOlderSettledThreadShell` (packages/contracts/src/orchestrationV2OlderSettled.ts:9-19).
+public func isOlderSettledThreadShell(
+    _ thread: SettingsProjectOverviewThread,
+    beforeMs: Int64
+) -> Bool {
+    guard !thread.isSubagent,
+          thread.settledOverride == "settled",
+          let settledAtMs = thread.settledAtMs else {
+        return false
+    }
+    return settledAtMs < beforeMs
+}
+
 /// RN `readUnloadedListedThreadCount` / `unloadedListedOlderSettledCount`
 /// (apps/mobile/src/state/olderSettledShelf.ts:105-139, packages/client-runtime/src/state/olderSettledThreads.ts:193-220).
 /// Returns `.unknown` whenever older-settled data is missing or lacks side-chat breakdown for a non-zero total (P15C-08).
@@ -413,7 +431,7 @@ public func readUnloadedListedThreadCount(
             unloaded += max(0, total - sideChats)
         }
         for thread in threads where thread.environmentID == environmentID && projectIDs.contains(thread.projectID) {
-            if !thread.isSideChat, let settledAtMs = thread.settledAtMs, settledAtMs < older.beforeMs {
+            if !thread.isSideChat && isOlderSettledThreadShell(thread, beforeMs: older.beforeMs) {
                 unloaded -= 1
             }
         }
