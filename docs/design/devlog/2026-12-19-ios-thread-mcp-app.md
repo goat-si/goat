@@ -240,3 +240,8 @@ Follow-up `27c08c37264` addresses the unmount limitation above: initialized host
 `ui/resource-teardown` before disposal on disappearance or pool eviction. The red-first build reported missing
 `teardownWithoutWaiting`; the new host test passes. The final warnings-as-errors build exited 0 and the same
 filtered suites executed 77 tests with 0 failures. NOT RUN: delivery of the best-effort request to a live WKWebView.
+
+Follow-up `e1e6b8e25af` binds tool, link, resource and download actions to the active document across awaits.
+Red first: `testToolCannotRunAfterDocumentChangesDuringConfirmation` failed because the old document still
+called the tool; after the fix it and the corresponding link test pass. The final warnings-as-errors build
+exited 0 and the filtered suites ran 79 tests with 0 failures. The NOT RUN items above still apply.
