@@ -20,6 +20,17 @@ public struct GoatCoreLegacyMemoryCapacityExceeded: Codable, Equatable, Sendable
     public let current: Int
     public let limit: Int
     public let reclaimable: Int
+    // packages/contracts/src/memory.ts:783-830.
+    var isValid: Bool {
+        let dimensions: Set<String> = ["body", "user_items", "project_items", "thread_summaries", "thread_items",
+            "space_live_items", "environment_live_items", "live_payload_bytes", "history", "import_session_items",
+            "import_session_bytes", "import_live_items", "import_live_bytes", "import_source_items", "import_aliases",
+            "import_digests", "permanent_metadata", "lifetime_ids", "receipts", "log_tail_rows", "log_tail_bytes",
+            "work_items", "work_bytes", "report_items", "report_bytes", "relay_environment", "relay_hub", "members",
+            "checkpoint_handles", "checkpoint_staging", "derived_cache", "fts_indexed_text", "fts_admission_brake",
+            "import_lineage_records", "import_lineage_bytes", "dependencies", "payload_bytes"]
+        return code == "capacity_exceeded" && dimensions.contains(dimension) && current >= 0 && limit > 0 && reclaimable >= 0
+    }
 }
 
 public struct GoatCoreLegacyMemoryForgetExpansion: Codable, Equatable, Sendable {
@@ -60,8 +71,7 @@ public struct GoatCoreLegacyMemoryMutationReceipt: Codable, Equatable, Sendable 
         ["accepted", "noop", "conflicted", "deleted", "rejected"].contains(outcome) &&
         ((outcome == "rejected") == (failureCode != nil)) &&
         ((failureCode == "capacity_exceeded") == (capacity != nil)) &&
-        (capacity == nil || (capacity?.code == "capacity_exceeded" && (capacity?.current ?? -1) >= 0 &&
-            (capacity?.limit ?? 0) > 0 && (capacity?.reclaimable ?? -1) >= 0))
+        (capacity == nil || capacity?.isValid == true)
     }
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
