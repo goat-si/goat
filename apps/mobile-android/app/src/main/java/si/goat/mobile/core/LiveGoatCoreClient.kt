@@ -106,6 +106,9 @@ class LiveGoatCoreClient(
             secretStore = secretStore,
             onPairingState = { _pairingState.value = it },
             onHostPaired = { host ->
+                // A native (re-)pairing replaces any unusable migrated key for this machine.
+                phoneKeyProblems.remove(host.environmentId)
+                runtime.clearUserDisconnected(host.environmentId)
                 runtime.activeEnvironmentId = host.environmentId
                 runtime.rebuildHostList()
             },

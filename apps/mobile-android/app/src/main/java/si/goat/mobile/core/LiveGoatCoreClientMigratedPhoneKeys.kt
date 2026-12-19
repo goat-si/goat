@@ -6,9 +6,9 @@ import si.goat.mobile.cutover.SecureSecretStore
 
 /**
  * Raised when a machine restored from the RN app cannot be dialed with its own migrated Noise key
- * (the key is missing, or the stored reference is not a Pen key reference). The message names the
- * machine and carries no key material or key reference. Text matches iOS
- * `LiveGoatCoreClientPairing.loadPhoneIdentity(for:)`.
+ * (the key is missing or cannot be read as a Noise key, or the stored reference is not a Pen key
+ * reference). The message names the machine and carries no key material or key reference. Text
+ * matches iOS `LiveGoatCoreClientPairing.loadPhoneIdentity(for:)`.
  */
 internal class MissingMigratedPhoneKeyException(machineLabel: String) :
     IllegalStateException("Missing migrated phone Noise key for '$machineLabel'.")
@@ -33,7 +33,12 @@ internal class MigratedPhoneIdentities(
         synchronized(lock) { identitiesByRef[phoneKeyRef] }?.let { return it }
         val key = secretStore?.getString(phoneKeyRef)?.trim().orEmpty()
         if (key.isEmpty()) throw MissingMigratedPhoneKeyException(machineLabel)
-        val loaded = bridge.identityFromNoiseKey(key)
+        // A corrupt key takes the same recovery path; the bridge error may quote the key, so drop it.
+        val loaded = try {
+            bridge.identityFromNoiseKey(key)
+        } catch (_: Exception) {
+            throw MissingMigratedPhoneKeyException(machineLabel)
+        }
         return synchronized(lock) { identitiesByRef.getOrPut(phoneKeyRef) { loaded } }
     }
 }
