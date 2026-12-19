@@ -1,0 +1,36 @@
+import Foundation
+
+// Preview only. The synthetic body comes from RN memoryNativeHarness.tsx:494-521;
+// the USER.md file shape comes from MemoryV2Screen.test.tsx:290-302.
+private enum PreviewMemoryFixture {
+    static let path = "USER.md"
+    static let content = "Synthetic memory body"
+    static let revision = "00000000-0000-4000-8000-000000000004"
+    static let updatedAt = "2026-10-15T00:00:00.000Z"
+
+    static let file = GoatCoreMemoryFileEntry(
+        path: path, kind: "l1", bytes: content.utf8.count, revision: revision,
+        updatedAt: updatedAt, synced: true, virtualMerged: false, hasConflict: false,
+        title: "User Profile"
+    )
+
+    static let document = GoatCoreMemoryFileDocument(
+        path: path, kind: "l1", content: content, revision: revision, bytes: content.utf8.count,
+        updatedAt: updatedAt, synced: true, virtualMerged: false, conflicts: []
+    )
+}
+
+public extension PreviewGoatCoreClient {
+    func loadHostMemorySnapshot(environmentID: String) async throws -> GoatCoreMemorySnapshot {
+        try checkForcedError()
+        return GoatCoreMemorySnapshot(status: nil, files: [PreviewMemoryFixture.file], available: true)
+    }
+
+    func readHostMemoryFile(environmentID: String, path: String) async throws -> GoatCoreMemoryFileDocument {
+        try checkForcedError()
+        guard path == PreviewMemoryFixture.path else {
+            throw GoatCoreError.rpcFailure(message: "Memory file not found: \(path)")
+        }
+        return PreviewMemoryFixture.document
+    }
+}
