@@ -41,14 +41,14 @@ extension LiveGoatCoreClient {
             environmentID: envID,
             botID: botID,
             connected: true,
-            writable: envSnap.canOperate,
+            writable: envSnap.canOperate(connected: true),
             selected: selected,
             choices: choices,
-            backupsSupported: envSnap.botModelPolicy,
+            backupsSupported: envSnap.supportsBotModelPolicy,
             fallbacks: fallbacks,
             sessionRouting: nil,
             autoPlacement: nil,
-            settingsWritable: envSnap.canWriteSettings
+            settingsWritable: envSnap.canWriteSettings(connected: true)
         )
     }
 
@@ -76,7 +76,7 @@ extension LiveGoatCoreClient {
     ) async throws {
         let envID = try requireConnectedBotSettingsEnvironment(environmentID)
         let envSnap = frames.botSettings.snapshot(for: envID)
-        if envSnap.hostStatusReceived && !envSnap.botModelPolicy {
+        if envSnap.hostStatusReceived && !envSnap.supportsBotModelPolicy {
             throw GoatCoreError.rpcFailure(message: "This host does not support backup bot models.")
         }
         let wireFallbacks: [[String: Any]] = fallbacks.map { fallback in
@@ -150,8 +150,8 @@ extension LiveGoatCoreClient {
             environmentID: environmentID,
             computer: computer,
             connected: connected,
-            canWrite: envSnap.canWriteSettings,
-            canOperate: envSnap.canOperate,
+            canWrite: envSnap.canWriteSettings(connected: connected),
+            canOperate: envSnap.canOperate(connected: connected),
             discordTokenConfigured: discordConfigured,
             settings: settings,
             audit: audit
@@ -163,7 +163,7 @@ extension LiveGoatCoreClient {
         settings: SettingsBotProactiveSettings
     ) async throws {
         let envID = try requireConnectedBotSettingsEnvironment(environmentID)
-        guard frames.botSettings.snapshot(for: envID).canWriteSettings else {
+        guard frames.botSettings.snapshot(for: envID).canWriteSettings(connected: true) else {
             throw GoatCoreError.rpcFailure(message: "Permission required to save proactive settings.")
         }
         _ = try await performCanonicalRPC(

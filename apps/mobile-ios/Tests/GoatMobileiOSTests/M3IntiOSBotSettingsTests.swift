@@ -43,18 +43,27 @@ final class M3IntiOSBotSettingsTests: XCTestCase {
             "label": label,
             "phoneId": "phone-1",
         ]
+        var caps: [String] = []
+        if hostMemory { caps.append("host_memory") }
+        if botModelPolicy { caps.append("bot_model_policy/1") }
+        helloObj["hello"] = ["capabilities": caps]
         if let scopes { helloObj["scopes"] = scopes }
         bridge.emitInboundFrame(environmentID: envID, socketID: socketID, rawJSON: encode(helloObj))
 
-        let statusObj: [String: Any] = [
+        var statusObj: [String: Any] = [
             "type": "host_status",
             "subId": "sub-hs",
             "botChannels": botChannels,
             "slackChannel": slackChannel,
             "botModelPolicy": botModelPolicy,
-            "hostMemory": hostMemory,
-            "poolBrain": poolBrain,
         ]
+        if poolBrain {
+            statusObj["poolBrain"] = [
+                "machine": ["nodeId": envID, "name": label],
+                "primarySet": true,
+                "primary": ["nodeId": envID, "name": label],
+            ]
+        }
         bridge.emitInboundFrame(environmentID: envID, socketID: socketID, rawJSON: encode(statusObj))
         return (client, bridge, store)
     }
@@ -276,11 +285,11 @@ final class M3IntiOSBotSettingsTests: XCTestCase {
         bridge.penHttpRequestHandler = { req in
             switch req.path {
             case "/api/media-gen/capabilities":
-                return PenHttpUploadResponse(status: 200, contentType: "application/json", body: #"{"providers":[{"id":"openai","enabled":true,"configured":true,"imageModels":["gpt-image-1"]}]}"#)
+                return PenHttpUploadResponse(status: 200, contentType: "application/json", body: #"{"models":[{"provider":"openai","modelId":"gpt-image-1","kind":"image","configured":true,"operations":["generate_image"]},{"provider":"openai","modelId":"unconfigured","kind":"image","configured":false,"operations":["generate_image"]},{"provider":"openai","modelId":"tts-1","kind":"audio","configured":true,"operations":["generate_audio"]}]}"#)
             case "/api/media-gen/generate-image":
                 return PenHttpUploadResponse(status: 200, contentType: "application/json", body: #"{"libraryItemId":"lib-1"}"#)
             case let p where p.hasPrefix("/api/media-gen/library"):
-                return PenHttpUploadResponse(status: 200, contentType: "application/json", body: #"{"items":[{"id":"lib-1","thumbUrl":"/api/media-gen/files/lib-1.png"}]}"#)
+                return PenHttpUploadResponse(status: 200, contentType: "application/json", body: #"{"items":[{"id":"lib-1","thumbUrl":"/api/media-gen/file/lib-1.png"}]}"#)
             case "/api/bots/avatars/from-media":
                 return PenHttpUploadResponse(status: 200, contentType: "application/json", body: #"{"avatarPath":"/api/bots/avatars/av_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png","mimeType":"image/png","sizeBytes":42}"#)
             default:
@@ -393,5 +402,106 @@ final class M3IntiOSBotSettingsTests: XCTestCase {
         let home = try await unlocked.coreClient.loadBotSettingsHome()
         XCTAssertTrue(home.supported, "DeferredLiveGoatCoreClient must forward loadBotSettingsHome to LiveGoatCoreClient")
         XCTAssertEqual(home.homeID, "env-1")
+    }
+
+    func testC4SecurityScopesFailClosedOAuthUrlValidationAvatarPathsAndP2Fixes() async throws {
+        // 1. Before phone_hello and on null/malformed scopes, canWriteSettings / canOperate fail closed.
+        let bridge = FakeNativeClientBridge()
+        bridge.rpcResponder = { _, _ in (true, "{}", nil) }
+        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
+        store.savePairedMachines([
+            PersistedPairedMachineRecord(
+                environmentID: "env-sec", nodeID: "env-sec", displayName: "Sec Mac",
+                remoteNoisePubB64: Data(repeating: 0x55, count: 32).base64EncodedString(),
+                relays: ["wss://158-180-76-7.sslip.io"], direct: [], hostAddress: "", routeKindRaw: "pen_relay"
+            )
+        ])
+        let client = LiveGoatCoreClient(bridge: bridge, machineStore: store, enableNetworkMonitor: false)
+        _ = try await client.loadWorkspaceSnapshot()
+        let sock = bridge.openedSockets.first?.socketID ?? "sock-env-sec"
+
+        // Pre-phone_hello must fail closed even though socket is online.
+        let preHelloHome = try await client.loadBotSettingsHome()
+        XCTAssertEqual(preHelloHome.targets.first?.writable, false)
+        let preHelloProactive = try await client.loadSettingsBotProactive(environmentID: "env-sec")
+        XCTAssertFalse(preHelloProactive.canWrite)
+        XCTAssertFalse(preHelloProactive.canOperate)
+
+        // Malformed `"scopes": null` must fail closed (not treat as legacy nil).
+        bridge.emitInboundFrame(
+            environmentID: "env-sec", socketID: sock,
+            rawJSON: #"{"type":"phone_hello","environmentId":"env-sec","label":"Sec Mac","scopes":null,"hello":{"capabilities":["host_memory"]}}"#
+        )
+        let nullScopesHome = try await client.loadBotSettingsHome()
+        XCTAssertEqual(nullScopesHome.targets.first?.writable, false)
+
+        // Valid scopes + settings with explicit `"machine": null` and `"settingsReadIssue": null` must apply.
+        bridge.emitInboundFrame(
+            environmentID: "env-sec", socketID: sock,
+            rawJSON: #"{"type":"phone_hello","environmentId":"env-sec","label":"Sec Mac","scopes":["settings:write","orchestration:operate"],"hello":{"capabilities":["host_memory","bot_model_policy/1"]}}"#
+        )
+        bridge.emitInboundFrame(
+            environmentID: "env-sec", socketID: sock,
+            rawJSON: #"{"type":"settings","subId":"s","machine":null,"settingsReadIssue":null,"settings":{"goatBotAlerts":"off"}}"#
+        )
+        let alerts = try await client.loadBotAlertSettings()
+        XCTAssertEqual(alerts.first?.writable, true)
+        XCTAssertEqual(alerts.first?.alerts, .off)
+
+        // fleet_delta with `"homeNodeId": null` clears cached fleetHomeNodeID (P2 #2).
+        bridge.emitInboundFrame(environmentID: "env-sec", socketID: sock, rawJSON: #"{"type":"fleet","homeNodeId":"env-sec"}"#)
+        bridge.emitInboundFrame(environmentID: "env-sec", socketID: sock, rawJSON: #"{"type":"fleet_delta","homeNodeId":null}"#)
+        XCTAssertNil(client.frames.botSettings.snapshot(for: "env-sec").fleetHomeNodeID)
+
+        // 2. OAuth & Telegram deep-link URL validation (Finding #5).
+        XCTAssertNotNil(LiveGoatCoreClient.validatedBotChannelOAuthURL("https://slack.com/oauth/v2/authorize", platform: .slack))
+        XCTAssertNil(LiveGoatCoreClient.validatedBotChannelOAuthURL("http://slack.com/oauth", platform: .slack))
+        XCTAssertNil(LiveGoatCoreClient.validatedBotChannelOAuthURL("javascript:alert(1)", platform: .slack))
+        XCTAssertNil(LiveGoatCoreClient.validatedBotChannelOAuthURL("https://user:pass@slack.com/oauth", platform: .slack))
+        XCTAssertNotNil(LiveGoatCoreClient.validatedBotChannelOAuthURL("tg://resolve?domain=goat", platform: .telegram))
+        XCTAssertNotNil(LiveGoatCoreClient.validatedBotChannelOAuthURL("https://t.me/goat_bot?start=1", platform: .telegram))
+        XCTAssertNil(LiveGoatCoreClient.validatedBotChannelOAuthURL("https://evil.example/goat", platform: .telegram))
+        XCTAssertNil(LiveGoatCoreClient.validatedTelegramDeepLinkURL("tg://user@resolve?domain=goat"))
+
+        // 3. Avatar path validation (Finding #7 + P2 #4).
+        XCTAssertTrue(LiveGoatCoreClient.isValidBotAvatarPath("/api/bots/avatars/av_0123456789abcdef0123456789abcdef.png"))
+        XCTAssertFalse(LiveGoatCoreClient.isValidBotAvatarPath("/api/bots/avatars/not-valid.png"))
+        for badPath in [
+            "/api/media-gen/capabilities",
+            "/api/media-gen/library?kind=image",
+            "/api/media-gen/file/tok#frag",
+            "/api/bots/avatars//evil.png",
+            "/api/bots/avatars/%2e%2e/secret",
+            "/api/media-gen/file/a%2fb",
+        ] {
+            do {
+                _ = try await client.loadSettingsBotAvatar(environmentID: "env-sec", path: badPath)
+                XCTFail("Bad avatar path must fail closed: \(badPath)")
+            } catch {}
+        }
+
+        // 4. Nested error message on avatar upload (P2 #3) & transient list_bots failure never clobbers BotFace (P2 #1).
+        bridge.penHttpBinaryUploadHandler = { _, _ in
+            PenHttpUploadResponse(status: 413, contentType: "application/json", body: #"{"error":{"message":"Avatar exceeds 2 MB limit"}}"#)
+        }
+        do {
+            _ = try await client.uploadSettingsBotAvatar(environmentID: "env-sec", data: Data([1, 2]), mimeType: "image/png")
+            XCTFail("Expected upload error")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("Avatar exceeds 2 MB limit"))
+        }
+
+        bridge.rpcResponder = { method, _ in
+            if method == "list_bots" { return (false, nil, "temporary timeout") }
+            return (true, "{}", nil)
+        }
+        do {
+            try await client.saveSettingsBotProfile(
+                environmentID: "env-sec", botID: "goat",
+                update: .init(name: nil, avatarImageURL: nil, colorChanged: true, color: "cobalt")
+            )
+            XCTFail("saveSettingsBotProfile must throw when list_bots fails instead of clobbering BotFace")
+        } catch {}
+        XCTAssertFalse(bridge.recordedRPCs.contains(where: { $0.method == "update_bot" }))
     }
 }

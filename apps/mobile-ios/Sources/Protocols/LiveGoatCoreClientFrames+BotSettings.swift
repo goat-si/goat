@@ -5,13 +5,17 @@ import Foundation
 /// for `LiveGoatCoreClient`'s `GoatCoreBotSettingsCalling` implementation.
 final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
     struct EnvironmentSnapshot: Sendable {
+        var phoneHelloReceived = false
         var scopes: Set<String>?
         var hostStatusReceived = false
         var botChannels = false
         var slackChannel = false
         var botModelPolicy = false
+        var helloBotModelPolicy = false
         var hostMemory = false
-        var poolBrain = false
+        var poolBrainSupported = false
+        var poolBrainPrimarySet: Bool?
+        var poolBrainPrimaryNodeID: String?
         var settingsReadIssuePresent = false
         var goatBotAlerts: SettingsBotAlertChoice = .needsYou
         var proactiveSettings: SettingsBotProactiveSettings?
@@ -19,13 +23,18 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
         var fleetHomeNodeID: String?
         var modelChoices: [SettingsBotModelChoice] = []
 
-        var canWriteSettings: Bool {
-            if settingsReadIssuePresent { return false }
+        var supportsBotModelPolicy: Bool {
+            botModelPolicy || helloBotModelPolicy
+        }
+
+        func canWriteSettings(connected: Bool) -> Bool {
+            guard connected, phoneHelloReceived, !settingsReadIssuePresent else { return false }
             guard let scopes else { return true }
             return scopes.contains("settings:write")
         }
 
-        var canOperate: Bool {
+        func canOperate(connected: Bool) -> Bool {
+            guard connected, phoneHelloReceived else { return false }
             guard let scopes else { return true }
             return scopes.contains("orchestration:operate")
         }
@@ -72,10 +81,23 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
     func handleFrame(_ frameType: String, root: [String: Any], environmentID: String) -> Bool {
         switch frameType {
         case "phone_hello":
-            let parsedScopes: Set<String>? = (root["scopes"] as? [String]).map(Set.init)
+            let hasScopesKey = root.keys.contains("scopes")
+            let parsedScopes: Set<String>?
+            if hasScopesKey {
+                // Fail closed when `scopes` key is present as null or non-[String].
+                parsedScopes = (root["scopes"] as? [String]).map(Set.init) ?? Set<String>()
+            } else {
+                parsedScopes = nil
+            }
+            let helloObj = root["hello"] as? [String: Any]
+            let rawCaps = (helloObj?["capabilities"] as? [String]) ?? (root["capabilities"] as? [String]) ?? []
+            let caps = Set(rawCaps)
             lock.withLock {
                 var entry = byEnv[environmentID] ?? EnvironmentSnapshot()
+                entry.phoneHelloReceived = true
                 entry.scopes = parsedScopes
+                entry.hostMemory = caps.contains("host_memory")
+                entry.helloBotModelPolicy = caps.contains("bot_model_policy/1")
                 byEnv[environmentID] = entry
             }
             return false
@@ -84,25 +106,29 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
             let botChannels = (root["botChannels"] as? Bool) ?? false
             let slackChannel = (root["slackChannel"] as? Bool) ?? false
             let botModelPolicy = (root["botModelPolicy"] as? Bool) ?? false
-            let hostMemory = (root["hostMemory"] as? Bool) ?? false
-            let poolBrain = (root["poolBrain"] as? Bool) ?? false
+            let poolObj = root["poolBrain"] as? [String: Any]
+            let poolBrainSupported = poolObj != nil
+            let poolBrainPrimarySet = poolObj?["primarySet"] as? Bool
+            let poolBrainPrimaryNodeID = Self.nonEmpty((poolObj?["primary"] as? [String: Any])?["nodeId"])
+                ?? Self.nonEmpty(poolObj?["primary"])
             lock.withLock {
                 var entry = byEnv[environmentID] ?? EnvironmentSnapshot()
                 entry.hostStatusReceived = true
                 entry.botChannels = botChannels
                 entry.slackChannel = slackChannel
                 entry.botModelPolicy = botModelPolicy
-                entry.hostMemory = hostMemory
-                entry.poolBrain = poolBrain
+                entry.poolBrainSupported = poolBrainSupported
+                entry.poolBrainPrimarySet = poolBrainPrimarySet
+                entry.poolBrainPrimaryNodeID = poolBrainPrimaryNodeID
                 byEnv[environmentID] = entry
             }
             return true
 
         case "settings":
-            // Only apply local-host settings frames (remote forwarded settings carry `machine`).
-            if root["machine"] != nil { return false }
+            // Only apply local-host settings frames (remote forwarded settings carry non-null `machine`).
+            if let machine = root["machine"], !(machine is NSNull) { return false }
             let settingsObj = root["settings"] as? [String: Any]
-            let hasReadIssue = root["settingsReadIssue"] != nil
+            let hasReadIssue = root["settingsReadIssue"].map { !($0 is NSNull) } ?? false
             let parsedAlerts = (settingsObj?["goatBotAlerts"] as? String).flatMap(SettingsBotAlertChoice.init(rawValue:))
             let parsedProactive = (settingsObj?["proactiveBot"] as? [String: Any]).map(Self.parseProactiveSettings)
             lock.withLock {
@@ -127,12 +153,19 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
         case "fleet", "fleet_summary", "fleet_delta":
             let snapshotObj = (root["snapshot"] as? [String: Any]) ?? root
             let homeObj = snapshotObj["home"] as? [String: Any]
+            let hasExplicitHomeKey = root.keys.contains("homeNodeId")
             let homeNodeID = Self.nonEmpty(root["homeNodeId"])
                 ?? Self.nonEmpty(homeObj?["nodeId"])
             if let homeNodeID {
                 lock.withLock {
                     var entry = byEnv[environmentID] ?? EnvironmentSnapshot()
                     entry.fleetHomeNodeID = homeNodeID
+                    byEnv[environmentID] = entry
+                }
+            } else if hasExplicitHomeKey {
+                lock.withLock {
+                    var entry = byEnv[environmentID] ?? EnvironmentSnapshot()
+                    entry.fleetHomeNodeID = nil
                     byEnv[environmentID] = entry
                 }
             }

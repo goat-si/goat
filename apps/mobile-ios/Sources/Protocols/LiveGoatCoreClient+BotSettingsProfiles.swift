@@ -31,9 +31,9 @@ extension LiveGoatCoreClient {
         return SettingsBotProfileSnapshot(
             environmentID: envID,
             connected: true,
-            writable: envSnap.canWriteSettings,
+            writable: envSnap.canWriteSettings(connected: true),
             supportsProfileEditing: true,
-            canManage: envSnap.canOperate,
+            canManage: envSnap.canOperate(connected: true),
             supportsMemoryIsolation: envSnap.hostMemory,
             supportsAvatarUpload: true,
             supportsColor: true,
@@ -133,8 +133,11 @@ extension LiveGoatCoreClient {
         let parsed = LiveGoatCoreClientProjections.parseJSONObject(resp.body)
         guard (200..<300).contains(resp.status),
               let avatarPath = LiveGoatCoreClientBotSettingsStore.nonEmpty(parsed?["avatarPath"]),
-              avatarPath.hasPrefix("/api/bots/avatars/") else {
-            let msg = LiveGoatCoreClientBotSettingsStore.nonEmpty(parsed?["message"])
+              Self.isValidBotAvatarPath(avatarPath) else {
+            let nestedErr = (parsed?["error"] as? [String: Any])?["message"]
+            let msg = LiveGoatCoreClientBotSettingsStore.nonEmpty(nestedErr)
+                ?? LiveGoatCoreClientBotSettingsStore.nonEmpty(parsed?["error"])
+                ?? LiveGoatCoreClientBotSettingsStore.nonEmpty(parsed?["message"])
                 ?? "Could not upload avatar (\(resp.status))."
             throw GoatCoreError.rpcFailure(message: msg)
         }
@@ -186,9 +189,11 @@ extension LiveGoatCoreClient {
             || update.avatar != nil
             || update.avatarCrop != nil
         if needsFaceUpdate {
-            let currentBots = (try? await fetchRawBotProfiles(environmentID: envID)) ?? []
-            let currentBot = currentBots.first(where: { ($0["botId"] as? String) == botID })
-            let existingFace = currentBot?["face"] as? [String: Any] ?? [:]
+            let currentBots = try await fetchRawBotProfiles(environmentID: envID)
+            guard let currentBot = currentBots.first(where: { ($0["botId"] as? String) == botID }) else {
+                throw GoatCoreError.rpcFailure(message: "Could not load current bot profile before updating appearance.")
+            }
+            let existingFace = currentBot["face"] as? [String: Any] ?? [:]
             let shape = update.avatar
                 ?? LiveGoatCoreClientBotSettingsStore.nonEmpty(existingFace["shape"])
                 ?? "classic"
@@ -200,7 +205,7 @@ extension LiveGoatCoreClient {
             } else {
                 color = LiveGoatCoreClientBotSettingsStore.nonEmpty(existingFace["color"]) ?? "slate"
             }
-            let isGoat = (existingFace["goat"] as? Bool) ?? ((currentBot?["role"] as? String) == "main")
+            let isGoat = (existingFace["goat"] as? Bool) ?? ((currentBot["role"] as? String) == "main")
             var face: [String: Any] = [
                 "shape": shape,
                 "color": color,
@@ -208,7 +213,7 @@ extension LiveGoatCoreClient {
             ]
             if update.avatarImageChanged {
                 if let newURL = update.avatarImageURL?.trimmingCharacters(in: .whitespacesAndNewlines), !newURL.isEmpty {
-                    guard newURL.hasPrefix("/api/bots/avatars/") else {
+                    guard Self.isValidBotAvatarPath(newURL) else {
                         throw GoatCoreError.rpcFailure(message: "Invalid host avatar path.")
                     }
                     face["imageUrl"] = newURL
@@ -286,7 +291,7 @@ extension LiveGoatCoreClient {
             timeoutMs: 60_000
         )
         guard let avatarPath = LiveGoatCoreClientBotSettingsStore.nonEmpty(res["avatarPath"]),
-              avatarPath.hasPrefix("/api/bots/avatars/") else {
+              Self.isValidBotAvatarPath(avatarPath) else {
             throw GoatCoreError.rpcFailure(message: "Host did not return a valid adopted avatar path.")
         }
         return avatarPath
@@ -321,17 +326,22 @@ extension LiveGoatCoreClient {
         ) else {
             return []
         }
-        let providers = caps["providers"] as? [[String: Any]] ?? []
+        // Matches `MediaCapabilitiesResponse.models: Vec<MediaModelCapability>` (`media_gen.rs:377-487`).
+        let rawModels = caps["models"] as? [[String: Any]] ?? []
+        var seen: Set<String> = []
         var models: [String] = []
-        for provider in providers {
-            guard (provider["enabled"] as? Bool) != false,
-                  (provider["configured"] as? Bool) != false,
-                  let providerID = LiveGoatCoreClientBotSettingsStore.nonEmpty(provider["id"]) else {
+        for entry in rawModels {
+            guard (entry["kind"] as? String) == "image",
+                  (entry["configured"] as? Bool) == true,
+                  let providerID = LiveGoatCoreClientBotSettingsStore.nonEmpty(entry["provider"]),
+                  let modelID = LiveGoatCoreClientBotSettingsStore.nonEmpty(entry["modelId"]) else {
                 continue
             }
-            let imageModels = LiveGoatCoreClientBotSettingsStore.stringArray(provider["imageModels"])
-            for model in imageModels where !model.isEmpty {
-                models.append("\(providerID)::\(model)")
+            let ops = LiveGoatCoreClientBotSettingsStore.stringArray(entry["operations"])
+            guard ops.contains("generate_image") else { continue }
+            let key = "\(providerID)::\(modelID)"
+            if seen.insert(key).inserted {
+                models.append(key)
             }
         }
         return models
@@ -343,15 +353,44 @@ extension LiveGoatCoreClient {
         return allowedAvatarUploadMimes.contains(lower) ? lower : nil
     }
 
+    /// Matches `crates/goat2-contracts/src/bot.rs:126-146` (`is_valid_bot_avatar_path`).
+    static func isValidBotAvatarPath(_ raw: String) -> Bool {
+        let prefix = "/api/bots/avatars/"
+        guard raw.hasPrefix(prefix) else { return false }
+        let filename = String(raw.dropFirst(prefix.count))
+        guard filename.hasPrefix("av_") else { return false }
+        let rest = filename.dropFirst(3)
+        let parts = rest.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 2 else { return false }
+        let hex = parts[0]
+        let ext = parts[1]
+        guard hex.count == 32,
+              hex.unicodeScalars.allSatisfy({ ($0.value >= 0x30 && $0.value <= 0x39) || ($0.value >= 0x61 && $0.value <= 0x66) }),
+              ext == "png" || ext == "jpg" || ext == "webp" || ext == "gif" else {
+            return false
+        }
+        return true
+    }
+
     private static func validatedHostAvatarRelativePath(_ raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.hasPrefix("/api/bots/avatars/") || trimmed.hasPrefix("/api/media-gen/") else {
+        guard trimmed.hasPrefix("/api/bots/avatars/") || trimmed.hasPrefix("/api/media-gen/file/") else {
             return nil
         }
-        if trimmed.contains("..") || trimmed.contains("\\") || trimmed.contains("://") {
+        let lower = trimmed.lowercased()
+        if trimmed.contains("..") || trimmed.contains("\\") || trimmed.contains("://")
+            || trimmed.contains("#") || trimmed.contains("//")
+            || lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c") || lower.contains("%23") {
             return nil
         }
         if trimmed.unicodeScalars.contains(where: { $0.value <= 0x20 || $0.value == 0x7F }) {
+            return nil
+        }
+        guard let comps = URLComponents(string: trimmed),
+              comps.scheme == nil,
+              comps.host == nil,
+              comps.fragment == nil,
+              comps.path.hasPrefix("/api/bots/avatars/") || comps.path.hasPrefix("/api/media-gen/file/") else {
             return nil
         }
         return trimmed

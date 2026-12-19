@@ -57,7 +57,7 @@ extension LiveGoatCoreClient {
                 connected: connected,
                 supportsHome: true,
                 supportsBot: true,
-                writable: envSnap.canWriteSettings
+                writable: envSnap.canWriteSettings(connected: connected)
             )
         }
         guard !targets.isEmpty else {
@@ -70,18 +70,23 @@ extension LiveGoatCoreClient {
             )
         }
         let poolHome = targets.compactMap { target -> String? in
-            guard let reported = frames.botSettings.snapshot(for: target.id).fleetHomeNodeID,
-                  targets.contains(where: { $0.id == reported }) else {
+            let snap = frames.botSettings.snapshot(for: target.id)
+            let reported = snap.poolBrainPrimaryNodeID ?? snap.fleetHomeNodeID
+            guard let reported, targets.contains(where: { $0.id == reported }) else {
                 return nil
             }
             return reported
         }.first
-        let resolvedHome = poolHome ?? resolveBotSettingsPrimaryEnvironmentID()
+        let poolPrimaryUnset = targets.contains { target in
+            let snap = frames.botSettings.snapshot(for: target.id)
+            return snap.poolBrainSupported && snap.poolBrainPrimarySet == false && snap.poolBrainPrimaryNodeID == nil
+        }
+        let resolvedHome = poolHome ?? (poolPrimaryUnset ? nil : resolveBotSettingsPrimaryEnvironmentID())
         return SettingsBotHomeSnapshot(
             supported: true,
             homeID: resolvedHome,
             targets: targets,
-            resolutionKnown: resolvedHome != nil,
+            resolutionKnown: resolvedHome != nil || poolPrimaryUnset,
             proactiveEnvironmentID: resolvedHome
         )
     }
@@ -89,10 +94,10 @@ extension LiveGoatCoreClient {
     public func changeBotSettingsHome(environmentID: String) async throws {
         let envID = try requireConnectedBotSettingsEnvironment(environmentID)
         let envSnap = frames.botSettings.snapshot(for: envID)
-        guard envSnap.canWriteSettings else {
+        guard envSnap.canWriteSettings(connected: true) else {
             throw GoatCoreError.rpcFailure(message: "Permission required to change GOAT Bot home.")
         }
-        if envSnap.poolBrain {
+        if envSnap.poolBrainSupported {
             _ = try await performCanonicalRPC(
                 environmentID: envID,
                 method: "pool_primary_set",
@@ -112,13 +117,14 @@ extension LiveGoatCoreClient {
         let state = botSettingsMachineSnapshot()
         return state.order.compactMap { envID in
             guard let rec = state.records[envID] else { return nil }
+            let connected = state.statuses[envID] == .online
             let envSnap = frames.botSettings.snapshot(for: envID)
             return SettingsBotAlertComputer(
                 id: envID,
                 label: botSettingsDisplayName(for: envID, record: rec),
-                connected: state.statuses[envID] == .online,
+                connected: connected,
                 supportsAttention: true,
-                writable: envSnap.canWriteSettings,
+                writable: envSnap.canWriteSettings(connected: connected),
                 alerts: envSnap.goatBotAlerts
             )
         }
@@ -126,7 +132,7 @@ extension LiveGoatCoreClient {
 
     public func setBotAlertSettings(environmentID: String, choice: SettingsBotAlertChoice) async throws {
         let envID = try requireConnectedBotSettingsEnvironment(environmentID)
-        guard frames.botSettings.snapshot(for: envID).canWriteSettings else {
+        guard frames.botSettings.snapshot(for: envID).canWriteSettings(connected: true) else {
             throw GoatCoreError.rpcFailure(message: "Permission required to change alert settings.")
         }
         _ = try await performCanonicalRPC(
@@ -219,7 +225,7 @@ extension LiveGoatCoreClient {
             guard (res["kind"] as? String) == "oauth_start",
                   let startObj = res["oauthStart"] as? [String: Any],
                   let urlStr = LiveGoatCoreClientBotSettingsStore.nonEmpty(startObj["authorizeUrl"]),
-                  let url = URL(string: urlStr),
+                  let url = Self.validatedBotChannelOAuthURL(urlStr, platform: platform),
                   let state = LiveGoatCoreClientBotSettingsStore.nonEmpty(startObj["state"]) else {
                 throw GoatCoreError.rpcFailure(message: "Host did not return a valid OAuth onboarding URL.")
             }
@@ -396,11 +402,48 @@ extension LiveGoatCoreClient {
                   let expiresAt = LiveGoatCoreClientBotSettingsStore.nonEmpty(linkObj["expiresAt"]) else {
                 throw GoatCoreError.rpcFailure(message: "Missing channel link code.")
             }
-            let deepLink = LiveGoatCoreClientBotSettingsStore.nonEmpty(linkObj["deepLinkUrl"]).flatMap(URL.init(string:))
+            let deepLink = LiveGoatCoreClientBotSettingsStore.nonEmpty(linkObj["deepLinkUrl"])
+                .flatMap(Self.validatedTelegramDeepLinkURL)
             return .linkCode(code: code, expiresAt: expiresAt, deepLinkURL: deepLink)
         default:
             return .message(fallbackMessage)
         }
+    }
+
+    static func validatedBotChannelOAuthURL(_ raw: String, platform: SettingsBotChannelPlatform) -> URL? {
+        if platform == .telegram {
+            return validatedTelegramDeepLinkURL(raw)
+        }
+        return validatedStrictHttpsURL(raw)
+    }
+
+    static func validatedStrictHttpsURL(_ raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let comps = URLComponents(string: trimmed),
+              comps.scheme?.lowercased() == "https",
+              let host = comps.host, !host.isEmpty,
+              comps.user == nil,
+              comps.password == nil else {
+            return nil
+        }
+        return comps.url
+    }
+
+    static func validatedTelegramDeepLinkURL(_ raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let comps = URLComponents(string: trimmed),
+              comps.user == nil,
+              comps.password == nil else {
+            return nil
+        }
+        let scheme = comps.scheme?.lowercased()
+        if scheme == "tg" {
+            return comps.url
+        }
+        if scheme == "https", let host = comps.host?.lowercased(), host == "t.me" || host == "telegram.me" {
+            return comps.url
+        }
+        return nil
     }
 
     private static func parseBotChannelConnection(

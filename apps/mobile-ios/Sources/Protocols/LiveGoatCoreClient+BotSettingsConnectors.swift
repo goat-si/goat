@@ -194,10 +194,7 @@ extension LiveGoatCoreClient {
                 ]
             )
             guard let rawURL = LiveGoatCoreClientBotSettingsStore.nonEmpty(res["authorizationUrl"]),
-                  let url = URL(string: rawURL),
-                  url.scheme?.lowercased() == "https",
-                  url.host != nil,
-                  url.user == nil else {
+                  let url = Self.validatedStrictHttpsURL(rawURL) else {
                 throw GoatCoreError.rpcFailure(message: "Invalid connector authorization URL.")
             }
             return url

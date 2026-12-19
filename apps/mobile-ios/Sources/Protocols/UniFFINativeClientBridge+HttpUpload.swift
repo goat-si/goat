@@ -233,6 +233,18 @@ extension UniFFINativeClientBridge {
     }
 
     public func penHttpRequest(request: PenHttpRequest) async throws -> PenHttpUploadResponse {
+        let methodUpper = request.method.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if methodUpper == "GET" || methodUpper == "HEAD" {
+            let binary = try await penHttpFetchData(request: request, maxBytes: 8 * 1024 * 1024)
+            return PenHttpUploadResponse(
+                status: binary.status,
+                contentType: binary.contentType,
+                body: String(decoding: binary.data, as: UTF8.self)
+            )
+        }
+        if let bodyText = request.bodyText, let bodyData = bodyText.data(using: .utf8), bodyData.count > 64 * 1024 {
+            return try await penHttpUploadBytes(request: request, body: bodyData)
+        }
         var payload = basePenHttpPayload(for: request)
         if let bodyText = request.bodyText {
             payload["bodyText"] = bodyText
