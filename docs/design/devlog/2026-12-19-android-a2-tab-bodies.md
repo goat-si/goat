@@ -224,3 +224,7 @@ Evidence: headless Robolectric renders on the demo launch, Light and Dark, uploa
   `no parameter with name 'onOpenThread'` and `no parameter with name 'sessionThreadId'`.
   Creation now returns a bot id and session thread id, with the target route gated independently.
   NOT RUN: Android Gradle test and final integrated gate for this change.
+- 2026-12-19: sheet-origin regression failed before the fix (`expected null, but was host-mac-lan`)
+  and passed after it (standalone JUnit, 1 test). The localized-refresh source check failed on
+  the hardcoded English notice and now passes for all existing locale resource files. The real
+  Korean Compose regression remains queued. NOT RUN: Android Gradle gate and final captures.

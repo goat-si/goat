@@ -93,6 +93,15 @@ class BotsTabStateTest {
         runCurrent()
         assertTrue(opened.isEmpty())
     }
+    @Test fun newBotSheetClosesWhenOriginRosterChanges() = runTest {
+        val client = DeferredClient()
+        val state = BotsTabState(client, InMemoryFleetKeyValueStore(), this, {}, { _, _ -> }, { true })
+        state.openNewBot(client.workspace.value, client.botRoster.value)
+        assertNotNull(state.newBotOn)
+        client.selectBotRosterMachine(client.workspace.value.hosts[1].id)
+        state.synchronizeSelection(client.workspace.value)
+        assertNull(state.newBotOn)
+    }
     @Test fun lateCreateDoesNotCloseANewerSheet() = runTest {
         val client = DeferredClient()
         val state = BotsTabState(client, InMemoryFleetKeyValueStore(), this, {}, { _, _ -> }, { true })

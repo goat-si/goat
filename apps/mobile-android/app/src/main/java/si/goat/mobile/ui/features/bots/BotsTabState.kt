@@ -58,6 +58,9 @@ internal class BotsTabState(
         }
     }
     fun synchronizeSelection(snapshot: WorkspaceSnapshot) {
+        if (newBotOn != null && newBotOrigin != rosterClient?.botRoster?.value?.environmentId) {
+            newBotOn = null; newBotOrigin = null; sheetRevision++; creating = false; sheetError = null
+        }
         val id = fleetState.selectedMachineId ?: return
         if (snapshot.hosts.any { it.id == id } && rosterClient?.botRoster?.value?.environmentId != id) {
             when (val result = rosterClient?.selectBotRosterMachine(id)) {

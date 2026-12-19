@@ -36,7 +36,7 @@ internal fun BotsScreen(coreClient: GoatCoreClient, state: BotsTabState, onOpenP
     val roster by (rosterClient?.botRoster?.collectAsStateWithLifecycle() ?: emptyRoster)
     var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) { while (true) { delay(60_000); nowMs = System.currentTimeMillis() } }
-    LaunchedEffect(workspace.hosts) { state.synchronizeSelection(workspace) }
+    LaunchedEffect(workspace.hosts, roster.environmentId) { state.synchronizeSelection(workspace) }
     val machines = workspace.fleetMachines()
     val computer = roster.environmentId ?: state.fleetState.selectedMachineId.orEmpty()
     val sections = state.sections(computer, roster.entries)
