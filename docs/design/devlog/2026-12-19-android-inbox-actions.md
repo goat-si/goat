@@ -37,7 +37,7 @@ An XML/key/format-argument check covers the matching keys in each catalog.
 The standalone Robolectric run of the pre-change screen failed on the missing
 Focus position, absent question options, and absent approval button. The
 preview's blank-answer check and a changed-options-at-commit regression also
-failed before their fixes; the standalone Kotlin/JUnit follow-up passed 23
+failed before their fixes; the standalone Kotlin/JUnit follow-up passed 24
 queue, action, preview and localization tests. The standalone Kotlin UI compilation uses a generated
 resource-symbol stub and does not replace Android resource compilation.
 
@@ -56,7 +56,8 @@ An approval moved to another machine during the undo window also reproduced a
 send before the fix. Commit-time validation now checks the machine, thread,
 request and offered choice; an incomplete thread reference cannot be answered.
 `InboxQueueViewModel` owns the injectable undo clock and screen-local drafts;
-its scope flushes pending responses as the tab leaves composition.
+its scope flushes pending responses as the tab leaves composition or the app
+stops. The app-stop interaction test is written but has not yet run.
 Approval options wrap as in `InboxTabScreen.tsx:1395-1447`, so long provider
 labels remain visible without a separate horizontal scroll.
 Focused option checks also cover permission, computer-use, sign-in and custom

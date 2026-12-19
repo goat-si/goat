@@ -28,6 +28,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import si.goat.mobile.core.*
 import si.goat.mobile.R
 import si.goat.mobile.navigation.GoatRoute
@@ -68,7 +71,15 @@ fun InboxScreen(
     val client = coreClient as? InboxQueueClient
     val actionScope = remember(client) { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
     val actions = remember(client) { client?.let { InboxQueueViewModel(it, actionScope) } }
-    DisposableEffect(actions) { onDispose { if (actions != null) actions.close() else actionScope.coroutineContext[ kotlinx.coroutines.Job ]?.cancel() } }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(actions, lifecycle) {
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) actions?.flush() }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    DisposableEffect(actions) {
+        onDispose { if (actions != null) actions.close() else actionScope.coroutineContext[kotlinx.coroutines.Job]?.cancel() }
+    }
     val emptyActions = remember { mutableStateOf(InboxActionState()) }
     val actionState by (actions?.actions?.collectAsStateWithLifecycle() ?: emptyActions)
     val emptyQueue = remember { mutableStateOf(InboxQueueSnapshot()) }

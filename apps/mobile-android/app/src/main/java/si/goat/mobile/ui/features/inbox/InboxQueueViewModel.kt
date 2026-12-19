@@ -187,10 +187,14 @@ class InboxQueueViewModel(
     }
 
     /** RN flushes pending approvals on tab blur/unmount (InboxTabScreen.tsx:507-524). */
-    fun close() {
+    fun flush() {
         timers.values.forEach { it.cancel() }
         timers.clear()
         state.value.pending.keys.toList().forEach(::commit)
+    }
+
+    fun close() {
+        flush()
         scope.launch { sends.toList().joinAll(); scope.cancel() }
     }
 }

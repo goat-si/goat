@@ -81,6 +81,18 @@ class InboxInteractionTest {
         assertEquals(false, client.inboxQueue.value.items.any { it.id == "approval" })
     }
 
+    @Test fun backgroundingFlushesAStagedApproval() {
+        val (ui, client) = start()
+        ui.click("Run release checks, Approval")
+        ui.click("Allow once")
+        val controller = requireNotNull(activityController)
+        controller.pause().stop()
+        ui.settle()
+        assertEquals(false, client.inboxQueue.value.items.any { it.id == "approval" })
+        controller.destroy()
+        activityController = null
+    }
+
     @Test fun focusCanRespondWhileAGroupedChoiceIsStaged() {
         val (ui, client) = start()
         ui.click("Run release checks, Approval")

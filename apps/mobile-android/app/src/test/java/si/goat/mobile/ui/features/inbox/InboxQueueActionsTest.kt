@@ -156,6 +156,15 @@ class InboxQueueActionsTest {
         assertEquals(listOf(Triple("a", "r", "decline")), client.approvals)
     }
 
+    @Test fun blurFlushesWithoutClosingTheViewModel() = runTest {
+        val client = Client(listOf(approval))
+        val actions = InboxQueueViewModel(client, backgroundScope, InboxUndoClock { delay(3_500) })
+        assertTrue(actions.approve(approval, "accept", true))
+        actions.flush(); runCurrent()
+        assertEquals(listOf(Triple("a", "r", "accept")), client.approvals)
+        assertTrue(actions.approve(approval, "decline", true))
+    }
+
     @Test fun focusFallbacksFollowRequestKind() {
         assertEquals(listOf("Continue", "Cancel"), inboxFocusApprovalOptions(approval.copy(approvalAppName = "Sign in")).map { it.label })
         assertEquals("Sign-in required" to "Sign in", inboxFocusApprovalHeading(approval.copy(approvalAppName = "Sign in")))
