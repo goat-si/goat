@@ -67,6 +67,11 @@ final class M3IntiOSThreadList6718Tests: XCTestCase {
         let scopedID = "env-mbp::thr-woke-1"
         let before = try await client.loadThreadListLifecycle(threadIDs: [scopedID])
         XCTAssertTrue(before.lifecycle(for: scopedID).isWoke)
+        XCTAssertEqual(
+            before.lifecycle(for: scopedID).wokeAt,
+            wokeDate,
+            "P16M-06: ThreadListLifecycle.wokeAt must carry rec.wokeAt so Woke dismiss passes visitedAt"
+        )
         XCTAssertTrue(before.calls.contains(.markRead))
 
         // Refused mark_read must NOT clear isWoke or unreadCount

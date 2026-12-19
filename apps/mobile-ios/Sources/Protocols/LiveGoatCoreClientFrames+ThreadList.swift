@@ -249,7 +249,7 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
             && !rec.hasChildAttention
             && !queuedTurnStart
             && !hasLocalOutboxSend
-        return ThreadListLifecycle(
+        var lifecycle = ThreadListLifecycle(
             settled: rec.settled,
             snoozedUntil: rec.snoozedUntil,
             isWorking: rec.isWorking,
@@ -269,6 +269,8 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
             raisedHandWhileSnoozed: raisedHand,
             operateScopePending: false
         )
+        lifecycle.wokeAt = rec.wokeAt
+        return lifecycle
     }
 
     /// Mirrors RN `hasQueuedTurnStart` (`threadSettled.ts:37-66`, 2-minute grace window).
