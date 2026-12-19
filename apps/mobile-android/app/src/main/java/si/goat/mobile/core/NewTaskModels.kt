@@ -87,6 +87,8 @@ data class NewTaskEnvironment(
     val connectionError: String? = null,
     /** This device may start work there (RN AuthOrchestrationOperateScope); without it a send is not made. */
     val canOperate: Boolean = true,
+    /** This device may check out branches there (RN AuthSourceControlWriteScope, NewTaskContextPickerScreens.tsx:368-371). */
+    val canWriteSourceControl: Boolean = true,
     /** Set for a machine of a paired host's fleet, reached through that host (RN NewTaskFleetMachine). */
     val fleet: NewTaskFleetMachine? = null,
 )

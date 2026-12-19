@@ -347,6 +347,7 @@ class NewTaskDraftController(
             store.update(requestId) { it.copy(submitting = false) }
             return NewTaskStartOutcome.Ignored
         }
+        val localWorktreePath = state.worktreePath.takeIf { state.workspaceMode == NewTaskWorkspaceMode.LOCAL }
         val result = coreClient.startFleetThread(
             NewTaskFleetStartRequest(
                 transportEnvironmentId = fleet.transportEnvironmentId,
@@ -354,8 +355,8 @@ class NewTaskDraftController(
                 projectId = project.id,
                 workspaceRoot = project.workspaceRoot,
                 workspaceMode = state.workspaceMode,
-                branch = branch,
-                worktreePath = state.worktreePath.takeIf { state.workspaceMode == NewTaskWorkspaceMode.LOCAL },
+                branch = fleetStartBranch(state.workspaceMode, localWorktreePath, branch),
+                worktreePath = localWorktreePath,
                 startFromOrigin = state.startFromOrigin,
                 selection = selection,
                 text = text,

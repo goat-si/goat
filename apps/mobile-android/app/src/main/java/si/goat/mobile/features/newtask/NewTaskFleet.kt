@@ -1,8 +1,10 @@
 package si.goat.mobile.features.newtask
 
 import si.goat.mobile.core.NewTaskCatalog
+import si.goat.mobile.core.NewTaskBranch
 import si.goat.mobile.core.NewTaskEnvironment
 import si.goat.mobile.core.NewTaskProject
+import si.goat.mobile.core.NewTaskWorkspaceMode
 
 /**
  * RN matchCarriedFleetProject (new-task-project-selection.ts:86-115): the one project on another machine that
@@ -49,3 +51,34 @@ fun fleetStatusLine(catalog: NewTaskCatalog, environment: NewTaskEnvironment): S
 /** The environment whose connection and permissions a draft's machine uses: a fleet machine's relaying host. */
 fun NewTaskCatalog.connectionOf(environment: NewTaskEnvironment?): NewTaskEnvironment? =
     environment?.fleet?.let { environment(it.transportEnvironmentId) } ?: environment
+
+/** What tapping a branch in the Branch picker does (RN NewTaskBranchPickerRouteScreen.selectBranch). */
+sealed interface BranchPick {
+    /** No checkout needed: the branch becomes the draft's as it is. */
+    data object Select : BranchPick
+    data object Checkout : BranchPick
+
+    /** RN "{machine} stays on its branch": without a thread there, nothing checks out a branch on a fleet machine. */
+    data class FleetStaysOnBranch(val machineLabel: String) : BranchPick
+
+    /** A paired checkout this device may not write (RN AuthSourceControlWriteScope): the row cannot be picked. */
+    data object NotAllowed : BranchPick
+}
+
+fun planNewTaskBranchPick(catalog: NewTaskCatalog, project: NewTaskProject, branch: NewTaskBranch, mode: NewTaskWorkspaceMode): BranchPick {
+    val environment = catalog.environment(project.environmentId)
+    val needsCheckout = shouldCheckoutNewTaskBranch(branch, mode)
+    return when {
+        !needsCheckout -> BranchPick.Select
+        environment?.fleet != null -> BranchPick.FleetStaysOnBranch(environment.label)
+        environment?.canWriteSourceControl == false -> BranchPick.NotAllowed
+        else -> BranchPick.Checkout
+    }
+}
+
+/**
+ * RN buildNewTaskFleetThreadStart (use-new-task-fleet.ts:227-229): the machine keeps its own checkout, so a Local
+ * start names a branch only when it runs in an existing worktree; a new worktree starts from the chosen base.
+ */
+fun fleetStartBranch(mode: NewTaskWorkspaceMode, localWorktreePath: String?, branch: String?): String? =
+    if (mode == NewTaskWorkspaceMode.WORKTREE || localWorktreePath != null) branch else null

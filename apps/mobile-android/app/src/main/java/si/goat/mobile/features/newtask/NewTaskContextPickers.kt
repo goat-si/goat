@@ -228,13 +228,15 @@ fun NewTaskBranchScreen(coreClient: GoatCoreClient, flow: NewTaskFlow) {
                     }
                     val top = if (index == 0) NewTaskCardRadius else 0.dp
                     val bottom = if (index == branches.lastIndex) NewTaskCardRadius else 0.dp
+                    val pick = project?.let { planNewTaskBranchPick(catalog, it, branch, state?.workspaceMode ?: NewTaskWorkspaceMode.LOCAL) }
                     Column(Modifier.clip(RoundedCornerShape(top, top, bottom, bottom)).background(colors.groupedCard)) {
                         if (index > 0) NewTaskRowDivider()
                         NewTaskSelectionRow(
                             title = branch.name,
                             subtitle = newTaskBranchBadge(branch, project?.workspaceRoot),
                             selected = branch.name == selectedName,
-                            enabled = !checkingOut,
+                            // RN returns at once for a checkout this device may not write; the row says so by being off.
+                            enabled = !checkingOut && pick != BranchPick.NotAllowed,
                             leading = { Icon(Icons.AutoMirrored.Rounded.CallSplit, null, tint = colors.foregroundMuted, modifier = Modifier.size(18.dp)) },
                             trailing = if (switching == branch.name) {
                                 { CircularProgressIndicator(color = colors.foregroundMuted, strokeWidth = 2.dp, modifier = Modifier.size(16.dp)) }
@@ -243,7 +245,14 @@ fun NewTaskBranchScreen(coreClient: GoatCoreClient, flow: NewTaskFlow) {
                             },
                             onClick = {
                                 if (draft == null || project == null) return@NewTaskSelectionRow
-                                controller.checkoutBranch(draft.requestId, project, branch)
+                                when (pick) {
+                                    is BranchPick.FleetStaysOnBranch -> alert = NewTaskAlert(
+                                        "${pick.machineLabel} stays on its branch",
+                                        "Start in a new worktree from this branch, or switch branches on ${pick.machineLabel} first.",
+                                    )
+                                    BranchPick.Select, BranchPick.Checkout -> controller.checkoutBranch(draft.requestId, project, branch)
+                                    BranchPick.NotAllowed, null -> Unit
+                                }
                             },
                         )
                     }
