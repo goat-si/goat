@@ -1,0 +1,522 @@
+import Foundation
+import SwiftUI
+#if canImport(WebKit)
+import WebKit
+#endif
+#if canImport(UIKit)
+import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
+#if canImport(WebKit)
+@MainActor
+final class LiveHtmlWebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+    var mode: LiveHtmlRenderMode
+    var sourceURL: URL?
+    var bridgeSecret: String
+    var allowedFrameDomains: [String]
+    var mcpChannel: LiveHtmlMcpChannel?
+    var onHeightChange: (CGFloat) -> Void
+    var onReady: () -> Void
+    var onOpenExternalURL: ((URL) -> Void)?
+    var onMcpAppMessage: ((McpAppBridgeMessage) -> Void)?
+    var onProcessTerminated: () -> Void
+    var onRuntimeError: ((String) -> Void)?
+
+    private var rulesInstalled: Bool = false
+    private var rulesFailed: Bool = false
+    private var pendingLoadAction: (() -> Void)?
+    private var didStartInitialLoad: Bool = false
+    private var didFinishNavigation: Bool = false
+    private var pendingFragmentPatch: (fragment: String, isFinal: Bool)?
+    private var pendingThemeUpdate: (palette: GoatColorPalette, colorScheme: ColorScheme)?
+    private var latestPalette: GoatColorPalette = .light
+    private var latestColorScheme: ColorScheme = .light
+    private var lastLoadedMode: LiveHtmlRenderMode?
+    private var lastLoadedSourceURL: URL?
+    private var lastLoadedGeneration: Int = -1
+    private var lastFragment: String = ""
+    private var lastIsFinal: Bool = true
+    private var lastThemeSignature: String = ""
+
+    init(
+        mode: LiveHtmlRenderMode,
+        sourceURL: URL?,
+        bridgeSecret: String,
+        allowedFrameDomains: [String],
+        mcpChannel: LiveHtmlMcpChannel?,
+        onHeightChange: @escaping (CGFloat) -> Void,
+        onReady: @escaping () -> Void,
+        onOpenExternalURL: ((URL) -> Void)?,
+        onMcpAppMessage: ((McpAppBridgeMessage) -> Void)?,
+        onProcessTerminated: @escaping () -> Void
+    ) {
+        self.mode = mode
+        self.sourceURL = sourceURL
+        self.bridgeSecret = bridgeSecret
+        self.allowedFrameDomains = allowedFrameDomains
+        self.mcpChannel = mcpChannel
+        self.onHeightChange = onHeightChange
+        self.onReady = onReady
+        self.onOpenExternalURL = onOpenExternalURL
+        self.onMcpAppMessage = onMcpAppMessage
+        self.onProcessTerminated = onProcessTerminated
+    }
+
+    /// Compiles and installs `GoatWebViewSecurity.blockExternalNetworkRuleListJSON` BEFORE any load executes.
+    /// Fails closed if the content rule store is unavailable or rule compilation fails.
+    func installContentRulesIfNeeded(on controller: WKUserContentController) {
+        guard !rulesInstalled, !rulesFailed else { return }
+        guard let store = WKContentRuleListStore.default() else {
+            rulesFailed = true
+            pendingLoadAction = nil
+            onProcessTerminated()
+            return
+        }
+        store.compileContentRuleList(
+            forIdentifier: GoatWebViewSecurity.ruleListIdentifier,
+            encodedContentRuleList: GoatWebViewSecurity.blockExternalNetworkRuleListJSON
+        ) { [weak self] ruleList, error in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard error == nil, let ruleList else {
+                    self.rulesFailed = true
+                    self.pendingLoadAction = nil
+                    self.onProcessTerminated()
+                    return
+                }
+                controller.add(ruleList)
+                self.rulesInstalled = true
+                self.flushPendingLoad()
+            }
+        }
+    }
+
+    func markContentRulesReadyWithoutNetworkBlock() {
+        rulesInstalled = true
+        flushPendingLoad()
+    }
+
+    /// Synchronizes content and theme without reloading `WKWebView` when only theme or streaming fragment changes.
+    /// Queues updates that arrive before `webView(_:didFinish:)` so early updates are never dropped.
+    func sync(
+        webView: WKWebView,
+        fragment: String,
+        sourceURL: URL?,
+        palette: GoatColorPalette,
+        colorScheme: ColorScheme,
+        mode: LiveHtmlRenderMode,
+        isFinal: Bool,
+        fullscreen: Bool,
+        reloadGeneration: Int
+    ) {
+        guard !rulesFailed else { return }
+        latestPalette = palette
+        latestColorScheme = colorScheme
+
+        let themeSignature = "\(colorScheme == .dark ? "dark" : "light"):\(palette.screen.hexString):\(palette.card.hexString):\(palette.foreground.hexString):\(palette.focus.hexString)"
+        let needsFullLoad = !didStartInitialLoad
+            || lastLoadedMode != mode
+            || lastLoadedSourceURL != sourceURL
+            || lastLoadedGeneration != reloadGeneration
+
+        if needsFullLoad {
+            didFinishNavigation = false
+            pendingFragmentPatch = nil
+            pendingThemeUpdate = nil
+
+            let capturedFragment = fragment
+            let capturedSourceURL = sourceURL
+            let capturedMode = mode
+            let capturedIsFinal = isFinal
+            let capturedPalette = palette
+            let capturedScheme = colorScheme
+            let capturedSecret = bridgeSecret
+            let capturedFullscreen = fullscreen
+            let capturedGeneration = reloadGeneration
+            let capturedThemeSig = themeSignature
+
+            let loadBlock: () -> Void = { [weak self, weak webView] in
+                guard let self, let webView, !self.rulesFailed else { return }
+                self.didStartInitialLoad = true
+                self.lastLoadedMode = capturedMode
+                self.lastLoadedSourceURL = capturedSourceURL
+                self.lastLoadedGeneration = capturedGeneration
+                self.lastFragment = capturedFragment
+                self.lastIsFinal = capturedIsFinal
+                self.lastThemeSignature = capturedThemeSig
+
+                if (capturedMode == .htmlRender || capturedMode == .mcpApp),
+                   let uri = capturedSourceURL {
+                    guard LiveHtmlSecurityPolicy.isValidAssetSourceURL(uri) else {
+                        self.onProcessTerminated()
+                        return
+                    }
+                    webView.load(URLRequest(url: uri))
+                } else {
+                    // Load inert bootstrap shell first and funnel all content (initial + streaming + finalization)
+                    // through the single DOM-reconciling patch path on `didFinish` so non-final frames never run
+                    // scripts prematurely and finalized frames execute scripts strictly once while preserving DOM state.
+                    self.pendingFragmentPatch = (capturedFragment, capturedIsFinal)
+                    let shellDoc = LiveHtmlDocumentBuilder.buildDocument(
+                        fragment: "",
+                        mode: capturedMode,
+                        palette: capturedPalette,
+                        colorScheme: capturedScheme,
+                        bridgeSecret: capturedSecret,
+                        fullscreen: capturedFullscreen,
+                        isFinal: false
+                    )
+                    webView.loadHTMLString(shellDoc, baseURL: URL(string: "about:blank"))
+                }
+            }
+
+            if rulesInstalled {
+                loadBlock()
+            } else {
+                pendingLoadAction = loadBlock
+            }
+            return
+        }
+
+        // Reload-free streaming fragment patch (queued if navigation is still in-flight).
+        if (lastFragment != fragment || lastIsFinal != isFinal), sourceURL == nil {
+            lastFragment = fragment
+            lastIsFinal = isFinal
+            if didFinishNavigation {
+                let patchScript = LiveHtmlDocumentBuilder.buildFragmentPatchScript(
+                    fragment: fragment,
+                    mode: mode,
+                    isFinal: isFinal
+                )
+                webView.evaluateJavaScript(patchScript, in: nil, in: .defaultClient)
+            } else {
+                pendingFragmentPatch = (fragment, isFinal)
+            }
+        }
+
+        // Reload-free Light/Dark theme synchronization (queued if navigation is still in-flight).
+        if lastThemeSignature != themeSignature {
+            lastThemeSignature = themeSignature
+            if didFinishNavigation {
+                let themeScript = LiveHtmlDocumentBuilder.buildThemeUpdateScript(palette: palette, colorScheme: colorScheme)
+                webView.evaluateJavaScript(themeScript, in: nil, in: .defaultClient)
+            } else {
+                pendingThemeUpdate = (palette, colorScheme)
+            }
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        didFinishNavigation = true
+
+        // Always sync initial theme into asset-backed `html.render` / `mcp-app` documents on load finish.
+        if sourceURL != nil {
+            let themeScript = LiveHtmlDocumentBuilder.buildThemeUpdateScript(
+                palette: latestPalette,
+                colorScheme: latestColorScheme
+            )
+            webView.evaluateJavaScript(themeScript, in: nil, in: .defaultClient)
+            pendingThemeUpdate = nil
+        }
+
+        if let queuedPatch = pendingFragmentPatch, sourceURL == nil {
+            pendingFragmentPatch = nil
+            let patchScript = LiveHtmlDocumentBuilder.buildFragmentPatchScript(
+                fragment: queuedPatch.fragment,
+                mode: mode,
+                isFinal: queuedPatch.isFinal
+            )
+            webView.evaluateJavaScript(patchScript, in: nil, in: .defaultClient)
+        }
+
+        if let queuedTheme = pendingThemeUpdate {
+            pendingThemeUpdate = nil
+            let themeScript = LiveHtmlDocumentBuilder.buildThemeUpdateScript(
+                palette: queuedTheme.palette,
+                colorScheme: queuedTheme.colorScheme
+            )
+            webView.evaluateJavaScript(themeScript, in: nil, in: .defaultClient)
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
+        handleNavigationFailure(error)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
+        handleNavigationFailure(error)
+    }
+
+    private func handleNavigationFailure(_ error: any Error) {
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
+            return
+        }
+        onProcessTerminated()
+    }
+
+    private func flushPendingLoad() {
+        guard let action = pendingLoadAction else { return }
+        pendingLoadAction = nil
+        action()
+    }
+
+    func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage
+    ) {
+        guard let body = message.body as? [String: Any],
+              let secret = body["secret"] as? String,
+              LiveHtmlSecurityPolicy.constantTimeEqual(secret, bridgeSecret) else {
+            return
+        }
+
+        switch message.name {
+        case LiveHtmlSecurityPolicy.heightHandlerName:
+            if let heightNumber = body["height"] as? NSNumber {
+                onHeightChange(CGFloat(heightNumber.doubleValue))
+            }
+        case LiveHtmlSecurityPolicy.readyHandlerName:
+            if (body["ready"] as? Bool) == true {
+                onReady()
+            }
+        case LiveHtmlSecurityPolicy.openLinkHandlerName:
+            if let href = body["href"] as? String,
+               let url = URL(string: href),
+               LiveHtmlSecurityPolicy.isSafeExternalHttpsURL(url) {
+                onOpenExternalURL?(url)
+            }
+        case LiveHtmlSecurityPolicy.mcpAppHandlerName:
+            if let payload = body["message"] as? [String: Any],
+               let parsed = LiveHtmlSecurityPolicy.parseMcpAppMessage(payload) {
+                onMcpAppMessage?(parsed)
+            }
+        case LiveHtmlSecurityPolicy.runtimeErrorHandlerName:
+            onRuntimeError?(LiveHtmlRuntimeError.message(fromBridgeBody: body))
+        default:
+            break
+        }
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
+    ) {
+        let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
+        let isUserLink = navigationAction.navigationType == .linkActivated
+        let decision = LiveHtmlSecurityPolicy.navigationDecision(
+            for: navigationAction.request.url,
+            isMainFrame: isMainFrame,
+            isUserLinkActivated: isUserLink,
+            mode: mode,
+            sourceURL: sourceURL,
+            allowedFrameDomains: allowedFrameDomains
+        )
+        switch decision {
+        case .allow:
+            decisionHandler(.allow)
+        case .openExternal(let url):
+            onOpenExternalURL?(url)
+            decisionHandler(.cancel)
+        case .block:
+            decisionHandler(.cancel)
+        }
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        if navigationAction.navigationType == .linkActivated,
+           let url = navigationAction.request.url,
+           LiveHtmlSecurityPolicy.isSafeExternalHttpsURL(url) {
+            onOpenExternalURL?(url)
+        }
+        return nil
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        onProcessTerminated()
+    }
+}
+
+
+#if canImport(UIKit)
+struct HardenedWebViewRepresentable: UIViewRepresentable {
+    let fragment: String
+    let sourceURL: URL?
+    let palette: GoatColorPalette
+    let colorScheme: ColorScheme
+    let mode: LiveHtmlRenderMode
+    let isFinal: Bool
+    let fullscreen: Bool
+    let bridgeSecret: String
+    let reloadGeneration: Int
+    let allowedFrameDomains: [String]
+    let mcpChannel: LiveHtmlMcpChannel?
+    let onHeightChange: (CGFloat) -> Void
+    let onReady: () -> Void
+    let onOpenExternalURL: ((URL) -> Void)?
+    let onMcpAppMessage: ((McpAppBridgeMessage) -> Void)?
+    let onProcessTerminated: () -> Void
+    var onRuntimeError: ((String) -> Void)? = nil
+
+    func makeCoordinator() -> LiveHtmlWebViewCoordinator {
+        LiveHtmlWebViewCoordinator(
+            mode: mode,
+            sourceURL: sourceURL,
+            bridgeSecret: bridgeSecret,
+            allowedFrameDomains: allowedFrameDomains,
+            mcpChannel: mcpChannel,
+            onHeightChange: onHeightChange,
+            onReady: onReady,
+            onOpenExternalURL: onOpenExternalURL,
+            onMcpAppMessage: onMcpAppMessage,
+            onProcessTerminated: onProcessTerminated
+        )
+    }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let configuration = makeHardenedConfiguration(
+            coordinator: context.coordinator,
+            bridgeSecret: bridgeSecret,
+            mode: mode,
+            sourceURL: sourceURL
+        )
+        configuration.allowsInlineMediaPlayback = true
+
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        webView.navigationDelegate = context.coordinator
+        webView.uiDelegate = context.coordinator
+        webView.isOpaque = false
+        webView.backgroundColor = .clear
+        webView.scrollView.backgroundColor = .clear
+        webView.scrollView.bounces = fullscreen
+        webView.allowsBackForwardNavigationGestures = false
+        mcpChannel?.attach { [weak webView] script in
+            webView?.evaluateJavaScript(script, in: nil, in: .page)
+        }
+        return webView
+    }
+
+    func updateUIView(_ webView: WKWebView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.mode = mode
+        coordinator.sourceURL = sourceURL
+        coordinator.bridgeSecret = bridgeSecret
+        coordinator.allowedFrameDomains = allowedFrameDomains
+        coordinator.mcpChannel = mcpChannel
+        coordinator.onHeightChange = onHeightChange
+        coordinator.onReady = onReady
+        coordinator.onOpenExternalURL = onOpenExternalURL
+        coordinator.onMcpAppMessage = onMcpAppMessage
+        coordinator.onProcessTerminated = onProcessTerminated
+        coordinator.onRuntimeError = onRuntimeError
+
+        coordinator.sync(
+            webView: webView,
+            fragment: fragment,
+            sourceURL: sourceURL,
+            palette: palette,
+            colorScheme: colorScheme,
+            mode: mode,
+            isFinal: isFinal,
+            fullscreen: fullscreen,
+            reloadGeneration: reloadGeneration
+        )
+    }
+
+    static func dismantleUIView(_ webView: WKWebView, coordinator: LiveHtmlWebViewCoordinator) {
+        cleanupHardenedWebView(webView, coordinator: coordinator)
+    }
+}
+#elseif canImport(AppKit)
+struct HardenedWebViewRepresentable: NSViewRepresentable {
+    let fragment: String
+    let sourceURL: URL?
+    let palette: GoatColorPalette
+    let colorScheme: ColorScheme
+    let mode: LiveHtmlRenderMode
+    let isFinal: Bool
+    let fullscreen: Bool
+    let bridgeSecret: String
+    let reloadGeneration: Int
+    let allowedFrameDomains: [String]
+    let mcpChannel: LiveHtmlMcpChannel?
+    let onHeightChange: (CGFloat) -> Void
+    let onReady: () -> Void
+    let onOpenExternalURL: ((URL) -> Void)?
+    let onMcpAppMessage: ((McpAppBridgeMessage) -> Void)?
+    let onProcessTerminated: () -> Void
+    var onRuntimeError: ((String) -> Void)? = nil
+
+    func makeCoordinator() -> LiveHtmlWebViewCoordinator {
+        LiveHtmlWebViewCoordinator(
+            mode: mode,
+            sourceURL: sourceURL,
+            bridgeSecret: bridgeSecret,
+            allowedFrameDomains: allowedFrameDomains,
+            mcpChannel: mcpChannel,
+            onHeightChange: onHeightChange,
+            onReady: onReady,
+            onOpenExternalURL: onOpenExternalURL,
+            onMcpAppMessage: onMcpAppMessage,
+            onProcessTerminated: onProcessTerminated
+        )
+    }
+
+    func makeNSView(context: Context) -> WKWebView {
+        let configuration = makeHardenedConfiguration(
+            coordinator: context.coordinator,
+            bridgeSecret: bridgeSecret,
+            mode: mode,
+            sourceURL: sourceURL
+        )
+
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        webView.navigationDelegate = context.coordinator
+        webView.uiDelegate = context.coordinator
+        webView.setValue(false, forKey: "drawsBackground")
+        mcpChannel?.attach { [weak webView] script in
+            webView?.evaluateJavaScript(script, in: nil, in: .page)
+        }
+        return webView
+    }
+
+    func updateNSView(_ webView: WKWebView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.mode = mode
+        coordinator.sourceURL = sourceURL
+        coordinator.bridgeSecret = bridgeSecret
+        coordinator.allowedFrameDomains = allowedFrameDomains
+        coordinator.mcpChannel = mcpChannel
+        coordinator.onHeightChange = onHeightChange
+        coordinator.onReady = onReady
+        coordinator.onOpenExternalURL = onOpenExternalURL
+        coordinator.onMcpAppMessage = onMcpAppMessage
+        coordinator.onProcessTerminated = onProcessTerminated
+        coordinator.onRuntimeError = onRuntimeError
+
+        coordinator.sync(
+            webView: webView,
+            fragment: fragment,
+            sourceURL: sourceURL,
+            palette: palette,
+            colorScheme: colorScheme,
+            mode: mode,
+            isFinal: isFinal,
+            fullscreen: fullscreen,
+            reloadGeneration: reloadGeneration
+        )
+    }
+
+    static func dismantleNSView(_ webView: WKWebView, coordinator: LiveHtmlWebViewCoordinator) {
+        cleanupHardenedWebView(webView, coordinator: coordinator)
+    }
+}
+#endif
+#endif

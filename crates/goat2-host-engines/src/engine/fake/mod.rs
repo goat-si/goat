@@ -328,6 +328,8 @@ struct Shared {
     turn_inputs: HashMap<ThreadId, Vec<Vec<EngineInput>>>,
     steer_inputs: HashMap<ThreadId, Vec<Vec<EngineInput>>>,
     capabilities: Option<goat2_contracts::ProviderCapabilities>,
+    /// [crate::engine::EngineFactory::enforces_skill_scope] (B-14); off like most drivers.
+    enforces_skill_scope: bool,
     live_capabilities: Option<goat2_contracts::ProviderCapabilities>,
     /// Override for `EngineFactory::screen_approval_identity()`. `None` defaults to `true`.
     screen_approval_identity: Option<bool>,

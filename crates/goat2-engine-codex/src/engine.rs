@@ -153,6 +153,7 @@ mod factory;
 mod fork;
 mod prewarm;
 mod session;
+mod skill_scope;
 mod start;
 pub(crate) use diagnostics::diagnostic_ref;
 use diagnostics::{diagnostic_id, status_text};

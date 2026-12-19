@@ -457,6 +457,9 @@ pub fn render_json_schemas() -> Files {
     schema_file::<ConnectorApprovalPreview>(&mut files, "ConnectorApprovalPreview");
     schema_file::<ConnectorsSnapshot>(&mut files, "ConnectorsSnapshot");
     schema_file::<ConnectorApprovalDecisionRequest>(&mut files, "ConnectorApprovalDecisionRequest");
+    schema_file::<ConnectorToolTierUpdateRequest>(&mut files, "ConnectorToolTierUpdateRequest");
+    schema_file::<ConnectorDefaultWriteTierRequest>(&mut files, "ConnectorDefaultWriteTierRequest");
+    schema_file::<BotReadOnlyAllowRecord>(&mut files, "BotReadOnlyAllowRecord");
     schema_file::<ApprovalOrigin>(&mut files, "ApprovalOrigin");
     schema_file::<BoardEvent>(&mut files, "BoardEvent");
     schema_file::<BoardMembership>(&mut files, "BoardMembership");

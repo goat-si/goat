@@ -291,6 +291,7 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::StopAgents { .. } => "StopAgents",
         crate::api::Command::ResumeQueue { .. } => "ResumeQueue",
         crate::api::Command::ResolveRequest { .. } => "ResolveRequest",
+        crate::api::Command::SendChatApproval { .. } => "SendChatApproval",
         crate::api::Command::RetryThread { .. } => "RetryThread",
         crate::api::Command::ApproveWorktreeScript { .. } => "ApproveWorktreeScript",
         crate::api::Command::SettleThread { .. } => "SettleThread",

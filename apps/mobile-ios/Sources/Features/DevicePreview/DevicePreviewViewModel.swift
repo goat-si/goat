@@ -32,6 +32,8 @@ public final class DevicePreviewViewModel {
     public static let bootstrapTimeoutMs: UInt64 = 15_000
     public static let bootstrapTimeoutMessage = "Device viewer could not start. Reconnect to try again."
     public static let streamStoppedMessage = "Device viewer stopped. Reconnect to try again."
+    /// DeviceStreamWebView.tsx:201-202 (onError, onHttpError).
+    public static let viewerLoadFailedMessage = "Device viewer could not load. Reconnect to try again."
     public static let actionErrorMessage = "Could not send device action. Try again."
 
     public let threadId: String
@@ -73,6 +75,12 @@ public final class DevicePreviewViewModel {
     private var isStopped = false
     /// Input tasks of streams that were stopped while a send was in flight.
     private var retiredDrains: [Task<Void, Never>] = []
+    /// The hub pointer that is down, at its last position (one pointer at a time, device-stream.browser.ts:167-185).
+    private var activePointer: DeviceNormalizedPoint?
+    /// Hub keys that are down.
+    private var heldKeys: [DeviceKeyPress] = []
+    /// Bumped on each hub pointer begin; the viewport takes keyboard focus then (device-stream.browser.ts:170-172).
+    public private(set) var keyFocusRequests = 0
 
     public init(
         threadId: String,
@@ -102,6 +110,9 @@ public final class DevicePreviewViewModel {
 
     /// Whether touches reach the stream. Full screen, the visible controls sit on a dim layer that takes the touch
     /// (RN Pressable over the stream); embedded, the controls are rows beside the stream (RN pointerEvents auto).
+    /// The hub viewer streams live touches and keys; a physical iPhone takes taps (PhysicalIosDevicePreview.tsx:478-504).
+    public var streamsLiveTouches: Bool { selectedPreview?.capabilities.supportsHubWebView == true }
+
     public func acceptsStreamInput(isEmbedded: Bool) -> Bool {
         canControl && (isEmbedded || !controlsVisible)
     }
@@ -234,6 +245,7 @@ public final class DevicePreviewViewModel {
     }
 
     private func setInputConnected(_ connected: Bool) {
+        if !connected { releaseHeldInput(sendBestEffort: false) }
         inputConnected = connected
         if !connected {
             controlsVisible = true
@@ -268,6 +280,69 @@ public final class DevicePreviewViewModel {
         guard canControl else { return false }
         let resolved = capabilities.isPhysicalIos ? button : homeDetector.resolve(button, nowMs: nowProvider())
         return enqueue(.button(resolved))
+    }
+
+    /// One hub pointer phase as it happens (P3C-11). Moves that pile up behind a send in flight collapse into the
+    /// latest one, so the device follows the finger without a backlog.
+    @discardableResult
+    public func pointer(_ phase: DeviceTouchPhase, at location: CGPoint, in container: CGSize) -> Bool {
+        guard streamsLiveTouches, canControl, streamStatus.isStreaming,
+              let point = DevicePreviewGeometry.framePoint(location, container: container, media: frame?.size)
+        else { return false }
+        switch phase {
+        case .begin:
+            guard activePointer == nil else { return false }
+            activePointer = point
+            keyFocusRequests &+= 1
+        case .move:
+            guard activePointer != nil else { return false }
+            activePointer = point
+            if case .touch(.move, _)? = pendingCommands.last {
+                pendingCommands[pendingCommands.count - 1] = .touch(.move, point)
+                return true
+            }
+        case .end:
+            guard activePointer != nil else { return false }
+            activePointer = nil
+        }
+        return enqueue(.touch(phase, point))
+    }
+
+    /// A pointer the system cancelled ends where it last was (RN pointercancel and lostpointercapture end it).
+    public func cancelPointer() {
+        guard let point = activePointer else { return }
+        activePointer = nil
+        _ = enqueue(.touch(.end, point))
+    }
+
+    /// One hub hardware key going down or up (P3C-11).
+    @discardableResult
+    public func key(_ press: DeviceKeyPress, isDown: Bool) -> Bool {
+        guard streamsLiveTouches, canControl, streamStatus.isStreaming else { return false }
+        if isDown {
+            if !heldKeys.contains(press) { heldKeys.append(press) }
+        } else {
+            heldKeys.removeAll { $0.hidUsage == press.hidUsage }
+        }
+        return enqueue(.key(press, isDown: isDown))
+    }
+
+    /// Lets go of a held pointer and keys. While the old channel still takes input the device gets a best-effort end
+    /// and key-up on it; local state is always cleared so nothing held carries into another stream.
+    private func releaseHeldInput(sendBestEffort: Bool) {
+        let pointer = activePointer
+        let keys = heldKeys
+        activePointer = nil
+        heldKeys = []
+        guard sendBestEffort, inputConnected, let key = activeStreamKey else { return }
+        var releases: [DeviceInputCommand] = []
+        if let pointer { releases.append(.touch(.end, pointer)) }
+        releases += keys.map { .key($0, isDown: false) }
+        guard !releases.isEmpty else { return }
+        let client = client
+        retiredDrains.append(Task {
+            for command in releases { try? await client.send(command, deviceKey: key) }
+        })
     }
 
     private func enqueue(_ command: DeviceInputCommand) -> Bool {
@@ -364,6 +439,7 @@ public final class DevicePreviewViewModel {
     }
 
     private func stopStream(keepFrame: Bool = false) {
+        releaseHeldInput(sendBestEffort: true)
         streamGeneration &+= 1
         streamTask?.cancel()
         streamTask = nil
@@ -406,7 +482,7 @@ public final class DevicePreviewViewModel {
                 self.streamEnded()
             } catch {
                 guard let self, self.streamGeneration == generation, !Task.isCancelled else { return }
-                self.fail(Self.message(for: error))
+                self.fail(Self.viewerLoadFailedMessage)
             }
         }
     }

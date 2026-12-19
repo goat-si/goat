@@ -151,6 +151,8 @@ dependencies {
     implementation(libs.androidx.lifecycle.process)
     implementation(libs.androidx.navigation.compose)
     implementation(libs.androidx.security.crypto)
+    // Fold and hinge posture for the adaptive workspace (ui/adaptive/WindowFoldObserver.kt only).
+    implementation(libs.androidx.window)
     implementation(libs.kotlinx.coroutines.android)
 
     // Pinned 16 KB page-aligned JNA runtime required for UniFFI Rust bindings (M1-INT).
@@ -180,7 +182,34 @@ tasks.register("testDebugUnitTest") {
         "testPreviewDebugUnitTest",
         "testDevDebugUnitTest",
         "testProductionDebugUnitTest",
+        "contactSheetPreviewDebug",
     )
+}
+
+// The headless contact sheet and other app-driving Robolectric tests under
+// src/testPreviewDebug/.../contactsheet run without the Compose test rule, so they depend on Compose's
+// process-wide recomposer getting frames. After other Compose tests in the same JVM it can stop getting
+// them under Robolectric, and clicks no longer recompose. These tests therefore run in their own task,
+// one fresh JVM per test class, and the regular preview debug unit-test task skips them.
+// The shared component gallery and its semantics test (src/testPreviewDebug/.../gallery) host Compose
+// the same way, so they run in that task too.
+val contactSheetTestPatterns = listOf("si.goat.mobile.contactsheet.*", "si.goat.mobile.gallery.*")
+tasks.withType<Test>().configureEach {
+    if (name == "testPreviewDebugUnitTest") {
+        contactSheetTestPatterns.forEach { filter.excludeTestsMatching(it) }
+    }
+}
+afterEvaluate {
+    val previewDebugUnitTest = tasks.named<Test>("testPreviewDebugUnitTest")
+    tasks.register<Test>("contactSheetPreviewDebug") {
+        group = "verification"
+        description = "Runs the headless contact sheet walk (preview debug) with one JVM per test class."
+        testClassesDirs = previewDebugUnitTest.get().testClassesDirs
+        classpath = previewDebugUnitTest.get().classpath
+        contactSheetTestPatterns.forEach { filter.includeTestsMatching(it) }
+        forkEvery = 1
+        outputs.upToDateWhen { false }
+    }
 }
 
 // Guard M5 production cutover releases against accidentally shipping default versionCode=1.
@@ -226,5 +255,21 @@ tasks.register("verifyPreviewReleaseExcludesDemoLaunch") {
                 }
             }
         }
+    }
+}
+
+// Hosted CI only (GitHub Actions sets CI=true). The hosted Native Android job builds the three flavors from scratch
+// in one run, and all Kotlin compile tasks share one Kotlin daemon: with three large compilations at once that
+// daemon ran out of its 4 GB heap (runs 50444216277 and 50450296545). On CI the Kotlin compile tasks therefore take
+// one shared slot at a time and their daemon gets 6 GB: Gradle 4 GB + Kotlin 6 GB stays well inside the 16 GB
+// runner and leaves room for the test JVMs. Shared build hosts keep the 4 GB defaults in gradle.properties.
+abstract class KotlinCompileSlot : org.gradle.api.services.BuildService<org.gradle.api.services.BuildServiceParameters.None>
+if (System.getenv("CI") == "true") {
+    val kotlinCompileSlot = gradle.sharedServices.registerIfAbsent("kotlinCompileSlot", KotlinCompileSlot::class.java) {
+        maxParallelUsages.set(1)
+    }
+    tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
+        usesService(kotlinCompileSlot)
+        kotlinDaemonJvmArguments.set(listOf("-Xmx6g", "-XX:MaxMetaspaceSize=1g", "-Dfile.encoding=UTF-8"))
     }
 }

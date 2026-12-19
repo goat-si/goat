@@ -42,7 +42,17 @@ pub(super) async fn start_codex_session(
     let hooks_gen = hooks_generations.counter(&config_home);
     let spawn_hooks_gen = hooks_gen.load(std::sync::atomic::Ordering::Acquire);
     let hook_trust = super::hook_trust::HookTrust::new(hooks_generations, &config_home);
-    let (launch, redact) = launch_for(&options, &spec)?;
+    let (mut launch, redact) = launch_for(&options, &spec)?;
+    // B-14: a narrowed skill scope starts its own app-server with the other skills off (a warm
+    // one was started without them).
+    let mut warm = warm;
+    if strict_mcp_only_tools.is_none() && !spec.skills.skill_scope.is_all() {
+        let off = super::skill_scope::disallowed_paths(&options, &spec, &launch)
+            .await
+            .map_err(|e| redact_error(&redact, e))?;
+        launch.args.extend(super::skill_scope::config_args(&off));
+        warm = None;
+    }
     start_launched_codex(
         options,
         spec,
@@ -507,7 +517,10 @@ pub(super) async fn open_thread(
     open_initialized_thread(conn, initialized, options, spec, None).await
 }
 
-async fn initialize(conn: &Connection, options: &CodexEngineOptions) -> Result<Value, CallError> {
+pub(super) async fn initialize(
+    conn: &Connection,
+    options: &CodexEngineOptions,
+) -> Result<Value, CallError> {
     conn.request(
         methods::INITIALIZE,
         &InitializeParams::goat(&options.client_version),
@@ -642,6 +655,9 @@ async fn open_initialized_thread(
             }
             Ok(Err(err)) => return Err((SKILLS_EXTRA_ROOTS_SET, err.to_string())),
         }
+    }
+    if strict_mcp_only_tools.is_none() && !spec.skills.skill_scope.is_all() {
+        super::skill_scope::check_scope(conn, spec).await?;
     }
     let thread = ThreadOptions {
         model: Some(spec.engine.model_selection.model.clone()),

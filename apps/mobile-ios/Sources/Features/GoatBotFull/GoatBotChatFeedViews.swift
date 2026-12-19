@@ -97,10 +97,7 @@ struct GoatBotBotReplyView: View {
             }
             content
                 .padding(.vertical, GoatBotFullMetrics.assistantVerticalInset)
-                .contextMenu {
-                    Button("Copy", systemImage: "doc.on.doc") { GoatBotPasteboard.copy(row.text) }
-                    ShareLink("Share", item: row.text)
-                }
+                .goatBotMessageActions(row.text)
                 .accessibilityLabel(row.isFailure ? "Failed: \(row.text)" : row.text)
             if position.showsTime {
                 GoatBotTimeCaption(date: row.createdAt, clock: clock)
@@ -248,10 +245,7 @@ struct GoatBotUserBubbleView: View {
                 .background(colors.fill, in: RoundedRectangle(cornerRadius: GoatBotFullMetrics.userBubbleRadius, style: .continuous))
                 .opacity(row.delivery.isPending ? GoatBotFullMetrics.pendingOpacity : 1)
                 .frame(maxWidth: max(maxWidth, 80), alignment: .trailing)
-                .contextMenu {
-                    Button("Copy", systemImage: "doc.on.doc") { GoatBotPasteboard.copy(row.text) }
-                    ShareLink("Share", item: row.text)
-                }
+                .goatBotMessageActions(row.text)
                 .accessibilityLabel("You, \(viewModel.clock.time(row.createdAt)): \(row.text)")
             caption
         }

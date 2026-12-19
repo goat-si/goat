@@ -1,0 +1,248 @@
+package si.goat.mobile.ui.features.pairing
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import si.goat.mobile.core.pairing.PullRequestRouting
+import si.goat.mobile.core.pairing.SavedEnvironment
+import si.goat.mobile.ui.theme.GoatTheme
+import si.goat.mobile.ui.theme.GoatTokens
+
+@Immutable
+internal data class PullRequestRoutingOption(
+    val value: PullRequestRouting,
+    val label: String,
+    val description: String,
+)
+
+internal val PullRequestRoutingOptions: List<PullRequestRoutingOption> = listOf(
+    PullRequestRoutingOption(
+        value = PullRequestRouting.OFF,
+        label = "Off",
+        description = "Keep source control requests on this environment.",
+    ),
+    PullRequestRoutingOption(
+        value = PullRequestRouting.READ,
+        label = "Read PRs",
+        description = "Share PR data with other enabled environments.",
+    ),
+    PullRequestRoutingOption(
+        value = PullRequestRouting.READ_WRITE,
+        label = "Read and act",
+        description = "Actions may use broader source control permissions than the original environment.",
+    ),
+)
+
+/**
+ * Port of RN `PullRequestRoutingSettings` (`features/connection/PullRequestRoutingSettings.tsx`, Android branch).
+ * Renders nothing when [environments] is empty.
+ */
+@Composable
+fun PullRequestRoutingSection(
+    environments: List<SavedEnvironment>,
+    expandedEnvironmentId: String?,
+    onToggleEnvironment: (String) -> Unit,
+    isReady: Boolean,
+    saving: Boolean,
+    onSelectRouting: (String, PullRequestRouting) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (environments.isEmpty()) return
+
+    val colors = GoatTheme.colors
+    val groupShape = RoundedCornerShape(GoatTokens.SheetRadius)
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(top = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            PairingSectionLabel(
+                text = "Pull request routing",
+                modifier = Modifier.semantics { heading() },
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(groupShape)
+                    .background(colors.groupedCard),
+            ) {
+                environments.forEachIndexed { index, environment ->
+                    if (index > 0) {
+                        PairingRowDivider()
+                    }
+                    val isExpanded = expandedEnvironmentId == environment.environmentId
+                    val selected = environment.pullRequestRouting
+                    val selectedLabel = PullRequestRoutingOptions
+                        .firstOrNull { it.value == selected }
+                        ?.label
+                        .orEmpty()
+                    val disabled = !isReady || saving || !environment.pullRequestRoutingConfigurable
+                    val subtitle = environment.displayUrl.trim().ifEmpty { "Saved environment" }
+
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = GoatTokens.MinTouchTarget)
+                                .semantics {
+                                    contentDescription = "${environment.label} pull request routing"
+                                    stateDescription = if (isExpanded) "Expanded" else "Collapsed"
+                                }
+                                .clickable(
+                                    role = Role.Button,
+                                    onClick = { onToggleEnvironment(environment.environmentId) },
+                                )
+                                .padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = environment.label,
+                                    style = PairingText.base.copy(fontWeight = FontWeight.Bold),
+                                    color = colors.foreground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = subtitle,
+                                    style = PairingText.xs,
+                                    color = colors.foregroundMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Text(
+                                text = selectedLabel,
+                                style = PairingText.sm,
+                                color = colors.foregroundMuted,
+                                maxLines = 1,
+                            )
+                            Icon(
+                                imageVector = if (isExpanded) {
+                                    Icons.Rounded.KeyboardArrowUp
+                                } else {
+                                    Icons.Rounded.KeyboardArrowDown
+                                },
+                                contentDescription = null,
+                                tint = colors.foregroundMuted,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+
+                        if (isExpanded) {
+                            PullRequestRoutingOptions.forEach { option ->
+                                PullRequestRoutingChoiceRow(
+                                    option = option,
+                                    selected = selected == option.value,
+                                    disabled = disabled,
+                                    onClick = { onSelectRouting(environment.environmentId, option.value) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Text(
+            text = "Choose environments you trust to share PR data and use each other's source control access. Enable both environments. This applies only to this client.",
+            style = PairingText.sm,
+            color = colors.foregroundMuted,
+            modifier = Modifier.padding(horizontal = 8.dp),
+        )
+    }
+}
+
+@Composable
+private fun PullRequestRoutingChoiceRow(
+    option: PullRequestRoutingOption,
+    selected: Boolean,
+    disabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = GoatTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 72.dp)
+            .background(if (selected) colors.secondarySurface else colors.groupedCard)
+            .selectable(
+                selected = selected,
+                enabled = !disabled,
+                role = Role.RadioButton,
+                onClick = onClick,
+            )
+            .alpha(if (disabled) 0.45f else 1f)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = option.label,
+                style = PairingText.base,
+                color = colors.foreground,
+            )
+            Text(
+                text = option.description,
+                style = PairingText.sm,
+                color = colors.foregroundMuted,
+            )
+        }
+        Box(
+            modifier = Modifier.size(24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (selected) {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = null,
+                    tint = colors.foreground,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+}

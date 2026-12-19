@@ -1,12 +1,15 @@
 package si.goat.mobile
 
 import android.content.Intent
+import android.os.Looper
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.PenChannel
 import si.goat.mobile.core.PreviewGoatCoreClient
@@ -34,6 +37,22 @@ class DemoLaunchDebugTest {
     }
 
     @Test
+    fun theDemoClientSurvivesActivityRecreation() {
+        val intent = Intent(
+            androidx.test.core.app.ApplicationProvider.getApplicationContext(),
+            MainActivity::class.java,
+        ).putExtra(DemoLaunch.EXTRA_DEMO, true)
+        val controller = Robolectric.buildActivity(MainActivity::class.java, intent).setup()
+        val before = controller.get().activeCoreClient
+
+        controller.recreate()
+
+        assertSame(before, controller.get().activeCoreClient)
+        controller.pause().stop().destroy()
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    @Test
     fun activityStartedWithDemoExtraRendersThePreviewClient() {
         val intent = Intent(
             androidx.test.core.app.ApplicationProvider.getApplicationContext(),
@@ -43,5 +62,9 @@ class DemoLaunchDebugTest {
 
         assertTrue(controller.get().activeCoreClient is PreviewGoatCoreClient)
         controller.pause().stop().destroy()
+        // Let the disposed composition finish its pending frame. Robolectric drops queued main-looper
+        // work between tests, and a frame dropped that way leaves Compose's process-wide UI dispatcher
+        // believing a frame is still scheduled, so later Compose tests in this JVM never recompose.
+        shadowOf(Looper.getMainLooper()).idle()
     }
 }

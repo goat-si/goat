@@ -1,0 +1,188 @@
+import SwiftUI
+
+/// RN `PendingUserInputCard` + `PendingUserInputBody` (`PendingUserInputCard.tsx:120-235`, `PendingUserInputBody.tsx:100-215`):
+/// a collapsed "User input needed · N questions" bar, or the open card with every question, its header, its options
+/// (label, description, a tick when chosen), "Or type a custom answer", "Submit answers" and, when the request allows
+/// it, "Dismiss without answering". Choosing an option only selects it; Submit answers sends every answer at once.
+struct ThreadPendingQuestionCard: View {
+    @Environment(\.goatPalette) private var palette
+    @Environment(\.threadFeedStaticRendering) private var staticRendering
+    let request: ThreadAskRequestCard
+    @Binding var isCollapsed: Bool
+    let isResponding: Bool
+    @Binding var drafts: [String: ThreadUserInputDraftAnswer]
+    let onSubmit: ([String: ThreadUserInputAnswer]) -> Void
+    let onDismiss: () -> Void
+
+    private var questionCountLabel: String {
+        request.questions.count == 1 ? "1 question" : "\(request.questions.count) questions"
+    }
+
+    var body: some View {
+        if isCollapsed {
+            Button { withAnimation(.snappy(duration: 0.22)) { isCollapsed = false } } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "questionmark.bubble").font(.system(size: 13))
+                    Text("User input needed").font(.caption.weight(.medium))
+                    Text(questionCountLabel).font(.caption).foregroundStyle(palette.foregroundMuted.color)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.up").font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.iconMuted.color)
+                }
+                .foregroundStyle(ThreadRNFeedStyle.footerSecondaryInk(for: palette).color)
+                .padding(.leading, 16)
+                .padding(.trailing, 12)
+                .frame(minHeight: 40)
+                .background(Capsule().fill(ThreadRNFeedStyle.cardAlt(for: palette).color))
+                .overlay(Capsule().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Expand user input, \(questionCountLabel)")
+        } else {
+            card
+        }
+    }
+
+    private var card: some View {
+        let answers = ThreadUserInputDraft.answers(for: request.questions, drafts: drafts)
+        let disabled = isResponding || !request.canRespond
+        return VStack(alignment: .leading, spacing: 12) {
+            Button { withAnimation(.snappy(duration: 0.22)) { isCollapsed = true } } label: {
+                HStack(alignment: .top, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label { Text("User input needed").font(.caption.weight(.medium)) } icon: {
+                            Image(systemName: "questionmark.bubble").font(.system(size: 13))
+                        }
+                        .foregroundStyle(ThreadRNFeedStyle.footerSecondaryInk(for: palette).color)
+                        Text("Fill in the pending answers").font(.title3.weight(.bold)).foregroundStyle(palette.foreground.color)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(palette.iconMuted.color)
+                        .frame(width: 32, height: 32)
+                        .background(Circle().fill(palette.recessedTray.color))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Collapse user input")
+
+            // The questions scroll inside a capped box so Submit stays in reach (RN `PendingUserInputCard.tsx:198-235`).
+            ThreadFeedScrollBox(maxHeight: 320) {
+                VStack(alignment: .leading, spacing: 10) {
+                    if !request.canRespond {
+                        Text("The provider process for this request is no longer available. Interrupt or restart the run to continue.")
+                            .font(.subheadline)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                    }
+                    ForEach(request.questions) { question in
+                        questionBlock(question, disabled: disabled)
+                    }
+                }
+            }
+
+            let colors = answers == nil
+                ? ThreadMessageCardView.secondaryActionColors(palette: palette, isDisabled: disabled)
+                : ThreadMessageCardView.primaryActionColors(palette: palette, isDisabled: disabled)
+            Button { if let answers { onSubmit(answers) } } label: {
+                Text("Submit answers")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(colors.foreground.color)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(Capsule().fill(colors.background.color))
+            }
+            .buttonStyle(.plain)
+            .disabled(answers == nil || disabled)
+
+            if request.dismissible {
+                Button("Dismiss without answering", action: onDismiss)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(ThreadRNFeedStyle.footerSecondaryInk(for: palette).color)
+                    .frame(maxWidth: .infinity, minHeight: 36)
+                    .buttonStyle(.plain)
+                    .disabled(isResponding)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(ThreadRNFeedStyle.cardAlt(for: palette).color))
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
+    }
+
+    private func questionBlock(_ question: ThreadUserInputQuestion, disabled: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !question.header.isEmpty {
+                Text(question.header).font(.caption.weight(.medium)).foregroundStyle(palette.foregroundMuted.color)
+            }
+            Text(question.question).font(.subheadline).foregroundStyle(palette.foreground.color)
+            ForEach(question.options, id: \.submitValue) { option in
+                optionRow(option, question: question, disabled: disabled)
+            }
+            if question.allowCustomAnswer {
+                Group {
+                    if staticRendering {
+                        // Headless evidence renders cannot draw a text field; show its placeholder or text instead.
+                        let typed = drafts[question.id]?.customAnswer ?? ""
+                        Text(typed.isEmpty ? "Or type a custom answer" : typed)
+                            .foregroundStyle(typed.isEmpty ? palette.foregroundMuted.color : palette.foreground.color)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        TextField("Or type a custom answer", text: customAnswerBinding(question), axis: .vertical)
+                    }
+                }
+                .font(.subheadline)
+                .padding(.horizontal, 14)
+                .frame(minHeight: 48)
+                .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(ThreadRNFeedStyle.customAnswerInputBg(for: palette).color))
+                .disabled(disabled)
+            }
+        }
+        .padding(.top, 4)
+    }
+
+    private func customAnswerBinding(_ question: ThreadUserInputQuestion) -> Binding<String> {
+        Binding(
+            get: { drafts[question.id]?.customAnswer ?? "" },
+            set: { drafts[question.id] = ThreadUserInputDraft.settingCustomAnswer($0, for: question, draft: drafts[question.id]) }
+        )
+    }
+
+    private func optionRow(_ option: ThreadUserInputOption, question: ThreadUserInputQuestion, disabled: Bool) -> some View {
+        let selected = ThreadUserInputDraft.isSelected(option.submitValue, in: question, draft: drafts[question.id])
+        let description = option.description == option.label ? nil : option.description
+        return Button {
+            drafts[question.id] = ThreadUserInputDraft.toggling(option.submitValue, in: question, draft: drafts[question.id])
+        } label: {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(option.label)
+                        .font(.subheadline.weight(selected ? .bold : .medium))
+                        .foregroundStyle(selected ? palette.foreground.color : ThreadRNFeedStyle.footerSecondaryInk(for: palette).color)
+                    if let description {
+                        Text(description).font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if selected {
+                    Image(systemName: "checkmark.circle.fill").font(.system(size: 18)).foregroundStyle(palette.primary.color)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .frame(minHeight: 48)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(selected ? palette.primary.color.opacity(0.1) : ThreadRNFeedStyle.customAnswerInputBg(for: palette).color)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(selected ? palette.primary.color : palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .accessibilityValue(question.multiSelect ? (selected ? "checked" : "unchecked") : "")
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+    }
+}
