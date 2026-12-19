@@ -52,6 +52,58 @@ struct SettingsMemoryPermissionsTests {
 
 @Suite("Settings Memory Preview access feed")
 struct SettingsMemoryPreviewAccessTests {
+    @Test func transportDenialsDoNotPretendToBeMissingUserGrants() async throws {
+        let client = PreviewGoatCoreClient()
+        let environment = "synthetic-selected-tunnel"
+        let space = "00000000-0000-4000-8000-000000000001"
+        let id = "00000000-0000-4000-8000-000000000002"
+        try client.setPreviewLegacyMemoryAccess(environmentID: environment,
+            snapshot: .init(authenticated: true, permissions: ["memory:read", "memory:write"], proxiedByHub: true, isGoat2Pen: false))
+        do {
+            _ = try await client.readLegacyMemory(environmentID: environment, input: .init(memorySpaceId: space, memoryId: id))
+            Issue.record("Expected hub proxy denial")
+        } catch let error as GoatCoreLegacyMemoryAuthorizationError {
+            #expect(error.requiredPermission == "hub:proxy")
+        }
+        try client.setPreviewLegacyMemoryAccess(environmentID: environment,
+            snapshot: .init(authenticated: true, permissions: ["memory:read", "memory:write"], proxiedByHub: false, isGoat2Pen: true))
+        let revert = GoatCoreLegacyMemoryRevertInput(memorySpaceId: space, operationId: "00000000-0000-4000-8000-000000000010",
+            memoryId: id, resolutionId: "00000000-0000-4000-8000-000000000006", restoredRevisionId: "00000000-0000-4000-8000-000000000003",
+            expectedHeads: ["00000000-0000-4000-8000-000000000004"])
+        do {
+            _ = try await client.revertLegacyMemoryResolution(environmentID: environment, input: revert)
+            Issue.record("Expected phone frame denial")
+        } catch let error as GoatCoreLegacyMemoryAuthorizationError {
+            #expect(error.requiredPermission == "memory:write")
+            #expect(error.message == "This action is only available on the host desktop app.")
+        }
+    }
+
+    @Test func deniedOperationsReportTheRequiredPermission() async throws {
+        let client = PreviewGoatCoreClient(legacyMemoryFixture: .threadEvidence)
+        let environment = "synthetic-selected-tunnel"
+        let space = "00000000-0000-4000-8000-000000000001"
+        let id = "00000000-0000-4000-8000-000000000002"
+        try client.setPreviewLegacyMemoryAccess(environmentID: environment,
+            snapshot: .init(authenticated: true, permissions: ["memory:read"], proxiedByHub: false, isGoat2Pen: false))
+        do {
+            _ = try await client.forgetLegacyMemory(environmentID: environment, input: .init(memorySpaceId: space,
+                operationId: "00000000-0000-4000-8000-000000000010", memoryId: id,
+                expectedHeads: ["00000000-0000-4000-8000-000000000004"]))
+            Issue.record("Expected authorization failure")
+        } catch let error as GoatCoreLegacyMemoryAuthorizationError {
+            #expect(error.requiredPermission == "memory:write" && error.requiredScope == "memory:write")
+        }
+        let source = GoatCoreLegacyMemoryReadSourceInput(memorySpaceId: space, memoryId: id, limit: 20,
+            sourceThread: .init(environmentId: environment, threadId: "synthetic-source-thread"), messageIds: ["synthetic-message"])
+        do {
+            _ = try await client.readLegacyMemorySource(environmentID: environment, input: source)
+            Issue.record("Expected authorization failure")
+        } catch let error as GoatCoreLegacyMemoryAuthorizationError {
+            #expect(error.requiredPermission == "orchestration:read" && error.requiredScope == "orchestration:read")
+        }
+    }
+
     @Test func revocationClosesExistingLegacyChangeStream() async throws {
         let client = PreviewGoatCoreClient()
         let environment = "synthetic-selected-tunnel"
