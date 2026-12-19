@@ -27,6 +27,7 @@ data class BotRosterSnapshot(
     val connected: Boolean = false,
     val canCreate: Boolean = false,
     val supportsMembers: Boolean = false,
+    val membersUnknown: Boolean = false,
     val catalogLoading: Boolean = false,
     val error: String? = null,
     val displayOnlyRefresh: Boolean = false,
@@ -113,4 +114,17 @@ fun botTapAction(bot: BotRosterEntry, error: String?, environmentId: String?): B
     !bot.isMain && !bot.hasSession && error != null -> BotTapAction.Alert(bot.name, error)
     bot.isMain -> BotTapAction.Open(null, null)
     else -> BotTapAction.Open(bot.id, if (bot.hasSession) null else environmentId)
+}
+
+/** RN features/workspace/BotsTabScreen.tsx:625-635. */
+fun newBotUnavailable(roster: BotRosterSnapshot): String? {
+    val computer = roster.computerLabel ?: "its computer"
+    return when {
+        roster.phase == BotRosterPhase.PENDING || roster.displayOnlyRefresh -> "Syncing your bots and recent activity."
+        roster.environmentId == null -> "Unavailable until a computer with GOAT Bot connects"
+        !roster.connected -> "Unavailable while $computer is offline"
+        !roster.supportsMembers && !roster.membersUnknown -> "Update GOAT on $computer to add bots"
+        !roster.canCreate -> "You don't have permission to add bots on $computer"
+        else -> null
+    }
 }

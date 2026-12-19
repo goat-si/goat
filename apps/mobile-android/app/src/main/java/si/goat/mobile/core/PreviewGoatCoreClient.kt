@@ -14,7 +14,20 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 class PreviewGoatCoreClient(
     override val penChannel: PenChannel = PenChannel.RELEASE,
-) : GoatCoreClient, FleetHubClient {
+) : GoatCoreClient, FleetHubClient, GoatBotRosterClient {
+
+    private val _botRoster = MutableStateFlow(previewBotRoster())
+    override val botRoster: StateFlow<BotRosterSnapshot> = _botRoster.asStateFlow()
+
+    override suspend fun retryBotRoster() { _botRoster.value = previewBotRoster() }
+
+    override suspend fun createBot(environmentId: String, name: String, purpose: String, avatar: String): CoreValueResult<BotRosterEntry> {
+        if (_botRoster.value.environmentId != environmentId) return CoreValueResult.Failure("Unavailable until a computer with GOAT Bot connects", true)
+        if (name.isBlank()) return CoreValueResult.Failure("The bot needs a name.")
+        val entry = BotRosterEntry("preview-bot-${sequence.incrementAndGet()}", name.trim(), purpose = purpose, avatar = avatar)
+        _botRoster.update { it.copy(entries = it.entries + entry) }
+        return CoreValueResult.Success(entry)
+    }
 
     private val _fleetHubId = MutableStateFlow(PreviewFixtures.initialHosts.firstOrNull { it.isActive }?.id)
     override val fleetHubId: StateFlow<String?> = _fleetHubId.asStateFlow()

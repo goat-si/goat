@@ -106,3 +106,8 @@ Evidence: headless Robolectric renders on the demo launch, Light and Dark, uploa
   and member-error navigation. `:app:testPreviewDebugUnitTest --tests si.goat.mobile.core.BotRosterRulesTest
   --tests si.goat.mobile.core.BotRosterActionTest` passed after the initial missing-type compile failure.
   NOT RUN: full suites, assembly, shell rendering and visual evidence; the Bots screen is unfinished.
+- 2026-12-19: added the preview roster fixture and create/retry seam, and ported New bot's
+  unavailable-reason precedence including unknown member capability. The red-first unavailable
+  tests failed on the missing rule and unknown-capability field before implementation. Focused
+  Debug gate passed seven tests, no failures or skips. NOT RUN: full suites, final assembly,
+  discipline check, UI and screenshots; the seam is not yet mounted by the Bots screen.

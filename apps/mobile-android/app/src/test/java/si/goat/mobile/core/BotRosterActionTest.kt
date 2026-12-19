@@ -11,6 +11,17 @@ class BotRosterActionTest {
         assertEquals(NewBotAction.OpenSheet, newBotAction(false, true, null))
     }
 
+    @Test fun unavailableReasonUsesRnPrecedence() {
+        val ready = BotRosterSnapshot(phase = BotRosterPhase.READY, environmentId = "m", computerLabel = "Mac", connected = true, canCreate = true, supportsMembers = true)
+        assertEquals(null, newBotUnavailable(ready))
+        assertEquals("Syncing your bots and recent activity.", newBotUnavailable(ready.copy(phase = BotRosterPhase.PENDING, connected = false)))
+        assertEquals("Unavailable until a computer with GOAT Bot connects", newBotUnavailable(ready.copy(environmentId = null)))
+        assertEquals("Unavailable while Mac is offline", newBotUnavailable(ready.copy(connected = false)))
+        assertEquals("Update GOAT on Mac to add bots", newBotUnavailable(ready.copy(supportsMembers = false)))
+        assertEquals(null, newBotUnavailable(ready.copy(supportsMembers = false, membersUnknown = true)))
+        assertEquals("You don't have permission to add bots on Mac", newBotUnavailable(ready.copy(canCreate = false)))
+    }
+
     @Test fun memberWithoutSessionReportsErrorButMainAndHealthyMembersOpen() {
         val member = BotRosterEntry("bot-1", "Helper")
         assertEquals(BotTapAction.Alert("Helper", "Disconnected"), botTapAction(member, "Disconnected", "machine-1"))
