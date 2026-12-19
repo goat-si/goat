@@ -1,0 +1,299 @@
+//! Android emulator console ports (#6553).
+//!
+//! expo-device-hub 0.19.1 (`free-emulator-port.js`) starts an AVD on the first even port in 5554-5682 that no
+//! emulator serial adb lists already uses, and never checks that the port can be bound. Windows can exclude those
+//! ports (`netsh interface ipv4 show excludedportrange protocol=tcp`) and another program can hold them; the
+//! emulator then exits ("too many emulator instances"). GOAT checks the two ports an emulator needs (console `p`,
+//! adb `p + 1`) with a bind on 127.0.0.1 first. When the hub's own pick binds, the hub boots as before; otherwise
+//! GOAT starts the emulator itself on the first port that binds, and refuses with every port it tried and why when
+//! none does.
+
+use std::collections::BTreeSet;
+use std::io;
+use std::ops::RangeInclusive;
+use std::time::Duration;
+
+use super::operations::{is_android_emulator_serial, validate_udid};
+use super::{DeviceError, android_adb, android_env};
+
+/// expo-device-hub 0.19.1 `EMULATOR_PORT_MIN..=EMULATOR_PORT_MAX`.
+pub(crate) const HUB_CONSOLE_PORTS: RangeInclusive<u16> = 5554..=5682;
+/// The console ports GOAT tries: the hub's range and the even ports after it, so a machine whose OS excludes the
+/// whole default range (DESKTOP-7ITA50E: 5489-5688) still finds one. Bounded: at most 223 candidates.
+pub(crate) const CONSOLE_PORTS: RangeInclusive<u16> = 5554..=5998;
+/// How long a direct boot waits for adb to list the emulator online (the hub's `BOOT_READY_TIMEOUT_MS`).
+const BOOT_TIMEOUT: Duration = Duration::from_secs(180);
+const BOOT_POLL: Duration = Duration::from_secs(1);
+
+/// Where an Android emulator boots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConsolePort {
+    /// The hub's own pick binds: the hub boots it, as before.
+    Hub(u16),
+    /// The hub's pick does not bind: GOAT starts the emulator on this port.
+    Own(u16),
+}
+
+/// Console ports of the running emulators in `ids` (`emulator-<port>` serials).
+pub(crate) fn used_console_ports<'a>(ids: impl IntoIterator<Item = &'a str>) -> BTreeSet<u16> {
+    ids.into_iter()
+        .filter(|id| is_android_emulator_serial(id))
+        .filter_map(|id| id.strip_prefix("emulator-")?.parse().ok())
+        .collect()
+}
+
+/// Binds `port` on 127.0.0.1 and lets it go: the check the emulator's own bind would fail.
+pub(crate) fn bind_probe(port: u16) -> io::Result<()> {
+    std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).map(drop)
+}
+
+/// Why a port could not be bound, worded for a person.
+pub(crate) fn bind_failure(err: &io::Error) -> String {
+    match err.kind() {
+        io::ErrorKind::PermissionDenied => {
+            "excluded or reserved by the operating system (access denied; on Windows \
+             `netsh interface ipv4 show excludedportrange protocol=tcp` lists the excluded ranges)"
+                .to_owned()
+        }
+        io::ErrorKind::AddrInUse => "in use by another program".to_owned(),
+        _ => err.to_string(),
+    }
+}
+
+/// Picks the console port for `avd`. `used` are the console ports of running emulators, `probe` binds one port.
+pub(crate) fn plan_console_port(
+    avd: &str,
+    used: &BTreeSet<u16>,
+    probe: impl Fn(u16) -> io::Result<()>,
+) -> Result<ConsolePort, String> {
+    // STUB (red first): the hub's pick, never checked.
+    let _ = (avd, &probe);
+    HUB_CONSOLE_PORTS
+        .step_by(2)
+        .find(|port| !used.contains(port))
+        .map(ConsolePort::Hub)
+        .ok_or_else(|| "no port".to_owned())
+}
+
+/// Joins runs of consecutive candidates that failed for the same reason: `5554-5688: <reason>; 5690: <reason>`.
+fn describe_refusals(refused: &[(u16, String)]) -> String {
+    let mut runs: Vec<(u16, u16, &str)> = Vec::new();
+    for (port, reason) in refused {
+        match runs.last_mut() {
+            Some((_, last, why))
+                if *why == reason.as_str() && last.checked_add(2) == Some(*port) =>
+            {
+                *last = *port;
+            }
+            _ => runs.push((*port, *port, reason.as_str())),
+        }
+    }
+    runs.iter()
+        .map(|(first, last, why)| {
+            if first == last {
+                format!("{first}: {why}")
+            } else {
+                format!("{first}-{last}: {why}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// The hub's emulator arguments (`buildEmulatorArgs`) without its camera feeds, then `extra_args` (the
+/// `EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS` the hub got).
+pub(crate) fn emulator_args(avd: &str, port: u16, extra_args: Option<&str>) -> Vec<String> {
+    let mut args: Vec<String> = [
+        "-avd",
+        avd,
+        "-no-audio",
+        "-no-window",
+        "-gpu",
+        "auto",
+        "-no-boot-anim",
+        "-port",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    args.push(port.to_string());
+    args.extend(android_env::split_emulator_args(
+        extra_args.unwrap_or_default(),
+    ));
+    args
+}
+
+/// Starts `avd` on console `port` and waits, at most [BOOT_TIMEOUT], until adb lists `emulator-<port>` online.
+/// The emulator outlives this call like one the hub starts; GOAT stops it through adb (`emu kill`).
+pub(crate) async fn start_emulator_on_port(
+    avd: &str,
+    port: u16,
+    extra_args: Option<&str>,
+) -> Result<String, DeviceError> {
+    validate_udid(avd)?;
+    let emulator = android_env::find_android_sdk()
+        .and_then(|sdk| sdk.emulator)
+        .ok_or_else(|| {
+            DeviceError::boot_failed(
+                "launch_failed",
+                "The Android emulator binary was not found in the Android SDK.",
+            )
+        })?;
+    let serial = format!("emulator-{port}");
+    let mut cmd = tokio::process::Command::new(&emulator);
+    use goat2_engine_api::spawn_guard::NoConsoleWindow;
+    cmd.no_console_window();
+    goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
+    cmd.args(emulator_args(avd, port, extra_args))
+        .envs(android_env::device_host_env_overrides_os())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(false);
+    let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn()).map_err(|err| {
+        DeviceError::boot_failed(
+            "launch_failed",
+            format!("Could not start the Android emulator for {avd}: {err}"),
+        )
+    })?;
+    tracing::info!(
+        avd,
+        port,
+        "Starting the Android emulator on a console port GOAT chose (#6553)"
+    );
+    let deadline = tokio::time::Instant::now() + BOOT_TIMEOUT;
+    loop {
+        if let Ok(Some(status)) = child.try_wait() {
+            return Err(DeviceError::boot_failed(
+                "launch_failed",
+                format!(
+                    "The emulator process for {avd} on console port {port} exited ({status}) before adb listed {serial} online."
+                ),
+            ));
+        }
+        if android_adb::adb_lists_online(&serial).await {
+            return Ok(serial);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            let _ = child.start_kill();
+            return Err(DeviceError::boot_failed(
+                "timeout",
+                format!(
+                    "{avd} did not come online as {serial} within {} seconds; GOAT stopped the emulator it started.",
+                    BOOT_TIMEOUT.as_secs()
+                ),
+            ));
+        }
+        tokio::time::sleep(BOOT_POLL).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// DESKTOP-7ITA50E: Windows excludes 5489-5588 and 5589-5688.
+    fn windows_excluded(port: u16) -> io::Result<()> {
+        if (5489..=5688).contains(&port) {
+            Err(io::Error::from(io::ErrorKind::PermissionDenied))
+        } else {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn free_default_ports_keep_the_hub_pick() {
+        let used = BTreeSet::new();
+        assert_eq!(
+            plan_console_port("goat-dev", &used, |_| Ok(())),
+            Ok(ConsolePort::Hub(5554))
+        );
+        let used = used_console_ports(["emulator-5554", "goat-dev", "R5CT1", "emulator-55x6"]);
+        assert_eq!(used, BTreeSet::from([5554]));
+        assert_eq!(
+            plan_console_port("goat-dev", &used, |_| Ok(())),
+            Ok(ConsolePort::Hub(5556))
+        );
+    }
+
+    #[test]
+    fn excluded_default_range_moves_to_the_first_port_that_binds() {
+        assert_eq!(
+            plan_console_port("goat-dev", &BTreeSet::new(), windows_excluded),
+            Ok(ConsolePort::Own(5690))
+        );
+    }
+
+    #[test]
+    fn a_console_port_whose_adb_port_is_taken_is_skipped() {
+        let probe = |port: u16| {
+            if port == 5555 {
+                Err(io::Error::from(io::ErrorKind::AddrInUse))
+            } else {
+                Ok(())
+            }
+        };
+        assert_eq!(
+            plan_console_port("goat-dev", &BTreeSet::new(), probe),
+            Ok(ConsolePort::Own(5556))
+        );
+    }
+
+    #[test]
+    fn no_usable_port_names_every_range_and_why() {
+        let probe = |port: u16| {
+            if port <= 5688 {
+                windows_excluded(port)
+            } else {
+                Err(io::Error::from(io::ErrorKind::AddrInUse))
+            }
+        };
+        let message = plan_console_port("goat-dev", &BTreeSet::from([5554]), probe).unwrap_err();
+        assert!(message.contains("goat-dev"), "{message}");
+        assert!(message.contains("5554: used by emulator-5554"), "{message}");
+        assert!(
+            message.contains("5556-5688: excluded or reserved by the operating system"),
+            "{message}"
+        );
+        assert!(message.contains("excludedportrange"), "{message}");
+        assert!(
+            message.contains("5690-5998: in use by another program"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn direct_boot_uses_the_hub_arguments_and_the_chosen_port() {
+        assert_eq!(
+            emulator_args(
+                "goat-dev",
+                5690,
+                Some("-gpu host '-camera-back' emulated -no-snapshot-save")
+            ),
+            [
+                "-avd",
+                "goat-dev",
+                "-no-audio",
+                "-no-window",
+                "-gpu",
+                "auto",
+                "-no-boot-anim",
+                "-port",
+                "5690",
+                "-gpu",
+                "host",
+                "-camera-back",
+                "emulated",
+                "-no-snapshot-save",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_real_bound_port_fails_the_probe() {
+        let held = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = held.local_addr().unwrap().port();
+        let err = bind_probe(port).unwrap_err();
+        assert_eq!(bind_failure(&err), "in use by another program", "{err:?}");
+    }
+}

@@ -352,14 +352,18 @@ pub async fn list_devices_with_avds(
     }
 
     let mut android_discovery_incomplete = false;
-    if android_available
-        && hub_list
-            .errors
-            .iter()
-            .any(|e| e.message.starts_with(AVDMANAGER_LIST_FAILED))
-    {
+    if android_available && needs_own_adb_listing(&hub_list.errors) {
         if let Some((found, notes)) = super::android_adb::list_adb_devices(host_id).await {
             for device in found {
+                // A running emulator replaces its AVD's stopped entry, so it is opened by its serial.
+                if !device.physical {
+                    devices.retain(|d| {
+                        !(d.platform == DevicePlatform::Android
+                            && !d.physical
+                            && !d.booted
+                            && d.name == device.name)
+                    });
+                }
                 if !devices.iter().any(|d| d.id == device.id) {
                     devices.push(device);
                 }
@@ -368,6 +372,9 @@ pub async fn list_devices_with_avds(
         } else {
             android_discovery_incomplete = true;
             details.push("Could not list Android devices (adb devices -l).".into());
+            if let Some(problem) = super::android_adb::adb_server_problem().await {
+                details.push(problem);
+            }
         }
     }
     if avds_available {
@@ -418,6 +425,16 @@ pub async fn list_devices_with_avds(
             Vec::new()
         },
     })
+}
+
+/// Whether GOAT lists adb itself after the hub's list: expo-device-hub drops its whole Android list when any step
+/// of it fails (`avdmanager`, `adb devices -l`, a device's `getprop` or AVD name, an AVD's config), so a
+/// running emulator would be missing or listed stopped and could not be attached by its serial (#6553).
+fn needs_own_adb_listing(errors: &[HubErrorEntry]) -> bool {
+    // STUB (red first): only a failed `avdmanager`.
+    errors
+        .iter()
+        .any(|e| e.message.starts_with(AVDMANAGER_LIST_FAILED))
 }
 
 async fn post_hub_action(
@@ -873,6 +890,30 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// #6553: every way expo-device-hub 0.19.1 drops its Android list makes GOAT list adb itself, so a running
+    /// emulator on the configured adb server shows booted under its serial.
+    #[test]
+    fn any_android_discovery_failure_of_the_hub_lists_adb_directly() {
+        let entry = |message: &str| HubErrorEntry {
+            message: message.to_owned(),
+            error: Some("adb: failed to start daemon".to_owned()),
+        };
+        for message in [
+            "[android-utils] Failed to run `avdmanager list avd`:",
+            "[android-utils] Failed to run `adb devices -l`:",
+            "[android-utils] Failed to read getprop for emulator-5690:",
+            "[android-utils] Failed to read AVD name for emulator-5690:",
+            "[android-utils] Failed to list devices:",
+        ] {
+            assert!(needs_own_adb_listing(&[entry(message)]), "{message}");
+        }
+        assert!(!needs_own_adb_listing(&[]));
+        assert!(!needs_own_adb_listing(&[entry(
+            "[apple-utils] Failed to run `xcrun simctl list devices`"
+        )]));
+    }
+
     #[test]
     fn validate_udid_enforces_strict_identifier_charset() {
         assert!(validate_udid("192.168.1.5:4321").is_ok());

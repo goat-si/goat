@@ -338,9 +338,88 @@ fn quoted_tokens(input: &str) -> Vec<&str> {
     result
 }
 
+/// `EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS` split into the argv the hub's shell-style parser gives the emulator.
+pub(crate) fn split_emulator_args(args: &str) -> Vec<String> {
+    quoted_tokens(args).into_iter().map(unquoted).collect()
+}
+
+/// adb's own default server address.
+pub(crate) const DEFAULT_ADB_SERVER_ADDR: &str = "127.0.0.1:5037";
+
+/// The adb server every adb client of GOAT talks to (#6553). The `adb` and `emulator` commands GOAT and the hub run
+/// read `ADB_SERVER_SOCKET` and `ANDROID_ADB_SERVER_PORT` from the environment they inherit from the host; the
+/// agent-iphone sidecar gets the same address from `goat2_phone::resolve_adb_server_addr`; GOAT's own socket reads
+/// (the presence watcher, the adb server check) use this. A Windows host service gets the variable from the
+/// person's User environment when it starts. A value adb would not use the way GOAT does (not a port, not a
+/// loopback `tcp:` socket) is an error naming it, never a silent fall back to 5037.
+pub(crate) fn adb_server_addr() -> Result<String, String> {
+    adb_server_addr_from(|key| std::env::var_os(key))
+}
+
+pub(crate) fn adb_server_addr_from(
+    get: impl Fn(&str) -> Option<OsString>,
+) -> Result<String, String> {
+    // STUB (red first): adb's default only.
+    let _ = get;
+    Ok(DEFAULT_ADB_SERVER_ADDR.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn adb_server_addr_follows_the_environment_adb_reads() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |key: &str| {
+                pairs
+                    .iter()
+                    .find(|(name, _)| *name == key)
+                    .map(|(_, value)| OsString::from(value))
+            }
+        };
+        let ok = |pairs| adb_server_addr_from(env(pairs)).unwrap();
+        assert_eq!(ok(&[]), "127.0.0.1:5037");
+        assert_eq!(ok(&[("ANDROID_ADB_SERVER_PORT", "")]), "127.0.0.1:5037");
+        assert_eq!(
+            ok(&[("ANDROID_ADB_SERVER_PORT", "15037")]),
+            "127.0.0.1:15037"
+        );
+        assert_eq!(
+            ok(&[("ANDROID_ADB_SERVER_PORT", " 15037 ")]),
+            "127.0.0.1:15037"
+        );
+        // adb reads ADB_SERVER_SOCKET first.
+        assert_eq!(
+            ok(&[
+                ("ADB_SERVER_SOCKET", "tcp:localhost:15038"),
+                ("ANDROID_ADB_SERVER_PORT", "15037")
+            ]),
+            "127.0.0.1:15038"
+        );
+        assert_eq!(
+            ok(&[("ADB_SERVER_SOCKET", "tcp::15039")]),
+            "127.0.0.1:15039"
+        );
+        assert_eq!(
+            ok(&[("ADB_SERVER_SOCKET", "tcp:[::1]:15040")]),
+            "[::1]:15040"
+        );
+        // Values GOAT cannot follow are refused by name, never replaced by 5037.
+        for (name, value) in [
+            ("ANDROID_ADB_SERVER_PORT", "abc"),
+            ("ANDROID_ADB_SERVER_PORT", "0"),
+            ("ANDROID_ADB_SERVER_PORT", "65536"),
+            ("ADB_SERVER_SOCKET", "tcp:192.168.1.5:5037"),
+            ("ADB_SERVER_SOCKET", "local:/tmp/adb"),
+            ("ADB_SERVER_SOCKET", "tcp:localhost:x"),
+        ] {
+            let err = adb_server_addr_from(env(Box::leak(Box::new([(name, value)])))).unwrap_err();
+            assert!(
+                err.contains(name) && err.contains(value),
+                "{name}={value}: {err}"
+            );
+        }
+    }
     #[test]
     fn emulator_version_and_args() {
         assert_eq!(

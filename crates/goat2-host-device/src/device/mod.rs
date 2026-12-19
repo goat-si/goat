@@ -18,6 +18,7 @@ mod actions_android;
 mod android_env;
 mod config;
 mod emulator_idle;
+mod emulator_port;
 mod hub_human_input;
 mod hub_proxy;
 mod local_host_proc;
