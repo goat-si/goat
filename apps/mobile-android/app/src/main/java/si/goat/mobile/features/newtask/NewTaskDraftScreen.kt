@@ -31,8 +31,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,7 +56,6 @@ import si.goat.mobile.navigation.GoatRouteParams
 import si.goat.mobile.navigation.GoatThreadDraft
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.ui.features.thread.ComposerModelPickerSheet
 import si.goat.mobile.ui.features.thread.ThreadComposerBar
 import si.goat.mobile.ui.features.thread.ThreadUiState
 import si.goat.mobile.ui.theme.GoatTheme
@@ -79,10 +76,8 @@ fun NewTaskDraftScreen(draft: GoatThreadDraft, coreClient: GoatCoreClient, flow:
     val catalog by coreClient.newTaskCatalog.collectAsStateWithLifecycle()
     val drafts by store.all.collectAsStateWithLifecycle()
     val state = drafts[requestId] ?: store.get(requestId)
-    val scope = rememberCoroutineScope()
     val project = draft.projectRef()?.let { resolveDraftProject(catalog, it) }
     var alert by remember { mutableStateOf<NewTaskAlert?>(null) }
-    var showModelPicker by rememberSaveable { mutableStateOf(false) }
     val isTop = (navigator.topRoute as? GoatRoute.Thread)?.target == GoatThreadTarget.Draft(draft)
 
     DisposableEffect(requestId) {
@@ -212,7 +207,8 @@ fun NewTaskDraftScreen(draft: GoatThreadDraft, coreClient: GoatCoreClient, flow:
             onDraftChange = { controller.setText(requestId, it) },
             onSend = { controller.send(requestId, project) },
             onStop = {},
-            onOpenModelPicker = { showModelPicker = true },
+            // RN: the model pill opens the registered NewTaskThreadSettings sheet (NewTaskDraftScreen.tsx:1323-1324).
+            onOpenModelPicker = { if (!state.submitting) navigator.navigate(GoatRoute.NewTaskThreadSettings) },
             // RN's draft attaches photos and files (NewTaskDraftScreen.tsx:1193, 1295); the native imports belong to
             // lanes A8 (photos) and A6 (files), so the control stays hidden until they exist.
             onOpenAttachPicker = null,
@@ -223,15 +219,6 @@ fun NewTaskDraftScreen(draft: GoatThreadDraft, coreClient: GoatCoreClient, flow:
         )
     }
 
-    val selection = state.selection
-    if (showModelPicker && selection != null) {
-        ComposerModelPickerSheet(
-            models = state.availableModels,
-            selection = selection,
-            onSelect = { controller.setSelection(requestId, it) },
-            onDismiss = { showModelPicker = false },
-        )
-    }
     alert?.let { NewTaskAlertDialog(it) { alert = null } }
 }
 

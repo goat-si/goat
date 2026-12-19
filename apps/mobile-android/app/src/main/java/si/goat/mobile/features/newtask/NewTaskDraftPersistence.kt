@@ -6,7 +6,9 @@ import org.json.JSONObject
 import si.goat.mobile.core.AttachmentKind
 import si.goat.mobile.core.ComposerAttachment
 import si.goat.mobile.core.ComposerSelection
+import si.goat.mobile.core.NewTaskInteractionMode
 import si.goat.mobile.core.NewTaskProjectRef
+import si.goat.mobile.core.NewTaskRuntimeMode
 import si.goat.mobile.core.NewTaskWorkspaceMode
 import si.goat.mobile.navigation.GoatThreadRef
 
@@ -75,6 +77,8 @@ class SharedPreferencesNewTaskDraftPersistence(private val prefs: SharedPreferen
             put("selection", JSONObject().put("modelId", it.modelId).put("modelLabel", it.modelLabel).put("effort", it.effort).put("mode", it.mode))
         }
         put("text", draft.text)
+        put("runtimeMode", draft.runtimeMode.wire)
+        put("interactionMode", draft.interactionMode.wire)
         put("attachments", JSONArray(draft.attachments.map { JSONObject().put("id", it.id).put("name", it.name).put("kind", it.kind.name).put("size", it.sizeLabel) }))
         put("nextAttachmentSeq", draft.nextAttachmentSeq)
         draft.pendingNotice?.let {
@@ -107,6 +111,8 @@ class SharedPreferencesNewTaskDraftPersistence(private val prefs: SharedPreferen
                 ComposerSelection(it.getString("modelId"), it.getString("modelLabel"), it.getString("effort"), it.getString("mode"))
             },
             text = json.getString("text"),
+            runtimeMode = NewTaskRuntimeMode.fromWire(json.optText("runtimeMode")),
+            interactionMode = NewTaskInteractionMode.fromWire(json.optText("interactionMode")),
             attachments = json.getJSONArray("attachments").let { array ->
                 (0 until array.length()).map { index ->
                     val item = array.getJSONObject(index)

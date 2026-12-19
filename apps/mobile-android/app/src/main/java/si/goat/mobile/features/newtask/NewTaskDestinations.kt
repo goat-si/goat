@@ -63,7 +63,8 @@ fun rememberNewTaskFlow(coreClient: GoatCoreClient): NewTaskFlow {
 }
 
 /**
- * The new-task routes lane A9 owns: NewTaskProject, NewTaskEnvironment and NewTaskBranch (Stack.tsx:825-839).
+ * The new-task routes lane A9 owns: NewTaskProject, NewTaskEnvironment, NewTaskBranch (Stack.tsx:825-839) and the
+ * draft's NewTaskThreadSettings and NewTaskModelPicker (Stack.tsx:884-892).
  * The draft itself is the Thread route with draft params; [NewTaskDraftDestination] draws it.
  */
 fun GoatDestinationRegistry.registerNewTaskDestinations(coreClient: GoatCoreClient, threadDrafts: ThreadDraftStore) {
@@ -72,6 +73,8 @@ fun GoatDestinationRegistry.registerNewTaskDestinations(coreClient: GoatCoreClie
     }
     register(GoatRouteName.NewTaskEnvironment) { NewTaskEnvironmentScreen(coreClient, rememberNewTaskFlow(coreClient).store) }
     register(GoatRouteName.NewTaskBranch) { NewTaskBranchScreen(coreClient, rememberNewTaskFlow(coreClient)) }
+    register(GoatRouteName.NewTaskThreadSettings) { NewTaskThreadSettingsScreen(rememberNewTaskFlow(coreClient)) }
+    register(GoatRouteName.NewTaskModelPicker) { NewTaskModelPickerScreen(rememberNewTaskFlow(coreClient)) }
 }
 
 /** RN `Thread` with `{ draft }` params (AdaptiveWorkspaceLayout.tsx:547-566). */

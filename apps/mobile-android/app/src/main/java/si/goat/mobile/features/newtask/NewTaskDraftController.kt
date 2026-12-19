@@ -13,8 +13,10 @@ import si.goat.mobile.core.NewTaskFleetStartRequest
 import si.goat.mobile.core.NewTaskFleetStartResult
 import si.goat.mobile.core.NewTaskProject
 import si.goat.mobile.core.NewTaskProjectRef
+import si.goat.mobile.core.NewTaskRuntimeMode
 import si.goat.mobile.core.NewTaskStartRequest
 import si.goat.mobile.core.NewTaskWorkspaceMode
+import si.goat.mobile.core.resolveNewTaskInteractionMode
 import si.goat.mobile.navigation.GoatThreadRef
 
 /** RN `PROVIDER_SEND_TURN_MAX_ATTACHMENTS` (packages/contracts/src/chatAttachment.ts:14). */
@@ -163,6 +165,11 @@ class NewTaskDraftController(
         store.update(requestId) { it.copy(selection = selection) }
     }
 
+    /** RN flow.setRuntimeMode (NewTaskThreadSettings' Runtime menu). */
+    fun setRuntimeMode(requestId: String, mode: NewTaskRuntimeMode) {
+        store.update(requestId) { it.copy(runtimeMode = mode) }
+    }
+
     fun removeAttachment(requestId: String, attachmentId: String) {
         store.update(requestId) { state -> state.copy(attachments = state.attachments.filterNot { it.id == attachmentId }) }
     }
@@ -295,6 +302,8 @@ class NewTaskDraftController(
                 selection = selection,
                 text = text,
                 attachments = state.attachments,
+                runtimeMode = state.runtimeMode,
+                interactionMode = resolveNewTaskInteractionMode(state.interactionMode),
             ),
         )
         return when (result) {
@@ -362,6 +371,8 @@ class NewTaskDraftController(
                 text = text,
                 uploadedAttachments = uploaded,
                 commandId = state.commandId,
+                runtimeMode = state.runtimeMode,
+                interactionMode = resolveNewTaskInteractionMode(state.interactionMode),
             ),
         )
         return when (result) {

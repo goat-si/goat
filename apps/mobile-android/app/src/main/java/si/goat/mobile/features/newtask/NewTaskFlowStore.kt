@@ -10,7 +10,9 @@ import si.goat.mobile.core.ComposerAttachment
 import si.goat.mobile.core.ComposerModelOption
 import si.goat.mobile.core.ComposerSelection
 import si.goat.mobile.core.NewTaskBranch
+import si.goat.mobile.core.NewTaskInteractionMode
 import si.goat.mobile.core.NewTaskProjectRef
+import si.goat.mobile.core.NewTaskRuntimeMode
 import si.goat.mobile.core.NewTaskWorkspaceMode
 
 /** A host list the draft loads for its project: models or branches. */
@@ -71,6 +73,10 @@ data class NewTaskDraftState(
     val defaultSelection: ComposerSelection? = null,
     val unavailableModelIds: Set<String> = emptySet(),
     val turnedOffModelIds: Set<String> = emptySet(),
+    /** RN flow.runtimeMode (NewTaskThreadSettings' Runtime): what the agent may do without asking. */
+    val runtimeMode: NewTaskRuntimeMode = NewTaskRuntimeMode.DEFAULT,
+    /** RN flow.interactionMode; resolves to default while Plan mode is off. */
+    val interactionMode: NewTaskInteractionMode = NewTaskInteractionMode.DEFAULT,
     val text: String = "",
     val attachments: List<ComposerAttachment> = emptyList(),
     val nextAttachmentSeq: Int = 1,

@@ -127,6 +127,9 @@ data class NewTaskFleetStartRequest(
     val uploadedAttachments: List<NewTaskUploadedAttachment>,
     /** RN creationMetadata.commandId: the host's idempotency key for this start. */
     val commandId: String,
+    /** RN draft.runtimeMode ?? defaultRuntimeMode (use-new-task-fleet.ts:222). */
+    val runtimeMode: NewTaskRuntimeMode = NewTaskRuntimeMode.DEFAULT,
+    val interactionMode: NewTaskInteractionMode = NewTaskInteractionMode.DEFAULT,
 )
 
 /** How a relayed start ended. [UnknownOutcome] is RN's unknown_outcome: the start may have happened. */
@@ -146,6 +149,40 @@ data class NewTaskBranch(
 )
 
 enum class NewTaskWorkspaceMode { LOCAL, WORKTREE }
+
+/** RN RuntimeMode (contracts providerPolicy.ts:25-32) with RN's choices (thread-settings-options.ts:3-28). */
+enum class NewTaskRuntimeMode(val wire: String, val label: String, val description: String) {
+    APPROVAL_REQUIRED("approval-required", "Supervised", "Ask before commands and file changes."),
+    AUTO_ACCEPT_EDITS("auto-accept-edits", "Auto-accept edits", "Auto-approve edits, ask before other actions."),
+    AUTO("auto", "Auto", "Supported providers approve routine actions; others still ask."),
+    FULL_ACCESS("full-access", "Full access", "Allow commands and edits without prompts."),
+    ;
+
+    companion object {
+        /** RN DEFAULT_RUNTIME_MODE (docs/DECISIONS.md: full-access across every engine). */
+        val DEFAULT = FULL_ACCESS
+
+        fun fromWire(value: String?): NewTaskRuntimeMode = entries.firstOrNull { it.wire == value } ?: DEFAULT
+    }
+}
+
+/** RN ProviderInteractionMode (contracts providerPolicy.ts:34-36). */
+enum class NewTaskInteractionMode(val wire: String) {
+    DEFAULT("default"),
+    PLAN("plan"),
+    ;
+
+    companion object {
+        fun fromWire(value: String?): NewTaskInteractionMode = entries.firstOrNull { it.wire == value } ?: DEFAULT
+    }
+}
+
+/** RN PLAN_MODE_ENABLED (packages/goat2-client/src/planMode.ts:7, owner 2026-12-05): Plan mode is off. */
+const val NEW_TASK_PLAN_MODE_ENABLED = false
+
+/** RN resolveProviderInteractionMode (state/legacy-plan-mode.ts:24-31) while Plan mode is off: every start is default. */
+fun resolveNewTaskInteractionMode(requested: NewTaskInteractionMode): NewTaskInteractionMode =
+    if (NEW_TASK_PLAN_MODE_ENABLED) requested else NewTaskInteractionMode.DEFAULT
 
 /** One page of a branch search; [nextCursor] asks for the next one (RN usePaginatedBranches). */
 data class NewTaskBranchPage(val branches: List<NewTaskBranch>, val nextCursor: String?)
@@ -178,6 +215,9 @@ data class NewTaskStartRequest(
     val selection: ComposerSelection,
     val text: String,
     val attachments: List<ComposerAttachment>,
+    /** RN buildPendingTaskMessage runtimeMode and interactionMode (NewTaskDraftScreen.tsx:1323-1324). */
+    val runtimeMode: NewTaskRuntimeMode = NewTaskRuntimeMode.DEFAULT,
+    val interactionMode: NewTaskInteractionMode = NewTaskInteractionMode.DEFAULT,
 )
 
 /** The thread a start created. [queued] when the host was offline and the message waits in the outbox. */

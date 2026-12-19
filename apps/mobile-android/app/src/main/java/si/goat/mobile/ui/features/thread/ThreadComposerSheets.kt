@@ -400,7 +400,9 @@ internal data class ModelPickerState(
     }
 }
 
-private object ModelPickerFavoritesStore {
+// Lane A9 hook: internal so the new-thread draft's registered NewTaskThreadSettings and NewTaskModelPicker routes
+// (RN Stack.tsx:884-892) host this picker's two stages instead of copying them.
+internal object ModelPickerFavoritesStore {
     private const val PREFS_NAME = "goat2_model_picker_prefs"
     private const val KEY_FAVORITE_MODEL_IDS = "favorite_model_ids"
 
@@ -519,7 +521,7 @@ internal fun ComposerModelPickerSheet(
 }
 
 @Composable
-private fun PickerEffortStage(
+internal fun PickerEffortStage(
     model: ComposerModelOption?,
     draft: ComposerSelection,
     onOpenModels: () -> Unit,
@@ -865,7 +867,7 @@ private fun OptionsRow(
 }
 
 @Composable
-private fun PickerModelStage(
+internal fun PickerModelStage(
     models: List<ComposerModelOption>,
     picker: ModelPickerState,
     onSelectTab: (ModelPickerProviderTab) -> Unit,
