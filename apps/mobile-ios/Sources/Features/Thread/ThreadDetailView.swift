@@ -19,6 +19,8 @@ public struct ThreadDetailView: View {
     @State private var findBarHeight: CGFloat = 0
     /// The composer's open '@' or '/' menu height (ComposerPopoverHeightKey).
     @State private var composerPopoverHeight: CGFloat = 0
+    /// The floating capsule's measured height, which grows with Dynamic Type (P18B-06).
+    @State private var floatingCapsuleHeight: CGFloat = ThreadFloatingControlLogic.controlHeight
     @State private var scrolledMessageID: String?
     @State private var windowMetrics: ThreadWindowMetrics?
     private let destinations: ThreadChromeDestinations
@@ -78,7 +80,9 @@ public struct ThreadDetailView: View {
                         onWidth: { floatingWidth = ThreadFloatingControlLogic.availableWidth(measured: $0) },
                         lift: ThreadFloatingControlLogic.popoverLift(
                             popoverHeight: composerPopoverHeight, composerHidden: viewModel.isComposerSlotHidden
-                        )
+                        ),
+                        onCapsuleHeight: { floatingCapsuleHeight = $0 },
+                        capsuleHeight: floatingCapsuleHeight
                     )
                     .threadFeedTapExcluded()
                 }
@@ -302,7 +306,8 @@ public struct ThreadDetailView: View {
         let capsuleStatus = background.flatMap { $0.kind == .background && $0.placement == .capsule ? $0 : nil }
         return ThreadFloatingControlLogic.pendingTopReserve(
             ThreadFloatingControlLogic.withBackgroundStop(floatingState, status: background), hasStatus: capsuleStatus != nil,
-            findBarHeight: chrome.findViewModel == nil ? 0 : findBarHeight
+            findBarHeight: chrome.findViewModel == nil ? 0 : findBarHeight,
+            capsuleHeight: floatingCapsuleHeight
         )
     }
 

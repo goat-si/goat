@@ -97,8 +97,23 @@ public enum ThreadFloatingControlLogic {
     /// The scroll-to-end circle alone gives the feed no coverage, but it still floats over the feed's bottom edge, so
     /// the card keeps its room as well (P18B-06).
     static func pendingTopReserve(_ state: FloatingControlState, hasStatus: Bool, findBarHeight: CGFloat = 0) -> CGFloat {
+        pendingTopReserve(state, hasStatus: hasStatus, findBarHeight: findBarHeight, capsuleHeight: controlHeight)
+    }
+
+    /// The same with the capsule's measured height.
+    static func pendingTopReserve(
+        _ state: FloatingControlState, hasStatus: Bool, findBarHeight: CGFloat, capsuleHeight: CGFloat
+    ) -> CGFloat {
         let bandShows = reservesCoverage(state, hasStatus: hasStatus) || state.showsScrollToEnd
-        return (bandShows ? coverage : 0) + max(0, findBarHeight)
+        return (bandShows ? coverage(capsuleHeight: capsuleHeight) : 0) + max(0, findBarHeight)
+    }
+
+    /// RN's control height (`floating-working-control.tsx:39-72`).
+    static let controlHeight: CGFloat = 44
+
+    /// The band's coverage for a capsule of `capsuleHeight`.
+    static func coverage(capsuleHeight: CGFloat) -> CGFloat {
+        coverage
     }
 
     /// RN `composerPopoverLift` (`ThreadDetailScreen.tsx:1180-1184`): an open '@' or '/' menu lifts the control by its
@@ -200,6 +215,9 @@ struct ThreadFloatingControlBand: View {
     var onWidth: (CGFloat) -> Void = { _ in }
     /// How far an open composer menu lifts the control (RN `floatingControlLift`), a move, not coverage.
     var lift: CGFloat = 0
+    /// The capsule's measured height (P18B-06).
+    var onCapsuleHeight: (CGFloat) -> Void = { _ in }
+    var capsuleHeight: CGFloat = ThreadFloatingControlLogic.controlHeight
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -208,9 +226,10 @@ struct ThreadFloatingControlBand: View {
         let reserves = ThreadFloatingControlLogic.reservesCoverage(state, hasStatus: status != nil)
         Color.clear
             .frame(maxWidth: .infinity)
-            .frame(height: reserves ? ThreadFloatingControlLogic.coverage : 0)
+            .frame(height: reserves ? ThreadFloatingControlLogic.coverage(capsuleHeight: capsuleHeight) : 0)
             .overlay(alignment: .bottom) {
                 capsule
+                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: onCapsuleHeight)
                     .padding(.bottom, ThreadFloatingControlLogic.bottomGap)
                     .fixedSize(horizontal: false, vertical: true)
                     .offset(y: -lift)
