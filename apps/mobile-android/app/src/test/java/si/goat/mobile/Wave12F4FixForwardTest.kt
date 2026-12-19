@@ -83,4 +83,46 @@ class Wave12F4FixForwardTest {
         vm.closeTaskPeek()
         assertFalse(vm.uiState.value.peekFailed)
     }
+
+    @Test
+    fun aRemovedProjectDoesNotComeBackWhenItReappears() = runTest(dispatcher) {
+        val withProject = SettingsSuiteFixtures.snapshot().copy(projectGroups = listOf(SettingsProjectGroup("proj-goat", "goat")))
+        val snapshots = ArrayDeque(listOf(withProject, withProject.copy(projectGroups = emptyList()), withProject))
+        val service = object : SettingsSuiteService by PreviewSettingsSuiteService() {
+            override suspend fun loadSnapshot(): M4CResult<SettingsSuiteSnapshot> = M4CResult.Success(snapshots.removeFirst())
+        }
+        val vm = SettingsSuiteViewModel(service)
+        vm.load()
+        advanceUntilIdle()
+        vm.setScope(SettingsScope(selectedProjectKey = "proj-goat"))
+        advanceUntilIdle()
+        vm.load() // the project is gone
+        advanceUntilIdle()
+        assertNull(vm.uiState.value.scope.selectedProjectKey)
+        vm.load() // it is back, but the choice was cleared
+        advanceUntilIdle()
+        assertNull(vm.uiState.value.effectiveScope.selectedProjectKey)
+    }
+
+    @Test
+    fun removingTheSelectedProjectClearsTheScopeForLaterSnapshots() = runTest(dispatcher) {
+        val withProject = SettingsSuiteFixtures.snapshot().copy(projectGroups = listOf(SettingsProjectGroup("proj-goat", "goat")))
+        val service = object : SettingsSuiteService by PreviewSettingsSuiteService() {
+            override suspend fun loadSnapshot(): M4CResult<SettingsSuiteSnapshot> = M4CResult.Success(withProject)
+            override suspend fun apply(mutation: SettingsMutation): M4CResult<SettingsSuiteSnapshot> =
+                M4CResult.Success(withProject.copy(projectGroups = emptyList()))
+        }
+        val vm = SettingsSuiteViewModel(service)
+        vm.load()
+        advanceUntilIdle()
+        vm.setScope(SettingsScope(selectedEnvironmentIds = emptySet(), selectedProjectKey = "proj-goat"))
+        vm.apply(SettingsMutation.RunConfirmed(SettingsConfirmation.RemoveProject("goat")))
+        advanceUntilIdle()
+        assertNull(vm.uiState.value.scope.selectedProjectKey)
+        // The explicit empty machine selection stays as chosen (N10-203).
+        assertEquals(emptySet<String>(), vm.uiState.value.scope.selectedEnvironmentIds)
+        vm.load() // a later snapshot lists the project again
+        advanceUntilIdle()
+        assertNull(vm.uiState.value.effectiveScope.selectedProjectKey)
+    }
 }
