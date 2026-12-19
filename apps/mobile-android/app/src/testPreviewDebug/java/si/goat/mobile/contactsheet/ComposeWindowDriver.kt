@@ -12,6 +12,7 @@ import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import java.io.File
@@ -77,6 +78,45 @@ internal class ComposeWindowDriver {
         settle()
     }
 
+    fun setText(label: String, value: String) {
+        val fields = nodesByWindow().flatten().filter { it.config.getOrNull(SemanticsActions.SetText)?.action != null }
+        val node = fields.firstOrNull { labelsOf(it).any { text -> text.contains(label) } }
+            ?: fields.singleOrNull()
+            ?: throw AssertionError("No unambiguous editable node containing '$label'")
+        if (!node.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(value))) {
+            throw AssertionError("Could not set text for '$label'")
+        }
+        settle()
+    }
+
+    fun clickContaining(label: String) {
+        val node = nodesByWindow().asReversed().asSequence().flatMap { it.asSequence() }
+            .firstOrNull { isClickable(it) && labelsOf(it).any { value -> value.contains(label) } }
+            ?: throw AssertionError("No clickable node containing '$label'. Clickable now:\n" + describeClickables())
+        if (!node.config[SemanticsActions.OnClick].action!!.invoke()) throw AssertionError("Click on '$label' was not handled")
+        settle()
+    }
+
+    fun scrollFeedBy(pixels: Float) {
+        val scroller = nodesByWindow().flatten().firstOrNull {
+            it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) != null &&
+                it.config.getOrNull(SemanticsActions.ScrollBy)?.action != null
+        } ?: throw AssertionError("No vertical scroller")
+        scroller.config[SemanticsActions.ScrollBy].action!!.invoke(0f, pixels)
+        settle()
+    }
+
+    fun scrollUntilShows(label: String) {
+        repeat(20) {
+            if (nodesByWindow().flatten().any { node -> labelsOf(node).any { it.contains(label) } }) return
+            val scroller = nodesByWindow().flatten().firstOrNull { it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) != null && it.config.getOrNull(SemanticsActions.ScrollBy)?.action != null }
+                ?: throw AssertionError("No scrollable node while looking for '$label'")
+            scroller.config[SemanticsActions.ScrollBy].action!!.invoke(0f, 400f)
+            settle()
+        }
+        throw AssertionError("Could not scroll to '$label'. Clickable now:\n" + describeClickables())
+    }
+
     /** Dismisses the topmost window that exposes a semantics Dismiss action (sheets, dialogs). */
     fun dismissTopmost() {
         val node = nodesByWindow().asReversed().asSequence()
@@ -95,6 +135,11 @@ internal class ComposeWindowDriver {
             settle(millis = 400)
         }
         throw AssertionError("'$label' is not on screen. Clickable now:\n" + describeClickables())
+    }
+
+    fun assertAbsent(label: String) {
+        val found = nodesByWindow().flatten().any { node -> labelsOf(node).any { it.contains(label) } }
+        if (found) throw AssertionError("'$label' unexpectedly visible")
     }
 
     fun describeClickables(): String = nodesByWindow().withIndex().joinToString("\n") { (index, window) ->
