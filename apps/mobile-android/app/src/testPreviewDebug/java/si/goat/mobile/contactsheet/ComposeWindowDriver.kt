@@ -101,6 +101,22 @@ internal class ComposeWindowDriver {
         "window $index: " + window.filter(::isClickable).joinToString(" | ") { labelsOf(it).joinToString("/") }
     }
 
+    /** Whether each node labelled exactly [label] is enabled (no Disabled semantics); empty when none is on screen. */
+    fun enabledStates(label: String): List<Boolean> =
+        nodesByWindow().flatten().filter { label in labelsOf(it) }.map { it.config.getOrNull(SemanticsProperties.Disabled) == null }
+
+    /** The first clickable label starting with [prefix], for controls whose label carries live state. */
+    fun labelStartingWith(prefix: String): String =
+        nodesByWindow().flatten().filter(::isClickable).flatMap(::labelsOf).firstOrNull { it.startsWith(prefix) }
+            ?: throw AssertionError("No clickable label starts with '$prefix'. Clickable now:\n" + describeClickables())
+
+    /** Whether the first text field on screen takes typing. */
+    fun textFieldEnabled(): Boolean {
+        val field = nodesByWindow().flatten().firstOrNull { it.config.getOrNull(SemanticsProperties.EditableText) != null }
+            ?: throw AssertionError("No text field on screen. Clickable now:\n" + describeClickables())
+        return field.config.getOrNull(SemanticsProperties.Disabled) == null
+    }
+
     /** Runs frames for [millis] of virtual time so navigation and sheet animations finish. */
     fun settle(millis: Long = 1_500) {
         val looper = shadowOf(Looper.getMainLooper())

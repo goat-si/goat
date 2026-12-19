@@ -1,9 +1,13 @@
 package si.goat.mobile.features.newtask
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.NewTaskBranch
+import si.goat.mobile.core.NewTaskBranchPage
+import si.goat.mobile.core.NewTaskCatalog
 import si.goat.mobile.core.NewTaskModelCatalog
 import si.goat.mobile.core.NewTaskStartRequest
 import si.goat.mobile.core.NewTaskStarted
@@ -21,8 +25,22 @@ internal class DelayedNewTaskClient(
     var modelRequests = 0
     var checkoutRequests = 0
     var startRequests = mutableListOf<NewTaskStartRequest>()
+    /** Set to show the screens another catalog (a machine without operate rights, a pending one). */
+    var catalogOverride: MutableStateFlow<NewTaskCatalog>? = null
+    /** Set to make every branch load fail with this message. */
+    var branchFailure: String? = null
     private var pendingModels = CompletableDeferred<Unit>()
     private var pendingCheckout = CompletableDeferred<Unit>()
+
+    override val newTaskCatalog: StateFlow<NewTaskCatalog> get() = catalogOverride ?: base.newTaskCatalog
+
+    /** Starts [catalogOverride] from the preview catalog changed by [edit]. */
+    fun editCatalog(edit: (NewTaskCatalog) -> NewTaskCatalog) {
+        catalogOverride = MutableStateFlow(edit(base.newTaskCatalog.value))
+    }
+
+    override suspend fun loadNewTaskBranches(environmentId: String, projectId: String, query: String, cursor: String?): CoreValueResult<NewTaskBranchPage> =
+        branchFailure?.let { CoreValueResult.Failure(it) } ?: base.loadNewTaskBranches(environmentId, projectId, query, cursor)
 
     fun releaseModels() {
         pendingModels.complete(Unit)
