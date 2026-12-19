@@ -71,11 +71,33 @@ public actor BootstrapCutoverGate {
         case .pending, .running, .incomplete, .failed:
             state = .running
             uiState = .migrating
+            GoatCoreLog.info("Keychain cutover starting (waitForUnlock=\(waitForUnlock), protectedDataAvailable=\(migrator.isProtectedDataAvailableNow))")
             let outcome = await migrator.runMigration(waitForUnlock: waitForUnlock)
             let mapped = CutoverMigrationState(from: outcome)
             state = mapped
             uiState = outcome
+            Self.logOutcome(mapped: mapped, uiState: outcome)
             return (mapped, outcome)
+        }
+    }
+
+    private static func logOutcome(mapped: CutoverMigrationState, uiState: KeychainCutoverMigrationState) {
+        switch uiState {
+        case .completed(let report):
+            let label = mapped == .noLegacyData ? "no_legacy_data" : "completed"
+            GoatCoreLog.info(
+                "Keychain cutover outcome=\(label) migrated=\(report.migratedKeys.count) preserved=\(report.preservedExistingNativeKeys.count) skipped=\(report.skippedNotPresentCount) postponed=\(report.postponedKeys.count)"
+            )
+        case .postponed(let report):
+            GoatCoreLog.warning(
+                "Keychain cutover outcome=postponed migrated=\(report.migratedKeys.count) preserved=\(report.preservedExistingNativeKeys.count) postponed=\(report.postponedKeys.count) protectedDataReady=\(report.protectedDataReady)"
+            )
+        case .waitingForDeviceUnlock:
+            GoatCoreLog.warning("Keychain cutover outcome=waiting_for_device_unlock")
+        case .failed(let message):
+            GoatCoreLog.error("Keychain cutover outcome=failed reason=\(message)")
+        case .idle, .migrating:
+            break
         }
     }
 }
@@ -99,6 +121,7 @@ public final class GoatAppBootstrap: @unchecked Sendable {
     public let suspensionDriver: GoatSuspensionDriver
 
     private let keychainBackend: any KeychainStorageBackend
+    private let localCatalogMetadataProvider: any LocalCatalogMetadataProvider
     private let cacheDirectoryOverride: URL?
     private let bridgeFactory: NativeBridgeFactory?
     private let clientLock = NSLock()
@@ -124,6 +147,8 @@ public final class GoatAppBootstrap: @unchecked Sendable {
         self.identity = identity
         self.protectedDataGate = protectedDataGate
         self.keychainBackend = keychainBackend
+        let catalogProvider = localCatalogMetadataProvider ?? SQLiteHotShellCatalogMetadataProvider()
+        self.localCatalogMetadataProvider = catalogProvider
         self.cacheDirectoryOverride = cacheDirectoryOverride
         self.bridgeFactory = bridgeFactory
         let reader = LegacyExpoSecureStoreReader(
@@ -135,8 +160,7 @@ public final class GoatAppBootstrap: @unchecked Sendable {
         let migrator = LegacyExpoSecureStoreMigrator(
             reader: reader,
             protectedDataGate: protectedDataGate,
-            localCatalogMetadataProvider: localCatalogMetadataProvider
-                ?? SQLiteHotShellCatalogMetadataProvider()
+            localCatalogMetadataProvider: catalogProvider
         )
         self.legacySecureStoreMigrator = migrator
         self.cutoverGate = BootstrapCutoverGate(migrator: migrator)
@@ -209,7 +233,12 @@ public final class GoatAppBootstrap: @unchecked Sendable {
                     backend: keychainBackend,
                     accessGroup: identity.keychainAccessGroup
                 )
-                let live = LiveGoatCoreClient(bridge: bridge, identity: identity, machineStore: store)
+                let live = LiveGoatCoreClient(
+                    bridge: bridge,
+                    identity: identity,
+                    machineStore: store,
+                    localCatalogMetadataProvider: localCatalogMetadataProvider
+                )
                 _ = suspensionCoordinator.register(live.suspensionParticipant)
                 let status = "Active core client: LiveGoatCoreClient (penChannel=\(identity.penChannel.rawValue), bundle=\(identity.bundleIdentifier))"
                 startupStatusLine = status
