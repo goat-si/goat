@@ -569,4 +569,18 @@ public final class CutoverGatedGoatCoreClient: GoatCoreClientProtocol, Sendable 
             mimeType: mimeType
         )
     }
+    // MARK: - ScheduledTasks (Settings lane)
+    public func loadScheduledTasks(environmentID: String) async throws -> GoatScheduledTasksResult {
+        try await ensureCutoverAllowed(operation: "loading scheduled tasks")
+        return try await underlying.loadScheduledTasks(environmentID: environmentID)
+    }
+    public func setScheduledTaskEnabled(environmentID: String, taskID: String, enabled: Bool) async throws {
+        try await ensureCutoverAllowed(operation: "updating scheduled task")
+        try await underlying.setScheduledTaskEnabled(environmentID: environmentID, taskID: taskID, enabled: enabled)
+    }
+    public func runScheduledTaskNow(environmentID: String, taskID: String) async throws {
+        try await ensureCutoverAllowed(operation: "running scheduled task")
+        try await underlying.runScheduledTaskNow(environmentID: environmentID, taskID: taskID)
+    }
+
 }
