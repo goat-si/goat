@@ -20,6 +20,19 @@ final class ThreadBandReserveTests: XCTestCase {
         XCTAssertEqual(ThreadFloatingControlLogic.pendingTopReserve(state(agents: false), hasStatus: false), 0)
     }
 
+    /// P18B-06: the scroll-to-end circle alone gives the feed no coverage (RN `showFloatingStatus`), but it still floats
+    /// over the feed's bottom edge, so the card keeps room for it or the circle sits over the card title.
+    func testTheScrollToEndCircleAloneKeepsItsRoomAboveTheCard() {
+        var input = ThreadFloatingControlInput()
+        input.isReady = true
+        input.followsEnd = false
+        let circleOnly = ThreadFloatingControlLogic.state(input)
+        XCTAssertTrue(circleOnly.showsScrollToEnd)
+        XCTAssertFalse(ThreadFloatingControlLogic.reservesCoverage(circleOnly, hasStatus: false), "RN: the feed keeps no coverage")
+        XCTAssertEqual(ThreadFloatingControlLogic.pendingTopReserve(circleOnly, hasStatus: false),
+                       ThreadFloatingControlLogic.coverage)
+    }
+
     /// A short column with the keyboard up: the card's cap leaves the band's room above it.
     func testAShortColumnKeepsTheBandBelowTheHeader() {
         let reserve = ThreadFloatingControlLogic.pendingTopReserve(state(agents: true), hasStatus: false)
