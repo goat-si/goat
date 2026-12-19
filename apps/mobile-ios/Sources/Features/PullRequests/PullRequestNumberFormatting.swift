@@ -45,6 +45,11 @@ public enum PullRequestNumberFormatting {
             : "Stack, \(position) of \(total), showing saved stack"
     }
 
+    /// VoiceOver state value for the Stack card header disclosure button (P18C-04, RN `accessibilityState.expanded`).
+    public static func stackHeaderAccessibilityValue(isExpanded: Bool) -> String {
+        isExpanded ? "Expanded" : "Collapsed"
+    }
+
     /// Combined VoiceOver label for each expanded Stack card layer row (RN `PullRequestStackCard.tsx:61-72`),
     /// preventing SwiftUI from announcing decorative SF Symbol names such as "Triangular Arrow With A Pull Gesture".
     public static func stackLayerAccessibilityLabel(

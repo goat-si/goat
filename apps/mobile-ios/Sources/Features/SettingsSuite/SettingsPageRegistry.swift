@@ -170,7 +170,7 @@ extension SettingsPageDestinations {
                     client: GoatCoreMachinesClient(client: context.client),
                     // The routing choice is a device preference shared with the Environments sheet (lane S1b); mounted
                     // once a pull request feature reads it (`PullRequestRoutingSwitch`).
-                    pullRequestRouting: PullRequestRoutingSwitch.showsSection
+                    pullRequestRouting: PullRequestRoutingSwitch.showsSection(for: context.client)
                         ? DevicePullRequestRoutingStore { try await context.client.loadWorkspaceSnapshot().machines }
                         : nil,
                     canOpen: context.canOpenExternal,
@@ -190,7 +190,8 @@ extension SettingsPageDestinations {
         { (request: SettingsRouteRequest, open: @escaping @MainActor (SettingsRouteRequest) -> Void) -> AnyView in
             AnyView(SettingsStatefulPage(SettingsMachineDetailViewModel(
                 environmentID: request.params["environmentId"] ?? "", client: GoatCoreMachinesClient(client: context.client),
-                canOpen: context.canOpenExternal, onOpen: open
+                canOpen: context.canOpenExternal, onOpen: open,
+                onRemoved: { DevicePullRequestRoutingStore.forget(environmentID: $0) }
             )) { SettingsMachineDetailPage(model: $0) })
         }
     }

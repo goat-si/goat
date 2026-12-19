@@ -112,7 +112,8 @@ private struct PersistedReviewDraftState: Codable {
 @Observable
 @MainActor
 public final class PullRequestCoordinatorStore {
-    public let client: any GoatCoreClientProtocol
+    public let underlyingClient: any GoatCoreClientProtocol
+    public let client: PullRequestRoutingClient
     public let preferences: PullRequestPreferencesStore
 
     public private(set) var draftsByKey: [String: PullRequestReviewDraftState] = [:]
@@ -122,9 +123,11 @@ public final class PullRequestCoordinatorStore {
 
     public init(
         client: any GoatCoreClientProtocol,
+        routingStore: DevicePullRequestRoutingStore? = nil,
         preferences: PullRequestPreferencesStore = PullRequestPreferencesStore()
     ) {
-        self.client = client
+        self.underlyingClient = client
+        self.client = PullRequestRoutingClient(underlying: client, routingStore: routingStore)
         self.preferences = preferences
         if let data = preferences.loadReviewDraftsData(),
            let decoded = try? JSONDecoder().decode([String: PersistedReviewDraftState].self, from: data) {
@@ -183,14 +186,20 @@ public final class PullRequestCoordinatorStore {
     }
 }
 
-/// Bridges `GoatCoreClientProtocol` to Wave 12E's `PRInlineReviewService` for a specific `GoatPullRequestTarget`.
+/// Bridges `PullRequestRoutingClient` to Wave 12E's `PRInlineReviewService` for a specific `GoatPullRequestTarget`.
 public struct GoatCorePRInlineReviewService: PRInlineReviewService {
-    public let client: any GoatCoreClientProtocol
+    public let client: PullRequestRoutingClient
     public let target: GoatPullRequestTarget
     public let commit: String?
 
-    public init(client: any GoatCoreClientProtocol, target: GoatPullRequestTarget, commit: String? = nil) {
+    public init(client: PullRequestRoutingClient, target: GoatPullRequestTarget, commit: String? = nil) {
         self.client = client
+        self.target = target
+        self.commit = commit
+    }
+
+    public init(client: any GoatCoreClientProtocol, target: GoatPullRequestTarget, commit: String? = nil) {
+        self.client = PullRequestRoutingClient(underlying: client)
         self.target = target
         self.commit = commit
     }

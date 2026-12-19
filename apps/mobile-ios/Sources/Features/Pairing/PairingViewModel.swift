@@ -516,6 +516,7 @@ public final class PairingViewModel: Identifiable {
         guard isCurrent() else { return false }
         do {
             try await client.removeMachine(id: replaceId)
+            DevicePullRequestRoutingStore.forget(environmentID: replaceId)
         } catch {
             guard isCurrent() else { return false }
             completionError = PairingCopy.hubRemovalFailed(label)

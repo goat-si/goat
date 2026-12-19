@@ -109,7 +109,12 @@ final class S12PullRequestsPass14Tests: XCTestCase {
             encoding: .utf8
         )
         XCTAssertTrue(overview.contains(".accessibilityLabel(PullRequestNumberFormatting.stackHeaderAccessibilityLabel("))
-        XCTAssertTrue(overview.contains(".accessibilityLabel(PullRequestNumberFormatting.stackLayerAccessibilityLabel("))
+        XCTAssertTrue(overview.contains(".accessibilityValue(PullRequestNumberFormatting.stackHeaderAccessibilityValue(isExpanded: isStackExpanded))"))
+        XCTAssertTrue(overview.contains("PullRequestNumberFormatting.stackLayerAccessibilityLabel("))
+        XCTAssertTrue(overview.contains("row.accessibilityElement(children: .ignore).accessibilityLabel(label)"))
+        XCTAssertFalse(overview.contains(".disabled(layer.isCurrent)"), "current stack layer must not render as a dimmed button (P18C-05)")
+        XCTAssertEqual(PullRequestNumberFormatting.stackHeaderAccessibilityValue(isExpanded: true), "Expanded")
+        XCTAssertEqual(PullRequestNumberFormatting.stackHeaderAccessibilityValue(isExpanded: false), "Collapsed")
         XCTAssertTrue(overview.contains("\"square.stack.3d.up\").font(.system(size: 15, weight: .medium)).foregroundStyle(palette.icon.color).accessibilityHidden(true)"))
         XCTAssertTrue(overview.contains("\"chevron.right\").font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.iconMuted.color).accessibilityHidden(true)"))
 
