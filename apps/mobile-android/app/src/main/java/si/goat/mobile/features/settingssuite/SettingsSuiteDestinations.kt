@@ -1,0 +1,197 @@
+package si.goat.mobile.features.settingssuite
+
+import android.content.Context
+import android.content.ContextWrapper
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewmodel.compose.viewModel
+import si.goat.mobile.BuildConfig
+import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.navigation.GoatDestinationRegistry
+import si.goat.mobile.navigation.GoatNavigator
+import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.navigation.LocalGoatNavigator
+
+/**
+ * Registers the Settings list and its pages (RN Stack.tsx:288-516). The account menu and the rail open them
+ * (lane A1); a page whose screen is not built yet stays unregistered, so nothing links to it.
+ */
+fun GoatDestinationRegistry.registerSettingsSuite(coreClient: GoatCoreClient) {
+    register(GoatRouteName.Settings) {
+        val actions = rememberSettingsActions()
+        SettingsHubScreen(viewModel = rememberSettingsSuiteViewModel(coreClient), actions = actions)
+    }
+    SettingsRoute.entries.filter { it in REGISTERED_PAGES }.forEach { page ->
+        register(SettingsSuiteRoutes.nameOf(page)) { goatRoute ->
+            SettingsSubScreen(
+                viewModel = rememberSettingsSuiteViewModel(coreClient),
+                route = page,
+                actions = rememberSettingsActions(),
+                environmentId = SettingsSuiteRoutes.environmentIdOf(goatRoute),
+            )
+        }
+    }
+    register(GoatRouteName.SettingsProjectGrouping) {
+        SettingsSubScreen(
+            viewModel = rememberSettingsSuiteViewModel(coreClient),
+            route = SettingsRoute.PROJECT_GROUPING,
+            actions = rememberSettingsActions(),
+        )
+    }
+    register(GoatRouteName.SettingsDiagnostics) {
+        val context = LocalContext.current
+        SettingsDiagnosticsScreen(
+            crashes = remember(context) { AndroidExitInfoCrashLogSource(context.applicationContext) },
+            streams = null, // Android has no thread stream store yet (hook for the thread lane).
+            version = BuildConfig.VERSION_NAME,
+            build = BuildConfig.VERSION_CODE.toString(),
+            actions = rememberSettingsActions(),
+        )
+    }
+    register(GoatRouteName.SettingsLegal) {
+        SettingsLegalScreen(actions = rememberSettingsActions())
+    }
+    register(GoatRouteName.SettingsOpenSourceLicenses) {
+        val context = LocalContext.current
+        SettingsOpenSourceLicensesScreen(
+            manifestSource = remember(context) { AssetLicenseManifestSource(context.applicationContext) },
+            actions = rememberSettingsActions(),
+        )
+    }
+    register(GoatRouteName.SettingsOpenSourceLicense) { route ->
+        val context = LocalContext.current
+        val entryKey = (route as GoatRoute.SettingsOpenSourceLicense).entryKey
+        SettingsLicenseScreen(
+            entryKey = entryKey,
+            manifestSource = remember(context) { AssetLicenseManifestSource(context.applicationContext) },
+            actions = rememberSettingsActions(),
+        )
+    }
+    register(GoatRouteName.SettingsEnvironmentDetail) { route ->
+        val detailRoute = route as GoatRoute.SettingsEnvironmentDetail
+        SettingsEnvironmentDetailScreen(
+            environmentId = detailRoute.environmentId,
+            coreClient = coreClient,
+            actions = rememberSettingsActions(),
+        )
+    }
+    register(GoatRouteName.SettingsScheduledTaskNew) {
+        SettingsScheduledTaskNewScreen(
+            coreClient = coreClient,
+            actions = rememberSettingsActions(),
+        )
+    }
+    register(GoatRouteName.SettingsScheduledTaskEdit) { route ->
+        SettingsScheduledTaskEditScreen(
+            taskId = ScheduledTaskRoutes.taskIdOf(route),
+            environmentId = SettingsSuiteRoutes.environmentIdOf(route),
+            coreClient = coreClient,
+            actions = rememberSettingsActions(),
+        )
+    }
+    register(GoatRouteName.SettingsScheduledTaskBranch) {
+        SettingsScheduledTaskBranchScreen(
+            coreClient = coreClient,
+            actions = rememberSettingsActions(),
+        )
+    }
+    register(GoatRouteName.SettingsScheduledTaskModel) {
+        SettingsScheduledTaskModelScreen(
+            coreClient = coreClient,
+            actions = rememberSettingsActions(),
+        )
+    }
+}
+
+/**
+ * Pages drawn by the generic page screen. Legal (full-screen modal) and Open source licenses (own screen)
+ * register separately above. Lane 12G owns SettingsDecisionInbox and SettingsProjectOverview (coordinator
+ * ruling N5-304): their hub rows appear when 12G registers them, through navigator.canOpen.
+ */
+internal val REGISTERED_PAGES: Set<SettingsRoute> = SettingsRoute.entries.toSet() - setOf(
+    SettingsRoute.LEGAL,
+    SettingsRoute.OPEN_SOURCE_LICENSES,
+    SettingsRoute.DECISION_INBOX,
+    SettingsRoute.PROJECT_OVERVIEW,
+)
+
+/** Settings actions backed by the running navigator and the system URL handler. */
+@Composable
+fun rememberSettingsActions(): SettingsActions {
+    val navigator = LocalGoatNavigator.current
+    val uriHandler = LocalUriHandler.current
+    return remember(navigator, uriHandler) { settingsActions(navigator) { uriHandler.openUri(it) } }
+}
+
+/** [SettingsActions] for a navigator: a target opens only when the navigator can draw its route. */
+fun settingsActions(navigator: GoatNavigator, openUrl: (String) -> Unit): SettingsActions = SettingsActions(
+    canOpen = { target ->
+        if (target is SettingsTarget.Url) true
+        else SettingsSuiteRoutes.goatRoute(target)?.let(navigator::canDraw) == true
+    },
+    open = { target ->
+        if (target is SettingsTarget.Url) openUrl(target.url)
+        else SettingsSuiteRoutes.goatRoute(target)?.let(navigator::push)
+    },
+    back = { navigator.goBack() },
+)
+
+/** The one Settings view model of the running core client, shared by the list and every page. */
+@Composable
+fun rememberSettingsSuiteViewModel(coreClient: GoatCoreClient): SettingsSuiteViewModel {
+    val activity = LocalContext.current.findComponentActivity()
+    // The navigation host gives each stack entry its own store; the shared model lives in the activity's.
+    val holder: SettingsSuiteViewModelHolder = viewModel(viewModelStoreOwner = activity, key = HOLDER_KEY)
+    return remember(holder, coreClient) { holder.forClient(coreClient) }
+}
+
+private const val HOLDER_KEY = "goat-settings-suite"
+
+/**
+ * Keeps the [SettingsSuiteViewModel] of one core client in a private store. A new client (demo on or off,
+ * another host binding) clears the old model, cancelling its work, and builds a new one.
+ */
+class SettingsSuiteViewModelHolder : ViewModel() {
+    private var client: GoatCoreClient? = null
+    private var store = ViewModelStore()
+    private var current: SettingsSuiteViewModel? = null
+
+    fun forClient(coreClient: GoatCoreClient): SettingsSuiteViewModel {
+        current?.takeIf { client === coreClient }?.let { return it }
+        store.clear()
+        store = ViewModelStore()
+        client = coreClient
+        val factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST") // The factory builds only SettingsSuiteViewModel for this private store.
+            override fun <T : ViewModel> create(modelClass: Class<T>): T = SettingsSuiteViewModel(coreClient.settingsSuite, appThemeStore = coreClient.settingsAppThemeStore()) as T
+        }
+        return ViewModelProvider(store, factory)[SettingsSuiteViewModel::class.java].also { current = it }
+    }
+
+    override fun onCleared() {
+        store.clear()
+        current = null
+        client = null
+    }
+}
+
+/** The activity hosting a composition (Compose contexts may be wrapped). */
+fun Context.findComponentActivity(): ComponentActivity {
+    var context: Context = this
+    while (context is ContextWrapper) {
+        if (context is ComponentActivity) return context
+        context = context.baseContext
+    }
+    error("Settings screens need a ComponentActivity")
+}
+
+/** Typed route of a target, exposed for tests. */
+internal fun routeFor(target: SettingsTarget): GoatRoute? = SettingsSuiteRoutes.goatRoute(target)
+

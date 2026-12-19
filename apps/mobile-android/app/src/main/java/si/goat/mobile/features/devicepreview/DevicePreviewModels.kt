@@ -1,7 +1,9 @@
 package si.goat.mobile.features.devicepreview
 
 import java.util.Locale
+import si.goat.mobile.R
 import si.goat.mobile.features.remotebrowser.containFit
+import si.goat.mobile.features.wave11f.Wave11FText
 
 enum class DevicePreviewKind {
     IOS_PHYSICAL,
@@ -63,7 +65,96 @@ fun devicePreviewCapabilities(kind: DevicePreviewKind, hasDeviceRecord: Boolean)
     return if (hasDeviceRecord) base else base.copy(canShutdown = false)
 }
 
-data class DevicePreviewKey(val hostId: String, val deviceId: String)
+data class DevicePreviewKey(val hostId: String, val deviceId: String) {
+    /** RN `threadDevicePreviews.ts:93`: `JSON.stringify([session.hostId, session.deviceId])`. */
+    fun toRouteKey(): String = "[${encodeJsonString(hostId)},${encodeJsonString(deviceId)}]"
+
+    companion object {
+        /** Parses RN `deviceKey` (`JSON.stringify([hostId, deviceId])`), or null when absent or malformed. */
+        fun parse(raw: String?): DevicePreviewKey? {
+            if (raw.isNullOrBlank()) return null
+            return parseRouteKeyJson(raw)
+        }
+    }
+}
+
+private fun encodeJsonString(value: String): String = buildString(value.length + 2) {
+    append('"')
+    for (ch in value) {
+        when (ch) {
+            '"' -> append("\\\"")
+            '\\' -> append("\\\\")
+            '\b' -> append("\\b")
+            '\u000C' -> append("\\f")
+            '\n' -> append("\\n")
+            '\r' -> append("\\r")
+            '\t' -> append("\\t")
+            else -> if (ch.code < 0x20) {
+                append(String.format(Locale.US, "\\u%04x", ch.code))
+            } else {
+                append(ch)
+            }
+        }
+    }
+    append('"')
+}
+
+private fun parseRouteKeyJson(raw: String): DevicePreviewKey? {
+    var i = skipJsonWhitespace(raw, 0)
+    if (i >= raw.length || raw[i] != '[') return null
+    i = skipJsonWhitespace(raw, i + 1)
+    val first = readJsonString(raw, i) ?: return null
+    i = skipJsonWhitespace(raw, first.second)
+    if (i >= raw.length || raw[i] != ',') return null
+    i = skipJsonWhitespace(raw, i + 1)
+    val second = readJsonString(raw, i) ?: return null
+    i = skipJsonWhitespace(raw, second.second)
+    if (i >= raw.length || raw[i] != ']') return null
+    i = skipJsonWhitespace(raw, i + 1)
+    if (i != raw.length) return null
+    return DevicePreviewKey(hostId = first.first, deviceId = second.first)
+}
+
+private fun skipJsonWhitespace(raw: String, start: Int): Int {
+    var i = start
+    while (i < raw.length && (raw[i] == ' ' || raw[i] == '\t' || raw[i] == '\n' || raw[i] == '\r')) i++
+    return i
+}
+
+private fun readJsonString(raw: String, start: Int): Pair<String, Int>? {
+    if (start >= raw.length || raw[start] != '"') return null
+    val out = StringBuilder()
+    var i = start + 1
+    while (i < raw.length) {
+        val ch = raw[i]
+        when {
+            ch == '"' -> return out.toString() to (i + 1)
+            ch == '\\' -> {
+                i++
+                if (i >= raw.length) return null
+                when (val esc = raw[i]) {
+                    '"', '\\', '/' -> out.append(esc)
+                    'b' -> out.append('\b')
+                    'f' -> out.append('\u000C')
+                    'n' -> out.append('\n')
+                    'r' -> out.append('\r')
+                    't' -> out.append('\t')
+                    'u' -> {
+                        if (i + 4 >= raw.length) return null
+                        val code = raw.substring(i + 1, i + 5).toIntOrNull(16) ?: return null
+                        out.append(code.toChar())
+                        i += 4
+                    }
+                    else -> return null
+                }
+            }
+            ch.code < 0x20 -> return null
+            else -> out.append(ch)
+        }
+        i++
+    }
+    return null
+}
 
 data class DevicePreview(
     val hostId: String,
@@ -85,16 +176,18 @@ data class DevicePreview(
     val capabilities: DevicePreviewCapabilities
         get() = devicePreviewCapabilities(kind, hasDeviceRecord)
 
-    val displayName: String
+    val displayName: Wave11FText
         get() {
             val trimmed = name?.trim().orEmpty()
-            if (trimmed.isNotEmpty()) return trimmed
-            return when (kind) {
-                DevicePreviewKind.IOS_PHYSICAL -> "iPhone"
-                DevicePreviewKind.IOS_SIMULATOR -> "iOS Simulator"
-                DevicePreviewKind.ANDROID_PHYSICAL -> "Android Device"
-                DevicePreviewKind.ANDROID_EMULATOR -> "Android Emulator"
-            }
+            if (trimmed.isNotEmpty()) return Wave11FText.Raw(trimmed)
+            return Wave11FText.Res(
+                when (kind) {
+                    DevicePreviewKind.IOS_PHYSICAL -> R.string.w11f_device_default_iphone
+                    DevicePreviewKind.IOS_SIMULATOR -> R.string.w11f_device_default_ios_simulator
+                    DevicePreviewKind.ANDROID_PHYSICAL -> R.string.w11f_device_default_android_physical
+                    DevicePreviewKind.ANDROID_EMULATOR -> R.string.w11f_device_default_android_emulator
+                },
+            )
         }
 
     val description: String
@@ -103,13 +196,15 @@ data class DevicePreview(
             hostLabel?.trim()?.ifBlank { null },
         ).joinToString(" · ")
 
-    val screenLabel: String
-        get() = when (kind) {
-            DevicePreviewKind.IOS_PHYSICAL -> "iPhone screen"
-            DevicePreviewKind.IOS_SIMULATOR -> "iOS Simulator screen"
-            DevicePreviewKind.ANDROID_PHYSICAL -> "Android device screen"
-            DevicePreviewKind.ANDROID_EMULATOR -> "Android Emulator screen"
-        }
+    val screenLabel: Wave11FText
+        get() = Wave11FText.Res(
+            when (kind) {
+                DevicePreviewKind.IOS_PHYSICAL -> R.string.w11f_device_screen_iphone
+                DevicePreviewKind.IOS_SIMULATOR -> R.string.w11f_device_screen_ios_simulator
+                DevicePreviewKind.ANDROID_PHYSICAL -> R.string.w11f_device_screen_android_physical
+                DevicePreviewKind.ANDROID_EMULATOR -> R.string.w11f_device_screen_android_emulator
+            },
+        )
 }
 
 fun threadDevicePreviews(all: List<DevicePreview>, threadId: String): List<DevicePreview> =
@@ -273,10 +368,9 @@ enum class DeviceLiveAccess {
     CONTROL,
 }
 
-fun deviceLiveAccessMessage(access: DeviceLiveAccess): String? = when (access) {
-    DeviceLiveAccess.OFF -> "This machine does not share its phones and simulators with other devices."
-    DeviceLiveAccess.VIEW ->
-        "View only. This machine lets other devices watch its phones and simulators but not control them."
+fun deviceLiveAccessMessage(access: DeviceLiveAccess): Wave11FText? = when (access) {
+    DeviceLiveAccess.OFF -> Wave11FText.Res(R.string.w11f_device_live_access_off)
+    DeviceLiveAccess.VIEW -> Wave11FText.Res(R.string.w11f_device_live_access_view_only)
     DeviceLiveAccess.CONTROL -> null
 }
 

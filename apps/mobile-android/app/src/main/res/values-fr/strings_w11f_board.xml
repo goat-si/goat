@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from RN apps/mobile/src/i18n/translations by w11f_strings.py; edit the spec, not this file. -->
+<resources>
+    <string name="w11f_board_title">Tableau</string>
+    <string name="w11f_board_close">Fermer le tableau</string>
+    <string name="w11f_board_read_only">Lecture seule</string>
+    <string name="w11f_board_loading">Chargement</string>
+    <string name="w11f_board_try_again">Réessayer</string>
+    <string name="w11f_board_channel_all">Tous</string>
+    <string name="w11f_board_activity">Activité</string>
+    <string name="w11f_board_no_updates_in_channel">Aucune activité dans #%1$s. Sélectionnez Tous pour voir les autres canaux.</string>
+    <string name="w11f_board_needs_you">À traiter</string>
+    <string name="w11f_board_nothing_needs_attention">Rien ne nécessite votre attention.</string>
+    <string name="w11f_board_left_or_finished_count">Partis ou terminés · %1$s</string>
+    <string name="w11f_board_resolving">Résolution…</string>
+    <string name="w11f_board_clear_all">Tout effacer</string>
+    <string name="w11f_board_left_the_board">A quitté le tableau</string>
+    <string name="w11f_board_finished">Terminé</string>
+    <string name="w11f_board_update_unavailable">Cette mise à jour est indisponible.</string>
+    <string name="w11f_board_go_to_seq">Aller à #%1$s</string>
+    <string name="w11f_board_resolve">Résoudre</string>
+    <string name="w11f_board_quick_steer">Consigne rapide</string>
+    <string name="w11f_board_resume">Reprendre</string>
+    <string name="w11f_board_hold">Mettre en pause</string>
+    <string name="w11f_board_steer_held">L’envoi est en pause. Votre brouillon est enregistré.</string>
+    <string name="w11f_board_send_guidance_to">Envoyer une consigne à %1$s</string>
+    <string name="w11f_board_steer_placeholder">Que faut-il changer ?</string>
+    <string name="w11f_board_sending">Envoi...</string>
+    <string name="w11f_board_send">Envoyer</string>
+    <string name="w11f_board_goal">Objectif</string>
+    <string name="w11f_board_outcomes">Résultats</string>
+    <string name="w11f_board_show_all_outcomes">Afficher tous les résultats</string>
+    <string name="w11f_board_read_only_notice">Ce tableau est en lecture seule.</string>
+    <string name="w11f_board_add_outcome">Ajouter un résultat</string>
+    <string name="w11f_board_members">Membres</string>
+    <string name="w11f_board_status_working">En cours</string>
+    <string name="w11f_board_status_done">Fait</string>
+    <string name="w11f_board_status_waiting">En attente</string>
+    <string name="w11f_board_status_muted">Micro coupé</string>
+    <string name="w11f_board_plan_conflict">Le plan a changé. Vérifiez-le avant d’enregistrer.</string>
+    <string name="w11f_board_resolve_forbidden">Mettez à jour GOAT sur la machine de ce tableau pour effacer des éléments d’ici.</string>
+    <string name="w11f_board_resolve_failed">Impossible d’effacer cet élément. Réessayez.</string>
+    <string name="w11f_board_steer_departed">%1$s ne fait plus partie de ce tableau. Choisissez qui doit recevoir ce message.</string>
+    <string name="w11f_board_need_you_count">%1$s vous attendent</string>
+    <string name="w11f_board_active_count">%1$s actifs</string>
+    <string name="w11f_board_remote_outdated">Mettre à jour GOAT sur %1$s</string>
+    <string name="w11f_board_remote_unavailable">%1$s est indisponible</string>
+    <string name="w11f_board_join_confirm_title">Rejoindre le tableau de %1$s ?</string>
+    <string name="w11f_board_cancel">Annuler</string>
+    <string name="w11f_board_join">Rejoindre le tableau</string>
+    <string name="w11f_board_handoff_details">Détails du transfert</string>
+    <string name="w11f_board_open_thread">Ouvrir le fil</string>
+    <string name="w11f_board_back">Retour</string>
+</resources>

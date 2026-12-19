@@ -257,6 +257,10 @@ async fn run_handler(
             )
             .await
         }
+        "schedule.test_filter" => {
+            host.schedule_test_filter(caller, decode!(args, e, schedule::ScheduleTestFilterArgs))
+                .await
+        }
         "scheduler.status" => {
             host.scheduler_status(caller, decode!(args, e, schedule::SchedulerStatusArgs))
                 .await

@@ -77,9 +77,37 @@ enum class AppThemeMode(val label: String) {
 
 data class AppPreferences(
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    val themeId: String = DEFAULT_THEME_ID,
     val dynamicColorEnabled: Boolean = false,
     val notificationPrivacy: NotificationPrivacyMode = NotificationPrivacyMode.SAFE_GENERIC,
-)
+) {
+    /**
+     * True when Material You system colors are active (pass-2 U1-40).
+     * Mirrors RN `AppearancePreferencesProvider.tsx:145`: Material You is the theme id
+     * `material-you`, and system colors apply only when Android 12+ dynamic color is available.
+     */
+    fun isMaterialYouActive(sdkInt: Int): Boolean =
+        sdkInt >= 31 && (themeId == MATERIAL_YOU_THEME_ID || dynamicColorEnabled)
+
+    companion object {
+        const val DEFAULT_THEME_ID = "stock"
+        const val MATERIAL_YOU_THEME_ID = "material-you"
+
+        fun normalizeThemeId(raw: String?): String {
+            val cleaned = raw?.trim()?.lowercase().orEmpty()
+            return when (cleaned) {
+                "", "default", "stock", "goat-code", "goat-code-light", "goat-code-dark" -> DEFAULT_THEME_ID
+                "goat-chat", "goat-chat-light", "goat-chat-dark" -> "goat-chat"
+                "grove" -> "grove"
+                "ocean" -> "ocean"
+                "ember" -> "ember"
+                "iris" -> "iris"
+                MATERIAL_YOU_THEME_ID -> MATERIAL_YOU_THEME_ID
+                else -> DEFAULT_THEME_ID
+            }
+        }
+    }
+}
 
 data class ClientCacheSummary(
     val volatileBytes: Long = 0L,

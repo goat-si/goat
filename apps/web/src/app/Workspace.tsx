@@ -1,15 +1,15 @@
 import { useLatestRef, useStableCallback } from "../lib/useLatest.ts";
 // The GOAT 2 workspace: rail, sidebar, top bar, the screen for the open mode, the command palette and the auth gates.
-import { startWorkspaceFocus } from "../surfaces.shell.ts";
+import { openPaletteProject, startWorkspaceFocus } from "../surfaces.shell.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { openThreadPatch } from "../notifications/openThreadPatch.ts";
-import { openPaletteProject } from "../surfaces.shell.ts";
 import { Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { mergeProps } from "@base-ui/react/merge-props";
 import { useShallow } from "zustand/react/shallow";
 import * as P from "../paper/parts.tsx";
+import { Rail as PaperRail } from "../paper/parts.tsx"; // By name: a compiled `P.Rail` held P in a local, keeping every part in the entry.
 import { useArtifactsFeed } from "../artifacts/api.ts";
 import { ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab, onOpenArtifactSourceThread, onOpenArtifactsStudio, onOpenInArtifacts, onRequestArtifactRevision } from "../artifacts/navigation.ts";
 import { useClient, useHostContext, useHostSelector, useMachineInterest } from "../host/HostProvider.tsx";
@@ -389,7 +389,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       button={railTrigger(btn(r.name, () => setUi({ mode: "bots", botId: r.botId, panelThreadId: null }), { "data-active": ui.mode === "bots" && ui.botId === r.botId }), trigger)} />}</RailDestinationTooltip>
   ));
   const rail = (
-    <P.Rail
+    <PaperRail
       main={main ? <RailDestinationTooltip label={main.name} slot={railSlot(0, main.name)}>{(trigger) => <P.RailMainBot face={<Face bot={main} size={17} place="rail" />} badge={needsCount > 0 ? <P.RailBadge count={needsCount} /> : null}
         button={railTrigger(btn(main.name, () => setUi({ mode: "bots", botId: main.botId, panelThreadId: null }), { "data-active": ui.mode === "bots" && ui.botId === main.botId }), withPrewarm(trigger, railPrewarm.propsFor("bots", ui.mode !== "bots")))} />}</RailDestinationTooltip> : null}
       extra={railExtra}

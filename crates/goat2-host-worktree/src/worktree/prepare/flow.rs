@@ -42,24 +42,45 @@ pub(super) async fn prepare_with_approval_inner(
             worktree_path,
             branch,
         } => {
+            let data_dir = req.default_dir.parent().unwrap_or(&req.default_dir);
+            let scoped_git = crate::worktree::managed_repo::git_for_verified_root(
+                git,
+                data_dir,
+                &req.project_root,
+            );
             let roots = managed_worktrees_directories(
                 &req.worktrees_directory,
                 &[],
                 &req.default_dir,
                 req.home.as_deref(),
             );
-            let check =
-                check_worktree_path(git, &req.project_root, Path::new(worktree_path), &roots)
-                    .await
-                    .map_err(|e| {
-                        fail(
-                            &log,
-                            PreparationFailureReason::InvalidInput,
-                            false,
-                            e.detail,
-                        )
-                    })?;
-            let mut workspace = initial_workspace(&req.project_root, &req.strategy);
+            let check = check_worktree_path(
+                &scoped_git,
+                &req.project_root,
+                Path::new(worktree_path),
+                &roots,
+            )
+            .await
+            .map_err(|e| {
+                fail(
+                    &log,
+                    PreparationFailureReason::InvalidInput,
+                    false,
+                    e.detail,
+                )
+            })?;
+            let ownership_root = crate::worktree::managed_repo::managed_common_bare_root(
+                data_dir,
+                &req.project_root,
+            )
+            .or_else(|| {
+                crate::worktree::managed_repo::managed_common_bare_root(
+                    data_dir,
+                    &check.worktree_root,
+                )
+            })
+            .unwrap_or_else(|| req.project_root.clone());
+            let mut workspace = initial_workspace(&ownership_root, &req.strategy);
             workspace.worktree_path = Some(check.worktree_root.to_string_lossy().into_owned());
             workspace.branch = branch.as_ref().map(ref_text).or(check.branch.clone());
             workspace.managed = !check.outside_managed_root;
@@ -79,9 +100,157 @@ pub(super) async fn prepare_with_approval_inner(
             branch,
             start_from_origin,
             submodules,
+            repo_url: _,
+            github_repo: _,
         } => {
+            let data_dir = req.default_dir.parent().unwrap_or(&req.default_dir);
+            let repo_source = req.strategy.repo_source_url().map_err(|msg| {
+                fail(
+                    &log,
+                    PreparationFailureReason::InvalidInput,
+                    false,
+                    msg.to_owned(),
+                )
+            })?;
+            // Phase A: never infer bare-repo authorization from arbitrary cwd contents (P0-3).
+            let map_managed_err = |err: crate::worktree::managed_repo::ManagedRepoError| match err {
+                crate::worktree::managed_repo::ManagedRepoError::DiskSpace(detail) => {
+                    fail(&log, PreparationFailureReason::DiskSpace, true, detail)
+                }
+                crate::worktree::managed_repo::ManagedRepoError::Stopped(_) => {
+                    stopped(&log, PreparationFailureReason::Fetch)
+                }
+                crate::worktree::managed_repo::ManagedRepoError::InvalidInput(detail)
+                | crate::worktree::managed_repo::ManagedRepoError::UnsafePath(detail) => {
+                    fail(&log, PreparationFailureReason::InvalidInput, false, detail)
+                }
+                crate::worktree::managed_repo::ManagedRepoError::Fetch(detail) => {
+                    fail(&log, PreparationFailureReason::Fetch, true, detail)
+                }
+            };
+            // Only bootstrapped or verified managed bare roots under `<data_dir>/repos` get `GIT_DIR`,
+            // and linked checkouts belonging to a managed bare repo inherit ALL managed restrictions
+            // (no hooks, no setup scripts, no submodules, no unguarded fetches) (P0-3, P1-1).
+            let (
+                effective_root,
+                durable_root,
+                effective_git,
+                bootstrapped_default_branch,
+                managed_bare_repo,
+            ) = if let Some(https_url) = repo_source {
+                let sink = |l: &str| log.note(l);
+                let ready = crate::worktree::managed_repo::ensure_managed_bare_repo(
+                    git,
+                    data_dir,
+                    &https_url,
+                    Some(&sink),
+                    cancel.clone(),
+                )
+                .await
+                .map_err(map_managed_err)?;
+                let bare_git = git.for_bare_repo(&ready.repo_path);
+                let root = ready.repo_path;
+                (root.clone(), root, bare_git, ready.default_branch, true)
+            } else if crate::worktree::managed_repo::is_verified_managed_bare_repo(
+                data_dir,
+                &req.project_root,
+            ) {
+                let probe_git = git.for_bare_repo(&req.project_root);
+                let canonical_url = crate::worktree::managed_repo::read_managed_canonical_url(
+                    &probe_git,
+                    &req.project_root,
+                )
+                .await
+                .ok_or_else(|| {
+                    fail(
+                        &log,
+                        PreparationFailureReason::InvalidInput,
+                        false,
+                        "Managed bare repository is missing its verified canonical URL identity."
+                            .into(),
+                    )
+                })?;
+                let sink = |l: &str| log.note(l);
+                let ready = crate::worktree::managed_repo::ensure_managed_bare_repo(
+                    git,
+                    data_dir,
+                    &canonical_url,
+                    Some(&sink),
+                    cancel.clone(),
+                )
+                .await
+                .map_err(map_managed_err)?;
+                let bare_git = git.for_bare_repo(&ready.repo_path);
+                let root = ready.repo_path;
+                (root.clone(), root, bare_git, ready.default_branch, true)
+            } else if let Some(common_bare) =
+                crate::worktree::managed_repo::managed_common_bare_root(data_dir, &req.project_root)
+            {
+                let mut durable = common_bare.clone();
+                if *start_from_origin != Some(false) {
+                    let probe_git = git.for_bare_repo(&common_bare);
+                    let canonical_url = crate::worktree::managed_repo::read_managed_canonical_url(
+                        &probe_git,
+                        &common_bare,
+                    )
+                    .await
+                    .ok_or_else(|| {
+                        fail(
+                            &log,
+                            PreparationFailureReason::InvalidInput,
+                            false,
+                            "Managed bare repository is missing its verified canonical URL identity."
+                                .into(),
+                        )
+                    })?;
+                    let sink = |l: &str| log.note(l);
+                    let ready = crate::worktree::managed_repo::ensure_managed_bare_repo(
+                        git,
+                        data_dir,
+                        &canonical_url,
+                        Some(&sink),
+                        cancel.clone(),
+                    )
+                    .await
+                    .map_err(map_managed_err)?;
+                    durable = ready.repo_path;
+                }
+                // R4 P1-5: preserve current-checkout branch selection for source-free linked
+                // launches (`bootstrapped_default_branch = None`) instead of overriding with the
+                // upstream default branch.
+                (req.project_root.clone(), durable, git.clone(), None, true)
+            } else if crate::worktree::managed_repo::is_managed_repo_or_linked_worktree(
+                data_dir,
+                &req.project_root,
+            ) {
+                return Err(fail(
+                    &log,
+                    PreparationFailureReason::InvalidInput,
+                    false,
+                    "Managed repository path failed identity verification.".into(),
+                ));
+            } else {
+                (
+                    req.project_root.clone(),
+                    req.project_root.clone(),
+                    git.clone(),
+                    None,
+                    false,
+                )
+            };
+            let bootstrapped_origin = managed_bare_repo && *start_from_origin != Some(false);
+            let git = &effective_git;
+            let mut effective_req = req.clone();
+            effective_req.project_root = effective_root.clone();
+            let req = &effective_req;
             let base_ref = match base_ref {
                 Some(explicit) => ref_text(explicit),
+                None if bootstrapped_default_branch.is_some() => {
+                    format!(
+                        "origin/{}",
+                        bootstrapped_default_branch.as_deref().unwrap_or("HEAD")
+                    )
+                }
                 None if *start_from_origin == Some(true) => {
                     let current = git
                         .lenient(
@@ -199,20 +368,20 @@ pub(super) async fn prepare_with_approval_inner(
                     // An earlier attempt stopped (or failed) during the submodule update: finish
                     // it before setup, so the thread does not start with empty submodules.
                     let sink = |l: &str| log.note(l);
-                    finish_submodules(
-                        git,
-                        &path,
-                        submodule_mode(*submodules),
-                        &sink,
-                        cancel.clone(),
-                    )
-                    .await;
+                    // P0-2: managed bare repos never fetch untrusted recursive submodules on retry.
+                    let retry_submodules = if managed_bare_repo {
+                        Some(SubmoduleMode::None)
+                    } else {
+                        submodule_mode(*submodules)
+                    };
+                    finish_submodules(git, &path, retry_submodules, &sink, cancel.clone()).await;
                     if stop_requested(&cancel) {
                         let mut failure = stopped(&log, PreparationFailureReason::Add);
                         failure.created = Some(Box::new(resume.clone()));
                         return Err(failure);
                     }
-                    if !defer_setup {
+                    // P0-4: explicit managed provenance disables repository setup scripts.
+                    if !defer_setup && !managed_bare_repo {
                         run_setup(&path, req, None, approval, &log, cancel.clone())
                             .await
                             .map_err(|mut f| {
@@ -220,7 +389,7 @@ pub(super) async fn prepare_with_approval_inner(
                                 f
                             })?;
                     }
-                    let mut workspace = initial_workspace(&req.project_root, &req.strategy);
+                    let mut workspace = initial_workspace(&durable_root, &req.strategy);
                     workspace.worktree_path = Some(resume.path.clone());
                     workspace.branch = Some(resume.branch.clone());
                     workspace.preparation = Some(WorktreePreparation::Ready);
@@ -293,41 +462,47 @@ pub(super) async fn prepare_with_approval_inner(
             }
             let mut start_ref = base_ref.clone();
             let mut base_ref_name = base_ref.clone();
-            let mut started_from_origin = false;
+            let mut started_from_origin = bootstrapped_origin;
             let mut remote_branch_missing = false;
             if start_from_origin {
                 let remote = resolve_worktree_base_remote(git, &req.project_root, &base_ref)
                     .await
                     .map_err(|e| fail(&log, PreparationFailureReason::Fetch, true, e.detail))?;
                 if let Some(remote) = remote {
-                    log.note(&format!("Fetching {base_ref} from its remote."));
-                    let sink = |l: &str| log.note(l);
-                    let fetch =
-                        fetch_worktree_base_commit(git, &req.project_root, &remote, Some(&sink));
-                    // A stop drops the fetch, which kills git's process group; nothing was made.
-                    let fetched = tokio::select! {
-                        biased;
-                        () = stop_signal(cancel.clone()) => {
-                            return Err(stopped(&log, PreparationFailureReason::Fetch));
-                        }
-                        fetched = fetch => fetched,
-                    };
-                    match fetched {
-                        Ok(Some(fetched)) => {
-                            started_from_origin = true;
-                            log.note(&format!(
-                                "Fetched {} at {}.",
-                                fetched.remote_ref_name,
-                                &fetched.commit_sha[..fetched.commit_sha.len().min(12)]
-                            ));
-                            start_ref = fetched.commit_sha;
-                            base_ref_name = format!("refs/remotes/{}", fetched.remote_ref_name);
-                        }
-                        Ok(None) => {
+                    let tracking =
+                        format!("refs/remotes/{}/{}", remote.remote_name, remote.branch_name);
+                    if managed_bare_repo {
+                        // P0-2: managed repos already fetched `origin` via HttpsConnectGuard;
+                        // never fall through to unguarded `fetch_worktree_base_commit`.
+                        if remote.remote_name == "origin"
+                            && has_local_commit(git, &req.project_root, &tracking)
+                                .await
+                                .unwrap_or(false)
+                        {
+                            let sha = git
+                                .lenient(
+                                    "worktree.prepare",
+                                    &req.project_root,
+                                    &[
+                                        "rev-parse",
+                                        "--verify",
+                                        "--quiet",
+                                        &format!("{tracking}^{{commit}}"),
+                                    ],
+                                )
+                                .await
+                                .unwrap_or_default();
+                            if !sha.is_empty() {
+                                start_ref = sha;
+                                base_ref_name = tracking;
+                                started_from_origin = true;
+                            }
+                        } else {
+                            // Authoritative remote-missing answer after guarded origin fetch:
+                            // allow a genuine local branch (e.g. a local-only branch checked out
+                            // in a linked worktree) without any unguarded fetch, else fail closed.
                             remote_branch_missing = true;
-                            // Preserve the authoritative remote-missing answer: allow a genuine
-                            // local branch, tag, or commit OID fallback, but never silently reuse
-                            // a stale remote-tracking ref (`refs/remotes/<remote>/<branch>`).
+                            started_from_origin = false;
                             let symbolic = git
                                 .lenient(
                                     "worktree.prepare",
@@ -354,23 +529,93 @@ pub(super) async fn prepare_with_approval_inner(
                                     PreparationFailureReason::Fetch,
                                     true,
                                     format!(
-                                        "Remote branch {}/{} was not found on the remote and no local ref \"{base_ref}\" exists.",
-                                        remote.remote_name, remote.branch_name
+                                        "Base ref \"{base_ref}\" was not found on origin for managed repository \"{}\".",
+                                        req.project_title
                                     ),
                                 ));
                             }
                             log.note(&format!(
-                                "{}/{} is not on the remote; starting from the local {base_ref}.",
+                                "{}/{} is not on origin; starting from the local {base_ref}.",
                                 remote.remote_name, remote.branch_name
                             ));
                         }
-                        Err(e) => {
-                            return Err(fail(
-                                &log,
-                                PreparationFailureReason::Fetch,
-                                true,
-                                format!("Could not fetch {base_ref}: {}", e.detail),
-                            ));
+                    } else {
+                        log.note(&format!("Fetching {base_ref} from its remote."));
+                        let sink = |l: &str| log.note(l);
+                        let fetch = fetch_worktree_base_commit(
+                            git,
+                            &req.project_root,
+                            &remote,
+                            Some(&sink),
+                        );
+                        // A stop drops the fetch, which kills git's process group; nothing was made.
+                        let fetched = tokio::select! {
+                            biased;
+                            () = stop_signal(cancel.clone()) => {
+                                return Err(stopped(&log, PreparationFailureReason::Fetch));
+                            }
+                            fetched = fetch => fetched,
+                        };
+                        match fetched {
+                            Ok(Some(fetched)) => {
+                                started_from_origin = true;
+                                log.note(&format!(
+                                    "Fetched {} at {}.",
+                                    fetched.remote_ref_name,
+                                    &fetched.commit_sha[..fetched.commit_sha.len().min(12)]
+                                ));
+                                start_ref = fetched.commit_sha;
+                                base_ref_name = format!("refs/remotes/{}", fetched.remote_ref_name);
+                            }
+                            Ok(None) => {
+                                remote_branch_missing = true;
+                                // Preserve the authoritative remote-missing answer: allow a genuine
+                                // local branch, tag, or commit OID fallback, but never silently reuse
+                                // a stale remote-tracking ref (`refs/remotes/<remote>/<branch>`).
+                                let symbolic = git
+                                    .lenient(
+                                        "worktree.prepare",
+                                        &req.project_root,
+                                        &[
+                                            "rev-parse",
+                                            "--verify",
+                                            "--quiet",
+                                            "--symbolic-full-name",
+                                            "--end-of-options",
+                                            &base_ref,
+                                        ],
+                                    )
+                                    .await
+                                    .unwrap_or_default();
+                                let has_local_non_remote = !symbolic.starts_with("refs/remotes/")
+                                    && !base_ref.starts_with("refs/remotes/")
+                                    && has_local_commit(git, &req.project_root, &base_ref)
+                                        .await
+                                        .unwrap_or(false);
+                                if !has_local_non_remote {
+                                    return Err(fail(
+                                        &log,
+                                        PreparationFailureReason::Fetch,
+                                        true,
+                                        format!(
+                                            "Remote branch {}/{} was not found on the remote and no local ref \"{base_ref}\" exists.",
+                                            remote.remote_name, remote.branch_name
+                                        ),
+                                    ));
+                                }
+                                log.note(&format!(
+                                    "{}/{} is not on the remote; starting from the local {base_ref}.",
+                                    remote.remote_name, remote.branch_name
+                                ));
+                            }
+                            Err(e) => {
+                                return Err(fail(
+                                    &log,
+                                    PreparationFailureReason::Fetch,
+                                    true,
+                                    format!("Could not fetch {base_ref}: {}", e.detail),
+                                ));
+                            }
                         }
                     }
                 }
@@ -383,6 +628,20 @@ pub(super) async fn prepare_with_approval_inner(
                     .await
                     .unwrap_or(false)
             {
+                // P0-1: managed bare repos already fetched origin via HttpsConnectGuard; never
+                // invoke an unguarded fallback `git fetch` outside the destination guard.
+                if managed_bare_repo {
+                    return Err(fail(
+                        &log,
+                        PreparationFailureReason::Fetch,
+                        true,
+                        format!(
+                            "Base ref \"{base_ref}\" does not resolve to a commit in managed repository \"{}\" ({}).",
+                            req.project_title,
+                            req.project_root.display()
+                        ),
+                    ));
+                }
                 let sink = |l: &str| log.note(l);
                 let fetch = ensure_worktree_base_commit(
                     git,
@@ -440,7 +699,11 @@ pub(super) async fn prepare_with_approval_inner(
                 worktrees_directory: req.worktrees_directory.clone(),
                 default_dir: req.default_dir.clone(),
                 home: req.home.clone(),
-                submodules: submodule_mode(*submodules),
+                submodules: if managed_bare_repo {
+                    Some(SubmoduleMode::None)
+                } else {
+                    submodule_mode(*submodules)
+                },
                 // GOAT runs the setup step itself (v1 skipSetupHook for thread launches).
                 skip_setup_hook: true,
                 // A thread's refusal card lets the person approve the hook; a deferred-setup
@@ -550,7 +813,8 @@ pub(super) async fn prepare_with_approval_inner(
                     f
                 })?;
             }
-            if !defer_setup {
+            // P0-4: explicit managed provenance disables repository setup scripts.
+            if !defer_setup && !managed_bare_repo {
                 run_setup(
                     &created.path,
                     req,
@@ -565,7 +829,7 @@ pub(super) async fn prepare_with_approval_inner(
                     f
                 })?;
             }
-            let mut workspace = initial_workspace(&req.project_root, &req.strategy);
+            let mut workspace = initial_workspace(&durable_root, &req.strategy);
             workspace.worktree_path = Some(created.path.to_string_lossy().into_owned());
             workspace.branch = Some(branch);
             workspace.base_ref = Some(base_ref);

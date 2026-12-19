@@ -1,6 +1,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { expect, it } from "vitest";
+import { beforeAll, expect, it } from "vitest";
+import { ModelPicker as DeferredModelPicker } from "../providers/deferredModelPicker.ts";
 import { page } from "vitest/browser";
 import "../app.css";
 import "../index.css";
@@ -101,6 +102,7 @@ for (const theme of ["light", "dark"]) {
   });
 }
 
+beforeAll(() => DeferredModelPicker.preload()); // The picker panel is its own chunk: loaded first, as the idle preload does.
 it("repositions on content growth and scrolling, then releases the height limit on resize", async () => {
   await page.viewport(768, 400);
   const host = document.createElement("div");

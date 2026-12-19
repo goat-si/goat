@@ -1,0 +1,167 @@
+import Foundation
+
+/// Where the thread chrome's controls lead. The thread screen presents nothing from other features itself:
+/// the shell's navigator fills these in. A nil closure leaves its control out, so nothing is ever a dead button.
+@MainActor
+public struct ThreadChromeDestinations {
+    /// Push `ThreadReview` (RN `Stack.tsx:925-928`).
+    public var openReview: (() -> Void)?
+    /// Form sheet `GitOverview`, detent 0.55 with grabber (RN `Stack.tsx:1012-1020`).
+    public var openGitOverview: (() -> Void)?
+    /// Push `ThreadFiles` (RN `Stack.tsx:950-956`); the iPad split view opens the files inspector.
+    public var openFiles: (() -> Void)?
+    /// Push `ThreadTerminal`, optionally on one terminal (RN `Stack.tsx:893-896`).
+    public var openTerminal: ((String?) -> Void)?
+    /// Opens a new terminal; gets the ids the thread already lists.
+    public var openNewTerminal: (([String]) -> Void)?
+    /// Runs a project script and opens its terminal (RN `ThreadRouteScreen.tsx:930-950`).
+    public var runProjectScript: ((String) -> Void)?
+    /// Opens the branch's open change request (RN `useOpenPullRequest`); false when it could not be opened.
+    public var openChangeRequest: ((String) -> Bool)?
+    public var pullBranch: (() -> Void)?
+    public var runGitAction: ((ThreadGitStackedAction) -> Void)?
+    /// Default-branch confirmation (RN `GitConfirm` route).
+    public var confirmGitAction: ((ThreadGitStackedAction) -> Void)?
+    public var mergeBack: (() -> Void)?
+    /// Copies the thread chip (RN `copyThreadShell`, composer-context clipboard).
+    public var copyThread: (() -> Void)?
+    public var openSideChat: (() -> Void)?
+    public var backToMainThread: (() -> Void)?
+    public var archiveSideChat: (() -> Void)?
+    public var openComputerUseHistory: (() -> Void)?
+    public var followThread: (() -> Void)?
+    public var stopFollowing: (() -> Void)?
+    /// Split view's New task (RN `startNewTask`, `useThreadHeaderOptions.tsx:91-98`).
+    public var startNewTask: (() -> Void)?
+    /// Find's Search history: opens `HistorySearchSheet` with the query (RN `ConversationFind.tsx:69-80`).
+    public var openHistorySearch: ((String) -> Void)?
+
+    public init(
+        openReview: (() -> Void)? = nil,
+        openGitOverview: (() -> Void)? = nil,
+        openFiles: (() -> Void)? = nil,
+        openTerminal: ((String?) -> Void)? = nil,
+        openNewTerminal: (([String]) -> Void)? = nil,
+        runProjectScript: ((String) -> Void)? = nil,
+        openChangeRequest: ((String) -> Bool)? = nil,
+        pullBranch: (() -> Void)? = nil,
+        runGitAction: ((ThreadGitStackedAction) -> Void)? = nil,
+        confirmGitAction: ((ThreadGitStackedAction) -> Void)? = nil,
+        mergeBack: (() -> Void)? = nil,
+        copyThread: (() -> Void)? = nil,
+        openSideChat: (() -> Void)? = nil,
+        backToMainThread: (() -> Void)? = nil,
+        archiveSideChat: (() -> Void)? = nil,
+        openComputerUseHistory: (() -> Void)? = nil,
+        followThread: (() -> Void)? = nil,
+        stopFollowing: (() -> Void)? = nil,
+        startNewTask: (() -> Void)? = nil,
+        openHistorySearch: ((String) -> Void)? = nil
+    ) {
+        self.openReview = openReview
+        self.openGitOverview = openGitOverview
+        self.openFiles = openFiles
+        self.openTerminal = openTerminal
+        self.openNewTerminal = openNewTerminal
+        self.runProjectScript = runProjectScript
+        self.openChangeRequest = openChangeRequest
+        self.pullBranch = pullBranch
+        self.runGitAction = runGitAction
+        self.confirmGitAction = confirmGitAction
+        self.mergeBack = mergeBack
+        self.copyThread = copyThread
+        self.openSideChat = openSideChat
+        self.backToMainThread = backToMainThread
+        self.archiveSideChat = archiveSideChat
+        self.openComputerUseHistory = openComputerUseHistory
+        self.followThread = followThread
+        self.stopFollowing = stopFollowing
+        self.startNewTask = startNewTask
+        self.openHistorySearch = openHistorySearch
+    }
+
+    /// No destination wired yet.
+    public static var none: ThreadChromeDestinations { ThreadChromeDestinations() }
+
+    /// The destinations that are wired.
+    public var available: Set<ThreadChromeActionKind> {
+        let wired: [(ThreadChromeActionKind, Bool)] = [
+            (.openReview, openReview != nil),
+            (.openGitOverview, openGitOverview != nil),
+            (.openFiles, openFiles != nil),
+            (.openTerminal, openTerminal != nil),
+            (.openNewTerminal, openNewTerminal != nil),
+            (.runProjectScript, runProjectScript != nil),
+            (.openChangeRequest, openChangeRequest != nil),
+            (.pullBranch, pullBranch != nil),
+            (.runGitAction, runGitAction != nil),
+            (.confirmGitAction, confirmGitAction != nil),
+            (.mergeBack, mergeBack != nil),
+            (.copyThread, copyThread != nil),
+            (.openSideChat, openSideChat != nil),
+            (.backToMainThread, backToMainThread != nil),
+            (.archiveSideChat, archiveSideChat != nil),
+            (.openComputerUseHistory, openComputerUseHistory != nil),
+            (.followThread, followThread != nil),
+            (.stopFollowing, stopFollowing != nil),
+            (.startNewTask, startNewTask != nil),
+            (.openHistorySearch, openHistorySearch != nil),
+        ]
+        return Set(wired.filter(\.1).map(\.0))
+    }
+
+    /// Runs a navigation action. Returns false when the destination is not wired.
+    @discardableResult
+    public func perform(_ action: ThreadChromeAction) -> Bool {
+        func run(_ closure: (() -> Void)?) -> Bool {
+            guard let closure else { return false }
+            closure()
+            return true
+        }
+        switch action {
+        case .openReview: return run(openReview)
+        case .mergeBack: return run(mergeBack)
+        case .openGitOverview: return run(openGitOverview)
+        case .openFiles: return run(openFiles)
+        case .openTerminal(let id): return run(openTerminal.map { open in { open(id) } })
+        case .openNewTerminal(let listed): return run(openNewTerminal.map { open in { open(listed) } })
+        case .runProjectScript(let id): return run(runProjectScript.map { start in { start(id) } })
+        case .copyThread: return run(copyThread)
+        case .openSideChat: return run(openSideChat)
+        case .backToMainThread: return run(backToMainThread)
+        case .archiveSideChat: return run(archiveSideChat)
+        case .openComputerUseHistory: return run(openComputerUseHistory)
+        case .followThread: return run(followThread)
+        case .stopFollowing: return run(stopFollowing)
+        case .startNewTask: return run(startNewTask)
+        // The thread screen runs these itself (ThreadChromeViewModel).
+        case .none, .gitQuickAction, .openBoard, .findInThread, .closeTerminals: return false
+        }
+    }
+
+    /// Runs the Git quick action's intent. Returns the alert RN shows instead, if any; `.none` and unwired
+    /// destinations do nothing.
+    public func perform(
+        _ intent: ThreadGitQuickIntent,
+        terms: ChangeRequestTerminology = .pullRequest
+    ) -> ThreadChromeAlert? {
+        switch intent {
+        case .none:
+            return nil
+        case .chooseFeatureBranch:
+            return .chooseFeatureBranch
+        case .noOpenChangeRequest(let terms):
+            return .noOpenChangeRequest(terms)
+        case .openChangeRequest(let url):
+            guard let openChangeRequest else { return nil }
+            return openChangeRequest(url) ? nil : .unableToOpenChangeRequest(terms)
+        case .pull:
+            pullBranch?()
+        case .run(let action):
+            runGitAction?(action)
+        case .confirm(let action):
+            confirmGitAction?(action)
+        }
+        return nil
+    }
+}

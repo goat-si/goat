@@ -16,6 +16,7 @@
 // one AsyncLock here.
 import * as path from "node:path";
 import { AsyncLock } from "./asyncLock.ts";
+import { captureWithExponentialBackoff } from "./captureBackoff.ts";
 import { artifactSiteSlug } from "./artifactSiteSlug.ts";
 import { prepareCaptureRedaction, type RedactionDebuggee } from "./CaptureRedaction.ts";
 import { confirmPreviewPaint } from "./confirmPreviewPaint.ts";
@@ -458,14 +459,13 @@ export const createScreencast = (deps: {
       }
       return image;
     };
-    for (let attemptIndex = 1; ; attemptIndex++) {
-      try {
-        return await captureOnce();
-      } catch (error) {
-        if (attemptIndex >= CAPTURE_PAGE_RETRY_ATTEMPTS || !isPreviewOperationError(error)) throw error;
-        await delay(CAPTURE_PAGE_RETRY_DELAY_MS);
-      }
-    }
+    return captureWithExponentialBackoff(() => captureOnce(), {
+      maxAttempts: CAPTURE_PAGE_RETRY_ATTEMPTS,
+      baseDelayMs: CAPTURE_PAGE_RETRY_DELAY_MS,
+      maxDelayMs: CAPTURE_PAGE_RETRY_DELAY_MS * 4,
+      shouldRetry: (error) => isPreviewOperationError(error),
+      sleep: delay,
+    });
   };
 
   const withCaptureLock = async <A>(tabId: string, work: () => Promise<A>): Promise<A> => {

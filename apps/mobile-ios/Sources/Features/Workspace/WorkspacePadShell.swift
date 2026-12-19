@@ -80,7 +80,7 @@ struct WorkspacePadShell: View {
                 WorkspaceGlassGroup {
                     HStack(spacing: 8) {
                         WorkspaceTabStrip(
-                            slots: WorkspaceTab.allCases.map { .tab($0) } + [.settings],
+                            slots: viewModel.padTabSlots,
                             selected: navigator.activeSlot,
                             needsYouCount: viewModel.needsYouCount,
                             onSelect: { slot in

@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
@@ -26,11 +28,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
@@ -294,6 +298,7 @@ fun GoatComposerSendButton(
     sendContentDescription: String = "Send message",
     stopContentDescription: String = "Stop run",
     stopPending: Boolean = false,
+    sendIcon: ImageVector = Icons.Rounded.ArrowUpward,
 ) {
     val colors = GoatTheme.colors
     // A sendable draft always sends, even while a run streams; Stop shows only when there is
@@ -339,7 +344,9 @@ fun GoatComposerSendButton(
                 )
             } else {
                 Icon(
-                    imageVector = Icons.Rounded.ArrowUpward,
+                    // An offline machine queues to the outbox: pass Icons.Rounded.MoveToInbox, the
+                    // stand-in for iOS tray.and.arrow.down (ThreadComposerComponents.swift:607-621).
+                    imageVector = sendIcon,
                     contentDescription = null,
                     tint = colors.onPrimary,
                     modifier = Modifier.size(SendArrowIconSize),
@@ -369,6 +376,9 @@ fun GoatComposerFieldText(
     modifier: Modifier = Modifier,
     maxLines: Int = 6,
     enabled: Boolean = true,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
+    onTextLayout: (TextLayoutResult) -> Unit = {},
 ) {
     val colors = GoatTheme.colors
     val textStyle = GoatType.Input.copy(
@@ -386,6 +396,9 @@ fun GoatComposerFieldText(
         textStyle = textStyle,
         maxLines = maxLines.coerceAtLeast(1),
         cursorBrush = SolidColor(colors.focus),
+        keyboardOptions = keyboardOptions,
+        keyboardActions = keyboardActions,
+        onTextLayout = onTextLayout,
         decorationBox = { innerTextField ->
             Box(
                 modifier = Modifier

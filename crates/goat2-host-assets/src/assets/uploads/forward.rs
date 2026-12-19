@@ -8,10 +8,10 @@
 
 use std::path::PathBuf;
 
-use goat2_contracts::attachment_upload::AttachmentUploadRequest;
+use goat2_contracts::attachment_upload::{AttachmentUploadRequest, AttachmentUploadUrl};
 use goat2_contracts::{ChatAttachment, ThreadId};
 
-use super::{AttachmentUploads, BLOB_DIR, ResolveError, draft_id, valid_blob_file};
+use super::{AttachmentUploads, BLOB_DIR, CreateError, ResolveError, draft_id, valid_blob_file};
 
 /// What a thread holds under one sender's keys ([AttachmentUploads::keyed_uploads]).
 #[derive(Debug, Clone, Default)]
@@ -101,12 +101,14 @@ impl AttachmentUploads {
         Some((upload.attachment(attachment_id)?, upload.sha256.clone()?))
     }
 
-    /// The uploads of `thread_id` whose key starts with `prefix` (a sender's keys for one file): a
-    /// finished one holding bytes of digest `sha256`, else one still unfinished whose URL is good
-    /// after `open_after` (Unix ms), and how many keys there are.
+    /// The uploads of `thread_id` whose key starts with `prefix` (and, when `peer_owner` is set,
+    /// staged by that Pen-authenticated peer): a finished one holding bytes of digest `sha256`,
+    /// else one still unfinished whose URL is good after `open_after` (Unix ms), and how many keys
+    /// there are.
     pub fn keyed_uploads(
         &self,
         thread_id: &ThreadId,
+        peer_owner: Option<&str>,
         prefix: &str,
         sha256: &str,
         open_after: u64,
@@ -127,6 +129,9 @@ impl AttachmentUploads {
                 continue;
             }
             out.taken += 1;
+            if peer_owner.is_some() && upload.peer_owner.as_deref() != peer_owner {
+                continue;
+            }
             if upload.sha256.as_deref() == Some(sha256)
                 && let Some(attachment) = upload.attachment(id)
             {
@@ -142,6 +147,34 @@ impl AttachmentUploads {
             }
         }
         out
+    }
+
+    /// Upload staged by Pen-authenticated `peer_node_id` over `/mesh/rpc` (`peer_owner` is never set by HTTP/WS clients).
+    pub fn create_for_peer(
+        &self,
+        thread_id: Option<&ThreadId>,
+        peer_node_id: &str,
+        client_request_id: &str,
+        request: AttachmentUploadRequest,
+    ) -> Result<AttachmentUploadUrl, CreateError> {
+        self.create_inner(
+            thread_id,
+            None,
+            Some(peer_node_id),
+            client_request_id,
+            request,
+        )
+    }
+
+    /// Pen-authenticated peer that staged `attachment_id` in `thread_id`, or `None` for local/WS uploads.
+    pub fn upload_peer_owner(&self, thread_id: &ThreadId, attachment_id: &str) -> Option<String> {
+        let lock = self.thread_lock(thread_id);
+        let _guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dir = self.thread_dir(thread_id)?;
+        let record = Self::read_record(&dir).ok()?;
+        record.uploads.get(attachment_id)?.peer_owner.clone()
     }
 
     /// The key (clientRequestId) the upload `attachment_id` of `thread_id` was made under (the

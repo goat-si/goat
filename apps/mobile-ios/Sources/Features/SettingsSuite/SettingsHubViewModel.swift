@@ -42,14 +42,18 @@ public final class SettingsHubViewModel {
     @ObservationIgnored private let loadMachines: @MainActor () async throws -> [SettingsHubMachine]
     @ObservationIgnored private let permissionReader: any SettingsNotificationPermissionReading
     @ObservationIgnored private let onOpen: @MainActor (SettingsRouteRequest) -> Void
+    /// Whether a route's screen exists. A row whose page cannot open is not drawn, so no visible row is inert.
+    @ObservationIgnored private let canOpen: @MainActor (SettingsRouteName) -> Bool
 
     public init(
         loadMachines: @escaping @MainActor () async throws -> [SettingsHubMachine],
         preferences: SettingsPreferences,
         capabilities: SettingsHostCapabilities = .notExposed,
         permissionReader: any SettingsNotificationPermissionReading,
+        canOpen: @escaping @MainActor (SettingsRouteName) -> Bool = { _ in true },
         onOpen: @escaping @MainActor (SettingsRouteRequest) -> Void
     ) {
+        self.canOpen = canOpen
         self.loadMachines = loadMachines
         self.preferences = preferences
         self.capabilities = capabilities
@@ -75,7 +79,15 @@ public final class SettingsHubViewModel {
     public var sections: [SettingsHubSection] {
         SettingsHubModel.sections(SettingsHubInput(
             machines: machines, capabilities: capabilities, scope: scope, preferences: preferences.document
-        ))
+        )).compactMap { section in
+            let rows = section.rows.filter { canOpen($0.request.name) }
+            return rows.isEmpty ? nil : SettingsHubSection(id: section.id, title: section.title, rows: rows)
+        }
+    }
+
+    /// Whether a checklist step's destination exists (an unregistered one draws as plain text).
+    public func canOpen(_ request: SettingsRouteRequest) -> Bool {
+        canOpen(request.name)
     }
 
     public var checklist: SettingsChecklist {

@@ -1,5 +1,6 @@
 package si.goat.mobile.features.remotebrowser
 
+import androidx.annotation.StringRes
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlin.math.hypot
@@ -11,6 +12,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import si.goat.mobile.R
+import si.goat.mobile.features.wave11f.Wave11FText
 
 data class RemoteBrowserUiState(
     val control: RemoteBrowserControlState,
@@ -25,7 +28,7 @@ data class RemoteBrowserUiState(
     val ownersReady: Boolean = false,
     val selectedTabId: String? = null,
     val addressText: String = "",
-    val addressError: String? = null,
+    val addressError: Wave11FText? = null,
     val addressOpening: Boolean = false,
     val textDraft: String = "",
     val stopInFlight: Boolean = false,
@@ -34,7 +37,7 @@ data class RemoteBrowserUiState(
     val stopAckAtMs: Long? = null,
     val pendingReleaseCount: Int = 0,
     val takeInFlight: Boolean = false,
-    val errorMessage: String? = null,
+    val errorMessage: Wave11FText? = null,
 ) {
     /** RN BrowserPreviewRouteScreen.tsx:323-337: stopped and OFF take precedence over stream reasons. */
     val unavailableReason: String?
@@ -61,6 +64,10 @@ data class RemoteBrowserUiState(
             !takeControlBlocked && !desktopStopped && !stopInFlight &&
             pendingReleaseCount == 0 && !takeInFlight && !addressOpening
 
+    /** RN BrowserPreviewRouteScreen.tsx:760: Release control disables while release, open, or stop is in flight. */
+    val canReleaseControl: Boolean
+        get() = hasControlLease && pendingReleaseCount == 0 && !addressOpening && !stopInFlight
+
     val canInteract: Boolean
         get() = hasControlLease && phoneMayOperate && hostAdvertisesControl &&
             liveAccess == RemoteBrowserLiveAccess.CONTROL && !stopInFlight && !desktopStopped && unavailableReason == null
@@ -73,15 +80,17 @@ data class RemoteBrowserUiState(
         get() = hostAdvertisesStop && phoneMayOperate &&
             unavailableReason != "disconnected" && !desktopStopped && !browserStopped
 
-    val unavailableMessage: String?
+    val unavailableMessage: Wave11FText?
         get() = unavailableReason?.let { describeRemoteBrowserUnavailable(it, control.surface) }
 
     /** RN notice chain only. The stopped sentence is a separate line. */
-    val statusNotice: String?
+    val statusNotice: Wave11FText?
         get() = when {
-            control.controller == RemoteBrowserController.ANOTHER_VIEWER -> "Another viewer is in control."
-            !phoneMayOperate -> "This device does not have permission to take control."
-            !hostAdvertisesControl && unavailableReason == null -> "Live control is not enabled on this host."
+            control.controller == RemoteBrowserController.ANOTHER_VIEWER ->
+                Wave11FText.Res(R.string.w11f_remote_another_viewer_in_control)
+            !phoneMayOperate -> Wave11FText.Res(R.string.w11f_remote_no_permission_take_control)
+            !hostAdvertisesControl && unavailableReason == null ->
+                Wave11FText.Res(R.string.w11f_remote_live_control_not_enabled)
             liveAccess == RemoteBrowserLiveAccess.VIEW ->
                 remoteBrowserLiveAccessMessage(RemoteBrowserLiveAccess.VIEW, control.surface)
             else -> null
@@ -256,7 +265,10 @@ class RemoteBrowserViewModel(
                     controlQueue.ensureRetryScheduled(target, releaseScope)
                     if (epoch == controlEpoch) {
                         _uiState.update {
-                            it.copy(takeInFlight = false, errorMessage = userMessage(reconciled.error, "Could not release control."))
+                            it.copy(
+                                takeInFlight = false,
+                                errorMessage = userMessage(reconciled.error, R.string.w11f_remote_could_not_release_control),
+                            )
                         }
                     }
                     return@enqueue
@@ -290,7 +302,10 @@ class RemoteBrowserViewModel(
             } catch (error: Exception) {
                 if (epoch == controlEpoch) {
                     _uiState.update {
-                        it.copy(takeInFlight = false, errorMessage = userMessage(error, "Could not take control."))
+                        it.copy(
+                            takeInFlight = false,
+                            errorMessage = userMessage(error, R.string.w11f_remote_could_not_take_control),
+                        )
                     }
                 }
             }
@@ -403,7 +418,10 @@ class RemoteBrowserViewModel(
                     } catch (error: Exception) {
                         if (epoch == controlEpoch) {
                             _uiState.update {
-                                it.copy(addressOpening = false, errorMessage = userMessage(error, "Could not open this address."))
+                                it.copy(
+                                    addressOpening = false,
+                                    errorMessage = userMessage(error, R.string.w11f_remote_could_not_open_address),
+                                )
                             }
                         }
                     }
@@ -429,7 +447,7 @@ class RemoteBrowserViewModel(
                 throw cancelled
             } catch (error: Exception) {
                 val message = error.message?.trim().orEmpty()
-                if (message.isNotEmpty()) _uiState.update { it.copy(errorMessage = message) }
+                if (message.isNotEmpty()) _uiState.update { it.copy(errorMessage = Wave11FText.Raw(message)) }
             }
         }
     }
@@ -462,7 +480,13 @@ class RemoteBrowserViewModel(
                 val idle = state.copy(stopInFlight = false)
                 when {
                     stopError != null -> idle.copy(
-                        errorMessage = if (surface == RemoteBrowserSurface.DESKTOP) "Could not stop computer use." else "Could not stop browser control.",
+                        errorMessage = Wave11FText.Res(
+                            if (surface == RemoteBrowserSurface.DESKTOP) {
+                                R.string.w11f_remote_could_not_stop_computer_use
+                            } else {
+                                R.string.w11f_remote_could_not_stop_browser_control
+                            },
+                        ),
                     )
                     surface == RemoteBrowserSurface.DESKTOP ->
                         idle.copy(desktopStopped = true, frame = null, stopAckAtMs = nowMs(), errorMessage = null)
@@ -474,7 +498,11 @@ class RemoteBrowserViewModel(
                 if (outcome is RemoteBrowserReleaseOutcome.FailedRetrying) {
                     _uiState.update { state ->
                         val stopped = if (surface == RemoteBrowserSurface.DESKTOP) state.desktopStopped else state.browserStopped
-                        if (stopped) state.copy(errorMessage = "Stopped, but control may still be held.") else state
+                        if (stopped) {
+                            state.copy(errorMessage = Wave11FText.Res(R.string.w11f_remote_stopped_control_may_be_held))
+                        } else {
+                            state
+                        }
                     }
                 }
             }
@@ -544,7 +572,9 @@ class RemoteBrowserViewModel(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                error.message?.trim()?.takeIf { it.isNotEmpty() }?.let { msg -> _uiState.update { it.copy(errorMessage = msg) } }
+                error.message?.trim()?.takeIf { it.isNotEmpty() }?.let { msg ->
+                    _uiState.update { it.copy(errorMessage = Wave11FText.Raw(msg)) }
+                }
             }
         }
     }
@@ -598,6 +628,8 @@ class RemoteBrowserViewModel(
         return captured != null && stopAckAtMs != null && captured > stopAckAtMs
     }
 
-    private fun userMessage(error: Throwable, fallback: String): String =
-        error.message?.trim().orEmpty().ifEmpty { fallback }
+    private fun userMessage(error: Throwable, @StringRes fallback: Int): Wave11FText {
+        val message = error.message?.trim().orEmpty()
+        return if (message.isNotEmpty()) Wave11FText.Raw(message) else Wave11FText.Res(fallback)
+    }
 }

@@ -1,0 +1,236 @@
+import SwiftUI
+
+/// RN `HostMemoryBrowser` (`features/library/HostMemoryBrowser.tsx:270-686`): connect card, unavailable card,
+/// loading, error, the read-only reader and the folder / file list. It owns its scroll view, like RN.
+public struct HostMemoryBrowserView: View {
+    @Environment(\.goatPalette) private var palette
+    @Bindable var model: HostMemoryBrowserModel
+    let connected: Bool
+    let supported: Bool
+    let searchQuery: String
+    let onBrowseFiles: () -> Void
+
+    public init(
+        model: HostMemoryBrowserModel,
+        connected: Bool,
+        supported: Bool,
+        searchQuery: String,
+        onBrowseFiles: @escaping () -> Void
+    ) {
+        self.model = model
+        self.connected = connected
+        self.supported = supported
+        self.searchQuery = searchQuery
+        self.onBrowseFiles = onBrowseFiles
+    }
+
+    private struct ConnectionKey: Equatable {
+        let connected: Bool
+        let supported: Bool
+    }
+
+    public var body: some View {
+        content
+            .task(id: ConnectionKey(connected: connected, supported: supported)) {
+                await model.connectionChanged(connected: connected, supported: supported)
+            }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if !connected {
+            scroll {
+                LibraryMessageCard(
+                    title: "Connect to \(model.machineLabel) to browse memory",
+                    message: "Memory files in ~/.goat2/memory become available once this machine reconnects.",
+                    spacing: 8
+                )
+            }
+        } else if !supported || isUnavailable {
+            scroll { unavailableCard }
+        } else if case .loading = model.listState {
+            scroll { LibraryLoadingCard(label: "Loading host memory...") }
+        } else if case .error(let message) = model.listState {
+            scroll { errorCard(message) }
+        } else if model.reader != .idle {
+            HostMemoryReaderView(model: model)
+        } else {
+            listView
+        }
+    }
+
+    private var isUnavailable: Bool {
+        if case .ready(let available, _, _) = model.listState { return !available }
+        return false
+    }
+
+    private func scroll<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) { content() }
+                .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
+                .padding(.top, 4)
+                .padding(.bottom, 16)
+        }
+        .scrollIndicators(.hidden)
+    }
+
+    /// RN `host-memory-unavailable` (`HostMemoryBrowser.tsx:290-335`): Retry only when the host did not
+    /// switch memory off.
+    private var unavailableCard: some View {
+        LibraryMessageCard(
+            title: "Memory is managed on \(model.machineLabel)",
+            message: "Remote memory browsing is not enabled on this host. Switch to Files to inspect workspace folders."
+        ) {
+            HStack(spacing: 8) {
+                LibraryCapsuleButton("Browse files", action: onBrowseFiles)
+                if supported {
+                    LibraryCapsuleButton("Retry", accessibilityLabel: "Retry loading memory") {
+                        Task { await model.load() }
+                    }
+                }
+            }
+        }
+        .accessibilityIdentifier("host-memory-unavailable")
+    }
+
+    private func errorCard(_ message: String) -> some View {
+        LibraryMessageCard(title: "Could not load memory", message: message) {
+            HStack(spacing: 8) {
+                LibraryCapsuleButton("Retry", accessibilityLabel: "Retry loading memory", isPrimary: true) {
+                    Task { await model.load() }
+                }
+                LibraryCapsuleButton("Browse files", action: onBrowseFiles)
+            }
+        }
+    }
+
+    // MARK: - List
+
+    private var listView: some View {
+        VStack(spacing: 0) {
+            if model.canGoBackToFolderList(searchQuery: searchQuery), let folder = model.activeFolder {
+                LibraryPinnedBackHeader(
+                    label: "All memory · \(folder)",
+                    accessibilityLabel: "Back to all memory folders",
+                    action: { model.activeFolder = nil }
+                )
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    statusBar
+                    let rows = model.rows(searchQuery: searchQuery)
+                    if !rows.isEmpty {
+                        VStack(spacing: 0) {
+                            ForEach(rows) { row in rowView(row) }
+                        }
+                    } else if !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        LibraryMessageCard(
+                            title: "No matching memory files",
+                            message: "No memory entries match \"\(searchQuery.trimmingCharacters(in: .whitespacesAndNewlines))\".",
+                            spacing: 4
+                        )
+                    } else {
+                        emptyCard
+                    }
+                }
+                .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
+                .padding(.top, model.canGoBackToFolderList(searchQuery: searchQuery) ? 12 : 4)
+                .padding(.bottom, 16)
+            }
+            .scrollIndicators(.hidden)
+        }
+    }
+
+    /// RN status bar (`HostMemoryBrowser.tsx:547-575`): count, "Sync on", conflicts, refresh.
+    private var statusBar: some View {
+        let (status, files): (HostMemoryStatusSnapshot?, [HostMemoryFileEntry]) = {
+            if case .ready(_, let status, let files) = model.listState { return (status, files) }
+            return (nil, [])
+        }()
+        let total = status?.fileCount ?? files.count
+        let conflicts = status?.conflictCount ?? 0
+        return HStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Text(HostMemoryBrowserModel.fileCountLabel(total))
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(palette.foreground.color)
+                    .monospacedDigit()
+                if status?.syncEnabled == true {
+                    Text("Sync on")
+                        .font(.caption)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                }
+                if conflicts > 0 {
+                    Text(HostMemoryBrowserModel.conflictLabel(conflicts))
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(palette.warning.color)
+                }
+            }
+            Spacer(minLength: 8)
+            Button {
+                Task { await model.load() }
+            } label: {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(palette.iconMuted.color)
+                    .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Refresh memory")
+        }
+        .padding(.horizontal, 14)
+        .background(palette.groupedCard.color)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+        )
+    }
+
+    @ViewBuilder
+    private func rowView(_ row: HostMemoryRow) -> some View {
+        switch row {
+        case .folder(let name, let fileCount, _):
+            Button {
+                model.activeFolder = name
+            } label: {
+                LibraryListRow(
+                    symbol: "folder.fill",
+                    title: name,
+                    lines: [HostMemoryBrowserModel.folderFileCountLabel(fileCount)]
+                )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(name)
+        case .file(let entry, let displayName, let secondaryLabel):
+            let size = HostMemoryListing.formatBytes(entry.bytes) + (entry.hasConflict ? " · Conflict" : "")
+            Button {
+                Task { await model.openFile(path: entry.path, title: secondaryLabel == nil ? nil : displayName) }
+            } label: {
+                LibraryListRow(
+                    symbol: "doc.text",
+                    title: displayName,
+                    lines: [secondaryLabel, size].compactMap { $0 }
+                )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(secondaryLabel == nil ? entry.path : "\(displayName), \(entry.path)")
+        }
+    }
+
+    private var emptyCard: some View {
+        LibraryMessageCard(
+            title: "No memory files yet",
+            message: "Memories saved on \(model.machineLabel) in ~/.goat2/memory will appear here."
+        ) {
+            HStack(spacing: 8) {
+                LibraryCapsuleButton("Refresh", accessibilityLabel: "Refresh memory") {
+                    Task { await model.load() }
+                }
+                LibraryCapsuleButton("Browse files", action: onBrowseFiles)
+            }
+        }
+        .accessibilityIdentifier("host-memory-empty")
+    }
+}
