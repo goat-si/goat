@@ -1,6 +1,7 @@
 package si.goat.mobile.features.richcontent.genui
 
 import java.util.Locale
+import si.goat.mobile.features.richcontent.livehtml.utf8ByteCountUpTo
 
 /**
  * Strict, pure-Kotlin RFC 8259 JSON reader for the GenUI v1 trust boundary.
@@ -39,7 +40,7 @@ internal fun parseStrictGenUiJson(
     maxBytes: Int = MAX_CARD_BYTES,
     maxDepth: Int = MAX_JSON_DEPTH,
 ): GenUiJsonValue {
-    if (raw.encodeToByteArray().size > maxBytes) {
+    if (utf8ByteCountUpTo(raw, maxBytes) > maxBytes) {
         throw GenUiValidationException("payload_too_large", "card exceeds $maxBytes UTF-8 bytes")
     }
     if (raw.indexOf('\u0000') >= 0) {

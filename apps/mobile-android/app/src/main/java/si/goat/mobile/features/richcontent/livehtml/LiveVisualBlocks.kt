@@ -68,7 +68,32 @@ val GENUI_MESSAGE_BUDGET: GenUiBudget = GenUiBudget(
     bytes = MAX_GENUI_SOURCE_BYTES_PER_MESSAGE,
 )
 
-private fun utf8ByteCount(text: String): Int = text.encodeToByteArray().size
+/**
+ * UTF-8 length of [text] (as String.encodeToByteArray and JS TextEncoder count it: a lone surrogate becomes
+ * U+FFFD, 3 bytes), counted without allocating and stopping once it passes [limit]: returns the exact count
+ * when it is at most [limit], otherwise a value greater than [limit]. Untrusted text can be huge, so byte caps
+ * are checked with this instead of encoding the whole text first.
+ */
+fun utf8ByteCountUpTo(text: String, limit: Int): Int {
+    if (text.length > limit) return limit + 1 // every UTF-16 unit is at least one UTF-8 byte
+    var bytes = 0
+    var i = 0
+    while (i < text.length) {
+        val c = text[i]
+        bytes += when {
+            c.code < 0x80 -> 1
+            c.code < 0x800 -> 2
+            c.isHighSurrogate() && i + 1 < text.length && text[i + 1].isLowSurrogate() -> {
+                i += 1
+                4
+            }
+            else -> 3
+        }
+        if (bytes > limit) return bytes
+        i += 1
+    }
+    return bytes
+}
 
 /**
  * The budget left after [markdown]'s GenUI cards. Mirrors RN `liveVisualBlocks.ts:genUiBudgetAfter`.
@@ -83,7 +108,8 @@ fun genUiBudgetAfter(
     for (segment in splitLiveVisualBlocks(markdown, streaming, budget)) {
         if (segment !is LiveVisualBlockSegment.GenUi) continue
         cards -= 1
-        bytes -= utf8ByteCount(segment.code)
+        // A card segment already fit the budget, so this count is exact and bounded by it.
+        bytes -= utf8ByteCountUpTo(segment.code, Int.MAX_VALUE - 1)
     }
     return GenUiBudget(cards = cards, bytes = bytes)
 }
@@ -262,8 +288,9 @@ fun splitLiveVisualBlocks(
         val body = markdown.substring(bodyStart, bodyEnd).replace(TRAILING_NEWLINE_REGEX, "")
         val isFinal = closed || !streaming
         if (lang == "genui" || lang == "interactive-card") {
-            val sourceBytes = utf8ByteCount(body)
-            val capped = genUiCardCount >= budget.cards || genUiSourceBytes + sourceBytes.toLong() > budget.bytes.toLong()
+            val room = (budget.bytes.toLong() - genUiSourceBytes).coerceIn(-1L, Int.MAX_VALUE.toLong() - 1).toInt()
+            val sourceBytes = if (room < 0) 1 else utf8ByteCountUpTo(body, room)
+            val capped = genUiCardCount >= budget.cards || room < 0 || sourceBytes > room
             if (capped) {
                 segments.add(
                     LiveVisualBlockSegment.Markdown(

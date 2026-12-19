@@ -345,8 +345,12 @@ class LiveVisualBlocksTest {
     // Review 7: byte caps are checked without encoding the whole (possibly huge) text.
     @Test
     fun utf8ByteCountUpToMatchesTheEncoderAndStopsPastTheLimit() {
-        val samples = listOf("", "abc", "é", "한글", "\uD83D\uDE00", "\uD800x", "x\uDC00", "a\u00e9\u4e2d\uD83D\uDE00")
+        val samples = listOf("", "abc", "é", "한글", "\uD83D\uDE00", "a\u00e9\u4e2d\uD83D\uDE00")
         for (s in samples) assertEquals(s, s.encodeToByteArray().size, utf8ByteCountUpTo(s, 1_000))
+        // A lone surrogate counts as U+FFFD (3 bytes) the way RN's TextEncoder counts it; Kotlin's
+        // encodeToByteArray would write a 1-byte '?'.
+        assertEquals(4, utf8ByteCountUpTo("\uD800x", 1_000))
+        assertEquals(4, utf8ByteCountUpTo("x\uDC00", 1_000))
         assertEquals(6, utf8ByteCountUpTo("é".repeat(10), 5))
         assertEquals(4, utf8ByteCountUpTo("a".repeat(5_000_000), 3))
         assertEquals(3, utf8ByteCountUpTo("abc", 3))
