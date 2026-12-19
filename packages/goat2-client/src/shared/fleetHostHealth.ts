@@ -1,3 +1,5 @@
+import { hasHostAnswerTimeout } from "./fleetHostHealthLinear.ts";
+
 /**
  * How the Fleet words a host's health. One mapping for every client, so a host reads the same in
  * the console, the graph and on mobile. Each non-healthy state names what is happening, how long
@@ -361,7 +363,7 @@ export function plainHostFailure(host: string, message: string | undefined): str
   if (text.length === 0 || text === "host_unavailable" || /\bfetch failed\b/u.test(text)) {
     return "GOAT on " + host + " did not answer; the connection failed before a reply.";
   }
-  if (/did not answer .* within \d+s\.?$/u.test(text)) {
+  if (hasHostAnswerTimeout(text)) {
     return "GOAT on " + host + " is reachable but too busy to answer in time.";
   }
   return text;
