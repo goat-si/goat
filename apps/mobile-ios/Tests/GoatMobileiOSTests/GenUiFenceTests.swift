@@ -108,6 +108,39 @@ final class GenUiFenceTests: XCTestCase {
     }
 
 
+    /// Parity pass 18 P0: the fence-opening regex backtracked quadratically on a long run of backticks with a \r inside
+    /// (20,000 backticks took 18.6 s). The splitter now scans each line once; the counter bounds the work by the text length.
+    func testFenceScanningIsLinearOnALongFenceRunWithAnInnerCarriageReturn() {
+        for fence in ["\u{60}", "~"] {
+            let line = String(repeating: fence, count: 200_000) + "\rx"
+            let message = "genui\n" + line + "\n"
+            var counter = GenUiFence.ScanCounter()
+            XCTAssertEqual(GenUiFence.split(message, counter: &counter), [.markdown(message, sourceOffset: 0)])
+            XCTAssertLessThanOrEqual(counter.steps, 4 * message.utf16.count + 64, "work is linear in the text")
+        }
+    }
+
+    /// RN strips one trailing \r and refuses a \r or \n anywhere else in the opening line (liveVisualBlocks.ts:91,146);
+    /// ICU's `$` also matched before a final \r, so a ```genui line ending in \r\r opened a card natively.
+    func testAnOpeningLineWithAnInnerCarriageReturnIsNotAFence() {
+        for markdown in ["\u{60}\u{60}\u{60}genui\r\r\n{}\n\u{60}\u{60}\u{60}", "\u{60}\u{60}\u{60}genui\rx\n{}\n\u{60}\u{60}\u{60}"] {
+            XCTAssertEqual(GenUiFence.split(markdown), [.markdown(markdown, sourceOffset: 0)], markdown.debugDescription)
+        }
+        XCTAssertEqual(GenUiFence.split("    \u{60}\u{60}\u{60}genui\n{}\n\u{60}\u{60}\u{60}").count, 1, "four spaces is not a fence")
+    }
+
+    /// RN's TITLE pattern runs on JavaScript's \s (liveVisualFence.ts:17); ICU's \s includes U+0085 and leaves out U+FEFF.
+    func testTitleMetaUsesJavaScriptWhitespace() {
+        XCTAssertNil(GenUiFence.title(fromMeta: "x\u{85}title=Hello"), "U+0085 is not a boundary")
+        XCTAssertEqual(GenUiFence.title(fromMeta: "x\u{FEFF}title=Hello"), "Hello")
+        XCTAssertEqual(GenUiFence.title(fromMeta: "title=Hello\u{3000}world"), "Hello")
+        XCTAssertEqual(GenUiFence.title(fromMeta: "title=\"a b\""), "a b")
+        XCTAssertEqual(GenUiFence.title(fromMeta: "title=\"abc"), "\"abc", "an unclosed quote falls back to the bare form")
+        XCTAssertEqual(GenUiFence.title(fromMeta: "title= x TITLE=y"), "y")
+        XCTAssertNil(GenUiFence.title(fromMeta: "subtitle=x"))
+        XCTAssertNil(GenUiFence.title(fromMeta: "title=\"\""))
+    }
+
     /// Title meta as RN's `parseLiveVisualFenceMeta` reads it, and a tilde fence.
     func testTitleMetaAndTildeFences() {
         XCTAssertEqual(GenUiFence.title(fromMeta: "title='Two words'"), "Two words")

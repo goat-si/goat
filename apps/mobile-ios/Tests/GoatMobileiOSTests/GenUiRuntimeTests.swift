@@ -62,6 +62,12 @@ final class GenUiRuntimeTests: XCTestCase {
         let long = GenUiRuntime.interpolate(String(repeating: "{{a}}", count: 3_000), ["a": .string("abcd")])
         XCTAssertEqual(long.utf16.count, GenUiRuntime.maxInterpolatedChars)
         XCTAssertEqual(GenUiRuntime.interpolate("tab\there\nline", [:]), "tab\there\nline", "tab and newline stay")
+        // RN's pattern runs on JavaScript's \s (runtime.ts:68): U+FEFF is whitespace, U+0085 is not; a key over 64 stays text.
+        XCTAssertEqual(GenUiRuntime.interpolate("{{\u{FEFF}a\u{3000}}}", ["a": .string("v")]), "v")
+        XCTAssertEqual(GenUiRuntime.interpolate("{{\u{85}a}}", ["a": .string("v")]), "{{\u{85}a}}")
+        let longKey = "{{" + String(repeating: "a", count: 65) + "}}"
+        XCTAssertEqual(GenUiRuntime.interpolate(longKey, [:]), longKey)
+        XCTAssertEqual(GenUiRuntime.interpolate("{{{a}}}", ["a": .string("v")]), "{v}")
     }
 
     /// Review P1: a valid number beyond Int64 formats as JavaScript's `String(number)` instead of crashing (RN runtime.ts:58).
