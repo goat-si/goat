@@ -68,12 +68,10 @@ fun SettingsSubScreen(
             }
             trailing?.invoke()
             if (route == SettingsRoute.SCHEDULED_TASKS && actions.canOpen(SettingsTarget.ScheduledTaskNew)) {
-                // RN header + (SettingsScheduledTasksRouteScreen.tsx:248-259): disabled with no environment to target.
                 val snapshot = (state.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot
-                IconButton(
-                    onClick = { actions.open(SettingsTarget.ScheduledTaskNew) },
-                    enabled = snapshot != null && scheduledTaskTargets(snapshot, state.effectiveScope).isNotEmpty(),
-                ) { Icon(Icons.Rounded.Add, contentDescription = "New task") }
+                if (snapshot != null) {
+                    TaskCreateButton(scheduledTaskTargets(snapshot, state.effectiveScope).filter { it.canManageTasks }, actions)
+                }
             }
         }
         SettingsScopeSubHeaderHint(route, state)
@@ -139,6 +137,8 @@ private fun SettingsSubScreenContent(
             val seen = remember { state.deletionCompletions }
             LaunchedEffect(state.deletionCompletions) { if (state.deletionCompletions > seen) actions.back() }
             SettingsAccountDeleteForm(viewModel, state)
+        } else if (route == SettingsRoute.SCHEDULED_TASKS) {
+            ScheduledList(viewModel.scheduledList, state, actions)
         } else if (isCustomAutomationOrProjectRoute(route)) {
             SettingsAutomationOrProjectBody(route, viewModel, state, actions)
         } else {

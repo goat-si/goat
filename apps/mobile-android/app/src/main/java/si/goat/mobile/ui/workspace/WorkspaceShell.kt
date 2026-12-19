@@ -55,6 +55,8 @@ import si.goat.mobile.features.artifacts.ArtifactNoticeOverlay
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationHost
 import si.goat.mobile.navigation.GoatNavigationState
+import si.goat.mobile.features.goatbotfull.chatRoute
+import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatNavigatorEffects
 import si.goat.mobile.navigation.GoatRoute
@@ -503,13 +505,16 @@ internal fun TabContentHost(
     onSelectLibrarySection: (LibrarySectionId?) -> Unit,
 ) {
     when (selectedTab) {
-        WorkspaceTab.BOTS -> BotsScreen(
-            coreClient = coreClient,
-            onOpenPairing = onOpenPairing,
-            onOpenThread = onOpenThread,
-            onSelectBot = { bot -> onOpenThread("bot:${bot.id}") },
-            viewModel = tabViewModels.bots,
-        )
+        WorkspaceTab.BOTS -> {
+            val navigator = LocalGoatNavigator.current
+            BotsScreen(
+                coreClient = coreClient,
+                onOpenPairing = onOpenPairing,
+                onOpenThread = onOpenThread,
+                onSelectBot = { bot -> navigator.selectDetail(bot.chatRoute()) },
+                viewModel = tabViewModels.bots,
+            )
+        }
 
         WorkspaceTab.THREADS -> ThreadsScreen(
             coreClient = coreClient,

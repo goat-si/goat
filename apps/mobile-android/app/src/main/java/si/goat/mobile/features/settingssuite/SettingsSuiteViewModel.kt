@@ -31,6 +31,7 @@ class SettingsSuiteViewModel(
 ) : ViewModel() {
     private val state = MutableStateFlow(SettingsSuiteUiState(appLocale = appLocaleStore?.locale?.value))
     val uiState: StateFlow<SettingsSuiteUiState> = state.asStateFlow()
+    internal val scheduledList = ScheduledListController(service, viewModelScope)
     private var loadGeneration = 0
     private val writeMutex = Mutex()
 

@@ -73,6 +73,7 @@ data class BotSummary(
     val roleSummary: String = "",
     val defaultModelLabel: String = "Claude Sonnet 4",
     val schedules: List<BotScheduleSummary> = emptyList(),
+    val rosterEnvironmentId: String? = null,
 )
 
 enum class PullRequestBadgeState {

@@ -32,9 +32,10 @@ class SettingsScheduledTaskEditorViewModel(
     private var loadJob: Job? = null
     private var branchRequest = 0
 
-    fun openNew() {
+    fun openNew(environmentIdHint: String? = null) {
         val current = state.value
-        if (current.loaded && current.draft != null && current.draft.task == null && current.editingTaskId == null) {
+        if (current.loaded && current.draft != null && current.draft.task == null && current.editingTaskId == null &&
+            (environmentIdHint == null || environmentIdHint == current.environmentId)) {
             return
         }
         state.update {
@@ -58,7 +59,9 @@ class SettingsScheduledTaskEditorViewModel(
             when (result) {
                 is M4CResult.Success -> {
                     val catalog = result.value
-                    val env = catalog.environments.firstOrNull { it.manageable }
+                    val env = catalog.environments.firstOrNull {
+                        it.manageable && (environmentIdHint == null || it.environmentId == environmentIdHint)
+                    }
                     val draft = env?.let { draftForEnvironment(it) }
                     state.update {
                         it.copy(

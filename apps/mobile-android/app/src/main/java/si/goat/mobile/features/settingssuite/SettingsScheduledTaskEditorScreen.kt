@@ -60,9 +60,10 @@ fun SettingsScheduledTaskNewScreen(
     coreClient: GoatCoreClient,
     actions: SettingsActions,
     modifier: Modifier = Modifier,
+    environmentId: String? = null,
 ) {
     val viewModel = rememberScheduledTaskEditorViewModel(coreClient)
-    LaunchedEffect(viewModel) { viewModel.openNew() }
+    LaunchedEffect(viewModel, environmentId) { viewModel.openNew(environmentId) }
     SettingsScheduledTaskEditorContent(
         title = "New scheduled task",
         isEdit = false,

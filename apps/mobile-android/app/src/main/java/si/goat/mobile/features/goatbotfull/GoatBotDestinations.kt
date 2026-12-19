@@ -17,6 +17,8 @@ import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatRouteParams
 import si.goat.mobile.navigation.LocalGoatNavigator
 
+internal fun si.goat.mobile.core.BotSummary.chatRoute() = GoatRoute.GoatBot(id, rosterEnvironmentId)
+
 /**
  * Registers RN's GoatBot route (Stack.tsx:815; opened from BotsTabScreen.tsx:495-511 and the bot list):
  * the chat of GOAT, or of a member bot when the route carries its id.

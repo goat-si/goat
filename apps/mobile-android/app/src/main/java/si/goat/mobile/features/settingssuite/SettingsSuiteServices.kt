@@ -127,6 +127,9 @@ interface SettingsSuiteService {
     ): M4CResult<ScheduledTaskRecord> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("upsertScheduledTask"))
 
+    suspend fun setScheduledTaskEnabled(environmentId: String, taskId: String, enabled: Boolean): M4CResult<Unit> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("setScheduledTaskEnabled"))
+
     suspend fun runScheduledTaskNow(environmentId: String, taskId: String): M4CResult<Unit> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("runScheduledTaskNow"))
 
@@ -485,6 +488,12 @@ class PreviewSettingsSuiteService(
         environmentId: String,
         input: ScheduledTaskUpsertRequest,
     ): M4CResult<ScheduledTaskRecord> = scheduledTaskPreview.upsert(environmentId, input)
+
+    override suspend fun setScheduledTaskEnabled(environmentId: String, taskId: String, enabled: Boolean): M4CResult<Unit> =
+        when (val result = scheduledTaskPreview.patch(environmentId, taskId, SettingsTaskPatch(enabled = enabled))) {
+            is M4CResult.Success -> M4CResult.Success(Unit)
+            is M4CResult.Failure -> result
+        }
 
     override suspend fun runScheduledTaskNow(environmentId: String, taskId: String): M4CResult<Unit> =
         scheduledTaskPreview.runNow(environmentId, taskId)

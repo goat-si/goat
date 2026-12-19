@@ -174,7 +174,7 @@ internal class LiveGoatCoreClientOutboxSync(
         val envName = hostLookup(environmentId)?.label ?: environmentId
         val res = performCanonicalRpc(environmentId, LiveGoatCoreClient.METHOD_LIST_BOTS, JSONObject(), UUID.randomUUID().toString())
         if (res is CoreValueResult.Success) {
-            val bots = LiveGoatCoreClientProjections.parseBotsList(res.value, envName)
+            val bots = LiveGoatCoreClientProjections.parseBotsList(res.value, envName).map { it.copy(rosterEnvironmentId = environmentId) }
             workspaceFlow.update { it.copy(bots = bots) }
         }
     }

@@ -112,7 +112,7 @@ internal object PreviewFixtures {
 
     val initialBots: List<BotSummary> = listOf(
         BotSummary(
-            id = "bot-android",
+            id = "bot-android", rosterEnvironmentId = "host-mac-lan",
             name = "Android Release Bot",
             environmentName = "Mac Studio (Office)",
             status = BotRunStatus.RUNNING,
@@ -132,7 +132,7 @@ internal object PreviewFixtures {
             ),
         ),
         BotSummary(
-            id = "bot-triage",
+            id = "bot-triage", rosterEnvironmentId = "host-cc03-ts",
             name = "Inbox Triage Bot",
             environmentName = "cc-03 (Linux Builder)",
             status = BotRunStatus.NEEDS_ATTENTION,
@@ -152,7 +152,7 @@ internal object PreviewFixtures {
             ),
         ),
         BotSummary(
-            id = "bot-docs",
+            id = "bot-docs", rosterEnvironmentId = "host-cloud-pen",
             name = "Shared Fleet Docs Bot",
             environmentName = "Cloud Hub EU",
             status = BotRunStatus.IDLE,

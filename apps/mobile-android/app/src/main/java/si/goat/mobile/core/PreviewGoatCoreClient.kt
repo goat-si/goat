@@ -46,7 +46,9 @@ class PreviewGoatCoreClient private constructor(
             goatBotServices.getOrPut(botId to rosterEnvironmentId) {
                 val botName = botId?.let { id -> _workspace.value.bots.firstOrNull { it.id == id }?.name }
                     ?: GoatBotFullFixtures.BOT_NAME
-                PreviewGoatBotFullService(initial = GoatBotFullFixtures.snapshot(System.currentTimeMillis()).copy(botName = botName))
+                PreviewGoatBotFullService(initial = GoatBotFullFixtures.snapshot(System.currentTimeMillis()).copy(
+                    botName = botName, isMember = botId != null, environmentId = rosterEnvironmentId ?: "env-studio",
+                ))
             }
         }
     private var loadedExtraPage = false

@@ -197,7 +197,7 @@ internal class SettingsScheduledTaskPreviewStore(
                 label = env.label,
                 timeZone = if (env.id == "env-studio") "America/Los_Angeles" else "UTC",
                 supportsThreadModes = true,
-                canOperate = true,
+                canOperate = env.canOperateRoutines,
                 goat2Host = env.kind == SettingsEnvironmentKind.GOAT2,
                 mobileRoutineCrud = env.mobileRoutineCrud,
                 settingsWrite = env.settingsWrite,
