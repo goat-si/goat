@@ -299,10 +299,22 @@ private fun PromptLinkEffect(
                         buttons = listOfNotNull(
                             NewTaskAlertButton("Cancel"),
                             withoutProject?.let { NewTaskAlertButton("Use without project") { scope.launch { open(it) } } },
-                            clone?.let {
+                            clone?.let { destination ->
                                 NewTaskAlertButton("Clone") {
-                                    navigator.push(it)
-                                    promptLinkCloneNotice(request)?.let { notice -> onAlert(NewTaskAlert("Prompt from a link", notice)) }
+                                    val notice = promptLinkCloneNotice(request)
+                                    if (notice != null) {
+                                        val pushClone = { navigator.push(destination); Unit }
+                                        onAlert(
+                                            NewTaskAlert(
+                                                "Prompt from a link",
+                                                notice,
+                                                listOf(NewTaskAlertButton("OK") { pushClone() }),
+                                                onDismiss = { pushClone() },
+                                            ),
+                                        )
+                                    } else {
+                                        navigator.push(destination)
+                                    }
                                 }
                             },
                         ),
