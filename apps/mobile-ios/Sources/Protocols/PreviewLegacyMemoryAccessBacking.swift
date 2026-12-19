@@ -35,7 +35,7 @@ final class PreviewLegacyMemoryAccessBacking: @unchecked Sendable {
                                   _ body: () throws -> Value) throws -> Value {
         try validate(environmentID)
         return try lock.withLock {
-            guard snapshot.allows(operation) else { throw GoatCoreError.rpcFailure(message: "Preview memory permission denied") }
+            if let failure = snapshot.authorizationFailure(for: operation) { throw failure }
             return try body()
         }
     }

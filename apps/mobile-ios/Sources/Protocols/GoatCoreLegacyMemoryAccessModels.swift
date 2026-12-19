@@ -2,6 +2,24 @@ import Foundation
 
 public enum GoatCoreLegacyMemoryOperation: Sendable {
     case read, write, readSource, administer, importProvider, compareImports, revert, mutateSuggestions
+
+    fileprivate var requiredScopes: (String, [String]) {
+        switch self {
+        case .read: return ("memory:read", [])
+        case .write: return ("memory:write", [])
+        case .readSource: return ("memory:read", ["orchestration:read"])
+        case .administer: return ("settings:write", [])
+        case .importProvider: return ("memory:write", ["filesystem:read"])
+        case .compareImports: return ("memory:read", ["memory:write", "filesystem:read"])
+        case .revert, .mutateSuggestions: return ("memory:write", [])
+        }
+    }
+    fileprivate var phoneLocalOnly: Bool {
+        switch self {
+        case .administer, .importProvider, .compareImports, .revert, .mutateSuggestions: return true
+        case .read, .write, .readSource: return false
+        }
+    }
 }
 
 /// Non-secret projection of the current environment session and transport. Consumers must discard
@@ -34,21 +52,38 @@ public struct GoatCoreLegacyMemoryAccessSnapshot: Codable, Equatable, Sendable {
 
     /// A client visibility projection, not a replacement for host authorization.
     public func allows(_ operation: GoatCoreLegacyMemoryOperation) -> Bool {
-        guard authenticated, !proxiedByHub else { return false }
-        switch operation {
-        case .read: return grants("memory:read")
-        case .write: return grants("memory:write")
-        case .readSource: return grants("memory:read") && grants("orchestration:read")
+        authorizationFailure(for: operation) == nil
+    }
+
+    /// Mirrors packages/client-runtime/src/state/commandPermissions.ts:65-110.
+    public func authorizationFailure(for operation: GoatCoreLegacyMemoryOperation) -> GoatCoreLegacyMemoryAuthorizationError? {
+        let (first, remaining) = operation.requiredScopes
         // These legacy RPCs are LocalUiOnly or desktop-only on GOAT 2 phone frames
         // (packages/client-runtime/src/goat2/phonePolicy.ts:84-90,130-139).
-        case .administer: return !isGoat2Pen && grants("settings:write")
-        case .importProvider: return !isGoat2Pen && grants("memory:write") && grants("filesystem:read")
-        case .compareImports: return !isGoat2Pen && grants("memory:read") && grants("memory:write") && grants("filesystem:read")
-        case .revert, .mutateSuggestions: return !isGoat2Pen && grants("memory:write")
+        if isGoat2Pen && operation.phoneLocalOnly {
+            return authorizationError(permission: first, message: "This action is only available on the host desktop app.")
         }
+        if proxiedByHub {
+            return authorizationError(permission: "hub:proxy", message: "This action is not available through the hub.")
+        }
+        if let missing = ([first] + remaining).first(where: { !grants($0) }) {
+            return authorizationError(permission: missing, message: "This connection requires \(missing).")
+        }
+        return nil
+    }
+
+    private func authorizationError(permission: String, message: String) -> GoatCoreLegacyMemoryAuthorizationError {
+        let requiredScope: String
+        switch permission {
+        case "settings:write": requiredScope = "orchestration:operate"
+        case "filesystem:read": requiredScope = "orchestration:read"
+        default: requiredScope = permission
+        }
+        return .init(message: message, requiredScope: requiredScope, requiredPermission: permission)
     }
 
     private func grants(_ scope: String) -> Bool {
+        guard authenticated else { return false }
         if let permissions { return permissions.contains(scope) }
         if scopes?.contains(scope) == true { return true }
         guard serverUpdateScope == nil else { return false }
