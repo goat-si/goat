@@ -334,8 +334,7 @@ class NewTaskDraftController(
         // RN: a connected machine this device may not operate sends nothing.
         if (connected && connection?.canOperate == false) return NewTaskStartOutcome.Ignored
         // RN resolveSelectableModelSelection: a model the host no longer offers gives way to the default.
-        val offered = state.selection?.takeIf { selection -> state.models !is NewTaskLoad.Loaded || state.availableModels.any { it.id == selection.modelId } }
-        val selection = offered ?: state.defaultSelection ?: return NewTaskStartOutcome.Ignored
+        val selection = state.resolveEffectiveSelection() ?: return NewTaskStartOutcome.Ignored
         val text = state.text.trim()
         val branch = state.effectiveBranch.takeIf { project.isGitRepo }
         if (state.submitting || state.startResult is NewTaskStartOutcome.Started || (text.isEmpty() && state.attachments.isEmpty())) {
