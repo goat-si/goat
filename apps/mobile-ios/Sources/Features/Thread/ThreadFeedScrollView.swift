@@ -187,6 +187,14 @@ public struct ThreadFeedScrollView: View {
         .environment(\.threadWorkspaceMediaLoader, ThreadFeedNavigation.workspaceMediaLoader(client: viewModel.client, threadID: viewModel.threadID))
         // Media and file-link menus resolve relative paths against the thread's root (#6617 review P2).
         .environment(\.threadWorkspaceRoot, detail.workspaceRoot)
+        .environment(\.threadMcpAppContext, (viewModel.client as? any GoatCoreMcpAppClient).map { client in
+            ThreadMcpAppFeedContext(client: client, viewModel: viewModel,
+                                    environmentID: viewModel.machineID)
+        })
+        .environment(\.threadMcpAppFeed, detail.feed)
+        .environment(\.threadMcpAppFeedGeneration, viewModel.feedUpdateGeneration)
+        // Pooled web views (live visuals, MCP apps) follow the app into the background and back (#6703 review P2-3).
+        .webViewPoolLifecycle()
         // Use template (RN ThreadDetailScreen.tsx:1372-1381).
         .environment(\.threadUseArtifactTemplate, Self.useTemplateAction(for: viewModel))
     }
