@@ -292,7 +292,8 @@ export class ThreadLinkScanner {
     let cursor = destinationEnd;
     while (this.text.charAt(cursor) === " " || this.text.charAt(cursor) === "\t") cursor += 1;
     const quote = this.text.charAt(cursor);
-    if (cursor > destinationEnd && (quote === '"' || quote === "'")) {
+    if (cursor > destinationEnd) {
+      if (quote !== '"' && quote !== "'") return -1;
       const stop = (quote === '"' ? this.doubleQuoteStop : this.singleQuoteStop).next(cursor + 1);
       if (stop < 0 || this.text.charAt(stop) !== quote) return -1;
       cursor = stop + 1;

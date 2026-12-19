@@ -14,7 +14,7 @@ const fencedCode = (char: "`" | "~", name: string) => {
   const closer = String.raw`[ \t]*\k<${bq}>${AFTER_QUOTE}\k<${name}>${char}*(?!${char})[ \t]*\r?$`;
   return String.raw`^[ \t]*${OPENER_LIST_MARKERS}(?<${bq}>(?:>(?:[ \t]*>)*)?)(?:(?<=>)[ \t]{0,4}(?![ \t])${OPENER_LIST_MARKERS})?(?<${name}>${char}{3,}(?!${char}))${info}(?=\r?$)(?:(?:\r\n?|\n)(?!${closer})[ \t]*\k<${bq}>[^\r\n]*)*(?:(?:\r\n?|\n)${closer})?`;
 };
-const ESCAPED_CHARACTER = String.raw`\\[!-/:-@\[-\`{-~]`;
+const ESCAPED_CHARACTER = String.raw`\\[!-/:-@[-\`{-~]`;
 const LINK_PATTERNS = [
   String.raw`\[${LABEL}\]\((?:<(?<angleHref>${THREAD_HREF}[^\s<>]+)>|(?<href>${THREAD_HREF}[^\s>)]+))\)`,
   String.raw`\[${LABEL}\]\((?:<[^<>\n]*>|[^\s()]*(?:\([^\s()]*\)[^\s()]*)*)(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'))?\)`,
@@ -89,6 +89,8 @@ function vectors(): string[] {
     "[old](goat-thread://v1/t1)",
     "[old](<t3-thread://v1/a b>)",
     "[x](https://e.test/a_(b) \"title\") [old](goat-thread://v1/t1)",
+    "[x](destination )[old](goat-thread://v1/t1)",
+    "[x](destination \"title\")[old](goat-thread://v1/t1)",
     "\\[old](goat-thread://v1/t1)",
     "```md\r\n[old](goat-thread://v1/t1)\r\n```\r\n",
     "> > ~~~\r>> [old](goat-thread://v1/t1)\r>>~~~\r",
