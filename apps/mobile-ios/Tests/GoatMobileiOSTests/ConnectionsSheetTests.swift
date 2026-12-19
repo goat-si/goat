@@ -186,5 +186,61 @@ final class ConnectionsSheetTests: XCTestCase {
         XCTAssertEqual(GoatRouteName.connections.presentation, .formSheet(detents: [.fraction(0.55), .fraction(0.7)], grabberVisible: true))
         GoatAppDestinations.connectionsModel(workspace: workspace).add()
         XCTAssertEqual(navigator.presentations.map(\.root.name), [.connections, .connectionsNew])
+        // RN goes back from ConnectionsNew to the Environments sheet after Done or a hub finish
+        // (leaveSettingsPage, settings-navigation.ts:125-136) and when the pairing sheet is closed.
+        navigator.leavePairing()
+        XCTAssertEqual(navigator.presentations.map(\.root.name), [.connections], "Done returns to Environments")
+        GoatAppDestinations.connectionsModel(workspace: workspace).add()
+        navigator.goBack()
+        XCTAssertEqual(navigator.presentations.map(\.root.name), [.connections], "closing returns to Environments")
+    }
+
+    /// HIG 44 pt: the + gets a 44 pt target; Reconnect and Remove keep RN's 42 pt look
+    /// (ConnectionEnvironmentRow.tsx:333-351) with the target extended to 44 pt.
+    func testTapTargetsAreAtLeast44Points() {
+        XCTAssertGreaterThanOrEqual(ConnectionsSheetLayout.addTarget, GoatTokens.Layout.minTouchTarget)
+        XCTAssertEqual(ConnectionsSheetLayout.actionSize, 42)
+        XCTAssertGreaterThanOrEqual(ConnectionsSheetLayout.actionSize + 2 * ConnectionsSheetLayout.actionTargetOutset, GoatTokens.Layout.minTouchTarget)
+    }
+
+    /// Keeper walk after #6725: a pairing changed the pairing page's Paired machines list, but the Environments sheet
+    /// opened afterwards still showed the old machines, because the workspace refreshed only on Done. Every change of the
+    /// paired machines now refreshes the workspace, so both lists agree without a reopen.
+    func testAPairingShowsInTheEnvironmentsSheetFromTheSameWorkspace() async throws {
+        let navigator = GoatNavigator(registry: GoatDestinationRegistry(), effects: .none, onUnregisteredRoute: { _ in })
+        let workspace = WorkspaceViewModel(client: PreviewGoatCoreClient(), identity: .preview, navigator: navigator)
+        await workspace.refresh()
+        let pairing = GoatAppDestinations.pairingModel(for: AddEnvironmentRoute(), presentation: .formSheet, workspace: workspace)
+        await pairing.load()
+        pairing.penLinkChanged("goat2://pair?pen=" + String(repeating: "B", count: 40))
+        await pairing.activePenTask?.value
+        let onPairingPage = Set(pairing.pairedMachines.compactMap(\.environmentId))
+        XCTAssertTrue(onPairingPage.contains { $0.hasPrefix("paired-link") }, "the pairing page lists the new machine")
+        let sheet = GoatAppDestinations.connectionsModel(workspace: workspace)
+        XCTAssertEqual(Set(sheet.records.map(\.id)), onPairingPage)
+    }
+
+    /// P15B-08, RN `ConnectionStatusDot.tsx`: connected online, connecting attention, offline and error danger; the
+    /// machine symbol falls back to `server.rack` "Server" without a server config (`contracts/src/server.ts:615-622`).
+    func testStatusDotTonesAndMachineSymbolFollowRN() {
+        XCTAssertEqual(ConnectionsSheetRow.dotTone(.online), .online)
+        XCTAssertEqual(ConnectionsSheetRow.dotTone(.degraded), .online)
+        XCTAssertEqual(ConnectionsSheetRow.dotTone(.connecting), .attention)
+        XCTAssertEqual(ConnectionsSheetRow.dotTone(.offline), .danger)
+        XCTAssertEqual(ConnectionsSheetRow.dotTone(.authExpired), .danger)
+        XCTAssertEqual(ConnectionsSheetLayout.machineSymbol, "server.rack")
+        XCTAssertEqual(ConnectionsSheetLayout.machineSymbolLabel, "Server")
+    }
+
+    /// P16N-05, RN `ConnectionStatusDot.tsx:50-75` at size 8 (`ConnectionEnvironmentRow.tsx:136-145`): an 8 pt dot in a
+    /// 16 pt box, with a 12 pt halo behind it only while the machine is connecting (`isRetrying`, :102-105).
+    func testAConnectingDotHasRNsHalo() {
+        XCTAssertTrue(ConnectionsSheetRow.showsHalo(.connecting))
+        for status: MachineConnectionStatus in [.online, .degraded, .offline, .authExpired] {
+            XCTAssertFalse(ConnectionsSheetRow.showsHalo(status), "\(status)")
+        }
+        XCTAssertEqual(ConnectionsSheetLayout.dotSize, 8)
+        XCTAssertEqual(ConnectionsSheetLayout.haloSize, 12)
+        XCTAssertEqual(ConnectionsSheetLayout.dotBox, 16)
     }
 }
