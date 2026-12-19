@@ -17,7 +17,8 @@ public struct ComposerPickerRouteView: View {
         ComposerModelPickerSheet(
             models: viewModel.availableModels,
             currentConfig: viewModel.composerConfig,
-            initialStage: initialStage
+            initialStage: initialStage,
+            mode: Self.mode(for: initialStage)
         ) { updated in
             Task { await viewModel.updateComposerConfiguration(updated) }
         }
@@ -31,21 +32,33 @@ public struct ComposerPickerRouteView: View {
             }
         }
     }
+
+    /// `.threadSettingsSheet` is the two-stage sheet; `.threadModelPicker` is RN's catalog alone.
+    public static func mode(for initialStage: ComposerPickerStage) -> ComposerPickerSheetMode {
+        initialStage == .models ? .catalog : .twoStage
+    }
+}
+
+/// How the picker sheet behaves: the two-stage settings sheet (effort, then the models), or the catalog alone
+/// (RN ThreadModelPicker, ThreadSettingsSheet.tsx:53-62: back and a pick both close it).
+public enum ComposerPickerSheetMode: Sendable, Equatable {
+    case twoStage
+    case catalog
+
+    public var showsCollapse: Bool { self == .twoStage }
+    public var closesOnModelPick: Bool { self == .catalog }
+    var detents: Set<PresentationDetent> {
+        self == .catalog ? [.large] : [.height(ComposerPickerLayout.effortStageHeight), .large]
+    }
 }
 
 /// Shared picker route dispatch used by the composer pill, `/model`, and the local `.sheet` fallback.
 @MainActor
 public enum ComposerPickerNavigation {
     public static func threadRef(for viewModel: ThreadDetailViewModel) -> GoatThreadRef {
-        let environmentID: String
-        if let machineID = viewModel.machineID, !machineID.isEmpty {
-            environmentID = machineID
-        } else if case .loaded(let detail) = viewModel.loadState {
-            environmentID = detail.summary.machineID
-        } else {
-            environmentID = ""
-        }
-        return GoatThreadRef(environmentId: environmentID, threadId: viewModel.threadID)
+        // The view model's own machine key, even when empty: the routed sheet asks the workspace for the view model
+        // under this key, and another key would make a new, idle one (pass 11 P11T-03).
+        GoatThreadRef(environmentId: viewModel.machineID ?? "", threadId: viewModel.threadID)
     }
 
     /// Opens `.threadSettingsSheet` (or `.threadModelPicker` for `.models`) via `GoatNavigator` when registered;

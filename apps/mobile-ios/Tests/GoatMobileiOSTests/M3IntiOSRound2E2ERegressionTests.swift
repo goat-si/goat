@@ -31,7 +31,7 @@ final class M3IntiOSRound2E2ERegressionTests: XCTestCase {
     func testP1ConnectionPromotesOnlineAndEmitsWorkspaceNotificationAndSubscribesProjects() async throws {
         let bridge = FakeNativeClientBridge()
         let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
-        let client = LiveGoatCoreClient(bridge: bridge, identity: .dev, machineStore: store)
+        let client = LiveGoatCoreClient(bridge: bridge, identity: .dev, machineStore: store, enableNetworkMonitor: false)
         bridge.pairHttpResponder = { _, _, _ in
             PenPairingHttpResponse(
                 status: 200,
@@ -65,7 +65,7 @@ final class M3IntiOSRound2E2ERegressionTests: XCTestCase {
     func testP2NullNeedsYouIsIdleAndProjectUUIDResolvesToProjectTitle() async throws {
         let bridge = FakeNativeClientBridge()
         let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
-        let client = LiveGoatCoreClient(bridge: bridge, identity: .dev, machineStore: store)
+        let client = LiveGoatCoreClient(bridge: bridge, identity: .dev, machineStore: store, enableNetworkMonitor: false)
         bridge.pairHttpResponder = { _, _, _ in
             PenPairingHttpResponse(
                 status: 200,
@@ -107,7 +107,7 @@ final class M3IntiOSRound2E2ERegressionTests: XCTestCase {
     func testP4SendMessageAcksOutboxUsesServerInputIDAndLiveThreadEventNotifies() async throws {
         let bridge = FakeNativeClientBridge()
         let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
-        let client = LiveGoatCoreClient(bridge: bridge, identity: .dev, machineStore: store)
+        let client = LiveGoatCoreClient(bridge: bridge, identity: .dev, machineStore: store, enableNetworkMonitor: false)
         bridge.pairHttpResponder = { _, _, _ in
             PenPairingHttpResponse(
                 status: 200,
@@ -149,7 +149,7 @@ final class M3IntiOSRound2E2ERegressionTests: XCTestCase {
     func testP5DeduplicatedThreadApprovalAndCodexRequestIDResolution() async throws {
         let bridge = FakeNativeClientBridge()
         let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
-        let client = LiveGoatCoreClient(bridge: bridge, identity: .dev, machineStore: store)
+        let client = LiveGoatCoreClient(bridge: bridge, identity: .dev, machineStore: store, enableNetworkMonitor: false)
         bridge.pairHttpResponder = { _, _, _ in
             PenPairingHttpResponse(
                 status: 200,
@@ -196,7 +196,7 @@ final class M3IntiOSRound2E2ERegressionTests: XCTestCase {
     func testL8WorkLogFeedProjectionIncludesTypedActivitiesAndRealDates() async throws {
         let bridge = FakeNativeClientBridge()
         let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
-        let client = LiveGoatCoreClient(bridge: bridge, identity: .dev, machineStore: store)
+        let client = LiveGoatCoreClient(bridge: bridge, identity: .dev, machineStore: store, enableNetworkMonitor: false)
         bridge.pairHttpResponder = { _, _, _ in
             PenPairingHttpResponse(
                 status: 200,

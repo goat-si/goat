@@ -19,6 +19,12 @@ public enum GoatAppDestinations {
         LiveSurfaceDestinations.register(into: registry, navigator: workspace.navigator, clients: .current)
         // The one app-wide preference document (RN keeps one settings store); the app root reads its appearance.
         let settingsPreferences = SettingsPreferences.app
+        // The preview demo launch shows an account with one web session for device walks; production has no account
+        // call yet, so it passes none and Account stays hidden (SettingsPageContext.accountService).
+        var accountService: (any SettingsAccountServing)?
+        #if DEBUG
+        if GoatPreviewDemoLaunch.isRequested() { accountService = SettingsAccountPreviewFixtures.demoService() }
+        #endif
         let settingsPages = SettingsPageDestinations.live(SettingsPageContext(
             client: workspace.client,
             preferences: settingsPreferences,
@@ -53,7 +59,8 @@ public enum GoatAppDestinations {
             canOpenExternal: { [weak workspace] name in
                 guard let workspace, let route = GoatRouteName(rawValue: name.rawValue) else { return false }
                 return workspace.navigator.canOpen(route)
-            }
+            },
+            accountService: accountService
         ))
         let openRoute: @MainActor (SettingsRouteRequest) -> Void = { [weak workspace] request in
             if let workspace { openSettingsRoute(request, in: workspace.navigator) }
@@ -68,6 +75,7 @@ public enum GoatAppDestinations {
                     client: workspace.client,
                     preferences: settingsPreferences,
                     identity: workspace.identity,
+                    capabilities: SettingsHostCapabilities(account: accountService == nil ? nil : true),
                     destinations: settingsPages,
                     isOpen: workspace.navigator.isSettingsOpen,
                     embedsNavigationStack: false,
@@ -271,6 +279,42 @@ public enum GoatAppDestinations {
                 }
             }
         }
+        // RN `Connections` (`Stack.tsx:1070-1083`): the Environments sheet the `goat2://connections` link opens.
+        registry.register(.connections) { [weak workspace] _ in
+            if let workspace {
+                WorkspaceConnectionsPage(workspace: workspace, model: connectionsModel(workspace: workspace))
+            }
+        }
+    }
+
+    /// The Environments sheet's model, started from the workspace's machines when it has them; + opens Pair a machine
+    /// over it (RN `navigate("ConnectionsNew")`).
+    static func connectionsModel(workspace: WorkspaceViewModel) -> ConnectionsSheetModel {
+        let model = ConnectionsSheetModel(
+            client: GoatCoreMachinesClient(client: workspace.client),
+            onRemoved: { [weak workspace] in await workspace?.refresh() },
+            onAdd: { [weak workspace] in workspace?.navigator.navigate(.connectionsNew(.none)) }
+        )
+        if let machines = workspace.snapshot?.machines { model.adopt(machines) }
+        return model
+    }
+}
+
+/// Keeps one model for the sheet's life and follows the workspace's machines (pairing refreshes the workspace).
+private struct WorkspaceConnectionsPage: View {
+    let workspace: WorkspaceViewModel
+    @State private var model: ConnectionsSheetModel
+
+    init(workspace: WorkspaceViewModel, model: ConnectionsSheetModel) {
+        self.workspace = workspace
+        _model = State(initialValue: model)
+    }
+
+    var body: some View {
+        ConnectionsSheetView(model: model)
+            .onChange(of: workspace.snapshot?.machines) { _, machines in
+                if let machines { model.adopt(machines) }
+            }
     }
 }
 

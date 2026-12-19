@@ -28,6 +28,7 @@ public struct ThreadPendingRequestsView: View {
                             }
                         )
                     }
+                    .threadFeedTapExcluded()
                 }
                 if let question = questions[safe: min(questionIndex, questions.count - 1)] {
                     VStack(spacing: 8) {
@@ -43,14 +44,17 @@ public struct ThreadPendingRequestsView: View {
                                 },
                                 set: { viewModel.pendingQuestionDrafts[question.decisionID] = $0 }
                             ),
+                            dismissRequests: viewModel.keyboardDismissRequests,
                             onSubmit: { answers in
                                 Task { await viewModel.answerPendingQuestion(decisionID: question.decisionID, answers: answers) }
                             },
                             onDismiss: {
                                 Task { await viewModel.dismissPendingQuestion(decisionID: question.decisionID) }
-                            }
+                            },
+                            onCloseKeyboard: { viewModel.requestKeyboardDismissal() }
                         )
                     }
+                    .threadFeedTapExcluded()
                 }
             }
             .padding(.horizontal, 16)

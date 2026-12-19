@@ -18,6 +18,9 @@ public struct SettingsPageContext {
     /// Whether another lane's screen is registered (Add Environment). Without a navigator nothing outside this
     /// lane opens, so controls that lead there stay hidden.
     public let canOpenExternal: @MainActor (SettingsRouteName) -> Bool
+    /// The account service, when the build has one. Production has no account call yet, so Account stays out of the
+    /// pages (and the hub hides its row); the preview demo passes a fixture service for device walks.
+    public let accountService: (any SettingsAccountServing)?
     /// The Settings scope the hub menu sets; pages that list environments read it (RN settings-environment-filter.tsx).
     public let scope: SettingsScopeStore
 
@@ -29,8 +32,10 @@ public struct SettingsPageContext {
         fleetSheet: SettingsFleetSheetBuilder? = nil,
         hostedByNavigator: Bool = false,
         canOpenExternal: @escaping @MainActor (SettingsRouteName) -> Bool = { _ in false },
+        accountService: (any SettingsAccountServing)? = nil,
         scope: SettingsScopeStore = .app
     ) {
+        self.accountService = accountService
         self.scope = scope
         self.hostedByNavigator = hostedByNavigator
         self.canOpenExternal = canOpenExternal
@@ -111,6 +116,15 @@ extension SettingsPageDestinations {
         // GOAT Bot, Channels and Connectors (RN SettingsGoatBot, SettingsChannels, SettingsConnectors).
         for (name, builder) in botSettingsBuilders(context) where name == .settingsGoatBot || name == .settingsChannels || name == .settingsConnectors {
             builders[name] = builder
+        }
+        if let accountService = context.accountService {
+            builders[.settingsAccount] = { _, open in
+                let machine = context.machines().first { $0.status == .online || $0.status == .degraded } ?? context.machines().first
+                return AnyView(SettingsStatefulPage(SettingsAccountViewModel(
+                    machine: machine, service: accountService, copier: SettingsPasteboardCopier(), onOpen: open,
+                    canOpen: { $0 != .settingsAccountDelete }
+                )) { SettingsAccountPage(model: $0) })
+            }
         }
         for (name, builder) in scheduledTasksBuilders(context) { builders[name] = builder }
         for (name, builder) in providerAccountsBuilders(context) { builders[name] = builder }

@@ -129,6 +129,7 @@ struct ComposerEffortStageView: View {
 struct ComposerPickerStagesView: View {
     @Environment(\.goatPalette) private var palette
     @Binding var state: ComposerPickerState
+    var showsCollapse = true
     let onClose: () -> Void
 
     var body: some View {
@@ -143,7 +144,7 @@ struct ComposerPickerStagesView: View {
             case .models:
                 ComposerModelStageView(
                     state: $state,
-                    onCollapse: { withAnimation(.snappy(duration: 0.22)) { state.collapse() } },
+                    onCollapse: showsCollapse ? { withAnimation(.snappy(duration: 0.22)) { state.collapse() } } : nil,
                     onClose: onClose
                 )
                 .transition(.opacity)

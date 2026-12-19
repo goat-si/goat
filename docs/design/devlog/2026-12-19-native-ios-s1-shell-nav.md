@@ -139,3 +139,42 @@ navigator every other lane mounts its screens through. Truth is the React Native
 - P12U-04: the duplicate `NSCameraUsageDescription` is gone, with a test for repeated keys.
 - P12U-03: `GoatDeepLink.appSchemes` reads the built Info.plist, whose URL type is `$(GOAT_URL_SCHEME)`, so a
   target on `ProductionCutover.xcconfig` takes `goat2` with no code change.
+
+## Dock, Files header, Back and linked threads (trunk 5c9f9d827f, branch `goat2_nt_ios_s1_dock_links`)
+
+- P10CD-03: RN's dock radius also changes between 30 and 28 with the composer row (`WorkspaceMuseDock.tsx:193-197`),
+  so native already matched it. The tab row now carries the tab-bar trait with selected tabs, as RN's
+  `tablist` / `tab` roles (`:217-245`).
+  `S1ShellAccessibilityTests.testDockTabsSitInATabBarContainer` walks the hosted shell's accessibility tree on
+  iPhone 17e: without the trait no tab-bar container holds the dock on any tab (4 failures), with it all pass.
+- P10O2-07: the Files column's header has the project as its subtitle (iOS 26), the thread's project for a thread,
+  else "Files" (`thread-file-navigator-pane.tsx:205-206`, `ThreadRouteScreen.tsx:746`).
+  NOT RUN: an iPad capture of the column. Phone Use refused the taps that open it (`policy_denied`, `target_covered`,
+  nothing sent; filed in `docs/backlog/P2.md`). The subtitle text is covered by `S1FilesInspectorTests`.
+- Keyboard after Back: not reproduced on iPhone 17e (iOS 27.3) with a build of trunk 5c9f9d827f: Back button,
+  edge swipe, and Inbox, Open thread, composer, Back all closed the keyboard and brought the dock back (UIKit
+  resigns the popped page's text field). No change made.
+- P10T1-05: `GoatNavigator.openLinkedThread` follows RN `linkedThreadStep` (stay, pop, push). RN's tablet path that
+  opens the linked thread in the inspector is not ported: the native inspector shows files only.
+
+## Pass 14 P2 rows, pass 15 rows and the dock tree (trunk eff3c556a8, branch `goat2_nt_ios_s1_pass14_p2`)
+
+- P15B-01: the feed's goat-thread links and child-agent rows (`ThreadFeedNavigation.openThread`) go through
+  `GoatNavigator.openLinkedThread`, so a link to the thread below pops (RN `useOpenLinkedThread.ts:20-34`). The Agents
+  sheet row is the thread-chrome lane's.
+- P14B-02: `navigate` replaces a focused `ThreadFile` with the same file at another line. React Navigation 7.5's
+  `navigate` would also replace a different file; native opens files from a folder screen through `navigate` where RN
+  pushes (`ThreadFilesRouteScreen.tsx:723`), so other files still push.
+- P14B-04: the sidebar rule takes off the horizontal safe area and uses the files column's drawn width
+  (`lib/layout.ts:306-320`); the column reports it with `onGeometryChange`.
+- P15B-02: a project's files without a name or a thread take the project title by id from the workspace's threads.
+  NOT done: the directory subtitle. RN shows the directory for a folder route (`ThreadFilesRouteScreen.tsx:732`); native
+  learns a file route is a folder only when `FileScreenViewModel` loads it, so that needs a Files-lane hook.
+- P14A-03: Preview and Dev use `$(DEVELOPMENT_TEAM).` in `GOAT_KEYCHAIN_ACCESS_GROUP`; `CutoverTargetsIdentityTests`
+  expected the old value.
+- Dock tree (keeper walk of #6721): the tab-bar trait turned each slot's icon and text into tabs of their own in UIKit's
+  automation tree (what Phone Use and UI tests read). VoiceOver's tree already had four tabs. Each slot now represents
+  itself as one Button with RN's label and selected state (`accessibilityRepresentation`). The test walks
+  `automationElements`: eleven elements on the trunk strip, four now. Phone Use on iPhone 17e lists four tabs and a tap
+  through the snapshot selects Library. `.accessibilityElement(children: .ignore)` on a Button left two elements per tab,
+  and `.accessibilityHidden` on the label left the children.

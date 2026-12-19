@@ -1,0 +1,114 @@
+import Foundation
+import SwiftUI
+import XCTest
+@testable import GoatMobileiOSCore
+
+#if canImport(UIKit)
+import UIKit
+#endif
+
+/// The Git action toast is reachable by VoiceOver on the thread screen reached from the Threads list, as RN's toast is
+/// (keeper walk of #6719 on M3-A: the toast was on screen but not in the accessibility tree). Walks the hosted
+/// thread screen's UIKit accessibility tree as VoiceOver does (S1ShellAccessibilityTests). Runs on the iOS Simulator;
+/// SwiftPM on macOS skips it.
+@MainActor
+final class ThreadGitToastAccessibilityTests: XCTestCase {
+    private let ref = GoatThreadRef(environmentId: "mac-studio", threadId: "thr-ios-scaffold")
+
+    override func tearDown() async throws {
+        ThreadGitActionFeedbackStore.shared.dismiss(for: ref)
+        #if canImport(UIKit)
+        for window in windows { window.isHidden = true }
+        windows = []
+        #endif
+        try await super.tearDown()
+    }
+
+    func testTheToastTextAndOpenPRAreReachableOnTheThreadScreen() async throws {
+        #if canImport(UIKit)
+        _ = Self.enableAccessibility
+        let navigator = GoatNavigator(registry: GoatDestinationRegistry(), effects: .none, onUnregisteredRoute: { _ in })
+        let workspace = WorkspaceViewModel(client: PreviewGoatCoreClient(), identity: .preview, navigator: navigator)
+        await workspace.refresh()
+        let screen = ThreadDetailView(
+            viewModel: workspace.detailViewModel(for: ref.threadId, machineID: ref.environmentId),
+            destinations: workspace.threadChromeDestinations(for: ref)
+        )
+        let host = try host(NavigationStack { screen })
+        _ = reachableLabels(host, settle: 2.0)
+
+        let store = ThreadGitActionFeedbackStore.shared
+        let token = store.beginRunning(label: "Creating pull request", for: ref)
+        let running = reachableLabels(host, settle: 0.6)
+        XCTAssertTrue(running.contains { $0.hasPrefix("Creating pull request") }, "Running toast is not reachable. Reachable: \(running)")
+
+        store.recordSuccess(title: "Pull request created", prUrl: "https://github.com/goat-si/goat/pull/6599", for: ref, actionToken: token)
+        let finished = reachableLabels(host, settle: 0.6)
+        XCTAssertTrue(finished.contains("Pull request created"), "Finished toast is not reachable. Reachable: \(finished)")
+        XCTAssertTrue(finished.contains("Open PR"), "Open PR is not reachable. Reachable: \(finished)")
+
+        store.recordFailure(title: "Push failed", description: "Remote rejected", for: ref)
+        let failed = reachableLabels(host, settle: 0.6)
+        XCTAssertTrue(failed.contains { $0.hasPrefix("Push failed") }, "Failure toast is not reachable. Reachable: \(failed)")
+        XCTAssertTrue(failed.contains("Dismiss message"), "Close is not reachable. Reachable: \(failed)")
+        #else
+        throw XCTSkip("Needs UIKit accessibility (iOS Simulator)")
+        #endif
+    }
+
+    #if canImport(UIKit)
+    private var windows: [UIWindow] = []
+
+    /// SwiftUI builds its accessibility tree only while an assistive technology is on.
+    private static let enableAccessibility: Void = {
+        guard let handle = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW),
+              let symbol = dlsym(handle, "_AXSApplicationAccessibilitySetEnabled") else { return }
+        typealias SetEnabled = @convention(c) (Bool) -> Void
+        unsafeBitCast(symbol, to: SetEnabled.self)(true)
+    }()
+
+    private func host<V: View>(_ view: V) throws -> UIViewController {
+        let palette = GoatColorPalette.resolved(for: .light)
+        let controller = UIHostingController(rootView: view.environment(\.goatPalette, palette))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        windows.append(window)
+        controller.view.layoutIfNeeded()
+        return controller
+    }
+
+    private func reachableLabels(_ controller: UIViewController, settle: TimeInterval) -> [String] {
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: settle))
+        controller.view.layoutIfNeeded()
+        var labels: [String] = []
+        if let root = controller.view { collect(root, into: &labels, depth: 0) }
+        return labels
+    }
+
+    private func collect(_ node: Any, into labels: inout [String], depth: Int) {
+        guard depth < 80, let object = node as? NSObject else { return }
+        if object.accessibilityElementsHidden { return }
+        if let view = object as? UIView, view.isHidden || view.alpha < 0.01 { return }
+        if object.isAccessibilityElement {
+            if let label = object.accessibilityLabel, !label.isEmpty { labels.append(label) }
+            return
+        }
+        var children: [Any] = []
+        if let elements = object.accessibilityElements, !elements.isEmpty {
+            children = elements
+        } else {
+            let count = object.accessibilityElementCount()
+            if count != NSNotFound, count > 0 {
+                children = (0..<count).compactMap { object.accessibilityElement(at: $0) }
+            } else if let view = object as? UIView {
+                children = view.subviews
+            }
+        }
+        if let modal = children.last(where: { ($0 as? NSObject)?.accessibilityViewIsModal == true }) {
+            children = [modal]
+        }
+        for child in children { collect(child, into: &labels, depth: depth + 1) }
+    }
+    #endif
+}

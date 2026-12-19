@@ -20,6 +20,9 @@ public struct NewTaskThreadSettingsScreen: View {
                 viewModel.configuration = next
             }
         )
+        #if os(iOS)
+        .toolbar(.hidden, for: .navigationBar)
+        #endif
     }
 }
 
@@ -38,9 +41,23 @@ public struct NewTaskModelPickerScreen: View {
             currentConfig: viewModel.configuration ?? ComposerConfiguration(),
             traits: viewModel.modelTraits,
             initialStage: .models,
+            mode: .catalog,
             onChange: { next in
                 viewModel.configuration = next
             }
         )
+        #if os(iOS)
+        .toolbar(.hidden, for: .navigationBar)
+        #endif
+    }
+}
+
+/// A New task picker route opened with no active draft: it closes itself (pass 12 P12O1-02).
+struct NewTaskClosingRoute: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        Color.clear
+            .onAppear { dismiss() }
     }
 }

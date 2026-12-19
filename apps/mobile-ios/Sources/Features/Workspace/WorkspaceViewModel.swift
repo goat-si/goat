@@ -80,6 +80,10 @@ public final class WorkspaceViewModel {
     public var isNewTerminalLauncherPresented: Bool = false
     /// The window width the shell lays out in, for the iPad files inspector rule.
     public var inspectorViewportWidth: CGFloat = 0
+    /// The window's leading plus trailing safe area, which RN takes off the width in the sidebar rule (`lib/layout.ts:315`).
+    public var inspectorHorizontalSafeArea: CGFloat = 0
+    /// The files column's width as drawn, which the person can drag (RN `nativeInspectorWidth`); nil before it shows.
+    public var inspectorColumnWidth: CGFloat?
     /// RN `fileInspectorPreferredVisible` (`AdaptiveWorkspaceLayout.tsx:191`): starts open, closed by Close files.
     public var filesInspectorPreferredVisible: Bool = true
     /// The thread whose header asked for files (RN `inspectorSelection` with mode files).
@@ -93,6 +97,9 @@ public final class WorkspaceViewModel {
     /// project's draft. Set by the New thread lane; the lane that registers Add project passes it to
     /// `AddProjectSourceView(onOpenNewTaskDraft:)`.
     @ObservationIgnored public var openNewTaskDraft: (@MainActor (NewTaskDraftHandoff) -> Void)?
+    /// RN `usePendingNewTasks` drafts (`HomeScreen.tsx:809-812`, `pending-new-tasks-model.ts:125-170`): the unsent New
+    /// thread drafts the Threads tab lists under Unsent. Set by the New thread lane.
+    public var pendingNewTaskDrafts: NewTaskPendingDraftList?
     /// Library's selected segment, kept here so it survives tab switches (RN keeps the tab mounted).
     public var librarySegment: LibrarySegment = .memory
     public private(set) var loadState: WorkspaceLoadState = .idle

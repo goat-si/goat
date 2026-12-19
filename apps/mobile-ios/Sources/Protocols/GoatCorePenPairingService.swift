@@ -6,8 +6,20 @@ import Foundation
 public protocol PenPairingLiveClient: Sendable {
     func pairPenLink(
         _ link: String,
+        isCurrent: (@Sendable () -> Bool)?,
         onVerificationCode: @escaping @Sendable (String) -> Void
     ) async throws -> MachineSummary
+
+    func cancelActivePenPairing()
+}
+
+public extension PenPairingLiveClient {
+    func pairPenLink(
+        _ link: String,
+        onVerificationCode: @escaping @Sendable (String) -> Void
+    ) async throws -> MachineSummary {
+        try await pairPenLink(link, isCurrent: nil, onVerificationCode: onVerificationCode)
+    }
 }
 
 extension LiveGoatCoreClient: PenPairingLiveClient {}
@@ -15,27 +27,51 @@ extension LiveGoatCoreClient: PenPairingLiveClient {}
 extension DeferredLiveGoatCoreClient: PenPairingLiveClient {
     func pairPenLink(
         _ link: String,
+        isCurrent: (@Sendable () -> Bool)?,
         onVerificationCode: @escaping @Sendable (String) -> Void
     ) async throws -> MachineSummary {
+        guard !Task.isCancelled, isCurrent?() ?? true else {
+            throw CancellationError()
+        }
         let client = resolveForPenPairing()
         if let live = client as? any PenPairingLiveClient {
-            return try await live.pairPenLink(link, onVerificationCode: onVerificationCode)
+            return try await live.pairPenLink(link, isCurrent: isCurrent, onVerificationCode: onVerificationCode)
         }
         return try await client.pairMachine(input: .pairingURI(link))
+    }
+
+    func cancelActivePenPairing() {
+        // Never initialize SQLite/FFI pre-cutover just to cancel a pairing that cannot be live yet.
+        guard let ready = resolvedClientIfReady(),
+              let live = ready as? any PenPairingLiveClient else {
+            return
+        }
+        live.cancelActivePenPairing()
     }
 }
 
 extension CutoverGatedGoatCoreClient: PenPairingLiveClient {
     public func pairPenLink(
         _ link: String,
+        isCurrent: (@Sendable () -> Bool)?,
         onVerificationCode: @escaping @Sendable (String) -> Void
     ) async throws -> MachineSummary {
-        try await gated("pairing machine") { underlying in
+        guard !Task.isCancelled, isCurrent?() ?? true else {
+            throw CancellationError()
+        }
+        return try await gated("pairing machine") { underlying in
+            guard !Task.isCancelled, isCurrent?() ?? true else {
+                throw CancellationError()
+            }
             if let live = underlying as? any PenPairingLiveClient {
-                return try await live.pairPenLink(link, onVerificationCode: onVerificationCode)
+                return try await live.pairPenLink(link, isCurrent: isCurrent, onVerificationCode: onVerificationCode)
             }
             return try await underlying.pairMachine(input: .pairingURI(link))
         }
+    }
+
+    public func cancelActivePenPairing() {
+        (underlying as? any PenPairingLiveClient)?.cancelActivePenPairing()
     }
 }
 
@@ -43,38 +79,95 @@ extension CutoverGatedGoatCoreClient: PenPairingLiveClient {
 /// `GoatCoreClientProtocol` + `PairingLinkParser` without modifying screen logic.
 @MainActor
 public final class GoatCorePenPairingService: PenPairingService {
-    private let client: any GoatCoreClientProtocol
-    private var cancelled = false
+    /// Lock-backed generation shared between `@MainActor` callers and background pairing threads
+    /// so supersede/cancel is visible synchronously across executors without async hops.
+    private final class GenerationBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var current: UInt64 = 0
 
-    public init(client: any GoatCoreClientProtocol) {
+        func advance() -> UInt64 {
+            lock.withLock {
+                current &+= 1
+                return current
+            }
+        }
+
+        func isCurrent(_ attempt: UInt64) -> Bool {
+            lock.withLock { current == attempt }
+        }
+    }
+
+    private let client: any GoatCoreClientProtocol
+    private let generationBox = GenerationBox()
+    private var activeLivePairTask: Task<MachineSummary, any Error>?
+    /// The client without live Pen pairing (preview, unbound) answers at once, where a real host waits for the 6-digit
+    /// confirm. The attempt waits this long first, so the next edit of the Pen field (RN `handlePenLinkChange`,
+    /// `ConnectionsNewRouteScreen.tsx:649-657`, starts an attempt per edit) supersedes it before anything pairs.
+    private let previewSettle: Duration
+
+    public init(client: any GoatCoreClientProtocol, previewSettle: Duration = .milliseconds(800)) {
         self.client = client
+        self.previewSettle = previewSettle
+    }
+
+    @discardableResult
+    private func invalidateCurrentAttemptSynchronously() -> UInt64 {
+        let next = generationBox.advance()
+        activeLivePairTask?.cancel()
+        activeLivePairTask = nil
+        (client as? any PenPairingLiveClient)?.cancelActivePenPairing()
+        return next
     }
 
     public func pair(
         payload: String,
         onView: @escaping @MainActor (PenPairingView) -> Void
     ) async throws -> PenPairingView? {
-        cancelled = false
+        let attempt = invalidateCurrentAttemptSynchronously()
+        let box = generationBox
         onView(.dialling(replacing: false))
         onView(.requesting)
         do {
             let machine: MachineSummary
             if let live = client as? any PenPairingLiveClient {
-                machine = try await live.pairPenLink(payload) { code in
-                    Task { @MainActor in
-                        onView(.code(code))
+                let task = Task {
+                    try await live.pairPenLink(
+                        payload,
+                        isCurrent: { box.isCurrent(attempt) },
+                        onVerificationCode: { code in
+                            Task { @MainActor in
+                                guard box.isCurrent(attempt) else { return }
+                                onView(.code(code))
+                            }
+                        }
+                    )
+                }
+                activeLivePairTask = task
+                defer {
+                    if box.isCurrent(attempt) {
+                        activeLivePairTask = nil
                     }
                 }
+                machine = try await withTaskCancellationHandler {
+                    try await task.value
+                } onCancel: {
+                    task.cancel()
+                }
             } else {
+                try? await Task.sleep(for: previewSettle)
+                guard box.isCurrent(attempt) else { return nil }
                 machine = try await client.pairMachine(input: .pairingURI(payload))
             }
-            if cancelled { return nil }
+            guard box.isCurrent(attempt) else { return nil }
             onView(.checking)
             return .paired(machineNodeId: machine.id)
+        } catch is CancellationError {
+            return nil
         } catch let failure as PenPairingFailure {
+            guard box.isCurrent(attempt) else { return nil }
             throw failure
         } catch {
-            if cancelled { return nil }
+            guard box.isCurrent(attempt) else { return nil }
             let detail = (error as? any LocalizedError)?.errorDescription ?? String(describing: error)
             if detail.localizedCaseInsensitiveContains("declined") || detail.localizedCaseInsensitiveContains("refused") {
                 return .refused(reason: detail)
@@ -87,12 +180,25 @@ public final class GoatCorePenPairingService: PenPairingService {
         nodeId: String,
         onView: @escaping @MainActor (PenPairingView) -> Void
     ) async throws -> PenPairingView? {
-        let machine = try await client.reconnectMachine(id: nodeId)
-        return .paired(machineNodeId: machine.id)
+        let attempt = invalidateCurrentAttemptSynchronously()
+        let box = generationBox
+        do {
+            let machine = try await client.reconnectMachine(id: nodeId)
+            guard box.isCurrent(attempt) else { return nil }
+            return .paired(machineNodeId: machine.id)
+        } catch is CancellationError {
+            return nil
+        } catch let failure as PenPairingFailure {
+            guard box.isCurrent(attempt) else { return nil }
+            throw failure
+        } catch {
+            guard box.isCurrent(attempt) else { return nil }
+            throw error
+        }
     }
 
     public func cancelActivePairing(discardPending: Bool) async {
-        cancelled = true
+        _ = invalidateCurrentAttemptSynchronously()
     }
 
     public func discardPending(nodeId: String?) async {}

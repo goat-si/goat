@@ -6,14 +6,10 @@ import {
   type CodexArtifactTemplate,
 } from "@goat2/client/codex-artifact-templates";
 import { textDirection } from "@goat2/client/text-direction";
-import {
-  renderCodexInlineDirectivesAsMarkdown,
-  splitCodexArtifactTemplateMarkdown,
-} from "@goat2/shared/codexMarkdownDirectives";
+import { renderCodexInlineDirectivesAsMarkdown } from "@goat2/shared/codexMarkdownDirectives";
 import { Button } from "../../components/ui/Button";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
-import { splitMarkdownDetails } from "../../lib/markdownDetails";
 import { markdownWithAssistantInsights } from "../../lib/markdownAssistantInsights";
 import { markdownReferenceDefinitions, withReferenceDefinitions } from "../../lib/markdownDocument";
 import {
@@ -25,7 +21,14 @@ import {
   type NativeMarkdownTextStyle,
   type SelectableMarkdownSkill,
 } from "../../native/SelectableMarkdownText";
-import { splitLiveVisualBlocks, type LiveVisualBlockSegment } from "./liveVisualBlocks";
+import { splitAssistantMarkdownBlocks } from "./assistantMarkdownGenUi";
+import {
+  fencedCodeBlock,
+  GENUI_MESSAGE_BUDGET,
+  splitLiveVisualBlocks,
+  type GenUiBudget,
+  type LiveVisualBlockSegment,
+} from "./liveVisualBlocks";
 import { ThreadDisclosureChevron } from "./thread-work-log";
 
 const LazyLiveVisualWebView = lazy(() =>
@@ -36,12 +39,18 @@ const LazyNativeChartCard = lazy(() =>
   import("./NativeChartCard").then((module) => ({ default: module.NativeChartCard })),
 );
 
+const LazyGenUiCardHost = lazy(() =>
+  import("../genui").then((module) => ({ default: module.GenUiCardHost })),
+);
+
 const CHART_CARD_SUSPENSE_HEIGHT = 240;
 
 export { splitLiveVisualBlocks, type LiveVisualBlockSegment };
 
 export interface MarkdownLinkHandlers {
   readonly onLinkPress: (href: string) => void;
+  /** Opens a workspace-relative file in the thread's file view (never a URL); absent where none. */
+  readonly onOpenWorkspaceFile?: (relativePath: string, line?: number) => void;
   readonly fileContextMenu: (href: string) => MarkdownFileContextMenu | undefined;
   readonly onFileContextMenuAction: (href: string, actionId: string) => void;
   readonly onImagePress?: (href: string) => void;
@@ -116,48 +125,30 @@ function ArtifactTemplateCard(props: {
   );
 }
 
-type AssistantMarkdownSegment =
-  | Extract<
-      ReturnType<typeof splitCodexArtifactTemplateMarkdown>[number],
-      { readonly kind: "artifact-template" }
-    >
-  | LiveVisualBlockSegment;
 
-// Folds split first, so an artifact card inside a fold stays inside it.
 export function AssistantMarkdownBlocks(props: {
   readonly markdown: string;
   readonly streaming?: boolean | undefined;
   /** The reply's reference definitions, passed down by the enclosing fold. */
   readonly definitions?: ReadonlyArray<string> | undefined;
+  /** GenUI cards this piece of the reply may still render (what earlier pieces left). */
+  readonly genUiBudget?: GenUiBudget | undefined;
   readonly iconSubtleColor: string;
   readonly markdownStyles: MarkdownStyleSet;
   readonly linkHandlers: MarkdownLinkHandlers;
   readonly onUseArtifactTemplate?: ((template: CodexArtifactTemplate) => void) | undefined;
   readonly onRequestVisualFix?: ((errorMessage: string) => void) | undefined;
+  readonly onVisualFollowUp?: ((prompt: string) => void) | undefined;
+  readonly onComposerPrefill?: ((command: string) => void) | undefined;
   readonly visualScopeId?: string | undefined;
   readonly renderImage: MarkdownImageRenderer;
   readonly skills?: ReadonlyArray<SelectableMarkdownSkill> | undefined;
 }) {
   const { blocks, definitions } = useMemo(() => {
-    const blocks = splitMarkdownDetails(props.markdown).map((block) =>
-      block.kind === "details"
-        ? block
-        : {
-            ...block,
-            segments: splitCodexArtifactTemplateMarkdown(block.markdown).flatMap<AssistantMarkdownSegment>(
-              (segment) => {
-                if (segment.kind === "artifact-template") {
-                  return [segment];
-                }
-                return splitLiveVisualBlocks(segment.markdown, props.streaming === true).map(
-                  (piece): LiveVisualBlockSegment => ({
-                    ...piece,
-                    sourceOffset: segment.sourceOffset + piece.sourceOffset,
-                  }),
-                );
-              },
-            ),
-          },
+    const { blocks } = splitAssistantMarkdownBlocks(
+      props.markdown,
+      props.streaming === true,
+      props.genUiBudget ?? GENUI_MESSAGE_BUDGET,
     );
     const [first] = blocks;
     // A reply rendered as one document resolves its own references; skip the extra parse.
@@ -170,7 +161,7 @@ export function AssistantMarkdownBlocks(props: {
       blocks,
       definitions: props.definitions ?? (whole ? [] : markdownReferenceDefinitions(props.markdown)),
     };
-  }, [props.markdown, props.definitions, props.streaming]);
+  }, [props.markdown, props.definitions, props.streaming, props.genUiBudget]);
   return blocks.map((block) => {
     if (block.kind === "details") {
       return (
@@ -180,7 +171,12 @@ export function AssistantMarkdownBlocks(props: {
           initiallyOpen={block.open}
           iconSubtleColor={props.iconSubtleColor}
         >
-          <MemoizedFoldContent {...props} markdown={block.body} definitions={definitions} />
+          <MemoizedFoldContent
+            {...props}
+            markdown={block.body}
+            definitions={definitions}
+            genUiBudget={block.genUiBudget}
+          />
         </MarkdownDetailsFold>
       );
     }
@@ -242,6 +238,31 @@ export function AssistantMarkdownBlocks(props: {
           </Suspense>
         );
       }
+      if (segment.kind === "genui") {
+        const fallback = (
+          <SelectableMarkdownText
+            markdown={fencedCodeBlock(segment.language, segment.code)}
+            skills={props.skills}
+            textStyle={props.markdownStyles.nativeTextStyle}
+            streaming={false}
+            {...props.linkHandlers}
+            renderImage={props.renderImage}
+          />
+        );
+        return (
+          <Suspense key={`genui:${offset}`} fallback={fallback}>
+            <LazyGenUiCardHost
+              code={segment.code}
+              isFinal={segment.isFinal}
+              title={segment.title}
+              onFollowUp={props.onVisualFollowUp}
+              onComposerPrefill={props.onComposerPrefill}
+              onOpenFile={props.linkHandlers.onOpenWorkspaceFile}
+              fallback={fallback}
+            />
+          </Suspense>
+        );
+      }
       if (segment.markdown.trim().length === 0) return null;
       return (
         <SelectableMarkdownText
@@ -269,6 +290,11 @@ const MemoizedFoldContent = memo(AssistantMarkdownBlocks, (previous, next) => {
   return (
     keys.length === Object.keys(next).length &&
     keys.every((key) => {
+      if (key === "genUiBudget") {
+        const a = previous.genUiBudget;
+        const b = next.genUiBudget;
+        return a === b || (a?.cards === b?.cards && a?.bytes === b?.bytes);
+      }
       if (key !== "definitions") return Object.is(previous[key], next[key]);
       const a = previous.definitions;
       const b = next.definitions;

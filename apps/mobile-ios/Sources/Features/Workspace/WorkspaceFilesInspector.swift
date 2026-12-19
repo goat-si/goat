@@ -102,11 +102,13 @@ extension WorkspaceViewModel {
     }
 
     /// RN hides the sidebar while the inspector would leave the page under 320 points next to RN's list column (UIKit
-    /// `minimumSecondaryColumnWidth: 320`, `createWorkspaceStackNavigator.ios.tsx:378`; `lib/layout.ts:305-319`).
+    /// `minimumSecondaryColumnWidth: 320`, `createWorkspaceStackNavigator.ios.tsx:378`; `lib/layout.ts:305-319`), after the
+    /// horizontal safe area and with the column's drawn width, which the person can drag (P14B-04).
     public var inspectorSuppressesSidebar: Bool {
         guard isFilesInspectorPresented else { return false }
         let sidebar = WorkspaceInspectorLayout.listPaneWidth(viewportWidth: inspectorViewportWidth)
-        return inspectorViewportWidth - sidebar - inspectorLayout.idealWidth < WorkspaceInspectorLayout.minMainWidth
+        let column = inspectorColumnWidth ?? inspectorLayout.idealWidth
+        return inspectorViewportWidth - inspectorHorizontalSafeArea - sidebar - column < WorkspaceInspectorLayout.minMainWidth
     }
 
     /// The detail bar's Toggle sidebar: the person's sidebar choice after the tap. While the inspector suppresses the
@@ -168,6 +170,29 @@ extension WorkspaceViewModel {
         return GoatThreadRef(environmentId: context.environmentId, threadId: threadId)
     }
 
+    /// The Files column's header subtitle (RN `thread-file-navigator-pane.tsx:205-206`): the project the files belong to.
+    /// A thread's column names the thread's project, else "Files" (RN `selectedThreadProject?.title ?? "Files"`,
+    /// `ThreadRouteScreen.tsx:746`).
+    func filesInspectorSubtitle(for context: GoatFilesContext) -> String? {
+        func present(_ value: String?) -> String? {
+            guard let value, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            return value
+        }
+        if let name = present(context.projectName) { return name }
+        // RN `matchedProject?.title` (`ThreadFilesRouteScreen.tsx:299-322`): the project by id on the context's machine,
+        // named by the workspace's threads in it (P15B-02).
+        if let projectId = present(context.projectId), context.threadId == nil {
+            let inProject = snapshot?.threads.first { $0.projectID == projectId && $0.machineID == context.environmentId }
+            if let title = present(inProject?.projectTitle) ?? present(inProject?.projectName) { return title }
+        }
+        if let threadId = context.threadId {
+            let threads = snapshot?.threads.filter { $0.id == threadId } ?? []
+            let thread = threads.first { $0.machineID == context.environmentId } ?? threads.first
+            if let title = present(thread?.projectTitle) ?? present(thread?.projectName) { return title }
+        }
+        return "Files"
+    }
+
     /// The file screen's split-view controls, or nil without the column (RN `FileHeader`,
     /// `ThreadFilesHeaders.tsx:96-118`): `sidebar.right` shows or hides the navigator (RN `toggleAuxiliaryPane`), and
     /// Return to chat replaces the file with its thread, or with the empty detail when it has none
@@ -199,7 +224,13 @@ extension WorkspaceViewModel {
     /// The thread chrome's destinations (the client for the Git bridge and View PR routing), with the files inspector
     /// when the shell has the column.
     func threadChromeDestinations(for ref: GoatThreadRef) -> ThreadChromeDestinations {
-        .routed(through: navigator, thread: ref, client: client, openFilesInspector: filesInspectorAction(for: ref))
+        .routed(
+            through: navigator,
+            thread: ref,
+            client: client,
+            openFilesInspector: filesInspectorAction(for: ref),
+            startNewTask: .some(canStartNewTask ? { [weak self] in _ = self?.startNewTask() } : nil)
+        )
     }
 }
 
@@ -213,6 +244,7 @@ struct WorkspaceFilesInspectorColumn: View {
                 context: content.context,
                 client: workspace.client,
                 selectedPath: content.selectedPath,
+                subtitle: workspace.filesInspectorSubtitle(for: content.context),
                 onSelectFile: { workspace.selectInspectorFile($0) },
                 onClose: { workspace.isFilesInspectorPresented = false }
             )
@@ -242,6 +274,10 @@ private struct WorkspaceFilesInspectorModifier: ViewModifier {
                     ideal: workspace.inspectorLayout.idealWidth,
                     max: workspace.inspectorLayout.maxWidth
                 )
+                // The drawn width feeds the sidebar rule (RN `nativeInspectorWidth`).
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width in
+                    workspace.inspectorColumnWidth = width
+                }
         }
     }
 

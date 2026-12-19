@@ -49,13 +49,11 @@ public struct ThreadsTabDestinations {
     @MainActor
     public static func workspaceDefaults(_ workspace: WorkspaceViewModel) -> ThreadsTabDestinations {
         let navigator = workspace.navigator
-        let draft = GoatRoute.thread(.draft(GoatThreadDraft()))
-        // RN pushes the draft, or Choose project when no project can be chosen (`AdaptiveWorkspaceLayout.tsx:547-566`).
+        // RN empty-state New thread delegates to handleStartNewTask (`HomeScreen.tsx:987`,
+        // `AdaptiveWorkspaceLayout.tsx:504-566`), gated on `workspace.canStartNewTask`.
         let newThread: (@MainActor () -> Void)?
-        if navigator.registry.canDraw(draft) {
-            newThread = { _ = navigator.navigate(.thread(.draft(GoatThreadDraft()))) }
-        } else if navigator.canOpen(.newTaskProject) {
-            newThread = { _ = navigator.navigate(.newTaskProject(defaultMachine: true)) }
+        if workspace.canStartNewTask {
+            newThread = { [weak workspace] in workspace?.startNewTask() }
         } else {
             newThread = nil
         }

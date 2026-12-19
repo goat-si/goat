@@ -33,6 +33,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     var subscribedThreadsByEnv: [String: Set<String>] = [:]
     var maxSeqByScopedThread: [String: UInt64] = [:]
     var cachedBotsRawJSONByEnv: [String: String] = [:]
+    var botsCacheGenerationByEnv: [String: UInt64] = [:]
     var composerConfigByScopedThread: [String: ComposerConfiguration] = [:]
     var outboxScopeByEntryID: [String: (environmentID: String, threadID: String, clientRequestID: String, payloadJSON: String)] = [:]
     var newThreadEnqueuedByMessageID: [String: GoatThreadRef] = [:]
@@ -43,6 +44,9 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     var reconnectTokenByEnv: [String: UUID] = [:]
     var revokedEnvIDs: Set<String> = []
     var networkMonitorCancel: (@Sendable () -> Void)?
+    var activePairingGeneration: UInt64 = 0
+    var activePairingHandleID: String?
+    var activePairingHandleGeneration: UInt64 = 0
 
     var pendingRPCs: [String: (environmentID: String, continuation: CheckedContinuation<String?, any Error>)] = [:]
     var earlyRPCResponses: [String: Result<String?, any Error>] = [:]
@@ -60,6 +64,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         bridge: any NativeClientBridgeProtocol,
         identity: GoatAppIdentity = .current(),
         machineStore: NativePairedMachineStore? = nil,
+        localCatalogMetadataProvider: (any LocalCatalogMetadataProvider)? = nil,
         reconnectBaseDelaySeconds: TimeInterval = 1.0,
         reconnectMaxDelaySeconds: TimeInterval = 30.0,
         enableNetworkMonitor: Bool = true
@@ -71,13 +76,16 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         self.reconnectBaseDelaySeconds = max(0.01, reconnectBaseDelaySeconds)
         self.reconnectMaxDelaySeconds = max(self.reconnectBaseDelaySeconds, reconnectMaxDelaySeconds)
 
-        let restored = self.machineStore.loadPairedMachines()
-        for record in restored {
+        let hydrated = CutoverMachineHydrator.hydrateIfNeeded(
+            store: self.machineStore,
+            localCatalogMetadataProvider: localCatalogMetadataProvider
+        )
+        for record in hydrated.machines {
             pairedMachines[record.environmentID] = record
             machineOrder.append(record.environmentID)
             connectionStatusByEnv[record.environmentID] = .offline
         }
-        activeMachineID = machineOrder.first
+        activeMachineID = hydrated.activeMachineID ?? machineOrder.first
 
         self.wakeToken = try? bridge.subscribeWake { [weak self] in
             self?.scheduleDrain()
@@ -108,6 +116,15 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
 
     deinit {
         stopReconnectAndNetworkMonitoring()
+        let openPairingHandle = lock.withLock { () -> String? in
+            let handle = activePairingHandleID
+            activePairingHandleID = nil
+            activePairingHandleGeneration = 0
+            return handle
+        }
+        if let openPairingHandle {
+            bridge.pairClose(handleID: openPairingHandle)
+        }
         bridge.setInboundFrameHandler(nil)
         if let token = wakeToken {
             bridge.unsubscribeWake(token: token)
@@ -146,6 +163,11 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             let cachedRaw = lock.withLock { cachedBotsRawJSONByEnv[activeID] }
             let hasCachedBots = cachedRaw.map { !LiveGoatCoreClientProjections.projectBots(json: $0, environmentID: activeID).isEmpty } ?? false
             if !hasCachedBots {
+                let gen = lock.withLock { () -> UInt64 in
+                    let next = (botsCacheGenerationByEnv[activeID] ?? 0) &+ 1
+                    botsCacheGenerationByEnv[activeID] = next
+                    return next
+                }
                 if let raw = try? await performCanonicalRPC(
                     environmentID: activeID,
                     method: "list_bots",
@@ -153,7 +175,11 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
                     clientRequestID: UUID().uuidString,
                     timeoutMs: 3_000
                 ) {
-                    lock.withLock { cachedBotsRawJSONByEnv[activeID] = raw }
+                    lock.withLock {
+                        if botsCacheGenerationByEnv[activeID] == gen {
+                            cachedBotsRawJSONByEnv[activeID] = raw
+                        }
+                    }
                 }
             }
         }
@@ -169,6 +195,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             activeMachineID = id
             return found
         }
+        machineStore.saveActiveMachineID(id)
         if lock.withLock({
             socketIDByEnv[id] == nil
                 && pendingSocketIDByEnv[id] == nil
@@ -204,6 +231,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             connectionStatusByEnv.removeValue(forKey: id)
             subscribedThreadsByEnv.removeValue(forKey: id)
             cachedBotsRawJSONByEnv.removeValue(forKey: id)
+            botsCacheGenerationByEnv[id] = (botsCacheGenerationByEnv[id] ?? 0) &+ 1
             reconnectWorkItemByEnv.removeValue(forKey: id)?.cancel()
             reconnectTokenByEnv.removeValue(forKey: id)
             reconnectAttemptByEnv.removeValue(forKey: id)
@@ -217,24 +245,108 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         frames.clearEnvironment(id)
         failPendingRPCs(for: id, error: GoatCoreError.environmentOffline(environmentID: id))
         persistMachinesSnapshot()
+        machineStore.saveActiveMachineID(lock.withLock { activeMachineID })
         return try await loadWorkspaceSnapshot()
     }
 
     public func pairMachine(input: PairingMethodInput) async throws -> MachineSummary {
-        try await pairMachineInternal(input: input, onVerificationCode: nil)
+        try await pairMachineInternal(input: input, externalIsCurrent: nil, onVerificationCode: nil)
     }
 
     public func pairPenLink(
         _ link: String,
+        isCurrent: (@Sendable () -> Bool)? = nil,
         onVerificationCode: @escaping @Sendable (String) -> Void
     ) async throws -> MachineSummary {
-        try await pairMachineInternal(input: .pairingURI(link), onVerificationCode: onVerificationCode)
+        try await pairMachineInternal(input: .pairingURI(link), externalIsCurrent: isCurrent, onVerificationCode: onVerificationCode)
+    }
+
+    public func cancelActivePenPairing() {
+        let handleToClose = lock.withLock { () -> String? in
+            activePairingGeneration &+= 1
+            let handle = activePairingHandleID
+            activePairingHandleID = nil
+            activePairingHandleGeneration = 0
+            return handle
+        }
+        if let handleToClose {
+            bridge.pairClose(handleID: handleToClose)
+        }
+    }
+
+    private func beginPairingAttempt(externalIsCurrent: (@Sendable () -> Bool)?) throws -> UInt64 {
+        let (attemptGen, staleHandle) = try lock.withLock { () -> (UInt64, String?) in
+            guard !Task.isCancelled, externalIsCurrent?() ?? true else {
+                throw CancellationError()
+            }
+            activePairingGeneration &+= 1
+            let next = activePairingGeneration
+            let handle = activePairingHandleID
+            activePairingHandleID = nil
+            activePairingHandleGeneration = 0
+            return (next, handle)
+        }
+        if let staleHandle {
+            bridge.pairClose(handleID: staleHandle)
+        }
+        return attemptGen
+    }
+
+    private func cancelPairingAttemptIfCurrent(_ attemptGen: UInt64) {
+        let handleToClose = lock.withLock { () -> String? in
+            guard activePairingGeneration == attemptGen else { return nil }
+            activePairingGeneration &+= 1
+            guard activePairingHandleGeneration == attemptGen else { return nil }
+            let handle = activePairingHandleID
+            activePairingHandleID = nil
+            activePairingHandleGeneration = 0
+            return handle
+        }
+        if let handleToClose {
+            bridge.pairClose(handleID: handleToClose)
+        }
+    }
+
+    private func isPairingAttemptCurrent(
+        _ attemptGen: UInt64,
+        externalIsCurrent: (@Sendable () -> Bool)? = nil
+    ) -> Bool {
+        guard externalIsCurrent?() ?? true else { return false }
+        return lock.withLock { activePairingGeneration == attemptGen }
+    }
+
+    private func registerOpenedPairingHandle(
+        _ handleID: String,
+        generation: UInt64,
+        externalIsCurrent: (@Sendable () -> Bool)?
+    ) -> Bool {
+        lock.withLock {
+            guard activePairingGeneration == generation, externalIsCurrent?() ?? true else {
+                return false
+            }
+            activePairingHandleID = handleID
+            activePairingHandleGeneration = generation
+            return true
+        }
+    }
+
+    private func clearOpenedPairingHandle(_ handleID: String, generation: UInt64) -> Bool {
+        lock.withLock {
+            guard activePairingHandleID == handleID, activePairingHandleGeneration == generation else {
+                return false
+            }
+            activePairingHandleID = nil
+            activePairingHandleGeneration = 0
+            return true
+        }
     }
 
     private func pairMachineInternal(
         input: PairingMethodInput,
+        externalIsCurrent: (@Sendable () -> Bool)?,
         onVerificationCode: (@Sendable (String) -> Void)?
     ) async throws -> MachineSummary {
+        let attemptGen = try beginPairingAttempt(externalIsCurrent: externalIsCurrent)
         let rawInput: String
         switch input {
         case .qrPayload(let value), .pairingURI(let value), .manualCode(let value):
@@ -246,22 +358,50 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         case .penQR(let qr):
             let bridgeRef = bridge
             let storeRef = machineStore
-            let record = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<PersistedPairedMachineRecord, any Error>) in
-                DispatchQueue.global(qos: .userInitiated).async {
-                    do {
-                        let paired = try LiveGoatCoreClientPairing.pairWithPenQR(
-                            qr: qr,
-                            bridge: bridgeRef,
-                            store: storeRef,
-                            onSasCode: onVerificationCode
-                        )
-                        continuation.resume(returning: paired)
-                    } catch {
-                        continuation.resume(throwing: error)
+            let record = try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<PersistedPairedMachineRecord, any Error>) in
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        do {
+                            let paired = try LiveGoatCoreClientPairing.pairWithPenQR(
+                                qr: qr,
+                                bridge: bridgeRef,
+                                store: storeRef,
+                                onSasCode: { code in
+                                    guard self.isPairingAttemptCurrent(attemptGen, externalIsCurrent: externalIsCurrent) else { return }
+                                    onVerificationCode?(code)
+                                },
+                                isCurrent: { self.isPairingAttemptCurrent(attemptGen, externalIsCurrent: externalIsCurrent) },
+                                onHandleOpened: { handleID in
+                                    self.registerOpenedPairingHandle(
+                                        handleID,
+                                        generation: attemptGen,
+                                        externalIsCurrent: externalIsCurrent
+                                    )
+                                },
+                                onHandleClosed: { handleID in
+                                    self.clearOpenedPairingHandle(handleID, generation: attemptGen)
+                                }
+                            )
+                            continuation.resume(returning: paired)
+                        } catch {
+                            if !self.isPairingAttemptCurrent(attemptGen, externalIsCurrent: externalIsCurrent) {
+                                continuation.resume(throwing: CancellationError())
+                            } else {
+                                continuation.resume(throwing: error)
+                            }
+                        }
                     }
                 }
+            } onCancel: {
+                self.cancelPairingAttemptIfCurrent(attemptGen)
             }
-            let evictedEnvIDs = lock.withLock { () -> [String] in
+            let (evictedEnvIDs, evictedSockets) = try lock.withLock { () -> ([String], [String]) in
+                guard activePairingGeneration == attemptGen,
+                      !Task.isCancelled,
+                      externalIsCurrent?() ?? true else {
+                    throw CancellationError()
+                }
+                var closedSockets: [String] = []
                 let stale = pairedMachines.values
                     .filter { $0.nodeID == record.nodeID && $0.environmentID != record.environmentID }
                     .map(\.environmentID)
@@ -276,7 +416,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
                     reconnectAttemptByEnv.removeValue(forKey: oldEnv)
                     revokedEnvIDs.remove(oldEnv)
                     if let oldSock = socketIDByEnv.removeValue(forKey: oldEnv) ?? pendingSocketIDByEnv.removeValue(forKey: oldEnv) {
-                        bridge.closeManagedSocket(socketID: oldSock, reason: "replaced")
+                        closedSockets.append(oldSock)
                     }
                 }
                 pairedMachines[record.environmentID] = record
@@ -289,12 +429,16 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
                 reconnectTokenByEnv.removeValue(forKey: record.environmentID)
                 reconnectAttemptByEnv.removeValue(forKey: record.environmentID)
                 revokedEnvIDs.remove(record.environmentID)
-                return stale
+                return (stale, closedSockets)
+            }
+            for oldSock in evictedSockets {
+                bridge.closeManagedSocket(socketID: oldSock, reason: "replaced")
             }
             for oldEnv in evictedEnvIDs {
                 frames.clearEnvironment(oldEnv)
             }
             persistMachinesSnapshot()
+            machineStore.saveActiveMachineID(record.environmentID)
             try connectMachineSocket(record)
             let liveStatus = lock.withLock { connectionStatusByEnv[record.environmentID] ?? .connecting }
             return record.toMachineSummary(status: liveStatus, activeThreadCount: 0)
@@ -376,30 +520,42 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     }
 
     public func setThreadPinned(threadID: String, isPinned: Bool) async throws -> ThreadSummary {
-        let (envID, rawThreadID) = try resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
-        let params = LiveGoatCoreClientProjections.encodeJSON(["threadId": rawThreadID])
+        let target = try resolveThreadListTarget(for: threadID, remoteCapability: \.remoteThreadCommands)
+        var params: [String: Any] = ["threadId": target.rawThreadID]
+        if let machine = target.remoteMachineWire { params["machine"] = machine }
         _ = try await performCanonicalRPC(
-            environmentID: envID,
+            environmentID: target.transportEnvironmentID,
             method: isPinned ? "pin_thread" : "unpin_thread",
-            paramsJSON: params,
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
             clientRequestID: UUID().uuidString
         )
-        return try await fetchThreadSummary(environmentID: envID, rawThreadID: rawThreadID, fallbackPinned: isPinned, fallbackArchived: nil)
+        return try await fetchThreadSummary(
+            environmentID: target.remoteMachineNodeID ?? target.transportEnvironmentID,
+            rawThreadID: target.rawThreadID,
+            fallbackPinned: isPinned,
+            fallbackArchived: nil
+        )
     }
 
     public func setThreadArchived(threadID: String, isArchived: Bool) async throws -> ThreadSummary {
-        let (envID, rawThreadID) = try resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
-        let params = LiveGoatCoreClientProjections.encodeJSON([
-            "threadId": rawThreadID,
+        let target = try resolveThreadListTarget(for: threadID, remoteCapability: \.remoteDeleteArchive)
+        var params: [String: Any] = [
+            "threadId": target.rawThreadID,
             "archived": isArchived,
-        ])
+        ]
+        if let machine = target.remoteMachineWire { params["machine"] = machine }
         _ = try await performCanonicalRPC(
-            environmentID: envID,
+            environmentID: target.transportEnvironmentID,
             method: "archive_thread",
-            paramsJSON: params,
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
             clientRequestID: UUID().uuidString
         )
-        return try await fetchThreadSummary(environmentID: envID, rawThreadID: rawThreadID, fallbackPinned: nil, fallbackArchived: isArchived)
+        return try await fetchThreadSummary(
+            environmentID: target.remoteMachineNodeID ?? target.transportEnvironmentID,
+            rawThreadID: target.rawThreadID,
+            fallbackPinned: nil,
+            fallbackArchived: isArchived
+        )
     }
 
     // MARK: - Library & Settings

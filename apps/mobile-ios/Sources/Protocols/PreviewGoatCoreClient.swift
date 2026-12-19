@@ -52,6 +52,7 @@ public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sen
     let newTask = PreviewNewTaskBacking()
     let providerAccounts = PreviewProviderAccountsBacking()
     let backgroundWork = PreviewBackgroundWorkBacking()
+    let agentChildren = PreviewAgentChildren()
     var previewChannelSnapshot: SettingsBotChannelsSnapshot = .available(computer: "Studio", connections: [
         .init(id: "slack", platform: .slack, name: "Slack", status: "connected"),
     ])
@@ -62,7 +63,7 @@ public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sen
         .init(id: "bot", name: "GOAT Bot", defaultAccess: .readWrite, connectorAccess: [:]),
     ]
     var previewConnectorGrants: [SettingsConnectorGrant] = []
-    var previewConnectorApprovals: [SettingsConnectorApproval] = []
+    var previewConnectorApprovals: [SettingsConnectorApproval] = PreviewGoatCoreClient.demoConnectorApprovals()
     var previewConnectorSecrets: [String: String] = [:]
     var botAlertComputers: [SettingsBotAlertComputer] = [
         .init(id: "studio", label: "Studio", connected: true, supportsAttention: true,

@@ -31,7 +31,7 @@ final class S8bSideChatTests: XCTestCase {
 
     @MainActor
     func testSendingSideStartsASideChatInsteadOfDispatching() async {
-        let client = PreviewGoatCoreClient()
+        let client = PreviewGoatCoreClient().settlingPendingQuestions()
         let vm = ThreadDetailViewModel(threadID: "thr-ios-scaffold", machineID: "mac-studio", client: client)
         vm.canOpenSideChat = true
         await vm.load()
@@ -46,7 +46,7 @@ final class S8bSideChatTests: XCTestCase {
 
     @MainActor
     func testGuardsShowTheRNAlertsAndKeepTheDraft() async {
-        let offline = PreviewGoatCoreClient()
+        let offline = PreviewGoatCoreClient().settlingPendingQuestions()
         offline.simulateOfflineForThreadIDs = ["thr-ios-scaffold"]
         let offlineVM = ThreadDetailViewModel(threadID: "thr-ios-scaffold", machineID: "mac-studio", client: offline)
         offlineVM.canOpenSideChat = true
@@ -57,7 +57,7 @@ final class S8bSideChatTests: XCTestCase {
         XCTAssertTrue(offline.outboxEntriesByID.isEmpty, "An offline side command is not queued to the outbox")
         XCTAssertEqual(offlineVM.draftText, "/side hi")
 
-        let blocked = PreviewGoatCoreClient()
+        let blocked = PreviewGoatCoreClient().settlingPendingQuestions()
         blocked.sideChatDisallowedThreadIDs = ["thr-ios-scaffold"]
         let blockedVM = ThreadDetailViewModel(threadID: "thr-ios-scaffold", machineID: "mac-studio", client: blocked)
         blockedVM.canOpenSideChat = true
@@ -66,7 +66,7 @@ final class S8bSideChatTests: XCTestCase {
         await blockedVM.sendDraft()
         XCTAssertEqual(blockedVM.sideChatAlert, ComposerAlert(title: "Side chat unavailable", message: "Side chats cannot start from side chats or subagents."))
 
-        let attached = PreviewGoatCoreClient()
+        let attached = PreviewGoatCoreClient().settlingPendingQuestions()
         let attachedVM = ThreadDetailViewModel(threadID: "thr-ios-scaffold", machineID: "mac-studio", client: attached)
         attachedVM.canOpenSideChat = true
         await attachedVM.load()
@@ -75,7 +75,7 @@ final class S8bSideChatTests: XCTestCase {
         await attachedVM.sendDraft()
         XCTAssertEqual(attachedVM.sideChatAlert, ComposerAlert(title: "Side chats take text only", message: "Remove the attachments and context, then send it again."))
 
-        let failing = PreviewGoatCoreClient()
+        let failing = PreviewGoatCoreClient().settlingPendingQuestions()
         let failingVM = ThreadDetailViewModel(threadID: "thr-ios-scaffold", machineID: "mac-studio", client: failing)
         failingVM.canOpenSideChat = true
         await failingVM.load()

@@ -14,6 +14,11 @@ import { Goat2PenConnectionTarget, type PreparedConnection } from "../connection
 import {
   adaptGoat2ScheduledTaskView,
   listGoat2ScheduledTasks,
+  rotateGoat2ScheduledTaskWebhookSecret,
+  upsertGoat2ScheduledTask,
+  listGoat2AppEventCatalog,
+  listGoat2AppEventAttempts,
+  testGoat2AppEvent,
   listGoat2WebhookDeliveries,
   getGoat2WebhookDelivery,
   replayGoat2WebhookDelivery,
@@ -101,7 +106,12 @@ const WEBHOOK_VIEW: ScheduledTaskView = {
   prompt: "Review PR {{body.number}}",
   schedule: {
     type: "webhook",
-    signature: { header: "x-hub-signature-256", encoding: "hex", prefix: "sha256=", secretSet: true },
+    signature: {
+      header: "x-hub-signature-256",
+      encoding: "hex",
+      prefix: "sha256=",
+      secretSet: true,
+    },
     maxDeliveryAgeMinutes: 60,
     filters: [{ path: "body.action", op: "equals", value: "opened" }],
   },
@@ -250,7 +260,7 @@ describe("GOAT 2 scheduled task methods", () => {
     });
   });
 
-  it("wires operational routines through session.client and rejects desktop-only mutations without sending frames", async () => {
+  it("wires routines through session.client: list, pause, run, create, edit, delete and rotate on a GOAT 2 host", async () => {
     const host = makeHostDouble({
       command: (frame) => {
         if (frame.type === "list_scheduled_tasks") {
@@ -260,7 +270,50 @@ describe("GOAT 2 scheduled task methods", () => {
           return {
             type: "command_result",
             ok: true,
-            value: { scheduledTask: { ...SAMPLE_VIEW, enabled: false } },
+            value: {
+              scheduledTask: {
+                ...SAMPLE_VIEW,
+                enabled: frame.enabled ?? SAMPLE_VIEW.enabled,
+                title: frame.title ?? SAMPLE_VIEW.title,
+                boundThreadId: frame.boundThreadId === null ? null : SAMPLE_VIEW.boundThreadId,
+              },
+            },
+          };
+        }
+        if (frame.type === "create_scheduled_task") {
+          return {
+            type: "command_result",
+            ok: true,
+            value: {
+              scheduledTask: {
+                ...INTERVAL_VIEW,
+                scheduledTaskId: "task-new",
+                title: frame.title ?? "New",
+                prompt: frame.prompt,
+                enabled: frame.enabled ?? true,
+                freshSession: false,
+              },
+            },
+          };
+        }
+        if (frame.type === "delete_scheduled_task") {
+          return { type: "command_result", ok: true, value: { scheduledTaskDeleted: true } };
+        }
+        if (frame.type === "rotate_scheduled_task_webhook_token") {
+          return {
+            type: "command_result",
+            ok: true,
+            value: {
+              scheduledTaskWebhookRotation: {
+                task: {
+                  ...SAMPLE_VIEW,
+                  schedule: { type: "webhook" },
+                  webhookSignature: "set",
+                },
+                webhookSecretOnce: "one-time-secret-value",
+                secretAlreadyRevealed: false,
+              },
+            },
           };
         }
         if (frame.type === "run_scheduled_task") {
@@ -306,16 +359,40 @@ describe("GOAT 2 scheduled task methods", () => {
           const ran = yield* session.client[WS_METHODS.scheduledTasksRunNow]({
             id: ScheduledTaskId.make("task-morning"),
           });
-
-          const upsertErr = yield* Effect.flip(
-            session.client[WS_METHODS.scheduledTasksUpsert]({} as never),
+          const base = adaptGoat2ScheduledTaskView(SAMPLE_VIEW);
+          const upsertBase = {
+            title: "Phone routine",
+            prompt: "Made on the phone",
+            enabled: true,
+            schedule: { type: "interval" as const, everyMs: 600_000 },
+            projectId: base.projectId,
+            workspaceStrategy: base.workspaceStrategy,
+            modelSelection: base.modelSelection,
+            runtimeMode: base.runtimeMode,
+            interactionMode: base.interactionMode,
+          };
+          const created = yield* session.client[WS_METHODS.scheduledTasksUpsert]({
+            ...upsertBase,
+            threadId: null,
+          } as never);
+          const edited = yield* session.client[WS_METHODS.scheduledTasksUpsert]({
+            ...upsertBase,
+            id: ScheduledTaskId.make("task-morning"),
+            title: "Edited on the phone",
+            unbindThread: true,
+          } as never);
+          const deleted = yield* session.client[WS_METHODS.scheduledTasksDelete]({
+            id: ScheduledTaskId.make("task-new"),
+          });
+          const rotated = yield* session.client[WS_METHODS.scheduledTasksRotateWebhookSecret]({
+            id: ScheduledTaskId.make("task-morning"),
+          });
+          const afterRotate = Array.from(
+            yield* Stream.runCollect(
+              session.client[WS_METHODS.scheduledTasksSubscribe]({}).pipe(Stream.take(1)),
+            ),
           );
-          const deleteErr = yield* Effect.flip(
-            session.client[WS_METHODS.scheduledTasksDelete]({
-              id: ScheduledTaskId.make("task-morning"),
-            }),
-          );
-          return { listed, live, paused, ran, upsertErr, deleteErr };
+          return { listed, live, paused, ran, created, edited, deleted, rotated, afterRotate };
         }),
       ),
     );
@@ -325,16 +402,164 @@ describe("GOAT 2 scheduled task methods", () => {
     expect(outcome.paused.task.enabled).toBe(false);
     expect(outcome.ran.task.lastRunStatus).toBe("running");
 
-    for (const err of [outcome.upsertErr, outcome.deleteErr]) {
-      expect(err).toBeInstanceOf(ScheduledTaskError);
-      expect(err.message).toContain("desktop");
+    const create = host.sent.find((frame) => frame.type === "create_scheduled_task");
+    expect(create).toMatchObject({
+      type: "create_scheduled_task",
+      title: "Phone routine",
+      prompt: "Made on the phone",
+      enabled: true,
+      schedule: { type: "interval", everyMs: 600_000 },
+    });
+    // Never a gate script, a fresh session or an unbind on create.
+    for (const key of ["gateScript", "gateTimeoutMs", "freshSession", "boundThreadId"]) {
+      expect(create).not.toHaveProperty(key);
     }
-    expect(
-      host.sent.some(
-        (frame) =>
-          frame.type === "create_scheduled_task" || frame.type === "delete_scheduled_task",
+    expect(outcome.created.task.id).toBe("task-new");
+
+    const edit = host.sent.find(
+      (frame) => frame.type === "update_scheduled_task" && frame.title === "Edited on the phone",
+    );
+    expect(edit).toMatchObject({ scheduledTaskId: "task-morning", boundThreadId: null });
+    expect(edit).not.toHaveProperty("gateScript");
+    expect(outcome.edited.task.title).toBe("Edited on the phone");
+    expect(outcome.edited.task.threadId).toBeNull();
+
+    expect(outcome.deleted).toEqual({ id: "task-new" });
+    expect(host.sent.some((frame) => frame.type === "delete_scheduled_task")).toBe(true);
+
+    expect(outcome.rotated.webhookSecretOnce).toBe("one-time-secret-value");
+    expect(outcome.rotated.secretAlreadyRevealed).toBe(false);
+    expect(outcome.rotated.task.schedule.type).toBe("webhook");
+    // The live list carries the rotated routine, never its secret, and no longer the deleted one.
+    const snapshot = outcome.afterRotate[0]!;
+    expect(JSON.stringify(snapshot)).not.toContain("one-time-secret-value");
+    expect(snapshot.tasks.map((task) => task.id)).not.toContain("task-new");
+  });
+
+  it("renames a team routine without sending its placeholder prompt or unchanged fields", async () => {
+    const placeholder = "[team routine definition available on desktop]";
+    const teamView = { ...SAMPLE_VIEW, prompt: placeholder };
+    const host = makeHostDouble({
+      command: (frame) => {
+        if (frame.type === "list_scheduled_tasks") {
+          return { type: "command_result", ok: true, value: { scheduledTasks: [teamView] } };
+        }
+        if (frame.type === "update_scheduled_task") {
+          return {
+            type: "command_result",
+            ok: true,
+            value: { scheduledTask: { ...teamView, title: frame.title ?? teamView.title } },
+          };
+        }
+        return { type: "command_result", ok: true };
+      },
+    });
+    await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(host.socket);
+          const listed = yield* listGoat2ScheduledTasks(wire, {});
+          const task = listed.tasks[0]!;
+          yield* upsertGoat2ScheduledTask(wire, {
+            id: task.id,
+            title: "Renamed on the phone",
+            prompt: task.prompt,
+            enabled: task.enabled,
+            schedule: task.schedule,
+            projectId: task.projectId,
+            threadId: task.threadId,
+            workspaceStrategy: task.workspaceStrategy,
+            modelSelection: task.modelSelection,
+            runtimeMode: task.runtimeMode,
+            interactionMode: task.interactionMode,
+            ...(task.notificationPolicy !== undefined
+              ? { notificationPolicy: task.notificationPolicy }
+              : {}),
+          } as never);
+        }),
       ),
-    ).toBe(false);
+    );
+    const update = host.sent.find((frame) => frame.type === "update_scheduled_task");
+    expect(update).toMatchObject({ scheduledTaskId: "task-morning", title: "Renamed on the phone" });
+    for (const key of ["prompt", "schedule", "enabled", "boundThreadId", "notificationPolicy"]) {
+      expect(update).not.toHaveProperty(key);
+    }
+  });
+
+  it("diffs an edit against the task the editor loaded, not a newer poll", async () => {
+    const loaded = adaptGoat2ScheduledTaskView({ ...SAMPLE_VIEW, prompt: "Old prompt", enabled: true });
+    // Meanwhile the desktop paused the routine and rewrote its prompt.
+    const newer = { ...SAMPLE_VIEW, prompt: "New prompt from desktop", enabled: false };
+    const host = makeHostDouble({
+      command: (frame) => {
+        if (frame.type === "list_scheduled_tasks") {
+          return { type: "command_result", ok: true, value: { scheduledTasks: [newer] } };
+        }
+        if (frame.type === "update_scheduled_task") {
+          return {
+            type: "command_result",
+            ok: true,
+            value: { scheduledTask: { ...newer, title: frame.title ?? newer.title } },
+          };
+        }
+        return { type: "command_result", ok: true };
+      },
+    });
+    await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(host.socket);
+          yield* listGoat2ScheduledTasks(wire, {});
+          yield* upsertGoat2ScheduledTask(wire, {
+            id: loaded.id,
+            baselineTask: loaded,
+            title: "Renamed",
+            prompt: loaded.prompt,
+            enabled: loaded.enabled,
+            schedule: loaded.schedule,
+            projectId: loaded.projectId,
+            threadId: loaded.threadId,
+            workspaceStrategy: loaded.workspaceStrategy,
+            modelSelection: loaded.modelSelection,
+            runtimeMode: loaded.runtimeMode,
+            interactionMode: loaded.interactionMode,
+          } as never);
+        }),
+      ),
+    );
+    const update = host.sent.find((frame) => frame.type === "update_scheduled_task");
+    expect(update).toMatchObject({ title: "Renamed" });
+    // Neither the stale prompt nor the stale enabled flag goes back to the host.
+    expect(update).not.toHaveProperty("prompt");
+    expect(update).not.toHaveProperty("enabled");
+  });
+
+  it("answers a repeated rotation without a secret", async () => {
+    const host = makeHostDouble({
+      command: () => ({
+        type: "command_result",
+        ok: true,
+        value: {
+          deduped: true,
+          scheduledTaskWebhookRotation: {
+            task: { ...SAMPLE_VIEW, schedule: { type: "webhook" } },
+            secretAlreadyRevealed: true,
+          },
+        },
+      }),
+    });
+    const result = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(host.socket);
+          return yield* rotateGoat2ScheduledTaskWebhookSecret(wire, {
+            id: ScheduledTaskId.make("task-morning"),
+          });
+        }),
+      ),
+    );
+    expect(result.webhookSecretOnce).toBeUndefined();
+    expect(result.secretAlreadyRevealed).toBe(true);
   });
 
   it("maps host command refusals and socket drops to ScheduledTaskError", async () => {
@@ -837,4 +1062,122 @@ describe("GOAT 2 scheduled task methods", () => {
     expect(err.taskId).toBe(taskId);
     expect(err.message).toContain("delivery id");
   });
+});
+
+it("round trips app events and omits them from legacy lists", async () => {
+  const attempt = {
+    id: "a",
+    taskId: "task-morning",
+    provider: "slack" as const,
+    eventType: "message",
+    receivedAt: "2026-12-18T00:00:00Z",
+    outcome: "started" as const,
+  };
+  const catalog = {
+    provider: "slack" as const,
+    connectionId: "c",
+    label: "Slack",
+    eventTypes: ["message"],
+    transport: "push" as const,
+    available: true,
+  };
+  const appView: ScheduledTaskView = {
+    ...SAMPLE_VIEW,
+    schedule: {
+      type: "app_event",
+      provider: "slack",
+      connectionId: "c",
+      eventType: "message",
+      config: {},
+      sameConversation: false,
+    },
+  };
+  const host = makeHostDouble({
+    command: (frame) => {
+      if (frame.type === "list_scheduled_tasks")
+        return {
+          type: "command_result",
+          ok: true,
+          value: { scheduledTasks: [appView, SAMPLE_VIEW] },
+        };
+      if (frame.type === "list_app_event_catalog")
+        return { type: "command_result", ok: true, value: { appEventCatalog: [catalog] } };
+      if (frame.type === "list_app_event_attempts")
+        return { type: "command_result", ok: true, value: { appEventAttempts: [attempt] } };
+      if (frame.type === "test_app_event_task")
+        return { type: "command_result", ok: true, value: { appEventAttempt: attempt } };
+      return { type: "command_result", ok: true };
+    },
+  });
+  const result = await run(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const wire = yield* makeGoat2Wire(host.socket);
+        const id = ScheduledTaskId.make("task-morning");
+        return {
+          list: yield* listGoat2ScheduledTasks(wire),
+          catalog: yield* listGoat2AppEventCatalog(wire),
+          attempts: yield* listGoat2AppEventAttempts(wire, { id }),
+          tested: yield* testGoat2AppEvent(wire, { id, text: "hello" }),
+        };
+      }),
+    ),
+  );
+  expect(result.list.tasks).toHaveLength(1);
+  expect(result.catalog).toEqual({ catalog: [catalog] });
+  expect(result.attempts).toEqual({ attempts: [attempt] });
+  expect(result.tested).toEqual({ attempt });
+  expect(host.sent.find((frame) => frame.type === "test_app_event_task")).toMatchObject({
+    scheduledTaskId: "task-morning",
+    text: "hello",
+  });
+});
+
+describe("app event triggers on the legacy routine upsert", () => {
+  const appEvent = {
+    type: "app_event",
+    provider: "slack",
+    connectionId: "c",
+    eventType: "message",
+    config: {},
+    sameConversation: false,
+  };
+  const cases = [
+    ["a new routine", undefined],
+    ["a timer routine", adaptGoat2ScheduledTaskView(SAMPLE_VIEW)],
+    ["a webhook routine", adaptGoat2ScheduledTaskView({ ...SAMPLE_VIEW, schedule: { type: "webhook" } })],
+  ] as const;
+  for (const [label, baseline] of cases) {
+    it(`refuses an app event trigger for ${label} without sending a command`, async () => {
+      const host = makeHostDouble({
+        command: () => ({ type: "command_result", ok: true, value: { scheduledTask: SAMPLE_VIEW } }),
+      });
+      const error = await run(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const wire = yield* makeGoat2Wire(host.socket);
+            return yield* Effect.flip(
+              upsertGoat2ScheduledTask(wire, {
+                ...(baseline !== undefined ? { id: baseline.id, baselineTask: baseline } : {}),
+                title: "Routine",
+                prompt: "Triage the event",
+                enabled: true,
+                schedule: appEvent,
+                projectId: "proj-main",
+                threadId: baseline?.threadId,
+              } as never),
+            );
+          }),
+        ),
+      );
+      expect(error).toBeInstanceOf(ScheduledTaskError);
+      expect(error.message).toContain("app event trigger");
+      expect(
+        host.sent.filter(
+          (frame) => frame.type === "create_scheduled_task" || frame.type === "update_scheduled_task",
+        ),
+      ).toHaveLength(0);
+      expect(host.sent).toHaveLength(0);
+    });
+  }
 });

@@ -78,6 +78,14 @@ extension CutoverGatedGoatCoreClient: GoatCoreNewTaskFleetClient {
         }
         return try await fleet.startFleetThread(request)
     }
+
+    public func openFleetMachine(environmentId: String) async throws -> [NewTaskProjectOption] {
+        try await ensureCutoverAllowed(operation: "openFleetMachine")
+        guard let fleet = underlying as? any GoatCoreNewTaskFleetClient else {
+            throw GoatCoreError.coreBindingNotAttached(operation: "openFleetMachine")
+        }
+        return try await fleet.openFleetMachine(environmentId: environmentId)
+    }
 }
 
 /// Cutover-gated wrapper for `ProjectsManagerClient` so Add/Manage Project calls never resolve

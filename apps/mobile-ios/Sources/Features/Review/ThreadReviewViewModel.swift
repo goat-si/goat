@@ -230,18 +230,36 @@ public final class ThreadReviewViewModel {
     }
 
     public var openPullRequestRoute: GoatRoute? {
-        ThreadGitPullRequestRouting.route(thread: thread, status: gitStatus)
+        ThreadGitPullRequestRouting.route(
+            thread: thread,
+            status: gitStatus,
+            projectIdOverride: resolvedProjectId
+        )
     }
 
-    /// Hides the `View PR` quick action until `.pullRequest` is registered (P7T2a-02), and hides
-    /// default-branch confirm actions when `.gitConfirm` is unregistered so no enabled row no-ops (P7T2a-06).
+    public func openPullRequestDestination(canOpenInApp: Bool) -> ThreadGitPullRequestDestination? {
+        ThreadGitPullRequestRouting.destination(
+            thread: thread, status: gitStatus, projectIdOverride: resolvedProjectId, canOpenInApp: canOpenInApp
+        )
+    }
+
+    private var fallbackProjectId: String?
+
+    private var resolvedProjectId: String? {
+        [gitStatus?.pr?.projectId, gitStatus?.projectId, fallbackProjectId]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty }
+    }
+
+    /// Keeps `View PR` visible for in-app or allowed external URLs (`P15C-03`, `P10T1-04`), and hides
+    /// default-branch confirm actions when `.gitConfirm` is unregistered (`P7T2a-06`).
     public func showsQuickGitAction(
         canOpenPullRequest: Bool,
         canOpenGitConfirm: Bool = true
     ) -> Bool {
         let quick = quickGitAction
         if quick.kind == .openPR {
-            return canOpenPullRequest && openPullRequestRoute != nil
+            return openPullRequestDestination(canOpenInApp: canOpenPullRequest) != nil
         }
         if !quick.disabled,
            quick.kind == .runAction,
@@ -306,6 +324,12 @@ public final class ThreadReviewViewModel {
             environmentLabel = snapshot.environmentLabel
             hasLoadedOnce = true
             errorMessage = nil
+            if resolvedProjectId == nil,
+               let chromeProjectId = try? await client.loadThreadChrome(threadID: thread.threadId).projectId?
+                   .trimmingCharacters(in: .whitespacesAndNewlines),
+               !chromeProjectId.isEmpty {
+                fallbackProjectId = chromeProjectId
+            }
         } catch is CancellationError {
             return
         } catch {
@@ -457,7 +481,10 @@ public final class ThreadReviewViewModel {
 
     // MARK: - Git Quick Action
 
-    public func runQuickGitAction(navigator: GoatNavigator?) async {
+    public func runQuickGitAction(
+        navigator: GoatNavigator?,
+        openExternalURL: (@MainActor (URL) -> Void)? = nil
+    ) async {
         let quick = quickGitAction
         guard !quick.disabled else { return }
 
@@ -465,10 +492,14 @@ public final class ThreadReviewViewModel {
         case .showHint:
             return
         case .openPR:
-            if let route = openPullRequestRoute,
-               let navigator,
-               ThreadGitPullRequestRouting.canOpen(route: route, navigator: navigator) {
-                navigator.navigate(route)
+            let canOpenInApp = ThreadGitPullRequestRouting.canOpen(route: openPullRequestRoute, navigator: navigator)
+            switch openPullRequestDestination(canOpenInApp: canOpenInApp) {
+            case .inApp(let route):
+                navigator?.navigate(route)
+            case .externalBrowser(let url):
+                openExternalURL?(url)
+            case nil:
+                break
             }
         case .runPull:
             guard gitStatus?.capabilities.canWriteSourceControl == true else {
